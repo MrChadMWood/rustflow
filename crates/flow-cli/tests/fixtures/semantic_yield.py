@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from time import monotonic, sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def root():
@@ -23,7 +23,7 @@ def mark(event):
 
 @task(assets=["ns:a", "ns:b"], semantic_yield="bytes_v1")
 def producer():
-    from flow_sdk.local import _ARTIFACT_LIMIT
+    from rflow.local import _ARTIFACT_LIMIT
 
     mode = root().name
     mark("producer entered")

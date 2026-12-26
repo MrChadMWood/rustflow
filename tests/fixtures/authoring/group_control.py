@@ -1,5 +1,5 @@
 """Inspectable native tasks composed through closed group handles."""
-from flow_sdk import DAG, TaskGroup, task
+from rflow import DAG, TaskGroup, task
 
 
 @task

@@ -1,7 +1,7 @@
 # Monthly calendar windows (explicit candidate contract)
 
 LF-T028 extends the existing required input window grammar with `grain: MONTH`.
-Select `flow init --monthly-calendar-windows` on a **fresh** workspace. It adds
+Select `rflow init --monthly-calendar-windows` on a **fresh** workspace. It adds
 required `monthly-calendar-windows:1`; ordinary initialization remains unchanged.
 There is no in-place upgrade. A predecessor reader must refuse this required
 meaning, even when the workspace contains no monthly records yet.
@@ -45,7 +45,7 @@ window set semantics (including multiple fold candidates and empty gaps) and
 static selections are unchanged. MONTH is not enabled for predecessor groups;
 their retained public grammar still accepts only HOUR/DAY.
 
-`flow asset time-window QUERY.json` previews the same native selection used for
+`rflow asset time-window QUERY.json` previews the same native selection used for
 required mapped-input admission. Ordinary SOURCE execution and saved plans retain
 the exact window declaration and pinned task coordinates; compiled calendar and
 UTC projection are derived only from retained authenticated binding bytes.
@@ -54,7 +54,7 @@ The immutable `WORKFLOW_INTENDED` fact and matched receipt retain a
 version, exact axis/calendar/source identities, local bounds, UTC offset
 intersections and sparse subset. Native reads rederive and compare the entire
 pin at the original invocation cut; missing, null or substituted pins are
-corruption. `flow asset monthly-windows QUERY.json` accepts the closed query
+corruption. `rflow asset monthly-windows QUERY.json` accepts the closed query
 `{"workflow_id":"command:r128:<workflow id>"}` for passive authenticated pins.
 An explicit new binding cannot rewrite old records or authorize execution,
 validation, acceptance, completeness, freshness or semantic reuse.

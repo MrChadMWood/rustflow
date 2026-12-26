@@ -67,7 +67,7 @@ as a semantic equality oracle.
 
 ## Running and interpreting the corpus
 
-Prebuild `flow-cli --bin flow` and `flow-runtime --example frontend_identity` with
+Prebuild `flow-cli --bin rflow` and `flow-runtime --example frontend_identity` with
 the prepared locked/offline toolchain. Set `CARGO_TARGET_DIR` to that private build,
 `PYTHONPATH=python:tools/tests`, and `FRONTEND_IDENTITY_FIXTURES` to a fresh owned
 short path (native Unix socket paths are finite). Run:

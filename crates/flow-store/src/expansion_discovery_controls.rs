@@ -2557,7 +2557,7 @@ fn child_membership_controls(store: &mut Store<'_>, workflow: &str, seal_intent:
     let spawn = object!({"argv":["/fixture/python","-I","-S","-c","@rustflow:python-worker/1"],
         "cwd":reviewed["execution_cwd"],"environment":{},"bootstrap":{
             "interpreter_digest":environment["interpreter_digest"],
-            "source_digest":identity::blob_digest(include_bytes!("../../../python/rustflow_worker/bootstrap.py")),
+            "source_digest":identity::blob_digest(include_bytes!("../../../python/rflow/_worker/bootstrap.py")),
             "binding":{"channel_id":binding.channel_id,"incarnation":binding.incarnation,
                 "owner_generation":binding.owner_generation.to_string(),"run_id":binding.run_id,
                 "attempt_id":binding.attempt_id,"segment_id":binding.segment_id,"task_path":binding.task_path},

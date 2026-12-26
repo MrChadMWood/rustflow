@@ -11,7 +11,7 @@ The installed package and verified builder/worker SDK export the same `TaskGroup
 context-manager factory:
 
 ```python
-from flow_sdk import DAG, TaskGroup, task
+from rflow import DAG, TaskGroup, task
 
 @task
 def produce():

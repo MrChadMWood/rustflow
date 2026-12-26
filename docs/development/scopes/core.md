@@ -819,7 +819,7 @@ cargo test --locked --offline -j1 -p flow-store --lib bounded_backfill_ -- --tes
 
 The opt-in Linux fixture carries the eligible `342000` UTC-start slice to
 one subprocess running the existing ordinary Python task executor
-(`rustflow_worker/task.py`). It uses the single protected claim above, not an
+(`rflow/_worker/task.py`). It uses the single protected claim above, not an
 ordinary re-submission of `up`. It keeps the same native invocation, fence and
 asset/UTC-start reservation. The worker context uses the authored `up` path
 and the original run and attempt, and resolves the exact selected TIME-bound

@@ -1,10 +1,10 @@
 """Frozen base-commit SDK request rules (235a4a33c), for the differential test only.
 
 This is the Python copy of the route matrix that stage 0 deleted from
-`python/flow_sdk/local.py`: `_execution_request`, `_run_request` and
+`python/rflow/local.py`: `_execution_request`, `_run_request` and
 `_resume_linked_request` with their `_*_SCOPE_ERROR` constants, verbatim from
 the base commit. `test_local_plan_request_rules` runs it in the namespace of the
-current `flow_sdk.local` (whose helpers it calls) and proves the native admission
+current `rflow.local` (whose helpers it calls) and proves the native admission
 table refuses exactly the requests these rules or the engine refused. It is not
 part of the SDK. Do not edit: it is the reference the native rows translate.
 """

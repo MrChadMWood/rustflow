@@ -44,7 +44,7 @@ struct Lost {
 #[test]
 fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
     let engine = Path::new(env!("CARGO_BIN_EXE_flow-local"));
-    let operator = Path::new(env!("CARGO_BIN_EXE_flow"));
+    let operator = Path::new(env!("CARGO_BIN_EXE_rflow"));
     let parent = Path::new("/tmp/opencode");
     let parent = if parent.is_dir() {
         parent.to_owned()
@@ -329,7 +329,7 @@ fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
     let config = root.0.join("operator.json");
     let incarnation = init["incarnation"].as_str().unwrap();
     // Reconciliation and seal run through the installed console (`flow-local`);
-    // the assessed stop service exists only in the source-built `flow`.
+    // the assessed stop service exists only in the source-built `rflow`.
     let binary = |action: &str| {
         if action.contains("stop") {
             operator

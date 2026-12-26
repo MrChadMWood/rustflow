@@ -268,7 +268,7 @@ _POSTGRES = ('native PostgreSQL store or CLI proof below the installed journeys;
 _FOCUSED = ('focused native proof of a component the installed journeys rely on; '
             'no acceptance command names its test')
 
-_SCHEDULED = ('the scheduled-job contract that one repeated plain `flow run` continues the '
+_SCHEDULED = ('the scheduled-job contract that one repeated plain `rflow run` continues the '
               'one unfinished run or starts the next (the decision that orchestration is '
               'decoupled from scheduling); no r3.2 acceptance case states it yet')
 

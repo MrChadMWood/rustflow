@@ -11,8 +11,8 @@ import sys
 import tempfile
 import unittest
 
-from flow_sdk import DAG, definition_from_manifest
-from flow_sdk.prepare import prepare, prepare_yaml
+from rflow import DAG, definition_from_manifest
+from rflow.prepare import prepare, prepare_yaml
 
 import test_declared_expansion as declared
 import test_model_control_fence as fence
@@ -23,7 +23,7 @@ from store_fixtures import database
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
 PROFILE = ROOT / "profiles/candidates/prepared-python-linux-dx008.json"
-MODULE = """from flow_sdk import task, TaskContext
+MODULE = """from rflow import task, TaskContext
 @task(codec='file', max_bytes=1024)
 def a_rows(*, context: TaskContext):
     raise AssertionError('task body must not execute')
@@ -80,7 +80,7 @@ class GenerationAuthoringParity(unittest.TestCase):
         directory.mkdir(parents=True, exist_ok=True)
         self.root = Path(tempfile.mkdtemp(prefix=self._testMethodName + "-", dir=directory))
         self.workspace = self.root / "workspace"
-        self.flow = BUILD / "debug/flow"
+        self.flow = BUILD / "debug/rflow"
         self.profile = PROFILE
         self.initialize_workspace()
         self.enable_declared()
@@ -175,7 +175,7 @@ class GenerationAuthoringParity(unittest.TestCase):
 
     def test_actual_prepared_python_two_reaches_native_store_refusal(self):
         entry = self.root / "entry.py"
-        entry.write_text("""from flow_sdk import DAG
+        entry.write_text("""from rflow import DAG
 from gen_parity_tasks import a_rows, b_work, c_bridge, d_next
 with DAG('parity', keyed_expansions_version=2) as workflow:
     a = a_rows()

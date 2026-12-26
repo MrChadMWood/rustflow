@@ -43,9 +43,9 @@ fn stage_venv(root: &Path) -> PathBuf {
             .unwrap()
             .success()
     );
-    let installed = venv.join("lib/python3.14/site-packages/flow_sdk");
+    let installed = venv.join("lib/python3.14/site-packages/rflow");
     fs::create_dir(&installed).unwrap();
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/flow_sdk");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/rflow");
     for entry in fs::read_dir(checkout).unwrap() {
         let entry = entry.unwrap();
         if entry
@@ -66,7 +66,7 @@ fn author(python: &Path, source: &str) -> Vec<u8> {
             "-I",
             "-B",
             "-c",
-            "import sys; from flow_sdk._local_config import _encode_plan; \
+            "import sys; from rflow._local_config import _encode_plan; \
              sys.stdout.buffer.write(_encode_plan(sys.stdin.read()))",
         ])
         .stdin(Stdio::piped())
@@ -122,7 +122,7 @@ fn fixed_config_native_receipt_and_refusals() {
     let python = stage_venv(root);
     let witness = root.join("entered");
     let source = format!(
-        r#"from flow_sdk.local import task
+        r#"from rflow.local import task
 
 @task
 def work(*, batch_size: ("i64", "RUSTFLOW_CONFIG_BATCH_SIZE"),
@@ -223,7 +223,7 @@ def work(*, batch_size: ("i64", "RUSTFLOW_CONFIG_BATCH_SIZE"),
     assert!(
         child::exchange(
             child::Launch::Direct(&python),
-            "flow_sdk._local_worker",
+            "rflow._local_worker",
             &frame,
             Vec::new(),
             || Instant::now() < until,

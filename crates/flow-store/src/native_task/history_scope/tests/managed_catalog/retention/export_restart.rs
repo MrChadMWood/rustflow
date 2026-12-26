@@ -66,7 +66,7 @@ fn managed_export_reopens_after_link_loss() {
 #[ignore = "requires RF_M503_INSTALLED_FLOW with the public history commands"]
 fn wheel_installed_history_resumes_after_link_loss() {
     let flow = PathBuf::from(std::env::var_os("RF_M503_INSTALLED_FLOW").unwrap());
-    assert!(flow.is_absolute() && flow.ends_with("bin/flow") && flow.is_file());
+    assert!(flow.is_absolute() && flow.ends_with("bin/rflow") && flow.is_file());
     exercise_restart(Some(&flow), false);
     exercise_restart(Some(&flow), true);
 }

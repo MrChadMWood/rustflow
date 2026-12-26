@@ -7,8 +7,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
-from flow_sdk import DAG, PredecessorGroup, task  # noqa: E402
-from flow_sdk import authoring as sdk  # noqa: E402
+from rflow import DAG, PredecessorGroup, task  # noqa: E402
+from rflow import authoring as sdk  # noqa: E402
 from test_authoring_budget import context  # noqa: E402
 import test_declaration_atomicity as atomicity  # noqa: E402
 

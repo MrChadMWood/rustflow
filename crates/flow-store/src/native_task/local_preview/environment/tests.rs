@@ -2,7 +2,7 @@ use super::*;
 use crate::test_scratch::Scratch;
 use flow_model::{identity::blob_digest, preview_submission::PreviewSubmission};
 
-const REPORT: &str = r#"{"version":1,"python":{"implementation":"CPython","version":"3.13.1"},"platform":{"system":"Linux","machine":"x86_64"},"distribution":{"name":"rustflow-local-preview","version":"0.1.0"}}"#;
+const REPORT: &str = r#"{"version":1,"python":{"implementation":"CPython","version":"3.13.1"},"platform":{"system":"Linux","machine":"x86_64"},"distribution":{"name":"rflow","version":"0.1.0"}}"#;
 
 fn task() -> Invocation {
     let revision = blob_digest(b"environment test graph");
@@ -40,7 +40,7 @@ fn parses_exact_objects_and_bounded_tokens() {
         PreviewEnvironment::parse(&REPORT.replace("0.1.0", version)).unwrap();
     }
     PreviewEnvironment::parse(&REPORT.replace("3.13.1", "3.15.0a1+")).unwrap();
-    assert!(PreviewEnvironment::parse(r#"[1,{"implementation":"CPython","version":"3.13.1"},{"system":"Linux","machine":"x86_64"},{"name":"rustflow-local-preview","version":"0.1.0"}]"#).is_err());
+    assert!(PreviewEnvironment::parse(r#"[1,{"implementation":"CPython","version":"3.13.1"},{"system":"Linux","machine":"x86_64"},{"name":"rflow","version":"0.1.0"}]"#).is_err());
     for (original, invalid) in [
         (r#""version":1"#, r#""version":2"#),
         (r#""version":1"#, r#""version":1,"version":1"#),
@@ -63,7 +63,7 @@ fn parses_exact_objects_and_bounded_tokens() {
         ("0.1.0", &"1".repeat(129)),
         ("0.1.0", "1.0+Some"),
         ("0.1.0", "1.0rc"),
-        ("rustflow-local-preview", "third-party"),
+        ("rflow", "third-party"),
     ] {
         assert!(
             original != invalid && REPORT.contains(original),

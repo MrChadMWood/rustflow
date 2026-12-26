@@ -23,7 +23,7 @@ class FileOutputSets(unittest.TestCase):
         self,
     ):
         text = """from pathlib import Path
-from flow_sdk import DAG, task, Output, TaskContext
+from rflow import DAG, task, Output, TaskContext
 @task(outputs={'a': Output(codec='file'), 'b': Output(codec='file'), 'c': Output(codec='file')}, max_bytes=32)
 def produce(*, context: TaskContext):
     return {name: context.output_file(name) for name in ('a', 'b', 'c')}
@@ -126,7 +126,7 @@ with DAG('admission-budget') as workflow:
     def test_mixed_named_files_equal_content_empty_absence_and_scalar_bind_exact_ports(
         self,
     ):
-        text = """from flow_sdk import DAG,task,Output,TaskContext,ABSENT
+        text = """from rflow import DAG,task,Output,TaskContext,ABSENT
 @task(outputs={'first':Output(codec='file'),'same':Output(codec='file'),'empty':Output(codec='file'),
     'missing':Output(codec='file',optional=True),'count':Output()},max_bytes=1024)
 def produce(*,context:TaskContext):
@@ -255,7 +255,7 @@ with DAG('files') as workflow:
         self.assertEqual(json.loads(replay.stdout)["data"], data)
 
     def prepared_files(self, distinct=False):
-        self.authoring_source("""from flow_sdk import DAG,task,Output,TaskContext,ABSENT
+        self.authoring_source("""from rflow import DAG,task,Output,TaskContext,ABSENT
 @task(outputs={'a':Output(codec='file'),'b':Output(codec='file'),'missing':Output(codec='file',optional=True)},max_bytes=16)
 def produce(*,context:TaskContext):
     for name in ('a','b'):
@@ -549,7 +549,7 @@ with DAG('atomic') as workflow:produce()
     def test_stage_descriptor_budget_refuses_before_creating_or_registering_files(self):
         self.select_event_budget(128, live_descriptors="16")
         result = self.run_source(
-            """from flow_sdk import DAG,task,Output,TaskContext
+            """from rflow import DAG,task,Output,TaskContext
 @task(outputs={str(n):Output(codec='file') for n in range(8)},max_bytes=1)
 def produce(*,context:TaskContext):return {str(n):context.output_file(str(n)) for n in range(8)}
 with DAG('descriptors') as workflow:produce()
@@ -569,7 +569,7 @@ with DAG('descriptors') as workflow:produce()
     def test_late_malformed_file_port_refuses_before_installing_any_blob(self):
         result = self.run_source(
             """import sys
-from flow_sdk import DAG,task,Output,TaskContext
+from rflow import DAG,task,Output,TaskContext
 @task(outputs={'a':Output(codec='file'),'b':Output(codec='file')},max_bytes=16)
 def produce(*,context:TaskContext):
     frame=sys._getframe()
@@ -600,7 +600,7 @@ with DAG('malformed') as workflow:produce()
                 self.setUp()
                 self.select_event_budget(6)
                 result = self.run_source(
-                    """from flow_sdk import DAG,task,Output,TaskContext
+                    """from rflow import DAG,task,Output,TaskContext
 @task(outputs={str(n):Output(codec='file') for n in range(COUNT)},max_bytes=8)
 def produce(*,context:TaskContext):
     for n in range(COUNT):
@@ -641,7 +641,7 @@ with DAG('events') as workflow:produce()
     def test_multi_file_transaction_bytes_refuse_after_individually_fitting_ports(self):
         def prepare(indices):
             self.authoring_source(
-                """from flow_sdk import DAG,task,Output,TaskContext
+                """from rflow import DAG,task,Output,TaskContext
 names=[str(n) for n in INDICES]
 @task(outputs={'padding':Output(),**{name:Output(codec='file') for name in names}},max_bytes=8)
 def produce(*,context:TaskContext):
@@ -692,7 +692,7 @@ with DAG('bytes') as workflow:produce()
     def test_common_per_file_limit_bounds_all_registered_stages_and_failure_is_not_absence(
         self,
     ):
-        text = """from flow_sdk import DAG,task,Output,TaskContext
+        text = """from rflow import DAG,task,Output,TaskContext
 @task(outputs={'a':Output(codec='file'),'b':Output(codec='file',optional=True)},max_bytes=8)
 def produce(*,context:TaskContext):
     with context.output_file('a').open() as stream:stream.write(b'good')
@@ -735,7 +735,7 @@ with DAG('limit') as workflow:produce()
         self,
     ):
         self.authoring_source("""from pathlib import Path
-from flow_sdk import DAG,task,Output,TaskContext
+from rflow import DAG,task,Output,TaskContext
 @task(outputs={'a':Output(codec='file'),'b':Output(codec='file')},max_bytes=16)
 def produce(*,context:TaskContext):
     Path(TASK_MARKER).write_text('body')

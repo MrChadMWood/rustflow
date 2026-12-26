@@ -263,7 +263,7 @@
     const lm = mats.find(m => m.type === "materialization");
     const tabs = [["overview", "Overview"], ["partitions", "Partitions", ps.length], ["history", "History", mats.length], ["checks", "Checks", cr.length], ["schema", "Schema", sch.length]];
     let html = head([["Catalog", "#/catalog"], [a.group]], `<span class="asset-key">${assetName(a.id)}</span> ${st(h.state, h.label)}`,
-      esc(a.description), `<a class="btn" href="#/lineage?focus=asset:${esc(a.id)}">Lineage</a>${cli(`flow materialize --assets ${a.id}`)}`);
+      esc(a.description), `<a class="btn" href="#/lineage?focus=asset:${esc(a.id)}">Lineage</a>${cli(`rflow materialize --assets ${a.id}`)}`);
     html += `<nav class="tabs">${tabs.map(([k, l, n]) => `<a href="#/assets/${esc(id)}/${k}" ${k === tab ? 'aria-current="page"' : ""}>${l}${n != null ? `<span class="n">${n}</span>` : ""}</a>`).join("")}<a href="#/lineage?focus=asset:${esc(a.id)}">Lineage ↗</a></nav>`;
 
     if (tab === "overview") {
@@ -316,7 +316,7 @@
       ${m ? `<dt>Version</dt><dd class="mono">${esc(m.version)}</dd><dt>Accepted</dt><dd>${dateTime(m.accepted_at)} UTC</dd><dt>Run</dt><dd><a class="link mono" href="#/runs/${esc(m.run.id)}">${esc(m.run.id)}</a></dd>` : ""}
       ${p.state === "completed_empty" ? `<dt>Meaning</dt><dd>The producing task succeeded and reported no new data for this partition. No materialization was written. This is complete, not missing.</dd>` : ""}
       ${att ? `<dt>Attempt</dt><dd class="mono">${esc(att.id)} (#${att.number})</dd><dt>Worker</dt><dd>${att.worker ? esc(att.worker.logical_id) : "not placed"}</dd><dt>Duration</dt><dd>${dur(att.duration_ms)}</dd>${att.error ? `<dt>Error</dt><dd class="code">${esc(att.error.message)}</dd>` : ""}` : ""}
-      </dl><div class="pill-row" style="margin-top:12px">${cli(`flow materialize --assets ${a.id} --partitions ${p.key}`)}</div></div></section>`;
+      </dl><div class="pill-row" style="margin-top:12px">${cli(`rflow materialize --assets ${a.id} --partitions ${p.key}`)}</div></div></section>`;
   }
   function partitionView(a, ps, compact) {
     const cls = s => "p-" + ({completed_empty: "empty", queued: "missing"}[s] || s);
@@ -589,7 +589,7 @@
     const sel = atts.find(a => a.id === selId);
     let html = head([["Runs", "#/runs"], [r.job, "#/runs?job=" + encodeURIComponent(r.job)]], `<span class="mono">${esc(r.id)}</span> ${st(r.status)}`,
       `${esc(r.job)} · ${esc(r.trigger)}${r.partition ? " · partition " + esc(r.partition) : ""}`,
-      `${r.status === "failed" ? cli(`flow resume ${r.id}`) : ""}${cli(`flow rerun ${r.id} --from ${atts[0].task.id} --dry-run`)}`);
+      `${r.status === "failed" ? cli(`rflow resume ${r.id}`) : ""}${cli(`rflow rerun ${r.id} --from ${atts[0].task.id} --dry-run`)}`);
     html += `<div class="grid g-4" style="margin-bottom:16px">
       <div class="card stat"${gap(GAP.time)}><div class="label">Duration</div><div class="value">${dur(r.duration_ms)}<small>${r.finished_at ? "finished " + clock(r.finished_at) + " UTC" : "not finished at cut"}</small></div></div>
       <div class="card stat"><div class="label">Tasks / attempts</div><div class="value">${r.counts.tasks}<small>${r.counts.attempts} attempts</small></div></div>
@@ -616,7 +616,7 @@
       <dt>Queue wait</dt><dd class="num">${dur(a.queue_wait_ms)}</dd><dt>Duration</dt><dd class="num">${dur(a.duration_ms)}</dd></dl><div class="hr"></div>
       <dl class="kv"${gap(GAP.res)}><dt>CPU time</dt><dd class="num">${a.resources ? dur(a.resources.cpu_ms) : "—"}</dd><dt>Peak memory</dt><dd class="num">${a.resources ? Math.round(a.resources.peak_rss_bytes / 1048576).toLocaleString() + " MiB" : "—"}</dd></dl>`;
     if (outs.length) h += `<div class="hr"></div><h4 style="font-size:12px;color:var(--ink-3);margin-bottom:6px">OUTPUTS</h4>${outs.map(m => `<div style="font-size:13px;margin-bottom:4px"><a class="link" href="#/assets/${esc(m.asset.id)}">${esc(m.asset.id)}</a> ${m.partition ? `<span class="faint">${esc(m.partition)}</span>` : ""} ${m.type === "coverage" ? st("completed_empty") : ""}</div>`).join("")}`;
-    h += `<div class="hr"></div><p class="faint" style="font-size:12px">Logs are not part of this export. ${cli(`flow inspect ${a.run.id} --attempt ${a.id}`)}</p></div>`;
+    h += `<div class="hr"></div><p class="faint" style="font-size:12px">Logs are not part of this export. ${cli(`rflow inspect ${a.run.id} --attempt ${a.id}`)}</p></div>`;
     return h;
   }
 
@@ -626,7 +626,7 @@
     const t = await src.get("task", id);
     const atts = await src.relatedAll("task", id, "attempts");
     const done = atts.filter(a => a.duration_ms != null);
-    let html = head([["Tasks"], [t.group]], `<span class="mono">${esc(id)}</span>`, `Task in group <b>${esc(t.group)}</b> · ${esc(t.code.ref)} @${esc(t.code.revision)}`, `<a class="btn" href="#/lineage?focus=task:${esc(id)}&depth=1">Lineage</a>${cli(`flow tasks explain ${id}`)}`);
+    let html = head([["Tasks"], [t.group]], `<span class="mono">${esc(id)}</span>`, `Task in group <b>${esc(t.group)}</b> · ${esc(t.code.ref)} @${esc(t.code.revision)}`, `<a class="btn" href="#/lineage?focus=task:${esc(id)}&depth=1">Lineage</a>${cli(`rflow tasks explain ${id}`)}`);
     html += `<div class="grid g-4" style="margin-bottom:16px"><div class="card stat"><div class="label">Attempts · 14d</div><div class="value">${atts.length}</div></div><div class="card stat"><div class="label">Failure rate</div><div class="value">${pct(atts.filter(a => a.status === "failed").length, atts.length)}</div></div>
       <div class="card stat"${gap(GAP.time)}><div class="label">p50 duration</div><div class="value">${dur(done.map(a => a.duration_ms).sort((a, b) => a - b)[Math.floor(done.length / 2)])}</div>${spark(D.taskSeries(id, "duration_p50_ms"), 220, 24)}</div>
       <div class="card stat"><div class="label">Inputs → outputs</div><div style="font-size:12.5px;margin-top:6px">${t.inputs.map(i => `<a class="link" href="#/assets/${esc(i.id)}">${esc(i.id)}</a>`).join("<br>")}<div class="faint">↓</div>${t.outputs.map(i => `<a class="link" href="#/assets/${esc(i.id)}">${esc(i.id)}</a>`).join("<br>")}</div></div></div>`;
@@ -679,7 +679,7 @@
       <div class="legend" style="margin-top:10px"><span>0</span>${[1, 2, 3, 4, 5].map(i => `<i style="background:var(--seq-${i})"></i>`).join("")}<span>${(maxMs / 60000).toFixed(0)} slot-min</span></div></div></section>`;
     html += `<section class="card"${gap(GAP.place)}><header><h2>Placement explanation</h2><div class="aside">${ex ? "as of cut" : ""}</div></header><div class="body">${ex && ex.placement ? `<p style="margin-bottom:10px"><b class="mono">${esc(ex.task.id)}</b> in <a class="link mono" href="#/runs/${esc(ex.run.id)}">${esc(ex.run.id)}</a> ${st("queued")}</p><p class="muted" style="margin-bottom:12px">${esc(ex.placement.summary)}</p>
       <ul class="why">${ex.placement.candidates.map(c => `<li><i class="ico ico-${c.eligible ? "ok" : "fail"} ${c.eligible ? "yes" : "no"}"></i><a class="link mono" href="#/workers/${esc(c.worker.id)}">${esc(c.worker.logical_id)}</a><span>${esc(c.reason)}</span></li>`).join("")}</ul>
-      <p class="faint" style="font-size:12px;margin-top:10px">Eligibility = worker-supported tasks ∩ routing policy ∩ runtime compatibility. Preference never widens it. ${cli(`flow tasks explain ${ex.task.id}`)}</p>` : `<p class="muted">Nothing is waiting for capacity at the cut.</p>`}</div></section></div>`;
+      <p class="faint" style="font-size:12px;margin-top:10px">Eligibility = worker-supported tasks ∩ routing policy ∩ runtime compatibility. Preference never widens it. ${cli(`rflow tasks explain ${ex.task.id}`)}</p>` : `<p class="muted">Nothing is waiting for capacity at the cut.</p>`}</div></section></div>`;
     main.innerHTML = html;
   }
 
@@ -692,7 +692,7 @@
     const hrs = []; for (let h = 0; h < 72; h++) hrs.push(Math.floor(CUT / 3600) - 71 + h);
     const vals = hrs.map(h => { const r = D.hourly.find(x => x.worker.id === id && T(x.hour) === h * 3600); return r ? r.busy_slot_ms / 60000 : 0; });
     const vmax = Math.max(1, ...vals);
-    let html = head([["Cluster", "#/cluster"], [w.pools[0] + " pool"]], `<span class="mono">${esc(w.logical_id)}</span> ${st(workerState(w))}`, `Worker incarnation <span class="mono">${esc(w.id)}</span> · registered ${dateTime(w.registered_at)} UTC`, cli(`flow workers inspect ${w.id}`));
+    let html = head([["Cluster", "#/cluster"], [w.pools[0] + " pool"]], `<span class="mono">${esc(w.logical_id)}</span> ${st(workerState(w))}`, `Worker incarnation <span class="mono">${esc(w.id)}</span> · registered ${dateTime(w.registered_at)} UTC`, cli(`rflow workers inspect ${w.id}`));
     if (workerState(w) === "stale") html += `<div class="callout warn" style="margin-bottom:16px"${gap(GAP.host)}><i class="ico ico-warn"></i><div><b>No heartbeat for ${ago(w.last_heartbeat_at).replace(" ago", "")} before the cut.</b> Work it had claimed keeps its claim until the lease expires; it cannot be completed by another worker. It is the only worker eligible for group <b>ml</b>.</div></div>`;
     if (w.admission === "draining") html += `<div class="callout warn" style="margin-bottom:16px"><i class="ico ico-warn"></i><div><b>Draining.</b> Admits no new work; already admitted attempts finish normally.</div></div>`;
     html += `<div class="grid g-main"><div class="grid" style="align-content:start">
@@ -727,8 +727,8 @@
         <div><dl class="kv"><dt>Protected scope</dt><dd><a class="link" href="#/assets/${esc(h.scope.asset.id)}">${esc(h.scope.asset.id)}</a></dd><dt>Task</dt><dd class="mono">${esc(h.task.id)}</dd><dt>Run</dt><dd><a class="link mono" href="#/runs/${esc(h.run.id)}">${esc(h.run.id)}</a></dd><dt>Attempt</dt><dd class="mono">${esc(h.attempt.id)} on ${esc(att.worker ? att.worker.logical_id : "—")}</dd><dt>Reason</dt><dd>${esc(h.reason)}</dd></dl>
         <p class="muted" style="margin-top:12px;font-size:12.5px">${h.pending_inputs.length === 1 ? "1 landing batch is" : h.pending_inputs.length + " landing batches are"} selected by this load and wait${h.pending_inputs.length === 1 ? "s" : ""}: ${h.pending_inputs.slice(0, 4).map(p => `<span class="tag mono">${esc(p.partition)}</span>`).join("")}${h.pending_inputs.length > 4 ? "…" : ""}</p></div>
         <div><h4 style="font-size:12px;color:var(--ink-3);margin-bottom:8px">RESOLVE ON AN AUTHORIZED HOST</h4><ul style="display:grid;gap:8px">
-          <li class="callout"><div><b>The MERGE did apply</b> — accept the completion without re-running.<div style="margin-top:6px">${cli(`flow recovery resolve ${h.id} --action accept-completion`)}</div></div></li>
-          <li class="callout"><div><b>It did not apply</b> — authorize one more attempt, accepting possible duplicate effects.<div style="margin-top:6px">${cli(`flow recovery resolve ${h.id} --action authorize-retry`)}</div></div></li></ul>
+          <li class="callout"><div><b>The MERGE did apply</b> — accept the completion without re-running.<div style="margin-top:6px">${cli(`rflow recovery resolve ${h.id} --action accept-completion`)}</div></div></li>
+          <li class="callout"><div><b>It did not apply</b> — authorize one more attempt, accepting possible duplicate effects.<div style="margin-top:6px">${cli(`rflow recovery resolve ${h.id} --action authorize-retry`)}</div></div></li></ul>
           <p class="faint" style="font-size:12px;margin-top:8px">This page is a static export and cannot act. Resolution is recorded with who did it and why, and appears here after the next republish.</p></div></div></div></section>`;
     }
     main.innerHTML = html;

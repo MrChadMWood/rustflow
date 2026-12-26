@@ -161,10 +161,10 @@ pub struct GroupSpec {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RouteSpec {
-    /// Worker pools (`flow worker --pool`).
+    /// Worker pools (`rflow worker --pool`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pools: Option<BTreeSet<String>>,
-    /// Logical worker ids (`flow worker --logical-id`): a hard pin.
+    /// Logical worker ids (`rflow worker --logical-id`): a hard pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workers: Option<BTreeSet<String>>,
     /// Soft preference among the eligible workers.

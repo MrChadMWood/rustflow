@@ -13,7 +13,7 @@ from publication_navigation import Fixture, coordinate_id, native, write
 from workflow_navigation import HOLD_BODY
 
 
-ENTRY = '''from flow_sdk import DAG, Output, task
+ENTRY = '''from rflow import DAG, Output, task
 from helper import reading
 
 @task(outputs={'data': Output(), 'decoy': Output()})
@@ -67,7 +67,7 @@ class LineageFixture(Fixture):
         helper.write_text('def reading():\n    return 7\n')
         args = [str(native.PYTHON), '-I', '-S', '-c',
                 "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
-                "runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+                "runpy.run_module('rflow.prepare',run_name='__main__')",
                 str(native.ROOT / 'python'), '--entry', str(entry), '--module', 'helper', str(helper), '--out', str(bundle)]
         prepared = subprocess.run(args, capture_output=True, text=True, timeout=20)
         write(self.directory / 'prepare.json', {'args': args, 'exit': prepared.returncode,

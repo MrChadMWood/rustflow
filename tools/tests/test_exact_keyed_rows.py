@@ -2,14 +2,14 @@ import json
 from pathlib import Path
 import unittest
 
-import flow_sdk
-from flow_sdk.authoring import AuthoringError, _encode_keyed_rows
+import rflow
+from rflow.authoring import AuthoringError, _encode_keyed_rows
 
 
 class ExactKeyedRows(unittest.TestCase):
     def test_provisional_encoder_is_not_public(self):
-        self.assertFalse(hasattr(flow_sdk, "encode_keyed_rows"))
-        self.assertNotIn("encode_keyed_rows", flow_sdk.__all__)
+        self.assertFalse(hasattr(rflow, "encode_keyed_rows"))
+        self.assertNotIn("encode_keyed_rows", rflow.__all__)
 
     def test_opposite_discovery_orders_match_native_fixture(self):
         fixture = (

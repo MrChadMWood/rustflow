@@ -27,11 +27,12 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 
-DIST = "rustflow_local_preview"
-# Supported CPython minors. The wheel has no Python extension, so each lane's
-# wheel carries the same native bytes under its own cp3X tag.
+DIST = "rflow"
+# Supported CPython minors. The wheel has no Python extension, so one
+# ``py3-none-<platform>`` wheel per architecture serves every one of them.
 PYTHON_MINORS = (11, 12, 13, 14)
-REQUIRES_PYTHON = ">=3.11"
+REQUIRES_PYTHON = ">=3.11,<3.15"
+PYTHON_TAG = "py3"
 SUPPORTED_PYTHON = "standard (GIL-enabled) CPython 3.11, 3.12, 3.13 or 3.14"
 
 
@@ -67,8 +68,8 @@ PYTHON_MODULES = (
     "schedule_timer.py", "capture.py", "_protected_recovery.py", "_inbox_resolution.py",
     "_dependency.py", "_structure.py", "py.typed",
 )
-NATIVE = "flow_sdk/_bin/flow-local"
-SEMANTIC_YIELD_NATIVE = "flow_sdk/_bin/flow-local-semantic-yield"
+NATIVE = "rflow/_bin/flow-local"
+SEMANTIC_YIELD_NATIVE = "rflow/_bin/flow-local-semantic-yield"
 # The packaged engine is fully stripped. Its symbol table and DWARF go to this
 # separate debug file, written next to each wheel and bound to the shipped
 # bytes by a GNU build ID and a .gnu_debuglink (file name and CRC-32).
@@ -116,9 +117,9 @@ def platform_tag(arch: str) -> str:
     return f"manylinux_{GLIBC_FLOOR[0]}_{GLIBC_FLOOR[1]}_{PLATFORMS[arch].arch}"
 
 
-def wheel_tag(python_tag: str, arch: str) -> str:
-    """Compose ``{python_tag}-none-{platform}``; the native engine has no Python ABI."""
-    return f"{python_tag}-none-{platform_tag(arch)}"
+def wheel_tag(arch: str) -> str:
+    """Compose ``py3-none-{platform}``; the native engine has no Python ABI."""
+    return f"{PYTHON_TAG}-none-{platform_tag(arch)}"
 
 
 def zig_target(arch: str) -> str:
@@ -136,8 +137,8 @@ def platform_policy(arch: str = HOST_ARCH) -> tuple[str, str, str]:
     if (platform.python_implementation() != "CPython" or sys.version_info.major != 3
             or minor not in PYTHON_MINORS or sysconfig.get_config_var("Py_GIL_DISABLED")):
         raise ValueError(f"preview builds require {SUPPORTED_PYTHON}")
-    # No Python extension/ABI dependency, but constrain the interpreter and platform.
-    return wheel_tag(f"cp3{minor}", arch), REQUIRES_PYTHON, libc
+    # No Python extension/ABI dependency; Requires-Python bounds the interpreters.
+    return wheel_tag(arch), REQUIRES_PYTHON, libc
 
 
 def digest(data: bytes) -> str:
@@ -655,9 +656,9 @@ def write_wheel(path: Path, files: dict[str, bytes], info: str, executables: tup
 
 
 def preview_payload(source: Path, binary: bytes) -> dict[str, bytes]:
-    files = {f"flow_sdk/{name}": (source / "python/flow_sdk" / name).read_bytes()
+    files = {f"rflow/{name}": (source / "python/rflow" / name).read_bytes()
              for name in PYTHON_MODULES}
-    files["flow_sdk/__init__.py"] = (source / PREVIEW_INIT).read_bytes()
+    files["rflow/__init__.py"] = (source / PREVIEW_INIT).read_bytes()
     files[NATIVE] = binary
     return files
 
@@ -666,10 +667,10 @@ def package(path: Path, info: str, version: str, tag: str, requires_python: str,
             payload: dict[str, bytes], licenses: dict[str, bytes], provenance: dict,
             executables: tuple[str, ...]) -> None:
     files = dict(payload)
-    files[f"{info}/WHEEL"] = ("Wheel-Version: 1.0\nGenerator: rustflow-local-preview\n"
+    files[f"{info}/WHEEL"] = ("Wheel-Version: 1.0\nGenerator: rflow-build\n"
                               f"Root-Is-Purelib: false\nTag: {tag}\n").encode()
-    files[f"{info}/entry_points.txt"] = b"[console_scripts]\nflow = flow_sdk._local_cli:main\n"
-    headers = ["Metadata-Version: 2.4", "Name: rustflow-local-preview", f"Version: {version}",
+    files[f"{info}/entry_points.txt"] = b"[console_scripts]\nrflow = rflow._local_cli:main\n"
+    headers = ["Metadata-Version: 2.4", "Name: rflow", f"Version: {version}",
                "Summary: RustFlow local ordinary-task preview (not for publication)",
                f"Requires-Python: {requires_python}", "License-Expression: AGPL-3.0-or-later"]
     for name, contents in sorted(licenses.items()):
@@ -680,33 +681,11 @@ def package(path: Path, info: str, version: str, tag: str, requires_python: str,
     write_wheel(path, files, info, executables)
 
 
-# Run by each target interpreter: the wheel tag and recorded CPython are the
-# lane's, even when another interpreter drives one shared native build.
-INTERPRETER_PROBE = (
-    "import json, platform, sys, sysconfig; print(json.dumps([platform.python_implementation(), "
-    "list(sys.version_info[:2]), platform.python_version(), "
-    "bool(sysconfig.get_config_var('Py_GIL_DISABLED'))]))"
-)
+def build(repo: Path, out: Path, *, offline: bool, jobs: int | None,
+          semantic_yield: bool = False, release: bool = False, arch: str = HOST_ARCH) -> Path:
+    """Build one native binary for ``arch`` and package it as the platform's one wheel in ``out``.
 
-
-def interpreter_policy(interpreter: Path, arch: str = HOST_ARCH) -> tuple[str, str]:
-    """Return the wheel tag and CPython version for one target lane interpreter."""
-    probe = subprocess.run([str(interpreter), "-I", "-c", INTERPRETER_PROBE],
-                           stdout=subprocess.PIPE, text=True, check=True)
-    implementation, (major, minor), version, free_threaded = json.loads(probe.stdout)
-    if implementation != "CPython" or major != 3 or minor not in PYTHON_MINORS or free_threaded:
-        raise ValueError(f"{interpreter}: preview wheels require {SUPPORTED_PYTHON}")
-    return wheel_tag(f"cp3{minor}", arch), version
-
-
-def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
-          semantic_yield: bool = False, release: bool = False,
-          lanes: list[tuple[Path, Path]] | None = None, arch: str = HOST_ARCH) -> Path | list[Path]:
-    """Build one native binary for ``arch`` and package it.
-
-    Without ``lanes`` this writes one wheel for the running interpreter to
-    ``out``. With ``lanes`` ([(interpreter, out-dir), ...]) every lane's wheel
-    carries the same native bytes and an identical source archive.
+    The wheel is ``py3-none-<platform>``: every supported CPython installs the same file.
     """
     if arch not in PLATFORMS:
         raise ValueError(f"unsupported wheel platform {arch}; choose one of {', '.join(PLATFORMS)}")
@@ -716,18 +695,9 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
         raise ValueError("release builds cannot include private preview features")
     if semantic_yield and (not offline or jobs != 1):
         raise ValueError("--semantic-yield requires --offline --jobs 1")
-    if lanes is not None and (semantic_yield or out is not None or not lanes):
-        raise ValueError("lane builds take one or more lanes and no --out-dir or semantic yield")
-    host_tag, requires_python, libc = platform_policy(arch)
-    if lanes is None:
-        targets = [(host_tag, platform.python_version(), out)]
-    else:
-        targets = [(*interpreter_policy(interpreter, arch), lane_out) for interpreter, lane_out in lanes]
-        if len({tag for tag, _, _ in targets}) != len(targets) or len({o for *_, o in targets}) != len(targets):
-            raise ValueError("each lane needs its own interpreter minor and output directory")
-    for *_, target_out in targets:
-        if target_out.is_relative_to(repo):
-            raise ValueError("--out-dir must be outside the source checkout")
+    tag, requires_python, libc = platform_policy(arch)
+    if out.is_relative_to(repo):
+        raise ValueError("--out-dir must be outside the source checkout")
     commit = git(repo, "rev-parse", "HEAD^{commit}")
     if git(repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"):
         raise ValueError("source checkout must be clean (including untracked files)")
@@ -739,12 +709,11 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
         version = f"0.1.0.dev0+g{commit}" + (".semantic.yield" if semantic_yield else "")
     info = f"{DIST}-{version}.dist-info"
     archive_name = f"rustflow-source-{source_version}.tar.gz"
-    for tag, _, target_out in targets:
-        target_out.mkdir(parents=True, exist_ok=True)
-        outputs = (f"{DIST}-{version}-{tag}.whl", archive_name, NATIVE_DEBUG,
-                   *((SEMANTIC_YIELD_DEBUG,) if semantic_yield else ()))
-        if any(os.path.lexists(target_out / name) for name in outputs):
-            raise ValueError("output already exists; use a fresh --out-dir")
+    out.mkdir(parents=True, exist_ok=True)
+    outputs = (f"{DIST}-{version}-{tag}.whl", archive_name, NATIVE_DEBUG,
+               *((SEMANTIC_YIELD_DEBUG,) if semantic_yield else ()))
+    if any(os.path.lexists(out / name) for name in outputs):
+        raise ValueError("output already exists; use a fresh --out-dir")
 
     with tempfile.TemporaryDirectory(prefix="rustflow-local-build-") as work, ExitStack() as stages:
         work = Path(work)
@@ -756,7 +725,7 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
             if any(not (entry.isfile() or entry.isdir()) for entry in tar):
                 raise ValueError("source archive must contain only regular files and directories")
             tar.extractall(source, filter="data")
-        package_inputs = [PREVIEW_INIT, *(f"python/flow_sdk/{name}" for name in PYTHON_MODULES)]
+        package_inputs = [PREVIEW_INIT, *(f"python/rflow/{name}" for name in PYTHON_MODULES)]
         if missing := [name for name in package_inputs if not (source / name).is_file()]:
             raise ValueError(f"commit {commit} lacks preview Python modules: {', '.join(missing)}")
         env = cargo_environment(work)
@@ -787,61 +756,52 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
                 raise ValueError("the semantic yield sidecar must differ from the default binary")
             manifests |= built.manifests
             payload[SEMANTIC_YIELD_NATIVE] = sidecar
-            payload[f"flow_sdk/{SEMANTIC_YIELD_MODULE}"] = (
+            payload[f"rflow/{SEMANTIC_YIELD_MODULE}"] = (
                 source / "packaging/local-preview" / SEMANTIC_YIELD_MODULE
             ).read_bytes()
             executables += (SEMANTIC_YIELD_NATIVE,)
         licenses, inventory = native_notices(source, Path(env["CARGO_HOME"]), manifests)
         with archive.open("rb") as stream:
             archive_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
-        staged = []
-        for tag, cpython, target_out in targets:
-            stage = Path(stages.enter_context(
-                tempfile.TemporaryDirectory(prefix=".rustflow-local-", dir=target_out)
-            ))
-            provenance = {
-                "commit": commit, "tree": tree, "cargo_lock_sha256": digest((source / "Cargo.lock").read_bytes()),
-                "native_sha256": digest(binary), "target": PLATFORMS[arch].target, "profile": PROFILE,
-                "native_debug": debug_binding,
-                "rustc": rustc, "cargo": cargo, "zig": tools["zig"], "cargo_zigbuild": tools["cargo_zigbuild"],
-                "glibc_floor": ".".join(map(str, GLIBC_FLOOR)), "native_platform": identity,
-                "native_sqlite": sqlite_build, "libc": libc, "cpython": cpython, "wheel_tag": tag,
-                "source_archive": archive_name, "source_archive_sha256": archive_sha256,
-                "registry_build_inputs": inventory,
-            }
-            if semantic_yield:
-                provenance.update(
-                    kind=SEMANTIC_YIELD_KIND,
-                    features={NATIVE: [], SEMANTIC_YIELD_NATIVE: [SEMANTIC_YIELD_FEATURE]},
-                    payload_sha256={name: digest(body) for name, body in payload.items()},
-                    semantic_yield_debug=sidecar_debug,
-                )
-            wheel = stage / f"{DIST}-{version}-{tag}.whl"
-            package(wheel, info, version, tag, requires_python, payload, licenses, provenance, executables)
-            shutil.copyfile(archive, stage / archive_name)
-            for name, body in debug_files.items():
-                (stage / name).write_bytes(body)
-            staged.append((stage, target_out, wheel.name))
+        stage = Path(stages.enter_context(tempfile.TemporaryDirectory(prefix=".rustflow-local-", dir=out)))
+        provenance = {
+            "commit": commit, "tree": tree, "cargo_lock_sha256": digest((source / "Cargo.lock").read_bytes()),
+            "native_sha256": digest(binary), "target": PLATFORMS[arch].target, "profile": PROFILE,
+            "native_debug": debug_binding,
+            "rustc": rustc, "cargo": cargo, "zig": tools["zig"], "cargo_zigbuild": tools["cargo_zigbuild"],
+            "glibc_floor": ".".join(map(str, GLIBC_FLOOR)), "native_platform": identity,
+            "native_sqlite": sqlite_build, "libc": libc, "wheel_tag": tag,
+            "source_archive": archive_name, "source_archive_sha256": archive_sha256,
+            "registry_build_inputs": inventory,
+        }
+        if semantic_yield:
+            provenance.update(
+                kind=SEMANTIC_YIELD_KIND,
+                features={NATIVE: [], SEMANTIC_YIELD_NATIVE: [SEMANTIC_YIELD_FEATURE]},
+                payload_sha256={name: digest(body) for name, body in payload.items()},
+                semantic_yield_debug=sidecar_debug,
+            )
+        wheel = stage / f"{DIST}-{version}-{tag}.whl"
+        package(wheel, info, version, tag, requires_python, payload, licenses, provenance, executables)
+        shutil.copyfile(archive, stage / archive_name)
+        for name, body in debug_files.items():
+            (stage / name).write_bytes(body)
         # Every deliverable is complete before exposing any. Never clobber a prior cut.
         published = []
         try:
-            for stage, target_out, wheel_name in staged:
-                for name in (archive_name, *debug_files, wheel_name):
-                    os.link(stage / name, target_out / name)
-                    published.append(target_out / name)
+            for name in (archive_name, *debug_files, wheel.name):
+                os.link(stage / name, out / name)
+                published.append(out / name)
         except OSError:
             for path in published:
                 path.unlink()
             raise
-    wheels = [target_out / wheel_name for _, target_out, wheel_name in staged]
-    return wheels if lanes is not None else wheels[0]
+    return out / wheel.name
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out-dir", type=Path, help="output directory outside the checkout")
-    parser.add_argument("--lane", nargs=2, action="append", type=Path, metavar=("PYTHON", "OUT_DIR"),
-                        help="package the one native build for this interpreter into OUT_DIR (repeatable)")
+    parser.add_argument("--out-dir", type=Path, required=True, help="output directory outside the checkout")
     parser.add_argument("--offline", action="store_true", help="require locally cached locked Cargo inputs")
     parser.add_argument("--jobs", type=int, help="limit Cargo job count")
     parser.add_argument("--arch", choices=sorted(PLATFORMS), default=HOST_ARCH,
@@ -854,22 +814,15 @@ def main() -> int:
     args = parser.parse_args()
     if args.jobs is not None and args.jobs < 1:
         parser.error("--jobs must be positive")
-    if (args.out_dir is None) == (args.lane is None):
-        parser.error("give either --out-dir or one or more --lane PYTHON OUT_DIR")
     options = {"offline": args.offline, "jobs": args.jobs, "arch": args.arch,
                "semantic_yield": args.semantic_yield, "release": args.release}
     try:
         repo = Path(__file__).resolve().parents[1]
-        if args.lane:
-            lanes = [(interpreter, out.resolve()) for interpreter, out in args.lane]
-            wheels = build(repo, None, lanes=lanes, **options)
-        else:
-            wheels = [build(repo, args.out_dir.resolve(), **options)]
+        wheel = build(repo, args.out_dir.resolve(), **options)
     except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
         print(f"local preview build failed: {error}", file=sys.stderr)
         return 1
-    for wheel in wheels:
-        print(wheel)
+    print(wheel)
     return 0
 
 

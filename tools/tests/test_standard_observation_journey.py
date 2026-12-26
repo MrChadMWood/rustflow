@@ -16,7 +16,7 @@ import tempfile
 import time
 import unittest
 
-from flow_sdk.observations import (
+from rflow.observations import (
     _canonical,
     publish_indexed_segment,
     publish_openlineage_append,
@@ -571,7 +571,7 @@ class StandardObservationJourney(unittest.TestCase):
 import json
 from pathlib import Path
 import sys
-from flow_sdk import observations
+from rflow import observations
 
 root, reg, head, locator, phase, raw = sys.argv[1:]
 replace = observations.os.replace

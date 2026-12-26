@@ -29,7 +29,7 @@ const BINDING: Error = Error("DAILY_TASK_BINDING_MISMATCH");
 const NATIVE: Error = Error("DAILY_TASK_NATIVE_UNCONFIRMED");
 const NOT_CLAIMABLE: Error = Error("DAILY_TASK_NOT_CLAIMABLE");
 /// An unresolved once-only admission holds an overlapping scope of this
-/// occurrence. Only explicit `flow recovery` resolution may act.
+/// occurrence. Only explicit `rflow recovery` resolution may act.
 const ONCE_HELD: Error = Error("DAILY_TASK_ONCE_SCOPE_HELD");
 /// An overlapping once-only scope was already admitted (accepted, reconciled
 /// or released without repeat); it is never executed again automatically.

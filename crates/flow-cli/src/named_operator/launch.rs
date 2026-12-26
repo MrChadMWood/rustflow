@@ -34,7 +34,7 @@ impl Selection {
         // Neither argv[0] nor the caller's cwd/name/environment chooses a
         // directory. This only admits the owner of this local deployment.
         let image = std::env::current_exe().map_err(|_| REFUSED)?;
-        if !image.ends_with("flow_sdk/_bin/flow-local") {
+        if !image.ends_with("rflow/_bin/flow-local") {
             return Err(REFUSED);
         }
         let root = image.parent().ok_or(REFUSED)?.join(".named-launch");

@@ -20,24 +20,24 @@ use std::{
 };
 
 pub const SOURCE: &str = concat!(
-    include_str!("../../../python/rustflow_worker/sdk_handle.py"),
+    include_str!("../../../python/rflow/_worker/sdk_handle.py"),
     "\n",
-    include_str!("../../../python/rustflow_worker/values.py"),
+    include_str!("../../../python/rflow/_worker/values.py"),
     "\n",
-    include_str!("../../../python/rustflow_worker/framing.py"),
+    include_str!("../../../python/rflow/_worker/framing.py"),
     "\n",
-    include_str!("../../../python/rustflow_worker/builder.py")
+    include_str!("../../../python/rflow/_worker/builder.py")
 );
 const MODULE: &str = "rustflow_captured";
 fn builtin_dependencies(profile: &OperationalProfile) -> Result<Value, Error> {
     let package = crate::sdk_bundle::SdkPackage::shipped(profile)?;
     let dependencies = object!([
-        {"path":"builtin:rustflow_worker/bootstrap.py","digest":identity::blob_digest(python_worker::SOURCE.as_bytes()),"size_bytes":python_worker::SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
-        {"path":"builtin:rustflow_worker/builder.py","digest":identity::blob_digest(SOURCE.as_bytes()),"size_bytes":SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
-        {"path":"builtin:flow_sdk/authoring.py","digest":identity::blob_digest(AUTHORING_SOURCE.as_bytes()),"size_bytes":AUTHORING_SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
-        {"path":"builtin:flow_sdk/bundle-v1","digest":package.description()["sha256"],"size_bytes":package.bytes().len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
-        {"path":"builtin:flow_sdk/bundle-budget-v1","digest":identity::blob_digest(crate::sdk_bundle::BUDGET_SOURCE.as_bytes()),"size_bytes":crate::sdk_bundle::BUDGET_SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
-        {"path":"builtin:rustflow_worker/task.py","digest":identity::blob_digest(python_worker::TASK_SOURCE.as_bytes()),"size_bytes":python_worker::TASK_SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"}
+        {"path":"builtin:rflow/_worker/bootstrap.py","digest":identity::blob_digest(python_worker::SOURCE.as_bytes()),"size_bytes":python_worker::SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
+        {"path":"builtin:rflow/_worker/builder.py","digest":identity::blob_digest(SOURCE.as_bytes()),"size_bytes":SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
+        {"path":"builtin:rflow/authoring.py","digest":identity::blob_digest(AUTHORING_SOURCE.as_bytes()),"size_bytes":AUTHORING_SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
+        {"path":"builtin:rflow/bundle-v1","digest":package.description()["sha256"],"size_bytes":package.bytes().len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
+        {"path":"builtin:rflow/bundle-budget-v1","digest":identity::blob_digest(crate::sdk_bundle::BUDGET_SOURCE.as_bytes()),"size_bytes":crate::sdk_bundle::BUDGET_SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
+        {"path":"builtin:rflow/_worker/task.py","digest":identity::blob_digest(python_worker::TASK_SOURCE.as_bytes()),"size_bytes":python_worker::TASK_SOURCE.len().to_string(),"role":"TRUSTED_BOOTSTRAP"}
     ]);
     // Provider selection is resolved after Python authoring. Its implementation
     // fingerprint binds the selected artifact and executor in task code_ids;

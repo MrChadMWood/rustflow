@@ -7,7 +7,7 @@
 
 # Prepared YAML task provenance — LF-T011 increment
 
-Request precision with `python -m flow_sdk.prepare --yaml workflow.yaml
+Request precision with `python -m rflow.prepare --yaml workflow.yaml
 --source-locations ...` (or `prepare_yaml(..., source_locations=True)`). The default
 keeps the old prepared entry bytes and coarse behavior. Explicit precision is not
 silently dropped when its extra bytes exceed the unchanged selected source quota;

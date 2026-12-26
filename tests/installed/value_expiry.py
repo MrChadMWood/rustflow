@@ -6,11 +6,11 @@ exact installed wheel.
 A fresh venv installs only the wheel. The journey writes a project with a
 flow of three tasks: ``small`` returns an inline value that ``consume``
 reads, and ``big`` returns a value large enough to be stored in the
-deployment's local artifact store (``flow worker --artifact-root``). It
+deployment's local artifact store (``rflow worker --artifact-root``). It
 applies the project to a SQLite deployment or (``--postgres``) a disposable
-socket-only PostgreSQL 16.4 deployment. Through the installed ``flow``:
+socket-only PostgreSQL 16.4 deployment. Through the installed ``rflow``:
 
-1. ``flow project show`` lists the value and orphan settings with their
+1. ``rflow project show`` lists the value and orphan settings with their
    conservative defaults: no value rule, ``orphans.sweep: false`` and
    ``orphans.grace: 7d``; with them no value expires and no object goes;
 2. with ``retention.values.keep-last: 1``, the older of two runs has its
@@ -19,7 +19,7 @@ socket-only PostgreSQL 16.4 deployment. Through the installed ``flow``:
    reports ``expired`` with the policy generation;
 3. (SQLite) a rerun that needs the expired value is refused with
    ``RERUN_INPUT_EXPIRED`` and the generation, and with ``--upstream`` it
-   runs the producer; ``flow artifact-restore`` with other bytes is
+   runs the producer; ``rflow artifact-restore`` with other bytes is
    refused, with the exact bytes it puts the value back and clears the
    record, after which the rerun binds it;
 4. the object both runs' ``big`` outputs name survives the sweep while the
@@ -73,7 +73,7 @@ retention:
   orphans: {{sweep: true, grace: %ds}}
 """ % GRACE_S
 DAILY = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -96,7 +96,7 @@ SWEEP = ("--role", "maintenance:artifacts.sweep", "--sweep-interval-ms", "1500")
 
 
 class Worker:
-    """One ``flow worker`` process; its JSON events go to its own file."""
+    """One ``rflow worker`` process; its JSON events go to its own file."""
 
     def __init__(self, case, name, *extra):
         self.case, self.name = case, name
@@ -370,7 +370,7 @@ def rerun_and_restore(case, journey, value, generation):
     source = case.project / "flows" / "daily.py"
 
     def rerun(*extra, code=0, error=None):
-        stdout = journey.command("flow rerun", [
+        stdout = journey.command("rflow rerun", [
             journey.flow, "rerun", source, "--parent", "r1",
             "--from", "consume", "--db", case.database, "--dry-run", *extra],
             cwd=case.empty, env=case.env, code=code, error=error, timeout=600)
@@ -388,7 +388,7 @@ def rerun_and_restore(case, journey, value, generation):
     exact.write_bytes(value)
 
     def restore(file, code=0, error=None):
-        stdout = journey.command("flow artifact-restore", [
+        stdout = journey.command("rflow artifact-restore", [
             journey.flow, "artifact-restore", "small", file, "--db", case.database,
             "--run-id", "r1"], cwd=case.empty, env=case.env, code=code, error=error,
             timeout=600)

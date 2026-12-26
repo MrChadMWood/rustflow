@@ -10,7 +10,7 @@
 For an already registered native task materialization:
 
 ```sh
-flow asset dependencies MATERIALIZATION_ID --workspace workspace \
+rflow asset dependencies MATERIALIZATION_ID --workspace workspace \
   --profile profiles/candidates/builder-linux.json --candidate-profile --json
 ```
 
@@ -32,7 +32,7 @@ argument. Literal/context/credential arguments, CONTROL edges, transitive impact
 and unexecuted dependencies are outside this direct data-input view. Native checks
 remain `NOT_RUN` and publication `NOT_PUBLISHED` for this operation.
 
-This is an observed execution proof, distinct from `flow asset map`'s raw or
+This is an observed execution proof, distinct from `rflow asset map`'s raw or
 registered declaration preview. It does not yet join those input bindings to
 partition relations or authorize impact/repair, selective execution or reuse.
 

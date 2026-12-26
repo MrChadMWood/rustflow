@@ -96,7 +96,7 @@ fn running_cut(wait_in_producer: bool, profile_name: &str) {
         .join("../..")
         .canonicalize()
         .unwrap();
-    let binary = configured_file("FLOW_ARCHIVE_TEST_BINARY", "current-source flow CLI");
+    let binary = configured_file("FLOW_ARCHIVE_TEST_BINARY", "current-source rflow CLI");
     let interpreter = configured_file("FLOW_ARCHIVE_TEST_PYTHON", "Python interpreter");
     let output = std::env::var_os("FLOW_ARCHIVE_TEST_OUTPUT_ROOT");
     let scratch = match &output {
@@ -116,7 +116,7 @@ fn running_cut(wait_in_producer: bool, profile_name: &str) {
         release.to_str().unwrap()
     );
     fs::write(&source, format!(
-        "from flow_sdk import DAG, task\nfrom pathlib import Path\nimport time\n@task\ndef produce():\n{}    return 7\n@task\ndef consume(value):\n{}    return value+1\nwith DAG('archive-cut') as workflow:\n    consume(produce())\n",
+        "from rflow import DAG, task\nfrom pathlib import Path\nimport time\n@task\ndef produce():\n{}    return 7\n@task\ndef consume(value):\n{}    return value+1\nwith DAG('archive-cut') as workflow:\n    consume(produce())\n",
         if wait_in_producer { &wait } else { "" }, if wait_in_producer { "" } else { &wait })).unwrap();
     initialize(&workspace, &event_id("command").unwrap(), &profile).unwrap();
     let stdout = File::create(root.join("run.stdout")).unwrap();

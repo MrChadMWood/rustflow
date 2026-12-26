@@ -7,7 +7,7 @@ PostgreSQL 16.4 that accepts only hostssl + SCRAM):
         python3 -B tests/installed/shared_deployment_isolated_nodes.py WHEEL
 
 The operator and each node install the wheel into their own virtual
-environment. Each node runs ``flow worker`` inside its own ``bwrap`` sandbox:
+environment. Each node runs ``rflow worker`` inside its own ``bwrap`` sandbox:
 its own PID, IPC and UTS namespaces (hostname ``node-a`` or ``node-b``), the
 system directories and its own Python installation read-only, a private
 ``/tmp`` and ``/home``, and only its own node directory writable. A node holds
@@ -40,7 +40,7 @@ from shared_deployment_workers import TIMEOUT, env_var, flow_json, wait_for, wri
 SOURCE = """\
 import os
 import socket
-from flow_sdk.local import task
+from rflow.local import task
 
 PATHS = {paths!r}
 HOSTS = ["node-a", "node-b"]
@@ -88,7 +88,7 @@ def install(root, wheel):
 
 
 class IsolatedNode:
-    """One ``flow worker`` in a bwrap sandbox that sees only its own node directory."""
+    """One ``rflow worker`` in a bwrap sandbox that sees only its own node directory."""
 
     def __init__(self, root, wheel, name, capability, url, password):
         self.name = name
@@ -130,7 +130,7 @@ class IsolatedNode:
         ]
         self.output = (self.home / "worker.out").open("w+b")
         self.process = subprocess.Popen(
-            [*sandbox, str(venv / "bin/flow"), "worker", "--backend", "team",
+            [*sandbox, str(venv / "bin/rflow"), "worker", "--backend", "team",
              "--logical-id", name, "--capability", capability, "--lease-ms", "3000"],
             stdin=subprocess.DEVNULL, stdout=self.output, stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -178,7 +178,7 @@ def journey(root, wheel):
     operator = root / "operator"
     operator.mkdir()
     venv = install(operator, wheel)
-    flow = str(venv / "bin/flow")
+    flow = str(venv / "bin/rflow")
     profiles = operator / "profiles"
     profiles.mkdir(mode=0o700)
     write_profile(profiles / "team.json", backend="postgres", url=url, password_file=password,

@@ -29,14 +29,14 @@ does not replace an existing attempt or release a hold.
 The installed preview console reads the accepted evidence without the CAS:
 
 ```text
-flow catalog check-sqlite DB SUBJECT_COMMIT MATERIALIZATION_ID EVALUATION_COMMIT
+rflow catalog check-sqlite DB SUBJECT_COMMIT MATERIALIZATION_ID EVALUATION_COMMIT
 ```
 
 It returns the detail as JSON. For the source-built native console, add
 `--json` to read the same detail under the terminal envelope's `data` key:
 
 ```text
-flow catalog check-sqlite DB SUBJECT_COMMIT MATERIALIZATION_ID EVALUATION_COMMIT --json
+rflow catalog check-sqlite DB SUBJECT_COMMIT MATERIALIZATION_ID EVALUATION_COMMIT --json
 ```
 
 The point read uses the same exact accepted-bundle checks as the catalog's
@@ -66,7 +66,7 @@ identify what they are approving; the read itself records no approval.
 
 ### PostgreSQL exact check read
 
-Use `flow catalog check-postgres PROFILE` to read an exact accepted version
+Use `rflow catalog check-postgres PROFILE` to read an exact accepted version
 and evaluation from an active PostgreSQL deployment. The owner-private JSON
 profile (mode `0600`) pins the deployment and both commits:
 
@@ -97,7 +97,7 @@ check or return the SQLite-specific capture and diagnostic artifact fields.
 
 ## Installed producer boundary
 
-`flow materialize` owns a closed preview graph. Its inspection validates
+`rflow materialize` owns a closed preview graph. Its inspection validates
 the whole database's invocation, attempt, reservation, acceptance, and outbox
 shape. `prepare_preview_local_text_check` is a native, read-only eligibility
 call for an active stock SQLite graph with one successful standalone,
@@ -143,11 +143,11 @@ without changing its original producer receipt, evaluation commit or contract.
 ## Owner-private operator
 
 ```text
-flow check evaluate NAME
+rflow check evaluate NAME
 ```
 
 The Linux console selects the single owner-provisioned
-`flow_sdk/_bin/.check/reference.json` adjacent to the bundled `flow-local`.
+`rflow/_bin/.check/reference.json` adjacent to the bundled `flow-local`.
 The directory and file must be private to the invoking UID. The reference
 has `version: 1`, `name`, `owner_uid`, absolute `native_db` and
 `artifact_root` paths, the producer's `asset` key and complete native
@@ -214,7 +214,7 @@ cargo test --offline --locked -p flow-cli --test schedule_operator native_schedu
 cargo test --offline --locked -p flow-cli --test schedule_operator native_scheduled_capture_named_check
 cargo test --offline --locked -p flow-store --lib scheduled_capture_check
 cargo test --offline --locked -p flow-store --lib settled_stock_batch_and_later_empty_restore_as_original_history
-cargo test --offline --locked -p flow-cli --bin flow exact_version_check_uses_only_the_selected_acceptance
+cargo test --offline --locked -p flow-cli --bin rflow exact_version_check_uses_only_the_selected_acceptance
 cargo test --offline --locked -p flow-store --lib native_task::preview_materialization::tests
 cargo test --offline --locked -p flow-store --lib native_task::preview_recovery::tests
 cargo test --offline --locked -p flow-store --lib dispatch_tests
@@ -232,7 +232,7 @@ and without each required artifact.
 
 To run the selector test through the installed Python console, install the
 wheel in a fresh disposable virtual environment and set `RF_M402_INSTALLED_FLOW`
-to its absolute `bin/flow` path when running `approved_check_publishes_and_recovers_both_artifacts_without_repeating`.
+to its absolute `bin/rflow` path when running `approved_check_publishes_and_recovers_both_artifacts_without_repeating`.
 The fixture provisions `.check/reference.json` inside that installation.
 Use `RF_M405_INSTALLED_FLOW` for the matching wheel's console when running
 `wheel_installed_scheduled_capture_named_check -- --ignored`.

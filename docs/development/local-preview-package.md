@@ -2,20 +2,21 @@
 
 This produces a **local test artifact**, not an r3.2 release or a distribution
 approval. Build from a clean, committed cut containing both the G1 SDK and the
-dedicated Rust `flow-local` target. The legacy `flow` Rust binary and the legacy
-SDK (including protected planning, dispatch and recovery helpers) are **not** in
-the wheel. The installed `flow` command is the preview Python CLI; it uses the
-native executable at `flow_sdk/_bin/flow-local`. The supported authoring API is
-`flow_sdk.local`; the other Python modules in the wheel are implementation detail.
+dedicated Rust `flow-local` target. The wheel is the `rflow` distribution; its
+console command and its Python import package are also named `rflow`. The
+source-built `rflow` Rust binary and the rest of the source SDK (including protected planning, dispatch and recovery helpers) are **not** in
+the wheel. The installed `rflow` command is the preview Python CLI; it uses the
+native executable at `rflow/_bin/flow-local`. The supported authoring API is
+`rflow.local`; the other Python modules in the wheel are implementation detail.
 
 ## Target floor and qualified preview
 
 - **x86-64 and ARM64 (aarch64) Linux with glibc 2.28 or newer.** The builder
   runs on x86-64 Linux and links either platform's engine with cargo-zigbuild
   against glibc 2.28, so the result does not depend on the build host's glibc.
-  The platform part of the wheel tag is `manylinux_2_28_x86_64` or
-  `manylinux_2_28_aarch64`, composed independently of the CPython part
-  (`build_local_preview.wheel_tag`). Before packaging, the builder reads the
+  The wheel tag is `py3-none-manylinux_2_28_x86_64` or
+  `py3-none-manylinux_2_28_aarch64` (`build_local_preview.wheel_tag`): one
+  wheel per architecture. Before packaging, the builder reads the
   engine's ELF headers and refuses it unless the machine and dynamic loader
   are the platform's, every `DT_NEEDED` library is part of glibc, and no needed
   glibc symbol version is above 2.28. A needed version counts even when only
@@ -30,7 +31,7 @@ native executable at `flow_sdk/_bin/flow-local`. The supported authoring API is
   (`COMPILER=`, gcc for developer `cargo test`, zig's clang for wheels) is
   toolchain provenance: it must be reported once but is not compared. It is
   recorded with the options as `native_sqlite`, and the gate re-derives both
-  from each lane's packaged engine.
+  from the packaged engine of each platform's wheel.
 - The engine needs only glibc's `libc`, `libm`, `libpthread`, `libdl` and the
   loader. The wheel ships it fully stripped: it has no symbol table or debug
   sections, only the dynamic symbols that loading needs. Its symbol table is
@@ -41,17 +42,16 @@ native executable at `flow_sdk/_bin/flow-local`. The supported authoring API is
   statically in the gate (`wheels/aarch64`, `clippy-aarch64`); its runtime has
   been checked only under QEMU user-mode emulation. musl Linux, macOS and
   Windows are not covered.
-- The Python target minimum is **3.11** (`Requires-Python: >=3.11`). The
-  supported minors are ordinary **GIL-enabled CPython 3.11, 3.12, 3.13 and
-  3.14** with venv and pip on the Linux baseline above (the gate's lanes are
-  described in [build and test](build-and-test.md#interpreter-matrix)). Build
-  with the same CPython minor version you intend to use for installation: the
-  wheel is tagged `cp311`, `cp312`, `cp313` or `cp314` with `-none-` and the
-  platform, for example `cp311-none-manylinux_2_28_aarch64`. There is no Python
-  extension, so no ABI dependency: one native build per platform is packaged
-  under each minor's tag, and the per-minor tag keeps pip from installing a
-  wheel on a minor no lane has run. Other implementations, free-threaded builds
-  and newer minors are not covered by this floor. The protected candidate route
+- The supported interpreters are ordinary **GIL-enabled CPython 3.11, 3.12,
+  3.13 and 3.14** with venv and pip on the Linux baseline above
+  (`Requires-Python: >=3.11,<3.15`; the gate's lanes are described in
+  [build and test](build-and-test.md#interpreter-matrix)). There is no Python
+  extension, so no ABI dependency: the wheel is tagged `py3-none-<platform>`
+  and the same file installs on every supported minor. The upper bound keeps
+  pip from installing it on a minor no lane has run; each new CPython release
+  needs a release that raises it. The build script runs on any supported
+  CPython. Other implementations, free-threaded builds and newer minors are not
+  covered by this floor. The protected candidate route
   ([quickstart](../runbooks/local-candidate-quickstart.md)) is separate and
   still admits only the reviewed CPython 3.13.15.
 - The build requires Git, the repository's pinned Rust toolchain with the
@@ -108,7 +108,7 @@ a missing target or cross tool, or an engine that fails the platform check does
 not produce an artifact. Use a trusted local toolchain, linker and build
 environment.
 
-From an unrelated directory, with the same CPython minor version:
+From an unrelated directory, with any supported CPython:
 
 ```sh
 run_dir=$(mktemp -d)
@@ -116,12 +116,12 @@ cd "$run_dir"
 unset PYTHONPATH PYTHONHOME
 python3 -m venv env
 env/bin/python -m pip --isolated install --no-index --no-deps "$out"/*.whl
-env/bin/flow --help
-env/bin/python -c 'import flow_sdk.local; print(flow_sdk.local.__file__)'
+env/bin/rflow --help
+env/bin/python -c 'import rflow.local; print(rflow.local.__file__)'
 ```
 
-Keep this venv separate from source-tree SDK experiments and other installations
-which provide a package called `flow_sdk` or a command named `flow`. The wheel
+Keep this venv separate from source-tree SDK experiments and from other
+installations of the `rflow` package or command. The wheel
 runs static ordinary Python DAGs, with bounded selection and materialization
 routes described in the [installed guide](../runbooks/local-preview.md). The
 SQLite path uses a fresh local file for `run` and supports
@@ -145,8 +145,8 @@ commit, measured in December 2026):
 | **fat LTO, 1 codegen unit, `opt-level = "s"`** | **27,147,640** | **11,765,393** |
 
 `opt-level = "s"` is the only option that changes the download noticeably.
-Installed journeys (process start, a 128-task two-worker `flow run`,
-`flow inspect`, `flow plan`, `flow catalog export-workspace`) took the same
+Installed journeys (process start, a 128-task two-worker `rflow run`,
+`rflow inspect`, `rflow plan`, `rflow catalog export-workspace`) took the same
 time under every profile, within run-to-run noise: Python task processes and
 SQLite I/O dominate them. The `flow-model` frontier micro benchmark
 (`benchmarks/frontier`, `series`) gave identical results under every profile.
@@ -168,7 +168,7 @@ names its SHA-256 and build ID. Check the pair with
 to symbolize, none of which changes the installed engine:
 
 - For live backtraces, copy the debug file next to the installed engine
-  (`flow_sdk/_bin/flow-local.debug` in the venv's `site-packages`). The Rust
+  (`rflow/_bin/flow-local.debug` in the venv's `site-packages`). The Rust
   runtime follows the engine's debug link to it, and `RUST_BACKTRACE=1` prints
   function names. The debug file has no line tables, so frames carry no file
   and line. Remove the copy afterwards; pip does not track it.
@@ -185,7 +185,7 @@ to symbolize, none of which changes the installed engine:
 ## Optional PEP 517 wheel frontend
 
 From the root of a trusted, clean Git checkout at the intended commit, use pip
-with the same CPython minor version you intend to run. The nested project is
+with any supported CPython. The nested project is
 separate from the root contributor-tools project; it does not change `uv`
 behavior. Both output directories must be outside the checkout:
 
@@ -219,8 +219,8 @@ to verify it in a fresh ordinary install.
 
 Use the direct builder's `--release` option from a clean, committed release
 candidate. For `v0.0.1-alpha.1`, the native CLI reports `0.0.1-alpha.1` and the
-installed `flow --version` reports the Python package version `0.0.1a1`.
-`--release` produces `rustflow_local_preview-0.0.1a1-<tag>.whl` and
+installed `rflow --version` reports the Python package version `0.0.1a1`.
+`--release` produces `rflow-0.0.1a1-<tag>.whl` and
 `rustflow-source-0.0.1-alpha.1.tar.gz`. It cannot be combined with a private
 candidate selector. This builds artifacts locally; it does not create a tag or
 publish anything.

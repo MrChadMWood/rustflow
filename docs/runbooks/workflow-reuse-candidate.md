@@ -13,7 +13,7 @@ effects or undeclared ambient dependencies. This is a trusted author assertion,
 not inferred purity or a sandbox guarantee. Then run:
 
 ```sh
-flow run workflow.py --workspace workspace --profile PROFILE --candidate-profile \
+rflow run workflow.py --workspace workspace --profile PROFILE --candidate-profile \
   --interpreter PREPARED_PYTHON --trust-project --reuse-eligible --intent NEW_COMMAND_ID --json
 ```
 
@@ -42,7 +42,7 @@ not an older fallback, a reuse chain, or latest-input lookup. This is
 whole-group reuse, not per-output repair. The workspace requires the `lf/2`
 `workflow-reuse:1` semantic, with no implicit migration.
 
-Use `flow inspect --workspace ... --intent COMMAND_ID --json` for source-free
+Use `rflow inspect --workspace ... --intent COMMAND_ID --json` for source-free
 inspection. A reused task cannot be captured as a new worker materialization;
 its original execution remains the producer. Quality checks, publication and
 repair retain their separate authority.

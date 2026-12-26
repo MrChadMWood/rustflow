@@ -12,7 +12,7 @@ file/v1 outputs in its existing finite `all_success`, opaque/noncacheable subset
 The ordinary authoring path is:
 
 ```python
-from flow_sdk import DAG, ManagedInputFile, TaskContext, task
+from rflow import DAG, ManagedInputFile, TaskContext, task
 
 @task(codec="file", max_bytes=1_048_576)
 def produce(*, context: TaskContext):

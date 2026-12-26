@@ -230,7 +230,7 @@ def execute_task(channel, binding, task):
     exec(
         compile(
             code["source_utf8"],
-            "builtin:rustflow_worker/task.py",
+            "builtin:rflow/_worker/task.py",
             "exec",
             dont_inherit=True,
         ),

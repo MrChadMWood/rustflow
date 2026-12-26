@@ -255,7 +255,7 @@ pub(crate) fn admit_permitted(
     };
     let spawn = object!({"argv":["/fixture/python","-I","-S","-c","@rustflow:python-worker/1"],
         "cwd":store.root.sqlite_path().unwrap().parent().unwrap().to_str().unwrap(),"environment":{},
-        "bootstrap":{"interpreter_digest":digest,"source_digest":identity::blob_digest(include_bytes!("../../../python/rustflow_worker/bootstrap.py")),
+        "bootstrap":{"interpreter_digest":digest,"source_digest":identity::blob_digest(include_bytes!("../../../python/rflow/_worker/bootstrap.py")),
             "binding":{"channel_id":binding.channel_id,"incarnation":binding.incarnation,"owner_generation":binding.owner_generation.to_string(),
                 "run_id":binding.run_id,"attempt_id":binding.attempt_id,"segment_id":binding.segment_id,"task_path":binding.task_path},"profile_id":p.profile_id}});
     let admitted = store

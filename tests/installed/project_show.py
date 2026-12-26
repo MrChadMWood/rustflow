@@ -1,8 +1,8 @@
 """Show a project's flows and effective configuration, from an exact installed wheel.
 
 A fresh venv installs only the wheel. The journey writes a project with two
-Python flows and one YAML flow and checks, with `flow project show` and
-`flow project flows`, offline and without a backend:
+Python flows and one YAML flow and checks, with `rflow project show` and
+`rflow project flows`, offline and without a backend:
 
 1. the three flows are discovered and named by their path (`etl.orders`,
    `report`) or their YAML `dag_id` (`summary`);
@@ -55,7 +55,7 @@ targets:
 # The last line equals the builtin default; case 3 removes it.
 EXPLICIT_DEFAULT = "flows: {on-missing: warn}\n"
 ORDERS = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 open({marker!r}, "w").write("the flow file ran")
 
@@ -71,7 +71,7 @@ def load(rows):
     return len(rows)
 """
 REPORT = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -115,7 +115,7 @@ def require(condition, message):
 
 
 def flow(env, cwd, *args, code=0):
-    result = subprocess.run(["flow", *map(str, args)], cwd=cwd, env=env,
+    result = subprocess.run(["rflow", *map(str, args)], cwd=cwd, env=env,
                             capture_output=True, text=True, check=False)
     require(result.returncode == code,
             f"flow {' '.join(map(str, args))}: exit {result.returncode}, expected {code}\n"
@@ -208,7 +208,7 @@ def journey(work, env):
             and names["summary"]["kind"] == "yaml"
             and names["summary"]["implementation"] == "flows/tasks.py",
             f"flow files: {listed['flows']}")
-    require(not marker.exists(), "flow project flows ran a flow file")
+    require(not marker.exists(), "rflow project flows ran a flow file")
 
     # 2: deterministic bytes, also from a subdirectory of the project.
     first = flow(env, project, "project", "show", "--json").stdout
@@ -219,7 +219,7 @@ def journey(work, env):
             f"document head: {document['schema']} {document['project']}")
     require(document["files"] == ["rflow_project.yml", "config/retention.yml"],
             f"files: {document['files']}")
-    require(not marker.exists(), "flow project show ran a flow file")
+    require(not marker.exists(), "rflow project show ran a flow file")
     settings = document["settings"]
     require(at(settings, "retention.runs.keep-for") == {
         "value": "90d", "origin": "explicit", "source": "config/retention.yml:2"},

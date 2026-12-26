@@ -20,7 +20,7 @@ import test_asset_authoring as asset_authoring
 import test_source_finalization_repeat as source_recovery
 from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
-from flow_sdk.authoring import _encode_keyed_rows
+from rflow.authoring import _encode_keyed_rows
 from test_environment_store import content_id
 
 
@@ -83,7 +83,7 @@ class DeclaredExpansion(files.FileWorkflow):
             rows = b'{"key":"z","inputs":{"chunk":{"tag":"text","value":"one"}}}\n{"key":"a","inputs":{"chunk":{"tag":"text","value":"two"}}}\n'
         expected = [] if not rows else ['one', 'two']
         source = '''from pathlib import Path
-from flow_sdk import DAG, task, TaskContext
+from rflow import DAG, task, TaskContext
 def mark(text):
     with Path(TASK_MARKER).open('a') as stream:
         stream.write(text+'\\n')
@@ -298,7 +298,7 @@ with DAG('declared') as workflow:
             def transform(source):
                 return (source.replace('from pathlib import Path', '''from pathlib import Path
 import json
-from flow_sdk.authoring import _encode_keyed_rows''')
+from rflow.authoring import _encode_keyed_rows''')
                     .replace('    output = context.output_file()', f'''    rows = json.loads(Path({str(discovery_path)!r}).read_text())
     data = _encode_keyed_rows(rows, input_names=['chunk'], max_bytes=4096)
     output = context.output_file()''', 1)
@@ -616,7 +616,7 @@ def zz_work(chunk):
         original = self.source
         # A small ordinary worker module fits this existing profile's 4096-byte
         # SOURCE archive budget. Do not raise it to include unrelated diagnostics.
-        module = '''from flow_sdk import task, TaskContext
+        module = '''from rflow import task, TaskContext
 @task(codec='file', max_bytes=4096)
 def rows(*, context: TaskContext):
     output = context.output_file()

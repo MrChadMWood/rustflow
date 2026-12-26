@@ -32,15 +32,15 @@ Definition/task admission. This is not physical data/version availability, a
 selected materialization, enforced read pinning or permission to reuse. Consumers
 remain opaque/noncacheable; historical producers are not task dependencies.
 
-`flow asset graph SOURCE_ID ...` publicly shows the authored pins and their native
+`rflow asset graph SOURCE_ID ...` publicly shows the authored pins and their native
 metadata verification at its stated cut, alongside static Definition footprints.
-`flow asset resolve EXACT_BINDING_ID ...` exposes existing declaration resolution
+`rflow asset resolve EXACT_BINDING_ID ...` exposes existing declaration resolution
 and strength labels without physical fetch, latest fallback, view evaluation or
 materialization selection. These operations work without authoring source/Python.
 
 ## Register a local exact alias explicitly
 
-Use the existing `flow asset declare-source REQUEST.json ... --intent ...` route:
+Use the existing `rflow asset declare-source REQUEST.json ... --intent ...` route:
 
 ```json
 {

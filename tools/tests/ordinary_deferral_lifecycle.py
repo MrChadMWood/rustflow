@@ -19,11 +19,11 @@ import time
 import unittest
 import zipfile
 
-from flow_sdk import local
+from rflow import local
 
 _WHEEL = os.environ.get("RF_DEFERRAL_WHEEL")
 _SITE = Path(local.__file__).absolute().parents[1]
-_ENGINE = _SITE / "flow_sdk/_bin/flow-local"
+_ENGINE = _SITE / "rflow/_bin/flow-local"
 _FORMAT = 106
 _CHECKPOINT = b'{"cursor":7,"poll":"pending"}'
 # A wake or retry is a fixed delay after the commit that records it. The
@@ -60,8 +60,8 @@ def wait_for(at):
 
 def console():
     if _WHEEL is not None:
-        return [Path(sys.prefix) / "bin/flow"]
-    return [sys.executable, "-IB", "-m", "flow_sdk._local_cli"]
+        return [Path(sys.prefix) / "bin/rflow"]
+    return [sys.executable, "-IB", "-m", "rflow._local_cli"]
 
 
 class Late(Exception):
@@ -620,7 +620,7 @@ producers:
         # A DAG without deferral is an ordinary scalar plan: it runs on the
         # execution engine, whose v2 store is a different format (D7).
         self.source.write_text(
-            "from flow_sdk.local import task\n"
+            "from rflow.local import task\n"
             "@task\ndef plain(): return False\n"
             "@task(inputs={'value': 'plain'})\ndef downstream(value):\n"
             "    assert value is False\n    return None\n"
@@ -690,7 +690,7 @@ producers:
     @rearmed
     def test_missing_worker_refuses_execution_but_inspect_is_passive(self):
         self.author()
-        worker = _SITE / "flow_sdk/_local_deferral_worker.py"
+        worker = _SITE / "rflow/_local_deferral_worker.py"
         hidden = worker.with_suffix(".hidden")
         first = self.incomplete(local.run, self.source, self.db, before=self.wake_due)
         before = self.authority()
@@ -812,7 +812,7 @@ producers:
             capture_output=True, check=False,
         )
         self.assertEqual((result.returncode, result.stdout), (2, b""))
-        worker = _SITE / "flow_sdk/_local_deferral_worker.py"
+        worker = _SITE / "rflow/_local_deferral_worker.py"
         # Keep the identical byte count so this must check content, not size.
         with replaced(worker, b"#" + worker.read_bytes()[1:]):
             with self.assertRaises(local.LocalCommandError):
@@ -852,7 +852,7 @@ def sha256(path):
 
 
 def verify_installed_wheel(wheel):
-    dist = distribution("rustflow-local-preview")
+    dist = distribution("rflow")
     provenance = dist.read_text("local-preview-source.json")
     prov = json.loads(provenance)
     commit = prov["commit"]
@@ -865,8 +865,8 @@ def verify_installed_wheel(wheel):
     if release:
         version = f"{release[1]}a{release[2]}"
         expected_archive = release[0]
-    tag = f"cp3{sys.version_info.minor}-none-manylinux_2_28_{platform.machine()}"
-    info = f"rustflow_local_preview-{version}.dist-info"
+    tag = f"py3-none-manylinux_2_28_{platform.machine()}"
+    info = f"rflow-{version}.dist-info"
     direct = json.loads(dist.read_text("direct_url.json"))
     expected_hash = direct["archive_info"]["hashes"]["sha256"]
     if (not wheel.is_absolute() or sha256(wheel) != expected_hash
@@ -874,17 +874,17 @@ def verify_installed_wheel(wheel):
              or prov["profile"] != "dist" or "kind" in prov
              or prov["source_archive"] != expected_archive
              or prov["wheel_tag"] != tag or dist.version != version
-             or wheel.name != f"rustflow_local_preview-{version}-{tag}.whl"):
+             or wheel.name != f"rflow-{version}-{tag}.whl"):
         raise AssertionError("expected an exact pip-installed stock wheel")
     with zipfile.ZipFile(wheel) as archive:
         if (archive.read(f"{info}/local-preview-source.json") != provenance.encode()
                 or f"Tag: {tag}\n" not in archive.read(f"{info}/WHEEL").decode()):
             raise AssertionError("wheel provenance, tag or membership mismatch")
         payload = {name for name in archive.namelist() if not name.startswith(info + "/")}
-        native = "flow_sdk/_bin/flow-local"
+        native = "rflow/_bin/flow-local"
         if ({name for name in payload if "/_bin/" in name} != {native}
-                or "flow_sdk/_local_deferral_worker.py" not in payload
-                or "flow_sdk/_local_deferral_package.py" in payload):
+                or "rflow/_local_deferral_worker.py" not in payload
+                or "rflow/_local_deferral_package.py" in payload):
             raise AssertionError("expected one native engine and the stock checkpoint worker")
         for name in payload:
             mode = 0o755 if name == native else 0o644
@@ -901,7 +901,7 @@ def verify_package():
     venv = Path(sys.prefix)
     repo = Path(__file__).resolve().parents[2]
     if (not _SITE.is_relative_to(venv)
-            or Path(local.__file__).parent != _SITE / "flow_sdk"
+            or Path(local.__file__).parent != _SITE / "rflow"
             or venv.is_relative_to(repo) or Path.cwd().is_relative_to(repo)
             or not sys.flags.isolated or not sys.dont_write_bytecode):
         raise AssertionError("run in the test venv with -IB from outside the checkout")

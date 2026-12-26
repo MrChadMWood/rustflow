@@ -39,7 +39,7 @@ without `--plan`:
 The recorder runs dependency policy, fmt/Clippy, workspace Rust, builder, workflow,
 context, file output, file DATA, public SOURCE/identity and full developer/reference
 checks in a fresh offline nonincremental target. It requires named native evidence
-packets, zero skips/ignored/filtered/failures, archived `flow`, trusted_builder,
+packets, zero skips/ignored/filtered/failures, archived `rflow`, trusted_builder,
 task_context and python_workflow binaries, and unchanged clean source/HEAD. Exact
 source/lock/toolchain/profile/dirty-state bindings and the scoped review are kept.
 The create-only task output is:

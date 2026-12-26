@@ -158,7 +158,7 @@ class PassiveArchives(unittest.TestCase):
 
     def test_control_predecessor_at_each_admission_cut(self):
         source = self.directory / "control.py"
-        source.write_text("""from flow_sdk import DAG, task
+        source.write_text("""from rflow import DAG, task
 @task
 def produce():
     return 7
@@ -264,7 +264,7 @@ with DAG('control') as workflow:
 
     def test_application_values_are_not_registered_record_references(self):
         source = self.directory / "data-workflow.py"
-        source.write_text("""from flow_sdk import DAG, task
+        source.write_text("""from rflow import DAG, task
 @task
 def produce():
     return {'record_id': 'definition:sha256:' + 'f' * 64,
@@ -359,7 +359,7 @@ with DAG('data') as workflow:
             directory.mkdir()
             source = directory / "workflow.py"
             source.write_text(
-                "from flow_sdk import DAG, task\n"
+                "from rflow import DAG, task\n"
                 "@task\ndef produce():\n    return '<script>alert(1)</script>'\n"
                 "@task\ndef consume(value):\n    "
                 + (
@@ -634,7 +634,7 @@ with DAG('data') as workflow:
 
     def test_file_payload_capture_and_missing_selected_payload(self):
         source = self.directory / "workflow.py"
-        source.write_text("""from flow_sdk import DAG,task,Output,TaskContext,ABSENT
+        source.write_text("""from rflow import DAG,task,Output,TaskContext,ABSENT
 @task(outputs={'data':Output(codec='file'),'optional':Output(optional=True)},max_bytes=1024)
 def produce(*,context:TaskContext):
     with context.output_file('data').open() as stream:
@@ -723,7 +723,7 @@ with DAG('files') as workflow:
             directory = self.directory / str(size)
             directory.mkdir()
             source = directory / "workflow.py"
-            source.write_text(f"""from flow_sdk import DAG,task,Output,TaskContext
+            source.write_text(f"""from rflow import DAG,task,Output,TaskContext
 @task(outputs={{'data':Output(codec='file')}},max_bytes={size})
 def produce(*,context:TaskContext):
     with context.output_file('data').open() as stream:

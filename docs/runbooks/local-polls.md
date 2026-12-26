@@ -5,7 +5,7 @@ Poll sealed orders snapshots, repair a missing landing and schedule polls. Insta
 
 ## Poll a sealed orders snapshot
 
-For the `sample-orders-v1` source, `flow capture poll` reads a typed snapshot
+For the `sample-orders-v1` source, `rflow capture poll` reads a typed snapshot
 and derives the cursor, window, schema and batch from that file. An orders
 exporter can provide sealed snapshots like this one:
 
@@ -23,8 +23,8 @@ The first window starts at zero. The lower bound is exclusive, and the upper
 bound must match `sealed_through`.
 
 ```sh
-flow capture init ./orders-polls
-flow capture poll ./orders-polls sample-orders-v1 \
+rflow capture init ./orders-polls
+rflow capture poll ./orders-polls sample-orders-v1 \
   --snapshot orders-1.json --snapshot-sha256 "$orders_1_digest" \
   --expect-revision 0 --after 0 --through 1
 ```
@@ -63,7 +63,7 @@ containing the exact accepted JSON array of changes, such as a backup made
 with `capture fetch`:
 
 ```sh
-flow capture repair-landing ./orders-polls sample-orders-v1 \
+rflow capture repair-landing ./orders-polls sample-orders-v1 \
   --revision "$revision" --commit "$commit" --materialization "$materialization" \
   --file ./landing-backup.json
 ```
@@ -85,7 +85,7 @@ separately after all needed bytes are present.
 ### Schedule one typed empty orders poll
 
 Use the existing capture workspace and the `namespace` and `incarnation`
-returned by `flow capture init`. The example below schedules the empty
+returned by `rflow capture init`. The example below schedules the empty
 successor `(1, 2]` at UTC midnight on one civil day. Set `workspace` and
 `snapshot` to absolute paths, `snapshot_sha256` to the exporter's exact
 digest, and `day` to the chosen UTC date as days since 1970-01-01. Supply
@@ -137,8 +137,8 @@ with (root / "daily-empty.json").open("x") as profile:
     }, profile)
 PY
 )
-flow schedule provision-empty "$workspace/daily-empty.json"
-flow schedule wake-once "$workspace/daily-empty.json"
+rflow schedule provision-empty "$workspace/daily-empty.json"
+rflow schedule wake-once "$workspace/daily-empty.json"
 ```
 
 `provision-empty` registers the exact occurrence and its catalog cut together.
@@ -152,7 +152,7 @@ profiles with both pins and no `request_key` still work with `wake-once` and
 `wake-once` validates the sealed snapshot and rejects a window containing
 new rows. On fresh admission it completes the capture, returning
 `capture_receipt`. Earlier nonempty batches remain pending. After an uncertain
-wake, use `flow schedule resolve "$workspace/daily-empty.json"`. It can return
+wake, use `rflow schedule resolve "$workspace/daily-empty.json"`. It can return
 the original receipt after the snapshot file is gone. An admission without a
 receipt does not grant permission to run the poll again.
 
@@ -171,14 +171,14 @@ A refused admission names its reason: `DAILY_OPERATOR_ADMISSION_STALE`,
 admitted nothing. Do not work around them by retrying under another request;
 `_CONFLICT` can mean an earlier call already admitted the occurrence, so
 resolve it. Only `DAILY_OPERATOR_ADMISSION_UNCONFIRMED` (a storage or
-integrity failure) leaves the outcome unknown: stop and run `flow schedule
+integrity failure) leaves the outcome unknown: stop and run `rflow schedule
 resolve` on the original profile, never `wake-once` again. See the
 repository's `docs/development/trigger-launch-binding.md` for the full list.
 
 ### Schedule one nonempty orders batch
 
 Use the same owner-private profile and a workspace created by
-`flow capture init`. Choose a distinct trigger and handoff directory for each
+`rflow capture init`. Choose a distinct trigger and handoff directory for each
 exact occurrence. Replace `empty_orders` with `batch_orders`, retaining
 `request_key`, snapshot, checkpoint, sequence bounds, and schema version. Add
 `member: {"sha256": "sha256:<landing digest>", "bytes": <landing byte count>}`.
@@ -201,14 +201,14 @@ snapshot and landing are bounded to 4 KiB. Set the initial window's
 `expected_revision` and `after` to zero.
 
 ```sh
-flow schedule provision-batch "$workspace/daily-batch.json"
-flow schedule wake-once "$workspace/daily-batch.json"
-flow schedule resolve "$workspace/daily-batch.json"
+rflow schedule provision-batch "$workspace/daily-batch.json"
+rflow schedule wake-once "$workspace/daily-batch.json"
+rflow schedule resolve "$workspace/daily-batch.json"
 ```
 
 Provisioning registers only metadata. A fresh wake verifies the exact export,
 schema, and member, then accepts the batch into the workspace's
-`cas` directory. `flow capture pending` and `flow capture fetch` use the same
+`cas` directory. `rflow capture pending` and `rflow capture fetch` use the same
 exact batch and materialization IDs. A separately provisioned later empty
 occurrence uses the batch's successor checkpoint and leaves that batch
 pending. Resolution uses retained metadata and can return the original

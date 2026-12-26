@@ -8,7 +8,7 @@ description, owners and tags beside one declared without them; a second
 scratch deployment in another directory runs the fan-in workflow once. The
 journey checks that:
 
-- `flow catalog openlineage-engine` exports each run and the whole
+- `rflow catalog openlineage-engine` exports each run and the whole
   deployment, skips nothing, and every event, and every run, job and
   dataset facet in it, validates against the pinned official OpenLineage
   2-0-2 `RunEvent`, `ParentRunFacet` 1-1-0, `ErrorMessageRunFacet` 1-0-1,
@@ -29,7 +29,7 @@ journey checks that:
 - by default the `FAIL` event's `errorMessage` and the static catalog's
   attempt `error` carry only the failure class; with `--failure-messages` they
   carry the redacted message, cut to 1,024 bytes with ` [truncated]`;
-- `flow inspect` still shows the message;
+- `rflow inspect` still shows the message;
 - the described asset's one declared `DatasetEvent`, named by its key in the
   job namespace, whose `documentation`, `ownership` and `tags` facets
   validate against the pinned `DocumentationDatasetFacet` 1-1-0,
@@ -98,7 +98,7 @@ PRODUCER = re.compile(r"urn:rustflow:flow-engine:[0-9]+\.[0-9]+\.[0-9]+\S*")
 SSN = "{'ssn': '123-45-6789'}"
 LONG = "load_quarterly_customer_revenue_into_finance_warehouse"
 FAN_IN = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -125,7 +125,7 @@ def build_sales_summary(customers, orders, products):
 CUSTOMERS = """\
 \"\"\"Customer dimension.\"\"\"
 from typing import Annotated
-from flow_sdk.local import AssetView, Uses, asset, task
+from rflow.local import AssetView, Uses, asset, task
 
 customers = asset("dw:dim_customer", roles={"key": "customer_id", "valid_from": "valid_from"})
 
@@ -142,7 +142,7 @@ def load(rows, target: Annotated[AssetView, Uses(match="key", order="valid_from"
     return rows
 """
 DESCRIPTIVE = f"""\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -156,7 +156,7 @@ def {LONG}(rows):
 """
 
 DESCRIBED = """\
-from flow_sdk.local import AssetView, asset, task
+from rflow.local import AssetView, asset, task
 
 orders = asset("dw:orders", roles={"key": "order_id"}, description="One row per order.",
                owners=["team:sales", {"name": "user:jdoe", "type": "MAINTAINER"}],
@@ -177,7 +177,7 @@ def require(condition, message):
 
 
 def flow(env, cwd, *args, code=0):
-    result = subprocess.run(["flow", *map(str, args)], cwd=cwd, env=env,
+    result = subprocess.run(["rflow", *map(str, args)], cwd=cwd, env=env,
                             capture_output=True, text=True, check=False)
     require(result.returncode == code,
             f"flow {' '.join(map(str, args))}: exit {result.returncode}, expected {code}\n"
@@ -579,7 +579,7 @@ def journey(work, env):
 
     # The deployment itself still shows the message to its operator.
     inspected = flow(env, work, "inspect", "--run-id", "descriptive", "--attempts", "--db", "runs.sqlite")
-    require(SSN in inspected, "flow inspect shows the failure message")
+    require(SSN in inspected, "rflow inspect shows the failure message")
 
 
 def main():

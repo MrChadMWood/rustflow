@@ -1033,7 +1033,7 @@ struct DailyRoot {
 fn daily_command(action: &str, profile: &Path) -> Command {
     let python = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_DAILY_PYTHON").unwrap());
     let mut cmd = command_as(&python, profile.parent().unwrap(), Some(OPERATOR));
-    cmd.args(["-I", "-m", "flow_sdk._local_cli", "schedule", action])
+    cmd.args(["-I", "-m", "rflow._local_cli", "schedule", action])
         .arg(profile);
     cmd
 }
@@ -1073,7 +1073,7 @@ impl DailyFixture {
         } else {
             "@task"
         };
-        let source = r#"from flow_sdk.local import task
+        let source = r#"from rflow.local import task
 
 DECORATOR
 def validate():
@@ -2402,13 +2402,7 @@ fn check_pair_with_policy(
                 let generation = held["hold"]["generation"].to_string();
                 let reconciled = json_reply(
                     command_as(&python, &daily.workspace, Some(OPERATOR))
-                        .args([
-                            "-I",
-                            "-m",
-                            "flow_sdk._local_cli",
-                            "recovery",
-                            "reconcile-once",
-                        ])
+                        .args(["-I", "-m", "rflow._local_cli", "recovery", "reconcile-once"])
                         .arg(&native)
                         .args([
                             deployment.namespace.as_str(),

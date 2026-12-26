@@ -40,7 +40,7 @@ def provision_reviewed_sdk(path):
     # The runtime independently pins the whole package before reading it as code.
     names = ("__init__", "_bundle", "_locations", "_manifest", "_native", "_prepared",
              "authoring", "blueprint", "client", "observations", "prepare")
-    modules = [f"flow_sdk/{name}.py" for name in names]
+    modules = [f"rflow/{name}.py" for name in names]
     contents = [
         subprocess.check_output(["git", "show", f"{REVIEW_CUT}:python/{module}"], cwd=ROOT)
         for module in modules
@@ -51,7 +51,7 @@ def provision_reviewed_sdk(path):
             {"path": module, "sha256": "sha256:" + sha256(raw).hexdigest(), "size_bytes": str(len(raw))}
             for module, raw in zip(modules, contents, strict=True)
         ],
-        "entrypoints": {"installed": "flow_sdk", "builder": "flow_sdk.authoring", "worker": "flow_sdk.authoring"},
+        "entrypoints": {"installed": "rflow", "builder": "rflow.authoring", "worker": "rflow.authoring"},
     }
     manifest["bundle_id"] = content_id("fingerprint", manifest)
     header = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
@@ -87,7 +87,7 @@ class NamedCodecDefinition(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="named-decoder-") as tmp:
             root = Path(tmp)
             workspace = root / "workspace"
-            self.call([binary / "flow", "init", "--workspace", workspace, "--profile", PROFILE,
+            self.call([binary / "rflow", "init", "--workspace", workspace, "--profile", PROFILE,
                        "--candidate-profile", "--intent", "command:r128:" + "a" * 32, "--json"])
             policy = self.call([binary / "examples/execution_policy", "describe-capture",
                                 workspace, PROFILE, "unused", "unused"])["record_id"]
@@ -192,9 +192,9 @@ class NamedCodecDefinition(unittest.TestCase):
                         self.assertEqual(sql.execute("SELECT count(*) FROM outcome_outbox").fetchone(), (1,))
 
             changed_sdk = root / "changed-sdk"
-            (changed_sdk / "flow_sdk").mkdir(parents=True)
-            codec = (installed / "flow_sdk/_local_object.py").read_bytes()
-            (changed_sdk / "flow_sdk/_local_object.py").write_bytes(codec + b"\n# changed\n")
+            (changed_sdk / "rflow").mkdir(parents=True)
+            codec = (installed / "rflow/_local_object.py").read_bytes()
+            (changed_sdk / "rflow/_local_object.py").write_bytes(codec + b"\n# changed\n")
             _, scratch = run_case("exact", sdk=changed_sdk, tag="changed-codec",
                                   error="NAMED_INSTALLED_CODEC_MISMATCH")
             self.assertFalse((scratch / "native.db").exists())
@@ -228,7 +228,7 @@ class NamedCodecDefinition(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="named-codec-") as tmp:
             path = Path(tmp)
             workspace = path / "workspace"
-            self.call([binary / "flow", "init", "--workspace", workspace, "--profile", PROFILE,
+            self.call([binary / "rflow", "init", "--workspace", workspace, "--profile", PROFILE,
                        "--candidate-profile", "--intent", "command:r128:" + "a" * 32, "--json"])
             capture_policy = self.call([binary / "examples/execution_policy", "describe-capture",
                                         workspace, PROFILE, "unused", "unused"])["record_id"]

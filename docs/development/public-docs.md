@@ -100,9 +100,9 @@ reviewers see reference changes in the diff that causes them:
 
 | Page | Source |
 | --- | --- |
-| `python-sdk.md` | `python/flow_sdk/local.py`: `__all__` grouped by purpose (`SDK_GROUPS` in `tools/public_docs.py`), other public definitions, signatures and docstrings, read without importing the module |
-| `cli/index.md` and one `cli/COMMAND.md` per top-level command | `build_parser()` and `DELEGATED` in `python/flow_sdk/_local_cli.py`, the parsers it delegates to, and `recovery-help.txt` for the native `flow recovery`, as exact `--help` text; grouped by `CLI_GROUPS` |
-| `limits.md` | the native limits block in `python/flow_sdk/local.py`, with meanings from `LIMIT_MEANINGS` in `tools/public_docs.py` |
+| `python-sdk.md` | `python/rflow/local.py`: `__all__` grouped by purpose (`SDK_GROUPS` in `tools/public_docs.py`), other public definitions, signatures and docstrings, read without importing the module |
+| `cli/index.md` and one `cli/COMMAND.md` per top-level command | `build_parser()` and `DELEGATED` in `python/rflow/_local_cli.py`, the parsers it delegates to, and `recovery-help.txt` for the native `rflow recovery`, as exact `--help` text; grouped by `CLI_GROUPS` |
+| `limits.md` | the native limits block in `python/rflow/local.py`, with meanings from `LIMIT_MEANINGS` in `tools/public_docs.py` |
 | `diagnostics.md` | `docs/reference/refusals.tsv` |
 
 `refusals.tsv` and `recovery-help.txt` are written from the native tables by
@@ -110,7 +110,7 @@ flow-cli tests, which fail when the committed copy is stale. Rewrite them with:
 
 ```sh
 RUSTFLOW_WRITE_GENERATED=1 cargo test --locked -p flow-cli --bin flow-local \
-  --bin flow -- refusal_ledger native_recovery_help
+  --bin rflow -- refusal_ledger native_recovery_help
 ```
 
 Change the source, never the page, then regenerate:
@@ -130,7 +130,7 @@ minor versions; the tools environment is Python 3.13, so install
 phase, must be described in `tools/public_docs.py` before the page
 generates. A new top-level command or SDK export without a group appears
 under "Other commands" or "Other exported names" until it is added to
-`CLI_GROUPS` or `SDK_GROUPS`. A public `flow_sdk.local` definition without a
+`CLI_GROUPS` or `SDK_GROUPS`. A public `rflow.local` definition without a
 docstring is refused; for a constant, put the docstring in a string literal
 right after the assignment. Docstrings are prose: a paragraph of `>>>`
 examples, or one indented under the paragraph before it, renders as a code
@@ -156,7 +156,7 @@ its reason; prefer fixing the source.
 
 `python3 -B tools/public_docs.py check-literals` applies the same terms to the
 messages users read: the string literals and docstrings under
-`python/flow_sdk` and `crates/flow-cli/src`. Tests, fixtures, byte strings,
+`python/rflow` and `crates/flow-cli/src`. Tests, fixtures, byte strings,
 values without spaces (protocol values), Rust `.expect()` panics and lint
 `reason =` strings are skipped. `LITERAL_ALLOWED` lists the few literals that
 keep a term, each with its reason (a format marker matched by stored data, or

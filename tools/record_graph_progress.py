@@ -704,9 +704,9 @@ def main():
                      ['cargo','test','--workspace','--all-targets','--locked','--offline'],
                      ['cargo','fmt','--all','--','--check'],
                      ['cargo','clippy','--workspace','--all-targets','--locked','--offline','--','-D','warnings'],
-                     [str(ROOT/'.venv-quality/bin/ruff'),'format','--check','python/flow_sdk','python/rustflow_worker/values.py',
+                     [str(ROOT/'.venv-quality/bin/ruff'),'format','--check','python/rflow','python/rflow/_worker/values.py',
                       'tools/tests/test_prepared_native.py','tools/native_extension_fixture.py','tools/tests/test_prepared_projects.py'],
-                     [str(ROOT/'.venv-quality/bin/ruff'),'check','python/flow_sdk','python/rustflow_worker/values.py',
+                     [str(ROOT/'.venv-quality/bin/ruff'),'check','python/rflow','python/rflow/_worker/values.py',
                       'tools/tests/test_prepared_native.py','tools/native_extension_fixture.py','tools/tests/test_prepared_projects.py'],
                      [str(ROOT/'.venv-quality/bin/mypy'),'--config-file','mypy.ini']]
     if args.typed_frontier:
@@ -777,17 +777,17 @@ def main():
                      ['cargo', 'test', '-p', 'flow-runtime', '--all-targets', '--locked', '--offline'],
                      ['cargo', 'fmt', '--all', '--', '--check'],
                      ['cargo', 'clippy', '--workspace', '--all-targets', '--locked', '--offline', '--', '-D', 'warnings'],
-                     [str(ROOT / '.venv-quality/bin/ruff'), 'format', '--check', 'python/rustflow_worker/builder.py',
+                     [str(ROOT / '.venv-quality/bin/ruff'), 'format', '--check', 'python/rflow/_worker/builder.py',
                       'tools/tests/test_builder_candidate_preflight.py', 'tools/tests/test_builder_rejection_recovery.py'],
-                     [str(ROOT / '.venv-quality/bin/ruff'), 'check', 'python/rustflow_worker/builder.py',
+                     [str(ROOT / '.venv-quality/bin/ruff'), 'check', 'python/rflow/_worker/builder.py',
                       'tools/tests/test_builder_candidate_preflight.py', 'tools/tests/test_builder_rejection_recovery.py'],
                      [str(ROOT / '.venv-quality/bin/mypy'), '--config-file', 'mypy.ini']]
         if args.candidate_slot:
             commands += [[sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tools/tests', '-p', name, '-v']
                          for name in ('test_builder_candidate_preflight.py', 'test_sdk_handle.py',
                                       'test_secret_worker.py', 'test_trusted_python_results.py')]
-            commands += [[str(ROOT / '.venv-quality/bin/ruff'), 'format', '--check', 'python/rustflow_worker/sdk_handle.py', 'tools/tests/test_candidate_slot.py'],
-                         [str(ROOT / '.venv-quality/bin/ruff'), 'check', 'python/rustflow_worker/sdk_handle.py', 'tools/tests/test_candidate_slot.py']]
+            commands += [[str(ROOT / '.venv-quality/bin/ruff'), 'format', '--check', 'python/rflow/_worker/sdk_handle.py', 'tools/tests/test_candidate_slot.py'],
+                         [str(ROOT / '.venv-quality/bin/ruff'), 'check', 'python/rflow/_worker/sdk_handle.py', 'tools/tests/test_candidate_slot.py']]
     if args.authoring_budget:
         commands += [[sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tools/tests', '-p', name, '-v']
                      for name in ('test_declaration_atomicity.py', 'test_authoring_provenance.py',
@@ -809,10 +809,10 @@ def main():
                      ['cargo', 'test', '-p', 'flow-runtime', '--all-targets', '--locked', '--offline'],
                      ['cargo', 'fmt', '--all', '--', '--check'],
                      ['cargo', 'clippy', '--workspace', '--all-targets', '--locked', '--offline', '--', '-D', 'warnings'],
-                     [str(ROOT / '.venv-quality/bin/ruff'), 'format', '--check', 'python/flow_sdk/authoring.py',
-                      'python/flow_sdk/_locations.py', 'python/rustflow_worker/builder.py', 'tools/tests/test_authoring_budget.py'],
-                     [str(ROOT / '.venv-quality/bin/ruff'), 'check', 'python/flow_sdk/authoring.py',
-                      'python/flow_sdk/_locations.py', 'python/rustflow_worker/builder.py', 'tools/tests/test_authoring_budget.py'],
+                     [str(ROOT / '.venv-quality/bin/ruff'), 'format', '--check', 'python/rflow/authoring.py',
+                      'python/rflow/_locations.py', 'python/rflow/_worker/builder.py', 'tools/tests/test_authoring_budget.py'],
+                     [str(ROOT / '.venv-quality/bin/ruff'), 'check', 'python/rflow/authoring.py',
+                      'python/rflow/_locations.py', 'python/rflow/_worker/builder.py', 'tools/tests/test_authoring_budget.py'],
                      [str(ROOT / '.venv-quality/bin/mypy'), '--config-file', 'mypy.ini']]
     if args.verification_cost:
         # Only native image/builder/worker and its prepared/sealed SDK consumers
@@ -930,7 +930,7 @@ def main():
                      [str(ROOT / '.venv-quality/bin/ruff'), 'check'],
                      [str(ROOT / '.venv-quality/bin/mypy'), '--config-file', 'mypy.ini']]
     if args.native_checks:
-        commands += [['cargo','build','--release','--locked','--offline','-p','flow-cli','--bin','flow']]
+        commands += [['cargo','build','--release','--locked','--offline','-p','flow-cli','--bin', 'rflow']]
         commands += [[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p',name,'-v']
                      for name in ('test_asset_registry.py','test_import_contracts.py','test_identity_cli.py',
                                   'test_store_cli.py','test_storage_format_layers.py','test_storage_populated_history.py')]
@@ -1174,9 +1174,9 @@ def main():
             row['elapsed_seconds']=time.monotonic()-started
             (temporary/f'{len(rows):02d}-completed-command.json').write_text(json.dumps(row,indent=2)+'\n')
             rows.append(row);print(json.dumps(dict(argv=command,exit_code=row['exit_code'])),flush=True)
-        artifact_paths=[('flow',build_root/'debug/flow'),('trusted_builder',build_root/'debug/examples/trusted_builder'),('execution_policy',build_root/'debug/examples/execution_policy'),('flow-release',build_root/'release/flow')]
+        artifact_paths=[('flow',build_root/'debug/rflow'),('trusted_builder',build_root/'debug/examples/trusted_builder'),('execution_policy',build_root/'debug/examples/execution_policy'),('flow-release',build_root/'release/rflow')]
         if args.task_failure_diagnostics:
-            artifact_paths = [('flow', build_root/'debug/flow'), ('flow-release', build_root/'release/flow'),
+            artifact_paths = [('flow', build_root/'debug/rflow'), ('flow-release', build_root/'release/rflow'),
                               ('trusted_builder', build_root/'debug/examples/trusted_builder'),
                               ('execution_policy', build_root/'debug/examples/execution_policy'),
                               ('gated_command', build_root/'debug/examples/gated_command'),
@@ -1184,7 +1184,7 @@ def main():
                               ('python_workflow', build_root/'debug/examples/python_workflow'),
                               ('alias_prefix', build_root/'debug/examples/alias_prefix')]
         if args.ordinary_external_operations or args.provider_frontend_mechanism:
-            artifact_paths = [('flow', build_root/'debug/flow'), ('flow-release', build_root/'release/flow'),
+            artifact_paths = [('flow', build_root/'debug/rflow'), ('flow-release', build_root/'release/rflow'),
                               ('trusted_builder', build_root/'debug/examples/trusted_builder'),
                               ('execution_policy', build_root/'debug/examples/execution_policy'),
                               ('gated_command', build_root/'debug/examples/gated_command'),
@@ -1192,7 +1192,7 @@ def main():
         if args.sdk_bundle:
             artifact_paths.append(('sdk_bundle_probe',build_root/'debug/examples/sdk_bundle'))
         if args.verification_cost or args.authoring_budget or args.candidate_overflow or args.candidate_slot:
-            artifact_paths = [('flow', build_root/'debug/flow'), ('flow-release', build_root/'release/flow'),
+            artifact_paths = [('flow', build_root/'debug/rflow'), ('flow-release', build_root/'release/rflow'),
                               ('trusted_builder', build_root/'debug/examples/trusted_builder'),
                               ('gated_command', build_root/'debug/examples/gated_command'),
                               ('python_bootstrap', build_root/'debug/examples/python_bootstrap'),
@@ -1206,7 +1206,7 @@ def main():
                 if args.candidate_overflow:
                     artifact_paths = [(name, path) for name, path in artifact_paths if name != 'sdk_bundle_probe']
         if args.construction_members:
-            artifact_paths = [('flow',build_root/'debug/flow'),('flow-release',build_root/'release/flow'),
+            artifact_paths = [('flow',build_root/'debug/rflow'),('flow-release',build_root/'release/rflow'),
                               ('trusted_builder',build_root/'debug/examples/trusted_builder'),
                               ('gated_command',build_root/'debug/examples/gated_command'),
                               ('python_bootstrap',build_root/'debug/examples/python_bootstrap'),
@@ -1217,10 +1217,10 @@ def main():
                               ('asset_materialization_api',build_root/'debug/examples/asset_materialization_api'),
                               ('partition_admission_api-release',build_root/'release/examples/partition_admission_api'),
                               ('qualification',build_root/'debug/examples/qualification'),
-                              ('unreviewed-flow',ROOT/'target/unverified-sqlite/debug/flow'),
+                              ('unreviewed-flow',ROOT/'target/unverified-sqlite/debug/rflow'),
                               ('unreviewed-qualification',ROOT/'target/unverified-sqlite/debug/examples/qualification')]
         if args.store_phases:
-            artifact_paths=[('flow',build_root/'debug/flow'),('flow-release',build_root/'release/flow'),
+            artifact_paths=[('flow',build_root/'debug/rflow'),('flow-release',build_root/'release/rflow'),
                             ('qualification',build_root/'debug/examples/qualification'),
                             ('source_capture',build_root/'debug/examples/source_capture'),('plan_context',build_root/'debug/examples/plan_context'),
                             ('managed_blob',build_root/'debug/examples/managed_blob'),('managed_output',build_root/'debug/examples/managed_output'),
@@ -1228,10 +1228,10 @@ def main():
                             ('execution_policy',build_root/'debug/examples/execution_policy'),('python_workflow',build_root/'debug/examples/python_workflow'),
                             ('publication_api',build_root/'debug/examples/publication_api'),
                             ('asset_materialization_api',build_root/'debug/examples/asset_materialization_api'),
-                            ('unreviewed-flow',ROOT/'target/unverified-sqlite/debug/flow'),
+                            ('unreviewed-flow',ROOT/'target/unverified-sqlite/debug/rflow'),
                             ('unreviewed-qualification',ROOT/'target/unverified-sqlite/debug/examples/qualification')]
         if args.typed_frontier or args.frontier_scaling:
-            artifact_paths=[('flow',build_root/'debug/flow'),('flow-release',build_root/'release/flow'),
+            artifact_paths=[('flow',build_root/'debug/rflow'),('flow-release',build_root/'release/rflow'),
                             ('trusted_builder',build_root/'debug/examples/trusted_builder'),
                             ('task_context',build_root/'debug/examples/task_context'),
                             ('execution_policy',build_root/'debug/examples/execution_policy'),
@@ -1240,13 +1240,13 @@ def main():
                             ('python_workflow',build_root/'debug/examples/python_workflow'),
                              ('partition_admission_api-release',build_root/'release/examples/partition_admission_api')]
         if args.prepared_native:
-            artifact_paths=[('flow',build_root/'debug/flow'),('flow-release',build_root/'release/flow'),
+            artifact_paths=[('flow',build_root/'debug/rflow'),('flow-release',build_root/'release/rflow'),
                             ('trusted_builder',build_root/'debug/examples/trusted_builder'),('task_context',build_root/'debug/examples/task_context'),
                             ('execution_policy',build_root/'debug/examples/execution_policy'),('gated_command',build_root/'debug/examples/gated_command'),
                             ('python_bootstrap',build_root/'debug/examples/python_bootstrap'),('python_workflow',build_root/'debug/examples/python_workflow'),
                             ('sdk_bundle',build_root/'debug/examples/sdk_bundle'),('source_capture',build_root/'debug/examples/source_capture'),
                             ('plan_context',build_root/'debug/examples/plan_context'),('environment_registry',build_root/'debug/examples/environment_registry'),
-                            ('qualification',build_root/'debug/examples/qualification'),('unreviewed-flow',ROOT/'target/unverified-sqlite/debug/flow'),
+                            ('qualification',build_root/'debug/examples/qualification'),('unreviewed-flow',ROOT/'target/unverified-sqlite/debug/rflow'),
                             ('unreviewed-qualification',ROOT/'target/unverified-sqlite/debug/examples/qualification')]
         if args.rf_a02_closure:
             artifact_paths += [('python_workflow-release',build_root/'release/examples/python_workflow'),
@@ -1254,7 +1254,7 @@ def main():
         if args.frontier_scaling:
             artifact_paths.append(('python_workflow-release',build_root/'release/examples/python_workflow'))
         if args.algorithm_tradeoffs:
-            artifact_paths=[('flow',build_root/'debug/flow'),('flow-release',build_root/'release/flow'),
+            artifact_paths=[('flow',build_root/'debug/rflow'),('flow-release',build_root/'release/rflow'),
                             ('publication_api',build_root/'debug/examples/publication_api'),
                             ('asset_materialization_api',build_root/'debug/examples/asset_materialization_api'),
                             ('qualification',build_root/'debug/examples/qualification'),
@@ -1815,7 +1815,7 @@ def main():
     manifests=[dict(path=name,sha256=sha(out/name),size_bytes=(out/name).stat().st_size) for name in ('source-manifest.json','observations.json')]
     errors.extend(error for item in native_inputs if (error := item.drift_error()))
     passed=not errors and all(row['exit_code']==0 for row in rows)
-    receipt=dict(task_id='LF-T011',scope='DIRTY_SOURCE_NATIVE_GRAPH_PROGRESS',checks_passed=passed,slice_complete=False,whole_Q07_qualified=False,executed_at=datetime.now(timezone.utc).isoformat(),source_revision=revision,source_sha256=hashlib.sha256(json.dumps(source,sort_keys=True).encode()).hexdigest(),source_files=len(source),index_sha256=index,toolchain=toolchain,python=sys.version,platform=platform.platform(),raw=raw,binaries=artifacts,authoring_source_bytes=(ROOT/'python/flow_sdk/authoring.py').stat().st_size,sdk_transport='SEALED_BUNDLE_V1',unchanged_control_frame_ceiling=16384,errors=errors,focused=args.focused,limitations=['Implementing-agent self-review only','One exploratory profile; full familiar graph/output/branch/provenance/parity/registry and release remain open'])
+    receipt=dict(task_id='LF-T011',scope='DIRTY_SOURCE_NATIVE_GRAPH_PROGRESS',checks_passed=passed,slice_complete=False,whole_Q07_qualified=False,executed_at=datetime.now(timezone.utc).isoformat(),source_revision=revision,source_sha256=hashlib.sha256(json.dumps(source,sort_keys=True).encode()).hexdigest(),source_files=len(source),index_sha256=index,toolchain=toolchain,python=sys.version,platform=platform.platform(),raw=raw,binaries=artifacts,authoring_source_bytes=(ROOT/'python/rflow/authoring.py').stat().st_size,sdk_transport='SEALED_BUNDLE_V1',unchanged_control_frame_ceiling=16384,errors=errors,focused=args.focused,limitations=['Implementing-agent self-review only','One exploratory profile; full familiar graph/output/branch/provenance/parity/registry and release remain open'])
     receipt.update(manifests=manifests,provenance=args.provenance,diagnostics=args.diagnostics,cycles=args.cycles,contracts=args.contracts,sequences=args.sequences,optional_outputs=args.optional_outputs,named_outputs=args.named_outputs,sdk_bundle=args.sdk_bundle,output_sets=args.output_sets)
     receipt['developer_suite_timeout_seconds']=args.developer_suite_timeout
     receipt.update(historical_replay=args.historical_replay,

@@ -12,7 +12,7 @@ _ARG = "--ordinary-deferral-fixture"
 
 def _worker(message, *args):
     return subprocess.run(
-        [sys.executable, "-B", "-m", "flow_sdk._local_worker", *args],
+        [sys.executable, "-B", "-m", "rflow._local_worker", *args],
         cwd=_SDK, input=json.dumps(message).encode(), capture_output=True,
     )
 
@@ -22,7 +22,7 @@ def _request(body):
         "version": 1,
         "task": "source",
         "inputs": {},
-        "source": f"from flow_sdk.local import task\n@task\ndef source():\n    {body}\n",
+        "source": f"from rflow.local import task\n@task\ndef source():\n    {body}\n",
     }
 
 

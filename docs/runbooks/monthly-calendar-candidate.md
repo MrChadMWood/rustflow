@@ -12,11 +12,11 @@ qualified support profile. Start with the prepared offline interpreter and
 candidate profile described in [the local quickstart](local-candidate-quickstart.md).
 No new service, scheduler, timezone package or vendor SDK is required.
 
-1. Initialize a **new** workspace with `flow init --monthly-calendar-windows
+1. Initialize a **new** workspace with `rflow init --monthly-calendar-windows
    --workspace WORKSPACE --profile PROFILE --candidate-profile --intent COMMAND_ID
    --json`. Do not amend an existing workspace's header. Keep its old reader and
    original data; in-place conversion is not implemented.
-2. Through `flow asset seal` / `flow asset register`, register the finite source
+2. Through `rflow asset seal` / `rflow asset register`, register the finite source
    and target `partition_space` records, their `partition_time_axis` bindings, and
    the explicit source-to-target `partition_mapping`. The bindings contain exact
    lowercase `tzif_hex` bytes and canonical signed `start_utc` / `end_utc` strings.
@@ -28,7 +28,7 @@ No new service, scheduler, timezone package or vendor SDK is required.
 3. Author ordinary prepared Python, for example:
 
    ```python
-   from flow_sdk import RequiredInputWindow, task
+   from rflow import RequiredInputWindow, task
 
    required = RequiredInputWindow(
        input_names=('first', 'second'),
@@ -49,7 +49,7 @@ No new service, scheduler, timezone package or vendor SDK is required.
    same `input_windows` shape shown in [the format contract](../formats/monthly-calendar-windows.md).
    Preparation captures sources; native code, not Python datetime/zoneinfo,
    interprets timezone offsets and grants execution permission.
-4. Run through the normal `flow run PREPARED_PROJECT --prepared-project
+4. Run through the normal `rflow run PREPARED_PROJECT --prepared-project
    --task-partitions ASSIGNMENTS.json --partition-space TARGET_SPACE
    --partition-index 0 --partition-time-axis TARGET_TIME_BINDING ...` command,
    retaining the normal workspace/profile/interpreter/trust/intent arguments.
@@ -57,7 +57,7 @@ No new service, scheduler, timezone package or vendor SDK is required.
    not bypass trust, environment locks, SOURCE capture, validation or acceptance.
    Public saved-plan authoring does not currently accept these partition flags;
    this run path is not a claim of a new public saved-plan authoring form.
-5. Retain the SOURCE receipt and its native workflow ID. `flow asset
+5. Retain the SOURCE receipt and its native workflow ID. `rflow asset
    monthly-windows QUERY.json --workspace WORKSPACE --profile PROFILE
    --candidate-profile --json`, with `QUERY.json` equal to
    `{"workflow_id":"command:r128:<native workflow id>"}`, authenticates retained
@@ -65,7 +65,7 @@ No new service, scheduler, timezone package or vendor SDK is required.
    It performs no task or validator execution. Original-intent inspection/replay
    uses captured native history after original project and timezone-input paths
    are removed.
-6. Use ordinary native `flow backup --workspace ... --output ...` and `flow
+6. Use ordinary native `rflow backup --workspace ... --output ...` and `flow
     restore --input ... --output ...` for supported histories. Restore is inactive;
     it imports no live executor, approval or remote-effect authority. Portable
     archive and collection/family scope holds remain separate.

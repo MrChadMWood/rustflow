@@ -26,14 +26,14 @@ from local_preview import command
 from ordinary_keyed_children import history, prepare, row
 
 
-NATIVE = "flow_sdk/_bin/flow-local"
+NATIVE = "rflow/_bin/flow-local"
 SEAL_INSERT = "INSERT INTO keyed_child_seal VALUES (1, ?1, ?2, ?3)"
 MARKER = "rustflow keyed seal cut:"
 REQUEST = """
 import json
 import sys
 from pathlib import Path
-from flow_sdk import local
+from rflow import local
 
 assert sys.prefix != sys.base_prefix
 args, frame = local._run_request(
@@ -240,7 +240,7 @@ def main():
         command("install wheel", [python, "-I", "-m", "pip", "--isolated", "install",
                                   "--no-index", "--no-deps", options.wheel], root, env)
         engine = Path(command(
-            "locate native engine", [python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
+            "locate native engine", [python, "-I", "-c", "from rflow.local import _NATIVE; print(_NATIVE)"],
             root, env,
         ).strip()).resolve(strict=True)
         assert engine.is_relative_to(venv) and engine.name == "flow-local"
@@ -256,7 +256,7 @@ def main():
             assert hashlib.file_digest(file, "sha256").hexdigest() == pin["native_debug"]["sha256"], debug
         print(f"wheel source {pin['commit']}, native SHA-256 {pin['native_sha256']}, "
               f"debug SHA-256 {pin['native_debug']['sha256']}, build ID {build_id}", flush=True)
-        journey(gdb, venv / "bin/flow", python, engine, (root / "debug", symbols), root, env)
+        journey(gdb, venv / "bin/rflow", python, engine, (root / "debug", symbols), root, env)
 
 
 if __name__ == "__main__":

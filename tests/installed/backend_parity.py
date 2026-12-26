@@ -1,6 +1,6 @@
 """R32-W18: the same ordinary workflows on installed SQLite and PostgreSQL.
 
-One exact wheel runs each scenario below twice through the public ``flow``
+One exact wheel runs each scenario below twice through the public ``rflow``
 CLI: once on a fresh local SQLite database and once on a fresh database of a
 disposable socket-only PostgreSQL 16 server. Each step records the exit code,
 the JSON report or acknowledgement, a normalized refusal diagnostic, the task
@@ -19,7 +19,7 @@ as the invoking user behind an owner-private socket): reconcile, a recorded
 deliberate repeat run by resume and adopted, a lost replacement reconciled,
 release without repeat, run cancellation after a recorded repeat, and rerun.
 
-The export scenarios seal each store's workspace catalog (`flow catalog
+The export scenarios seal each store's workspace catalog (`rflow catalog
 export-workspace` on SQLite; `export-workspace-postgres` through a SELECT-only
 login on PostgreSQL) and compare the backend-neutral projection of the
 rustflow.read/2 generation (tests/installed/workspace_export.py): input route,
@@ -59,7 +59,7 @@ import os
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 def mark(name):
@@ -993,28 +993,28 @@ RECOVERY_SDK = """\
 import json
 import sys
 
-import flow_sdk
+import rflow
 
 spec = json.loads(sys.argv[1])
 target = spec["target"]
 if isinstance(target, dict):
-    target = flow_sdk.PostgresRecoverySocket(**target)
+    target = rflow.PostgresRecoverySocket(**target)
 reads = {key: spec[key] for key in ("namespace", "incarnation") if key in spec}
 try:
     if spec["operation"] == "reconcile":
-        result = flow_sdk.reconcile_once(target, native_executable=spec["flow"], **spec["request"])
+        result = rflow.reconcile_once(target, native_executable=spec["flow"], **spec["request"])
     else:
-        result = flow_sdk.once_reconciliation_history(
+        result = rflow.once_reconciliation_history(
             target, *spec["invocation"], native_executable=spec["flow"], **reads)
     print(json.dumps(result))
-except flow_sdk.NativeCommandError as error:
+except rflow.NativeCommandError as error:
     print(json.dumps({"code": str(error)}))
     sys.exit(2)
 """
 
 
 class Recovery:
-    """`flow recovery` on either backend, with exact hold selectors."""
+    """`rflow recovery` on either backend, with exact hold selectors."""
 
     def __init__(self, store):
         self.store = store
@@ -1032,7 +1032,7 @@ class Recovery:
         return self(label, verb, run, self.revision, task, read=True)["data"]
 
     def sdk(self, label, operation, *, expect=0, **spec):
-        """The same recovery through the installed flow_sdk functions."""
+        """The same recovery through the installed rflow functions."""
         store = self.store
         script = store.write(RECOVERY_SDK, "recovery_sdk.py")
         if isinstance(store.backend, Postgres):
@@ -1258,7 +1258,7 @@ import os
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def body(index):
@@ -1293,7 +1293,7 @@ def parent(pid):
 
 
 def engine(process, flow, body_pids):
-    """The native flow-local child of an installed flow CLI process that runs
+    """The native flow-local child of an installed rflow CLI process that runs
     the given task bodies.
 
     The CLI launches short-lived children before the engine (`plan check`,
@@ -1482,7 +1482,7 @@ def main():
                 journey.flow.with_name("python"), "-I", "-m", "pip", "--isolated",
                 "--disable-pip-version-check", "install", "--no-index", fixture])
             fixture.unlink()
-            # Owner-private: `flow recovery --postgres-socket` owner commands
+            # Owner-private: `rflow recovery --postgres-socket` owner commands
             # require the invoking user's 0700 socket directory and endpoint.
             with journey.server(args.image, owner_private=True) as version:
                 if args.concurrent_kill:

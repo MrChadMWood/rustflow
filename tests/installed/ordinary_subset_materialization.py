@@ -891,7 +891,7 @@ def check_preflight(
                     python,
                     "-I",
                     "-c",
-                    "from flow_sdk import local; print(local.__file__)",
+                    "from rflow import local; print(local.__file__)",
                 ],
                 cwd,
                 env,

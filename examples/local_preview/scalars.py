@@ -1,6 +1,6 @@
 """The local preview: ordinary False and None feed another task."""
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task

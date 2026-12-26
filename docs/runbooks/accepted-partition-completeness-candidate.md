@@ -32,7 +32,7 @@ Supply the exact accepted data event, not a candidate or “latest” selector:
 ```
 
 ```sh
-flow asset completeness request.json --workspace workspace \
+rflow asset completeness request.json --workspace workspace \
   --profile profiles/candidates/prepared-python-linux.json --candidate-profile --json
 ```
 
@@ -78,7 +78,7 @@ For a bounded repair investigation, put the coverage request above under
 ```
 
 ```sh
-flow asset repair-evidence member.json --workspace workspace \
+rflow asset repair-evidence member.json --workspace workspace \
   --profile profiles/candidates/prepared-python-linux.json --candidate-profile --json
 ```
 
@@ -96,10 +96,10 @@ authorize execution or publish; membership alone does not prove valid data.
 
 ## Diagnose a failed refresh without losing the accepted view
 
-1. Run `flow asset published` and note the accepted head. Use a known accepted
+1. Run `rflow asset published` and note the accepted head. Use a known accepted
    **data** event for the coverage request above; a policy-only head is not
    a data acceptance.
-2. Run `flow inspect --intent COMMAND_ID` for the specific source run you
+2. Run `rflow inspect --intent COMMAND_ID` for the specific source run you
    want to diagnose. Use the same workspace and profile flags. That intent
    identifies the selected run; it does not establish the latest refresh for
    the partition. Inspection can read the retained outcome without the source

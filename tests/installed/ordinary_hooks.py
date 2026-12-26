@@ -21,7 +21,7 @@ from os import getcwd
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import RetryTask{decorator_import}
+from rflow.local import RetryTask{decorator_import}
 
 
 def record(name):
@@ -32,7 +32,7 @@ def record(name):
 SDK = """\
 import json
 import sys
-from flow_sdk import local
+from rflow import local
 
 verb, source, manifest, *storage = sys.argv[1:]
 backend = {"postgres": True} if storage == ["--postgres"] else {"db": storage[1]}

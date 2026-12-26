@@ -17,7 +17,7 @@ tasks retain the restrictive null/failure policy; task/provider exit remains ope
 
 `flow-model::credential_driver` has one closed ID, `rustflow.http-version.v1`,
 and one operation, `read_version`. Its description embeds and hashes the actual
-`python/rustflow_worker/http_version.py` artifact. The component build descriptor
+`python/rflow/_worker/http_version.py` artifact. The component build descriptor
 also binds the native registry and credential-report validator sources. It is
 not a whole-deployment/interpreter/stdlib hermetic build identity or provider
 qualification. No module name supplied by a task is imported as driver code.

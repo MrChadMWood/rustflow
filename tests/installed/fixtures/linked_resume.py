@@ -4,7 +4,7 @@ from os import getcwd
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):

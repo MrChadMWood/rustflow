@@ -2,7 +2,7 @@
 
 This covers ordinary Python and YAML value handoff with built-in JSON, trusted
 pickle and an installed custom codec, on the execution engine: the run report,
-`flow inspect` and the engine's own store rows are the oracles. A value above
+`rflow inspect` and the engine's own store rows are the oracles. A value above
 the inline limit is held in the local content-addressed root
 (`--artifact-root`); pickle and custom codecs run only under the trust policy
 (`--trust-codecs`, refused before any write without it).
@@ -56,7 +56,7 @@ class Point:
 CODEC = f"""\
 from pathlib import Path
 
-from flow_sdk.local import RetryTask
+from rflow.local import RetryTask
 
 from .model import Point, probe
 
@@ -85,7 +85,7 @@ def decode(stream, version):
 DAG = """\
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):
@@ -146,7 +146,7 @@ SDK = """\
 import json
 import sys
 
-from flow_sdk.local import LocalRunIncomplete, inspect, restore_artifact, run
+from rflow.local import LocalRunIncomplete, inspect, restore_artifact, run
 
 mode, db, *args = sys.argv[1:]
 backend = {"postgres": True} if db == "--postgres" else {"db": db}
@@ -225,7 +225,7 @@ def install(root, wheel, env, *, codec_source=CODEC):
         env,
     )
     fixture.unlink()
-    return bin_dir / "flow", python
+    return bin_dir / "rflow", python
 
 
 def legacy_rows(report):
@@ -548,7 +548,7 @@ class YamlCase(Case):
         self.source.write_text(
             "".join(
                 line for line in source.splitlines(keepends=True)
-                if not line.startswith(("@task(", "from flow_sdk.local import task"))
+                if not line.startswith(("@task(", "from rflow.local import task"))
             ),
             encoding="utf-8",
         )
@@ -703,7 +703,7 @@ def check_failed_output(case, failure_class, message):
 
 def enable_retry(case, policy):
     text = case.source.read_text(encoding="utf-8").replace(
-        "from flow_sdk.local import task", "from flow_sdk.local import RetryTask, task"
+        "from rflow.local import task", "from rflow.local import RetryTask, task"
     )
     text = text.replace(")\ndef producer():", f", retry={policy!r})\ndef producer():")
     case.source.write_text(text, encoding="utf-8")
@@ -792,7 +792,7 @@ def check_journey(root, flow, python, env):
     ))
     unconfigured = case(
         "unconfigured-retry", CUSTOM,
-        "    from flow_sdk.local import RetryTask\n    raise RetryTask()", CUSTOM_CONSUME,
+        "    from rflow.local import RetryTask\n    raise RetryTask()", CUSTOM_CONSUME,
     )
     failed = unconfigured.sdk_run(code=1)
     producer = rows(failed)["producer"]

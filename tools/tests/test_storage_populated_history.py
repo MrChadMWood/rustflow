@@ -71,7 +71,7 @@ class PopulatedStorage(unittest.TestCase):
     run_source = fixture.OptionalOutputs.run_source
 
     def populated(self):
-        result = self.run_source("""from flow_sdk import DAG, task, Output, TaskContext, ABSENT
+        result = self.run_source("""from rflow import DAG, task, Output, TaskContext, ABSENT
 @task(outputs={'data': Output(codec='file'), 'empty': Output(codec='file'), 'maybe': Output(optional=True), 'number': Output()}, max_bytes=32)
 def produce(*, context: TaskContext):
     output = context.output_file('data')

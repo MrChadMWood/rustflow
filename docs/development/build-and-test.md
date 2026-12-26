@@ -10,7 +10,7 @@ Use `rust-toolchain.toml`, `Cargo.lock` and normal native build prerequisites.
 
 ```sh
 cargo build --locked -p flow-cli
-target/debug/flow version
+target/debug/rflow version
 cargo fmt --all -- --check
 ```
 
@@ -23,8 +23,8 @@ package works; the installed-package checks below do that.
 
 The static web app in `web/app` (Preact, TypeScript, Vite) reads
 `rustflow.read/2` exports. Its built files are committed in `web/app/dist`
-(`index.html`, `app.js`, `app.css`, `app-layout.js`) and embedded in the `flow`
-binary, so building the wheel needs no Node.js and no network. `flow catalog
+(`index.html`, `app.js`, `app.css`, `app-layout.js`) and embedded in the `rflow`
+binary, so building the wheel needs no Node.js and no network. `rflow catalog
 export-workspace` and `export-workspace-postgres` write them as the export's
 whole frontend; open the export root on the static server. Single-run
 evidence exports keep the reader in `web/catalog`. The files have
@@ -61,7 +61,7 @@ python3 tests/browser_test.py perf /tmp/rf-large --evidence /tmp/rf-evidence
 
 Each mode fails on a console error, a CSP violation, a failed, non-GET or
 cross-origin request, or a serious axe accessibility violation (light and dark
-themes). `real` runs on any export from `flow catalog export-workspace`. The
+themes). `real` runs on any export from `rflow catalog export-workspace`. The
 installed workspace journeys publish one from stock SQLite or PostgreSQL
 sources, check it through `tests/read_model.py`, drive the app and run `real`;
 `--evidence DIR` keeps their screenshots, reports and export:
@@ -162,7 +162,7 @@ the active operation's clock sample, so they stay deterministic under load. Do
 not reach a fixture deadline by sleeping, and do not raise a lifetime to hide a
 test whose subject is the deadline itself.
 
-Developer modules that run real `flow` commands, native example drivers and
+Developer modules that run real `rflow` commands, native example drivers and
 Python children follow the same rule. The builder candidate's 1024 ms reader
 lifetime, 3 s task deadline and 10 s owner invocation deadline are that
 candidate's settings, and a loaded host can spend them on a two- or three-task
@@ -334,14 +334,14 @@ Each shard has:
   diagnostics its modules retained there;
 - its own Cargo target directory. All source checks share one Cargo build
   directory, so each executable still compiles once. Cargo hard-links the
-  executables it reports (`debug/flow`, the examples) into the target
+  executables it reports (`debug/rflow`, the examples) into the target
   directory on every build, and modules build several feature variants of
   one executable. In a shared target directory, one shard would re-link the
   binary another shard is running; the runtime then refuses it with
   `GATE_IDENTITY_MISMATCH`.
 
 The source track never builds in the native track's Cargo target, whose
-workspace harnesses run `target/debug/flow*`.
+workspace harnesses run `target/debug/rflow*`.
 
 A failed shard's summary line names the modules that failed, errored or
 skipped, and its kept `TMPDIR`. Each shard writes `tools-tests-N-durations.tsv`, and the source
@@ -363,7 +363,7 @@ A blocking module must pass whole, with no skip, in the gate's environment
 and leave the checkout clean. Each module builds the current executables it
 runs (`tools/tests/current_cli.py`), keeps its scratch under `TMPDIR` or the
 gitignored `target/`, and starts task bodies with an interpreter that imports
-this checkout's `flow_sdk`. Old trusted-builder fixtures run optimized
+this checkout's `rflow`. Old trusted-builder fixtures run optimized
 builds, because the candidate profile's task and invocation deadlines are
 not met by unoptimized binaries. The excluded modules need prebuilt
 fixtures, historical inputs, a pinned interpreter or optional packages that
@@ -413,7 +413,7 @@ For exact-wheel local H/I/J, add
 `--local-hij-browser /absolute/path/to/python3.14-with-playwright`. When a
 lane's installed journeys finish and the native track has released the shared
 Cargo target, the gate builds the ordered fixture and its native sidecar from
-the same cut (once for every lane), reinstalls that lane's wheel offline, and
+the same cut (once for every lane), reinstalls the wheel offline for that lane, and
 checks its original hashes before and after. It exercises independently scoped consumers,
 stock backfill, daily policy, lost replies, inactive restore, and stopped
 GET-only browsing of separate hold and confirmation evidence for two destinations.
@@ -473,8 +473,8 @@ each owns its own cluster, socket, databases, and teardown.
 
 ### Interpreter matrix
 
-RustFlow supports CPython 3.11, 3.12, 3.13 and 3.14. Every lane's wheel carries the same native
-library (`wheels/native-identity` checks the digest), so another interpreter lane can only find a
+RustFlow supports CPython 3.11, 3.12, 3.13 and 3.14. Every lane installs the same
+`py3-none-manylinux_2_28_x86_64` wheel, so another interpreter lane can only find a
 defect in what Python itself runs: the SDK, the worker and the console entry points. The release
 gate runs two lanes: every installed check on CPython 3.14, the newest, and the reviewed
 SDK-facing subset below on 3.11, the oldest. The `nightly` tier and `--publication` run the full
@@ -494,7 +494,7 @@ Journey families on both release-gate lanes (and every lane of the full matrix):
 - hooks and resources: hooks and resources are Python callables and context managers run by the lane's worker. `ordinary_hooks`, `ordinary_resources`.
 - environment and relocation: the journey relocates the installed venv and checks the interpreter environment that tasks see. `ordinary_environment`, `ordinary_environment_lifecycle`.
 - worker protocol under retry, kill and resume: the Python worker speaks the native protocol; retry, cancellation, renewal, kill, hold, deadline, deferral and resume exercise its signal, subprocess and reconnect paths on each interpreter. `ordinary_retry`, `ordinary_retry_budget`, `ordinary_cancel`, `ordinary_resume`, `ordinary_renewal`, `ordinary_renewal_runner_loss`, `ordinary_hold`, `ordinary_deadline`, `fault-paused-worker`, `ordinary_durable_progress`, `ordinary_deferral`, `ordinary_provisional_yields`.
-- scheduled re-entry: the repeated plain `flow run` goes through the lane's console entry point and SDK request, and `python orders.py` repeats it through the lane's own `run(__file__)`; the PostgreSQL variant stays on both lanes because concurrent plain starts meet there. `ordinary_scheduled_reentry`, `postgres-ordinary_scheduled_reentry`.
+- scheduled re-entry: the repeated plain `rflow run` goes through the lane's console entry point and SDK request, and `python orders.py` repeats it through the lane's own `run(__file__)`; the PostgreSQL variant stays on both lanes because concurrent plain starts meet there. `ordinary_scheduled_reentry`, `postgres-ordinary_scheduled_reentry`.
 - one PostgreSQL journey: `postgres_preview` checks that the lane's SDK and worker run against a PostgreSQL store; the other PostgreSQL variants repeat SDK journeys with a different native backend. `postgres_preview`.
 - one S3 journey: `ordinary_postgres_s3_objects` exchanges JSON, pickle and custom-codec objects through S3, the one path where the lane's codecs meet the object store. `ordinary_postgres_s3_objects`.
 
@@ -512,13 +512,13 @@ Journey families on 3.14 only in the release gate (every lane in the full matrix
 - lineage and catalog exports: the OpenLineage and catalog exporters and the durable lineage emitter are native readers of the store. `engine_lineage_export`, `catalog_export_job`, `lineage_emit_job`, `postgres-lineage_emit_job`, `history_export_job`, `postgres-history_export_job`, `engine_assets`, `postgres-engine_assets`, `engine_observed_schema`, `postgres-engine_observed_schema`.
 - project file and effective configuration: the project file is read by the native YAML reader and its flows by the static planner, offline. `project_show`.
 - project plan and apply: each flow is lowered by the lane's SDK into the registered plan its workers import, and the plan document is computed and applied by the native engine on SQLite and PostgreSQL. `project_apply`, `postgres-project_apply`.
-- project prune, adoption and drift: retirement, protection, adoption and drift are decided by the native engine in the plan and apply transactions on SQLite and PostgreSQL, driven through the installed `flow`. `project_prune`, `postgres-project_prune`.
-- runs need an applied project: the check is the native engine's plan of the lane's lowered project and `--apply` its apply, driven through the installed `flow` on SQLite and PostgreSQL. `run_applied`, `postgres-run_applied`.
-- run retention: removal, tombstones and the schema's delete guards are native engine and store behaviour, driven through the installed `flow`. `run_retention`, `postgres-run_retention`.
-- value retention and orphan sweep: value expiry, restore and the sweep's store listing and deletes are native engine, store and artifact-store behaviour, driven through the installed `flow`. `value_expiry`, `postgres-value_expiry`.
-- local cleanup: which maintenance kinds a worker takes, the on-demand run and its rehearsal are native engine and CLI behaviour, driven through the installed `flow`. `local_cleanup`, `postgres-local_cleanup`.
-- owner and runtime logins: the group roles, their grants and the permission refusals are PostgreSQL and native engine behaviour, driven through the installed `flow`. `postgres-deployment_roles`.
-- generation settings: the claim's settings and the stored report are native engine and worker behaviour, driven through the installed `flow`. `generation_settings`, `postgres-generation_settings`.
+- project prune, adoption and drift: retirement, protection, adoption and drift are decided by the native engine in the plan and apply transactions on SQLite and PostgreSQL, driven through the installed `rflow`. `project_prune`, `postgres-project_prune`.
+- runs need an applied project: the check is the native engine's plan of the lane's lowered project and `--apply` its apply, driven through the installed `rflow` on SQLite and PostgreSQL. `run_applied`, `postgres-run_applied`.
+- run retention: removal, tombstones and the schema's delete guards are native engine and store behaviour, driven through the installed `rflow`. `run_retention`, `postgres-run_retention`.
+- value retention and orphan sweep: value expiry, restore and the sweep's store listing and deletes are native engine, store and artifact-store behaviour, driven through the installed `rflow`. `value_expiry`, `postgres-value_expiry`.
+- local cleanup: which maintenance kinds a worker takes, the on-demand run and its rehearsal are native engine and CLI behaviour, driven through the installed `rflow`. `local_cleanup`, `postgres-local_cleanup`.
+- owner and runtime logins: the group roles, their grants and the permission refusals are PostgreSQL and native engine behaviour, driven through the installed `rflow`. `postgres-deployment_roles`.
+- generation settings: the claim's settings and the stored report are native engine and worker behaviour, driven through the installed `rflow`. `generation_settings`, `postgres-generation_settings`.
 
 Wheel-installed native consumers: `wheel-installed-mapped-sensor` stages the lane's Python and SDK
 and runs on both release-gate lanes. `wheel_installed_schedule_timer_restart`, `wheel_installed_timer_launches_original_daily_root_once`, `wheel_installed_missed_tick_policy_across_fall_fold`, `wheel_installed_timer_accepts_one_exact_empty_poll`, `wheel_installed_sealed_json_capture_feeds_exact_inbox`, `wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox`, `wheel_installed_history_resumes_after_link_loss`, `wheel_installed_stock_pack_resumes_after_link_loss` drive only the installed CLI and engine and run on 3.14 in
@@ -608,24 +608,25 @@ top-level harness totals. Format and Clippy use their exit statuses.
      libtest's threads already require. Single-thread pins are unchanged. The
      log keeps Cargo's `Running` blocks, adds one `harness ... elapsed_seconds`
      line per run, and the totals count each harness once;
-   - **one native build** for every lane. `wheels/build` compiles the native
-     library once and packages it into each lane's wheel (3.11 and 3.14 in the
-     release gate; 3.11, 3.12, 3.13 and 3.14 in the full matrix).
-     `wheels/native-identity` checks that every wheel carries the same native
-     digest and that the engine's ELF machine, loader, libraries and glibc
-     symbol versions match the `manylinux_2_28_x86_64` tag. It also checks
-     that the fully stripped engine and the lane's `flow-local.debug` have one
-     build ID, that the engine's debug link names the debug file with its
-     CRC-32, and that every lane has the same debug file digest as its
-     provenance. `native.json` records them. Each lane's
-     `SHA256SUMS` covers its wheel, source archive and debug file, and the
+   - **one native build and one wheel** for every lane. `wheels/build`
+     compiles the native library once and packages it into the platform's one
+     `rflow-VERSION-py3-none-manylinux_2_28_x86_64.whl` under `<out>/wheel/`,
+     which every lane installs (3.11 and 3.14 in the release gate; 3.11, 3.12,
+     3.13 and 3.14 in the full matrix). `wheels/native-identity` checks that
+     the wheel's recorded native digest is its payload's and that the engine's
+     ELF machine, loader, libraries and glibc symbol versions match the
+     `manylinux_2_28_x86_64` tag. It also checks that the fully stripped
+     engine and the `flow-local.debug` next to the wheel have one build ID,
+     that the engine's debug link names the debug file with its CRC-32, and
+     that the debug file has the digest of the provenance. `native.json`
+     records them. Each lane's
+     `SHA256SUMS` covers the wheel, source archive and debug file, and the
      installed GDB journey that breaks on bundled SQLite symbols
      (`ordinary_keyed_seal_loss`) loads the debug file by build ID, so GDB
      attaches to the exact installed bytes;
    - after that build, **one cross-built ARM64 native build**, beside the
-     native track and the lanes. `wheels/aarch64` packages it into a
-     `manylinux_2_28_aarch64` wheel for every lane the run has (3.11 and 3.14
-     in the release gate; all four in the full matrix) under `<out>/aarch64/`,
+     native track and the lanes. `wheels/aarch64` packages it into one
+     `py3-none-manylinux_2_28_aarch64` wheel under `<out>/aarch64/wheel/`,
      and `wheels/native-identity-aarch64` applies the same checks and writes
      `native-aarch64.json`. Nothing installs or runs these wheels on the
      x86-64 gate host;
@@ -640,7 +641,7 @@ top-level harness totals. Format and Clippy use their exit statuses.
    shared by every lane, longest first, so the lanes' H/I/J overlap.
    Chains that run Cargo (archive roots, sealed JSON capture, PostgreSQL
    history and the operator fixture) run one at a time, because they re-link
-   `target/debug/flow*`. Each chain writes its own log, appended whole to
+   `target/debug/rflow*`. Each chain writes its own log, appended whole to
    `local-hij.log` under `=== local-hij chain <label> ===` when it ends.
 
 Keep `--tmp-dir` short enough for the per-lane directory and the fixture
@@ -715,14 +716,14 @@ root-free emulated hosts. Each node has its own namespaces, filesystem,
 installation and network address, and the nodes share only a declared
 PostgreSQL endpoint. It covers joining a running run, whole-host loss and a
 late stale completion refused by the native fence. Each node runs
-`flow worker` with a TLS `postgresql://` profile. It needs unprivileged user
+`rflow worker` with a TLS `postgresql://` profile. It needs unprivileged user
 namespaces, `socat`, iproute2 and a C compiler. Its design is described in
 `docs/development/independent-host-emulation.md` in the source tree.
 
 The `shared_deployment_control` journey exercises worker policy on one shared
 deployment: group routes, a pinned task, soft preference fallback, ordered
 domain reassignment, policy publication racing claims, cancellation, held
-recovery through `flow recovery --backend` and a stale domain owner returning
+recovery through `rflow recovery --backend` and a stale domain owner returning
 after a partition. `shared_deployment_modes` measures shared, affinity and
 owned modes on the same skewed DAG (see `benchmarks/shared-deployment-modes.md`).
 
@@ -780,9 +781,10 @@ The fresh evidence directory contains:
 - per-lane journey logs and `journey-durations.tsv`;
 - one log per source check and developer-module shard, and
   `tools-tests-durations.tsv`;
-- `SHA256SUMS` for each lane's wheel and exact Git source archive. The gate verifies the wheel's source provenance and
+- the wheel, exact Git source archive and debug file under `wheel/`, and a
+  `SHA256SUMS` of them in each lane directory. The gate verifies the wheel's source provenance and
 rechecks both hashes even on installed failure. To verify retained files later,
-run `sha256sum --check SHA256SUMS` from each lane directory. Retain the console
+run `sha256sum --check ../python3.14/SHA256SUMS` (or another lane's) from `wheel/`. Retain the console
 output for wall time by phase, check, lane and journey, with separate readiness,
 database creation and inactive-restore timings where the gate owns setup.
 Installed journey wall times include their fresh venv/install and fixture work;
@@ -855,10 +857,10 @@ TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py /absolute/
 The journey runs the same roles declared in Python and in a YAML manifest with
 an assets file on the execution engine, and one function bound to two assets
 with the roles in the manifest. Each body reads its column names from
-the delivered view; `flow inspect` and the stopped catalog show the stored
+the delivered view; `rflow inspect` and the stopped catalog show the stored
 roles and bindings with their uses origin. A missing role, a repeated
 declaration, conflicting uses and an unknown bound asset are refused by
-`flow plan` and `flow run` without opening the store, and a linked rerun dry
+`rflow plan` and `rflow run` without opening the store, and a linked rerun dry
 run recomputes the bound tasks only when the bound asset's roles change. In
 the manifest, a comment or `dag_id` edit recomputes nothing, an edit of one
 producer's entry or of one asset's roles recomputes that producer and its
@@ -885,7 +887,7 @@ Both invocations install offline in fresh venvs and run outside the checkout.
 The PostgreSQL variant starts its own socket-only PG16 server from the cached
 `postgres:16.4` Docker image. The test requires Linux procfs and PID file descriptor
 support. Its one-worker fixture gates a running body, requests a hold through
-public `flow cancel`, and kills only the installed native coordinator before
+public `rflow cancel`, and kills only the installed native coordinator before
 releasing the gate. The body's late marker demonstrates that cancellation and
 coordinator exit did **not** physically stop it. This is controlled test setup,
 not a production recovery procedure.
@@ -1017,7 +1019,7 @@ user task coordination API.
 **Installed evidence (2026-12-04):** the full `ordinary_linked_json.py` journey,
 including this overlap, passed with Linux x86-64 CPython 3.14.7 in a fresh
 offline venv, using the prebuilt
-`rustflow_local_preview-0.1.0.dev0+g2e7c1480984ca4fd1da5db9a60d8159b8f5d1891-cp314-none-linux_x86_64.whl`.
+`rflow-0.1.0.dev0+g2e7c1480984ca4fd1da5db9a60d8159b8f5d1891-cp314-none-linux_x86_64.whl`.
 The wheel SHA-256 is
 `aeb65f71ec41a68f6931a8f9861c3b89bab6b05c3a52b0350fb2f21a0fc9e706`.
 Both the wheel and source archive matched the supplied `SHA256SUMS` before
@@ -1110,7 +1112,7 @@ python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/previe
 python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --cancel-race --postgres
 ```
 
-Each iteration uses a fresh store. It starts `flow cancel` at a different offset
+Each iteration uses a fresh store. It starts `rflow cancel` at a different offset
 from the body's release, and both winners occur. Each acknowledgement matches
 the retained state. With `already_accepted`, the result and its dependent
 succeed. With `held`, the result has no receipt and the dependent is blocked.

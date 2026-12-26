@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import observations
-from flow_sdk.observations import _canonical, publish_indexed_segment
+from rflow import observations
+from rflow.observations import _canonical, publish_indexed_segment
 
 
 class IndexedProducer(unittest.TestCase):

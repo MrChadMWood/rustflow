@@ -1,16 +1,16 @@
 # Static plan CLI
 
 ```sh
-flow plan SOURCE
+rflow plan SOURCE
 ```
 
-`SOURCE` is a regular UTF-8 file containing a local Python DAG. `flow plan`
+`SOURCE` is a regular UTF-8 file containing a local Python DAG. `rflow plan`
 validates its declarations and dependency graph without importing the source,
 running task bodies, launching the native engine, or opening a database. It
 does not accept backend or worker options and needs no backend configuration.
 
 On success, the command exits `0` and writes one JSON object followed by a
-newline to stdout. The SDK equivalent, `flow_sdk.local.plan(source)`, returns
+newline to stdout. The SDK equivalent, `rflow.local.plan(source)`, returns
 the same object as a Python dictionary.
 
 ```json
@@ -24,7 +24,7 @@ required-success control dependencies: `join` waits for `verify` to succeed,
 but receives only `produce`'s result as `value`. Optional `retry` describes the
 declared fixed retry delay in milliseconds. Undeclared options are omitted.
 
-Unlike `flow inspect`, this output contains no stored results or task statuses.
+Unlike `rflow inspect`, this output contains no stored results or task statuses.
 If arguments or source are invalid, the command exits `2`, reports a diagnostic
 on stderr, and writes no plan to stdout. A valid static plan does not prove
 that imports will succeed at runtime, that bodies will succeed, or that the

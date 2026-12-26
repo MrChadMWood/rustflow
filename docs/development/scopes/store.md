@@ -259,7 +259,7 @@ python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --pr
 `tests/installed/daily_backfill_large_resume.py` (selector
 `daily_backfill_large_resume`) settles a 704-day campaign by default (every
 97th day nonempty) with 64-day request pages and an eight-day staging window through
-the public `flow backfill` commands. Every command is a fresh process; the
+the public `rflow backfill` commands. Every command is a fresh process; the
 journey resumes from the inspected durable position at each page boundary
 and fault. It loses the operator with SIGKILL at each crash point:
 
@@ -290,7 +290,7 @@ member's original stage commit, and the destination has one operation per
 nonempty day.
 
 While the campaign's staging window is full (the next stage returns
-`waiting`), and every 512 days, an unrelated `flow capture record` source in
+`waiting`), and every 512 days, an unrelated `rflow capture record` source in
 the same workspace commits an ordinary native invocation, attempt and
 acceptance without waiting and without changing the campaign.
 
@@ -313,8 +313,8 @@ its real lease expires, with no notification.
 
 `tests/installed/automation_independent_hosts.py` (selector
 `postgres-automation-independent-hosts`) runs the public PostgreSQL one-day
-schedule (`flow capture scheduled-register/-wake/-poll`) and the ordered merge
-sensor (`flow capture ordered-sensor-wake`, `ordered-deliver
+schedule (`rflow capture scheduled-register/-wake/-poll`) and the ordered merge
+sensor (`rflow capture ordered-sensor-wake`, `ordered-deliver
 --sensor-evaluation`) on two [emulated hosts](../independent-host-emulation.md)
 that share one PostgreSQL 16.4 deployment and nothing else. Each host has its
 own wheel installation and its own copy of the capture workspace (its
@@ -386,7 +386,7 @@ On this route a backfill is refused by campaign ownership of the target scope
 (one campaign per scope and one bound destination scope), not by the hold.
 The ordinary part of this journey uses a declared once-only scope with an
 authored RetryPolicy (see [declared once-only scopes](#declared-once-only-scopes-on-the-ordinary-sqlite-route)):
-the policy never repeats the held task. Fresh ordinary `flow run` stores are
+the policy never repeats the held task. Fresh ordinary `rflow run` stores are
 separate deployments. Native once-only new-run and backfill exclusion over a
 held scope is R32-P30. This journey covers neither independent hosts nor
 physical stop of a lost process.
@@ -417,13 +417,13 @@ generic activation and retrofitting.
 
 ### Private SQLite exact upstream lineage (R32-M5-02)
 
-In an explicitly opted-in native `flow` build, `asset exact-upstream` reads
+In an explicitly opted-in native `rflow` build, `asset exact-upstream` reads
 upstream from an **asset coordinate ID and acceptance event ID** in an existing,
 trusted local SQLite workspace. Use its matching regular profile file and
 explicit candidate-profile admission, as for the other native asset reads. The
 command opens a read-only snapshot, not a writer or worker. It is not enabled in
 the default build or public wheel and has no PostgreSQL, archive, or web route.
-`flow asset dependencies MATERIALIZATION_ID` still returns only the direct
+`rflow asset dependencies MATERIALIZATION_ID` still returns only the direct
 dependency response.
 
 #### Stock SQLite producer boundary
@@ -432,9 +432,9 @@ The private reader opens a `flow_store::Snapshot` workspace. Its root is an
 accepted publication binding, and every traversed edge is an exact DATA proof
 from the consumer's retained admission and the producer's committed output.
 The stock Linux wheel's ordinary runs and materializations instead use
-`SqliteTaskStore`. An ordinary `flow run` can supply data across several
+`SqliteTaskStore`. An ordinary `rflow run` can supply data across several
 hops, but an asset declaration on the final task still produces an ordinary
-task result. Stock `flow materialize` accepts an exact asset and commit. The
+task result. Stock `rflow materialize` accepts an exact asset and commit. The
 SQLite and dedicated PostgreSQL three-task shape admits two ordinary scalar tasks linked by
 named DATA inputs to a producer of one required asset. It pins the maps in
 the closed materialization DAG and their digests in the native invocations.
@@ -528,9 +528,9 @@ python3 -B tests/installed/ordinary_linked_json.py "$PREVIEW_WHEEL" --postgres -
 #### Opt-in reader and fixtures
 
 ```sh
-cargo build --offline --locked -j1 -p flow-cli --bin flow \
+cargo build --offline --locked -j1 -p flow-cli --bin rflow \
   --features operator-sqlite-exact-upstream
-target/debug/flow asset exact-upstream "$COORDINATE_ID" --at "$ACCEPTANCE_ID" \
+target/debug/rflow asset exact-upstream "$COORDINATE_ID" --at "$ACCEPTANCE_ID" \
   --workspace "$WORKSPACE" --profile "$PROFILE" --candidate-profile
 ```
 
@@ -591,11 +591,11 @@ the reader runs no workflow or user code.
 ```sh
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 export CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/r32-exact-upstream.XXXXXX)"
-cargo build --offline --locked -j1 -p flow-cli --bin flow
-cp "$CARGO_TARGET_DIR/debug/flow" "$CARGO_TARGET_DIR/flow-default"
-cargo build --offline --locked -j1 -p flow-cli --bin flow \
+cargo build --offline --locked -j1 -p flow-cli --bin rflow
+cp "$CARGO_TARGET_DIR/debug/rflow" "$CARGO_TARGET_DIR/flow-default"
+cargo build --offline --locked -j1 -p flow-cli --bin rflow \
   --features operator-sqlite-exact-upstream
-RF_EXACT_UPSTREAM_FLOW="$CARGO_TARGET_DIR/debug/flow" \
+RF_EXACT_UPSTREAM_FLOW="$CARGO_TARGET_DIR/debug/rflow" \
 RF_EXACT_UPSTREAM_DEFAULT_FLOW="$CARGO_TARGET_DIR/flow-default" \
   cargo test --offline --locked -j1 -p flow-store --lib -- \
     --test-threads=1 --nocapture exact_accepted_upstream_lineage \
@@ -876,7 +876,7 @@ grouped execution.
 
 #### Stock PostgreSQL ordered destination
 
-`flow capture ordered-* --destination-postgres` replaces the local inbox file
+`rflow capture ordered-* --destination-postgres` replaces the local inbox file
 with an external PostgreSQL destination for strict plain delivery. The native
 side is unchanged: the same consumption kind, scope binding, ordered gate,
 dispatch authorization, hold and audited reconciliation. The adapter
@@ -949,7 +949,7 @@ have one. The capture envelope, receipt, and checkpoint retain their original
 identity and encoding. Private test formats 76 and 77 keep their prior schemas;
 formats 84 through 86 are refused by the stock opener.
 
-[`flow capture freshness`](../../runbooks/local-capture-freshness.md#assess-one-exact-capture-landings-recency)
+[`rflow capture freshness`](../../runbooks/local-capture-freshness.md#assess-one-exact-capture-landings-recency)
 selects the landing and clock in a single read-only native snapshot and shares
 the catalog's exact capture receipt verification. It never substitutes an
 attempt deadline, scheduled occurrence, later empty receipt, archive time, or
@@ -1344,7 +1344,7 @@ The one PostgreSQL transport is `flow_store_postgres::transport`: a
 `sslmode=verify-full` against the CA the URL names (`sslrootcert`); plain TCP
 needs an explicit `sslmode=disable`, and modes that can downgrade are refused.
 There is no system trust store. Deployment profiles,
-`flow worker`, roles and permissions are in the
+`rflow worker`, roles and permissions are in the
 [shared deployments runbook](../../runbooks/shared-deployments.md). The earlier
 operator-only TLS startup adapter, DB-host registration and the
 `flow-shared-worker` binary were removed with the stage 4 delete list; the
@@ -1535,7 +1535,7 @@ owner target manifest alongside `required_pass`. Use the same `slot` and
 `evaluation_commit` shape, pinned to the successor operation's exact
 materialization and a distinct evaluation commit. Both manifests and scope
 bindings are retained as provisioned. Once both original deliveries have
-settled, use `flow check evaluate NAME` with the owner-private reference for
+settled, use `rflow check evaluate NAME` with the owner-private reference for
 the correction. Native admission appends one evaluator approval and refuses a
 replacement or a third evaluation. Each scope then wakes the original
 successor route independently, using the correction's own accepted PASS.
@@ -1615,7 +1615,7 @@ Ordinary readiness adds first-admission once candidates from a separate scan
 A rerun whose executed selection, including any expansion, names a declared
 task is refused before a target exists (`PreviewRerunError::OnceOnly`).
 
-The admission namespace is the database. A fresh `flow run` database is a
+The admission namespace is the database. A fresh `rflow run` database is a
 separate deployment and shares no guards; within a database the single
 ordinary run is never resubmitted. Managed objects,
 artifacts, named outputs, all_done/hook rules, deadlines, checkpoint
@@ -1703,7 +1703,7 @@ A deliberate repeat on this route must name the derived replacement
 `(local-preview-repeat-v1, REVISION, TASK)`; `record_once_recovery` submits it
 (`prepare_replacement`) with the original's definition, inputs, output
 contract and write set and no predecessors. Ordinary submission refuses that
-run. `flow resume` calls `pending_preview_once_repeats`, reserves each
+run. `rflow resume` calls `pending_preview_once_repeats`, reserves each
 unused decision (`reserve_once_recovery`), requires a fresh
 `authorize_gated_dispatch` grant, runs the original's body with
 `preview_once_replacement_inputs` and completes on the replacement fence. A
@@ -1731,8 +1731,8 @@ adopted original as complete; release history counts an adopted acceptance
 once. The local preview snapshot and ordinary input reads ignore the
 replacement run. Restore validation (`preview_once::validate_history`) checks
 every record, adoption, derived replacement and resolution generation.
-`flow resume --postgres` runs pending replacements through a writable
-`PostgresTasks` session after the exact plan comparison, and `flow rerun
+`rflow resume --postgres` runs pending replacements through a writable
+`PostgresTasks` session after the exact plan comparison, and `rflow rerun
 --postgres` uses `prepare_local_preview_once_selection` to refuse selections
 that would execute a once task (`PreviewRerunError::OnceOnly`). Native
 coverage: `tests/preview_once_resolution_postgres.rs`.
@@ -1777,8 +1777,8 @@ nonlocking read-only snapshot.
 Inspect one retained decision by the **original** invocation:
 
 ```text
-flow recovery once-recovery NATIVE_DB RUN REVISION TASK --json
-flow recovery once-recovery --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK --json
+rflow recovery once-recovery NATIVE_DB RUN REVISION TASK --json
+rflow recovery once-recovery --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK --json
 ```
 
 The PostgreSQL form requires a trusted local Unix socket and read-only role.
@@ -1790,7 +1790,7 @@ survives use and is not a claimability check, permission to retry, or evidence
 that an external effect has stopped.
 
 The deployment owner records a deliberate repeat (never a non-start) through
-the public `flow recovery repeat-once` command or SDK `repeat_once`, with the
+the public `rflow recovery repeat-once` command or SDK `repeat_once`, with the
 same operator boundary as `release-without-repeat`: an owner-private SQLite
 path, or `--postgres-socket DIR PORT DB ROLE` with an owner-private (0700)
 socket directory owned by the caller's effective UID. The operands name the
@@ -1859,7 +1859,7 @@ activation the new incarnation keeps the original authority's record and
 cannot re-record it. `ready_gated_once` is a hint and can list a
 guard-blocked candidate. Reservation refuses it.
 
-The public `flow recovery release-without-repeat` command and the SDK
+The public `rflow recovery release-without-repeat` command and the SDK
 `release_without_repeat` use the same store call on both backends: an
 owner-private SQLite path, or `--postgres-socket DIR PORT DB ROLE` for a local
 PostgreSQL socket in an owner-private (mode 0700) directory owned by the
@@ -1953,7 +1953,7 @@ python3 -B tests/installed/protected_once_inbox.py "$wheel"
 python3 -EBs tests/installed/ordinary_postgres_orders_merge.py "$wheel" --once-cases
 ```
 
-- SQLite, `flow capture append-inbox-record`: completed B1 requested again in
+- SQLite, `rflow capture append-inbox-record`: completed B1 requested again in
   a fresh process, or with the inbox and CAS offline, returns the original
   receipt. No attempt, reservation or append is added. A fresh target
   incarnation refuses B1. A distinct landing B2 is admitted once on the same
@@ -1962,14 +1962,14 @@ python3 -EBs tests/installed/ordinary_postgres_orders_merge.py "$wheel" --once-c
   60-second lease expires, these are refused: B3 again, never-consumed B4 on
   the same write scope, and B3 through another target incarnation. The
   original attempt keeps epoch 1 and its unreleased reservation. Before
-  expiry, `flow capture append-inbox-recover` reports `unconfirmed` and
+  expiry, `rflow capture append-inbox-recover` reports `unconfirmed` and
   changes nothing. After expiry it holds the original attempt as
   `PriorDispatchUnresolved` with epoch 1 and the reservation retained.
-  Repeating it returns the same hold. `flow recovery hold` and
-  `flow recovery list` report that hold, and the same three requests stay
+  Repeating it returns the same hold. `rflow recovery hold` and
+  `rflow recovery list` report that hold, and the same three requests stay
   refused. Independent B5 is admitted on a nonoverlapping target. An empty
   store lists no holds.
-- PostgreSQL 16.4, `flow capture ordered-deliver --merge-orders`: the
+- PostgreSQL 16.4, `rflow capture ordered-deliver --merge-orders`: the
   existing `--restart-held` journey also checks that completed B1 requested
   again replays its receipt, and that a fresh target incarnation returns
   `not_admitted` without an attempt or effect. After lease loss and
@@ -2000,22 +2000,22 @@ record, release audit or changed hold
 An authorized, undelivered, lost append delivery therefore stays held; only
 the separate held-resolution and deliberate-repeat decisions address it.
 
-The installed wheel's `flow recovery` console exposes the reconciliation and
-seal services and reads unchanged, and `flow_sdk` ships the matching calls
+The installed wheel's `rflow recovery` console exposes the reconciliation and
+seal services and reads unchanged, and `rflow` ships the matching calls
 (see [settling a held inbox delivery](../../runbooks/local-captures.md#settle-a-held-inbox-delivery)).
 `append-inbox-init` and a `held` `append-inbox-recover` report include the
 `destination_scope` that a grant pins. `tests/installed/protected_once_inbox.py`
 kills a second delivery after its inbox append commits but before native
 completion (it holds the native write lock while the delivery waits on the
 inbox). After lease expiry and recovery, a stale selector is refused and the
-SDK reconciles the hold. `flow recovery reconciliation` reads the same audit;
+SDK reconciles the hold. `rflow recovery reconciliation` reads the same audit;
 the record command replays the original attempt's receipt (epoch 1, one
 append). A distinct landing is then admitted once on that inbox, and the
 reconciled landing through a fresh target incarnation is refused. On the
 authorized, undelivered B3 hold, the installed `seal-non-start` (console and
 SDK) reports the definite `DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED` (the
 native seal command refuses an authorized gate before any write) and
-`flow recovery seal` shows no seal; `reconcile-inbox` reports
+`rflow recovery seal` shows no seal; `reconcile-inbox` reports
 `UNRESOLVED_DESTINATION`. Neither writes a
 record. The reserved but never
 authorized variant cannot be produced through public commands, so the seal
@@ -2036,9 +2036,9 @@ level. None of them adds a product hook.
 - Lost acknowledgement after destination commit (W10). On SQLite,
   `protected_once_inbox.py` holds the native write lock and SIGKILLs an
   append delivery after its inbox commit. `daily_backfill_campaign.py`
-  does the same to a `flow backfill apply` merge. After lease expiry, each
+  does the same to a `rflow backfill apply` merge. After lease expiry, each
   original is held. Repeating the append delivery is refused, and the
-  campaign's next day waits. `reconcile-inbox` or `flow backfill recover` then reads the
+  campaign's next day waits. `reconcile-inbox` or `rflow backfill recover` then reads the
   original destination receipt and settles the same attempt. An
   undelivered authorized original stays held (`UNRESOLVED_DESTINATION`).
   On PostgreSQL 16.4, `ordinary_postgres_ordered_inbox.py --reconcile`
@@ -2050,7 +2050,7 @@ level. None of them adds a product hook.
   with the original receipt settles the same attempt and releases the
   successor. A hold does not prove that the old process stopped.
 - No-op merge (W11). `noop_merge_consumption.py` runs the stock
-  `flow backfill` campaign. Its day 3 is a nonempty input that equals the
+  `rflow backfill` campaign. Its day 3 is a nonempty input that equals the
   target rows. It then reads the native store and checks the following.
   The confirmation reports `changed_rows: 0`. Its acceptance consumed
   exactly that input in the campaign scope, with no capture, bundle or
@@ -2197,13 +2197,13 @@ and no CLI/SDK mutation exposes it.
 The read-only SQLite operator CLI accepts an explicit native database file:
 
 ```sh
-flow recovery list native.sqlite --limit 32 --json
-flow recovery list native.sqlite --limit 32 --after 128 --json
-flow recovery hold native.sqlite RUN REVISION TASK --json
-flow recovery release native.sqlite RUN REVISION TASK --json
-flow recovery reconciliation native.sqlite RUN REVISION TASK --json
-flow recovery seal native.sqlite RUN REVISION TASK --json
-flow recovery eligibility native.sqlite RUN REVISION TASK --json
+rflow recovery list native.sqlite --limit 32 --json
+rflow recovery list native.sqlite --limit 32 --after 128 --json
+rflow recovery hold native.sqlite RUN REVISION TASK --json
+rflow recovery release native.sqlite RUN REVISION TASK --json
+rflow recovery reconciliation native.sqlite RUN REVISION TASK --json
+rflow recovery seal native.sqlite RUN REVISION TASK --json
+rflow recovery eligibility native.sqlite RUN REVISION TASK --json
 ```
 
 `seal` reports a durable non-start seal with its original hold and operator
@@ -2226,7 +2226,7 @@ On Unix, replace the SQLite path with an explicit PostgreSQL socket endpoint
 and the expected deployment identity:
 
 ```sh
-flow recovery list --postgres-socket /run/postgresql 5432 rustflow operator NAMESPACE INCARNATION --limit 32 --json
+rflow recovery list --postgres-socket /run/postgresql 5432 rustflow operator NAMESPACE INCARNATION --limit 32 --json
 ```
 
 Use a trusted local socket directory and a dedicated role with schema usage
@@ -2569,14 +2569,14 @@ Use an active local capture workspace owned by the operator and quiesce its
 writers and the receipt service during approval and provisioning. The owner
 trusts this local deployment's operator and storage.
 
-As the capture operator, use `flow capture pending WORKSPACE SOURCE --cut N`
+As the capture operator, use `rflow capture pending WORKSPACE SOURCE --cut N`
 with `--consumer`, `--target`, `--target-incarnation`, `--policy`, `--limit` and
 one `--reader SCHEMA=READER` per selected schema. Take the revision, commit and
 sole materialization ID of each approved batch from that fixed cut. For this
 bounded route the first batch must be the source origin, the next must be its
 immediate nonempty successor, and the cut must end at the successor. The two
 must be fresh for the selected scope. Use the namespace and incarnation from
-`flow capture init`, and choose distinct native invocation IDs for the two
+`rflow capture init`, and choose distinct native invocation IDs for the two
 loads. Put these approved pins in an owner-private JSON file (`0600`) under
 trusted root-owned parents, for example:
 
@@ -2705,7 +2705,7 @@ unshare --user --map-root-user --map-auto --mount --propagation private \
   --sparse-associated --installed-capture "$installed_flow_local"
 ```
 
-`installed_flow_local` is the absolute path to `flow_sdk/_bin/flow-local` from a
+`installed_flow_local` is the absolute path to `rflow/_bin/flow-local` from a
 verified wheel installation. Record the wheel's source and digest separately
 from the fixture and sidecar source; the launcher hashes all three staged
 executables. The mapped non-root operator initializes a fresh workspace through
@@ -2736,7 +2736,7 @@ installed partition registry and uses those exact two coordinates on one
 landing asset. Both batches still advance the same source checkpoint and feed
 one unpartitioned target. P2 still uses the explicit empty capture route.
 
-The installed `flow schedule provision-batch` profile can include
+The installed `rflow schedule provision-batch` profile can include
 `"registered_landing": {"registry": "/absolute/path/to/registry",
 "workspace_id": "<registry workspace>", "space_revision": "<partition space id>"}`
 alongside `batch_orders`. This route supports one daily occurrence at UTC
@@ -2752,7 +2752,7 @@ their existing contracts.
 
 The W05 fixture checks rejection of unknown spaces, missing members, crossed
 registered spaces, and stale source predecessors. The producer uses the native
-entries behind public `flow capture` and `flow schedule`; the split-role harness
+entries behind public `rflow capture` and `rflow schedule`; the split-role harness
 invokes the engine directly inside its isolated root.
 The genuine sidecar owner entry provisions the target and association. The
 fixture installs an apply-count probe and seeds the exact P1 body only for
@@ -2872,8 +2872,8 @@ python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge"
   --two-ordered-consumers "$INSTALLED_FLOW"
 ```
 
-Use the `flow` console from the exact installed wheel; the launcher stages its
-Python and packaged engine and invokes `flow schedule` under the mapped
+Use the `rflow` console from the exact installed wheel; the launcher stages its
+Python and packaged engine and invokes `rflow schedule` under the mapped
 operator. The `local_merge_binding` fixture uses three original daily
 evaluations and three one-day backfill selections to capture an initial V1
 landing, a V2 completed-empty window, and a later V2 landing. Evaluation and
@@ -2982,7 +2982,7 @@ its exact preapproved scheduled Python replacement. A fifth run makes the
 prior-day root a once-only loader (`once=` keyed by `occurrence.period`). Its
 lost acknowledgement holds the scope; its relaunch and another schedule's
 `wake-once` of the same day are refused with `DAILY_TASK_ONCE_SCOPE_HELD`, and
-the merge waits. After `flow recovery reconcile-once`, the reconciled success
+the merge waits. After `rflow recovery reconcile-once`, the reconciled success
 satisfies the policy and the merge applies, while the other schedule's wake is
 refused with `DAILY_TASK_ONCE_SCOPE_RETAINED`. It uses one local SQLite
 workspace and does not exercise two-node scheduling or general backfills.
@@ -3861,7 +3861,7 @@ accepted root. A continuous read-only observer verifies that every accepted
 intent's exact cut is in the same snapshot, and that every planned root uses
 it. A later evaluation publishes a different same-task cut. That cut cannot
 be linked to the earlier key or used to dispatch it, and replay returns the
-original receipt. The PostgreSQL public sensor route (`flow capture
+original receipt. The PostgreSQL public sensor route (`rflow capture
 ordered-sensor-wake`) declares its fixed merge invocation directly and has no
 catalog projection.
 
@@ -3921,7 +3921,7 @@ both ordered invocation rows, write anchors, and then the consumption progress
 scope. Ordinary claims never spend the audit. Within the runtime, only the
 separate trusted deliberate-repeat route uses this reservation port.
 
-Use `flow recovery deliberate-repeat NATIVE_DB RUN REVISION TASK --json` to
+Use `rflow recovery deliberate-repeat NATIVE_DB RUN REVISION TASK --json` to
 read the decision by the original invocation. For PostgreSQL on Unix, use the
 same trusted `--postgres-socket` read-only connection as other recovery reads.
 The read revalidates both pinned consumption scopes against strict ordered
@@ -3946,7 +3946,7 @@ stop or block independently justified reconciliation or release. If exclusion
 is transferred first, a new abandon against the original hold is stale.
 Linux SQLite recording uses the [separate held-resolution endpoint](runtime.md#held-resolution-operator-grant).
 
-`flow recovery held-resolutions NATIVE_DB RUN REVISION TASK --json` reads up
+`rflow recovery held-resolutions NATIVE_DB RUN REVISION TASK --json` reads up
 to two records for the original invocation, in audit order. PostgreSQL on Unix
 uses the same explicit `--postgres-socket` read path as other recovery reads.
 Each record includes the original hold and complete write scopes, actor,
@@ -3981,12 +3981,12 @@ source exports offline, then verifies inactive copy and validation. This also
 checks that a different CAS owner and a corrupt occupied copy refuse. Use
 the matching wheel's `flow-local` for the installed repair proof.
 
-Run with source-built `flow`, `flow-local`, `orders_merge_operator` and the
+Run with source-built `rflow`, `flow-local`, `orders_merge_operator` and the
 `local_merge_binding` test executable at the same source cut:
 
 ```sh
 cargo build --offline --locked -p flow-cli -p flow-runtime \
-  --bin flow --bin flow-local --example orders_merge_operator
+  --bin rflow --bin flow-local --example orders_merge_operator
 cargo test --offline --locked -p flow-runtime --test local_merge_binding --no-run
 unshare --user --map-root-user --map-auto --mount --propagation private \
   --pid --fork --kill-child --net -- \

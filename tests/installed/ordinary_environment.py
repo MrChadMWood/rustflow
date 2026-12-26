@@ -27,14 +27,14 @@ from ordinary_retry import (
     wait_until_eligible,
 )
 
-DISTRIBUTION = "rustflow-local-preview"
+DISTRIBUTION = "rflow"
 HOST_SENTINEL = "rf-private-host-13c816.invalid"
 ENV_SENTINEL = "rf-private-value-07e382"
 
 SDK_ENVIRONMENT = """\
 import json
 import sys
-from flow_sdk.local import LocalCommandError, environment
+from rflow.local import LocalCommandError, environment
 
 try:
     report = environment(db=sys.argv[1]) if len(sys.argv) == 2 else environment()
@@ -45,7 +45,7 @@ print(json.dumps(report))
 """
 
 UNTRACKED_SOURCE = """\
-from flow_sdk.local import COMPLETED_EMPTY, task
+from rflow.local import COMPLETED_EMPTY, task
 
 @task(assets=["namespace:key"])
 def producer():
@@ -165,7 +165,7 @@ def check_diagnostics(flow, env, cwd, *, distinguish=False):
     before = {path.name: path.read_bytes() for path in cwd.iterdir()}
     try:
         for label, argv, code in (
-            ("flow environment", [flow, "environment"], 0),
+            ("rflow environment", [flow, "environment"], 0),
             ("local.environment()", [python, "-IB", "-c", SDK_ENVIRONMENT], 0),
             ("refuse PostgreSQL selector", [flow, "environment", "--postgres"], 2),
         ):
@@ -199,7 +199,7 @@ def check_retained(context, flow, env, db, *, expected=None):
     private = (str(cwd), str(flow.parent.parent.parent)) if code == 0 else ()
     diag_env = {**env, "HOSTNAME": HOST_SENTINEL, "RUSTFLOW_POSTGRES_DSN": ENV_SENTINEL}
     for surface, argv in (
-        ("flow environment --db", [flow, "environment", "--db", db]),
+        ("rflow environment --db", [flow, "environment", "--db", db]),
         ("local.environment(db=...)", [python, "-IB", "-c", SDK_ENVIRONMENT, db]),
     ):
         label = f"{context}: {surface}"

@@ -31,7 +31,7 @@ fn credentials() -> EnvironmentGrants {
 fn registry_binds_actual_shipped_source_without_resolving_environment_values() {
     let source = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../python/rustflow_worker/http_version.py"
+        "/../../python/rflow/_worker/http_version.py"
     ))
     .unwrap();
     let description =

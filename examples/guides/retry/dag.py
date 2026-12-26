@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 @task

@@ -16,7 +16,7 @@ pub(crate) mod operator;
 pub(in crate::runner) mod ordinary_window;
 
 const LOADER: &str = include_str!("mapped_loader.py");
-const AUTHORING: &str = include_str!("../../../../../../python/flow_sdk/authoring.py");
+const AUTHORING: &str = include_str!("../../../../../../python/rflow/authoring.py");
 #[cfg(test)]
 const RESOURCE: &str = "fixture-business-sink";
 const INPUT: Error = Error("MAPPED_NATIVE_INPUT_MISMATCH");
@@ -177,7 +177,7 @@ fn prepare(
         .as_array()
         .ok_or(ENTRY)?
         .contains(&json!({
-            "path":"builtin:flow_sdk/authoring.py",
+            "path":"builtin:rflow/authoring.py",
             "digest":authoring_digest,
             "size_bytes":AUTHORING.len().to_string(),
             "role":"TRUSTED_BOOTSTRAP",

@@ -118,8 +118,8 @@ class NativeTestRouting(unittest.TestCase):
             scratch = root / 'scratch'
             scratch.mkdir()
             with patch.dict(os.environ, {'FLOW_REPAIR_CLI': '/ambient'}):
-                env = native.case_environment(REPAIR_SELECTOR, artifacts, scratch, root / 'flow')
-            self.assertEqual(env['FLOW_REPAIR_CLI'], str(root / 'flow'))
+                env = native.case_environment(REPAIR_SELECTOR, artifacts, scratch, root / 'rflow')
+            self.assertEqual(env['FLOW_REPAIR_CLI'], str(root / 'rflow'))
             self.assertNotEqual(Path(env['FLOW_REPAIR_FIXTURE']), fixture)
             self.assertEqual(Path(env['FLOW_NATIVE_TEST_FIXTURE_ROOT']), scratch)
 

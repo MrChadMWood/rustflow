@@ -48,7 +48,7 @@ class SdkExternalClient(unittest.TestCase):
             options["command_id"] = "command:r128:" + f"{number:032x}"
         script = (
             f"import sys,json;sys.path.insert(0,{str(ROOT / 'python')!r});"
-            "from flow_sdk import AssetKey,declare_external_asset;"
+            "from rflow import AssetKey,declare_external_asset;"
             f"result=declare_external_asset(AssetKey(**{request['key']!r}),{request['reference']!r},**{options!r});"
             "print(json.dumps(result))"
         )

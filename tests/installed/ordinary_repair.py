@@ -41,7 +41,7 @@ SDK = """\
 import json
 import sys
 
-from flow_sdk.local import inspect_run, rerun
+from rflow.local import inspect_run, rerun
 
 if sys.argv[1] == "inspect":
     report = inspect_run(sys.argv[3], sys.argv[2])
@@ -275,7 +275,7 @@ def check_native_declaration_mismatch(root, flow, python, env):
     driver = """
 import json, subprocess, sys
 from pathlib import Path
-from flow_sdk.local import _NATIVE, plan
+from rflow.local import _NATIVE, plan
 source, edit, db, target = map(Path, sys.argv[1:])
 frame = plan(source)
 frame['source'] = source.read_text(encoding='utf-8')

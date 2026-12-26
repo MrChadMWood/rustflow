@@ -31,20 +31,20 @@ Do not activate multiple copies or run two recovery operators concurrently.
 
 A plain value plan (scalar, JSON, named-output, fanout, join or linked
 values, with or without an artifact root) runs on the execution engine, and
-its deployment is restored with [`flow restore`](../reference/cli/restore.md).
+its deployment is restored with [`rflow restore`](../reference/cli/restore.md).
 The older `recovery-status`, `recovery-deactivate`, `recovery-copy`,
 `recovery-validate` and `recovery-activate` commands run the matching
-`flow restore` verb on such a deployment and print its report:
+`rflow restore` verb on such a deployment and print its report:
 
 ```sh
-flow restore status --db original.sqlite
+rflow restore status --db original.sqlite
 # Set old to the incarnation in the status report.
-flow restore deactivate --db original.sqlite --expect-incarnation "$old"
-flow restore copy --db original.sqlite --target-db recovered.sqlite \
+rflow restore deactivate --db original.sqlite --expect-incarnation "$old"
+rflow restore copy --db original.sqlite --target-db recovered.sqlite \
   --expect-incarnation "$old"
-flow restore validate --db recovered.sqlite --expect-incarnation "$old" \
+rflow restore validate --db recovered.sqlite --expect-incarnation "$old" \
   --artifact-root "$cas"
-flow restore activate --db recovered.sqlite --expect-incarnation "$old" \
+rflow restore activate --db recovered.sqlite --expect-incarnation "$old" \
   --artifact-root "$cas"
 ```
 
@@ -68,7 +68,7 @@ and the DSN selects it for `validate` and `activate`.
   installs a fresh incarnation; resuming the copy runs only work that never
   ran, on workers of that incarnation, and a settled run reports its
   retained outcome without dispatching.
-- `flow inspect --run-id` and the SDK `inspect_run` read a copy with the
+- `rflow inspect --run-id` and the SDK `inspect_run` read a copy with the
   authoring files and the store offline, and with a read-only role.
 - Resume with a missing or different artifact root does not fail: the
   command waits for a worker that can reach the run's store.
@@ -77,7 +77,7 @@ and the DSN selects it for `validate` and `activate`.
   **active** under the original incarnation. Dropping the database ends the
   surviving runner's session, so that runner stops, but any process started
   later with the original configuration is admitted. Fence the reload with
-  `flow restore deactivate` before you start anything against it, then
+  `rflow restore deactivate` before you start anything against it, then
   validate and activate it under a fresh incarnation. Activation settles the
   copied live attempts as holds.
 
@@ -93,11 +93,11 @@ beside them in schema `flow_native_v2`.
 
 ## Resume after runner loss
 
-Use `flow inspect --db run.sqlite` to read the retained run. Resume with the
-original source and database: `flow resume dag.py --db run.sqlite`. For
+Use `rflow inspect --db run.sqlite` to read the retained run. Resume with the
+original source and database: `rflow resume dag.py --db run.sqlite`. For
 dedicated PostgreSQL, select the original database with the normal Unix-socket
-`RUSTFLOW_POSTGRES_DSN` and use `flow inspect --postgres` and
-`flow resume dag.py --postgres`. Accepted
+`RUSTFLOW_POSTGRES_DSN` and use `rflow inspect --postgres` and
+`rflow resume dag.py --postgres`. Accepted
 tasks keep their original results. By default an interrupted dispatch becomes
 held after its lease expires; a fresh runner can still run eligible independent
 tasks.
@@ -107,7 +107,7 @@ PostgreSQL, an author can explicitly permit a task
 to run again after losing a dispatched attempt:
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -148,7 +148,7 @@ declare the asset or partition a task's effect covers when RustFlow must
 never start it again automatically after it may have acted:
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(once={"asset": "warehouse:orders", "partition": "2026-11-29"})
@@ -170,23 +170,23 @@ use the same mapping, or list of mappings, under `once:`.
 RustFlow records the admission before the body can start and keeps it after
 success or failure:
 
-- If the worker is lost, the task is held (`flow inspect` shows `held`) with
-  reason `prior_dispatch_unresolved`. Lease expiry, `flow resume`, concurrent
+- If the worker is lost, the task is held (`rflow inspect` shows `held`) with
+  reason `prior_dispatch_unresolved`. Lease expiry, `rflow resume`, concurrent
   resumes and restarts do not release it, and downstream tasks stay blocked.
 - A `retry` policy on the task never repeats it. A `RetryTask` failure is
   final and keeps the scope reserved.
-- `flow rerun` refuses any selection that would execute a once task again,
+- `rflow rerun` refuses any selection that would execute a once task again,
   including through `--include-downstream` or `--include-upstream`, before
   it creates a target. Unrelated tasks can still rerun and read the once
   task's accepted value. Changing or removing the declaration makes `flow
-  resume` and `flow rerun` refuse the edited DAG.
+  resume` and `rflow rerun` refuse the edited DAG.
 - Independent scopes and tasks continue in the same run.
 
 Inspect and resolve the hold with the commands in the next section:
-`flow recovery list "$DB" --limit 10`, `flow recovery hold "$DB"
+`rflow recovery list "$DB" --limit 10`, `rflow recovery hold "$DB"
 local-preview-v1 "$REVISION" "$TASK"`, and `release-without-repeat` to
 release exclusion while keeping the once admission. The revision is the
-`parent_revision` reported by `flow rerun ... --dry-run` for an unaffected task.
+`parent_revision` reported by `rflow rerun ... --dry-run` for an unaffected task.
 Resolve a held once task in one of two ways; neither stops an old process.
 
 **The effect completed: reconcile its result without running it again.**
@@ -194,17 +194,17 @@ After checking the destination, record the task's result (`null`, `true`,
 `false` or a 64-bit integer) for the exact held attempt and generation:
 
 ```sh
-flow recovery reconcile-once "$DB" "$NAMESPACE" "$INCARNATION" \
+rflow recovery reconcile-once "$DB" "$NAMESPACE" "$INCARNATION" \
   local-preview-v1 "$REVISION" "$TASK" "$ATTEMPT" "$HOLD_GENERATION" "$VALUE" \
   "$ACTOR" "$REASON" --json
-flow recovery once-reconciliation "$DB" local-preview-v1 "$REVISION" "$TASK" --json
-flow resume dag.py --db "$DB"
+rflow recovery once-reconciliation "$DB" local-preview-v1 "$REVISION" "$TASK" --json
+rflow resume dag.py --db "$DB"
 ```
 
 One native transaction accepts that value as the task's result and records
 the actor, reason, original attempt and scopes, and a new resolution
 generation. The once admission is kept, so the task never runs again. The
-next `flow resume` runs downstream tasks with the reconciled value. An exact
+next `rflow resume` runs downstream tasks with the reconciled value. An exact
 replay returns the retained record; a different value, actor or reason, a
 stale attempt or generation, a failed task or a hold with a recorded
 deliberate repeat is `ONCE_RECONCILE_DENIED` without a record. After
@@ -215,14 +215,14 @@ replace `"$DB"` with `--postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE"`
 (an owner-private socket, as for
 [`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat));
 the `once-reconciliation` read then also takes `"$NAMESPACE" "$INCARNATION"`
-before the invocation, and `flow resume dag.py --postgres` continues the run.
+before the invocation, and `rflow resume dag.py --postgres` continues the run.
 The SDK functions take a `PostgresRecoverySocket` in place of the path.
 
 **Deliberately retry it.** Record one deliberate repeat with
-`flow recovery repeat-once` (next sections), naming the derived replacement
+`rflow recovery repeat-once` (next sections), naming the derived replacement
 `local-preview-repeat-v1 "$REVISION" "$TASK"`; any other replacement is
 denied. Recording submits that replacement with the original's definition,
-inputs, output contract and scopes, but runs nothing. The next `flow resume`
+inputs, output contract and scopes, but runs nothing. The next `rflow resume`
 on the original source and database reserves the replacement under the
 recorded decision, takes a fresh dispatch grant and runs the task body once
 on the original's pinned inputs. Concurrent resumes cannot run it twice, and
@@ -235,16 +235,16 @@ that hold with `reconcile-once` to resolve both, as no further repeat is
 allowed. A failed replacement, or a once task whose failure was accepted,
 cannot be reconciled or repeated: accepted outcomes are immutable.
 
-The admission belongs to the database. A new `flow run` against the same
+The admission belongs to the database. A new `rflow run` against the same
 database is refused, but a different database is a separate deployment and
 does not see the hold. Keep one authoritative database per protected target.
 The declaration requires an unconfigured scalar `run`, `resume` or `rerun`
 on SQLite or dedicated Unix-socket PostgreSQL. On PostgreSQL the admission,
 hold on loss, refusal of an automatic repeat, exact resume comparison,
-`reconcile-once`, a recorded `repeat-once` replacement run by `flow resume
+`reconcile-once`, a recorded `repeat-once` replacement run by `rflow resume
 --postgres` and adopted on success, a lost replacement's reconciliation,
 [`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat),
-run-wide cancellation and `flow rerun --postgres` of unaffected tasks behave
+run-wide cancellation and `rflow rerun --postgres` of unaffected tasks behave
 as on SQLite, with the same denial codes and records. Managed outputs, artifacts,
 named outputs, assets, control rules, deadlines, checkpoint deferral,
 `loss_policy`, extended retry budgets and recovery copy are refused.
@@ -288,14 +288,14 @@ the scopes and records the once admission, as on the unconfigured route.
   `DAILY_TASK_ONCE_SCOPE_RETAINED`. The wake's evaluation is still accepted;
   nothing is admitted. The occurrence stays queued and later days of that
   schedule wait behind it. Settle a retained scope with
-  `flow schedule skip-task PROFILE EVALUATION_ID REQUEST_KEY --reason "…"`.
+  `rflow schedule skip-task PROFILE EVALUATION_ID REQUEST_KEY --reason "…"`.
   For a held scope, wait for its resolution first; every resolution leaves
   the scope retained, so the occurrence is then skipped the same way.
 - Another root can still claim the scope after a wake admitted this
   occurrence but before its `launch-task` claimed it. `launch-task` then
   refuses with `DAILY_TASK_ONCE_SCOPE_RETAINED` (or `_HELD`), and the admitted
   root keeps its schedule's later days waiting.
-  `flow schedule cancel-task PROFILE EVALUATION_ID REQUEST_KEY` settles it.
+  `rflow schedule cancel-task PROFILE EVALUATION_ID REQUEST_KEY` settles it.
   In one native transaction it checks that the root is bound to its resolved
   scopes, was never claimed, and that another invocation retains an
   overlapping scope, then cancels it before dispatch. It reports
@@ -311,7 +311,7 @@ the scopes and records the once admission, as on the unconfigured route.
   `generation`, the resolved `once.scopes`, and the derived
   `once.repeat_replacement` selector.
 
-Resolve a held occurrence with the [`flow recovery`](#release-protected-exclusion-without-permission-to-repeat)
+Resolve a held occurrence with the [`rflow recovery`](#release-protected-exclusion-without-permission-to-repeat)
 commands, using the root's `trigger-run-v1:` run, the revision and the task
 from `resolve-task`:
 
@@ -346,29 +346,29 @@ Use the absolute database path in a trusted owner-controlled directory. The
 database must be owner-private. The database owner's effective Unix UID is
 the authorization boundary; `ACTOR` is that owner's attributable operator
 label, not a separately authenticated username. Use a stable, non-secret
-`REASON` code. Obtain the deployment identity from `flow recovery authority`,
+`REASON` code. Obtain the deployment identity from `rflow recovery authority`,
 and copy the exact attempt and hold generation from the original hold:
 
 ```sh
-flow recovery authority "$DB" --json
-flow recovery list "$DB" --limit 32 --json
-flow recovery hold "$DB" "$RUN" "$REVISION" "$TASK" --json
-flow recovery release-without-repeat "$DB" "$NAMESPACE" "$INCARNATION" \
+rflow recovery authority "$DB" --json
+rflow recovery list "$DB" --limit 32 --json
+rflow recovery hold "$DB" "$RUN" "$REVISION" "$TASK" --json
+rflow recovery release-without-repeat "$DB" "$NAMESPACE" "$INCARNATION" \
   "$RUN" "$REVISION" "$TASK" "$ATTEMPT" "$HOLD_GENERATION" "$ACTOR" "$REASON" --json
-flow recovery exclusion-release "$DB" "$RUN" "$REVISION" "$TASK" --json
+rflow recovery exclusion-release "$DB" "$RUN" "$REVISION" "$TASK" --json
 ```
 
 For PostgreSQL, read `NAMESPACE` and `INCARNATION` with
-`flow recovery-status --postgres`, then replace `"$DB"` with an explicit
+`rflow recovery-status --postgres`, then replace `"$DB"` with an explicit
 Unix-socket endpoint. Reads also name the expected deployment:
 
 ```sh
-flow recovery hold --postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE" \
+rflow recovery hold --postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE" \
   "$NAMESPACE" "$INCARNATION" "$RUN" "$REVISION" "$TASK" --json
-flow recovery release-without-repeat --postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE" \
+rflow recovery release-without-repeat --postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE" \
   "$NAMESPACE" "$INCARNATION" "$RUN" "$REVISION" "$TASK" "$ATTEMPT" "$HOLD_GENERATION" \
   "$ACTOR" "$REASON" --json
-flow recovery exclusion-release --postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE" \
+rflow recovery exclusion-release --postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE" \
   "$NAMESPACE" "$INCARNATION" "$RUN" "$REVISION" "$TASK" --json
 ```
 
@@ -379,10 +379,10 @@ native schema. Otherwise it is denied before connecting. No DSN, password,
 libpq environment or TCP connection is used.
 
 The SDK exports `inspect_recovery_hold`, `release_without_repeat`, and
-`exclusion_release_history` through `flow_sdk`. For PostgreSQL pass
+`exclusion_release_history` through `rflow`. For PostgreSQL pass
 `PostgresRecoverySocket(socket_dir, port, database, role)` in place of the
 database path; the two read functions then also take `namespace=` and
-`incarnation=`. The SDK calls `flow` on `PATH` by
+`incarnation=`. The SDK calls `rflow` on `PATH` by
 default; use the installed console script or pass its path as `native_executable`.
 The release records the full
 original hold and scopes, deployment identity, actor, reason and the native
@@ -413,12 +413,12 @@ and exact write scopes in the same deployment. The original must be held after
 an authorized or ungated dispatch, not sealed as non-start or abandoned.
 
 ```sh
-flow recovery hold "$DB" "$RUN" "$REVISION" "$TASK" --json
-flow recovery repeat-once "$DB" "$NAMESPACE" "$INCARNATION" \
+rflow recovery hold "$DB" "$RUN" "$REVISION" "$TASK" --json
+rflow recovery repeat-once "$DB" "$NAMESPACE" "$INCARNATION" \
   "$RUN" "$REVISION" "$TASK" "$ATTEMPT" "$HOLD_GENERATION" \
   "$REPLACEMENT_RUN" "$REPLACEMENT_REVISION" "$REPLACEMENT_TASK" \
   "$ACTOR" "$REASON" possible_overlap_and_duplicate_effects --json
-flow recovery once-recovery "$DB" "$RUN" "$REVISION" "$TASK" --json
+rflow recovery once-recovery "$DB" "$RUN" "$REVISION" "$TASK" --json
 ```
 
 For PostgreSQL replace `"$DB"` with `--postgres-socket "$SOCKET_DIR" 5432
@@ -433,7 +433,7 @@ scopes, deployment, named replacement, actor, reason and the risk label.
 Recording does not release exclusion, reserve the replacement or start
 anything, and a queued repeat stays blocked. The decision is spent by one
 explicit replacement run. On the [once route](#require-manual-recovery-for-a-once-only-scope)
-`flow resume` runs it; for other gated once originals only the trusted native
+`rflow resume` runs it; for other gated once originals only the trusted native
 replacement worker runs it. After that run,
 or after a different decision, further repeat decisions on the hold are
 denied, and the original and other queued repeats stay refused.
@@ -458,14 +458,14 @@ Use private paths on persistent local storage. Stop the runner and keep the
 source WAL with the database; do not copy its main file by hand.
 
 ```sh
-flow recovery-status --db original.sqlite
+rflow recovery-status --db original.sqlite
 # Set old to the incarnation in the status report.
-flow recovery-deactivate --db original.sqlite --expect-incarnation "$old"
-flow recovery-copy --db original.sqlite --target-db recovered.sqlite \
+rflow recovery-deactivate --db original.sqlite --expect-incarnation "$old"
+rflow recovery-copy --db original.sqlite --target-db recovered.sqlite \
   --expect-incarnation "$old"
-flow recovery-validate --db recovered.sqlite --expect-incarnation "$old"
-flow recovery-activate --db recovered.sqlite --expect-incarnation "$old"
-flow recovery-status --db recovered.sqlite
+rflow recovery-validate --db recovered.sqlite --expect-incarnation "$old"
+rflow recovery-activate --db recovered.sqlite --expect-incarnation "$old"
+rflow recovery-status --db recovered.sqlite
 ```
 
 ### Passive copy of configured SQLite objects
@@ -483,13 +483,13 @@ identities. Inspection continues to show the cancelled member without
 granting it a dispatch.
 
 ```sh
-flow recovery-status --db original.sqlite
-flow recovery-deactivate --db original.sqlite --expect-incarnation "$old"
-flow recovery-copy --db original.sqlite --target-db retained.sqlite \
+rflow recovery-status --db original.sqlite
+rflow recovery-deactivate --db original.sqlite --expect-incarnation "$old"
+rflow recovery-copy --db original.sqlite --target-db retained.sqlite \
   --expect-incarnation "$old" --artifact-root /absolute/private/cas
-flow recovery-validate --db retained.sqlite --expect-incarnation "$old" \
+rflow recovery-validate --db retained.sqlite --expect-incarnation "$old" \
   --artifact-root /absolute/private/cas
-flow inspect --db retained.sqlite
+rflow inspect --db retained.sqlite
 ```
 
 Status, deactivation and `inspect` use retained metadata without the CAS. Copy
@@ -523,12 +523,12 @@ cancelled, or failed named tasks make the graph ineligible.
 If you have an exact backup for a missing slot, use
 [`artifact-restore --slot`](rerun-details.md#restore-one-named-output-slot)
 before retrying an unconfigured copy. For an execution-engine deployment,
-`flow restore copy` copies the metadata, `flow restore validate` lists each
+`rflow restore copy` copies the metadata, `rflow restore validate` lists each
 output whose stored object is missing or damaged, and the same
 `artifact-restore --slot` command, given the copy's `--db`, puts one back
 ([Task values and storage](values-and-storage.md#store-large-values)).
 
-Recovery does not import the source or decode the objects. `flow inspect`
+Recovery does not import the source or decode the objects. `rflow inspect`
 reports the retained pair with both authoring files and the CAS offline.
 The destination contains only SQLite metadata; keep the original CAS
 separately. Resume on either inactive database is refused; to continue the
@@ -555,7 +555,7 @@ PostgreSQL `recovery-copy` rekey command refuses configured named history.
 Copy and validation require exact bytes for **both** named slots in the
 trusted local artifact root, including the cancelled consumer's slot.
 
-After verification, `flow inspect` can read either backend's inactive copy
+After verification, `rflow inspect` can read either backend's inactive copy
 with source and CAS offline. The copy retains the original
 inactive incarnation, producer bundle, successful consumer receipts, and the
 admission history. A cancelled consumer remains cancelled with no
@@ -577,7 +577,7 @@ Copy and validation check the original consumer's `input_read` receipt, the
 original producer receipt and complete named bundle, and the linked consumer's
 own acceptance. The only required CAS bytes are those of the selected
 producer slot. The original parent database, authoring files, and the
-unselected slot's bytes are not needed. `flow inspect` on the verified copy
+unselected slot's bytes are not needed. `rflow inspect` on the verified copy
 also works with the CAS offline. Missing or occupied corrupt objects,
 crossed receipts and pending or held targets are refused. Other unconfigured
 managed-object links are outside this SQLite passive route.
@@ -598,13 +598,13 @@ CAS root. Completed-empty polls require no object, and an all-empty history
 requires no CAS root. The original orders snapshots are unnecessary:
 
 ```sh
-flow recovery-status --db ./orders-polls/native.sqlite
-flow recovery-deactivate --db ./orders-polls/native.sqlite --expect-incarnation "$old"
-flow recovery-copy --db ./orders-polls/native.sqlite --target-db ./retained/native.sqlite \
+rflow recovery-status --db ./orders-polls/native.sqlite
+rflow recovery-deactivate --db ./orders-polls/native.sqlite --expect-incarnation "$old"
+rflow recovery-copy --db ./orders-polls/native.sqlite --target-db ./retained/native.sqlite \
   --expect-incarnation "$old" --artifact-root /absolute/private/retained/cas
-flow recovery-validate --db ./retained/native.sqlite --expect-incarnation "$old" \
+rflow recovery-validate --db ./retained/native.sqlite --expect-incarnation "$old" \
   --artifact-root /absolute/private/retained/cas
-flow capture checkpoint ./retained sample-orders-v1
+rflow capture checkpoint ./retained sample-orders-v1
 ```
 
 Use a pre-existing private destination directory. Copy verifies the exact
@@ -631,10 +631,10 @@ commands act on the selected DSN, not a guessed copy. Point the DSN at the
 isolated destination before these commands:
 
 ```sh
-flow recovery-status --postgres
-flow recovery-validate --postgres --expect-incarnation "$old"
-flow recovery-activate --postgres --expect-incarnation "$old"
-flow recovery-status --postgres
+rflow recovery-status --postgres
+rflow recovery-validate --postgres --expect-incarnation "$old"
+rflow recovery-activate --postgres --expect-incarnation "$old"
+rflow recovery-status --postgres
 ```
 
 For this unconfigured route, the destination must already be inactive. Do
@@ -652,10 +652,10 @@ the copy still stores the original active flag and live attempts, validation
 and activation refuse until you fence it explicitly:
 
 ```sh
-flow recovery-status --postgres            # active: false, original incarnation
-flow recovery-deactivate --postgres --expect-incarnation "$old"
-flow recovery-validate --postgres --expect-incarnation "$old"
-flow recovery-activate --postgres --expect-incarnation "$old"
+rflow recovery-status --postgres            # active: false, original incarnation
+rflow recovery-deactivate --postgres --expect-incarnation "$old"
+rflow recovery-validate --postgres --expect-incarnation "$old"
+rflow recovery-activate --postgres --expect-incarnation "$old"
 ```
 
 Deactivation holds each copied live attempt; activation then installs a fresh
@@ -698,11 +698,11 @@ at the quarantined **loaded copy**. Keep both exact local CAS objects
 retained and immutable throughout staging and for subsequent validation.
 
 ```sh
-flow recovery-copy --postgres --expect-incarnation "$old" --artifact-root "$cas"
+rflow recovery-copy --postgres --expect-incarnation "$old" --artifact-root "$cas"
 # Use the fresh incarnation from the copy report.
-flow recovery-status --postgres
-flow recovery-validate --postgres --expect-incarnation "$fresh" --artifact-root "$cas"
-flow inspect --postgres
+rflow recovery-status --postgres
+rflow recovery-validate --postgres --expect-incarnation "$fresh" --artifact-root "$cas"
+rflow inspect --postgres
 ```
 
 Copy verifies both objects outside SQL, including any unused slot. It
@@ -727,14 +727,14 @@ elapsed retained cutoff with no prior dispatch or receipt. Status,
 deactivation and validation refuse live, held, queued or otherwise unresolved
 work. A dispatched task does not become settled just because its cutoff passed.
 
-On the source, run `flow recovery-status --postgres`, then
-`flow recovery-deactivate --postgres --expect-incarnation "$old"` with the
+On the source, run `rflow recovery-status --postgres`, then
+`rflow recovery-deactivate --postgres --expect-incarnation "$old"` with the
 reported incarnation. Use the offline `pg_dump` and `pg_restore` procedure
 above. Point `RUSTFLOW_POSTGRES_DSN` at the isolated inactive copy and run:
 
 ```sh
-flow recovery-validate --postgres --expect-incarnation "$old"
-flow inspect --postgres
+rflow recovery-validate --postgres --expect-incarnation "$old"
+rflow inspect --postgres
 ```
 
 Validation checks the original authority, attempts, cutoff and acceptance
@@ -755,17 +755,17 @@ be queued and never dispatched. The same applies to an unconfigured managed
 JSON graph. Live or unresolved attempts and waiting retries refuse.
 A completed retry retains its schedule and both admitted fences.
 
-On the **source**, use `flow recovery-status --postgres` to get the original
-incarnation, then `flow recovery-deactivate --postgres --expect-incarnation
+On the **source**, use `rflow recovery-status --postgres` to get the original
+incarnation, then `rflow recovery-deactivate --postgres --expect-incarnation
 "$old"`. Both check settled metadata without the CAS. Use the same private
 `pg_dump` and `pg_restore` process as above to load a separate empty,
 quarantined database. With the DSN now set to the **loaded database**, run:
 
 ```sh
-flow recovery-status --postgres
-flow recovery-validate --postgres --expect-incarnation "$old" \
+rflow recovery-status --postgres
+rflow recovery-validate --postgres --expect-incarnation "$old" \
   --artifact-root /absolute/private/cas
-flow inspect --postgres
+rflow inspect --postgres
 ```
 
 Validation checks the retained graph, retry history and receipts, and verifies exact
@@ -791,16 +791,16 @@ selected prerequisite succeeded and no selected task is left unresolved.
 Queued, live, held, or cancelled work does not form a settled cut.
 
 Stop the runner before fencing the target. With the **linked target** DSN
-selected, run `flow recovery-status --postgres` and then
-`flow recovery-deactivate --postgres --expect-incarnation "$old"` with its
+selected, run `rflow recovery-status --postgres` and then
+`rflow recovery-deactivate --postgres --expect-incarnation "$old"` with its
 reported incarnation. These commands check metadata without the CAS.
 Dump and load that inactive target into an isolated empty database as above.
 Point the DSN at the **loaded database**:
 
 ```sh
-flow recovery-validate --postgres --expect-incarnation "$old" \
+rflow recovery-validate --postgres --expect-incarnation "$old" \
   --artifact-root /absolute/private/cas
-flow inspect --postgres
+rflow inspect --postgres
 ```
 
 Validation checks the sealed link, codec plan, original incarnation, and exact
@@ -815,7 +815,7 @@ This route also accepts the settled target of a
 [stock named-slot consumer rerun](postgres-preview.md#recover-one-failed-named-slot-consumer).
 The complete named producer bundle and original `input_read` receipt stay
 distinct from the linked target's own receipt. Only the selected slot's
-bytes are required. After validation, `flow inspect` on the inactive copy
+bytes are required. After validation, `rflow inspect` on the inactive copy
 shows the retained lineage with the CAS offline. Keep the original **target**
 incarnation when validating the offline load; this route does not use
 `recovery-copy --postgres` to assign a fresh identity.
@@ -848,12 +848,12 @@ like a settled one. For SQLite, copy from the inactive source into a fresh
 target path:
 
 ```sh
-flow recovery-deactivate --db original.sqlite --expect-incarnation "$old"
-flow recovery-copy --db original.sqlite --target-db retained.sqlite \
+rflow recovery-deactivate --db original.sqlite --expect-incarnation "$old"
+rflow recovery-copy --db original.sqlite --target-db retained.sqlite \
   --expect-incarnation "$old"
 # Set fresh to the incarnation returned by recovery-copy.
-flow recovery-validate --db retained.sqlite --expect-incarnation "$fresh"
-flow inspect --db retained.sqlite
+rflow recovery-validate --db retained.sqlite --expect-incarnation "$fresh"
+rflow inspect --db retained.sqlite
 ```
 
 For dedicated Unix-socket PostgreSQL, deactivate the source with `--postgres`,
@@ -863,10 +863,10 @@ form, `recovery-copy` stages the existing load in place; it does not transfer
 data or take a `--target-db` argument.
 
 ```sh
-flow recovery-copy --postgres --expect-incarnation "$old"
+rflow recovery-copy --postgres --expect-incarnation "$old"
 # Set fresh to the incarnation returned by recovery-copy.
-flow recovery-validate --postgres --expect-incarnation "$fresh"
-flow inspect --postgres
+rflow recovery-validate --postgres --expect-incarnation "$fresh"
+rflow inspect --postgres
 ```
 
 The copy report includes `source_incarnation` and the fresh inactive
@@ -880,7 +880,7 @@ deliberately with `recovery-activate --expect-incarnation "$fresh"` (add
 `--postgres`, or `--db retained.sqlite`). Activation records another new
 incarnation. The ended writer keeps its original fence as history only: a
 replayed end or a claim by any earlier worker is refused as stale. Continue
-with `flow resume` and the exact source and `--yaml` manifest when applicable. Once the continuation is due, a worker
+with `rflow resume` and the exact source and `--yaml` manifest when applicable. Once the continuation is due, a worker
 registered under the new incarnation claims it as a fresh attempt and
 re-enters the body once with the retained checkpoint; queued work then runs.
 After a lost continuation, the fresh attempt takes the next epoch; the lost
@@ -908,20 +908,20 @@ validate the inactive copy with the original object store:
 
 ```sh
 # SQLite: the copy keeps the original inactive incarnation.
-flow recovery-activate --db retained.sqlite --expect-incarnation "$old" \
+rflow recovery-activate --db retained.sqlite --expect-incarnation "$old" \
   --artifact-root /absolute/private/cas
 # PostgreSQL configured or managed objects: the DSN selects the loaded database.
-flow recovery-activate --postgres --expect-incarnation "$old" \
+rflow recovery-activate --postgres --expect-incarnation "$old" \
   --artifact-root /absolute/private/cas
 # PostgreSQL unconfigured named JSON: activate the staged recovery-copy.
-flow recovery-activate --postgres --expect-incarnation "$fresh" \
+rflow recovery-activate --postgres --expect-incarnation "$fresh" \
   --artifact-root /absolute/private/cas
-flow recovery-status --db retained.sqlite   # or --postgres
+rflow recovery-status --db retained.sqlite   # or --postgres
 ```
 
 A configured scalar graph has no managed objects; omit `--artifact-root`.
 Recovery verifies pickle and custom codec objects by digest only. It never
-decodes them or imports the codec package; `flow resume` checks the pinned
+decodes them or imports the codec package; `rflow resume` checks the pinned
 codec origin before it decodes anything.
 
 Under the deployment lock, activation rechecks the retained history and
@@ -938,7 +938,7 @@ authority: their registrations are history only, and a claim or completion
 under an earlier incarnation is refused as stale. Keep old runners stopped and
 isolated anyway; activation does not prove that a previous process has exited.
 
-Continue with `flow resume` and the exact source, `--yaml` manifest when
+Continue with `rflow resume` and the exact source, `--yaml` manifest when
 applicable, and the same `--artifact-root` or `--object-store`. Only the queued tasks run. They read the retained
 accepted objects and register new workers under the fresh incarnation.
 Accepted producers do not run again, and the source database stays fenced.
@@ -962,11 +962,11 @@ database as above, then pass the run's store configuration instead of an
 artifact root:
 
 ```sh
-flow recovery-validate --postgres --expect-incarnation "$old" \
+rflow recovery-validate --postgres --expect-incarnation "$old" \
   --object-store /absolute/private/object-store.json
-flow recovery-activate --postgres --expect-incarnation "$old" \
+rflow recovery-activate --postgres --expect-incarnation "$old" \
   --object-store /absolute/private/object-store.json
-flow resume dag.py --postgres --object-store /absolute/private/object-store.json
+rflow resume dag.py --postgres --object-store /absolute/private/object-store.json
 ```
 
 Validation and activation read every retained reference at its exact pinned
@@ -1008,14 +1008,14 @@ activation; recovery does not run a producer or substitute new bytes.
 Activation revalidates the inactive history and returns a fresh incarnation.
 It preserves accepted receipts and existing holds, and fences outstanding
 attempts rather than granting them again. Inspect the activated destination
-before continuing. Use the exact DAG source with `flow resume`, or
-`flow resume-linked` with any exact repair source pinned by the linked target.
+before continuing. Use the exact DAG source with `rflow resume`, or
+`rflow resume-linked` with any exact repair source pinned by the linked target.
 Reuse the artifact root when applicable. If an operation returns no usable
 acknowledgement, check `recovery-status` on the affected database before deciding
 what to do; do not automatically retry activation.
 
 SDK methods use the same operations: `recovery_status`, `recovery_deactivate`,
-`recovery_copy`, `recovery_validate` and `recovery_activate` in `flow_sdk.local`.
+`recovery_copy`, `recovery_validate` and `recovery_activate` in `rflow.local`.
 
 ## Verify an installed wheel
 
@@ -1050,7 +1050,7 @@ of the new incarnation. It accepts the same `--stale-fence-probe`, and also
 checks that a waiting cut with an absolute cutoff stays passive.
 
 The paused-worker lane stops the installed native coordinator with `SIGSTOP`
-while its body runs and lets the claim expire. A second `flow resume` then
+while its body runs and lets the claim expire. A second `rflow resume` then
 holds the attempt by default or, for `retry_safe`, accepts a fresh attempt.
 After `SIGCONT`, the original returns and its body produces its own value. The
 runner exits `2` and changes no state. Its old result is not accepted, and the

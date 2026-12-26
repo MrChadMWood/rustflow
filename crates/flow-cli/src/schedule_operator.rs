@@ -88,7 +88,7 @@ pub(crate) type AdmissionGuard<'a> =
     dyn Fn(&SqliteTaskStore, &DailyCivilSchedule<'_>, &str) -> Result<(), Error> + 'a;
 
 /// Internal consumer of the same read-only, original handoff resolution.
-#[allow(dead_code, reason = "used by flow-local, not the legacy flow binary")]
+#[allow(dead_code, reason = "used by flow-local, not the legacy rflow binary")]
 pub(crate) fn with_retained_admission(
     config: Config,
     ordinary_cut: Option<CatalogTaskCut>,
@@ -105,7 +105,7 @@ pub(crate) fn with_retained_admission(
 
 #[allow(
     dead_code,
-    reason = "the legacy flow binary has no ordinary root loader"
+    reason = "the legacy rflow binary has no ordinary root loader"
 )]
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     execute_with_cut(args, |_| Ok(None), None, None)

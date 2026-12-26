@@ -10,7 +10,7 @@
 //! re-derivation from predecessors); an accepted attempt is the receipt;
 //! named DATA edges between accepted successes are `ordinary_inputs`
 //! lineage. A linked run's bound task is a success with no attempt or
-//! receipt of its own; `flow catalog upstream` names the run it is bound
+//! receipt of its own; `rflow catalog upstream` names the run it is bound
 //! from. CONTROL edges stay predecessors only. Declared asset roles
 //! (structural columns) are read from each run's stored plan document.
 //! Recorded asset materializations (`materialization`, format 212) are the

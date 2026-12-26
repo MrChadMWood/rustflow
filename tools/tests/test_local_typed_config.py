@@ -6,12 +6,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import local
-from flow_sdk.local_config import ConfigSnapshot
+from rflow import local
+from rflow.local_config import ConfigSnapshot
 from local_plan_check import admit_checks, assert_admitted, assert_refused
 
 SOURCE = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(inputs={"config": "configuration"})
 def consume(config):
@@ -101,14 +101,14 @@ class TypedConfig(unittest.TestCase):
         self.assertEqual(set(self.cwd.iterdir()), {self.source, self.cas})
 
     def test_omitted_config_keeps_original_bytes_and_envelope(self):
-        source = b"from flow_sdk.local import task\r\n@task\r\ndef original():\r\n    return False"
+        source = b"from rflow.local import task\r\n@task\r\ndef original():\r\n    return False"
         self.source.write_bytes(source)
         args, frame = local._run_request(self.source, self.db, 1, command="resume")
         self.assertEqual(args, [
             "resume", "--db", str(self.db), *local._python_args(), "--workers", "1",
         ])
         expected = (
-            b'{"version":1,"source":"from flow_sdk.local import task\\r\\n@task\\r\\n'
+            b'{"version":1,"source":"from rflow.local import task\\r\\n@task\\r\\n'
             b'def original():\\r\\n    return False","tasks":[{"name":"original","inputs":{}}],'
             b'"code":{"module":"dag"}}'
         )

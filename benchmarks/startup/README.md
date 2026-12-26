@@ -173,7 +173,7 @@ B01/B02 and independent review remain open.
 ## Bounded untraced exploratory runner
 
 ```sh
-.venv-dev/bin/python -B benchmarks/startup/measure.py --binary target/debug/flow --scratch-parent target --iterations 2 --out target/startup-pilot.json
+.venv-dev/bin/python -B benchmarks/startup/measure.py --binary target/debug/rflow --scratch-parent target --iterations 2 --out target/startup-pilot.json
 .venv-dev/bin/python -B -m unittest discover -s tools/tests -p test_startup_measure.py -v
 ```
 

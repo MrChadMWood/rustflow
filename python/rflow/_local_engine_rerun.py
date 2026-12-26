@@ -1,14 +1,14 @@
-"""`flow rerun SOURCE --parent RUN ...` and `flow restore ...` on the execution engine.
+"""`rflow rerun SOURCE --parent RUN ...` and `rflow restore ...` on the execution engine.
 
 A linked rerun submits a new run of SOURCE that re-executes the selected
 tasks (``--from``, with ``--downstream``/``--upstream`` closures) and binds
 the parent run's retained successes for the rest. ``--dry-run`` prints the
 decision and writes nothing. Every selection, reuse and refusal rule is the
 engine's (``flow_engine::link``); this module only compiles the plan frame
-exactly as ``flow run --slots`` does and passes the request to ``flow-local``.
+exactly as ``rflow run --slots`` does and passes the request to ``flow-local``.
 
-``flow restore status|deactivate|copy|validate|activate`` passes through to
-``flow-local restore``. ``flow rerun`` without ``--parent`` is parsed by
+``rflow restore status|deactivate|copy|validate|activate`` passes through to
+``flow-local restore``. ``rflow rerun`` without ``--parent`` is parsed by
 ``_local_cli``.
 """
 
@@ -18,18 +18,18 @@ import sys
 
 from . import local
 
-_RERUN_USAGE = """flow rerun SOURCE --parent RUN (--run-id NEW | --dry-run)
+_RERUN_USAGE = """rflow rerun SOURCE --parent RUN (--run-id NEW | --dry-run)
                   --from TASK [--from TASK ...] [--downstream] [--upstream]
                   (--db PATH | --postgres) [--slots N] [--yaml DAG.yaml]
                   [--assets FILE]"""
 
 _RESTORE_USAGE = """usage:
-  flow restore status DEPLOYMENT
-  flow restore deactivate DEPLOYMENT --expect-incarnation ID
-  flow restore copy --db SOURCE --target-db NEW --expect-incarnation ID
-  flow restore validate DEPLOYMENT --expect-incarnation ID
+  rflow restore status DEPLOYMENT
+  rflow restore deactivate DEPLOYMENT --expect-incarnation ID
+  rflow restore copy --db SOURCE --target-db NEW --expect-incarnation ID
+  rflow restore validate DEPLOYMENT --expect-incarnation ID
                         [--artifact-root DIR] [--object-store CONFIG]
-  flow restore activate DEPLOYMENT --expect-incarnation ID
+  rflow restore activate DEPLOYMENT --expect-incarnation ID
                         [--artifact-root DIR] [--object-store CONFIG]
 
 DEPLOYMENT is one of --db PATH, --postgres, --backend NAME, --profile FILE
@@ -159,7 +159,7 @@ def main(argv):
             return 0 if argv[1:2] else 2
         return _restore(argv)
     parser = argparse.ArgumentParser(
-        prog="flow rerun", usage=_RERUN_USAGE, allow_abbrev=False,
+        prog="rflow rerun", usage=_RERUN_USAGE, allow_abbrev=False,
         description="Rerun selected tasks of an execution-engine run as a new linked run. "
         "Unselected tasks whose declaration is unchanged and whose parent outcome is a "
         "retained, intact success are bound by receipt instead of rerun. Print the "

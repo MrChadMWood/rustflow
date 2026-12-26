@@ -5,7 +5,7 @@ import sys
 import sysconfig
 from pathlib import Path
 
-from flow_sdk import local
+from rflow import local
 
 
 def main() -> int:
@@ -17,7 +17,7 @@ def main() -> int:
 
     package = Path(__file__).parent
     if (not sys.flags.isolated or sys.prefix == sys.base_prefix
-            or package != Path(sysconfig.get_path("platlib")) / "flow_sdk"):
+            or package != Path(sysconfig.get_path("platlib")) / "rflow"):
         parser.error("requires this preview installed in a trusted virtual environment and Python -I")
     try:
         plan = local._semantic_yield_plan(local._read_source(args.source))
@@ -29,7 +29,7 @@ def main() -> int:
             "--artifact-root", artifact_root, "--python", sys.executable, "--workers", "1",
         ]
         # Keep the lexical venv executable, not its resolved base interpreter.
-        # Native supervision imports the fixed flow_sdk worker with -I and a cleared environment.
+        # Native supervision imports the fixed rflow worker with -I and a cleared environment.
         engine = package / "_bin/flow-local-semantic-yield"
         status = local._native((command, local._encode(plan)), capture=False, _engine=engine).returncode
         return status if status >= 0 else 128 - status

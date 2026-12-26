@@ -2,7 +2,7 @@
 
 The CLI help is checked through the generated command pages, which hold it
 verbatim; `test_generated_docs` keeps those pages current. The messages the
-SDK and the `flow` command print are checked in their string literals.
+SDK and the `rflow` command print are checked in their string literals.
 """
 
 import unittest
@@ -55,7 +55,7 @@ class UserMessages(unittest.TestCase):
 fn f() -> &'static str {
     let _ = x.expect("ordinary attempt reservation");
     let _ = b"ordinary bytes";
-    #[allow(dead_code, reason = "the legacy flow binary")]
+    #[allow(dead_code, reason = "the legacy rflow binary")]
     let c = '"';
     "resume the ordinary DAG"
 }
@@ -91,7 +91,7 @@ class TermMatching(unittest.TestCase):
             "see R32-M2-02",
             "removed in migration stage 4",
             "an ordinary-workflow archive",
-            "run flow capture ordinary-check",
+            "run rflow capture ordinary-check",
             "the r3.2 protocols",
             "see docs/architecture/initial-release.md",
             "an M2 deliverable",
@@ -105,7 +105,7 @@ class TermMatching(unittest.TestCase):
 
     def test_identifiers_are_not_matched(self):
         for line in (
-            "flow capture task-poll --plan FILE",
+            "rflow capture task-poll --plan FILE",
             "  --ancestry REVISION TASK ATTEMPT",
             "[notes](internal/ordinary-notes.md)",
             "python3 tools/ordinary_postgres_json_fixture.py",

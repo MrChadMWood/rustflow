@@ -11,7 +11,7 @@ LF-T008 decorated tasks may request injected context with a required,
 keyword-only parameter named `context`, annotated `TaskContext`:
 
 ```python
-from flow_sdk import DAG, TaskContext, task
+from rflow import DAG, TaskContext, task
 
 @task
 def produce(*, context: TaskContext):
@@ -29,7 +29,7 @@ with DAG("local") as workflow:
 Construction omits this parameter from user bindings without calling the body.
 Explicit `context=` overrides, positional/defaulted/untyped reserved context
 parameters reject. Exact string annotations `TaskContext` and
-`flow_sdk.TaskContext` are accepted for postponed annotations; arbitrary annotation
+`rflow.TaskContext` are accepted for postponed annotations; arbitrary annotation
 expressions are never evaluated. Other ordinary parameters retain exact argument
 binding/default behavior. These checks use `UNSUPPORTED_PYTHON_CALLABLE` or
 `INVALID_AUTHORING_DEFINITION`; native admission separately rejects forged

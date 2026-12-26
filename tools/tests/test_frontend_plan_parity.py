@@ -28,13 +28,13 @@ class FrontendPlanParity(unittest.TestCase):
         if self.source.name in ("project.rfpy", "yaml.rfpy"):
             self.source.unlink(missing_ok=True)
         modules = {
-            "tasks": "from flow_sdk import task\n@task\ndef leaf(): return 7\n@task\ndef consume(value,fail=False):\n    if fail: raise ValueError('intentional')\n    return value*2\n"
+            "tasks": "from rflow import task\n@task\ndef leaf(): return 7\n@task\ndef consume(value,fail=False):\n    if fail: raise ValueError('intentional')\n    return value*2\n"
         }
         if language == "python":
             if asset_backed:
-                entry = "import tasks\nfrom flow_sdk import DAG,asset,AssetKey\nleaf=asset(key=AssetKey('demo',['leaf']))(tasks.leaf.__wrapped__)\nconsume=asset(key=AssetKey('demo',['total']))(tasks.consume.__wrapped__)\n"
+                entry = "import tasks\nfrom rflow import DAG,asset,AssetKey\nleaf=asset(key=AssetKey('demo',['leaf']))(tasks.leaf.__wrapped__)\nconsume=asset(key=AssetKey('demo',['total']))(tasks.consume.__wrapped__)\n"
             else:
-                entry = "from tasks import leaf,consume\nfrom flow_sdk import DAG\n"
+                entry = "from tasks import leaf,consume\nfrom rflow import DAG\n"
             self.prepare(
                 entry
                 + f"with DAG('parity') as workflow: consume(leaf(),fail={failed!r})\n",

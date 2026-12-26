@@ -29,7 +29,7 @@ class AssetEnvironment(unittest.TestCase):
     ):
         entry = "from producers import answer\n"
         producer = (
-            "from flow_sdk import asset, AssetKey\n"
+            "from rflow import asset, AssetKey\n"
             "@asset(key=AssetKey('demo', ['answer']))\n"
             "def answer(): return 42\n"
         )

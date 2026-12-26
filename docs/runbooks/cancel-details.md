@@ -2,26 +2,26 @@
 
 Use the installed Linux CPython preview wheel with cancellation support.
 Select the **existing** store for the run and the **exact** task name shown by
-`flow inspect`. Neither command needs the DAG source or a running RustFlow
+`rflow inspect`. Neither command needs the DAG source or a running RustFlow
 process. For SQLite, use the path to the existing database:
 
 ```sh
-flow inspect --db /path/to/run.sqlite
-flow cancel transform --db /path/to/run.sqlite
-flow inspect --db /path/to/run.sqlite
+rflow inspect --db /path/to/run.sqlite
+rflow cancel transform --db /path/to/run.sqlite
+rflow inspect --db /path/to/run.sqlite
 ```
 
 For local PostgreSQL, use the same connection environment as the original run
 ([Unix-socket setup](postgres-preview.md#install-run-and-inspect)):
 
 ```sh
-flow inspect --postgres
-flow cancel transform --postgres
-flow inspect --postgres
+rflow inspect --postgres
+rflow cancel transform --postgres
+rflow inspect --postgres
 ```
 
-The Python equivalents are `flow_sdk.local.cancel("transform", db="/path/to/run.sqlite")`
-and `flow_sdk.local.cancel("transform", postgres=True)`. Select exactly one
+The Python equivalents are `rflow.local.cancel("transform", db="/path/to/run.sqlite")`
+and `rflow.local.cancel("transform", postgres=True)`. Select exactly one
 backend. The command refuses an absent preview run or unknown task rather than
 creating a store or adding a task.
 
@@ -43,7 +43,7 @@ Tasks that require success from a cancelled or held task are reported as
 `blocked`. Work that does not depend on it can still complete. Cancellation
 does not kill a running body or undo its effects. The body may finish after
 the acknowledgement, with external effects still present even though no late
-value is accepted. The original `flow run` can exit `2` when its late result
+value is accepted. The original `rflow run` can exit `2` when its late result
 is refused; inspect the retained report to distinguish a hold from an outcome.
 
 If the CLI exits with an error, its acknowledgement is lost, or the SDK
@@ -59,11 +59,11 @@ To stop the rest of a scalar preview run, record a run-wide intent
 on the same store:
 
 ```sh
-flow cancel --run --db /path/to/run.sqlite
-flow cancel --run --postgres
+rflow cancel --run --db /path/to/run.sqlite
+rflow cancel --run --postgres
 ```
 
-The SDK equivalent is `flow_sdk.local.cancel_run(db=...)` or
+The SDK equivalent is `rflow.local.cancel_run(db=...)` or
 `cancel_run(postgres=True)`. One native transaction records the intent and
 applies the per-task decision above to every task. A task that never
 started will not start. A completion that was already accepted is kept. A
@@ -81,9 +81,9 @@ claimed or become ready again. The acknowledgement lists each task's winner:
 | `already_completed` | Every task had already been accepted. |
 | `unresolved` | At least one dispatched task is held. Its body might still be running or might have had effects. |
 
-`flow inspect` reports `"cancel_requested":true` and each task's state; it
+`rflow inspect` reports `"cancel_requested":true` and each task's state; it
 does not repeat the acknowledgement, so read the winners again with a repeated
-`cancel --run`, which changes nothing. The original `flow run` exits
+`cancel --run`, which changes nothing. The original `rflow run` exits
 nonzero unless every task had been accepted. Only the acknowledgement's
 `outcome` distinguishes a completed cancellation (`cancelled`) from one that
 some completions won (`partially_completed`). The run report's `state` is

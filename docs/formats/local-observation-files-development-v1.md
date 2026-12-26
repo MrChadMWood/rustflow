@@ -44,7 +44,7 @@ are unique per list, ordered by locator UTF-16 code units. byte_count is a posit
 canonical u64 string; frame_count is `"1"`. Raw entire-file SHA-256 is distinct
 from the D03 seal. Frame ordinal/offset are zero, length is byte_count.
 
-`flow_sdk.observations.publish_completed_event` is ordinary producer-side stdlib
+`rflow.observations.publish_completed_event` is ordinary producer-side stdlib
 code. It writes/fsyncs an exclusive private temporary, publishes with a no-clobber
 link/unlink sequence, syncs the directory, then publishes the completed list in
 the same manner. A transient nlink=2 is ineligible. Failures leave producer-owned
@@ -81,7 +81,7 @@ malicious-same-UID sandbox.
 
 ## Native candidate surface
 
-`flow observation init-development/register/list/replay/inspect/compare/intent` uses the normal
+`rflow observation init-development/register/list/replay/inspect/compare/intent` uses the normal
 native JSON envelope and explicit workspace/profile/intent arguments. Only fresh
 explicit development initialization adds required
 `observation-files-compat-single-event:2` plus managed retention semantics. Defaults

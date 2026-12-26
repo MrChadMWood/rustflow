@@ -25,7 +25,7 @@ and [Airflow debugging](https://airflow.apache.org/docs/apache-airflow/stable/co
     ```python title="orders.py"
     from csv import DictReader
 
-    from flow_sdk.local import run, task
+    from rflow.local import run, task
 
 
     @task
@@ -50,7 +50,7 @@ and [Airflow debugging](https://airflow.apache.org/docs/apache-airflow/stable/co
     The script runs both tasks and prints the total. RustFlow plans the file
     without running its `__main__` block, and workers import it as `orders`,
     so the block runs only in your process. The rows `read_orders` returns
-    are saved with the run in `orders.sqlite`. From the shell, `flow run
+    are saved with the run in `orders.sqlite`. From the shell, `rflow run
     orders.py --db orders.sqlite` runs the same file, and if a run stops
     after `read_orders`, the same command continues it and finishes
     `paid_total` from the saved rows.
@@ -166,11 +166,11 @@ and [Airflow debugging](https://airflow.apache.org/docs/apache-airflow/stable/co
 | | RustFlow | Dagster | Prefect | Airflow |
 | --- | --- | --- | --- | --- |
 | Unit you write | Task (function) | Asset or op | Task inside a flow | Task inside a DAG |
-| What runs it locally | The Python script, or the `flow` command, until the work stops | `dagster asset materialize` in one process, or `dagster dev` with the web UI | The Python script, with a temporary local API if no server is configured | `airflow dags test` with a metadata database, or a scheduler |
+| What runs it locally | The Python script, or the `rflow` command, until the work stops | `dagster asset materialize` in one process, or `dagster dev` with the web UI | The Python script, with a temporary local API if no server is configured | `airflow dags test` with a metadata database, or a scheduler |
 | Where state lives | SQLite file or PostgreSQL | Dagster instance storage (`DAGSTER_HOME`) | Prefect API database | Airflow metadata database |
-| Continue after a crash | Repeat `flow run` (or `flow resume`); finished tasks never rerun | Re-execute from failure, with a persistent instance | Start a new run; tasks with a cached result reuse it | Clear and rerun failed tasks |
+| Continue after a crash | Repeat `rflow run` (or `rflow resume`); finished tasks never rerun | Re-execute from failure, with a persistent instance | Start a new run; tasks with a cached result reuse it | Clear and rerun failed tasks |
 | Uncertain attempt | Held for an operator by default | Retried or failed by policy | Retried or failed by policy | Retried or failed by policy |
-| Look at past runs | `flow inspect` and a static catalog, no service | Web UI, CLI and Python API | Web UI, CLI and Python API | Web UI, CLI and REST API |
+| Look at past runs | `rflow inspect` and a static catalog, no service | Web UI, CLI and Python API | Web UI, CLI and Python API | Web UI, CLI and REST API |
 
 ## Where the other tools are stronger
 

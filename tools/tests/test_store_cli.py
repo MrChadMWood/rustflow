@@ -23,7 +23,7 @@ class NativeStore(unittest.TestCase):
             env=dict(os.environ), capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stderr)
-        cls.binary = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target') / 'debug/flow'
+        cls.binary = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target') / 'debug/rflow'
         result = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-store', '--example', 'qualification'], cwd=ROOT,
             env=dict(os.environ), capture_output=True, text=True)
         if result.returncode:
@@ -305,7 +305,7 @@ class NativeStore(unittest.TestCase):
         env = {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'CARGO_HOME': os.environ.get('CARGO_HOME', str(Path(os.environ['HOME']) / '.cargo')),
                'CARGO_TARGET_DIR': str(target), 'TMPDIR': str(ROOT / 'target'), 'LIBSQLITE3_SYS_USE_PKG_CONFIG': '1'}
         # A separate system-SQLite build; it is not bounded by time.
-        build = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-cli', '--bin', 'flow',
+        build = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-cli', '--bin', 'rflow',
                                 '-p', 'flow-store', '--example', 'qualification'], cwd=ROOT,
                                env=env, capture_output=True, text=True)
         self.assertEqual(build.returncode, 0, build.stderr)
@@ -314,7 +314,7 @@ class NativeStore(unittest.TestCase):
         actual_engine = json.loads(observer.stdout)
         self.assertNotEqual(actual_engine['source_id'], json.loads((ROOT / 'contracts/sqlite-build.json').read_text())['sqlite_source_id'])
         argv = self.argv()
-        argv[0] = str(target / 'debug/flow')
+        argv[0] = str(target / 'debug/rflow')
         result = subprocess.run(argv, capture_output=True, text=True)
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)['error']['code'], 'UNVERIFIED_SQLITE_BUILD')

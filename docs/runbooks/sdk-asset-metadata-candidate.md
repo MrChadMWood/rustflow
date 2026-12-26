@@ -11,7 +11,7 @@ Python callers can declare a friendly key for an exact native binding and inspec
 its pinned meaning without building request files or subprocess arguments:
 
 ```python
-from flow_sdk import AssetKey, declare_asset_alias, resolve_asset_binding
+from rflow import AssetKey, declare_asset_alias, resolve_asset_binding
 
 options = dict(
     workspace="workspace", profile="profiles/candidates/builder-linux.json",
@@ -40,7 +40,7 @@ propagate. No operation is retried automatically.
 private JSON transport:
 
 ```python
-from flow_sdk import AssetKey, declare_external_asset
+from rflow import AssetKey, declare_external_asset
 
 declared = declare_external_asset(
     AssetKey("demo", ["outside"]), reference,

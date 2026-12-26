@@ -217,7 +217,7 @@ def main():
         subprocess.run([args.trusted_python, "-I", "-S", "-m", "venv", "--without-pip", venv],
                        env={}, cwd="/", umask=0o022, check=True, timeout=LIMIT)
         (site,) = venv.glob("lib/python*/site-packages")
-        shutil.copytree(REPO / "python/flow_sdk", site / "flow_sdk",
+        shutil.copytree(REPO / "python/rflow", site / "rflow",
                         ignore=shutil.ignore_patterns("__pycache__"))
         (site / "flow_launch.pth").write_text("import flow_launch_hook\n")
         (site / "flow_exchange_fixture.py").write_text(BODY)

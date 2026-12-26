@@ -1,7 +1,7 @@
 //! The `history.export` maintenance job: what the engine decides.
 //!
 //! The export itself is done by the worker outside the engine, with the
-//! publisher `flow history export-engine` uses: it reserves accepted
+//! publisher `rflow history export-engine` uses: it reserves accepted
 //! outcomes under batches and writes each as Parquet with its manifest
 //! ([`flow_store_api::read::reserve_history`]), then reserves the manifests
 //! of finished runs whose outcomes are all exported and writes each batch of

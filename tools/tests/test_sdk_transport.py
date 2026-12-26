@@ -23,7 +23,7 @@ class SdkTransport(unittest.TestCase):
     setUp = existing.NamedOutputs.setUp
 
     def test_output_names_installed_and_verified_bundle_parity(self):
-        source = '''from flow_sdk import DAG, Output, task
+        source = '''from rflow import DAG, Output, task
 @task(outputs={'answer': Output(), 'other': Output()})
 def produce(): return {'answer': 7, 'other': 1}
 @task(output_name='total')
@@ -46,13 +46,13 @@ with DAG('sdk_package') as workflow:
                 stream.write('\n')
 
     def test_public_builder_and_fresh_task_use_complete_installed_sdk_and_replay_bound_package(self):
-        source = '''from flow_sdk import DAG,task,compile_definition,run
+        source = '''from rflow import DAG,task,compile_definition,run
 assert callable(compile_definition) and callable(run)
 @task(output_name='answer')
 def produce():
-    import flow_sdk
-    assert flow_sdk.__file__.startswith('bundle:')
-    assert callable(flow_sdk.compile_definition) and callable(flow_sdk.run)
+    import rflow
+    assert rflow.__file__.startswith('bundle:')
+    assert callable(rflow.compile_definition) and callable(rflow.run)
     return 7
 @task(output_name='total')
 def consume(value):return value+1
@@ -64,14 +64,14 @@ with DAG('sdk_package') as workflow:consume(produce())
         from test_terminal_handlers import TerminalHandlers
 
         TerminalHandlers.enable_handlers(self, min_one_success=True)
-        source = '''from flow_sdk import DAG,task,compile_definition,run
+        source = '''from rflow import DAG,task,compile_definition,run
 assert callable(compile_definition) and callable(run)
 @task(output_name='answer')
 def produce():return 7
 @task(output_name='total',trigger_rule='all_done_min_one_success')
 def consume():
-    import flow_sdk
-    assert flow_sdk.__file__.startswith('bundle:')
+    import rflow
+    assert rflow.__file__.startswith('bundle:')
     assert consume.trigger_rule == 'all_done_min_one_success'
     return 8
 with DAG('sdk_package') as workflow:
@@ -88,15 +88,15 @@ with DAG('sdk_package') as workflow:
         from test_terminal_handlers import TerminalHandlers
 
         TerminalHandlers.enable_handlers(self, one_failed=True)
-        source = '''from flow_sdk import DAG,task,compile_definition,run
+        source = '''from rflow import DAG,task,compile_definition,run
 assert callable(compile_definition) and callable(run)
 @task(output_name='answer')
 def produce():
     raise ValueError('ordinary failed parent remains native FAILED')
 @task(output_name='total',trigger_rule='one_failed')
 def consume():
-    import flow_sdk
-    assert flow_sdk.__file__.startswith('bundle:')
+    import rflow
+    assert rflow.__file__.startswith('bundle:')
     assert consume.trigger_rule == 'one_failed'
     return 8
 with DAG('sdk_package') as workflow:
@@ -108,14 +108,14 @@ with DAG('sdk_package') as workflow:
         from test_terminal_handlers import TerminalHandlers
 
         TerminalHandlers.enable_handlers(self, early_completion=True)
-        source = '''from flow_sdk import DAG,task,compile_definition,run
+        source = '''from rflow import DAG,task,compile_definition,run
 assert callable(compile_definition) and callable(run)
 @task(output_name='answer')
 def produce():return 7
 @task(output_name='total',trigger_rule=RULE)
 def consume():
-    import flow_sdk
-    assert flow_sdk.__file__.startswith('bundle:')
+    import rflow
+    assert rflow.__file__.startswith('bundle:')
     assert consume.trigger_rule == RULE
     return 8
 with DAG('sdk_package') as workflow:
@@ -142,7 +142,7 @@ with DAG('sdk_package') as workflow:
             definition=json.loads(connection.execute("SELECT canonical_body FROM records WHERE domain='definition'").fetchone()[0])
         self.assertEqual(len(environments),1)
         dependencies=environments[0]['dependency_files']
-        package=[item for item in dependencies if item['path']=='builtin:flow_sdk/bundle-v1']
+        package=[item for item in dependencies if item['path']=='builtin:rflow/bundle-v1']
         self.assertEqual(len(package),1)
         self.assertGreater(int(package[0]['size_bytes']),16384)
         self.assertTrue(all(item['context']['sdk_bundle_digest']==package[0]['digest'] for item in admissions))
@@ -151,7 +151,7 @@ with DAG('sdk_package') as workflow:
             environment_id=task['implementation']['environment_id'],policy_id=task['execution_policy_id'],resources=task['resources'])
         installed_script='''import sys,json,types
 sys.path.insert(0,SDK_PATH)
-import flow_sdk.authoring as sdk
+import rflow.authoring as sdk
 module=types.ModuleType('rustflow_captured')
 sys.modules[module.__name__]=module
 exec(compile(SOURCE_TEXT,'installed-parity','exec',dont_inherit=True),module.__dict__)

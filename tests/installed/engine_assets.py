@@ -4,7 +4,7 @@
 
 A fresh venv installs only the wheel. One workflow runs on a SQLite store
 or (``--postgres``) a disposable socket-only PostgreSQL 16.4 database with
-``flow run`` and no artifact root: ``extract`` returns rows, ``load``
+``rflow run`` and no artifact root: ``extract`` returns rows, ``load``
 (``record_assets=True``) materializes ``sales:orders`` and
 ``sales:totals`` from them with three declared checks (``positive`` and
 ``balanced``, severity error, and ``labelled``, severity warn, which it
@@ -17,7 +17,7 @@ The journey checks that:
    ``materialization`` row per asset with the accepted output's digest and
    size, and one ``check_result`` per declared check: ``pass``, ``fail``
    and ``not_run`` (R32-G04-1, R32-G04-2);
-2. ``flow catalog openlineage-engine`` names each COMPLETE output of
+2. ``rflow catalog openlineage-engine`` names each COMPLETE output of
    ``load`` by its asset key in the job namespace, with ``version`` equal to
    the documented keyed ID (HMAC of the stored ``version_key``; no content
    digest appears), ``outputStatistics.size`` the stored size, and
@@ -63,7 +63,7 @@ ORDERS, TOTALS, DIM = "sales:orders", "sales:totals", "sales:dim"
 FLOW = """\
 from pathlib import Path
 
-from flow_sdk.local import AssetResult, AssetView, asset, task
+from rflow.local import AssetResult, AssetView, asset, task
 
 dim = asset("sales:dim", roles={{"key": "id"}})
 
@@ -128,7 +128,7 @@ class Case:
 
     def run(self, run_id, verdict):
         self.verdict.write_text(verdict)
-        report = json.loads(self.flow(f"flow run {run_id}", "run", self.source, *self.store,
+        report = json.loads(self.flow(f"rflow run {run_id}", "run", self.source, *self.store,
                                       "--run-id", run_id))
         require(report["route"] == "engine" and report["state"] == "succeeded",
                 f"{run_id}: {report}")

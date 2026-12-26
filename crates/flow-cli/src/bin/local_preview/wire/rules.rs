@@ -645,7 +645,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Request,
         kind: Kind::Contract,
         removal: Removal::Stage(2),
-        message: "YAML trigger rules require flow run or resume",
+        message: "YAML trigger rules require rflow run or resume",
         hint: "run or resume the YAML DAG",
         check: |i| {
             let s = sdk(i)?;
@@ -660,7 +660,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Request,
         kind: Kind::Contract,
         removal: Removal::Stage(2),
-        message: "YAML retry policy requires flow run or resume",
+        message: "YAML retry policy requires rflow run or resume",
         hint: "run or resume the YAML DAG",
         check: |i| {
             let s = sdk(i)?;
@@ -933,7 +933,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::PlanLimitConfig,
         removal: Removal::Semantic("An invalid task limit setting cannot be applied."),
         message: "RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer within the hard ceiling",
-        hint: "unset RUSTFLOW_MAX_PLAN_TASKS or set it from 1 to the ceiling in `flow limits`",
+        hint: "unset RUSTFLOW_MAX_PLAN_TASKS or set it from 1 to the ceiling in `rflow limits`",
         check: |i| at(i.task_limit.is_none(), ""),
     },
     Rule {
@@ -973,7 +973,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::BudgetsInvalid,
         removal: Removal::Semantic("Budgets outside their bounds cannot be enforced."),
         message: "budgets are outside their validated bounds",
-        hint: "see `flow limits`",
+        hint: "see `rflow limits`",
         check: |i| {
             at(
                 i.plan.budgets.is_some_and(|budgets| !budgets.is_valid()),
@@ -1537,7 +1537,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(3),
         message: "the plan source (and any repair source) must be nonempty bounded text without NUL",
-        hint: "check the source file and the source size limit in `flow limits`",
+        hint: "check the source file and the source size limit in `rflow limits`",
         check: |i| {
             let invalid = |source: &str| {
                 source.is_empty() || source.len() > MAX_PLAN_SOURCE_BYTES || source.contains('\0')
@@ -1650,7 +1650,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(5),
         message: "a managed-object plan is repaired only through a linked rerun",
-        hint: "use flow rerun with a repair source",
+        hint: "use rflow rerun with a repair source",
         check: |i| {
             at(
                 i.plan.has_objects()
@@ -1758,7 +1758,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(6),
         message: "asset selections, empty completions and subsettable tasks require materialization",
-        hint: "use flow materialize",
+        hint: "use rflow materialize",
         check: |i| {
             let plan = i.plan;
             if i.read.materialization {
@@ -1918,7 +1918,7 @@ pub static RULES: &[Rule] = &[
             "a deployment holds many runs; a command without --run-id names none of them",
         ),
         message: "a command without --run-id cannot choose among this deployment's runs",
-        hint: "name one with --run-id RUN (`flow runs list` lists them)",
+        hint: "name one with --run-id RUN (`rflow runs list` lists them)",
         // Decided by the engine dispatcher from the deployment's runs
         // (`engine::select_run`), never from a plan frame.
         check: |_| None,
@@ -1931,7 +1931,7 @@ pub static RULES: &[Rule] = &[
             "a plain run continues the one unfinished run of its plan revision; with several it cannot choose",
         ),
         message: "a command without --run-id found several unfinished runs of this plan revision",
-        hint: "continue one with --run-id RUN, cancel the others with `flow cancel --run --run-id RUN`, or start another with `flow run --new-run`",
+        hint: "continue one with --run-id RUN, cancel the others with `rflow cancel --run --run-id RUN`, or start another with `rflow run --new-run`",
         // Decided by the engine dispatcher from the deployment's runs
         // (`engine::choose_run`), never from a plan frame.
         check: |_| None,
@@ -2277,7 +2277,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::RepairMismatch,
         removal: Removal::Stage(5),
         message: "repair applies only to a linked rerun",
-        hint: "use flow rerun with a repair source",
+        hint: "use rflow rerun with a repair source",
         check: |i| {
             run(i)?;
             at(i.plan.repair_source.is_some(), "/repair_source")
@@ -2338,7 +2338,7 @@ pub const TASK_RESOURCES: usize = 16;
 pub const CODEC_SOURCE_FILES: usize = 4096;
 
 /// The static limits the SDK reads (generated into the native-limits block
-/// of `python/flow_sdk/local.py`); `flow-local limits --json` adds the
+/// of `python/rflow/local.py`); `flow-local limits --json` adds the
 /// effective configured plan task limit.
 pub fn static_limits() -> std::collections::BTreeMap<&'static str, usize> {
     use flow_model::preview_submission::{DEFAULT_PLAN_TASKS, MAX_PLAN_TASKS};
@@ -2369,7 +2369,7 @@ pub fn static_limits() -> std::collections::BTreeMap<&'static str, usize> {
     .collect()
 }
 
-/// The generated native-limits block of `python/flow_sdk/local.py`.
+/// The generated native-limits block of `python/rflow/local.py`.
 #[cfg(test)]
 pub fn python_limits() -> String {
     let mut out = String::from(

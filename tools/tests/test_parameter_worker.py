@@ -27,7 +27,7 @@ class ParameterWorker(unittest.TestCase):
 
     def parameter_source(self,parameters,expression='value',argument="parameter('threshold')"):
         self.source.write_text('''from pathlib import Path
-from flow_sdk import DAG,task,parameter
+from rflow import DAG,task,parameter
 @task
 def consume(value):
     Path('''+repr(str(self.marker))+''').write_text(repr(value))
@@ -38,7 +38,7 @@ with DAG('parameters',parameters='''+repr(parameters)+''') as workflow:
 
     def test_ordinary_parameter_binding_reaches_fresh_worker_from_definition(self):
         self.source.write_text('''from pathlib import Path
-from flow_sdk import DAG,task,parameter
+from rflow import DAG,task,parameter
 @task
 def consume(value):
     Path('''+repr(str(self.marker))+''').write_text(str(value))

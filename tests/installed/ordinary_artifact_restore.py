@@ -1,7 +1,7 @@
 """Verify source-free engine value restoration against an installed wheel.
 
 An engine run keeps a stored value as one object in its store, named by the
-digest of its encoded bytes. `flow artifact-restore` puts back an exact copy
+digest of its encoded bytes. `rflow artifact-restore` puts back an exact copy
 of that object without the DAG and without running a task: it verifies the
 copy's length and digest first, writes a missing object, atomically replaces
 one that no longer verifies and leaves an intact one alone. It never writes
@@ -30,7 +30,7 @@ import json
 import sys
 from pathlib import Path
 
-from flow_sdk.local import LocalCommandError, restore_artifact
+from rflow.local import LocalCommandError, restore_artifact
 
 task, file, db, root = sys.argv[1:]
 try:

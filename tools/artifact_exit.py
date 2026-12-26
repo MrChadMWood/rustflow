@@ -13,8 +13,8 @@ from record_support import historical_exit
 
 ROOT=Path(__file__).resolve().parents[1]
 PACKETS={'artifact_boundaries':'RUSTFLOW_ARTIFACT_EVIDENCE','output_boundaries':'RUSTFLOW_OUTPUT_EVIDENCE'}
-BINARIES={'managed_blob':'debug/examples/managed_blob','managed_output':'debug/examples/managed_output','flow':'debug/flow',
-    'managed_output-release':'release/examples/managed_output','flow-release':'release/flow'}
+BINARIES={'managed_blob':'debug/examples/managed_blob','managed_output':'debug/examples/managed_output','flow':'debug/rflow',
+    'managed_output-release':'release/examples/managed_output','flow-release':'release/rflow'}
 REQUIRED_CASES={
     'test_final_writer_mutation_cannot_install_under_the_early_digest','test_no_install_before_real_writer_quiescence',
     'test_unequal_existing_object_is_never_overwritten','test_path_symlink_replacement_after_exit_cannot_read_or_install_outside_bytes',
@@ -60,7 +60,7 @@ def recipe(revision):
         [sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_managed_output.py','-v'],
         [sys.executable,'-B','tools/project.py','test-tools'],[sys.executable,'-B','tools/project.py','test-baseline'],
         [sys.executable,'-B','tools/project.py','verify'],
-        ['cargo','build','--release','--locked','--offline','-p','flow-runtime','--example','managed_output','-p','flow-cli','--bin','flow']]
+        ['cargo','build','--release','--locked','--offline','-p','flow-runtime','--example','managed_output','-p','flow-cli','--bin', 'rflow']]
     return {'profile_path':'profiles/candidates/builder-linux.json','inventory_path':INPUTS[0],
         'profile_name':'managed-output-linux-candidate','out_path':f'qualification/tasks/LF-T007/{revision[:12]}/managed-output-linux-candidate',
         'commands':commands,'required_binaries':list(BINARIES),'required_native_packets':list(PACKETS),

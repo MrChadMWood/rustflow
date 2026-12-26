@@ -1,6 +1,6 @@
 # Rerun selected tasks
 
-`flow rerun` runs the tasks you choose again as a new run in the same
+`rflow rerun` runs the tasks you choose again as a new run in the same
 database, linked to the original run, and reuses the accepted results of every
 task you did not choose. The original run and its history stay exactly as
 they were.
@@ -20,7 +20,7 @@ Create `dag.py` in a fresh working directory. `B` fails until a file named
 Run it, naming the run `first`:
 
 ```sh
-flow run dag.py --db run.sqlite --run-id first
+rflow run dag.py --db run.sqlite --run-id first
 ```
 
 The run exits `1`: `A` and `D` succeeded, `B` failed, and `C`, which needs
@@ -28,8 +28,8 @@ The run exits `1`: `A` and `D` succeeded, `B` failed, and `C`, which needs
 result:
 
 ```sh
-flow inspect --db run.sqlite --run-id first
-flow rerun dag.py --parent first --from B --from C --db run.sqlite --dry-run
+rflow inspect --db run.sqlite --run-id first
+rflow rerun dag.py --parent first --from B --from C --db run.sqlite --dry-run
 ```
 
 The dry run reads the database and checks the source file. It does not import
@@ -62,8 +62,8 @@ or restore the value ([Let old values go](retention.md#let-old-values-go)).
 Both of these select `B` and `C` and reuse `A`:
 
 ```sh
-flow rerun dag.py --parent first --from B --downstream --db run.sqlite --dry-run
-flow rerun dag.py --parent first --from C --upstream --db run.sqlite --dry-run
+rflow rerun dag.py --parent first --from B --downstream --db run.sqlite --dry-run
+rflow rerun dag.py --parent first --from C --upstream --db run.sqlite --dry-run
 ```
 
 A run that still has an undecided task, such as a [held](held-task.md) task
@@ -77,9 +77,9 @@ run the selection as a new run named `second`:
 
 ```sh
 touch fixed
-flow rerun dag.py --parent first --from B --from C --run-id second --db run.sqlite
-flow inspect --db run.sqlite --run-id first
-flow inspect --db run.sqlite --run-id second
+rflow rerun dag.py --parent first --from B --from C --run-id second --db run.sqlite
+rflow inspect --db run.sqlite --run-id first
+rflow inspect --db run.sqlite --run-id second
 ```
 
 Use either `--dry-run` or `--run-id`, not both. Only `B` and `C` run; the
@@ -93,7 +93,7 @@ in place of `--db run.sqlite`.
 
 ## Change the code
 
-`flow rerun` reads the source file you give it, which may differ from the
+`rflow rerun` reads the source file you give it, which may differ from the
 original. A task runs again with `"reason": "changed"` when its own function
 changed, or a task function it names. A change anywhere else in the file, such
 as an import, a helper, a constant or a comment between tasks, changes every
@@ -111,16 +111,16 @@ declared. Adding a producer, or removing one that no task depends on, leaves
 the other tasks reusable. No manifest key is shared by every task: comments,
 `dag_id`, the order of keys and the split into fragments change no task. In
 the implementation file, an import, a helper or other code outside the named
-functions still changes every task. `flow resume` still needs both files
+functions still changes every task. `rflow resume` still needs both files
 byte for byte.
 
 ## Continue a rerun after the runner stops
 
-The new run is a run like any other. Continue it with `flow resume`, the
+The new run is a run like any other. Continue it with `rflow resume`, the
 source it was started with, and its name:
 
 ```sh
-flow resume dag.py --db run.sqlite --run-id second
+rflow resume dag.py --db run.sqlite --run-id second
 ```
 
 Tasks that already finished, were cancelled or are held do not run again.
@@ -132,7 +132,7 @@ values there. Give the rerun the same store, so reused values are read back
 and new ones are stored beside them:
 
 ```sh
-flow rerun dag.py --parent first --from B --from C --run-id second --db run.sqlite \
+rflow rerun dag.py --parent first --from B --from C --run-id second --db run.sqlite \
   --artifact-root "$PWD/cas"
 ```
 
@@ -143,16 +143,16 @@ A run that the execution engine does not run yet (for example one with
 budgets, checkpoint deferral, once-only tasks, body repair, keyed children,
 partition mappings, assets or resources) uses an older form of the command:
 name the original database with `--from-db`, the tasks with `--task`, and a
-new database with `--db`, and continue it with `flow resume-linked`. The
-[`flow rerun` reference](../reference/cli/rerun.md) lists every option, and
-`flow_sdk.local.rerun` is the Python form; pass it the same `artifact_root`,
+new database with `--db`, and continue it with `rflow resume-linked`. The
+[`rflow rerun` reference](../reference/cli/rerun.md) lists every option, and
+`rflow.local.rerun` is the Python form; pass it the same `artifact_root`,
 `object_store` and `trust_codecs` as the command line.
 
 A task is reused only when every output of its parent result is intact. A
 reused value whose bytes are missing, corrupt or not in the stores you named
 is refused with `RERUN_MISSING_PREREQUISITE` before anything is written;
 RustFlow never recomputes it silently. If you have an exact copy of the
-bytes, put it back with `flow artifact-restore`, as
+bytes, put it back with `rflow artifact-restore`, as
 [Task values and storage](values-and-storage.md#store-large-values)
 describes, and rerun again. If you have no copy and running the producer
 again is safe, select it as well, `--from A --from B`, or add `--upstream`,
@@ -160,7 +160,7 @@ which also selects each predecessor without an accepted success or whose
 retained bytes are gone. Here it selects the failed `B` with `C`:
 
 ```sh
-flow rerun dag.py --parent first --from C --upstream --run-id second --db run.sqlite \
+rflow rerun dag.py --parent first --from C --upstream --run-id second --db run.sqlite \
   --artifact-root "$PWD/cas"
 ```
 

@@ -47,7 +47,7 @@ PLAIN = "rf-unversioned"
 SIMPLE = """\
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):
@@ -83,7 +83,7 @@ class Host:
         venv = self.root / "venv"
         journey.command(f"{name}: fresh venv", [sys.executable, "-I", "-m", "venv", venv])
         self.python = venv / "bin/python"
-        self.flow = venv / "bin/flow"
+        self.flow = venv / "bin/rflow"
         for package in (wheel, fixture):
             journey.command(f"{name}: offline install",
                             [self.python, *PIP, "install", "--no-index", package])
@@ -242,7 +242,7 @@ def check_faults(journey, a, minio, proxy):
 SCHEDULE = """\
 from pathlib import Path
 
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 def record(name):

@@ -10,10 +10,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, local
+from rflow import _local_cli, local
 
 
-_IMPORT = "from flow_sdk.local import task\n"
+_IMPORT = "from rflow.local import task\n"
 _SOURCE = (
     _IMPORT
     + """\

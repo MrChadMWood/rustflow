@@ -812,7 +812,7 @@ pub(super) fn replacement(
         self::connect()
     };
     let source = format!(
-        r#"from flow_sdk.local import task
+        r#"from rflow.local import task
 
 def check_role():
     import builtins, os

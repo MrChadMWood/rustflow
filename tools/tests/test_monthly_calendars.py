@@ -241,7 +241,7 @@ class MonthlyCalendars(unittest.TestCase):
     ):
         second = "raise RuntimeError('fixture lost the required output')" if fail_second else "return 7"
         entry = f'''from pathlib import Path
-from flow_sdk import DAG,asset,AssetKey,context_ref,RequiredInputWindow
+from rflow import DAG,asset,AssetKey,context_ref,RequiredInputWindow
 @asset(key=AssetKey('monthly',['first']))
 def hour_a(coordinate):
     assert coordinate['values']['hour'] == {self.points[0]}
@@ -265,7 +265,7 @@ with DAG('monthly') as workflow:
         if not yaml:
             module, graph = entry.split("with DAG('monthly') as workflow:", 1)
             self.prepare(
-                "from flow_sdk import DAG,context_ref\nfrom tasks import hour_a,hour_b,day_total\n"
+                "from rflow import DAG,context_ref\nfrom tasks import hour_a,hour_b,day_total\n"
                 + "with DAG('monthly') as workflow:" + graph,
                 {"tasks": module},
             )
@@ -290,7 +290,7 @@ producers:
         if declare_total_asset:
             source += "    assets:\n      result: {namespace: monthly, path: [total]}\n"
         module = f'''from pathlib import Path
-from flow_sdk import task,TaskContext
+from rflow import task,TaskContext
 @task
 def hour_a(*, context: TaskContext):
     assert context.field('partition_key')['value']['values']['hour'] == {self.points[0]}

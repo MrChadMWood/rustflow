@@ -8,8 +8,8 @@
 # Finite native multi-input validation candidate
 
 ```sh
-target/debug/flow validate-schema FIRST --input SECOND --profile profiles/candidates/builder-linux.json --candidate-profile --json
-target/debug/flow validate-yaml FIRST --input SECOND --profile profiles/candidates/builder-linux.json --candidate-profile --json
+target/debug/rflow validate-schema FIRST --input SECOND --profile profiles/candidates/builder-linux.json --candidate-profile --json
+target/debug/rflow validate-yaml FIRST --input SECOND --profile profiles/candidates/builder-linux.json --candidate-profile --json
 ```
 
 Each file is one independent UTF-8 YAML document. Multiple files do not merge DAGs,

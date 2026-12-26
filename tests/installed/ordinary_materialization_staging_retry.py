@@ -1,7 +1,7 @@
 """Qualify the installed one-retry staging lifecycle on SQLite or PostgreSQL 16.
 
 A standalone two-asset producer pins ``retry={"delay_ms": 300}``. Public
-``flow materialize`` alone creates every claim and receipt; the native tables
+``rflow materialize`` alone creates every claim and receipt; the native tables
 are read only as oracles.
 
 * transient: the first attempt's second CAS install fails; after the delay a

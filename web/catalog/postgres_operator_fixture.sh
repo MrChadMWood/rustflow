@@ -76,20 +76,20 @@ export CATALOG_PG_SOCKET="$work/s" CATALOG_PG_CAS="$work/cas"
 export CATALOG_PG_PROFILE="$work/owner.json" CATALOG_PG_FLOW="$INSTALLED_FLOW"
 export CATALOG_PG_OUTPUT="$work/http/catalog"
 if [[ $# -eq 0 ]]; then
-    cargo test --offline --locked -j1 -p flow-cli --bin flow \
+    cargo test --offline --locked -j1 -p flow-cli --bin rflow \
         commands::catalog::postgres_fixture::postgres_static_generation \
         -- --ignored --exact --nocapture | tee "$work/fixture.log"
     CATALOG_PG_OUTPUT="$work/holds-http/catalog" \
-        cargo test --offline --locked -j1 -p flow-cli --bin flow \
+        cargo test --offline --locked -j1 -p flow-cli --bin rflow \
         commands::catalog::postgres_fixture::postgres_static_invocation_generations \
         -- --ignored --exact --nocapture | tee "$work/fixture-holds.log"
     CATALOG_PG_OUTPUT="$work/inputs-http/catalog" \
-        cargo test --offline --locked -j1 -p flow-cli --bin flow \
+        cargo test --offline --locked -j1 -p flow-cli --bin rflow \
         commands::catalog::postgres_fixture::supplied_inputs::postgres_static_supplied_input_generations \
         -- --ignored --exact --nocapture | tee "$work/fixture-inputs.log"
 fi
 CATALOG_PG_OUTPUT="$work/archive-http/catalog" \
-    cargo test --offline --locked -j1 -p flow-cli --bin flow \
+    cargo test --offline --locked -j1 -p flow-cli --bin rflow \
     commands::catalog::postgres_fixture::acknowledged_archive::postgres_static_acknowledged_archive \
     -- --ignored --exact --nocapture | tee "$work/fixture-archive.log"
 

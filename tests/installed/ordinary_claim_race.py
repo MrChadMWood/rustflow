@@ -1,7 +1,7 @@
 """R32-P01: two installed engine workers claim one task concurrently.
 
 A first run (stopped after one attempt) leaves one task waiting for its
-retry. Two `flow resume` processes, each one execution-engine worker with its
+retry. Two `rflow resume` processes, each one execution-engine worker with its
 own database connection, select the same run and wait for the retry:
 
 * PostgreSQL: the engine claims with ``FOR UPDATE ... SKIP LOCKED``, so the
@@ -38,7 +38,7 @@ DAG = """\
 from pathlib import Path
 from time import monotonic, sleep
 
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 @task(retry={"delay_ms": %d})
@@ -152,7 +152,7 @@ def install_venv(root, wheel):
     env["PATH"] = os.pathsep.join((str(bin_dir), os.defpath))
     pip = [bin_dir / "python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check"]
     command("install wheel", [*pip, "install", "--no-index", wheel], root, env)
-    return bin_dir / "flow", env
+    return bin_dir / "rflow", env
 
 
 def read(db, query):

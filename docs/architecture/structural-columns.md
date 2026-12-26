@@ -112,7 +112,7 @@ One function may back several tasks, each with its own bindings.
 
 ## Display
 
-`flow inspect` (and the run report) shows `assets`: each bound asset's roles
+`rflow inspect` (and the run report) shows `assets`: each bound asset's roles
 and its bindings with `uses_origin`, read from the stored plan. The engine
 catalog shows the same on each asset as `structure`, once per deployment and
 plan revision. The web app shows it on the asset's **Roles** tab: each role
@@ -139,7 +139,7 @@ this phase.
 | SC20 nothing declared | A bound task with no `Uses` anywhere plans and runs; no influence lineage exists; a body lookup of an undeclared role fails the attempt with the role and asset named |
 | SC21 declared once | One asset key declared in two places of one plan (manifest and fragment, manifest and assets file, Python and assets file) is refused with both locations, before any store is opened |
 | SC22 existing manifests | Every manifest of today's YAML lanes yields byte-identical lowered source, plan revision and resume pin |
-| SC23 roles displayed | The roles and columns of each asset are shown in the stopped catalog and in `flow inspect` |
+| SC23 roles displayed | The roles and columns of each asset are shown in the stopped catalog and in `rflow inspect` |
 
 SC06 runs mypy where it is importable (`tools/tests/test_local_structure.py`,
 `ReusePlan.test_bind_type_checks_with_mypy_when_available`) and is skipped

@@ -14,7 +14,7 @@ fenced registry. Ordinary prepared Python/SDK code remains the external read or
 production route; this command performs no external interaction.
 
 ```sh
-flow asset external REQUEST.json --intent command:r128:<32 lowercase hex digits> \
+rflow asset external REQUEST.json --intent command:r128:<32 lowercase hex digits> \
   --workspace WORKSPACE --profile PROFILE --candidate-profile --json
 ```
 
@@ -105,7 +105,7 @@ budget. No new persistent group, SQL, semantic version or recovery policy is add
 ## Inspecting the declaration
 
 ```sh
-flow asset resolve ASSET_BINDING_ID --workspace WORKSPACE \
+rflow asset resolve ASSET_BINDING_ID --workspace WORKSPACE \
   --profile PROFILE --candidate-profile --json
 ```
 

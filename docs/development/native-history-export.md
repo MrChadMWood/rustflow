@@ -70,7 +70,7 @@ select acknowledged archive pins for their versioned generation independently.
 
 ## Detached batch inspection
 
-[`flow history inspect-batch`](../runbooks/local-history-packs.md#inspect-one-detached-history-batch)
+[`rflow history inspect-batch`](../runbooks/local-history-packs.md#inspect-one-detached-history-batch)
 reads one exact manifest and its Parquet object using a retained,
 operator-supplied ACK pin. `HistoryArchive::read_pinned_batch` checks names,
 sizes and hashes, then gives the existing native row decoder the same
@@ -257,7 +257,7 @@ SQLite transaction does not fence them.
 
 #### Installed SQLite history operator
 
-On Linux, the installed `flow history` commands use the existing
+On Linux, the installed `rflow history` commands use the existing
 `flow_store::native_task::history_scope` owner interface. Trusted provisioning
 supplies separate, already durable absolute directories
 (control owner-private, none nested in another), a native file outside them
@@ -310,7 +310,7 @@ catalog publisher. A missing, corrupt or mismatched component never
 grants managed authority. Do not remove a marker or replace the lock to
 recover.
 
-The existing Linux `flow catalog export-sqlite` route uses the same
+The existing Linux `rflow catalog export-sqlite` route uses the same
 destination lock with or without `--archive`. It resolves the existing
 dedicated destination to an absolute locator (relative arguments still
 work). The locator must be valid UTF-8 and the directory must be owned by
@@ -421,7 +421,7 @@ nonpublication. A capture-only interruption consumes its generation ID but
 does not block a new generation; it grants no switch authority. No recovery
 in this slice removes registered roots or orphan files.
 
-The installed detached fixture accepts the wheel's `bin/flow`:
+The installed detached fixture accepts the wheel's `bin/rflow`:
 
 ```sh
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_native_browser_test.py "$INSTALLED_FLOW"
@@ -429,7 +429,7 @@ The installed detached fixture accepts the wheel's `bin/flow`:
 
 #### Passive archive-root inventory
 
-[`flow history inspect-roots`](../runbooks/local-history.md#inspect-managed-sqlite-archive-roots)
+[`rflow history inspect-roots`](../runbooks/local-history.md#inspect-managed-sqlite-archive-roots)
 uses `read_archive_root_inventory` to verify a managed SQLite cut under the
 existing destination lock. The passive entry point shares the writer's root
 verifier, opens both databases read-only, and rechecks the enrollment endpoints
@@ -448,11 +448,11 @@ RF_M503_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --offline --locked \
 ```
 
 The maintained stopped inspection lane runs this fixture with each verified
-wheel's installed `flow` console.
+wheel's installed `rflow` console.
 
 #### Offline retention evidence after a managed switch
 
-The installed [`flow history inspect-retention` command](../runbooks/local-history.md#inspect-retained-history-after-a-catalog-switch)
+The installed [`rflow history inspect-retention` command](../runbooks/local-history.md#inspect-retained-history-after-a-catalog-switch)
 reuses the enrolled history profile and an owner-private file containing
 the previous root pin. Its bounded `rustflow.history-retention-report/1`
 projection includes only relative object pins, selected batch IDs, and
@@ -512,7 +512,7 @@ outside this check.
 
 #### Installed bounded archive compaction (R32-H, R32-P19)
 
-[`flow history pack` and `inspect-pack`](../runbooks/local-history-packs.md#pack-and-inspect-acknowledged-history-batches)
+[`rflow history pack` and `inspect-pack`](../runbooks/local-history-packs.md#pack-and-inspect-acknowledged-history-batches)
 use the stock `rustflow.native-history-layout.v1` marker for 2–4 groups in
 batch-ID order. `pack-two` retains its two-pin limit and produces the same
 objects as `pack` for the same two ACKs. `ScopeGuard` resolves and verifies
@@ -1244,7 +1244,7 @@ HTTP deployment, reclamation or the full R32-M5-03/M5-04 exits.
 
 ```sh
 cargo test --offline --locked -j2 -p flow-store --lib native_history::tests::
-cargo test --offline --locked -j2 -p flow-cli --bin flow \
+cargo test --offline --locked -j2 -p flow-cli --bin rflow \
   successor_catalog_preserves_exact_reader_and_export_recovery_references
 ```
 

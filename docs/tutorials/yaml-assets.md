@@ -15,7 +15,7 @@ checkout, on persistent local storage:
 ```sh
 work=$(mktemp -d "$HOME/rustflow-sales.XXXXXX")
 cd "$work"
-flow --version
+rflow --version
 ```
 
 ## Write the project
@@ -52,8 +52,8 @@ each key. It also reports the `has_regions` check, which the YAML attaches to
 RustFlow reads both files without importing `tasks.py` or running anything:
 
 ```sh
-flow list tasks.py --yaml pipeline.yaml
-flow plan tasks.py --yaml pipeline.yaml
+rflow list tasks.py --yaml pipeline.yaml
+rflow plan tasks.py --yaml pipeline.yaml
 ```
 
 Both print the two tasks and the binding between them:
@@ -67,7 +67,7 @@ DAG: 2 tasks
 Ask the runner whether it would accept the request, still without running it:
 
 ```sh
-flow run tasks.py --yaml pipeline.yaml --db sales.sqlite --artifact-root "$PWD/artifacts" --check
+rflow run tasks.py --yaml pipeline.yaml --db sales.sqlite --artifact-root "$PWD/artifacts" --check
 ```
 
 It prints `{"version":1,"ok":true,"diagnostics":[]}` and exits with status 0.
@@ -83,7 +83,7 @@ Create a private artifact directory and run:
 
 ```sh
 mkdir -m 700 artifacts
-flow run tasks.py --yaml pipeline.yaml --db sales.sqlite --artifact-root "$PWD/artifacts"
+rflow run tasks.py --yaml pipeline.yaml --db sales.sqlite --artifact-root "$PWD/artifacts"
 ```
 
 Both tasks succeed. The JSON report lists, under `publish_totals.assets`, one
@@ -100,7 +100,7 @@ task. Inspection reads the same report from the database alone, so it works
 even after `tasks.py` and `pipeline.yaml` change or move:
 
 ```sh
-flow inspect --db sales.sqlite
+rflow inspect --db sales.sqlite
 ```
 
 ## Snapshot the raw input as an asset
@@ -116,16 +116,16 @@ Validate it, then materialize the asset into its own database. `snapshot` in
 `tasks.py` returns the bytes of `sales.csv`:
 
 ```sh
-flow validate-asset-yaml snapshot.yaml
-flow materialize tasks.py --yaml snapshot.yaml --db snapshot.sqlite --artifact-root "$PWD/artifacts"
-flow inspect-materialization sales:raw/daily --db snapshot.sqlite
+rflow validate-asset-yaml snapshot.yaml
+rflow materialize tasks.py --yaml snapshot.yaml --db snapshot.sqlite --artifact-root "$PWD/artifacts"
+rflow inspect-materialization sales:raw/daily --db snapshot.sqlite
 ```
 
 Validation prints the parsed manifest with `"status":"ASSET_MANIFEST_VALIDATED"`.
 Materialize and inspect print the same report: status `succeeded`, a
 materialization ID and a 106-byte artifact. This route materializes one task
 with no inputs and up to 2 KiB of output. The
-[`flow materialize` reference](../reference/cli/materialize.md) lists its
+[`rflow materialize` reference](../reference/cli/materialize.md) lists its
 options.
 
 ## Browse the catalog
@@ -134,7 +134,7 @@ Export both databases into one static catalog:
 
 ```sh
 mkdir -m 700 catalog
-flow catalog export-workspace "$PWD/catalog" sales.sqlite snapshot.sqlite
+rflow catalog export-workspace "$PWD/catalog" sales.sqlite snapshot.sqlite
 ```
 
 The command prints a summary with `"sources":2`. The `catalog` directory now

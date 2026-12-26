@@ -48,7 +48,7 @@ class OrdinaryExternalOperations(unittest.TestCase):
         if operation == "http_rows":
             invocation += ", credential=secret_ref('credential','account-a')"
         entry = (
-            "from flow_sdk import DAG,secret_ref\n"
+            "from rflow import DAG,secret_ref\n"
             f"from operations import {operation}\n"
             f"with DAG('ordinary-external') as workflow: {operation}({invocation})\n"
         )
@@ -99,22 +99,22 @@ class OrdinaryExternalOperations(unittest.TestCase):
         self.assertIsNone(admission["context"]["driver_authorization"])
         self.assertEqual(admission["context"]["callable"]["module"], "operations")
         expected_executor = hashlib.sha256(
-            (ROOT / "python/rustflow_worker/values.py").read_bytes()
+            (ROOT / "python/rflow/_worker/values.py").read_bytes()
             + b"\n"
-            + (ROOT / "python/rustflow_worker/task.py").read_bytes()
+            + (ROOT / "python/rflow/_worker/task.py").read_bytes()
         ).hexdigest()
         executors = [
             item
             for item in environment["dependency_files"]
-            if item["path"] == "builtin:rustflow_worker/task.py"
+            if item["path"] == "builtin:rflow/_worker/task.py"
         ]
         self.assertEqual(len(executors), 1)
         executor_digest = executors[0]["digest"]
         self.assertEqual(executor_digest, "sha256:" + expected_executor)
         provider_executor = hashlib.sha256(
-            (ROOT / "python/rustflow_worker/values.py").read_bytes()
+            (ROOT / "python/rflow/_worker/values.py").read_bytes()
             + b"\n"
-            + (ROOT / "python/rustflow_worker/provider_task.py").read_bytes()
+            + (ROOT / "python/rflow/_worker/provider_task.py").read_bytes()
         ).hexdigest()
         self.assertNotEqual(executor_digest, "sha256:" + provider_executor)
         self.assertEqual(
@@ -149,7 +149,7 @@ class OrdinaryExternalOperations(unittest.TestCase):
         self.prepared = False
         self.source = self.root / "following.py"
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef following(): return 9\nwith DAG('following') as workflow: following()\n"
+            "from rflow import DAG,task\n@task\ndef following(): return 9\nwith DAG('following') as workflow: following()\n"
         )
         self.invoke(number, 0)
 
@@ -256,7 +256,7 @@ class OrdinaryExternalOperations(unittest.TestCase):
         self.prepared = False
         self.source = self.root / "after-denied-grant.py"
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef next_task(): return 1\nwith DAG('next') as workflow: next_task()\n"
+            "from rflow import DAG,task\n@task\ndef next_task(): return 1\nwith DAG('next') as workflow: next_task()\n"
         )
         refused = self.call(intent="command:r128:" + f"{8021:032x}")
         self.assertEqual(

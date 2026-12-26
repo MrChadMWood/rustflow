@@ -47,7 +47,7 @@ class TaskFailureDiagnostics(unittest.TestCase):
         self,
     ):
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef broken():\n    numerator = 1\n    return numerator / 0\nwith DAG('failure') as workflow: broken()\n"
+            "from rflow import DAG,task\n@task\ndef broken():\n    numerator = 1\n    return numerator / 0\nwith DAG('failure') as workflow: broken()\n"
         )
         result, failed = self.failure(7000)
         diagnostic = failed["task_failures"]["broken"]
@@ -60,7 +60,7 @@ class TaskFailureDiagnostics(unittest.TestCase):
         self.assertEqual(diagnostic["module"], "rustflow_captured")
         self.assertEqual(diagnostic["authority"], "WORKER_REPORTED")
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef corrected(): return 7\nwith DAG('corrected') as workflow: corrected()\n"
+            "from rflow import DAG,task\n@task\ndef corrected(): return 7\nwith DAG('corrected') as workflow: corrected()\n"
         )
         corrected = self.call(intent="command:r128:" + f"{7001:032x}")
         self.assertEqual(corrected.returncode, 0, corrected.stdout + corrected.stderr)
@@ -79,14 +79,14 @@ class TaskFailureDiagnostics(unittest.TestCase):
             json.loads(collision.stdout)["error"]["code"], "INTENT_COLLISION"
         )
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef next_task(): return 8\nwith DAG('next') as workflow: next_task()\n"
+            "from rflow import DAG,task\n@task\ndef next_task(): return 8\nwith DAG('next') as workflow: next_task()\n"
         )
         following = self.call(intent="command:r128:" + f"{7002:032x}")
         self.assertEqual(following.returncode, 0, following.stdout + following.stderr)
 
     def test_contract_failure_and_protocol_eof_are_not_user_exceptions(self):
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef invalid_output(): return object()\nwith DAG('contract') as workflow: invalid_output()\n"
+            "from rflow import DAG,task\n@task\ndef invalid_output(): return object()\nwith DAG('contract') as workflow: invalid_output()\n"
         )
         _, data = self.failure(7010)
         diagnostic = data["task_failures"]["invalid_output"]
@@ -94,7 +94,7 @@ class TaskFailureDiagnostics(unittest.TestCase):
         self.assertIsNone(diagnostic["exception_type"])
         self.assertIsNone(diagnostic["module_line"])
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef abrupt():\n    import os\n    os._exit(3)\nwith DAG('protocol') as workflow: abrupt()\n"
+            "from rflow import DAG,task\n@task\ndef abrupt():\n    import os\n    os._exit(3)\nwith DAG('protocol') as workflow: abrupt()\n"
         )
         closed = self.call(intent="command:r128:" + f"{7011:032x}")
         envelope = json.loads(closed.stdout)
@@ -118,7 +118,7 @@ class TaskFailureDiagnostics(unittest.TestCase):
             self.credentialed = True
             self.trusted_results = trusted
             self.source.write_text(
-                "from flow_sdk import DAG,task,secret_ref\n@task\ndef private(credential):\n    secret = credential.reveal_text()\n    error = type(secret, (Exception,), {})\n    raise error(secret)\nwith DAG('private') as workflow: private(secret_ref('credential','account-a'))\n"
+                "from rflow import DAG,task,secret_ref\n@task\ndef private(credential):\n    secret = credential.reveal_text()\n    error = type(secret, (Exception,), {})\n    raise error(secret)\nwith DAG('private') as workflow: private(secret_ref('credential','account-a'))\n"
             )
             result, data = self.failure(7020 + index)
             self.assert_not_persisted(result)
@@ -136,7 +136,7 @@ class TaskFailureDiagnostics(unittest.TestCase):
             self.assertEqual(json.loads(inspected.stdout)["data"], data)
         self.credentialed = False
         self.source.write_text(
-            "from pathlib import Path\nfrom flow_sdk import DAG,task\nclass Hostile(Exception):\n    def __str__(self):\n        Path("
+            "from pathlib import Path\nfrom rflow import DAG,task\nclass Hostile(Exception):\n    def __str__(self):\n        Path("
             + repr(str(self.marker))
             + ").write_text('str-called')\n        return 'must not render'\n    def __repr__(self): return self.__str__()\n@task\ndef custom():\n    raise Hostile('not retained as diagnostic')\nwith DAG('custom') as workflow: custom()\n"
         )
@@ -151,12 +151,12 @@ class TaskFailureDiagnostics(unittest.TestCase):
         self,
     ):
         self.prepare(
-            "from flow_sdk import DAG\nfrom steps import broken\nwith DAG('prepared') as workflow: broken()\n",
+            "from rflow import DAG\nfrom steps import broken\nwith DAG('prepared') as workflow: broken()\n",
             {
-                "steps": "from flow_sdk import task\n@task\ndef broken():\n    raise ValueError('do not retain message')\n"
+                "steps": "from rflow import task\n@task\ndef broken():\n    raise ValueError('do not retain message')\n"
             },
         )
-        script = "import sys,json;sys.path.insert(0,sys.argv[1]);from flow_sdk import run;print(json.dumps(run(dict(source=sys.argv[2],workspace=sys.argv[3],profile=sys.argv[4],native_executable=sys.argv[5],prepared_project=True,trust_project=True,candidate_profile=True,command_id='command:r128:'+'7'*32))))"
+        script = "import sys,json;sys.path.insert(0,sys.argv[1]);from rflow import run;print(json.dumps(run(dict(source=sys.argv[2],workspace=sys.argv[3],profile=sys.argv[4],native_executable=sys.argv[5],prepared_project=True,trust_project=True,candidate_profile=True,command_id='command:r128:'+'7'*32))))"
         result = subprocess.run(
             [
                 sys.executable,
@@ -202,7 +202,7 @@ class TaskFailureDiagnostics(unittest.TestCase):
     def test_native_runtime_refuses_forged_unsuppressed_private_metadata(self):
         self.credentialed = True
         self.trusted_results = True
-        self.source.write_text("""from flow_sdk import DAG,task,secret_ref
+        self.source.write_text("""from rflow import DAG,task,secret_ref
 @task
 def hostile(credential):
     import os,sys
@@ -288,7 +288,7 @@ with DAG('hostile') as workflow: hostile(secret_ref('credential','account-a'))
                 initialized.returncode, 0, initialized.stdout + initialized.stderr
             )
             self.source.write_text(
-                "from flow_sdk import DAG,task\n@task\ndef old_failure(): raise RuntimeError('expected')\nwith DAG('old') as workflow: old_failure()\n"
+                "from rflow import DAG,task\n@task\ndef old_failure(): raise RuntimeError('expected')\nwith DAG('old') as workflow: old_failure()\n"
             )
             old_intent = "command:r128:" + "2" * 32
             failed = invoke(
@@ -317,7 +317,7 @@ with DAG('hostile') as workflow: hostile(secret_ref('credential','account-a'))
             self.assertEqual(json.loads(matched.stdout)["data"], old_data)
             self.assertEqual(files(workspace), before)
             self.source.write_text(
-                "from flow_sdk import DAG,task\n@task\ndef current_failure(): raise ValueError('expected')\nwith DAG('current') as workflow: current_failure()\n"
+                "from rflow import DAG,task\n@task\ndef current_failure(): raise ValueError('expected')\nwith DAG('current') as workflow: current_failure()\n"
             )
             self.failure(7040)
             before = files(self.workspace)

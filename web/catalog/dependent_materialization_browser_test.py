@@ -119,7 +119,7 @@ def publish(flow, work, catalog, *, managed=False):
     assert commit != successor["commit"] and version != successor["id"]
     no_chain_db, no_chain = materialize(
         "no-chain",
-        'from flow_sdk.local import task\n@task(assets=["sales:totals"])\n'
+        'from rflow.local import task\n@task(assets=["sales:totals"])\n'
         'def totals(): return b"total=31"\n', chain=False,
     )
     no_chain_receipt = no_chain["materialization"]

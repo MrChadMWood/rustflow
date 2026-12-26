@@ -14,10 +14,10 @@ LINKED_OBJECTS_REQUEST_SCOPE	request	stage 5	linked output_codec requires built-
 CHECKPOINT_REENTRY_REQUEST_SCOPE	request	stage 5	loss_policy on a checkpoint task requires a scalar root without an artifact root	remove the artifact root or object store
 LOSS_POLICY_REQUEST_SCOPE	request	stage 5	loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume	run the plan without an artifact root, or remove loss_policy
 ONCE_REQUEST_SCOPE	request	stage 5	once requires an unconfigured scalar SQLite or PostgreSQL run, resume or rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs	run once-protected tasks without an artifact root
-PLAN_LIMIT_INVALID	wire	semantic: An invalid task limit setting cannot be applied.	RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer within the hard ceiling	unset RUSTFLOW_MAX_PLAN_TASKS or set it from 1 to the ceiling in `flow limits`
+PLAN_LIMIT_INVALID	wire	semantic: An invalid task limit setting cannot be applied.	RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer within the hard ceiling	unset RUSTFLOW_MAX_PLAN_TASKS or set it from 1 to the ceiling in `rflow limits`
 PLAN_TOO_LARGE	wire	semantic: Every plan stays within the configured task limit.	the plan has more tasks than the configured limit	set RUSTFLOW_MAX_PLAN_TASKS or split the plan
 PLAN_TOO_LARGE_FOR_ROUTE	wire	stage 6	named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most 64 tasks	split the plan
-BUDGETS_INVALID	wire	semantic: Budgets outside their bounds cannot be enforced.	budgets are outside their validated bounds	see `flow limits`
+BUDGETS_INVALID	wire	semantic: Budgets outside their bounds cannot be enforced.	budgets are outside their validated bounds	see `rflow limits`
 BUDGETS_UNSUPPORTED	wire	stage 5	configured budgets apply to unconfigured run and resume without deferral, named returns or materialization	remove budgets
 MAPPING_REQUIRES_SQLITE_RUN	wire	stage 6	monthly windows and all-partition mappings require SQLite run or resume	run the mapped plan on SQLite
 MONTHLY_WINDOW_WITH_ALL_MAPPING	wire	stage 6	a plan binds at most one of a monthly window and an all-partition mapping	bind one mapping
@@ -46,11 +46,11 @@ PLAN_EMPTY	wire	semantic: A plan without tasks has nothing to run.	the plan decl
 REQUESTED_ASSET_AND_ASSETS	wire	stage 6	select one of requested_asset and requested_assets	select one asset selection
 LOSS_POLICY_ROUTE	wire	stage 5	loss_policy requires unconfigured scalar run or resume, without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task	run retry-safe tasks unconfigured without an artifact root
 OBJECTS_IN_MATERIALIZATION	wire	stage 6	materialization does not take managed objects	remove output_codec from the materialized plan
-OBJECTS_WITH_REPAIR	wire	stage 5	a managed-object plan is repaired only through a linked rerun	use flow rerun with a repair source
+OBJECTS_WITH_REPAIR	wire	stage 5	a managed-object plan is repaired only through a linked rerun	use rflow rerun with a repair source
 OBJECTS_WITH_UNRECORDED_ASSETS	wire	stage 6	a managed-object plan declares assets only on recording tasks	set record_assets, or remove the asset declarations
 DEADLINE_IN_MATERIALIZATION	wire	stage 6	materialization does not take deadlines	remove deadline_at_ms
 DEADLINE_WITH_ASSETS	wire	stage 6	a plan with deadlines declares no assets	remove the asset declarations, or the deadline
-ASSET_SELECTION_OUTSIDE_MATERIALIZATION	wire	stage 6	asset selections, empty completions and subsettable tasks require materialization	use flow materialize
+ASSET_SELECTION_OUTSIDE_MATERIALIZATION	wire	stage 6	asset selections, empty completions and subsettable tasks require materialization	use rflow materialize
 TASK_NAME	wire	semantic: Names must be identifiers so that tasks and inputs can be referenced.	task names, function names and input names are ASCII identifiers	rename the task or input
 RESOURCES_INVALID	wire	semantic: An ambiguous or oversized resource binding cannot be resolved.	a task binds at most 16 resources by distinct identifier parameter and factory names that are not data inputs	rename the resource parameter
 HOOK_WITH_ASSETS	wire	stage 6	hooks do not combine with asset declarations	remove the hook or the asset declarations
@@ -59,8 +59,8 @@ OPTIONAL_INPUT_UNBOUND	wire	semantic: Only a parameter bound to an input can be 
 ENGINE_TRIGGER_RULE_ON_OLD_ROUTE	wire	stage 9	all_success, one_success, none_failed and none_failed_min_one_success run only on the execution engine	use all_done or a hook, or run the plan on the execution engine (pass `--slots` or `--run-id`, and remove the features it does not run yet)
 STRUCTURE_ROUTE_SCOPE	wire	semantic: Asset roles are delivered, and one function backs several tasks, only on the execution engine.	asset roles, bound parameters and tasks that run another task's function run only on the execution engine	remove the features the execution engine does not run yet (such as `--artifact-root` or `output_codec`), or remove the assets, bind and function.bind declarations
 MODULE_CODE_UNSUPPORTED_HERE	wire	stage 9	only plans that run on the execution engine support module-level code other than standard-library imports and function definitions, or an installed module	run the plan on the execution engine (pass `--slots` or `--run-id`, and remove the features it does not run yet), or keep only standard-library imports and function definitions at module scope
-ENGINE_RUN_REQUIRED	request	semantic: a deployment holds many runs; a command without --run-id names none of them	a command without --run-id cannot choose among this deployment's runs	name one with --run-id RUN (`flow runs list` lists them)
-ENGINE_RUNS_UNFINISHED	request	semantic: a plain run continues the one unfinished run of its plan revision; with several it cannot choose	a command without --run-id found several unfinished runs of this plan revision	continue one with --run-id RUN, cancel the others with `flow cancel --run --run-id RUN`, or start another with `flow run --new-run`
+ENGINE_RUN_REQUIRED	request	semantic: a deployment holds many runs; a command without --run-id names none of them	a command without --run-id cannot choose among this deployment's runs	name one with --run-id RUN (`rflow runs list` lists them)
+ENGINE_RUNS_UNFINISHED	request	semantic: a plain run continues the one unfinished run of its plan revision; with several it cannot choose	a command without --run-id found several unfinished runs of this plan revision	continue one with --run-id RUN, cancel the others with `rflow cancel --run --run-id RUN`, or start another with `rflow run --new-run`
 REQUIRED_INPUT_FROM_TOLERATED_FAILURE	wire	semantic: A predecessor that may fail leaves its input without a value, so the parameter must accept None.	the trigger rule can run this task after a predecessor that did not succeed, so each data input must be declared optional	declare the parameter `x: T | None = None` (or `x: T | None = producer.output`); it then receives None
 TRIGGER_RULE_WITH_ASSETS	wire	stage 6	a task with a trigger rule is not materialized, declares no assets and is not subsettable	remove the trigger rule from the asset task
 RETRY_INVALID	wire	semantic: A retry policy outside its bounds cannot be applied.	a retry policy has delay_ms from 1 to 60000 and max_retries from 1 to 3	correct the retry policy
@@ -72,4 +72,4 @@ MONTHLY_WINDOW_WORKERS	window	stage 6	a mapped monthly window sink runs with one
 MONTHLY_WINDOW_ARTIFACT_ROOT	window	stage 6	a monthly window plan without a mapped sink takes no artifact root	remove the artifact root
 EXPECTED_INCARNATION_SCOPE	admission	stage 4	--expect-incarnation applies to an unconfigured PostgreSQL managed-object run with artifacts	remove the expected incarnation, or run a managed-object graph on PostgreSQL with artifacts
 ENVIRONMENT_SCOPE	admission	stage 4	the launch environment report applies to unconfigured scalar, object and asset runs	omit --environment-json
-REPAIR_ON_RUN	admission	stage 5	repair applies only to a linked rerun	use flow rerun with a repair source
+REPAIR_ON_RUN	admission	stage 5	repair applies only to a linked rerun	use rflow rerun with a repair source

@@ -24,7 +24,7 @@ fn sdk_plan(path: &Path) -> Vec<u8> {
         .args([
             "-I",
             "-c",
-            "import sys; from flow_sdk.local import _encode, _execution_plan; \
+            "import sys; from rflow.local import _encode, _execution_plan; \
              sys.stdout.buffer.write(_encode(_execution_plan(sys.argv[1], allow_deferral=True)))",
         ])
         .arg(path)

@@ -148,7 +148,7 @@ class PredecessorExecution(unittest.TestCase):
         }
         self.assignments_file = self.root / "assignments.json"
         self.assignments_file.write_text(json.dumps(self.assignments))
-        self.source.write_text(f"""from flow_sdk import DAG, asset, AssetKey, context_ref
+        self.source.write_text(f"""from rflow import DAG, asset, AssetKey, context_ref
 @asset(key=AssetKey('demo', ['seed']))
 def seed(coordinate):
     assert coordinate['values'] == {{'day': {10 * 86400}, 'tenant': 'a'}}
@@ -449,8 +449,8 @@ with DAG('finite_state') as workflow:
         source = (
             self.source.read_text()
             .replace(
-                "from flow_sdk import",
-                "from pathlib import Path\nfrom flow_sdk import",
+                "from rflow import",
+                "from pathlib import Path\nfrom rflow import",
                 1,
             )
             .replace(

@@ -17,7 +17,7 @@ from postgres_preview import Journey
 FACTORIES = """\
 from contextlib import contextmanager
 from pathlib import Path
-from flow_sdk.local import RetryTask, resource, task
+from rflow.local import RetryTask, resource, task
 
 
 def record(name):
@@ -125,7 +125,7 @@ from contextlib import nullcontext
 import json
 from pathlib import Path
 from time import monotonic, sleep
-from flow_sdk.local import resource, task
+from rflow.local import resource, task
 
 
 @resource

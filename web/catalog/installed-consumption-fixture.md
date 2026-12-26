@@ -79,9 +79,9 @@ tar -xzf "$archive" -C "$evidence/build-source"
   export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
   export CARGO_TARGET_DIR="$evidence/target" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
   cargo install --offline --locked --debug --jobs 1 --path crates/flow-cli \
-    --bin flow --root "$evidence/operator"
-  cmp "$evidence/operator/bin/flow" "$CARGO_TARGET_DIR/debug/flow"
-  cargo test --offline --locked -j1 -p flow-cli --bin flow --no-run \
+    --bin rflow --root "$evidence/operator"
+  cmp "$evidence/operator/bin/rflow" "$CARGO_TARGET_DIR/debug/rflow"
+  cargo test --offline --locked -j1 -p flow-cli --bin rflow --no-run \
     --message-format=json > "$evidence/helper-build.jsonl"
 )
 # Select the unit-test executable from Cargo's output, not a stale glob.
@@ -93,7 +93,7 @@ with open(sys.argv[1]) as stream:
     messages = map(json.loads, stream)
     [executable] = [
         msg["executable"] for msg in messages
-        if msg["reason"] == "compiler-artifact" and msg["target"]["name"] == "flow"
+        if msg["reason"] == "compiler-artifact" and msg["target"]["name"] == "rflow"
         and msg["profile"]["test"] and msg["executable"]
     ]
 print(executable)
@@ -102,9 +102,9 @@ PY
 install -m 0755 "$helper" "$evidence/operator/seed-test"
 (
   cd "$evidence/operator"
-  sha256sum -- bin/flow seed-test > "$evidence/trusted-native-SHA256SUMS"
+  sha256sum -- bin/rflow seed-test > "$evidence/trusted-native-SHA256SUMS"
 )
-ldd "$evidence/operator/bin/flow" | tee "$evidence/operator-libraries.log"
+ldd "$evidence/operator/bin/rflow" | tee "$evidence/operator-libraries.log"
 # This is disposable build material, not the caller's checkout or Cargo home.
 rm -rf -- "$evidence/build-source" "$evidence/target" "$evidence/cargo-home"
 ```
@@ -117,24 +117,24 @@ previously installed native operator, require the expected binary digest and
 its association to the exact source cut in the trusted controlled build
 record. If that association is unavailable, rebuild from the authenticated
 archive; matching names, version text, or frontend bytes are insufficient.
-For an ordinary export, verify `bin/flow` with the recorded digest before
+For an ordinary export, verify `bin/rflow` with the recorded digest before
 invoking its absolute path as shown in the [operator guide](README.md#export-one-exact-native-consumption-point).
 The helper is only needed for the test below.
 
 From an unrelated working directory, use the installed operator to produce an
 exact SQLite export, stage only the verified frontend and referenced sealed
 snapshot files, and test wrong-operator refusal using the genuine stock
-`flow-local` bytes disguised as `flow`.
+`flow-local` bytes disguised as `rflow`.
 
 ```bash
-operator_sha=$(awk '$2 == "bin/flow" {print $1}' "$evidence/trusted-native-SHA256SUMS")
+operator_sha=$(awk '$2 == "bin/rflow" {print $1}' "$evidence/trusted-native-SHA256SUMS")
 helper_sha=$(awk '$2 == "seed-test" {print $1}' "$evidence/trusted-native-SHA256SUMS")
 (
   cd "$evidence"
   fixture=("$BROWSER_PYTHON" -B "$CATALOG_TOOLS/installed_consumption_browser_test.py"
     "${pair[@]}" --operator-sha256 "$operator_sha"
     --helper "$evidence/operator/seed-test" --helper-sha256 "$helper_sha")
-  "${fixture[@]}" --operator-flow "$evidence/operator/bin/flow" \
+  "${fixture[@]}" --operator-flow "$evidence/operator/bin/rflow" \
     --out "$evidence/installed" 2>&1 | tee "$evidence/installed.log"
   find installed -printf '%y %p\n' | LC_ALL=C sort > installed-tree-before
   mkdir "$evidence/bad-operator"
@@ -145,7 +145,7 @@ from pathlib import Path
 
 with zipfile.ZipFile(sys.argv[1]) as wheel:
     path = Path(sys.argv[2])
-    path.write_bytes(wheel.read("flow_sdk/_bin/flow-local"))
+    path.write_bytes(wheel.read("rflow/_bin/flow-local"))
     path.chmod(0o700)
 PY
   for out in "$evidence/refused" "$evidence/installed"; do
@@ -228,7 +228,7 @@ the same-byte sibling was **Unknown** at
 `c922f401b9b63ce6967a1a430ba5af662a349239fe4154bc64ecb302a6391e76`.
 The altered archive refused before extraction. That archive and a
 same-size substituted `source.js` also refused at frontend install. Stock
-`flow-local` substituted under the native `flow` name failed the native
+`flow-local` substituted under the native `rflow` name failed the native
 digest check; neither a fresh destination nor the installed tree was
 changed. Source, wheel, executable, helper and all 16 detached file
 digests rechecked. The installer unit cases passed on CPython 3.11.16
@@ -255,7 +255,7 @@ identities, not promised reproducible build digests:
 `acc2dffe45c8a8a182b3a7a78f7369aebdc17e52`), on Intel i9-13900K
 x86-64 Gentoo Linux 2.18 (kernel 6.18.48, glibc 2.43), Rust/Cargo
 1.98.1, CPython 3.14.7, Playwright 1.62.0 and Chromium 151.0.7922.34.
-The installed operator matched Cargo's `flow` output byte-for-byte. It
+The installed operator matched Cargo's `rflow` output byte-for-byte. It
 requires the host x86-64 glibc loader, `libgcc_s.so.1`, `libm.so.6` and
 `libc.so.6`; no other host or ABI was qualified. SHA-256 identities of the
 observed artifacts (not promised reproducible build digests):

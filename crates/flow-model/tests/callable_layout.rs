@@ -16,7 +16,7 @@ fn source(module: &str, layout: bool) -> String {
         "modules":[{"name":"tasks","source":module,"digest":identity::blob_digest(module.as_bytes()),"package":0}],
         "resources":[],"distributions":[],"archive_hex":"616263","archive_digest":identity::blob_digest(b"abc")});
     format!(
-        "{}{}\n# rustflow-semantic-module-{}/{}\nfrom flow_sdk import DAG\nfrom tasks import unit\nwith DAG('identity') as graph:\n    unit()\n",
+        "{}{}\n# rustflow-semantic-module-{}/{}\nfrom rflow import DAG\nfrom tasks import unit\nwith DAG('identity') as graph:\n    unit()\n",
         prepared_project::PREFIX,
         manifest,
         if layout { "layout" } else { "identity" },
@@ -27,7 +27,7 @@ fn source(module: &str, layout: bool) -> String {
 #[test]
 fn layout_native_identity_preserves_literal_values_and_exact_predecessor() {
     let interpreter = json!(format!("fingerprint:sha256:{}", "1".repeat(64)));
-    let module = "\"\"\"documentation\"\"\"\nfrom flow_sdk import task\n@task\ndef unit(value=1):\n    return value + 1\n";
+    let module = "\"\"\"documentation\"\"\"\nfrom rflow import task\n@task\ndef unit(value=1):\n    return value + 1\n";
     let base = prepared_identity::derive(&source(module, true), &interpreter, limits())
         .unwrap()
         .unwrap();
@@ -75,7 +75,7 @@ fn layout_native_identity_preserves_literal_values_and_exact_predecessor() {
 #[test]
 fn layout_admission_aggregates_modules_and_handles_malformed_sources_without_mutation() {
     let interpreter = json!(format!("fingerprint:sha256:{}", "1".repeat(64)));
-    let module = "from flow_sdk import task\n@task\ndef unit():\n    return 1\n";
+    let module = "from rflow import task\n@task\ndef unit():\n    return 1\n";
     let text = source(module, true);
     let (_, rest) = text.split_once('\n').unwrap();
     let (manifest, entry) = rest.split_once('\n').unwrap();
@@ -144,7 +144,7 @@ fn canonical_operation_meter_preserves_bytes_and_refuses_without_mutating_input(
 #[test]
 fn encoding_declarations_exact_bind_before_v2_comment_erasure() {
     let interpreter = json!(format!("fingerprint:sha256:{}", "1".repeat(64)));
-    let module = "from flow_sdk import task\n@task\ndef unit():\n    return 'é'\n";
+    let module = "from rflow import task\n@task\ndef unit():\n    return 'é'\n";
     let baseline = prepared_identity::derive(&source(module, true), &interpreter, limits())
         .unwrap()
         .unwrap();

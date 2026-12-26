@@ -1,4 +1,4 @@
-"""Exercise ordinary `flow run` asset outputs beside object passing with an exact wheel.
+"""Exercise ordinary `rflow run` asset outputs beside object passing with an exact wheel.
 
 A fresh venv installs only the wheel. One ordinary DAG passes a managed JSON
 object between tasks and also runs two tasks that record declared assets: a
@@ -18,7 +18,7 @@ Checks, on SQLite or (with --postgres) disposable socket-only PostgreSQL 16:
   a check over an unproduced key all fail without recording coverage;
 - `record_assets` without an artifact root, or with a data consumer, is
   refused before any store change; resume after success reports the same;
-- the workspace export (`flow catalog export-workspace` on SQLite,
+- the workspace export (`rflow catalog export-workspace` on SQLite,
   `export-workspace-postgres` through a SELECT-only login on PostgreSQL)
   carries exactly the recorded materializations with their bytes and the
   reported and unreported check results, and names the DATA inputs.
@@ -41,7 +41,7 @@ from local_preview import ROOT, command, require
 from workspace_export import export_postgres, export_sqlite, projection
 
 PYTHON = '''\
-from flow_sdk.local import AssetResult, task
+from rflow.local import AssetResult, task
 
 
 @task(output_codec="json")
@@ -85,7 +85,7 @@ def done():
 '''
 
 TASKS = '''\
-from flow_sdk.local import AssetResult
+from rflow.local import AssetResult
 
 
 def load():
@@ -413,7 +413,7 @@ def install(root, wheel, env):
         venv / "bin/python", "-I", "-m", "pip", "--isolated",
         "--disable-pip-version-check", "install", "--no-index", wheel,
     ], root, env)
-    return venv / "bin/flow"
+    return venv / "bin/rflow"
 
 
 def main():

@@ -123,7 +123,7 @@ fn missing_null_collisions_parent_paths_and_aggregate_limits_refuse_unchanged_ca
     for (pointer, value) in [
         ("/extensions", Value::Null),
         ("/extensions/0/name", json!("pkg")),
-        ("/extensions/0/name", json!("flow_sdk.native")),
+        ("/extensions/0/name", json!("rflow.native")),
         ("/extensions/0/path", json!("../native.so")),
         (
             "/extensions/0/digest",

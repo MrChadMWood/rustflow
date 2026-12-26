@@ -13,7 +13,7 @@ trigger library, branch skips, general operators or LF-DX009 exit qualification.
 ## Ordinary handler bodies, native eligibility
 
 ```python
-from flow_sdk import DAG, task
+from rflow import DAG, task
 
 @task
 def produce():

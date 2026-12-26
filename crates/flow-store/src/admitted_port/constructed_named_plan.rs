@@ -183,8 +183,7 @@ impl Snapshot<'_> {
                 .ok_or(Error("CORRUPT_STORE"))?
                 .iter()
                 .position(|file| {
-                    file["path"] == "builtin:flow_sdk/bundle-v1"
-                        && file["role"] == "TRUSTED_BOOTSTRAP"
+                    file["path"] == "builtin:rflow/bundle-v1" && file["role"] == "TRUSTED_BOOTSTRAP"
                 })
                 .ok_or(Error("NAMED_CONSTRUCTION_SDK_BUNDLE_MISSING"))?;
             let workspace = port_text(&self.summary_fields()?["workspace_id"])?.to_owned();

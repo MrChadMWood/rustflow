@@ -1,6 +1,6 @@
 """A task module that runs itself: ``python orders.py``.
 
-The planner accepts ``from flow_sdk.local import run`` (or any other public
+The planner accepts ``from rflow.local import run`` (or any other public
 SDK name) and a call to it under ``if __name__ == "__main__":``, and never runs
 that block. A call outside the block is refused, because every worker imports
 the module. With a built ``flow-local`` (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build), the
@@ -18,13 +18,13 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import local
+from rflow import local
 from local_plan_check import use_engine
 
 _ORDERS = textwrap.dedent('''\
     from csv import DictReader
 
-    from flow_sdk.local import run, task
+    from rflow.local import run, task
 
 
     @task
@@ -62,8 +62,8 @@ class Planning(unittest.TestCase):
 
     def test_any_public_entry_point_may_be_imported_and_aliased(self):
         source = _ORDERS.replace(
-            "from flow_sdk.local import run, task",
-            "from flow_sdk.local import LocalRunIncomplete, inspect, resume, run as start, task",
+            "from rflow.local import run, task",
+            "from rflow.local import LocalRunIncomplete, inspect, resume, run as start, task",
         ).replace("print(run(", "print(start(")
         self.assertEqual(sorted(_plan(source)), ["paid_total", "read_orders"])
 

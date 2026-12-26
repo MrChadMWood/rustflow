@@ -247,10 +247,7 @@ pub fn parse(source: &str, limits: Limits) -> Result<Option<Value>, Error> {
             .ok_or(Error("INVALID_PREPARED_PROJECT"))?;
         if !python_module(name)
             || name.split('.').any(|part| part == "__init__")
-            || matches!(
-                name.split('.').next(),
-                Some("flow_sdk" | "rustflow_captured" | "rustflow_worker")
-            )
+            || matches!(name.split('.').next(), Some("rflow" | "rustflow_captured"))
             || !names.insert(name)
         {
             return Err(Error("INVALID_PREPARED_MODULE"));
@@ -304,10 +301,7 @@ pub fn parse(source: &str, limits: Limits) -> Result<Option<Value>, Error> {
                 .ok_or(Error("INVALID_PREPARED_MODULE"))?;
             if !python_module(name)
                 || name.split('.').any(|part| part == "__init__")
-                || matches!(
-                    name.split('.').next(),
-                    Some("flow_sdk" | "rustflow_worker" | "rustflow_captured")
-                )
+                || matches!(name.split('.').next(), Some("rflow" | "rustflow_captured"))
                 || !names.insert(name)
                 || !paths.insert(path)
                 || path

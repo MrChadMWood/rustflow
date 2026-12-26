@@ -5,7 +5,7 @@ Bind sparse, civil or registered partition windows to a SQLite DAG and publish m
 
 ## Bind a sparse monthly input window to a SQLite DAG
 
-Use `flow mapped bind-window` to check the named inputs of one
+Use `rflow mapped bind-window` to check the named inputs of one
 downstream task against a pinned civil-month window. The producer slots are
 explicit UTC instants, so two instants at a fall fold remain distinct. Use
 an owner-private profile with the exact calendar bytes. For example:
@@ -37,12 +37,12 @@ declares the selected `input` → `producer` edges as
 A date not declared in `members` never creates an input.
 
 ```sh
-flow mapped bind-window "$profile" "$graph"
+rflow mapped bind-window "$profile" "$graph"
 # Retain the returned window_pin, graph_revision and plan_revision.
-flow mapped run-window "$profile" "$graph" --db "$db" \
+rflow mapped run-window "$profile" "$graph" --db "$db" \
   --window-pin "$WINDOW_PIN" --plan-revision "$PLAN_REVISION"
-flow recovery-status --db "$db"
-flow mapped inspect-window "$profile" --db "$db" --incarnation "$INCARNATION" \
+rflow recovery-status --db "$db"
+rflow mapped inspect-window "$profile" --db "$db" --incarnation "$INCARNATION" \
   --window-pin "$WINDOW_PIN" --graph-revision "$GRAPH_REVISION"
 ```
 
@@ -58,7 +58,7 @@ To stop after one attempt, add `--max-attempts 1` to `run-window`. Exit status
 database with the original graph, profile, and pins:
 
 ```sh
-flow mapped resume-window "$profile" "$graph" --db "$db" \
+rflow mapped resume-window "$profile" "$graph" --db "$db" \
   --window-pin "$WINDOW_PIN" --plan-revision "$PLAN_REVISION"
 ```
 
@@ -174,7 +174,7 @@ rows for missing combinations, even when both axis values occur elsewhere.
 Register two static `partition_space` records with `axes: ["region"]`, each
 with one tagged text member: the source label (for example `raw-harbor`) and
 the renamed target label (for example `service-coast`). Then use
-`flow mapped register-partition` to register this owner-private declaration:
+`rflow mapped register-partition` to register this owner-private declaration:
 
 ```json
 {
@@ -305,9 +305,9 @@ build and filesystem requirements; the DAG still uses the SQLite task
 database. Initialize the registry and retain the returned `workspace_id`:
 
 ```sh
-flow mapped init-partitions "$registry" "$INIT_INTENT"
-flow mapped register-partition "$registry" "$membership_declaration" "$MEMBERSHIP_INTENT"
-flow mapped register-partition "$registry" "$space_declaration" "$SPACE_INTENT"
+rflow mapped init-partitions "$registry" "$INIT_INTENT"
+rflow mapped register-partition "$registry" "$membership_declaration" "$MEMBERSHIP_INTENT"
+rflow mapped register-partition "$registry" "$space_declaration" "$SPACE_INTENT"
 ```
 
 Each intent is a distinct native `command:r128:` ID. Each declaration is an
@@ -356,7 +356,7 @@ selection and receipts.
 ### Bind All upstream members to a SQLite DAG
 
 Register the sparse source space and the target space, then use
-`flow mapped register-partition` with an owner-private declaration:
+`rflow mapped register-partition` with an owner-private declaration:
 
 ```json
 {
@@ -395,9 +395,9 @@ consumer, with the declared DATA arguments (`coast` comes from `load_coast`
 in this example). Bind it and keep the returned `pin` and `plan_revision`:
 
 ```sh
-flow mapped bind-all all.json dag.py
-flow mapped run-all all.json dag.py --db run.db --all-pin "$PIN" --plan-revision "$REV"
-flow mapped resume-all all.json dag.py --db run.db --all-pin "$PIN" --plan-revision "$REV"
+rflow mapped bind-all all.json dag.py
+rflow mapped run-all all.json dag.py --db run.db --all-pin "$PIN" --plan-revision "$REV"
+rflow mapped resume-all all.json dag.py --db run.db --all-pin "$PIN" --plan-revision "$REV"
 ```
 
 On run and resume, the native runner resolves the exact registry cut again

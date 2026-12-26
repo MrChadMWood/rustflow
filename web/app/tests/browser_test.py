@@ -1,7 +1,7 @@
 """Engine-stopped browser journeys for the rustflow.read/2 web app.
 
 A plain static GET server serves one export directory with the built app
-files (dist/) beside it, exactly as `flow catalog` publishes them; the app
+files (dist/) beside it, exactly as `rflow catalog` publishes them; the app
 is the export's index.html, loaded at the export root URL. No RustFlow
 process runs. Usage (Playwright for Python and its Chromium):
 
@@ -75,7 +75,7 @@ def server(directory):
     seen = []
     shipped = all((Path(directory) / f).is_file() for f in APP_FILES)
     if shipped:
-        # An export published by `flow catalog` carries the app: it must be
+        # An export published by `rflow catalog` carries the app: it must be
         # exactly the committed build, and it is what the browser loads.
         for f in APP_FILES:
             assert (Path(directory) / f).read_bytes() == (DIST / f).read_bytes(), f"shipped {f} differs from dist/"
@@ -317,8 +317,8 @@ def demo(args):
         # Recovery holds with commands; Automation; Export; Task
         p.goto(base + "#/recovery")
         wait_ready(p, "Recovery holds")
-        expect(p.locator(".copy-cmd code").filter(has_text="flow recovery hold").first).to_be_visible()
-        expect(p.locator(".copy-cmd code").filter(has_text="flow recovery reconcile-once").first).to_be_visible()
+        expect(p.locator(".copy-cmd code").filter(has_text="rflow recovery hold").first).to_be_visible()
+        expect(p.locator(".copy-cmd code").filter(has_text="rflow recovery reconcile-once").first).to_be_visible()
         s.shot("recovery")
         p.goto(base + "#/automation")
         wait_ready(p, "Automation")

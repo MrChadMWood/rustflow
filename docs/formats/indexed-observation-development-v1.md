@@ -38,7 +38,7 @@ unknown schema/facets refuse the selected observation, not all unrelated work.
 
 ## Fresh selection and compatibility
 
-`flow observation init-indexed-development` requires a candidate profile and adds
+`rflow observation init-indexed-development` requires a candidate profile and adds
 required `observation-indexed-projection-development:7` alongside the existing
 observation/managed-retention capabilities. Previous readers must refuse this
 unknown required meaning before owner/task mutation. There is no in-place upgrade,

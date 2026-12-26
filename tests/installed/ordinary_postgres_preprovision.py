@@ -158,7 +158,7 @@ def check_refusals(journey, source):
 RETRIED = """\
 from pathlib import Path
 
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 @task(output_codec="json", retry={"delay_ms": 1, "max_retries": 2})
@@ -276,7 +276,7 @@ def check_sdk(journey, workload):
         "installed SDK",
         [journey.flow.with_name("python"), "-IB", "-c", """
 from pathlib import Path
-from flow_sdk import local
+from rflow import local
 import json
 
 root = Path.cwd() / "cas"

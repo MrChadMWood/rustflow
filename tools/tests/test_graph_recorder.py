@@ -55,7 +55,7 @@ class GraphRecorder(unittest.TestCase):
         previous.write_text('{"binaries":[{"name":"flow-release"}]}')
         prior_inventory = root / "inventory.json"
         prior_inventory.write_text("{}")
-        authoring = root / "python/flow_sdk/authoring.py"
+        authoring = root / "python/rflow/authoring.py"
         authoring.parent.mkdir(parents=True)
         authoring.touch()
         wheel_data = b"synthetic wheel bytes for the recorder control"

@@ -1,7 +1,7 @@
-//! The native half of `flow project plan|status`: the desired-state frame
+//! The native half of `rflow project plan|status`: the desired-state frame
 //! the Python project loader writes, and the status report.
 //!
-//! Frame (version 1, from `flow_sdk._project`):
+//! Frame (version 1, from `rflow._project`):
 //!
 //! ```text
 //! {"version": 1, "project": P, "target": T, "namespace": N,
@@ -13,7 +13,7 @@
 //! V = {"path": ..., "value": ..., "origin": ..., "source": ...}
 //! ```
 //!
-//! Each flow's SDK frame is lowered exactly as `flow deploy submit` lowers
+//! Each flow's SDK frame is lowered exactly as `rflow deploy submit` lowers
 //! it, so a registered flow runs the plan a direct submission would.
 
 use super::{Error, Result};
@@ -121,7 +121,7 @@ pub fn desired(raw: &[u8], mut lower: impl FnMut(&[u8]) -> Result<PlanSpec>) -> 
     })
 }
 
-/// The `flow project status` report.
+/// The `rflow project status` report.
 pub fn status_json(status: &ProjectStatus, deployment: Json) -> Json {
     let head = status.state.head.as_ref();
     json!({

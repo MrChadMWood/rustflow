@@ -17,7 +17,7 @@ identical three-task DAG on SQLite and dedicated-socket PostgreSQL 16.4,
 with synchronous local commit on both.
 
 The [shared deployment mode comparison](shared-deployment-modes.md) runs one
-skewed DAG on two `flow worker` processes of a PostgreSQL shared deployment
+skewed DAG on two `rflow worker` processes of a PostgreSQL shared deployment
 under shared, affinity (soft preference) and owned-domain policies, in rotated
 rounds on one server, and a mid-run owner drain and handoff to a fresh
 worker. It reports makespan, queue age per group, per-worker load and the
@@ -25,7 +25,7 @@ takeover time from the deployment's own rows.
 
 ## Daily backfill: 1,000 historical partitions
 
-Use the normal installed [`flow backfill` campaign](../docs/runbooks/local-backfills.md#run-a-fixed-utc-daily-backfill-campaign)
+Use the normal installed [`rflow backfill` campaign](../docs/runbooks/local-backfills.md#run-a-fixed-utc-daily-backfill-campaign)
 for the local [automation and backfill journey](../docs/architecture/r3.2/REVISED-PLAN.md#e-automation-and-backfill).
 Each treatment uses one fresh 1,000-day campaign, the same immutable source,
 and the same durability settings: native SQLite WAL with `synchronous=FULL`
@@ -96,7 +96,7 @@ receipt replay and held apply are checked by
 outside the performance comparison.
 
 These timings include a Python and native command launch per public call.
-The separate `flow --help` samples illustrate startup cost; they are not
+The separate `rflow --help` samples illustrate startup cost; they are not
 subtracted from the measurements. Compare pipelined and serial end-to-end
 time to see whether overlapping local staging helps. A shorter campaign
 does not imply faster individual merges. This driver reads local files with

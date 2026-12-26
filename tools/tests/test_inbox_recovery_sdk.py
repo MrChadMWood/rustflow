@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from flow_sdk import (
+from rflow import (
     CombinedReconciliationUnknown,
     DeliberateRepeatSelector,
     DeliberateRepeatUnknown,
@@ -64,7 +64,7 @@ class ExclusionReleaseSdk(unittest.TestCase):
         "attempt": "try", "hold_generation": 7, "actor": "operator", "reason": "reviewed",
     }
     db = "/private/held db.sqlite"
-    flow = "/trusted/flow"
+    flow = "/trusted/rflow"
 
     def record(self):
         return {
@@ -84,7 +84,7 @@ class ExclusionReleaseSdk(unittest.TestCase):
 
     def test_exact_native_request_and_matching_confirmation(self):
         record = self.record()
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data=record)) as native:
+        with patch("rflow.client.subprocess.run", return_value=reply(data=record)) as native:
             self.assertEqual(self.mutate(), record)
             native.assert_called_once()
             self.assertEqual(native.call_args.args[0], [
@@ -93,10 +93,10 @@ class ExclusionReleaseSdk(unittest.TestCase):
             ])
 
     def test_installed_cli_forwards_exact_recovery_argv_to_bundled_engine(self):
-        from flow_sdk import _local_cli
+        from rflow import _local_cli
 
         args = ["recovery", "hold", self.db, "original", "rev", "write", "--json"]
-        with patch("flow_sdk.local._native", return_value=reply(rc=2)) as native:
+        with patch("rflow.local._native", return_value=reply(rc=2)) as native:
             self.assertEqual(_local_cli.main(args), 2)
             native.assert_called_once_with((args, None), capture=False)
 
@@ -110,20 +110,20 @@ class ExclusionReleaseSdk(unittest.TestCase):
             reply(code="EXCLUSION_RELEASE_DENIED", rc=3, status="INVALID"),
             reply(code="EXCLUSION_RELEASE_UNKNOWN_CHECK_HISTORY", rc=6, status="UNCERTAIN"),
         ):
-            with self.subTest(result=result), patch("flow_sdk.client.subprocess.run", return_value=result) as native:
+            with self.subTest(result=result), patch("rflow.client.subprocess.run", return_value=result) as native:
                 with self.assertRaises(ExclusionReleaseUnknown):
                     self.mutate()
                 native.assert_called_once()
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+        with patch("rflow.client.subprocess.run", return_value=reply(
             code="EXCLUSION_RELEASE_DENIED", rc=2, status="INVALID",
         )):
             with self.assertRaisesRegex(NativeCommandError, r"^EXCLUSION_RELEASE_DENIED$"):
                 self.mutate()
-        with patch("flow_sdk.client.subprocess.run", side_effect=subprocess.TimeoutExpired(self.flow, 30)) as native:
+        with patch("rflow.client.subprocess.run", side_effect=subprocess.TimeoutExpired(self.flow, 30)) as native:
             with self.assertRaises(ExclusionReleaseUnknown):
                 self.mutate()
             native.assert_called_once()
-        with patch("flow_sdk.client.subprocess.run") as native:
+        with patch("rflow.client.subprocess.run") as native:
             with self.assertRaises(ValueError):
                 self.mutate(hold_generation=True)
             native.assert_not_called()
@@ -134,13 +134,13 @@ class ExclusionReleaseSdk(unittest.TestCase):
 
         record = self.record()
         envelope = {"invocation": self.invocation, "found": True, "record": record}
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data=envelope)):
+        with patch("rflow.client.subprocess.run", return_value=reply(data=envelope)):
             self.assertEqual(read(), record)
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data=envelope | {"found": False, "record": None})):
+        with patch("rflow.client.subprocess.run", return_value=reply(data=envelope | {"found": False, "record": None})):
             self.assertIsNone(read())
         crossed = deepcopy(record)
         crossed["original"]["summary"]["invocation"]["revision"] = "other"
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data=envelope | {"record": crossed})):
+        with patch("rflow.client.subprocess.run", return_value=reply(data=envelope | {"record": crossed})):
             with self.assertRaises(ValueError):
                 read()
 
@@ -155,7 +155,7 @@ class PostgresExclusionReleaseSdk(unittest.TestCase):
 
     def test_postgres_release_uses_explicit_socket_and_exact_selector(self):
         record = self.record()
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data=record)) as native:
+        with patch("rflow.client.subprocess.run", return_value=reply(data=record)) as native:
             self.assertEqual(
                 release_without_repeat(self.socket, **self.selector, native_executable=self.flow), record
             )
@@ -168,7 +168,7 @@ class PostgresExclusionReleaseSdk(unittest.TestCase):
             reply(data=self.record() | {"authority": {"namespace": "space", "incarnation": "other"}}),
             reply(code="READ_FAILED", rc=10, status="IO"),
         ):
-            with self.subTest(result=result), patch("flow_sdk.client.subprocess.run", return_value=result):
+            with self.subTest(result=result), patch("rflow.client.subprocess.run", return_value=result):
                 with self.assertRaises(ExclusionReleaseUnknown):
                     release_without_repeat(self.socket, **self.selector, native_executable=self.flow)
 
@@ -178,7 +178,7 @@ class PostgresExclusionReleaseSdk(unittest.TestCase):
             found = record["original"] if action == "hold" else record
             envelope = {"invocation": self.invocation, "found": True, "record": found}
             with self.subTest(action=action), patch(
-                "flow_sdk.client.subprocess.run", return_value=reply(data=envelope)
+                "rflow.client.subprocess.run", return_value=reply(data=envelope)
             ) as native:
                 self.assertEqual(
                     read(self.socket, **self.invocation, **self.authority, native_executable=self.flow), found
@@ -197,7 +197,7 @@ class PostgresExclusionReleaseSdk(unittest.TestCase):
             PostgresRecoverySocket("/private/pg", 5432, "bad name", "operator"),
             PostgresRecoverySocket("-/private/pg", 5432, "rustflow", "operator"),
         )
-        with patch("flow_sdk.client.subprocess.run") as native:
+        with patch("rflow.client.subprocess.run") as native:
             for socket in bad:
                 with self.subTest(socket=socket):
                     with self.assertRaises(ValueError):
@@ -220,14 +220,14 @@ class CombinedReconciliationSdk(unittest.TestCase):
 
     def reconcile(self, socket=Path("/private/a socket"), **overrides):
         return reconcile_combined_consumption(
-            socket, native_executable=Path("/trusted/flow"), **(self.selector | overrides),
+            socket, native_executable=Path("/trusted/rflow"), **(self.selector | overrides),
         )
 
     def test_one_native_call_with_exact_original_selector(self):
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={"schema": 1, "confirmed": True})) as native:
+        with patch("rflow.client.subprocess.run", return_value=reply(data={"schema": 1, "confirmed": True})) as native:
             self.assertIsNone(self.reconcile())
             native.assert_called_once_with(
-                ["/trusted/flow", "recovery", "reconcile-combined", "/private/a socket", "42", "space",
+                ["/trusted/rflow", "recovery", "reconcile-combined", "/private/a socket", "42", "space",
                  "live", "original", "rev", "write", "try", str(2**63 - 1), "--json"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30, check=False,
             )
@@ -241,14 +241,14 @@ class CombinedReconciliationSdk(unittest.TestCase):
             {"namespace": ""}, {"incarnation": "not/a/key"}, {"run": "run name"},
             {"revision": "é"}, {"task": "a" * 129}, {"attempt": "try; false"},
         ):
-            with self.subTest(overrides=overrides), patch("flow_sdk.client.subprocess.run") as native:
+            with self.subTest(overrides=overrides), patch("rflow.client.subprocess.run") as native:
                 with self.assertRaisesRegex(ValueError, "^INVALID_ARGUMENTS$"):
                     self.reconcile(**overrides)
                 native.assert_not_called()
 
     def test_definitive_operator_refusal_is_not_uncertainty(self):
         denied = reply(code="OPERATOR_DENIED", rc=2, status="INVALID")
-        with patch("flow_sdk.client.subprocess.run", return_value=denied) as native:
+        with patch("rflow.client.subprocess.run", return_value=denied) as native:
             with self.assertRaisesRegex(NativeCommandError, "^OPERATOR_DENIED$") as error:
                 self.reconcile()
             self.assertNotIsInstance(error.exception, CombinedReconciliationUnknown)
@@ -256,7 +256,7 @@ class CombinedReconciliationSdk(unittest.TestCase):
 
     def test_unsupported_platform_is_not_uncertainty(self):
         code = "UNSUPPORTED_COMBINED_RECONCILIATION"
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=3, status="UNSUPPORTED")):
+        with patch("rflow.client.subprocess.run", return_value=reply(code=code, rc=3, status="UNSUPPORTED")):
             with self.assertRaisesRegex(NativeCommandError, f"^{code}$") as error:
                 self.reconcile()
             self.assertNotIsInstance(error.exception, CombinedReconciliationUnknown)
@@ -278,12 +278,12 @@ class CombinedReconciliationSdk(unittest.TestCase):
             subprocess.CompletedProcess([], -9, b""), subprocess.CompletedProcess([], 0, b"{"),
             subprocess.CompletedProcess([], 0, b"\xff"),
         ):
-            with self.subTest(response=response), patch("flow_sdk.client.subprocess.run", return_value=response) as native:
+            with self.subTest(response=response), patch("rflow.client.subprocess.run", return_value=response) as native:
                 with self.assertRaisesRegex(CombinedReconciliationUnknown, "^DECISION_UNCONFIRMED$"):
                     self.reconcile()
                 native.assert_called_once()
-        for exc in (OSError(), subprocess.TimeoutExpired("flow", 30)):
-            with patch("flow_sdk.client.subprocess.run", side_effect=exc) as native:
+        for exc in (OSError(), subprocess.TimeoutExpired("rflow", 30)):
+            with patch("rflow.client.subprocess.run", side_effect=exc) as native:
                 with self.assertRaises(CombinedReconciliationUnknown):
                     self.reconcile()
                 native.assert_called_once()
@@ -319,17 +319,17 @@ class CombinedReconciliationHistorySdk(unittest.TestCase):
         }
 
     def lookup(self):
-        return combined_reconciliation_history(Path("native.sqlite"), **self.invocation, native_executable="/trusted/flow")
+        return combined_reconciliation_history(Path("native.sqlite"), **self.invocation, native_executable="/trusted/rflow")
 
     def test_exact_hit_and_confirmed_miss(self):
         for record in (self.record(), None):
-            with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+            with patch("rflow.client.subprocess.run", return_value=reply(data={
                 "invocation": self.invocation, "found": record is not None, "record": record,
             })) as native:
                 self.assertEqual(self.lookup(), record)
                 native.assert_called_once()
                 self.assertEqual(native.call_args.args[0], [
-                    "/trusted/flow", "recovery", "combined-reconciliation", "native.sqlite", "run", "rev", "write", "--json",
+                    "/trusted/rflow", "recovery", "combined-reconciliation", "native.sqlite", "run", "rev", "write", "--json",
                 ])
 
     def test_rejects_malformed_nested_evidence(self):
@@ -351,7 +351,7 @@ class CombinedReconciliationHistorySdk(unittest.TestCase):
             for key in path[:-1]:
                 parent = parent[key]
             parent[path[-1]] = value
-            with self.subTest(path=path), patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+            with self.subTest(path=path), patch("rflow.client.subprocess.run", return_value=reply(data={
                 "invocation": self.invocation, "found": True, "record": record,
             })):
                 with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
@@ -359,14 +359,14 @@ class CombinedReconciliationHistorySdk(unittest.TestCase):
 
     def test_read_failure_and_ambiguous_reply_are_not_misses(self):
         for code in ("READ_FAILED", "CORRUPT_STORE", "UNSUPPORTED_COMBINED_RECONCILIATION"):
-            with patch("flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)):
+            with patch("rflow.client.subprocess.run", return_value=reply(code=code, rc=1)):
                 with self.assertRaisesRegex(NativeCommandError, code):
                     self.lookup()
         miss = {"invocation": self.invocation, "found": False, "record": None}
         duplicate = reply(data=miss)
         duplicate.stdout = duplicate.stdout.replace(b'"found": false', b'"found": true, "found": false')
         for response in (duplicate, reply(data=miss | {"found": 0}), reply(data=miss | {"record": self.record()})):
-            with patch("flow_sdk.client.subprocess.run", return_value=response):
+            with patch("rflow.client.subprocess.run", return_value=response):
                 with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
                     self.lookup()
 
@@ -378,17 +378,17 @@ class OnceRecoveryRecordingSdk(unittest.TestCase):
     )
 
     def record(self, selector=selector, uid=42, socket=Path("/private/a socket")):
-        return record_once_recovery(socket, uid, selector, native_executable=Path("/trusted/flow"))
+        return record_once_recovery(socket, uid, selector, native_executable=Path("/trusted/rflow"))
 
     def test_exact_selector_and_both_acknowledgments(self):
         for retained in (False, True):
-            with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+            with patch("rflow.client.subprocess.run", return_value=reply(data={
                 "once_recovery_recorded": True, "retained": retained,
             })) as native:
                 self.assertIs(self.record(), retained)
                 native.assert_called_once()
                 self.assertEqual(native.call_args.args[0], [
-                    "/trusted/flow", "recovery", "record-once-recovery", "/private/a socket", "42", "space",
+                    "/trusted/rflow", "recovery", "record-once-recovery", "/private/a socket", "42", "space",
                     "live", "original", "rev", "write", "try", str(2**63 - 1), "replacement", "rev", "write", "--json",
                 ])
 
@@ -403,7 +403,7 @@ class OnceRecoveryRecordingSdk(unittest.TestCase):
              42, "/socket"),
         ):
             with self.subTest(selector=selector, uid=uid, socket=socket), patch(
-                "flow_sdk.client.subprocess.run"
+                "rflow.client.subprocess.run"
             ) as native:
                 with self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
                     self.record(selector, uid, socket)
@@ -424,13 +424,13 @@ class OnceRecoveryRecordingSdk(unittest.TestCase):
             subprocess.CompletedProcess([], -9, b""), subprocess.CompletedProcess([], 0, b"{"),
         ):
             with self.subTest(response=response), patch(
-                "flow_sdk.client.subprocess.run", return_value=response,
+                "rflow.client.subprocess.run", return_value=response,
             ) as native:
                 with self.assertRaises(OnceRecoveryUnknown):
                     self.record()
                 native.assert_called_once()
-        for exc in (OSError(), subprocess.TimeoutExpired("flow", 30)):
-            with patch("flow_sdk.client.subprocess.run", side_effect=exc) as native:
+        for exc in (OSError(), subprocess.TimeoutExpired("rflow", 30)):
+            with patch("rflow.client.subprocess.run", side_effect=exc) as native:
                 with self.assertRaises(OnceRecoveryUnknown):
                     self.record()
                 native.assert_called_once()
@@ -444,7 +444,7 @@ class OnceRecoveryRecordingSdk(unittest.TestCase):
         ):
             response = reply(code=code, rc=rc)
             response.stdout = response.stdout.replace(b'"FAILED"', json.dumps(status).encode())
-            with patch("flow_sdk.client.subprocess.run", return_value=response) as native:
+            with patch("rflow.client.subprocess.run", return_value=response) as native:
                 with self.assertRaisesRegex(NativeCommandError, code) as error:
                     self.record()
                 self.assertNotIsInstance(error.exception, OnceRecoveryUnknown)
@@ -470,16 +470,16 @@ class OnceRecoveryHistorySdk(unittest.TestCase):
         return result
 
     def read(self):
-        return once_recovery_history(Path("native.db"), **self.invocation, native_executable="/trusted/flow")
+        return once_recovery_history(Path("native.db"), **self.invocation, native_executable="/trusted/rflow")
 
     def test_both_evidence_variants_and_confirmed_miss(self):
         for record in (self.audit(), self.audit(True), None):
             data = {"invocation": self.invocation, "found": record is not None, "record": record}
-            with patch("flow_sdk.client.subprocess.run", return_value=reply(data=data)) as native:
+            with patch("rflow.client.subprocess.run", return_value=reply(data=data)) as native:
                 self.assertEqual(self.read(), record)
                 native.assert_called_once()
                 self.assertEqual(native.call_args.args[0], [
-                    "/trusted/flow", "recovery", "once-recovery", "native.db", "run", "rev", "write", "--json",
+                    "/trusted/rflow", "recovery", "once-recovery", "native.db", "run", "rev", "write", "--json",
                 ])
 
     def test_refuses_mismatched_audits_and_seals(self):
@@ -498,7 +498,7 @@ class OnceRecoveryHistorySdk(unittest.TestCase):
             for field in path[:-1]:
                 target = target[field]
             target[path[-1]] = replacement
-            with self.subTest(path=path), patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+            with self.subTest(path=path), patch("rflow.client.subprocess.run", return_value=reply(data={
                 "invocation": self.invocation, "found": True, "record": record,
             })):
                 with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
@@ -506,7 +506,7 @@ class OnceRecoveryHistorySdk(unittest.TestCase):
 
     def test_read_failure_or_ambiguous_envelope_is_not_a_miss(self):
         for code in ("READ_FAILED", "CORRUPT_STORE"):
-            with patch("flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)):
+            with patch("rflow.client.subprocess.run", return_value=reply(code=code, rc=1)):
                 with self.assertRaisesRegex(NativeCommandError, code):
                     self.read()
         miss = {"invocation": self.invocation, "found": False, "record": None}
@@ -515,10 +515,10 @@ class OnceRecoveryHistorySdk(unittest.TestCase):
         for response in (duplicate, reply(data=miss | {"found": 0}),
                          reply(data=miss | {"invocation": self.invocation | {"task": "wrong"}}),
                          reply(data=miss | {"found": True, "record": self.audit() | {"evidence": {}}})):
-            with patch("flow_sdk.client.subprocess.run", return_value=response):
+            with patch("rflow.client.subprocess.run", return_value=response):
                 with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
                     self.read()
-        with patch("flow_sdk.client.subprocess.run") as native:
+        with patch("rflow.client.subprocess.run") as native:
             with self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
                 once_recovery_history("native.db", "bad run", "rev", "write")
             native.assert_not_called()
@@ -540,11 +540,11 @@ class LiveHoldDiscoverySdk(unittest.TestCase):
             {"holds": [self.summary()], "scanned": 1, "next": self.generation},
             {"holds": [], "scanned": 0, "next": None},
         ]
-        with patch("flow_sdk.client.subprocess.run", side_effect=[reply(data=p) for p in pages]) as native:
+        with patch("rflow.client.subprocess.run", side_effect=[reply(data=p) for p in pages]) as native:
             after = None
             for page in pages:
                 self.assertEqual(list_recovery_holds(Path("native.db"), limit=1, after=after), page)
-                args = ["flow", "recovery", "list", "native.db", "--limit", "1"]
+                args = ["rflow", "recovery", "list", "native.db", "--limit", "1"]
                 if after is not None:
                     args.extend(("--after", after))
                 self.assertEqual(native.call_args.args[0], args + ["--json"])
@@ -552,7 +552,7 @@ class LiveHoldDiscoverySdk(unittest.TestCase):
         self.assertEqual(native.call_count, 3)
 
     def test_invalid_requests_do_not_launch_cli(self):
-        with patch("flow_sdk.client.subprocess.run") as native:
+        with patch("rflow.client.subprocess.run") as native:
             for kwargs in (
                 {"limit": True}, {"limit": 0}, {"limit": 257}, {"limit": "1"},
                 *({"limit": 1, "after": cursor} for cursor in
@@ -578,7 +578,7 @@ class LiveHoldDiscoverySdk(unittest.TestCase):
             ([self.summary(reason={"kind": "accepted_failure"})], 1, None),
         ):
             data = {"holds": holds, "scanned": scanned, "next": continuation}
-            with self.subTest(data=data), patch("flow_sdk.client.subprocess.run", return_value=reply(data=data)):
+            with self.subTest(data=data), patch("rflow.client.subprocess.run", return_value=reply(data=data)):
                 with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
                     list_recovery_holds("native.db", limit=2, after=cursor)
 
@@ -589,12 +589,12 @@ class LiveHoldDiscoverySdk(unittest.TestCase):
         ]}
         for record in (details, None):
             data = {"invocation": self.invocation, "found": record is not None, "record": record}
-            with patch("flow_sdk.client.subprocess.run", return_value=reply(data=data)) as native:
+            with patch("rflow.client.subprocess.run", return_value=reply(data=data)) as native:
                 self.assertEqual(inspect_recovery_hold("native.db", "run", "rev", "load",
-                                 native_executable="/trusted/flow"), record)
+                                 native_executable="/trusted/rflow"), record)
             native.assert_called_once()
             self.assertEqual(native.call_args.args[0], [
-                "/trusted/flow", "recovery", "hold", "native.db", "run", "rev", "load", "--json",
+                "/trusted/rflow", "recovery", "hold", "native.db", "run", "rev", "load", "--json",
             ])
 
     def test_invalid_inspection_does_not_become_a_miss(self):
@@ -609,7 +609,7 @@ class LiveHoldDiscoverySdk(unittest.TestCase):
             *(hit | {"record": details | {"scopes": scopes}} for scopes in
               ([], [scope, scope], [{"kind": "asset", "asset": "orders", "partition": 3}])),
         ):
-            with self.subTest(data=data), patch("flow_sdk.client.subprocess.run", return_value=reply(data=data)):
+            with self.subTest(data=data), patch("rflow.client.subprocess.run", return_value=reply(data=data)):
                 with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
                     inspect_recovery_hold("native.db", "run", "rev", "load")
 
@@ -619,7 +619,7 @@ class LiveHoldDiscoverySdk(unittest.TestCase):
             lambda: inspect_recovery_hold("native.db", "run", "rev", "load"),
         ):
             for code in ("READ_FAILED", "CORRUPT_STORE"):
-                with patch("flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)) as native:
+                with patch("rflow.client.subprocess.run", return_value=reply(code=code, rc=1)) as native:
                     with self.assertRaisesRegex(NativeCommandError, code):
                         read()
                 native.assert_called_once()
@@ -627,7 +627,7 @@ class LiveHoldDiscoverySdk(unittest.TestCase):
                 [], 0, b'{"schema_version":2,"schema_version":1,"operation":"recovery",'
                 b'"operation_status":"OK","error":null,"data":{"holds":[],"scanned":0,"next":null}}'
             )):
-                with patch("flow_sdk.client.subprocess.run", side_effect=[result]) as native:
+                with patch("rflow.client.subprocess.run", side_effect=[result]) as native:
                     with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
                         read()
                 native.assert_called_once()
@@ -662,26 +662,26 @@ class HeldResolutionHistorySdk(unittest.TestCase):
         abandon["authority"]["incarnation"] = "restored"
         abandon["hold"]["summary"]["reason"] = {"kind": "cancelled_after_admission"}
         for records in ([keep], [abandon], [keep, abandon]):
-            with self.subTest(records=records), patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+            with self.subTest(records=records), patch("rflow.client.subprocess.run", return_value=reply(data={
                 "invocation": self.invocation, "records": records,
             })) as native:
                 self.assertEqual(held_resolution_history(
                     Path("/native/db with spaces"), "run", "rev", "load",
-                    native_executable=Path("/trusted/flow"),
+                    native_executable=Path("/trusted/rflow"),
                 ), records)
                 native.assert_called_once()
                 self.assertEqual(native.call_args.args[0], [
-                    "/trusted/flow", "recovery", "held-resolutions", "/native/db with spaces",
+                    "/trusted/rflow", "recovery", "held-resolutions", "/native/db with spaces",
                     "run", "rev", "load", "--json",
                 ])
 
     def test_only_successful_exact_empty_history_returns_empty_list(self):
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+        with patch("rflow.client.subprocess.run", return_value=reply(data={
             "invocation": self.invocation, "records": [],
         })) as native:
             self.assertEqual(held_resolution_history("/native/db", "run", "rev", "load"), [])
             native.assert_called_once()
-            self.assertEqual(native.call_args.args[0][0], "flow")
+            self.assertEqual(native.call_args.args[0][0], "rflow")
 
     def test_fails_closed_on_malformed_history(self):
         keep = self.record()
@@ -707,7 +707,7 @@ class HeldResolutionHistorySdk(unittest.TestCase):
             )),
         ):
             with self.subTest(data=data), patch(
-                "flow_sdk.client.subprocess.run", return_value=reply(data=data)
+                "rflow.client.subprocess.run", return_value=reply(data=data)
             ) as native:
                 with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
                     held_resolution_history("/native/db", "run", "rev", "load")
@@ -715,7 +715,7 @@ class HeldResolutionHistorySdk(unittest.TestCase):
 
     def test_native_failures_are_not_absence(self):
         for code in ("READ_FAILED", "CORRUPT_STORE"):
-            with self.subTest(code=code), patch("flow_sdk.client.subprocess.run", return_value=reply(
+            with self.subTest(code=code), patch("rflow.client.subprocess.run", return_value=reply(
                 code=code, rc=1,
             )) as native:
                 with self.assertRaisesRegex(NativeCommandError, code):
@@ -730,12 +730,12 @@ class HeldResolutionHistorySdk(unittest.TestCase):
             subprocess.CompletedProcess([], 0, b" " * (512 * 1024 + 1)),
             subprocess.TimeoutExpired([], 30),
         ):
-            with patch("flow_sdk.client.subprocess.run", side_effect=[response]) as native:
+            with patch("rflow.client.subprocess.run", side_effect=[response]) as native:
                 with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
                     held_resolution_history("/native/db", "run", "rev", "load")
                 native.assert_called_once()
 
-    @patch("flow_sdk.client.subprocess.run")
+    @patch("rflow.client.subprocess.run")
     def test_invalid_invocation_never_launches_native(self, native):
         with self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
             held_resolution_history("/native/db", "run", "rev", "load with spaces")
@@ -746,15 +746,15 @@ class InboxRecoverySdk(unittest.TestCase):
     selector = InboxHoldSelector("space", "live", "run", "rev", "load", "attempt", 1)
 
     def test_record_held_resolution_sends_only_exact_selector(self):
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+        with patch("rflow.client.subprocess.run", return_value=reply(
             data={"held_resolution_recorded": True}
         )) as native:
             self.assertIsNone(record_held_resolution(
-                "/private/socket", 123, self.selector, native_executable="/trusted/flow"
+                "/private/socket", 123, self.selector, native_executable="/trusted/rflow"
             ))
         native.assert_called_once()
         self.assertEqual(native.call_args.args[0], [
-            "/trusted/flow", "recovery", "record-held-resolution", "/private/socket", "123",
+            "/trusted/rflow", "recovery", "record-held-resolution", "/private/socket", "123",
             "space", "live", "run", "rev", "load", "attempt", "1", "--json",
         ])
 
@@ -770,7 +770,7 @@ class InboxRecoverySdk(unittest.TestCase):
                 b'{"held_resolution_recorded":false,"held_resolution_recorded":true}}'),
         ):
             with self.subTest(response=response), patch(
-                "flow_sdk.client.subprocess.run", side_effect=[response]
+                "rflow.client.subprocess.run", side_effect=[response]
             ) as native:
                 with self.assertRaisesRegex(HeldResolutionUnknown, "HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY"):
                     record_held_resolution("/private/socket", 123, self.selector)
@@ -779,7 +779,7 @@ class InboxRecoverySdk(unittest.TestCase):
     def test_record_held_resolution_definite_refusal_is_distinct(self):
         for code in ("HELD_RESOLUTION_DENIED", "STALE_RECOVERY_SELECTION", "RECOVERY_ENDPOINT_UNAVAILABLE"):
             with self.subTest(code=code), patch(
-                "flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)
+                "rflow.client.subprocess.run", return_value=reply(code=code, rc=1)
             ) as native:
                 with self.assertRaisesRegex(NativeCommandError, code) as refused:
                     record_held_resolution("/private/socket", 123, self.selector)
@@ -787,7 +787,7 @@ class InboxRecoverySdk(unittest.TestCase):
                 native.assert_called_once()
 
     def test_record_held_resolution_rejects_malformed_selector_before_launch(self):
-        with patch("flow_sdk.client.subprocess.run") as native:
+        with patch("rflow.client.subprocess.run") as native:
             for selector in (
                 dataclasses.replace(self.selector, generation=True),
                 dataclasses.replace(self.selector, attempt="invalid attempt"),
@@ -798,17 +798,17 @@ class InboxRecoverySdk(unittest.TestCase):
     eligibility = NonStartEligibilitySelector(selector, "next-run", "next-rev", "next-load")
     repeat = DeliberateRepeatSelector(selector, "next-run", "next-rev", "next-load")
 
-    @patch("flow_sdk.client.subprocess.run", return_value=reply(data={"deliberate_repeat_recorded": True}))
+    @patch("rflow.client.subprocess.run", return_value=reply(data={"deliberate_repeat_recorded": True}))
     def test_repeat_sends_only_exact_selector(self, native):
-        record_deliberate_repeat("/private/socket", 123, self.repeat, native_executable="/trusted/flow")
+        record_deliberate_repeat("/private/socket", 123, self.repeat, native_executable="/trusted/rflow")
         native.assert_called_once()
         self.assertEqual(native.call_args.args[0], [
-            "/trusted/flow", "recovery", "record-deliberate-repeat", "/private/socket", "123",
+            "/trusted/rflow", "recovery", "record-deliberate-repeat", "/private/socket", "123",
             "space", "live", "run", "rev", "load", "attempt", "1",
             "next-run", "next-rev", "next-load", "--json",
         ])
 
-    @patch("flow_sdk.client.subprocess.run")
+    @patch("rflow.client.subprocess.run")
     def test_repeat_rejects_wrong_mode_and_invalid_replacement_before_launch(self, native):
         for selector in (
             self.eligibility,
@@ -829,7 +829,7 @@ class InboxRecoverySdk(unittest.TestCase):
             reply(data={"eligibility_recorded": True}),
         ):
             with self.subTest(response=response), patch(
-                "flow_sdk.client.subprocess.run", side_effect=[response]
+                "rflow.client.subprocess.run", side_effect=[response]
             ) as native:
                 with self.assertRaisesRegex(DeliberateRepeatUnknown, "DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY"):
                     record_deliberate_repeat("/private/socket", 123, self.repeat)
@@ -838,7 +838,7 @@ class InboxRecoverySdk(unittest.TestCase):
     def test_repeat_denial_and_stale_selection_are_not_ambiguous(self):
         for code in ("DELIBERATE_REPEAT_DENIED", "STALE_RECOVERY_SELECTION"):
             with self.subTest(code=code), patch(
-                "flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)
+                "rflow.client.subprocess.run", return_value=reply(code=code, rc=1)
             ) as native:
                 with self.assertRaisesRegex(NativeCommandError, code) as refused:
                     record_deliberate_repeat("/private/socket", 123, self.repeat)
@@ -860,27 +860,27 @@ class InboxRecoverySdk(unittest.TestCase):
             "replacement": {"run": "next-run", "revision": "next-rev", "task": "next-load"},
             "risk": "accept_possible_overlap_and_duplicate_effects",
         }
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+        with patch("rflow.client.subprocess.run", return_value=reply(data={
             "invocation": invocation, "found": True, "record": record,
         })) as native:
             self.assertEqual(deliberate_repeat_history(
                 Path("/native/db with spaces"), "run", "rev", "load",
-                native_executable=Path("/trusted/flow"),
+                native_executable=Path("/trusted/rflow"),
             ), record)
         native.assert_called_once()
         self.assertEqual(native.call_args.args[0], [
-            "/trusted/flow", "recovery", "deliberate-repeat", "/native/db with spaces",
+            "/trusted/rflow", "recovery", "deliberate-repeat", "/native/db with spaces",
             "run", "rev", "load", "--json",
         ])
 
     def test_deliberate_repeat_history_returns_none_for_exact_miss(self):
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+        with patch("rflow.client.subprocess.run", return_value=reply(data={
             "invocation": {"run": "run", "revision": "rev", "task": "load"},
             "found": False, "record": None,
         })) as native:
             self.assertIsNone(deliberate_repeat_history("/native/db", "run", "rev", "load"))
         native.assert_called_once()
-        self.assertEqual(native.call_args.args[0][0], "flow")
+        self.assertEqual(native.call_args.args[0][0], "rflow")
 
     def test_deliberate_repeat_history_rejects_wrong_selector_and_invalid_record(self):
         invocation = {"run": "run", "revision": "rev", "task": "load"}
@@ -889,14 +889,14 @@ class InboxRecoverySdk(unittest.TestCase):
             {"invocation": invocation, "found": True, "record": None},
         ):
             with self.subTest(data=data), patch(
-                "flow_sdk.client.subprocess.run", return_value=reply(data=data)
+                "rflow.client.subprocess.run", return_value=reply(data=data)
             ) as native:
                 with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
                     deliberate_repeat_history("/native/db", "run", "rev", "load")
                 native.assert_called_once()
 
     def test_deliberate_repeat_history_does_not_treat_read_failure_as_missing(self):
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+        with patch("rflow.client.subprocess.run", return_value=reply(
             code="READ_FAILED", rc=1
         )) as native:
             with self.assertRaisesRegex(NativeCommandError, "READ_FAILED"):
@@ -904,15 +904,15 @@ class InboxRecoverySdk(unittest.TestCase):
         native.assert_called_once()
 
     def test_eligibility_sends_only_exact_selector(self):
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+        with patch("rflow.client.subprocess.run", return_value=reply(
             data={"eligibility_recorded": True}
         )) as native:
             record_non_start_eligibility(
-                "/private/socket", 123, self.eligibility, native_executable="/trusted/flow"
+                "/private/socket", 123, self.eligibility, native_executable="/trusted/rflow"
             )
         native.assert_called_once()
         self.assertEqual(native.call_args.args[0], [
-            "/trusted/flow", "recovery", "record-eligibility", "/private/socket", "123",
+            "/trusted/rflow", "recovery", "record-eligibility", "/private/socket", "123",
             "space", "live", "run", "rev", "load", "attempt", "1",
             "next-run", "next-rev", "next-load", "--json",
         ])
@@ -924,7 +924,7 @@ class InboxRecoverySdk(unittest.TestCase):
             dataclasses.replace(self.eligibility, replacement_task="has space"),
             dataclasses.replace(self.eligibility, hold=dataclasses.replace(self.selector, generation=True)),
         ):
-            with self.subTest(invalid=invalid), patch("flow_sdk.client.subprocess.run") as native:
+            with self.subTest(invalid=invalid), patch("rflow.client.subprocess.run") as native:
                 with self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
                     record_non_start_eligibility("/private/socket", 123, invalid)
                 native.assert_not_called()
@@ -937,7 +937,7 @@ class InboxRecoverySdk(unittest.TestCase):
             reply(data={"eligibility_recorded": 1}),
         ):
             with self.subTest(response=response), patch(
-                "flow_sdk.client.subprocess.run", side_effect=[response]
+                "rflow.client.subprocess.run", side_effect=[response]
             ) as native:
                 with self.assertRaisesRegex(EligibilityUnknown, "ELIGIBILITY_UNKNOWN_CHECK_HISTORY"):
                     record_non_start_eligibility("/private/socket", 123, self.eligibility)
@@ -946,13 +946,13 @@ class InboxRecoverySdk(unittest.TestCase):
     def test_eligibility_denial_and_passive_history_are_distinct(self):
         for code in ("ELIGIBILITY_DENIED", "STALE_RECOVERY_SELECTION"):
             with self.subTest(code=code), patch(
-                "flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)
+                "rflow.client.subprocess.run", return_value=reply(code=code, rc=1)
             ) as native:
                 with self.assertRaisesRegex(NativeCommandError, code) as refused:
                     record_non_start_eligibility("/private/socket", 123, self.eligibility)
                 self.assertNotIsInstance(refused.exception, EligibilityUnknown)
                 native.assert_called_once()
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+        with patch("rflow.client.subprocess.run", return_value=reply(data={
             "invocation": {"run": "run", "revision": "rev", "task": "load"},
             "found": False, "record": None,
         })) as native:
@@ -967,7 +967,7 @@ class InboxRecoverySdk(unittest.TestCase):
             reply(data={"sealed_without_authorization": 1}),
         ):
             with self.subTest(response=response), patch(
-                "flow_sdk.client.subprocess.run", side_effect=[response]
+                "rflow.client.subprocess.run", side_effect=[response]
             ) as native:
                 with self.assertRaises(DispatchSealUnknown):
                     seal_non_start("/private/socket", 123, self.selector)
@@ -979,13 +979,13 @@ class InboxRecoverySdk(unittest.TestCase):
         for code in ("DISPATCH_SEAL_DENIED", "DISPATCH_SEAL_REFUSED",
                      "DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED"):
             with self.subTest(code=code), patch(
-                "flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)
+                "rflow.client.subprocess.run", return_value=reply(code=code, rc=1)
             ) as native:
                 with self.assertRaisesRegex(NativeCommandError, code) as denied:
                     seal_non_start("/private/socket", 123, self.selector)
                 self.assertNotIsInstance(denied.exception, DispatchSealUnknown)
                 native.assert_called_once()
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+        with patch("rflow.client.subprocess.run", return_value=reply(data={
             "invocation": {"run": "run", "revision": "rev", "task": "load"},
             "found": False, "record": None,
         })) as native:
@@ -997,7 +997,7 @@ class InboxRecoverySdk(unittest.TestCase):
                          reply(code="INBOX_RELEASE_UNKNOWN_CHECK_HISTORY", rc=1),
                          reply(data={"reconciled": True})]:
             with self.subTest(response=response), patch(
-                "flow_sdk.client.subprocess.run", side_effect=[response]
+                "rflow.client.subprocess.run", side_effect=[response]
             ) as native:
                 with self.assertRaises(InboxReleaseUnknown):
                     stop_and_release_inbox("/private/socket", 123, self.selector)
@@ -1005,7 +1005,7 @@ class InboxRecoverySdk(unittest.TestCase):
                 self.assertEqual(native.call_args.args[0][2], "stop-and-release-inbox")
 
     def test_stop_route_refusal_is_definite_not_unknown(self):
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+        with patch("rflow.client.subprocess.run", return_value=reply(
             code="INBOX_RELEASE_ROUTE_REFUSED", rc=2
         )) as native:
             with self.assertRaisesRegex(NativeCommandError, "INBOX_RELEASE_ROUTE_REFUSED") as refused:
@@ -1014,13 +1014,13 @@ class InboxRecoverySdk(unittest.TestCase):
             native.assert_called_once()
 
     def test_delivery_won_is_distinct_and_history_is_passive(self):
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(
+        with patch("rflow.client.subprocess.run", return_value=reply(
             code="INBOX_DELIVERY_WON_RECONCILE_SEPARATELY", rc=1
         )) as native:
             with self.assertRaises(InboxDeliveryWon):
                 stop_and_release_inbox("/private/socket", 123, self.selector)
             native.assert_called_once()
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+        with patch("rflow.client.subprocess.run", return_value=reply(data={
             "invocation": {"run": "run", "revision": "rev", "task": "load"},
             "found": False, "record": None,
         })) as native:
@@ -1028,14 +1028,14 @@ class InboxRecoverySdk(unittest.TestCase):
             self.assertEqual(native.call_args.args[0][1:4], ["recovery", "release", "/native/db"])
 
     def test_native_request_contains_only_endpoint_and_selector(self):
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={"reconciled": True})) as native:
-            reconcile_inbox("/private/socket", 123, self.selector, native_executable="/trusted/flow")
+        with patch("rflow.client.subprocess.run", return_value=reply(data={"reconciled": True})) as native:
+            reconcile_inbox("/private/socket", 123, self.selector, native_executable="/trusted/rflow")
         native.assert_called_once()
-        self.assertEqual(native.call_args.args[0], ["/trusted/flow", "recovery", "reconcile-inbox",
+        self.assertEqual(native.call_args.args[0], ["/trusted/rflow", "recovery", "reconcile-inbox",
             "/private/socket", "123", "space", "live", "run", "rev", "load", "attempt", "1", "--json"])
 
     def test_malformed_selection_never_launches_native_client(self):
-        with patch("flow_sdk.client.subprocess.run") as native:
+        with patch("rflow.client.subprocess.run") as native:
             for selector in [dataclasses.replace(self.selector, generation=True),
                              dataclasses.replace(self.selector, attempt="invalid attempt")]:
                 with self.assertRaises(ValueError):
@@ -1050,17 +1050,17 @@ class InboxRecoverySdk(unittest.TestCase):
             reply(data={"reconciled": 1}),
         ]
         for response in responses:
-            with self.subTest(response=response), patch("flow_sdk.client.subprocess.run", side_effect=[response]) as native:
+            with self.subTest(response=response), patch("rflow.client.subprocess.run", side_effect=[response]) as native:
                 with self.assertRaises(ReconciliationUnknown):
                     reconcile_inbox("/private/socket", 123, self.selector)
                 native.assert_called_once()
 
     def test_refusal_and_passive_history_are_distinct(self):
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(code="STALE_RECOVERY_SELECTION", rc=1)):
+        with patch("rflow.client.subprocess.run", return_value=reply(code="STALE_RECOVERY_SELECTION", rc=1)):
             with self.assertRaises(NativeCommandError) as stale:
                 reconcile_inbox("/private/socket", 123, self.selector)
         self.assertNotIsInstance(stale.exception, ReconciliationUnknown)
         invocation = {"run": "run", "revision": "rev", "task": "load"}
-        with patch("flow_sdk.client.subprocess.run", return_value=reply(data={"invocation": invocation, "found": False, "record": None})) as native:
+        with patch("rflow.client.subprocess.run", return_value=reply(data={"invocation": invocation, "found": False, "record": None})) as native:
             self.assertIsNone(inbox_reconciliation_history("/native/db", "run", "rev", "load"))
         self.assertEqual(native.call_args.args[0][1:4], ["recovery", "reconciliation", "/native/db"])

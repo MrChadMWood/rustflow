@@ -8,7 +8,7 @@ import subprocess
 from contextlib import closing
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def mark(task_name):

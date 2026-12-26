@@ -17,7 +17,7 @@ class PackageSmoke(unittest.TestCase):
         self.root = Path(temporary.name)
 
     def test_archive_bytes_and_relocation_are_deterministic(self):
-        files = {"bin/flow": b"executable", "LICENSE": b"license"}
+        files = {"bin/rflow": b"executable", "LICENSE": b"license"}
         first, second = self.root / "first.tar", self.root / "second.tar"
         smoke.pack(first, files)
         smoke.pack(second, dict(reversed(list(files.items()))))
@@ -26,17 +26,17 @@ class PackageSmoke(unittest.TestCase):
             self.assertEqual([(m.uid, m.gid, m.mtime) for m in tar], [(0, 0, 0)] * 2)
         destination = self.root / "unrelated"
         smoke.unpack(first, destination, files)
-        self.assertEqual((destination / "bin/flow").read_bytes(), files["bin/flow"])
-        self.assertEqual((destination / "bin/flow").stat().st_mode & 0o777, 0o755)
+        self.assertEqual((destination / "bin/rflow").read_bytes(), files["bin/rflow"])
+        self.assertEqual((destination / "bin/rflow").stat().st_mode & 0o777, 0o755)
 
     def test_unpack_refuses_extra_paths_and_changed_content(self):
         archive = self.root / "local.tar"
-        smoke.pack(archive, {"bin/flow": b"wrong", "web/assets/app.js": b"asset"})
+        smoke.pack(archive, {"bin/rflow": b"wrong", "web/assets/app.js": b"asset"})
         with self.assertRaisesRegex(ValueError, "member set/order"):
-            smoke.unpack(archive, self.root / "subset", {"bin/flow": b"wrong"})
+            smoke.unpack(archive, self.root / "subset", {"bin/rflow": b"wrong"})
         with self.assertRaisesRegex(ValueError, "unexpected tar content"):
             smoke.unpack(archive, self.root / "mismatch", {
-                "bin/flow": b"right", "web/assets/app.js": b"asset",
+                "bin/rflow": b"right", "web/assets/app.js": b"asset",
             })
 
     def test_clean_source_requires_exact_head_and_rejects_untracked_files(self):

@@ -12,11 +12,11 @@ from types import ModuleType
 from local_preview import ROOT, command, db_snapshot, require
 
 # The source-side authoring step uses this checkout's SDK (the wheel ships no
-# `flow_sdk.authoring`); the installed subprocesses run with -I and never see it.
+# `rflow.authoring`); the installed subprocesses run with -I and never see it.
 sys.path.insert(0, str(ROOT / "python"))
-from flow_sdk import authoring, local  # noqa: E402
-from flow_sdk._ordinary_definition import _candidate, _context, _prepare  # noqa: E402
-from flow_sdk.local_config import ConfigSnapshot  # noqa: E402
+from rflow import authoring, local  # noqa: E402
+from rflow._ordinary_definition import _candidate, _context, _prepare  # noqa: E402
+from rflow.local_config import ConfigSnapshot  # noqa: E402
 
 from ordinary_typed_config_cli import (  # noqa: E402
     CONSUMER, VALUES, configuration_bytes, engine_facts, install, refuse,
@@ -96,10 +96,10 @@ INSTALLED_SCOPE = """\
 import importlib.util
 import sys
 from pathlib import Path
-from flow_sdk import local
+from rflow import local
 assert Path(local.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 for module in ("authoring", "_ordinary_definition", "blueprint", "_manifest"):
-    assert importlib.util.find_spec(f"flow_sdk.{module}") is None
+    assert importlib.util.find_spec(f"rflow.{module}") is None
 """
 
 

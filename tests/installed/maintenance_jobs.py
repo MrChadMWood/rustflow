@@ -3,13 +3,13 @@
 
     python3 -B tests/installed/maintenance_jobs.py WHEEL [--postgres]
 
-From a fresh venv with the wheel installed, through the installed ``flow``,
+From a fresh venv with the wheel installed, through the installed ``rflow``,
 on a SQLite profile or (``--postgres``) a disposable socket-only PostgreSQL
 16.4 profile (the SQLite deployment applies ``auto-maintenance: true``, as a
 SQLite target's workers delete nothing on their own):
 
 1. after 20 idle worker starts and a database clock past the idle age (the
-   test-only ``flow worker --reap-idle-ms`` option shortens it), one further
+   test-only ``rflow worker --reap-idle-ms`` option shortens it), one further
    worker start leaves only the workers that have attempts or are live, and
    ``workers list`` shows the same;
 2. a worker with an attempt is never reaped, and the schema refuses to
@@ -21,7 +21,7 @@ SQLite target's workers delete nothing on their own):
    the lease ends on the database clock: the next worker completes it under
    a higher epoch, and the first worker's late completion is refused and
    changes nothing;
-5. ``flow maintenance status --json`` reports the last success, the items
+5. ``rflow maintenance status --json`` reports the last success, the items
    removed (the sum of what the workers report) and the next due time, and
    lists every maintenance kind, the kinds without a step never claimed;
 6. a worker started with ``--no-maintenance`` claims no job.
@@ -68,7 +68,7 @@ targets:
     auto-maintenance: true
 """
 SOURCE = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task()
@@ -78,7 +78,7 @@ def only():
 
 
 class Worker:
-    """One ``flow worker`` process; its JSON events go to its own file."""
+    """One ``rflow worker`` process; its JSON events go to its own file."""
 
     def __init__(self, case, name, *extra, maintenance=True, reap=True, wait=True):
         self.case, self.name = case, name

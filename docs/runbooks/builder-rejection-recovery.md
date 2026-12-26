@@ -75,7 +75,7 @@ Missing or ambiguous mapping remains explicitly unavailable/partial.
 After rejection, use the original intent without Python or author files:
 
 ```sh
-flow inspect --workspace DIR --intent ID --profile PROFILE --candidate-profile --source-locations --json
+rflow inspect --workspace DIR --intent ID --profile PROFILE --candidate-profile --source-locations --json
 ```
 
 The rejected-source view contains verified retained text/geometry and the native

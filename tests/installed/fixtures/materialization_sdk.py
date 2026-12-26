@@ -4,8 +4,8 @@ import json
 import sys
 from pathlib import Path
 
-import flow_sdk.local as local
-from flow_sdk.local import (
+import rflow.local as local
+from rflow.local import (
     LocalCommandError,
     LocalRunIncomplete,
     inspect_materialization,

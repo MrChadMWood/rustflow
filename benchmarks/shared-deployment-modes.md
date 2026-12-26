@@ -11,7 +11,7 @@ tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B \
 
 ## Workload and treatments
 
-One installed wheel, one deployment over verified TLS and two `flow worker`
+One installed wheel, one deployment over verified TLS and two `rflow worker`
 processes (`w1`, `w2`, two slots each) that stay up for every sample. The DAG
 is skewed: a hot group of eight 0.6 s bodies, a cold group of four 0.15 s
 bodies and a sink that takes all twelve values. Each treatment is a policy

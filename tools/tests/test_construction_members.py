@@ -30,7 +30,7 @@ class ConstructionMembers(unittest.TestCase):
 
     def compile_count(self, count):
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef unit():raise RuntimeError('compile must not execute tasks')\nwith DAG('members') as workflow:\n    for _ in range("
+            "from rflow import DAG,task\n@task\ndef unit():raise RuntimeError('compile must not execute tasks')\nwith DAG('members') as workflow:\n    for _ in range("
             + str(count)
             + "):unit()\n"
         )
@@ -116,7 +116,7 @@ class ConstructionMembers(unittest.TestCase):
 
     def test_dense_output_compile_commits_with_compact_member_copies(self):
         self.source.write_text(
-            "from flow_sdk import DAG,task,Output\n@task(outputs={f'port_{i}':Output() for i in range(128)})\ndef unit():raise RuntimeError('no body')\nwith DAG('dense') as workflow:unit()\n"
+            "from rflow import DAG,task,Output\n@task(outputs={f'port_{i}':Output() for i in range(128)})\ndef unit():raise RuntimeError('no body')\nwith DAG('dense') as workflow:unit()\n"
         )
         result = self.call("compile")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

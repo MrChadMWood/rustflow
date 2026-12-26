@@ -6,7 +6,7 @@ does not designate a supported release profile.
 
 ## Authoring and preparation
 
-`flow_sdk.blueprint.Registry` accepts a finite list of local manifests. A manifest
+`rflow.blueprint.Registry` accepts a finite list of local manifests. A manifest
 declares `namespace`, `name`, `version`, `interface_version` (1), `documentation`,
 `config_schema`, named `inputs`, named `outputs`, named `construction_inputs`,
 `builder`, `validators`, `input_contracts`, and `output_contracts`. Each named port
@@ -24,8 +24,8 @@ download. Inside authorized prepared construction, `Registry.captured()` selects
 that resource. Python and YAML use this same registry.
 
 ```python
-from flow_sdk import DAG
-from flow_sdk.blueprint import Registry
+from rflow import DAG
+from rflow.blueprint import Registry
 
 def build_definition(context):
     with DAG("example") as workflow:
@@ -127,7 +127,7 @@ activate branch or keyed-generation capabilities.
 
 ## Inspection, diagnostics and invalidation
 
-Use `flow inspect --workspace WORKSPACE --profile PROFILE --candidate-profile
+Use `rflow inspect --workspace WORKSPACE --profile PROFILE --candidate-profile
 --intent SOURCE_COMMAND_ID --json --blueprint-provenance` for retained manifests,
 subjects, exported task ports and validator results. This works after project
 source removal. The report explicitly says `execution_authorized: false` and
@@ -143,7 +143,7 @@ a Python blueprint instantiated as `shared` with a producer declared as
 `publish` conflicts with a retained factory that declares `shared/publish`,
 even if the two producers write different asset keys. Both composition orders
 refuse before task dispatch or Definition publication. With captured call
-locations for both, `flow compile` and `flow run` report the conflicting
+locations for both, `rflow compile` and `rflow run` report the conflicting
 resolved path and `ERROR` and `FIRST_DEFINITION` ranges with each module's label
 and digest. Renaming the blueprint instance gives the producers distinct paths.
 
@@ -184,8 +184,8 @@ paths in the group. For example, each builder can declare the shared `balance`
 group for a separately generated `state/seed` → `state/advance` DATA edge:
 
 ```python
-from flow_sdk import PredecessorGroup
-from flow_sdk.authoring import _contribute_partition_predecessor
+from rflow import PredecessorGroup
+from rflow.authoring import _contribute_partition_predecessor
 
 # Inside each Python Blueprint builder; `axis` and `relation` are exact pins.
 _contribute_partition_predecessor(
@@ -219,7 +219,7 @@ contribution range.
 The prepared-Python fixture executes the exact registered producer/consumer
 edge with either contributor alone and with both equal contributors. Two
 disjoint groups survive native Definition compilation. For conflicting
-registered pins, `flow compile` and `flow run` refuse with one
+registered pins, `rflow compile` and `rflow run` refuse with one
 `INVALID_AUTHORING_DEFINITION` diagnostic containing `predecessor_label`
 and both original declaration-call locations in module/source order. Each
 location names the captured module path, source ID, SHA-256, half-open byte

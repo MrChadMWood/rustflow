@@ -19,7 +19,7 @@ from ordinary_rerun import install
 RUN = "local-preview-v1"
 GRAPH = b"""\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec="json")
 def captured():

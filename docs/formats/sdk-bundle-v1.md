@@ -24,19 +24,19 @@ The exact manifest fields are:
   "protocol_major": 1,
   "bundle_id": "fingerprint:sha256:<full canonical fingerprint>",
   "modules": [
-    {"path": "flow_sdk/__init__.py", "sha256": "sha256:<full digest>", "size_bytes": "0"},
-    {"path": "flow_sdk/authoring.py", "sha256": "sha256:<full digest>", "size_bytes": "5"}
+    {"path": "rflow/__init__.py", "sha256": "sha256:<full digest>", "size_bytes": "0"},
+    {"path": "rflow/authoring.py", "sha256": "sha256:<full digest>", "size_bytes": "5"}
   ],
   "entrypoints": {
-    "installed": "flow_sdk",
-    "builder": "flow_sdk.authoring",
-    "worker": "flow_sdk.authoring"
+    "installed": "rflow",
+    "builder": "rflow.authoring",
+    "worker": "rflow.authoring"
   }
 }
 ```
 
 This is a shape example, not the shipped SDK's module inventory. Paths are
-strictly increasing ASCII Python identifier components rooted at `flow_sdk/`,
+strictly increasing ASCII Python identifier components rooted at `rflow/`,
 ending in `.py`. Packages require their own declared `__init__.py`; module/package
 name aliases, traversal, absolute paths, backslashes, duplicate names and missing
 parents refuse. Unknown fields, versions, undeclared entrypoints, noncanonical
@@ -47,7 +47,7 @@ manifest with only `bundle_id` removed. Existing `localflow\0` identity bytes an
 all old domain IDs are unchanged. Every module's exact bytes, length and path,
 protocol version and entrypoints therefore contribute to the aggregate identity.
 The independent two-module empty-init/`pass\n` vector is
-`fingerprint:sha256:edf2e68ffe91789f5d6b6a92e8dc88e0c6b132621b6023265ebc59681f8388f2`.
+`fingerprint:sha256:b123899e47169b664999bc68fcebf4ad4abdd97ae20c79f77f0552706dbfc9c6`.
 It was derived separately using Python JSON/SHA-256 and the published preimage.
 
 ## Boundedness and authority
@@ -72,16 +72,16 @@ the model tests do not establish those observations.
 ## Shipped inventory closure
 
 The shipped inventory is `SOURCES` in `crates/flow-runtime/src/sdk_bundle.rs`.
-The sealed loader serves only those modules. Any other `flow_sdk` import
+The sealed loader serves only those modules. Any other `rflow` import
 refuses with `UNDECLARED_SDK_MODULE`, including one from the shipped
-`flow_sdk/__init__.py`. Add each new module imported by a shipped module to
+`rflow/__init__.py`. Add each new module imported by a shipped module to
 `SOURCES`. Also add it to the installed `PACKAGE_FILES` list when the
 installed package's `__init__.py` imports it.
 `shipped_package_is_closed_under_its_own_sdk_imports`
 (`crates/flow-runtime/tests/sdk_bundle.rs`) checks this without an
 interpreter.
 
-Before this check existed, `flow_sdk/_inbox_resolution.py` was imported but
+Before this check existed, `rflow/_inbox_resolution.py` was imported but
 not shipped. Every prepared Python/YAML builder failed before evaluating
 project code. The builder exited 125 and wrote only `BUILDER_FAILED`. The
 native parent then reported `IPC_TRUNCATED`. The builder now reports one of a
@@ -107,7 +107,7 @@ stderr bytes are surfaced.
   top-level callable checks precede task invocation. Secret resolution and the
   pre-digest native restrictive completion guard retain their separate order.
 - Installed SDK, builder and worker must consume the same package sources.
-  The new loader must refuse ambient `flow_sdk` substitution/undeclared project
+  The new loader must refuse ambient `rflow` substitution/undeclared project
   imports and verify every declared module before any author code runs. A
   verified handle/guard and immutable admitted bytes must bridge verification
   to execution; a pathname-only check is insufficient. No network package
@@ -116,7 +116,7 @@ stderr bytes are surfaced.
 Cross-boundary callers inspected: `sdk_bundle::AUTHORING_SOURCE`, former `authoring_fragments`,
 `python_builder::{builtin_dependencies,BuilderSession::build}`, task-worker
 `bind_sdk`/handshake, `builder.py`, `bootstrap.py`, `task.py`, authoring `_install`,
-and installed `flow_sdk/__init__.py`. They now converge on the package; the
+and installed `rflow/__init__.py`. They now converge on the package; the
 authoring-source digest remains truthful per-file environment provenance,
 not a transport path or whole-SDK ceiling.
 
@@ -148,7 +148,7 @@ memory costs and full affected suites are required at transport integration.
 ## Canonical container and Linux handle adapter
 
 `flow-runtime::sdk_bundle::SdkPackage` embeds the exact SDK source inventory
-from `python/flow_sdk`. Private modules participate in the same aggregate identity
+from `python/rflow`. Private modules participate in the same aggregate identity
 as public modules, including the passive manifest adapter `_manifest.py`.
 The [prepared-project candidate](prepared-python-project-v1-candidate.md) uses this
 delivery without adding a runtime dependency resolver. There is no second
@@ -265,7 +265,7 @@ candidate. The native capture, semantic descriptor, and candidate slot used for
 validation/readback remain live.
 
 Task preparation binds an independently native-constructed package descriptor to
-the environment's `builtin:flow_sdk/bundle-v1` digest. The package budget source
+the environment's `builtin:rflow/bundle-v1` digest. The package budget source
 is also environment provenance. The stored context's `sdk_bundle_digest` names
 the entire container, replacing the old single-source field. Fresh preparation
 checks the permit's SDK digest against the exact native descriptor already in

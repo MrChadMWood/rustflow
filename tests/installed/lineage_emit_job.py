@@ -1,14 +1,14 @@
-"""Durable OpenLineage emission: ``flow lineage emit`` and the ``lineage.emit`` job, from an exact installed wheel.
+"""Durable OpenLineage emission: ``rflow lineage emit`` and the ``lineage.emit`` job, from an exact installed wheel.
 
     python3 -B tests/installed/lineage_emit_job.py WHEEL [--postgres]
 
 A fresh venv installs only the wheel. On a SQLite deployment or
 (``--postgres``) a disposable socket-only PostgreSQL 16.4 deployment, a
 project with one two-task flow (``etl.orders``) is planned and applied with
-``flow project plan/apply``, runs are submitted by flow name and run by
-``flow worker``. The journey checks that:
+``rflow project plan/apply``, runs are submitted by flow name and run by
+``rflow worker``. The journey checks that:
 
-1. (R32-G06-2) without a lineage destination ``flow project show`` resolves
+1. (R32-G06-2) without a lineage destination ``rflow project show`` resolves
    ``generate.lineage.emit`` to false with the default event families, and
    the ``lineage.emit`` job is listed, implemented, never due and never
    claimed: a default worker runs its tasks and takes no lineage step, and
@@ -19,12 +19,12 @@ project with one two-task flow (``etl.orders``) is planned and applied with
    whose profile lists it acknowledges batches into an owner-private
    directory it creates: each a segment of one event per line and a manifest
    naming the segment's digest, size and event count, and together exactly
-   the declared and run events ``flow catalog openlineage-engine`` exports,
+   the declared and run events ``rflow catalog openlineage-engine`` exports,
    each once (a declared event once per plan revision, never again for a
    later run of it);
 3. a default worker that exits after its tasks emits their events first;
    a later idle worker finds nothing to emit and writes nothing;
-4. (R32-G06-1) ``flow lineage emit`` stopped between writing a batch and
+4. (R32-G06-1) ``rflow lineage emit`` stopped between writing a batch and
    acknowledging it (``RUSTFLOW_LINEAGE_CRASH=after-write``) leaves the
    batch open; a second stopped emission writes the same files again, and
    with the files removed the next emission writes byte-identical files and
@@ -52,7 +52,7 @@ from urllib.parse import quote
 from local_preview import ROOT, require
 from postgres_preview import Journey
 
-# `flow lineage emit --postgres` reads the engine's own schema.
+# `rflow lineage emit --postgres` reads the engine's own schema.
 SCHEMA = "flow_native_v2"
 DATABASE = "lineage"
 PASSWORD = "rflow-lineage-password-never-in-a-plan"
@@ -65,7 +65,7 @@ targets:
     backend: {backend}
 """
 FLOW = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task

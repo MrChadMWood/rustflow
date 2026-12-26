@@ -27,7 +27,7 @@ PAYLOAD = bytes(range(256)) * 8  # All octet values, at the exact 2048-byte limi
 DAG = """\
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):
@@ -72,7 +72,7 @@ ENGINE_SDK = """\
 import json
 import sys
 
-from flow_sdk.local import LocalCommandError, LocalRunIncomplete, inspect_run, rerun, run
+from rflow.local import LocalCommandError, LocalRunIncomplete, inspect_run, rerun, run
 
 verb, *args = sys.argv[1:]
 try:

@@ -42,7 +42,7 @@ fn wheel_installed_observed_source_checkpoint_race() {
         std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE")
             .expect("verified installed engine required"),
     );
-    assert!(engine.is_absolute() && engine.ends_with("flow_sdk/_bin/flow-local"));
+    assert!(engine.is_absolute() && engine.ends_with("rflow/_bin/flow-local"));
     assert!(fs::symlink_metadata(&engine).unwrap().is_file());
     assert_ne!(
         engine.canonicalize().unwrap(),

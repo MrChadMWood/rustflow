@@ -14,9 +14,9 @@ this is not a released compatibility promise or a workflow runtime.
 
 ```sh
 CARGO_HOME="$PWD/.cargo-home" cargo build --locked --offline -p flow-cli
-target/debug/flow help
-target/debug/flow version
-target/debug/flow inspect RECORD --profile profiles/candidates/native-read.json --candidate-profile
+target/debug/rflow help
+target/debug/rflow version
+target/debug/rflow inspect RECORD --profile profiles/candidates/native-read.json --candidate-profile
 ```
 
 `identity`, `value` and `identifiers` are native conformance tools using the same

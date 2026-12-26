@@ -92,7 +92,7 @@ fn reviewed_mixed_named_codec_accepts_atomically_and_hands_off_only_right() {
         process::{Command, Stdio},
     };
 
-    const CODEC: &str = include_str!("../../../python/flow_sdk/_local_object.py");
+    const CODEC: &str = include_str!("../../../python/rflow/_local_object.py");
     const FIXTURE: &str = include_str!("fixtures/named_mixed_worker.py");
     let root = std::env::temp_dir().join(format!("m402-named-mixed-{}", std::process::id()));
     std::fs::DirBuilder::new()

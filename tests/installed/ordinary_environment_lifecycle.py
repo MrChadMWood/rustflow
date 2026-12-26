@@ -1,6 +1,6 @@
 """Variable-duration, object, graph-size and budget lifecycle for the ordinary environment.
 
-Every graph runs through the ordinary installed `flow run`/`flow resume` on
+Every graph runs through the ordinary installed `rflow run`/`rflow resume` on
 local SQLite, first from one venv and then, after that venv is retired, from a
 separately installed venv at another path. Plain value plans run on the
 execution engine. Tasks have deliberately different durations. One useful
@@ -71,7 +71,7 @@ def spin(name, seconds):
 '''
 
 OBJECTS = SPIN + '''
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(output_codec="json")
@@ -121,7 +121,7 @@ def join(a, b, c):
 '''.replace("LONG_SECONDS", str(LONG_SECONDS))
 
 DEADLINES = SPIN + '''
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(deadline_at_ms=CAPPED_MS)
@@ -145,7 +145,7 @@ def quick():
 '''.replace("LONG_SECONDS", str(LONG_SECONDS))
 
 OBJECT_DEADLINE = '''\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(output_codec="json", deadline_at_ms={cutoff})
@@ -412,7 +412,7 @@ def large_source(total, budgets=None):
     chain = total // 5
     joins = 8
     fan = total - 1 - chain - joins
-    lines = ["from flow_sdk.local import task", ""]
+    lines = ["from rflow.local import task", ""]
     if budgets is not None:
         lines += [f"budgets = {budgets!r}", ""]
     lines += ["@task", "def r():", "    return 1", ""]
@@ -437,7 +437,7 @@ def large_source(total, budgets=None):
 
 
 def fanout_only(count):
-    lines = ["from flow_sdk.local import task", ""]
+    lines = ["from rflow.local import task", ""]
     for i in range(count):
         lines += ["@task", f"def t{i:06d}():", "    return 1", ""]
     return "\n".join(lines)
@@ -538,7 +538,7 @@ BUDGET_TASKS = """\
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 budgets = %r
 
@@ -556,7 +556,7 @@ def slow():
 """
 
 STAGING_TASKS = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 budgets = %r
 
@@ -827,7 +827,7 @@ def tested_versions(flow, env, cwd):
     report = json.loads(command("environment", [flow, "environment"], cwd, env))
     native_binary = Path(command("locate native runner", [
         python, "-I", "-c",
-        "import flow_sdk, pathlib; print(pathlib.Path(flow_sdk.__file__).parent "
+        "import rflow, pathlib; print(pathlib.Path(rflow.__file__).parent "
         "/ '_bin' / 'flow-local')"], cwd, env).strip())
     match = re.search(rb'"sqlite_version": "(3\.\d+\.\d+)"', native_binary.read_bytes())
     require(match is not None, "embedded SQLite version not found in the native runner")

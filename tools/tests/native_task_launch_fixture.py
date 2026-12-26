@@ -33,7 +33,7 @@ def decoder_identity(python, approved_components=None):
     """
     python = Path(python)
     home = python.parent.parent
-    candidates = list(home.glob("lib/python*/site-packages/flow_sdk"))
+    candidates = list(home.glob("lib/python*/site-packages/rflow"))
     if python != home / "bin/python" or not python.is_absolute() or len(candidates) != 1:
         raise ValueError("invalid provisioned decoder environment")
     package = candidates[0]
@@ -87,7 +87,7 @@ def approved_json_identity(python, wheel, expected_sha256):
             names = archive.namelist()
             components = []
             for module in DECODER_MODULES:
-                name = f"flow_sdk/{module}"
+                name = f"rflow/{module}"
                 if names.count(name) != 1 or not 0 < archive.getinfo(name).file_size <= 512 * 1024:
                     raise ValueError("invalid approved decoder component")
                 components.append(archive.read(name))
@@ -119,7 +119,7 @@ def stage_task(scratch, root, wheel=None):
         subprocess.run([python, "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-deps", wheel],
                        cwd="/", check=True)
     else:
-        shutil.copytree(root / "python/flow_sdk", packages / "flow_sdk",
+        shutil.copytree(root / "python/rflow", packages / "rflow",
                         ignore=shutil.ignore_patterns("__pycache__"))
     for source, name in (
         (root / "crates/flow-cli/src/bin/local_preview/trusted_launch.py", "trusted_launch.py"),
@@ -257,7 +257,7 @@ def pid_one(bootstrap, python, deadline, expected_decoder=None):
     ):
         return 125
     run_task = runpy.run_path(bootstrap)["run_task"]
-    return run_task(python, "flow_sdk._local_worker", ["--attempt-descriptors"], 3, 3)
+    return run_task(python, "rflow._local_worker", ["--attempt-descriptors"], 3, 3)
 
 
 if __name__ == "__main__":

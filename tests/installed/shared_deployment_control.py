@@ -7,7 +7,7 @@ PostgreSQL 16.4 that accepts only hostssl + SCRAM):
     tests/postgres_shared_deployment_fixture.sh \\
         python3 -B tests/installed/shared_deployment_control.py WHEEL
 
-From a fresh venv with the wheel installed, through the installed ``flow``
+From a fresh venv with the wheel installed, through the installed ``rflow``
 (each claim's admission record, the ``attempt.placement`` column, is read
 from the fixture's admin socket for the checks):
 
@@ -28,10 +28,10 @@ from the fixture's admin socket for the checks):
 5. publish-versus-claim race (P36): policy generations alternate a fan-out
    group between two pools while both pools claim; every admission names
    one whole generation and the worker it went to is routed by it;
-6. cancellation, drain and holds: ``flow deploy cancel`` stops a running
-   body and its successors never start; ``flow workers drain`` lets a
+6. cancellation, drain and holds: ``rflow deploy cancel`` stops a running
+   body and its successors never start; ``rflow workers drain`` lets a
    worker finish what it holds; a killed worker's hold-on-loss task is
-   listed by ``flow recovery list --backend``, inspected and resolved with
+   listed by ``rflow recovery list --backend``, inspected and resolved with
    ``authorise-repeat``, and runs again on another worker;
 7. retained retry input (S07): while a task waits for its retry, its
    source file is replaced and a newer run of the same tasks accepts a
@@ -65,7 +65,7 @@ PRELUDE = """\
 import os
 import time
 from pathlib import Path
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 def mark(name):
@@ -250,7 +250,7 @@ def journey(root, wheel):
          "install", "--no-index", "--no-deps", "--quiet", wheel],
         check=True, timeout=TIMEOUT,
     )
-    flow = str(venv / "bin/flow")
+    flow = str(venv / "bin/rflow")
     profiles = root / "profiles"
     profiles.mkdir(mode=0o700)
     url = env_var("RUSTFLOW_TEST_POSTGRES_TLS_URL")
@@ -548,7 +548,7 @@ def journey(root, wheel):
                 and rows[1][1:] == (g2.incarnation, "succeeded"), f"held attempts: {rows}")
         stop(g2)
         print("holds: a killed worker's task was held, listed, inspected and repeated once "
-              "on another worker through flow recovery --backend; a drained worker "
+              "on another worker through rflow recovery --backend; a drained worker "
               "admitted nothing")
 
         # 7. S07: a newer input does not reach a waiting retry. While i_use waits

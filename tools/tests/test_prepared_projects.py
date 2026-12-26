@@ -72,7 +72,7 @@ class ResolvedWheelAdmission(unittest.TestCase):
                 """
 import io, sys, zipfile, zlib
 sys.path.insert(0, sys.argv[1])
-from flow_sdk.prepare import _decode_wheel_member, _read_resolved_zip
+from rflow.prepare import _decode_wheel_member, _read_resolved_zip
 
 def refuse(operation, expected):
     try:
@@ -210,10 +210,10 @@ class PreparedProjects(unittest.TestCase):
         self.entry = self.project / "entry.py"
         self.tasks = self.project / "tasks.py"
         self.entry.write_text(
-            "from flow_sdk import DAG, secret_ref\nfrom tasks import produce\nwith DAG('prepared') as workflow:\n    produce(secret_ref('credential', 'account-a'))\n"
+            "from rflow import DAG, secret_ref\nfrom tasks import produce\nwith DAG('prepared') as workflow:\n    produce(secret_ref('credential', 'account-a'))\n"
         )
         self.tasks.write_text(
-            "from flow_sdk import task\nfrom prepared_records import total\n@task\ndef produce(credential):\n    assert credential.reveal_text()\n    return total('10,20,12')\n"
+            "from rflow import task\nfrom prepared_records import total\n@task\ndef produce(credential):\n    assert credential.reveal_text()\n    return total('10,20,12')\n"
         )
         self.wheel = self.project / "prepared_records-1.0-py3-none-any.whl"
         write_fixture_wheel(
@@ -259,7 +259,7 @@ class PreparedProjects(unittest.TestCase):
                 "-I",
                 "-S",
                 "-c",
-                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('rflow.prepare',run_name='__main__')",
                 str(root / "python"),
                 "--entry",
                 str(self.entry),
@@ -476,7 +476,7 @@ class PreparedProjects(unittest.TestCase):
                 "-I",
                 "-S",
                 "-c",
-                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('rflow.prepare',run_name='__main__')",
                 str(fixture.fixtures.ROOT / "python"),
                 "--yaml",
                 str(original),
@@ -500,7 +500,7 @@ class PreparedProjects(unittest.TestCase):
         self.grants = []
         marker = self.root / "yaml-body-marker"
         self.tasks.write_text(
-            "from flow_sdk import task\nfrom pathlib import Path\n"
+            "from rflow import task\nfrom pathlib import Path\n"
             "@task\ndef seed(value):\n    Path("
             + repr(str(marker))
             + ").write_text('ran')\n    return value*2\n"
@@ -524,7 +524,7 @@ class PreparedProjects(unittest.TestCase):
             stream.write(
                 "\n_yaml_build=build_definition\n"
                 "def build_definition(context):\n    yaml_definition=_yaml_build(context)\n"
-                "    from flow_sdk import DAG,TaskGroup,task\n    from tasks import seed,finish\n"
+                "    from rflow import DAG,TaskGroup,task\n    from tasks import seed,finish\n"
                 "    seed=task(task_id='a_seed')(seed.__wrapped__)\n"
                 "    finish=task(task_id='z_finish')(finish.__wrapped__)\n"
                 "    with DAG('yaml_locations') as workflow:\n        with TaskGroup('group'):\n"
@@ -636,7 +636,7 @@ class PreparedProjects(unittest.TestCase):
                     "def altered(channel,candidate,slot):\n    mapping=candidate['source_map']\n    "
                     + mutation
                     + "\n    return original(channel,candidate,slot)\n"
-                    "controller.prepare_candidate=altered\nfrom flow_sdk import task\n"
+                    "controller.prepare_candidate=altered\nfrom rflow import task\n"
                     "@task\ndef value(): raise RuntimeError('body')\n"
                 )
                 prepared = self._prepare_yaml_source(
@@ -667,7 +667,7 @@ class PreparedProjects(unittest.TestCase):
     def test_precise_prepared_yaml_native_cycle_uses_known_yaml_labels(self):
         self.grants = []
         self.tasks.write_text(
-            "from flow_sdk import task\n@task\ndef value(input): raise RuntimeError('body')\n"
+            "from rflow import task\n@task\ndef value(input): raise RuntimeError('body')\n"
         )
         prepared = self._prepare_yaml_source(
             b"schema_version: 1\r\ndag_id: yaml_cycle\r\nproducers:\r\n"
@@ -723,17 +723,17 @@ class PreparedProjects(unittest.TestCase):
         package.mkdir()
         initializer = package / "__init__.py"
         workflow.write_text(
-            "from flow_sdk import DAG, TaskGroup\nfrom pkg import build\nfrom ops import build_other\nwith DAG('locations') as workflow:\n    with TaskGroup('outer'):\n        build()\n        build_other()\n"
+            "from rflow import DAG, TaskGroup\nfrom pkg import build\nfrom ops import build_other\nwith DAG('locations') as workflow:\n    with TaskGroup('outer'):\n        build()\n        build_other()\n"
         )
         module_text = (
-            "from flow_sdk import TaskGroup\r\nfrom ops import produce\r\n"
+            "from rflow import TaskGroup\r\nfrom ops import produce\r\n"
             "def build():\r\n    with TaskGroup('inner'):\r\n"
             "        label='é'; produce(7)\r\n"
             "        produce(\r\n            8\r\n        )\r\n"
         )
         initializer.write_bytes(module_text.encode("utf-8"))
         ops_text = (
-            "from flow_sdk import task\n@task\ndef produce(value):\n"
+            "from rflow import task\n@task\ndef produce(value):\n"
             "    from pathlib import Path\n    Path("
             + repr(str(self.marker))
             + ").write_text('body ran')\n"
@@ -873,10 +873,10 @@ class PreparedProjects(unittest.TestCase):
     def test_root_geometry_changes_do_not_enter_semantic_task_fields(self):
         self.grants = []
         self.entry.write_text(
-            "from flow_sdk import DAG\nfrom tasks import produce\nwith DAG('same') as workflow:\n    produce()\n"
+            "from rflow import DAG\nfrom tasks import produce\nwith DAG('same') as workflow:\n    produce()\n"
         )
         self.tasks.write_text(
-            "from flow_sdk import task\n@task\ndef produce():\n    return 7\n"
+            "from rflow import task\n@task\ndef produce():\n    return 7\n"
         )
         definitions, maps = [], []
         for digit, prefix in [("c", ""), ("d", "# shifted root geometry only\n")]:
@@ -955,7 +955,7 @@ class PreparedProjects(unittest.TestCase):
                     self.setUp()
                 self.grants = []
                 self.tasks.write_text(
-                    "# é\nfrom flow_sdk import DAG,task\n@task\ndef produce():\n    raise RuntimeError('body must not run')\nwith DAG('claims') as workflow:\n    produce()\n"
+                    "# é\nfrom rflow import DAG,task\n@task\ndef produce():\n    raise RuntimeError('body must not run')\nwith DAG('claims') as workflow:\n    produce()\n"
                 )
                 self.entry.write_text(
                     "import __main__ as controller\noriginal = controller.prepare_candidate\n"
@@ -997,10 +997,10 @@ class PreparedProjects(unittest.TestCase):
     def test_identical_module_bytes_have_one_snapshot_and_captured_alias_labels(self):
         self.grants = []
         self.entry.write_text(
-            "from flow_sdk import DAG\nimport one, two\nwith DAG('aliases') as workflow:\n    one.build()\n    two.build()\n"
+            "from rflow import DAG\nimport one, two\nwith DAG('aliases') as workflow:\n    one.build()\n    two.build()\n"
         )
         self.tasks.write_text(
-            "from flow_sdk import task\n@task\ndef value():\n    raise RuntimeError('body')\ndef build():\n    value()\n"
+            "from rflow import task\n@task\ndef value():\n    raise RuntimeError('body')\ndef build():\n    value()\n"
         )
         self.module_inputs = [("one", self.tasks), ("two", self.tasks)]
         prepared = self.prepare(include_dependency=False)
@@ -1026,7 +1026,7 @@ class PreparedProjects(unittest.TestCase):
                     self.setUp()
                 self.grants = []
                 self.entry.write_text("from tasks import workflow\n")
-                text = "from flow_sdk import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('coarse') as workflow:\n    "
+                text = "from rflow import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('coarse') as workflow:\n    "
                 text += "value()\n" if variant == "work_bound" else "exec('value()')\n"
                 if variant == "work_bound":
                     text += "#" + "p" * 26000 + "\n"
@@ -1064,13 +1064,13 @@ class PreparedProjects(unittest.TestCase):
                     "@task(task_id='same')" if variant == "duplicate" else "@task"
                 )
                 self.tasks.write_text(
-                    "from flow_sdk import task\n"
+                    "from rflow import task\n"
                     + decorator
                     + "\ndef value():raise RuntimeError('body')\ndef build():return value()\n"
                 )
                 self.module_inputs = [("one", self.tasks), ("two", self.tasks)]
                 self.entry.write_text(
-                    "from flow_sdk import DAG\nimport one,two\nwith DAG('errors') as workflow:\n    a=one.build()\n    b=two.build()\n"
+                    "from rflow import DAG\nimport one,two\nwith DAG('errors') as workflow:\n    a=one.build()\n    b=two.build()\n"
                     + ("    a >> b\n    b >> a\n" if variant == "cycle" else "")
                 )
                 self.assertEqual(self.prepare(include_dependency=False).returncode, 0)
@@ -1135,7 +1135,7 @@ class PreparedProjects(unittest.TestCase):
         package.mkdir()
         first = package / "__init__.py"
         first_text = (
-            "from flow_sdk import task\r\n"
+            "from rflow import task\r\n"
             "@task(task_id='g/same')\r\n"
             "def value(n):\r\n"
             f"    from pathlib import Path; Path({str(self.marker)!r}).write_text('BODY')\r\n"
@@ -1162,7 +1162,7 @@ class PreparedProjects(unittest.TestCase):
         self.module_inputs = [("pkg", first), ("ops", self.tasks)]
         if cycle:
             self.entry.write_text(
-                "from flow_sdk import DAG, TaskGroup\nimport pkg,ops\nwith DAG('cycles') as workflow:\n    with TaskGroup('nested'):\n        a=pkg.build()\n"
+                "from rflow import DAG, TaskGroup\nimport pkg,ops\nwith DAG('cycles') as workflow:\n    with TaskGroup('nested'):\n        a=pkg.build()\n"
                 + (
                     "        a >> a\n"
                     if self_cycle
@@ -1177,7 +1177,7 @@ class PreparedProjects(unittest.TestCase):
             )
         else:
             self.entry.write_text(
-                "from flow_sdk import DAG\nimport pkg,ops\nwith DAG('duplicates') as workflow:\n    pkg.build()\n"
+                "from rflow import DAG\nimport pkg,ops\nwith DAG('duplicates') as workflow:\n    pkg.build()\n"
                 + ("    pkg.again()\n" if same_module else "    ops.build()\n")
             )
         self.assertEqual(self.prepare(include_dependency=False).returncode, 0)
@@ -1387,7 +1387,7 @@ class PreparedProjects(unittest.TestCase):
                     "-I",
                     "-S",
                     "-c",
-                    "import json,sys;sys.path.insert(0,sys.argv[1]);from flow_sdk.client import _invoke;print(json.dumps(_invoke(sys.argv[2],json.loads(sys.argv[3]))))",
+                    "import json,sys;sys.path.insert(0,sys.argv[1]);from rflow.client import _invoke;print(json.dumps(_invoke(sys.argv[2],json.loads(sys.argv[3]))))",
                     str(fixture.fixtures.ROOT / "python"),
                     operation,
                     json.dumps(request),
@@ -1443,7 +1443,7 @@ class PreparedProjects(unittest.TestCase):
         """Actual prepared candidate IPC, with optional test-only late mutation."""
         self.grants = []
         self.tasks.write_text(
-            "# é\nfrom flow_sdk import task\n@task\ndef value():raise RuntimeError('BODY')\ndef build():return value()\n"
+            "# é\nfrom rflow import task\n@task\ndef value():raise RuntimeError('BODY')\ndef build():return value()\n"
         )
         self.module_inputs = [("one", self.tasks), ("two", self.tasks)]
         prefix = ""
@@ -1455,7 +1455,7 @@ class PreparedProjects(unittest.TestCase):
             )
         self.entry.write_text(
             prefix
-            + "from flow_sdk import DAG\nimport one,two\nwith DAG('cycle') as workflow:\n    a=one.build()\n    b=two.build()\n    a >> b\n    b >> a\n"
+            + "from rflow import DAG\nimport one,two\nwith DAG('cycle') as workflow:\n    a=one.build()\n    b=two.build()\n    a >> b\n    b >> a\n"
         )
         self.assertEqual(self.prepare(include_dependency=False).returncode, 0)
 
@@ -1825,7 +1825,7 @@ class PreparedProjects(unittest.TestCase):
                     self.setUp()
                 self.grants = []
                 self.tasks.write_text(
-                    "# é\nfrom flow_sdk import task\n@task(task_id='same')\ndef value():raise RuntimeError('no body')\ndef build():value()\n"
+                    "# é\nfrom rflow import task\n@task(task_id='same')\ndef value():raise RuntimeError('no body')\ndef build():value()\n"
                 )
                 self.module_inputs = [("one", self.tasks), ("two", self.tasks)]
                 self.entry.write_text(
@@ -1833,7 +1833,7 @@ class PreparedProjects(unittest.TestCase):
                     "def altered(channel, initial, grant, code, diagnostic):\n    "
                     + mutation
                     + "\n    return original(channel, initial, grant, code, diagnostic)\n"
-                    "controller.reject_authoring=altered\nfrom flow_sdk import DAG\nimport one,two\nwith DAG('forged') as workflow:\n    one.build()\n    two.build()\n"
+                    "controller.reject_authoring=altered\nfrom rflow import DAG\nimport one,two\nwith DAG('forged') as workflow:\n    one.build()\n    two.build()\n"
                 )
                 self.assertEqual(self.prepare(include_dependency=False).returncode, 0)
                 result = self.call("compile")
@@ -2147,7 +2147,7 @@ class PreparedProjects(unittest.TestCase):
         self.assertEqual(output, {"tag": "text", "value": "ready 🐍 1.0"})
 
     def test_small_file_output_limit_does_not_limit_prepared_code_archive(self):
-        self.tasks.write_text("""from flow_sdk import task, TaskContext
+        self.tasks.write_text("""from rflow import task, TaskContext
 from prepared_records import total
 @task(codec='file', max_bytes=16)
 def produce(credential, *, context: TaskContext):
@@ -2305,7 +2305,7 @@ def produce(credential, *, context: TaskContext):
         with zipfile.ZipFile(self.wheel, "x") as archive:
             for name, data in files.items():
                 archive.writestr(name, data)
-        self.tasks.write_text("""from flow_sdk import task
+        self.tasks.write_text("""from rflow import task
 from pathspec import PathSpec
 from importlib.resources import files
 @task
@@ -2426,7 +2426,7 @@ def produce(credential):
             'from prepared_records import total\ndef answer():\n    return total("10,20,12")\n'
         )
         self.tasks.write_text(
-            "from flow_sdk import task\nfrom .helper import answer\n@task\ndef produce(credential):\n    assert credential.reveal_text()\n    return answer()\n"
+            "from rflow import task\nfrom .helper import answer\n@task\ndef produce(credential):\n    assert credential.reveal_text()\n    return answer()\n"
         )
         self.entry.write_text(
             self.entry.read_text().replace(

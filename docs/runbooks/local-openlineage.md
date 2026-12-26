@@ -19,7 +19,7 @@ retry.
 
 ```sh
 umask 077
-flow observation init "$WORKSPACE" "$INIT_INTENT" > init.json
+rflow observation init "$WORKSPACE" "$INIT_INTENT" > init.json
 ```
 
 Save the following shape in a mode-`0600` `registration.json`. Use the
@@ -53,11 +53,11 @@ Save the following shape in a mode-`0600` `registration.json`. Use the
 ```
 
 ```sh
-flow observation register "$WORKSPACE" "$SOURCE_INTENT" "$PRODUCER_DIR" registration.json
-flow observation catalog "$WORKSPACE" "$CATALOG_INTENT" "$SOURCE_INTENT"
+rflow observation register "$WORKSPACE" "$SOURCE_INTENT" "$PRODUCER_DIR" registration.json
+rflow observation catalog "$WORKSPACE" "$CATALOG_INTENT" "$SOURCE_INTENT"
 ```
 
-Use the installed `flow_sdk.observations.publish_openlineage_segment` with
+Use the installed `rflow.observations.publish_openlineage_segment` with
 that registration and the exact bytes of a completed segment. Each JSONL
 record must end in LF; keep an incomplete tail in the producer's own
 active file. Use a fresh locator for every immutable segment, pass the
@@ -99,7 +99,7 @@ With close alone, that copy would keep the lock held.
 Take one snapshot at a time:
 
 ```python
-from flow_sdk.observations import publish_openlineage_append
+from rflow.observations import publish_openlineage_append
 
 # Only the first turn of a fresh registration starts at None.
 head = publish_openlineage_append(producer_dir, registration, "active.jsonl",
@@ -120,7 +120,7 @@ before publication. A new head means one immutable segment is published and
 ready for a native `step`. Publication and native
 application have separate cursors; check each step before continuing. Keep the
 SDK's returned head, or recover an applied head from the turn's
-`discovery_intent` using `flow observation intent` and reading
+`discovery_intent` using `rflow observation intent` and reading
 `record.payload.data.head`. After a publisher crash or lost reply, stop other
 publication and inspect the registered head:
 
@@ -147,10 +147,10 @@ Seal only after the producer's final append. Advisory locks do not constrain
 writers that ignore them; keep those writers quiescent during the call.
 
 ```sh
-flow observation step "$WORKSPACE" "$STEP_INTENT" "$CATALOG_INTENT" "$PRODUCER_DIR"
-flow observation inspect "$WORKSPACE" "$CATALOG_INTENT"
-flow observation lineage-snapshot "$WORKSPACE" "$CATALOG_INTENT" "$SOURCE_INTENT"
-flow observation intent "$WORKSPACE" "$STEP_INTENT"
+rflow observation step "$WORKSPACE" "$STEP_INTENT" "$CATALOG_INTENT" "$PRODUCER_DIR"
+rflow observation inspect "$WORKSPACE" "$CATALOG_INTENT"
+rflow observation lineage-snapshot "$WORKSPACE" "$CATALOG_INTENT" "$SOURCE_INTENT"
+rflow observation intent "$WORKSPACE" "$STEP_INTENT"
 ```
 
 Check the turn status: `APPLIED` records the exact bytes and advances the
@@ -169,14 +169,14 @@ intent together with its directory. Pass one or two intents to `catalog` in
 the desired turn order:
 
 ```sh
-flow observation catalog "$WORKSPACE" "$CATALOG_INTENT" "$FIRST_SOURCE" "$SECOND_SOURCE"
+rflow observation catalog "$WORKSPACE" "$CATALOG_INTENT" "$FIRST_SOURCE" "$SECOND_SOURCE"
 ```
 
 For a new catalog the first turn selects the first source. Each `step`
 still takes just the directory for **one** source. To resume, run
-`flow observation inspect "$WORKSPACE" "$CATALOG_INTENT"`. If `latest_turn`
+`rflow observation inspect "$WORKSPACE" "$CATALOG_INTENT"`. If `latest_turn`
 is `null`, use the first source. Otherwise look up `latest_turn.intent_id`
-with `flow observation intent`. In the returned `record.payload.data`,
+with `rflow observation intent`. In the returned `record.payload.data`,
 `next_source` is the zero-based index into the catalog receipt's `sources`
 list (`0` for first, `1` for second). A `step` response has the same field
 under `turn.record.payload.data`. The catalog receipt itself is also
@@ -218,9 +218,9 @@ each object. Registration does not contact the bucket; it reports the
 `bucket` and managed `key` it sealed.
 
 ```sh
-flow observation register-s3 "$WORKSPACE" "$SOURCE_INTENT" registration.json object.json
-flow observation catalog "$WORKSPACE" "$CATALOG_INTENT" "$LOCAL_SOURCE" "$SOURCE_INTENT"
-flow observation step "$WORKSPACE" "$STEP_INTENT" "$CATALOG_INTENT" "$PRODUCER_DIR" \
+rflow observation register-s3 "$WORKSPACE" "$SOURCE_INTENT" registration.json object.json
+rflow observation catalog "$WORKSPACE" "$CATALOG_INTENT" "$LOCAL_SOURCE" "$SOURCE_INTENT"
+rflow observation step "$WORKSPACE" "$STEP_INTENT" "$CATALOG_INTENT" "$PRODUCER_DIR" \
   --object-store object-store.json
 ```
 

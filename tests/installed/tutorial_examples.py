@@ -165,7 +165,7 @@ def install(root, wheel, env):
 
 def first_workflow(work, env):
     page = Tutorial("first-workflow.md", work, env)
-    require(page.run("flow --version").startswith("RustFlow "), "flow --version")
+    require(page.run("rflow --version").startswith("RustFlow "), "rflow --version")
     files = page_files(TUTORIALS / "first-workflow.md")
     require(set(files) == {"orders.csv", "orders.py"}, f"first-workflow.md files: {sorted(files)}")
     for name, text in files.items():
@@ -178,8 +178,8 @@ def first_workflow(work, env):
     printed = page.run("python orders.py")
     require(printed == "4000\n", f"python orders.py printed {printed!r}")
 
-    page.run("flow run orders.py --db stopped.sqlite --max-attempts 1", code=1)
-    report = tasks(page.run("flow inspect --db stopped.sqlite"))
+    page.run("rflow run orders.py --db stopped.sqlite --max-attempts 1", code=1)
+    report = tasks(page.run("rflow inspect --db stopped.sqlite"))
     status(report, {"read_orders": "succeeded", "paid_total": "pending"})
     require(
         set(report["read_orders"]["outputs"]) == {"return"}
@@ -189,12 +189,12 @@ def first_workflow(work, env):
 
     page.run("mv orders.csv orders.csv.saved")
     # The same plain command continues the stopped run instead of starting one.
-    report = tasks(page.run("flow run orders.py --db stopped.sqlite"))
+    report = tasks(page.run("rflow run orders.py --db stopped.sqlite"))
     status(report, {"read_orders": "succeeded", "paid_total": "succeeded"})
     require(report["paid_total"].get("value") == 4000, f"paid total: {report}")
 
     page.run("mv orders.py orders.py.saved")
-    report = tasks(page.run("flow inspect --db stopped.sqlite"))
+    report = tasks(page.run("rflow inspect --db stopped.sqlite"))
     status(report, {"read_orders": "succeeded", "paid_total": "succeeded"})
     require(report["paid_total"].get("value") == 4000, f"source-free inspect: {report}")
     page.finish()
@@ -240,7 +240,7 @@ def world_bank(work, env, host):
 
     page.run("mkdir -m 700 artifacts")
     report = tasks(
-        page.run('flow run population.py --db population.sqlite --artifact-root "$PWD/artifacts"')
+        page.run('rflow run population.py --db population.sqlite --artifact-root "$PWD/artifacts"')
     )
     status(report, dict.fromkeys(("extract", "transform", "load_csv"), "succeeded"))
     require(report["load_csv"].get("value") == 4, f"row count: {report}")
@@ -251,16 +251,16 @@ def world_bank(work, env, host):
     (work / "population.csv").unlink()
     page.run("mkdir -m 700 paused-artifacts")
     page.run(
-        'flow run population.py --db paused.sqlite --artifact-root "$PWD/paused-artifacts"'
+        'rflow run population.py --db paused.sqlite --artifact-root "$PWD/paused-artifacts"'
         " --max-attempts 1",
         code=1,
     )
-    report = tasks(page.run("flow inspect --db paused.sqlite"))
+    report = tasks(page.run("rflow inspect --db paused.sqlite"))
     status(report, {"extract": "succeeded", "transform": "pending", "load_csv": "pending"})
     require(len(Recorded.requests) == 2, f"API requests: {Recorded.requests}")
     report = tasks(
         page.run(
-            'flow resume population.py --db paused.sqlite --artifact-root "$PWD/paused-artifacts"'
+            'rflow resume population.py --db paused.sqlite --artifact-root "$PWD/paused-artifacts"'
         )
     )
     status(report, dict.fromkeys(("extract", "transform", "load_csv"), "succeeded"))
@@ -271,13 +271,13 @@ def world_bank(work, env, host):
 
 def yaml_assets(work, env):
     page = Tutorial("yaml-assets.md", work, env)
-    require(page.run("flow --version").startswith("RustFlow "), "flow --version")
+    require(page.run("rflow --version").startswith("RustFlow "), "rflow --version")
     for name in ("sales.csv", "tasks.py", "pipeline.yaml", "snapshot.yaml"):
         shutil.copyfile(EXAMPLES / "yaml-assets" / name, work / name)
     plan = "publish_totals: sales <- read_sales.result"
-    require(plan in page.run("flow list tasks.py --yaml pipeline.yaml"), "flow list")
-    require(plan in page.run("flow plan tasks.py --yaml pipeline.yaml"), "flow plan")
-    check = 'flow run tasks.py --yaml pipeline.yaml --db sales.sqlite --artifact-root "$PWD/artifacts"'
+    require(plan in page.run("rflow list tasks.py --yaml pipeline.yaml"), "rflow list")
+    require(plan in page.run("rflow plan tasks.py --yaml pipeline.yaml"), "rflow plan")
+    check = 'rflow run tasks.py --yaml pipeline.yaml --db sales.sqlite --artifact-root "$PWD/artifacts"'
     require(
         json.loads(page.run(f"{check} --check")) == {"version": 1, "ok": True, "diagnostics": []},
         "admission check",
@@ -309,24 +309,24 @@ def yaml_assets(work, env):
         blob = row["artifact"]["blob_digest"].removeprefix("sha256:")
         stored = [path for path in (work / "artifacts").rglob(f"*{blob}") if path.is_file()]
         require([path.read_bytes() for path in stored] == [expected[key]], f"{key}: {stored}")
-    require(tasks(page.run("flow inspect --db sales.sqlite")) == report, "inspect")
+    require(tasks(page.run("rflow inspect --db sales.sqlite")) == report, "inspect")
 
-    manifest = json.loads(page.run("flow validate-asset-yaml snapshot.yaml"))
+    manifest = json.loads(page.run("rflow validate-asset-yaml snapshot.yaml"))
     require(manifest["status"] == "ASSET_MANIFEST_VALIDATED", f"{manifest}")
     materialized = json.loads(page.run(
-        "flow materialize tasks.py --yaml snapshot.yaml --db snapshot.sqlite"
+        "rflow materialize tasks.py --yaml snapshot.yaml --db snapshot.sqlite"
         ' --artifact-root "$PWD/artifacts"'
     ))
     require(materialized["status"] == "succeeded", f"{materialized}")
     require(materialized["materialization"]["artifact"]["byte_count"] == "106", f"{materialized}")
     inspected = json.loads(
-        page.run("flow inspect-materialization sales:raw/daily --db snapshot.sqlite")
+        page.run("rflow inspect-materialization sales:raw/daily --db snapshot.sqlite")
     )
     require(inspected == materialized, f"inspect-materialization: {inspected}")
 
     page.run("mkdir -m 700 catalog")
     summary = json.loads(page.run(
-        'flow catalog export-workspace "$PWD/catalog" sales.sqlite snapshot.sqlite'
+        'rflow catalog export-workspace "$PWD/catalog" sales.sqlite snapshot.sqlite'
     ))
     require(summary["sources"] == 2, f"catalog: {summary}")
     require((work / "catalog/index.html").is_file(), "catalog index.html")

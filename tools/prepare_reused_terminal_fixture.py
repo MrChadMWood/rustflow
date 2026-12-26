@@ -62,7 +62,7 @@ def main():
     case.profile = ROOT / "profiles/candidates/builder-linux.json"
     case.observations = []
     original_profile = digest(case.profile)
-    archive = out / "flow"
+    archive = out / "rflow"
     shutil.copy2(case.flow, archive)
     case.flow = archive
     initialized = subprocess.run([

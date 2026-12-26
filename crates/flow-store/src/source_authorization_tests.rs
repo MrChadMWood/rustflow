@@ -339,7 +339,7 @@ fn complete_live_workflow(
         .as_array()
         .unwrap()
         .iter()
-        .find(|file| file["path"] == "builtin:rustflow_worker/bootstrap.py")
+        .find(|file| file["path"] == "builtin:rflow/_worker/bootstrap.py")
         .unwrap();
     let binding = Binding {
         channel_id: event_id("channel").unwrap(),

@@ -136,7 +136,7 @@ fn a_stopped_attempt_kills_the_whole_process_group() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A private interpreter environment that imports `flow_sdk` from this
+/// A private interpreter environment that imports `rflow` from this
 /// checkout in isolated mode, as an installed SDK would be.
 fn python(dir: &Path) -> PathBuf {
     let status = std::process::Command::new("python3")
@@ -164,7 +164,7 @@ fn python(dir: &Path) -> PathBuf {
 }
 
 const SOURCE: &str = r#"
-from flow_sdk.local import task, RetryTask
+from rflow.local import task, RetryTask
 
 @task
 def one():
@@ -188,7 +188,7 @@ def join(x, lost):
 "#;
 
 const CHECKPOINT_SOURCE: &str = r#"
-from flow_sdk.local import defer, task
+from rflow.local import defer, task
 
 @task(deferral="checkpoint_v1", retry={"delay_ms": 10})
 def poll(*, checkpoint):
@@ -416,7 +416,7 @@ const MODULE_SCOPE: &str = r#"
 import math as _math
 from dataclasses import dataclass
 
-from flow_sdk.local import task
+from rflow.local import task
 
 SCALE = 7
 OFFSETS = {"a": 1}
@@ -552,7 +552,7 @@ fn a_bundle_whose_files_do_not_match_its_digest_does_not_load() {
 }
 
 const KEPT_BEFORE: &str = r#"
-from flow_sdk.local import task
+from rflow.local import task
 
 VERSION = 1
 
@@ -645,7 +645,7 @@ fn a_task_that_keeps_earlier_code_runs_that_code() {
 }
 
 const INSTALLED: &str = r#"
-from flow_sdk.local import task
+from rflow.local import task
 
 BASE = 40
 
@@ -707,7 +707,7 @@ fn an_installed_module_runs_only_while_it_is_the_submitted_code() {
 const SLOW: &str = r#"
 import time
 
-from flow_sdk.local import task
+from rflow.local import task
 
 PAUSE = 0.3
 
@@ -803,7 +803,7 @@ fn two_workers_with_separate_code_caches_share_one_run() {
 }
 
 const SHARED: &str = r#"
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -856,7 +856,7 @@ const VALUES_SOURCE: &str = r#"
 import dataclasses
 import datetime
 
-from flow_sdk.local import task
+from rflow.local import task
 
 LIMIT = 3  # Module scope is ordinary Python.
 

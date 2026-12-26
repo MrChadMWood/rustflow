@@ -153,7 +153,7 @@ class AliasDeclaration(unittest.TestCase):
             self.resolve(binding)["terminal"]["asset_binding"]["record_id"], target
         )
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
         )
         following = self.call(intent="command:r128:" + f"{4540:032x}")
         self.assertEqual(following.returncode, 0, following.stdout + following.stderr)
@@ -232,7 +232,7 @@ class AliasDeclaration(unittest.TestCase):
                 self.alias(key, result["target_binding_id"], intent), result
             )
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
         )
         following = self.call(intent="command:r128:" + f"{4650:032x}")
         self.assertEqual(following.returncode, 0, following.stdout + following.stderr)

@@ -6,11 +6,11 @@ import subprocess
 import sys
 import unittest
 
-from flow_sdk import _local_worker
+from rflow import _local_worker
 
 
 _SOURCE = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def root():
@@ -37,14 +37,14 @@ def _run(raw):
 
 def _run_subprocess(raw):
     return subprocess.run(
-        [sys.executable, "-B", "-m", "flow_sdk._local_worker"],
+        [sys.executable, "-B", "-m", "rflow._local_worker"],
         cwd=Path(_local_worker.__file__).resolve().parent.parent,
         input=raw, capture_output=True,
     )
 
 
 def _multi_frame(body, assets=_ASSETS, *, parameters=(), **changes):
-    source = "from flow_sdk.local import task\n\n"
+    source = "from rflow.local import task\n\n"
     binding = ""
     if parameters:
         source += "@task\ndef gate():\n    return None\n\n"
@@ -60,7 +60,7 @@ def _multi_frame(body, assets=_ASSETS, *, parameters=(), **changes):
 def _pair_frame(body, *, declared=_ASSETS):
     return dict(
         version=1,
-        source="from flow_sdk.local import task\n"
+        source="from rflow.local import task\n"
                f"@task(assets={declared[::-1]!r}, subsettable=True)\n"
                f"def produce(*, requested_assets):\n    {body}\n",
         task="produce", inputs={}, artifacts=True, requested_assets=["ns:b", "ns:d"],
@@ -112,7 +112,7 @@ class ArtifactWorkerTests(unittest.TestCase):
             "return {'ns:a': COMPLETED_EMPTY, type('Key', (str,), {})('ns:b'): b''}",
             "return type('Outputs', (dict,), {})({'ns:a': COMPLETED_EMPTY, 'ns:b': b''})",
             "raise ValueError('discard private details')",
-            "from flow_sdk.local import RetryTask; raise RetryTask()",
+            "from rflow.local import RetryTask; raise RetryTask()",
         ):
             frame = _multi_frame(body, assets, empty_asset="ns:a").replace(
                 b"import task", b"import task, COMPLETED_EMPTY"
@@ -157,7 +157,7 @@ class ArtifactWorkerTests(unittest.TestCase):
             ("type('Payload', (bytes,), {})(b'x')", None),
         ):
             frame = _frame(
-                source="from flow_sdk.local import task\n"
+                source="from rflow.local import task\n"
                 "@task(assets=['ns:b', 'ns:a'], subsettable=True)\n"
                 f"def produce(requested_asset):\n    return {expression}\n",
                 task="produce", inputs={}, artifacts=True, requested_asset="ns:b",
@@ -172,7 +172,7 @@ class ArtifactWorkerTests(unittest.TestCase):
 
     def test_subset_worker_refuses_forged_or_ordinary_frames_before_task_execution(self):
         source = (
-            "from flow_sdk.local import task\n"
+            "from rflow.local import task\n"
             "@task(assets=['ns:a', 'ns:b'], subsettable=True)\n"
             "def produce(requested_asset):\n    import os; os._exit(39)\n"
         )
@@ -221,7 +221,7 @@ class ArtifactWorkerTests(unittest.TestCase):
             ("return {'ns:b': b'', type('Key', (str,), {})('ns:d'): b''}", None),
             ("return type('Outputs', (dict,), {})(dict.fromkeys(requested_assets, b''))", None),
             ("requested_assets[1] = 'ns:a'; return dict.fromkeys(requested_assets, b'')", None),
-            ("from flow_sdk.local import RetryTask; raise RetryTask()", None),
+            ("from rflow.local import RetryTask; raise RetryTask()", None),
         ):
             with self.subTest(body=body):
                 response = _run_subprocess(json.dumps(_pair_frame(body)).encode())
@@ -519,7 +519,7 @@ class ArtifactWorkerTests(unittest.TestCase):
             }}),
             (oversized_output, first + second, 0, _FAILED),
             ("import os; os._exit(39)", first + second + b"x", 2, None),
-            ("from flow_sdk.local import RetryTask; raise RetryTask()", first + second, 0, _FAILED),
+            ("from rflow.local import RetryTask; raise RetryTask()", first + second, 0, _FAILED),
         ):
             with self.subTest(body=body, input_size=len(data)):
                 result = _run_subprocess(_multi_frame(

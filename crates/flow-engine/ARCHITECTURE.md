@@ -323,7 +323,7 @@ activation committed.
 The engine's own housekeeping is a set of claimable jobs, one `maintenance_job` row per
 duty and scope, seeded when the deployment is initialized. It is not a scheduler: a
 serving worker (`flow_runtime::exec::ExecOptions::maintenance`, on by default in
-`flow worker`) claims one due job when it is idle and before it exits idle, performs one
+`rflow worker`) claims one due job when it is idle and before it exits idle, performs one
 bounded step and completes it. Nothing runs while no worker runs.
 
 - **Claim.** `claim_maintenance(worker, kinds, lease)` picks, among `kinds`, the most
@@ -379,7 +379,7 @@ bounded step and completes it. Nothing runs while no worker runs.
   the run's history batch (`archive_batch`); otherwise the explicit rules `keep-for`, `keep-last` and
   `failed.keep-for` are a union, and a run no explicit rule covers is kept. Its interval
   is `MaintenanceSettings::retention_interval_ms` (15 minutes). `explain_retention`,
-  `pin_run` and `unpin_run` serve `flow retention`; `run_summary` and the CLI read model
+  `pin_run` and `unpin_run` serve `rflow retention`; `run_summary` and the CLI read model
   answer a tombstoned run from its tombstone, and `submit`/`submit_linked`/
   `preview_rerun` refuse a tombstoned run id or parent with `RUN_EXPIRED`. While
   `retention_policy/plans` has an explicit rule, the job continues after its run pages
@@ -411,7 +411,7 @@ origin and source) with what the deployment applied, and applies the result.
   values, the base (incarnation, project generation, policy generation, state digest),
   the bodies of changed flows and policy, and `plan_digest`. Digests cover values, not
   provenance. The stored counterpart of the routing policy is always the current policy
-  generation, so a direct `flow policy publish` shows as a change.
+  generation, so a direct `rflow policy publish` shows as a change.
 - **Apply** (`apply_project`, one transaction under the exclusive deployment lock):
   `PROJECT_PLAN_DIGEST` for a document whose digests or bodies do not hold; a replay
   (nothing written) when a `project_revision` carries the plan digest;
@@ -427,11 +427,11 @@ origin and source) with what the deployment applied, and applies the result.
 - **Settings.** Resources are stored and shown. `applied_maintenance()` returns the
   handle's settings with `worker_idle_ms` from the applied `retention_policy/workers`
   `idle` value, `strict` from `maintenance/default` `strict` and `batch` from its
-  `max-items` (clamped to 1..=256); `flow worker` reads
+  `max-items` (clamped to 1..=256); `rflow worker` reads
   them at start (`--reap-idle-ms` overrides the idle age). `applied_worker_profile(name)`
   renders a `worker_profile` resource as the capability document
   `eligibility::WorkerProfile::parse` reads, plus `slots` and `idle_exit_ms`, for
-  `flow worker --profile-name`.
+  `rflow worker --profile-name`.
 
 ## Rules worth knowing before changing anything
 

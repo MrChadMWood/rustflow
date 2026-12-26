@@ -5,7 +5,7 @@ docs/development/scopes/store.md#large-campaign-resume-r32-e.
 
 An installed SQLite UTC daily campaign over hundreds or thousands of days
 (704 by default, eleven request pages; the scale tier runs 4,096) runs through
-the public ``flow backfill`` commands. Registration
+the public ``rflow backfill`` commands. Registration
 creates no per-day rows; request pages are accepted lazily, at most one page
 beyond the bounded staging window. Every command is a fresh process that
 resumes from the durable position alone.

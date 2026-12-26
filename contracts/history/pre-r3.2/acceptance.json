@@ -5823,7 +5823,7 @@
         "scope": "CURRENT_JOURNEY",
         "command": "python3 -B tools/project.py test-tools --case test_native_backup.NativeBackup.test_live_running_cut_is_passive_after_restore",
         "covers": "Online backup captures a live permitted launch, restores it inactive and inspects without a second task execution; a main-file-only copy and run against inactive restores refuse. Does not test deferred or uncertain effects, stale approvals, or explicit continuation.",
-        "inputs": "Requires the portable backup harness (ebe778f8), the current native flow executable, the candidate .venv-dev interpreter and umask 077 for copied fixtures. See contracts/work-items-and-acceptance.md for build and scratch setup."
+        "inputs": "Requires the portable backup harness (ebe778f8), the current native rflow executable, the candidate .venv-dev interpreter and umask 077 for copied fixtures. See contracts/work-items-and-acceptance.md for build and scratch setup."
       }
     },
     {
@@ -9291,7 +9291,7 @@
           "tools/tests/test_named_outputs.py",
           "tools/tests/test_secret_worker.py",
           "tools/record_graph_progress.py",
-          "python/flow_sdk/authoring.py",
+          "python/rflow/authoring.py",
           "crates/flow-store/src/schema.sql",
           "todo.md"
         ]
@@ -9340,10 +9340,10 @@
       "historical_locators": {
         "source": "docs/decisions/RF-DATAOPS-001/registry.json",
         "implementation_surface": [
-          "python/flow_sdk/",
-          "python/rustflow_worker/bootstrap.py",
-          "python/rustflow_worker/builder.py",
-          "python/rustflow_worker/task.py",
+          "python/rflow/",
+          "python/rflow/_worker/bootstrap.py",
+          "python/rflow/_worker/builder.py",
+          "python/rflow/_worker/task.py",
           "crates/flow-runtime/src/python_worker.rs",
           "crates/flow-runtime/src/python_builder.rs",
           "crates/flow-runtime/src/task_worker.rs",
@@ -9372,7 +9372,7 @@
       "historical_locators": {
         "source": "docs/decisions/RF-DATAOPS-001/registry.json",
         "implementation_surface": [
-          "python/flow_sdk/",
+          "python/rflow/",
           "crates/flow-model/src/scalar_output.rs",
           "crates/flow-model/src/task_output.rs",
           "crates/flow-model/src/workflow.rs",
@@ -9406,7 +9406,7 @@
           "crates/flow-runtime/src/secrets.rs",
           "crates/flow-runtime/src/task_worker.rs",
           "crates/flow-store/src/task_context.rs",
-          "python/rustflow_worker/task.py",
+          "python/rflow/_worker/task.py",
           "tools/tests/test_secret_worker.py",
           "contracts/"
         ]
@@ -9461,7 +9461,7 @@
       "historical_locators": {
         "source": "docs/decisions/RF-DATAOPS-001/registry.json",
         "implementation_surface": [
-          "python/flow_sdk/",
+          "python/rflow/",
           "crates/flow-frontends/src/",
           "crates/flow-core/src/normalize.rs",
           "crates/flow-model/src/definition.rs",
@@ -9772,7 +9772,7 @@
         "implementation_surface": [
           "crates/flow-runtime/src/data/",
           "crates/flow-runtime/src/publish/",
-          "python/flow_sdk/components/",
+          "python/rflow/components/",
           "schemas/components/",
           "tests/fixtures/providers/"
         ]
@@ -9794,7 +9794,7 @@
       "historical_locators": {
         "source": "docs/decisions/RF-DATAOPS-001/registry.json",
         "implementation_surface": [
-          "python/flow_sdk/components/dbt/",
+          "python/rflow/components/dbt/",
           "crates/flow-frontends/src/dbt/",
           "crates/flow-runtime/src/jobs/",
           "tests/fixtures/dbt/"
@@ -9869,7 +9869,7 @@
           "crates/flow-cli/src/",
           "crates/flow-runtime/src/notifications/",
           "docs/runbooks/",
-          "python/flow_sdk/components/"
+          "python/rflow/components/"
         ]
       },
       "contract_disposition": "RETAINED",
@@ -9943,7 +9943,7 @@
       "historical_locators": {
         "source": "docs/decisions/RF-DATAOPS-001/registry.json",
         "implementation_surface": [
-          "python/flow_sdk/",
+          "python/rflow/",
           "profiles/",
           "docs/runbooks/",
           "tests/fixtures/authoring/",
@@ -10980,7 +10980,7 @@
       "component_ids": "C02;C03;C05;C06;C07;C09;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;python/flow_sdk/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/",
+        "implementation_units": "python/rflow/authoring.py;python/rflow/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11051,7 +11051,7 @@
       "component_ids": "C02;C04;C05;C06;C09",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-runtime/src/timers.rs;crates/flow-core/src/retry.rs;tests/fixtures/cancel/;crates/flow-core/src/deferral.rs;python/flow_sdk/continuation.py;crates/flow-cli/src/commands/resume.rs",
+        "implementation_units": "crates/flow-runtime/src/timers.rs;crates/flow-core/src/retry.rs;tests/fixtures/cancel/;crates/flow-core/src/deferral.rs;python/rflow/continuation.py;crates/flow-cli/src/commands/resume.rs",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11085,7 +11085,7 @@
       "component_ids": "C02;C05;C06",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-core/src/deferral.rs;python/flow_sdk/continuation.py;crates/flow-cli/src/commands/resume.rs",
+        "implementation_units": "crates/flow-core/src/deferral.rs;python/rflow/continuation.py;crates/flow-cli/src/commands/resume.rs",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11286,7 +11286,7 @@
       "component_ids": "C01;C02;C03;C05;C06;C07;C09;C12;C13;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;python/flow_sdk/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/;pyproject.toml;Cargo.lock;xtask/src/release.rs;dist/;tests/install/",
+        "implementation_units": "python/rflow/authoring.py;python/rflow/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/;pyproject.toml;Cargo.lock;xtask/src/release.rs;dist/;tests/install/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11326,7 +11326,7 @@
       "component_ids": "C02;C03;C05;C06;C09",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;crates/flow-core/src/normalize.rs;tests/fixtures/authoring/",
+        "implementation_units": "python/rflow/authoring.py;crates/flow-core/src/normalize.rs;tests/fixtures/authoring/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11361,7 +11361,7 @@
       "component_ids": "C02;C03;C05;C06;C09",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;crates/flow-core/src/normalize.rs;tests/fixtures/authoring/",
+        "implementation_units": "python/rflow/authoring.py;crates/flow-core/src/normalize.rs;tests/fixtures/authoring/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11396,7 +11396,7 @@
       "component_ids": "C02;C03;C05;C06;C09",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;crates/flow-core/src/normalize.rs;tests/fixtures/authoring/",
+        "implementation_units": "python/rflow/authoring.py;crates/flow-core/src/normalize.rs;tests/fixtures/authoring/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11431,7 +11431,7 @@
       "component_ids": "C02;C03;C05;C06;C09",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;crates/flow-core/src/normalize.rs;tests/fixtures/authoring/",
+        "implementation_units": "python/rflow/authoring.py;crates/flow-core/src/normalize.rs;tests/fixtures/authoring/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11466,7 +11466,7 @@
       "component_ids": "C02;C03;C05;C07;C09;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/flow_sdk/blueprint.py;schemas/blueprint.schema.json",
+        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/rflow/blueprint.py;schemas/blueprint.schema.json",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11501,7 +11501,7 @@
       "component_ids": "C02;C03;C09",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-core/src/config.rs;crates/flow-model/src/binding.rs;python/flow_sdk/context.py",
+        "implementation_units": "crates/flow-core/src/config.rs;crates/flow-model/src/binding.rs;python/rflow/context.py",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11536,7 +11536,7 @@
       "component_ids": "C02;C03;C09;C10",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-core/src/config.rs;crates/flow-model/src/binding.rs;python/flow_sdk/context.py",
+        "implementation_units": "crates/flow-core/src/config.rs;crates/flow-model/src/binding.rs;python/rflow/context.py",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11573,7 +11573,7 @@
       "component_ids": "C02;C03;C05;C06;C07;C09;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;python/flow_sdk/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/;crates/flow-core/src/config.rs;crates/flow-model/src/binding.rs;python/flow_sdk/context.py",
+        "implementation_units": "python/rflow/authoring.py;python/rflow/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/;crates/flow-core/src/config.rs;crates/flow-model/src/binding.rs;python/rflow/context.py",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11609,7 +11609,7 @@
       "component_ids": "C02;C03;C05;C06;C07;C09;C10;C12;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;python/flow_sdk/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/;crates/flow-runtime/src/capture.rs;crates/flow-store/src/observations.rs;tests/fixtures/input_races/",
+        "implementation_units": "python/rflow/authoring.py;python/rflow/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/;crates/flow-runtime/src/capture.rs;crates/flow-store/src/observations.rs;tests/fixtures/input_races/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11644,7 +11644,7 @@
       "component_ids": "C02;C03;C05;C06;C07;C09;C10",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;crates/flow-core/src/normalize.rs;tests/fixtures/authoring/",
+        "implementation_units": "python/rflow/authoring.py;crates/flow-core/src/normalize.rs;tests/fixtures/authoring/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11716,7 +11716,7 @@
       "component_ids": "C02;C03;C05;C06;C09",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;crates/flow-core/src/normalize.rs;tests/fixtures/authoring/",
+        "implementation_units": "python/rflow/authoring.py;crates/flow-core/src/normalize.rs;tests/fixtures/authoring/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11751,7 +11751,7 @@
       "component_ids": "C02;C03;C05;C06;C07;C09;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;python/flow_sdk/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/",
+        "implementation_units": "python/rflow/authoring.py;python/rflow/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -11821,7 +11821,7 @@
       "component_ids": "C02;C03;C05;C06;C07;C09;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;python/flow_sdk/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/",
+        "implementation_units": "python/rflow/authoring.py;python/rflow/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -12009,7 +12009,7 @@
       "component_ids": "C02;C03;C09;C10",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-core/src/config.rs;crates/flow-model/src/binding.rs;python/flow_sdk/context.py",
+        "implementation_units": "crates/flow-core/src/config.rs;crates/flow-model/src/binding.rs;python/rflow/context.py",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -12083,7 +12083,7 @@
       "component_ids": "C02;C03;C05;C07;C09;C10;C11;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-frontends/src/yaml.rs;crates/flow-frontends/src/schema.rs;tests/fixtures/yaml/;crates/flow-frontends/src/blueprint.rs;python/flow_sdk/blueprint.py;schemas/blueprint.schema.json",
+        "implementation_units": "crates/flow-frontends/src/yaml.rs;crates/flow-frontends/src/schema.rs;tests/fixtures/yaml/;crates/flow-frontends/src/blueprint.rs;python/rflow/blueprint.py;schemas/blueprint.schema.json",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -12157,7 +12157,7 @@
       "component_ids": "C02;C03;C05;C07;C09;C10;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/flow_sdk/blueprint.py;schemas/blueprint.schema.json",
+        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/rflow/blueprint.py;schemas/blueprint.schema.json",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -12266,7 +12266,7 @@
       "component_ids": "C01;C02;C03;C05;C07;C09;C10;C12;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/flow_sdk/blueprint.py;schemas/blueprint.schema.json;tests/acceptance/tests/aut.rs;tests/acceptance/tests/yam.rs;tests/acceptance/tests/bpt.rs;docs/formats/",
+        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/rflow/blueprint.py;schemas/blueprint.schema.json;tests/acceptance/tests/aut.rs;tests/acceptance/tests/yam.rs;tests/acceptance/tests/bpt.rs;docs/formats/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -12303,7 +12303,7 @@
       "component_ids": "C02;C03;C04;C05;C07;C08;C09;C10;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/flow_sdk/blueprint.py;schemas/blueprint.schema.json;crates/flow-core/src/checks.rs;crates/flow-runtime/src/check_runner.rs;crates/flow-inspect/src/diff.rs",
+        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/rflow/blueprint.py;schemas/blueprint.schema.json;crates/flow-core/src/checks.rs;crates/flow-runtime/src/check_runner.rs;crates/flow-inspect/src/diff.rs",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -12340,7 +12340,7 @@
       "component_ids": "C02;C03;C05;C07;C09;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/flow_sdk/blueprint.py;schemas/blueprint.schema.json",
+        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/rflow/blueprint.py;schemas/blueprint.schema.json",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -12375,7 +12375,7 @@
       "component_ids": "C02;C03;C05;C07;C09;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/flow_sdk/blueprint.py;schemas/blueprint.schema.json",
+        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/rflow/blueprint.py;schemas/blueprint.schema.json",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -12410,7 +12410,7 @@
       "component_ids": "C02;C03;C05;C07;C09;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/flow_sdk/blueprint.py;schemas/blueprint.schema.json",
+        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/rflow/blueprint.py;schemas/blueprint.schema.json",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -12445,7 +12445,7 @@
       "component_ids": "C02;C03;C05;C07;C09;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/flow_sdk/blueprint.py;schemas/blueprint.schema.json",
+        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/rflow/blueprint.py;schemas/blueprint.schema.json",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -12480,7 +12480,7 @@
       "component_ids": "C02;C03;C05;C06;C07;C09;C10;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/flow_sdk/blueprint.py;schemas/blueprint.schema.json",
+        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/rflow/blueprint.py;schemas/blueprint.schema.json",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -12518,7 +12518,7 @@
       "component_ids": "C02;C03;C05;C07;C09;C10;C12;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/flow_sdk/blueprint.py;schemas/blueprint.schema.json;crates/flow-runtime/src/capture.rs;crates/flow-store/src/observations.rs;tests/fixtures/input_races/",
+        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/rflow/blueprint.py;schemas/blueprint.schema.json;crates/flow-runtime/src/capture.rs;crates/flow-store/src/observations.rs;tests/fixtures/input_races/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -12553,7 +12553,7 @@
       "component_ids": "C02;C03;C05;C07;C09;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/flow_sdk/blueprint.py;schemas/blueprint.schema.json",
+        "implementation_units": "crates/flow-frontends/src/blueprint.rs;python/rflow/blueprint.py;schemas/blueprint.schema.json",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -13138,7 +13138,7 @@
       "component_ids": "C02;C03;C05;C06;C07;C09;C10;C11;C12;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-core/src/config.rs;crates/flow-model/src/binding.rs;python/flow_sdk/context.py;crates/flow-runtime/src/capture.rs;crates/flow-store/src/observations.rs;tests/fixtures/input_races/;crates/flow-runtime/src/effects.rs;crates/flow-store/src/effects.rs;tests/fake_service/",
+        "implementation_units": "crates/flow-core/src/config.rs;crates/flow-model/src/binding.rs;python/rflow/context.py;crates/flow-runtime/src/capture.rs;crates/flow-store/src/observations.rs;tests/fixtures/input_races/;crates/flow-runtime/src/effects.rs;crates/flow-store/src/effects.rs;tests/fake_service/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -13623,7 +13623,7 @@
       "component_ids": "C01;C02;C03;C05;C06;C07;C09;C10;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;python/flow_sdk/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/",
+        "implementation_units": "python/rflow/authoring.py;python/rflow/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -14613,7 +14613,7 @@
       "component_ids": "C02;C03;C05;C06;C07;C09;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;python/flow_sdk/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/",
+        "implementation_units": "python/rflow/authoring.py;python/rflow/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -14995,7 +14995,7 @@
       "component_ids": "C02;C05;C06",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-core/src/deferral.rs;python/flow_sdk/continuation.py;crates/flow-cli/src/commands/resume.rs",
+        "implementation_units": "crates/flow-core/src/deferral.rs;python/rflow/continuation.py;crates/flow-cli/src/commands/resume.rs",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -15245,7 +15245,7 @@
       "component_ids": "C02;C05;C06",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-core/src/deferral.rs;python/flow_sdk/continuation.py;crates/flow-cli/src/commands/resume.rs",
+        "implementation_units": "crates/flow-core/src/deferral.rs;python/rflow/continuation.py;crates/flow-cli/src/commands/resume.rs",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -16130,7 +16130,7 @@
       "component_ids": "C01;C02;C03;C05;C06;C07;C09;C12;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;python/flow_sdk/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/;crates/flow-runtime/src/adapters/uv.rs;tests/adapters/uv/",
+        "implementation_units": "python/rflow/authoring.py;python/rflow/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/;crates/flow-runtime/src/adapters/uv.rs;tests/adapters/uv/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -16467,7 +16467,7 @@
       "component_ids": "C02;C03;C06;C09;C11;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-core/src/config.rs;crates/flow-model/src/binding.rs;python/flow_sdk/context.py;crates/flow-runtime/src/effects.rs;crates/flow-store/src/effects.rs;tests/fake_service/",
+        "implementation_units": "crates/flow-core/src/config.rs;crates/flow-model/src/binding.rs;python/rflow/context.py;crates/flow-runtime/src/effects.rs;crates/flow-store/src/effects.rs;tests/fake_service/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -17416,7 +17416,7 @@
       "component_ids": "C02;C03;C05;C06;C07;C09;C12;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "python/flow_sdk/authoring.py;python/flow_sdk/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/",
+        "implementation_units": "python/rflow/authoring.py;python/rflow/worker.py;crates/flow-runtime/src/python.rs;tests/fixtures/minimal/",
         "source_record_appraisal": {
           "source_status": "SPECIFIED_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -19213,7 +19213,7 @@
       "component_ids": "C02;C04;C05;C06;C07;C10;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-cli/src/commands/init.rs;crates/flow-cli/src/commands/plan.rs;crates/flow-cli/src/commands/repair.rs;crates/flow-cli/src/commands/resume.rs;crates/flow-core/src/coverage.rs;crates/flow-core/src/deferral.rs;crates/flow-core/src/incremental.rs;crates/flow-core/src/observation/projector.rs;crates/flow-core/src/plan.rs;crates/flow-core/src/replay.rs;crates/flow-core/src/temporal_edges.rs;crates/flow-inspect/src/fixture.rs;crates/flow-runtime/src/observation/indexed.rs;crates/flow-store/src/owner.rs;crates/flow-store/src/plans.rs;crates/flow-store/src/projections.rs;crates/flow-store/src/sqlite.rs;python/flow_sdk/continuation.py;tests/acceptance/tests/observation_replay.rs;tests/acceptance/tests/resume_frontier.rs;tests/fixtures/coverage/",
+        "implementation_units": "crates/flow-cli/src/commands/init.rs;crates/flow-cli/src/commands/plan.rs;crates/flow-cli/src/commands/repair.rs;crates/flow-cli/src/commands/resume.rs;crates/flow-core/src/coverage.rs;crates/flow-core/src/deferral.rs;crates/flow-core/src/incremental.rs;crates/flow-core/src/observation/projector.rs;crates/flow-core/src/plan.rs;crates/flow-core/src/replay.rs;crates/flow-core/src/temporal_edges.rs;crates/flow-inspect/src/fixture.rs;crates/flow-runtime/src/observation/indexed.rs;crates/flow-store/src/owner.rs;crates/flow-store/src/plans.rs;crates/flow-store/src/projections.rs;crates/flow-store/src/sqlite.rs;python/rflow/continuation.py;tests/acceptance/tests/observation_replay.rs;tests/acceptance/tests/resume_frontier.rs;tests/fixtures/coverage/",
         "source_record_appraisal": {
           "source_status": "DESIGN_REQUIREMENT_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -19477,7 +19477,7 @@
       "component_ids": "C02;C04;C05;C06;C09;C10;C13;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "benchmarks/fixtures/;benchmarks/harness/;benchmarks/protocols/;benchmarks/startup/;crates/flow-cli/src/bootstrap.rs;crates/flow-runtime/src/external_job.rs;crates/flow-runtime/src/ipc.rs;crates/flow-runtime/src/metrics.rs;crates/flow-runtime/src/platform/;crates/flow-runtime/src/python.rs;crates/flow-runtime/src/reusable.rs;crates/flow-runtime/src/supervisor.rs;profiles/extensions/reuse/;python/flow_sdk/authoring.py;python/flow_sdk/worker.py;qualification/external_jobs/;tests/fixtures/job_service/;tests/fixtures/minimal/;tests/fixtures/process_tree/",
+        "implementation_units": "benchmarks/fixtures/;benchmarks/harness/;benchmarks/protocols/;benchmarks/startup/;crates/flow-cli/src/bootstrap.rs;crates/flow-runtime/src/external_job.rs;crates/flow-runtime/src/ipc.rs;crates/flow-runtime/src/metrics.rs;crates/flow-runtime/src/platform/;crates/flow-runtime/src/python.rs;crates/flow-runtime/src/reusable.rs;crates/flow-runtime/src/supervisor.rs;profiles/extensions/reuse/;python/rflow/authoring.py;python/rflow/worker.py;qualification/external_jobs/;tests/fixtures/job_service/;tests/fixtures/minimal/;tests/fixtures/process_tree/",
         "source_record_appraisal": {
           "source_status": "DESIGN_REQUIREMENT_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -19513,7 +19513,7 @@
       "component_ids": "C02;C04;C05;C06;C09;C10;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-cli/src/commands/resume.rs;crates/flow-core/src/deferral.rs;crates/flow-runtime/src/effects.rs;crates/flow-runtime/src/external_job.rs;crates/flow-runtime/src/ipc.rs;crates/flow-runtime/src/platform/;crates/flow-runtime/src/recovery.rs;crates/flow-runtime/src/supervisor.rs;crates/flow-store/src/effects.rs;crates/flow-store/src/owner.rs;python/flow_sdk/continuation.py;qualification/external_jobs/;tests/fake_service/;tests/fixtures/job_service/;tests/fixtures/process_tree/;tests/fixtures/takeover/",
+        "implementation_units": "crates/flow-cli/src/commands/resume.rs;crates/flow-core/src/deferral.rs;crates/flow-runtime/src/effects.rs;crates/flow-runtime/src/external_job.rs;crates/flow-runtime/src/ipc.rs;crates/flow-runtime/src/platform/;crates/flow-runtime/src/recovery.rs;crates/flow-runtime/src/supervisor.rs;crates/flow-store/src/effects.rs;crates/flow-store/src/owner.rs;python/rflow/continuation.py;qualification/external_jobs/;tests/fake_service/;tests/fixtures/job_service/;tests/fixtures/process_tree/;tests/fixtures/takeover/",
         "source_record_appraisal": {
           "source_status": "DESIGN_REQUIREMENT_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",
@@ -20644,7 +20644,7 @@
       "component_ids": "C02;C04;C05;C06;C10;C11;C12;C14",
       "historical_locators": {
         "source": "docs/baseline/traceability_FINAL.csv",
-        "implementation_units": "crates/flow-cli/src/commands/repair.rs;crates/flow-cli/src/commands/resume.rs;crates/flow-core/src/admission.rs;crates/flow-core/src/deferral.rs;crates/flow-core/src/observation/projector.rs;crates/flow-core/src/replay.rs;crates/flow-inspect/src/fixture.rs;crates/flow-model/src/events.rs;crates/flow-runtime/src/logs.rs;crates/flow-runtime/src/observation/indexed.rs;crates/flow-runtime/src/queues.rs;crates/flow-runtime/src/redaction.rs;crates/flow-store/src/budgets.rs;python/flow_sdk/continuation.py;tests/acceptance/tests/observation_replay.rs",
+        "implementation_units": "crates/flow-cli/src/commands/repair.rs;crates/flow-cli/src/commands/resume.rs;crates/flow-core/src/admission.rs;crates/flow-core/src/deferral.rs;crates/flow-core/src/observation/projector.rs;crates/flow-core/src/replay.rs;crates/flow-inspect/src/fixture.rs;crates/flow-model/src/events.rs;crates/flow-runtime/src/logs.rs;crates/flow-runtime/src/observation/indexed.rs;crates/flow-runtime/src/queues.rs;crates/flow-runtime/src/redaction.rs;crates/flow-store/src/budgets.rs;python/rflow/continuation.py;tests/acceptance/tests/observation_replay.rs",
         "source_record_appraisal": {
           "source_status": "DESIGN_REQUIREMENT_NOT_IMPLEMENTED",
           "implementation_state": "NOT_STARTED",

@@ -29,7 +29,7 @@ class StartupBoundary(unittest.TestCase):
         result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli'],cwd=ROOT,
             env=dict(os.environ),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
-        cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'
+        cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/rflow'
 
     @classmethod
     def tearDownClass(cls):

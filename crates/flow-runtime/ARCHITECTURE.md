@@ -22,7 +22,7 @@ loop (one coordinator thread, owns the engine handle):
 | `src/exec/worker.rs` | The loop: completion, renewal, control work, claim, dispatch, exit conditions |
 | `src/exec/program.rs` | `Program`/`Programs`, `Attempt`, `Outcome`, `Stop` |
 | `src/exec/child.rs` | The one child launch: process group, one request frame, one reply frame |
-| `src/exec/python.rs` | `CodeRef` (a plan's code reference: source bundle or installed module), `PythonPrograms` and its per-process bundle cache, and the `flow_sdk._engine_worker` exchange |
+| `src/exec/python.rs` | `CodeRef` (a plan's code reference: source bundle or installed module), `PythonPrograms` and its per-process bundle cache, and the `rflow._engine_worker` exchange |
 
 ## Public API
 
@@ -84,7 +84,7 @@ pub enum ExecError { Options(&'static str), RunNotFound(String), RunNotSealed(St
   stop claiming: at `max_wall_ms` since the loop started, or after `max_items` claims
   (task attempts plus maintenance steps; also the cap of one step's batch). A bounded
   worker drains what it holds and returns `Exit::Bounded`, even while work is ready.
-- `run_status` is one read; `flow runs`/`inspect` can use it for the summary line.
+- `run_status` is one read; `rflow runs`/`inspect` can use it for the summary line.
 
 `RunState` is a summary, not an exit code policy. `Failed` means every invocation is
 terminal and at least one is `failed` or `upstream_failed`; a tolerant join that succeeded
@@ -97,8 +97,8 @@ operator; other tasks may still be waiting behind it. The CLI decides exit codes
 ## A worker serves the deployment, not a run
 
 `claim` has no run filter and the design wants none: a worker claims tasks of any run in
-its queues. The in-process worker `flow run` starts will therefore also run ready tasks of
-other runs in the same deployment, and two `flow run`/`flow resume` processes on one
+its queues. The in-process worker `rflow run` starts will therefore also run ready tasks of
+other runs in the same deployment, and two `rflow run`/`rflow resume` processes on one
 deployment help each other. When the followed run settles, `execute` stops claiming and
 waits for the bodies it already started before it returns.
 
@@ -145,7 +145,7 @@ pub trait Program: Send + Sync {
   worker process into a private cache directory (`$TMPDIR/rustflow-code-<pid>-...`, mode
   0700, keyed by digest, removed when the programs are dropped); nothing is shared
   between workers or hosts. Each attempt still runs in a fresh interpreter,
-  `<python> -I -m flow_sdk._engine_worker`, with the request
+  `<python> -I -m rflow._engine_worker`, with the request
   `{"version":1,"code":<ref>,"task":<task key>,"inputs":{...},"retry":bool}` where the
   child's `ref` is `{"kind":"bundle","path":DIR,"module":M}` or
   `{"kind":"installed","module":M,"sha256":H}`. The child puts `DIR` first on
@@ -227,7 +227,7 @@ reaches the wake time. Bound the call with `ExecOptions::deadline` when the wake
 far away.
 
 For Python, a task authored with `deferral="checkpoint_v1"` receives the keyword
-`checkpoint` and may return `flow_sdk.local.defer(delay_ms=, checkpoint=)` from any
+`checkpoint` and may return `rflow.local.defer(delay_ms=, checkpoint=)` from any
 dispatch. For such a task the request adds `"checkpoint":true`, and
 `"checkpoint_hex"` on a re-entry; the reply may be
 `{"version":1,"status":"deferred","delay_ms":...,"checkpoint_hex":...}`. Checkpoints are at
@@ -245,7 +245,7 @@ most 1 MiB.
   calls once the coordinator has stayed inside one step for a whole lease and a lease it
   held ended `STALL_GRACE` (5 s) ago; the CLI ends the command there (`ENGINE_EXECUTION`,
   exit 2, no report) and the run stays resumable.
-- `flow cancel` is `Engine::cancel`/`cancel_run` from any process. The worker observes it
+- `rflow cancel` is `Engine::cancel`/`cancel_run` from any process. The worker observes it
   at the next renewal, kills the body and does not complete. Never-dispatched tasks become
   `cancelled`; dispatched ones are `held` with the cancel flag (the engine's rule).
 - The absolute deadline and the attempt timeout are enforced by the worker on its
@@ -288,7 +288,7 @@ leases; the memory store's manual clock is moved with the wall clock by `Ticking
 The killed-worker case on SQLite and PostgreSQL starts the test binary again as the
 worker and sends it SIGKILL. `tests/exec_child.rs` covers the child launch (reply bound,
 exact environment, process-group kill) and the Python runner through a private venv that
-imports `python/flow_sdk` in isolated mode. `exec_sqlite` also holds the ignored
+imports `python/rflow` in isolated mode. `exec_sqlite` also holds the ignored
 100,000-task measurement.
 
 ## Known limits

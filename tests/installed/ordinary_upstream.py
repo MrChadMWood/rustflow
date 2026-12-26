@@ -1,6 +1,6 @@
 """Verify exact stock ordinary ancestry with source and CAS offline.
 
-`flow catalog upstream` reads the DATA ancestry of one accepted engine
+`rflow catalog upstream` reads the DATA ancestry of one accepted engine
 attempt from the deployment alone. A copy whose retained acceptances or
 edges no longer are the admitted run reports no ancestry.
 """
@@ -27,7 +27,7 @@ from read_model import Export  # noqa: E402
 
 
 SOURCE = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def raw():
@@ -282,7 +282,7 @@ def postgres_journey(pg, work, lane):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("artifact", type=Path, help="installed flow executable or preview wheel")
+    parser.add_argument("artifact", type=Path, help="installed rflow executable or preview wheel")
     parser.add_argument("--postgres", action="store_true")
     parser.add_argument("--image", default=POSTGRES_IMAGE)
     args = parser.parse_args()

@@ -79,7 +79,7 @@ def digest(data: bytes) -> str:
 def manifest(files: dict[str, bytes]) -> dict[str, dict[str, str | int]]:
     return {
         name: {"sha256": digest(data), "size": len(data),
-               "mode": 0o755 if name == "bin/flow" else 0o644}
+               "mode": 0o755 if name == "bin/rflow" else 0o644}
         for name, data in sorted(files.items())
     }
 
@@ -240,7 +240,7 @@ def inventory(metadata: dict, build: str, tree: str, source: Path, cargo_home: P
             paths = set(message["filenames"])
             linked = rlibs & paths
             rlibs.difference_update(linked)
-            if "bin" in kind and message["executable"] == str(target / "debug/flow"):
+            if "bin" in kind and message["executable"] == str(target / "debug/rflow"):
                 role = "artifact-entrypoint"
             elif linked:
                 role = "linked-input-observed"
@@ -269,7 +269,7 @@ def inventory(metadata: dict, build: str, tree: str, source: Path, cargo_home: P
 
     sqlite_entries = [p["sqlite"] for p in entries if "sqlite" in p]
     if (len(sqlite_entries) != 1 or not sqlite_seen
-            or sqlite_entries[0]["source_id"].encode() + b"\0" not in files["bin/flow"]):
+            or sqlite_entries[0]["source_id"].encode() + b"\0" not in files["bin/rflow"]):
         raise ValueError("selected artifact lacks evidence of the locked bundled SQLite input")
 
     sysroot = installed.parent / "lib/rustlib" / TARGET / "lib"
@@ -279,7 +279,7 @@ def inventory(metadata: dict, build: str, tree: str, source: Path, cargo_home: P
     system_inputs = set()
     for path in map(Path, objects):
         if path.parent == target / "debug/deps" and re.fullmatch(r"flow-[\w.\-]+\.rcgu\.o", path.name):
-            continue  # direct object files for the selected flow binary
+            continue  # direct object files for the selected rflow binary
         if path.is_relative_to(out):
             raise ValueError(f"unclassified linker object: {path}")
         system_inputs.add(path)
@@ -338,7 +338,7 @@ def verify(destination: Path, cwd: Path, mounts: list[str], env: dict[str, str])
         *mounts, "--setenv", "LD_LIBRARY_PATH", "/runtime",
         "--setenv", "PATH", "/nonexistent", "--dev-bind", "/dev/urandom", "/dev/urandom",
         "--ro-bind", str(destination), "/installed", "--dir", "/unrelated",
-        "--chdir", "/unrelated", "--", "/installed/bin/flow",
+        "--chdir", "/unrelated", "--", "/installed/bin/rflow",
     ]
 
     def flow(operation: str, *args: str, status: int = 0) -> dict:
@@ -408,14 +408,14 @@ def smoke(repo: Path, commit: str, out: Path, cargo_home: Path) -> None:
     rustc = run(env["RUSTC"], "-vV", cwd=source, env=env)
     metadata = run(cargo, "metadata", "--locked", "--offline", "--format-version", "1",
                    "--filter-platform", TARGET, cwd=source, env=env, record=out / "metadata.json")
-    build = run(cargo, "rustc", "--locked", "--offline", "--target", TARGET, "-p", "flow-cli", "--bin", "flow",
+    build = run(cargo, "rustc", "--locked", "--offline", "--target", TARGET, "-p", "flow-cli", "--bin", "rflow",
                 "--message-format=json", "--", f"-Clink-arg=-Wl,-Map,{out / 'flow.map'}",
                 cwd=source, env=env, record=out / "build.jsonl")
     tree = run(cargo, "tree", "--locked", "--offline", "--target", TARGET, "-p", "flow-cli", "--edges", "normal,build",
                "--charset", "ascii", "--format", "{p} {l}", cwd=source, env=env)
     files["cargo-tree.txt"] = tree.replace(str(source), "/source").encode()
-    binary = out / "target" / TARGET / "debug/flow"
-    files["bin/flow"] = binary.read_bytes()
+    binary = out / "target" / TARGET / "debug/rflow"
+    files["bin/rflow"] = binary.read_bytes()
     dependencies = inventory(json.loads(metadata), build, tree, source, cargo_home, installed, out, files)
     mounts = runtime_mounts(binary, out, env)
     dependencies["external_elf_files"] = [

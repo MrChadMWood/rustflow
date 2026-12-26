@@ -125,7 +125,7 @@ fn installed_flow() -> PathBuf {
         std::env::var_os("RF_M405_INSTALLED_FLOW")
             .expect("wheel-installed console script required"),
     );
-    assert!(script.is_absolute() && script.ends_with("bin/flow"));
+    assert!(script.is_absolute() && script.ends_with("bin/rflow"));
     assert!(fs::symlink_metadata(&script).unwrap().is_file());
     script
 }
@@ -136,7 +136,7 @@ fn installed_binary() -> PathBuf {
             .expect("exact wheel-installed executable required"),
     );
     assert!(binary.is_absolute());
-    assert!(binary.ends_with("flow_sdk/_bin/flow-local"));
+    assert!(binary.ends_with("rflow/_bin/flow-local"));
     assert!(fs::symlink_metadata(&binary).unwrap().is_file());
     assert_ne!(
         binary.canonicalize().unwrap(),
@@ -296,7 +296,7 @@ fn assert_ordinary_launch_refuses_capture(
     root: &Path,
 ) {
     let plan = root.join("crossed-ordinary-plan.json");
-    let source = r#"from flow_sdk.local import task
+    let source = r#"from rflow.local import task
 
 @task
 def work():
@@ -369,7 +369,7 @@ import time
 from pathlib import Path
 if sys.argv[1]:
     sys.path.insert(0, sys.argv[1])
-from flow_sdk import schedule_timer
+from rflow import schedule_timer
 if not sys.argv[1]:
     assert Path(schedule_timer.__file__).is_relative_to(sys.prefix)
 owner = Path(sys.argv[2])
@@ -440,7 +440,7 @@ fn wheel_installed_timer_launches_original_daily_root_once() {
     let root = scratch.0.clone();
     let marker = scratch.0.join("scheduled-root.entered");
     let plan = root.join("daily-plan.json");
-    let source = r#"from flow_sdk.local import task
+    let source = r#"from rflow.local import task
 
 @task
 def prior():

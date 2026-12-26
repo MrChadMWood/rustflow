@@ -423,7 +423,7 @@ impl Store<'_> {
                 .ok_or(Error("CORRUPT_STORE"))?;
             let mut selected = entries
                 .iter()
-                .filter(|entry| entry["path"] == "builtin:flow_sdk/bundle-v1");
+                .filter(|entry| entry["path"] == "builtin:rflow/bundle-v1");
             let digest = selected.next().ok_or(Error("SDK_BINDING_MISMATCH"))?["digest"].clone();
             if selected.next().is_some() {
                 return Err(Error("SDK_BINDING_MISMATCH"));

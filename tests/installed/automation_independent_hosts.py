@@ -182,7 +182,7 @@ class Journey:
 
     # ------------------------------------------------------------ commands
     def argv(self, operation, *operands):
-        return ["/run/host/venv/bin/flow", "capture", operation, "/run/host/capture", *map(str, operands)]
+        return ["/run/host/venv/bin/rflow", "capture", operation, "/run/host/capture", *map(str, operands)]
 
     def env(self, name):
         return self.hosts[name].socket_env(DB, self.pg.secret)

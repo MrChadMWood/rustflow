@@ -244,7 +244,7 @@ def stop_and_release_inbox(
     server_uid: int,
     selector: InboxHoldSelector,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> None:
     """Stop an undelivered inbox operation and release exclusion, not repeat authority."""
     data = _recovery_response(
@@ -261,7 +261,7 @@ def inbox_release_history(
     revision: str,
     task: str,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any] | None:
     """Read an audited exclusion release from an authorized SQLite read path."""
     return _inbox_history("release", native_db, run, revision, task, native_executable)
@@ -272,7 +272,7 @@ def record_non_start_eligibility(
     server_uid: int,
     selector: NonStartEligibilitySelector,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> None:
     """Record an exact replacement decision through the Linux SQLite service.
 
@@ -311,7 +311,7 @@ def non_start_eligibility_history(
     revision: str,
     task: str,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any] | None:
     """Read the decision for the original invocation, not current claim authority."""
     return _inbox_history("eligibility", native_db, run, revision, task, native_executable)
@@ -322,7 +322,7 @@ def record_deliberate_repeat(
     server_uid: int,
     selector: DeliberateRepeatSelector,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> None:
     """Record or acknowledge an exact audit through the Linux SQLite service.
 
@@ -344,7 +344,7 @@ def record_once_recovery(
     server_uid: int,
     selector: OnceRecoverySelector,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> bool:
     """Record the configured Linux SQLite audit. True means retained, False fresh.
 
@@ -372,7 +372,7 @@ def deliberate_repeat_history(
     revision: str,
     task: str,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any] | None:
     """Read the retained decision for the original invocation from SQLite.
 
@@ -387,7 +387,7 @@ def record_held_resolution(
     server_uid: int,
     selector: InboxHoldSelector,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> None:
     """Record or acknowledge the exact decision configured on the Linux endpoint.
 
@@ -408,7 +408,7 @@ def list_recovery_holds(
     *,
     limit: int,
     after: str | None = None,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any]:
     """Scan a page of SQLite reservations and return its live holds.
 
@@ -463,7 +463,7 @@ def reconcile_combined_consumption(
     task: str,
     attempt: str,
     hold_generation: int,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> None:
     """Submit one exact original hold to the deployment-owned Linux SQLite endpoint.
 
@@ -496,7 +496,7 @@ def combined_reconciliation_history(
     revision: str,
     task: str,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any] | None:
     """Read the retained Linux SQLite audit for the original invocation.
 
@@ -598,7 +598,7 @@ def once_recovery_history(
     revision: str,
     task: str,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any] | None:
     """Read an exact retained SQLite write-once audit, or a confirmed miss.
 
@@ -627,7 +627,7 @@ def held_resolution_history(
     revision: str,
     task: str,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> list[dict[str, Any]]:
     """Read keep-held and abandon audits for the original SQLite invocation.
 
@@ -770,7 +770,7 @@ def _invoke(operation, request):
         raise ValueError("INVALID_SOURCE_REQUEST")
     intent = request.get("command_id", "command:r128:" + secrets.token_hex(16))
     argv = [
-        os.fspath(request.get("native_executable", "flow")),
+        os.fspath(request.get("native_executable", "rflow")),
         operation,
         os.fspath(request["source"]),
         "--workspace",
@@ -1255,7 +1255,7 @@ def declare_asset_alias(
     workspace,
     profile,
     command_id=None,
-    native_executable="flow",
+    native_executable="rflow",
     candidate_profile=False,
     timeout=30,
 ):
@@ -1300,7 +1300,7 @@ def declare_external_asset(
     workspace,
     profile,
     command_id=None,
-    native_executable="flow",
+    native_executable="rflow",
     candidate_profile=False,
     timeout=30,
 ):
@@ -1359,7 +1359,7 @@ def resolve_asset_binding(
     *,
     workspace,
     profile,
-    native_executable="flow",
+    native_executable="rflow",
     candidate_profile=False,
     timeout=30,
 ):

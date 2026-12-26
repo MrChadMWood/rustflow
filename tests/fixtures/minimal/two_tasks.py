@@ -1,5 +1,5 @@
 from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 
 
 @task

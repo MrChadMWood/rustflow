@@ -26,9 +26,9 @@ class TaskGroups(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         TrustedBuilderFixture.setUpClass.__func__(cls)
-        result=subprocess.run(['cargo','build','--release','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
+        result=subprocess.run(['cargo','build','--release','--locked','--offline','-p','flow-cli','--bin', 'rflow'],cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
-        cls.release_flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'release/flow'
+        cls.release_flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'release/rflow'
 
     def setUp(self):TrustedBuilderFixture.setUp(self)
 
@@ -42,7 +42,7 @@ class TaskGroups(unittest.TestCase):
 
     def source_text(self):
         return '''from pathlib import Path
-from flow_sdk import DAG,task,TaskGroup
+from rflow import DAG,task,TaskGroup
 @task
 def produce():
     Path(TASK_MARKER).open('a').write('produce\\n')
@@ -71,7 +71,7 @@ with DAG('grouped') as workflow:
             self.assertEqual(first['outputs'], second['outputs'])
 
     def test_verified_bundle_expands_to_identical_native_normalization_input(self):
-        data = self.compiled('''from flow_sdk import DAG, TaskGroup, task
+        data = self.compiled('''from rflow import DAG, TaskGroup, task
 @task
 def value():raise RuntimeError('body')
 def construct(grouped):
@@ -101,7 +101,7 @@ def build_definition(context):
         self.assertEqual(len(data['definition']['payload']['edges']), 8)
 
     def test_verified_bundle_rejects_invalid_group_batches_without_partial_mutation(self):
-        data = self.compiled('''from flow_sdk import DAG, TaskGroup, task
+        data = self.compiled('''from rflow import DAG, TaskGroup, task
 @task
 def value():raise RuntimeError('body')
 with DAG('atomic') as workflow:
@@ -174,7 +174,7 @@ with DAG('atomic') as workflow:
         return result
 
     def test_nested_groups_restore_root_scope_after_construction_exception(self):
-        data=self.compiled('''from flow_sdk import DAG,task,TaskGroup
+        data=self.compiled('''from rflow import DAG,task,TaskGroup
 @task
 def echo(value):
     raise RuntimeError('body must not run')
@@ -200,7 +200,7 @@ with DAG('nested') as workflow:
         self.rejected(text,'INVALID_AUTHORING_DEFINITION')
 
     def test_duplicate_explicit_full_task_path_within_group_rejects(self):
-        self.rejected('''from flow_sdk import DAG,task,TaskGroup
+        self.rejected('''from rflow import DAG,task,TaskGroup
 @task(task_id='same')
 def value():return 1
 with DAG('duplicate') as workflow:
@@ -210,7 +210,7 @@ with DAG('duplicate') as workflow:
 ''','INVALID_AUTHORING_DEFINITION')
 
     def test_group_prefix_does_not_hide_collision_with_an_explicit_root_path(self):
-        self.rejected('''from flow_sdk import DAG,task,TaskGroup
+        self.rejected('''from rflow import DAG,task,TaskGroup
 @task(task_id='left/value')
 def root():return 1
 @task
@@ -232,14 +232,14 @@ with DAG('collision') as workflow:
         self.rejected(self.source_text()+'\nleft >> right\nright >> left\n','GRAPH_CYCLE')
 
     def test_group_context_requires_a_dag_and_a_single_valid_segment(self):
-        self.rejected('from flow_sdk import TaskGroup\nwith TaskGroup("outside"):pass\n','INVALID_AUTHORING_DEFINITION')
+        self.rejected('from rflow import TaskGroup\nwith TaskGroup("outside"):pass\n','INVALID_AUTHORING_DEFINITION')
 
     def test_group_identifier_cannot_smuggle_a_path_segment(self):
-        self.rejected('from flow_sdk import DAG,TaskGroup\nwith DAG("bad") as workflow:\n    with TaskGroup("outer/inner"):pass\n','INVALID_AUTHORING_DEFINITION')
+        self.rejected('from rflow import DAG,TaskGroup\nwith DAG("bad") as workflow:\n    with TaskGroup("outer/inner"):pass\n','INVALID_AUTHORING_DEFINITION')
 
     def test_group_depth_is_bounded_before_deeper_context_admission(self):
         self.rejected('''from contextlib import ExitStack
-from flow_sdk import DAG,TaskGroup
+from rflow import DAG,TaskGroup
 with DAG('depth') as workflow:
     with ExitStack() as stack:
         for index in range(33):stack.enter_context(TaskGroup('g'+str(index)))
@@ -262,7 +262,7 @@ with DAG('depth') as workflow:
         self.assertEqual(inspected.returncode,0,inspected.stdout+inspected.stderr);self.assertEqual(json.loads(inspected.stdout)['data'],envelope['data'])
 
     def test_installed_sdk_and_verified_bridge_export_the_same_group_factory(self):
-        script='import sys;sys.path.insert(0,sys.argv[1]);from flow_sdk import DAG,task,TaskGroup\n@task\ndef value():raise RuntimeError("body")\nwith DAG("installed") as graph:\n with TaskGroup("group"):\n  reference=value()\nassert reference.task_path=="group/value"\n'
+        script='import sys;sys.path.insert(0,sys.argv[1]);from rflow import DAG,task,TaskGroup\n@task\ndef value():raise RuntimeError("body")\nwith DAG("installed") as graph:\n with TaskGroup("group"):\n  reference=value()\nassert reference.task_path=="group/value"\n'
         result=subprocess.run([sys.executable,'-I','-S','-c',script,str(ROOT/'python')],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.observations.append(dict(case=self.id(),installed_sdk=True,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
@@ -273,7 +273,7 @@ with DAG('depth') as workflow:
         self.assertEqual([task['path'] for task in data['definition']['payload']['tasks']],['left/consume','left/produce','right/consume','right/produce'])
 
     def test_grouped_file_data_retains_native_managed_contract_and_full_paths(self):
-        self.authoring_source('''from flow_sdk import DAG,task,TaskGroup,TaskContext
+        self.authoring_source('''from rflow import DAG,task,TaskGroup,TaskContext
 @task(codec='file',max_bytes=64)
 def produce(*,context:TaskContext):
     output=context.output_file()

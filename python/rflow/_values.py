@@ -48,7 +48,7 @@ Declared codecs (``output_codec=`` or ``outputs={slot: codec}``):
   ``decode(file, version)``.
 
 ``pickle`` and custom codecs run only under an explicit trust policy
-(``flow run --trust-codecs``); without it the run is refused with
+(``rflow run --trust-codecs``); without it the run is refused with
 ``TRUST_POLICY_FORBIDS_CODEC`` before anything is written.
 """
 

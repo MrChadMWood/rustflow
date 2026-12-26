@@ -22,7 +22,7 @@ Use the prepared profile/interpreter and a local workspace. A task needs no cust
 publication runner:
 
 ```python
-from flow_sdk import DAG, task
+from rflow import DAG, task
 
 @task
 def produce():
@@ -33,8 +33,8 @@ with DAG("ordinary") as workflow:
 ```
 
 ```sh
-flow run producer.py --workspace WORKSPACE --profile PROFILE --candidate-profile --interpreter PYTHON --trust-project --intent command:r128:00000000000000000000000000000010 --json
-flow asset capture capture.json --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000011 --json
+rflow run producer.py --workspace WORKSPACE --profile PROFILE --candidate-profile --interpreter PYTHON --trust-project --intent command:r128:00000000000000000000000000000010 --json
+rflow asset capture capture.json --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000011 --json
 ```
 
 `capture.json` identifies the public source command and output—not SQL rows or
@@ -78,15 +78,15 @@ Seal it, extract the sealed record from the command envelope, and register it.
 `sealed-check.json` contains the contract's `record_id`:
 
 ```sh
-flow check seal check-contract.json --profile PROFILE --candidate-profile --json > sealed-check-result.json
+rflow check seal check-contract.json --profile PROFILE --candidate-profile --json > sealed-check-result.json
 PYTHON -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["data"]))' < sealed-check-result.json > sealed-check.json
-flow check register sealed-check.json --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000016 --json
+rflow check register sealed-check.json --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000016 --json
 ```
 
 Run the check for the captured Result:
 
 ```sh
-flow check run check.json --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000012 --json
+rflow check run check.json --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000012 --json
 ```
 
 `check.json` supplies the exact registered contract and materialization:
@@ -96,7 +96,7 @@ FAIL. Evaluation success is distinct from its PASS/FAIL verdict.
 
 ## One-time operator policy activation
 
-Read `flow asset published ... --json` for `data.head_acceptance`. The common
+Read `rflow asset published ... --json` for `data.head_acceptance`. The common
 single-role check needs no manual coordinate hashing:
 
 ```json
@@ -108,7 +108,7 @@ single-role check needs no manual coordinate hashing:
 ```
 
 ```sh
-flow asset activate-policy activation.json --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000013 --json
+rflow asset activate-policy activation.json --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000013 --json
 ```
 
 The operator explicitly authorizes trusted native source runs in this workspace/
@@ -138,9 +138,9 @@ they want manual promotion restrictions. Candidates cannot select a weaker polic
 ```
 
 ```sh
-flow asset prepare-publication proposal.json --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000014 --json
-flow asset accept CANDIDATE_ID --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000015 --json
-flow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --json
+rflow asset prepare-publication proposal.json --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000014 --json
+rflow asset accept CANDIDATE_ID --workspace WORKSPACE --profile PROFILE --candidate-profile --intent command:r128:00000000000000000000000000000015 --json
+rflow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --json
 ```
 
 Preparation validates the complete proposed snapshot/membership and freshly runs
@@ -183,8 +183,8 @@ roll back external effects or restore unavailable bytes.
 ### Exact accepted-coordinate lookup
 
 ```sh
-flow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --coordinate ASSET_COORDINATE_ID --json
-flow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --coordinate ASSET_COORDINATE_ID --head ACCEPTANCE_EVENT_ID --json
+rflow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --coordinate ASSET_COORDINATE_ID --json
+rflow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --coordinate ASSET_COORDINATE_ID --head ACCEPTANCE_EVENT_ID --json
 ```
 
 Use the native `asset_coordinate:sha256:...` content ID (for example a page's
@@ -208,7 +208,7 @@ bounded single-binding response, **not** a sublinear read or larger-history clai
 ### Historical accepted-coordinate lookup
 
 ```sh
-flow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --coordinate ASSET_COORDINATE_ID --at ACCEPTANCE_EVENT_ID --json
+rflow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --coordinate ASSET_COORDINATE_ID --at ACCEPTANCE_EVENT_ID --json
 ```
 
 `--at` selects the original native acceptance, including genesis and policy-only
@@ -244,8 +244,8 @@ the work proxies are not an exact CPU accounting or aggregate-memory guarantee.
 Omitting selectors preserves the original whole-map response. To request a page:
 
 ```sh
-flow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --limit 10 --json
-flow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --limit 10 --after ASSET_COORDINATE_ID --head ACCEPTANCE_EVENT_ID --json
+rflow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --limit 10 --json
+rflow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --limit 10 --after ASSET_COORDINATE_ID --head ACCEPTANCE_EVENT_ID --json
 ```
 
 Use the previous response's `next_after` and `head_acceptance` literally. `--head`
@@ -278,8 +278,8 @@ runtime memory, publication scale, GC or the whole LF-DX012 task.
 No prior coordinate IDs are needed:
 
 ```sh
-flow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --at ACCEPTANCE_EVENT_ID --limit 10 --json
-flow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --at ACCEPTANCE_EVENT_ID --limit 10 --after PREVIOUS_NEXT_AFTER --json
+rflow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --at ACCEPTANCE_EVENT_ID --limit 10 --json
+rflow asset published --workspace WORKSPACE --profile PROFILE --candidate-profile --at ACCEPTANCE_EVENT_ID --limit 10 --after PREVIOUS_NEXT_AFTER --json
 ```
 
 Keep the **same** `--at` event for every page and use each response's `next_after`.

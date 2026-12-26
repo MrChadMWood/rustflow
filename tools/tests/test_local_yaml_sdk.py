@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, _local_worker, local
+from rflow import _local_cli, _local_worker, local
 from local_plan_check import (
     admit_checks, assert_admitted, assert_cli_refused, assert_refused, engine, refusing_native,
     use_engine,
@@ -87,7 +87,7 @@ class LocalYamlSDK(unittest.TestCase):
         digest = sha256(_YAML).hexdigest()
         lowered = _PYTHON.replace(
             "def join", f"# RustFlow YAML source sha256:{digest}\r\n"
-            "from flow_sdk.local import task\r\n"
+            "from rflow.local import task\r\n"
             "@task(inputs={'value': 'root'}, after=['gate'])\r\ndef join",
         ).replace("def root", "@task\rdef root").replace("def gate", "@task\ndef gate")
         self.assertEqual(frame, {
@@ -478,7 +478,7 @@ class LocalYamlSDK(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(_local_cli.main(args), 0)
         self.assertIn("join: value <- root.result; after gate", output.getvalue())
-        self.source.write_bytes(b"from flow_sdk.local import task\n@task\ndef root(): return False\n")
+        self.source.write_bytes(b"from rflow.local import task\n@task\ndef root(): return False\n")
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(_local_cli.main(args[:2]), 0)
         self.assertEqual(json.loads(output.getvalue()), {"version": 1, "tasks": [_TASKS[2]]})
@@ -569,7 +569,7 @@ class YamlNamedCodecParity(unittest.TestCase):
         )
         decorated = self.directory / "decorated.py"
         decorated.write_text(
-            "from flow_sdk.local import task\n" + self.IMPLEMENTATION.replace(
+            "from rflow.local import task\n" + self.IMPLEMENTATION.replace(
                 "def producer(",
                 f'@task(outputs={{"left": "json", "middle": "pickle", "right": {python_codec}}})'
                 "\ndef producer(",

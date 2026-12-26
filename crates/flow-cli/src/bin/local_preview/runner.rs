@@ -48,7 +48,7 @@ mod child;
 mod deployment;
 #[path = "engine.rs"]
 mod engine;
-/// `flow catalog upstream` over an execution-engine deployment.
+/// `rflow catalog upstream` over an execution-engine deployment.
 pub(crate) use engine::artifact::upstream as engine_upstream;
 // Not wired yet: see the module.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -247,7 +247,7 @@ impl Error {
             Self::RerunMismatch => "rerun source does not match the retained DAG",
             Self::RerunSelection => "rerun requires distinct named tasks in the original DAG",
             Self::AssetSelection(key) => return format!("no declared producer for asset {key}").into(),
-            Self::RerunOnceOnly(task) => return format!("selected task {task} declares a once-only scope; its retained admission forbids another execution, so resolve it on the original database with flow recovery").into(),
+            Self::RerunOnceOnly(task) => return format!("selected task {task} declares a once-only scope; its retained admission forbids another execution, so resolve it on the original database with rflow recovery").into(),
             Self::RerunUncertain(task) => return format!("selected task {task} has no accepted outcome or permanent failure barrier").into(),
             Self::RerunMissingSuccess(task) => return format!("omitted prerequisite {task} lacks exact retained success").into(),
             Self::RerunLinkedSource => "a linked rerun cannot be the source of another rerun",
@@ -1071,7 +1071,7 @@ mod selection_args_tests {
         let report = concat!(
             r#"{"version":1,"python":{"implementation":"CPython","version":"3.14.7"},"#,
             r#""platform":{"system":"Linux","machine":"x86_64"},"#,
-            r#""distribution":{"name":"rustflow-local-preview","version":"0.1.0"}}"#
+            r#""distribution":{"name":"rflow","version":"0.1.0"}}"#
         );
         let options = ["--db", "run.sqlite", "--environment-json", report];
         assert!(matches!(
@@ -2917,7 +2917,7 @@ struct Graph<'a> {
     named: Option<named::Graph>,
     keyed: Option<keyed::Work>,
     mapped_sink: Option<mapped::ordinary_window::PublicationPin>,
-    /// Ordinary `flow run` tasks recording declared assets, by task name.
+    /// Ordinary `rflow run` tasks recording declared assets, by task name.
     assets: flow_store::native_task::OrdinaryAssetTasks,
     stop_after_attempt: bool,
     /// The plan's task, exchange and staging budgets (pinned by its revision).

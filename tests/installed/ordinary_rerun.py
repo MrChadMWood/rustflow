@@ -68,7 +68,7 @@ SUCCESSFUL_CHAIN = b'''\
 
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):
@@ -221,7 +221,7 @@ def install(root, wheel, env):
     (site / "_rerun_import_probe.pth").write_text(
         "import _rerun_import_probe\n", encoding="utf-8"
     )
-    return bin_dir / "flow", python
+    return bin_dir / "rflow", python
 
 
 def facts(db):
@@ -280,7 +280,7 @@ def check_plan(dry, identity, revision, selected, reused):
 
 
 # Execution-engine linked reruns. A plain plan runs on the execution engine;
-# `flow rerun SOURCE --parent RUN` reruns selected tasks of a run as a new
+# `rflow rerun SOURCE --parent RUN` reruns selected tasks of a run as a new
 # linked run in the same deployment: the selection and its closures
 # re-execute, every other unchanged task whose parent outcome is a retained
 # success is bound to that exact receipt, the rest is skipped.
@@ -289,7 +289,7 @@ ENGINE_SDK = """\
 import json
 import sys
 
-from flow_sdk import local
+from rflow import local
 
 source, parent, destination, backend, *selection = sys.argv[1:]
 options = {"postgres": True} if backend == "--postgres" else {"db": backend}
@@ -1031,7 +1031,7 @@ ENGINE_YAML_RESUME = """\
 import json
 import sys
 
-from flow_sdk import local
+from rflow import local
 
 source, yaml, backend, run_id = sys.argv[1:]
 options = {"postgres": True} if backend == "--postgres" else {"db": backend}

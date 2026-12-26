@@ -53,7 +53,7 @@ def flag():
     return False
 '''
 
-PYTHON = ("from flow_sdk.local import task\n" + TASKS).replace(
+PYTHON = ("from rflow.local import task\n" + TASKS).replace(
     "def join(",
     '@task(inputs={"flag_value": "flag", "empty_value": "empty", "number": "number"}, '
     'after=["gate"])\ndef join(',
@@ -110,7 +110,7 @@ SDK = """\
 import json
 import sys
 from pathlib import Path
-from flow_sdk import local
+from rflow import local
 
 if sys.prefix == sys.base_prefix or not Path(local.__file__).resolve().is_relative_to(sys.prefix):
     raise RuntimeError("SDK did not import from the acceptance venv")
@@ -348,7 +348,7 @@ def check_rerun_changes(case, retained, report):
 
 
 def check_source_free_recovery(case, original, expected):
-    """The older recovery verbs run `flow restore` on the engine deployment."""
+    """The older recovery verbs run `rflow restore` on the engine deployment."""
     def recovery(verb, *args):
         report = json.loads(
             case.cli(f"YAML recovery {verb}", f"recovery-{verb}", *case.storage, *args)
@@ -443,7 +443,7 @@ def check_run(journey, postgres, name, *, yaml=False, sdk=False, fail=False):
     require(effects() == wanted, f"{name}: inspect executed a body")
     if yaml and fail:
         # Deployment recovery (incarnation deactivate/activate) with the older
-        # verbs runs `flow restore` on the engine deployment, source-free.
+        # verbs runs `rflow restore` on the engine deployment, source-free.
         check_source_free_recovery(case, json.loads(output), expected)
         require(effects() == wanted, f"{name}: recovery executed a body")
         print("  Stored YAML: Python substitute refused; older recovery verbs restore the engine store")

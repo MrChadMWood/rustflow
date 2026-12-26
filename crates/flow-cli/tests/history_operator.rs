@@ -38,7 +38,7 @@ fn native_history_operator_enrolls_and_exports_one_batch() {
 #[ignore = "requires the wheel-installed public flow console script"]
 fn wheel_installed_history_operator_enrolls_and_exports_one_batch() {
     let flow = PathBuf::from(std::env::var_os("RF_M503_INSTALLED_FLOW").unwrap());
-    assert!(flow.is_absolute() && flow.ends_with("bin/flow") && flow.is_file());
+    assert!(flow.is_absolute() && flow.ends_with("bin/rflow") && flow.is_file());
     journey(&flow);
 }
 

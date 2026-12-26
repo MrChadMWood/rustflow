@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 
 def code_digest(tree, source):
-    """Keep legacy AST identity; prepared identity also binds retained closure."""
+    """Keep the plain AST identity; prepared identity also binds retained closure."""
     import ast
     import hashlib
 

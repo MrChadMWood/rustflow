@@ -13,7 +13,7 @@ Create `dag.py` in a fresh working directory:
 ```python
 from pathlib import Path
 
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 @task
@@ -54,14 +54,14 @@ no dependency on the diamond.
 ## Inspect the source before running it
 
 ```sh
-flow list dag.py
-flow list dag.py --json
+rflow list dag.py
+rflow list dag.py --json
 ```
 
 Use `list` to find exact task names and their direct dependencies. The text
 summary shows input bindings as `parameter <- task.result`, ordering edges as
 `after`, and any non-default trigger such as `all_done`. JSON and
-`flow_sdk.local.list_tasks("dag.py")` return the same version-1 structure:
+`rflow.local.list_tasks("dag.py")` return the same version-1 structure:
 `{"version": 1, "tasks": [...]}`. Each row contains `name`, `inputs` (a mapping
 from parameter to upstream task), `after` (a list), and `trigger_rule`
 (`all_success` by default). Tasks with resource bindings also list `resources`.
@@ -76,10 +76,10 @@ run request, a worker eligibility check, or a listing of stored runs. For the
 full static declarations, including retry settings, use:
 
 ```sh
-flow plan dag.py
+rflow plan dag.py
 ```
 
-The equivalent SDK call is `flow_sdk.local.plan("dag.py")`. Both return the
+The equivalent SDK call is `rflow.local.plan("dag.py")`. Both return the
 same version-1 plan (the CLI prints JSON; the SDK returns a Python dictionary):
 
 ```json
@@ -108,8 +108,8 @@ guarantee a successful run: tasks still execute trusted Python at runtime.
 With no `ready` file and a fresh store:
 
 ```sh
-flow run dag.py --db run.sqlite --workers 2
-flow inspect --db run.sqlite
+rflow run dag.py --db run.sqlite --workers 2
+rflow inspect --db run.sqlite
 ```
 
 The run exits `1`: `control_task` has a classified failure and is `retry_waiting`
@@ -119,8 +119,8 @@ eligibility time arrives, create `ready` and resume:
 
 ```sh
 touch ready
-flow resume dag.py --db run.sqlite --workers 2
-flow inspect --db run.sqlite
+rflow resume dag.py --db run.sqlite --workers 2
+rflow inspect --db run.sqlite
 ```
 
 Resume requires the original source bytes and the same store. Removing or
@@ -140,7 +140,7 @@ On unconfigured scalar SQLite or dedicated Unix-socket PostgreSQL, add a
 regular Python task for each outcome you want to handle:
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -173,7 +173,7 @@ can be written [in YAML](yaml-dag-details.md#run-a-follow-up).
 definitive accepted outcome before a hook is eligible. A success hook runs
 when all parents succeeded; a failure hook runs when at least one failed.
 Waiting to retry, being held, or never starting is not a definitive failure. After
-`flow resume` the scheduler reuses accepted parent and hook receipts, and
+`rflow resume` the scheduler reuses accepted parent and hook receipts, and
 does not repeat accepted bodies. A lost, unaccepted attempt is subject to
 the hold policy, not an exactly-once guarantee for external effects.
 
@@ -204,7 +204,7 @@ definition pins the defaults; changing one requires a fresh run.
 from contextlib import closing
 from io import StringIO
 
-from flow_sdk.local import resource, task
+from rflow.local import resource, task
 
 
 @resource

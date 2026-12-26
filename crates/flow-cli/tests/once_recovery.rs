@@ -114,7 +114,7 @@ fn invocation(id: &InvocationId) -> Invocation {
 }
 
 fn flow(action: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_flow"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rflow"));
     command.args(["recovery", action]);
     command
 }
@@ -240,7 +240,7 @@ import sys
 sdk, flow, db, expected = sys.argv[1:]
 assert sys.version_info[:2] == (3, 13), sys.version
 sys.path.insert(0, sdk)
-from flow_sdk import NativeCommandError, once_recovery_history
+from rflow import NativeCommandError, once_recovery_history
 
 db = Path(db)
 flow = Path(flow)
@@ -265,7 +265,7 @@ assert not absent.exists()
 "#,
         ])
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-        .arg(env!("CARGO_BIN_EXE_flow"))
+        .arg(env!("CARGO_BIN_EXE_rflow"))
         .arg(db)
         .arg(expected_record.to_string())
         .output()
@@ -528,7 +528,7 @@ import sys
 sdk, flow, socket, uid, *exact = sys.argv[1:]
 assert sys.version_info[:2] == (3, 13), sys.version
 sys.path.insert(0, sdk)
-from flow_sdk import (
+from rflow import (
     InboxHoldSelector, OnceRecoverySelector, OnceRecoveryUnknown, record_once_recovery,
 )
 
@@ -545,7 +545,7 @@ else:
 "#,
             ])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-            .arg(env!("CARGO_BIN_EXE_flow"))
+            .arg(env!("CARGO_BIN_EXE_rflow"))
             .arg(socket)
             .args(exact);
         command

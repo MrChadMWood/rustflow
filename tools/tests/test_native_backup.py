@@ -16,7 +16,7 @@ from historical_inputs import historical_executable, provisioned_path
 
 ROOT = Path(__file__).resolve().parents[2]
 FLOW = Path(os.environ["FLOW_BINARY"]) if os.environ.get("FLOW_BINARY") else None
-# Task bodies run in this interpreter, which imports the checkout's flow_sdk.
+# Task bodies run in this interpreter, which imports the checkout's rflow.
 INTERPRETER = Path(sys.executable)
 PROFILE = ROOT / "profiles/candidates/builder-linux-dx008.json"
 
@@ -67,7 +67,7 @@ class NativeBackup(unittest.TestCase):
 
     def test_completed_workflow_source_free_restore(self):
         source = self.directory / "workflow.py"
-        source.write_text("""from flow_sdk import DAG, task
+        source.write_text("""from rflow import DAG, task
 @task
 def produce():
     return {'value': 7, 'opaque': 'definition:sha256:' + 'f' * 64}
@@ -102,7 +102,7 @@ with DAG('backup') as workflow:
     def test_file_payload_and_inactive_run_refusal(self):
         source = self.directory / "file.py"
         marker = self.directory / "executions"
-        source.write_text(f"""from flow_sdk import DAG,task,Output,TaskContext
+        source.write_text(f"""from rflow import DAG,task,Output,TaskContext
 from pathlib import Path
 @task(outputs={{'data':Output(codec='file')}},max_bytes=1024)
 def produce(*,context:TaskContext):
@@ -149,7 +149,7 @@ with DAG('backup-file') as workflow:
         source = self.directory / "running.py"
         ready = self.directory / "ready"
         release = self.directory / "release"
-        source.write_text(f"""from flow_sdk import DAG,task
+        source.write_text(f"""from rflow import DAG,task
 from pathlib import Path
 import time
 @task
@@ -217,7 +217,7 @@ with DAG('running-backup') as workflow:
 
     def test_corrupt_missing_foreign_and_early_inventory_never_restore(self):
         source = self.directory / "workflow.py"
-        source.write_text("from flow_sdk import DAG,task\n@task\ndef value():\n    return 7\nwith DAG('negative-backup') as workflow:\n    value()\n")
+        source.write_text("from rflow import DAG,task\n@task\ndef value():\n    return 7\nwith DAG('negative-backup') as workflow:\n    value()\n")
         workspace = self.directory / "workspace"
         common = ["--profile", PROFILE, "--candidate-profile"]
         self.command("init", "--workspace", workspace, *common, "--intent", "command:r128:" + "1" * 32)
@@ -267,13 +267,13 @@ with DAG('running-backup') as workflow:
         self.command("restore", "--input", self.directory / "valid", "--output", self.directory / "positive", *common)
 
     def test_blueprint_validator_registry_and_task_bytes_survive_source_removal(self):
-        from flow_sdk.prepare import prepare
+        from rflow.prepare import prepare
         from test_blueprints import manifests
         profile = ROOT / "profiles/candidates/prepared-python-linux-dx008.json"
         common = ["--profile", profile, "--candidate-profile"]
         module = self.directory / "tasks.py"
         marker = self.directory / "calls"
-        module.write_text(f"from flow_sdk import task\nfrom pathlib import Path\n@task\ndef inc(x):\n    Path({str(marker)!r}).open('a').write('call\\n')\n    return x+1\ndef valid(config, inputs):\n    return config['seed']>=0\n")
+        module.write_text(f"from rflow import task\nfrom pathlib import Path\n@task\ndef inc(x):\n    Path({str(marker)!r}).open('a').write('call\\n')\n    return x+1\ndef valid(config, inputs):\n    return config['seed']>=0\n")
         manifest = manifests("sha256:" + hashlib.sha256(module.read_bytes()).hexdigest())[0]
         manifest["name"] = "single"
         manifest["builder"]["tasks"] = manifest["builder"]["tasks"][:1]
@@ -281,7 +281,7 @@ with DAG('running-backup') as workflow:
         registry = self.directory / "registry.json"
         registry.write_text(json.dumps([manifest]))
         entry = self.directory / "entry.py"
-        entry.write_text("from flow_sdk import DAG\nfrom flow_sdk.blueprint import Registry\nfrom tasks import inc\ndef build_definition(context):\n    with DAG('backup-blueprint') as workflow:\n        value=Registry.captured().instantiate('local.single@v1',instance_id='component',config={'seed':1},inputs={},construction_inputs={})\n        inc(value['result'])\n    return workflow.definition(context)\n")
+        entry.write_text("from rflow import DAG\nfrom rflow.blueprint import Registry\nfrom tasks import inc\ndef build_definition(context):\n    with DAG('backup-blueprint') as workflow:\n        value=Registry.captured().instantiate('local.single@v1',instance_id='component',config={'seed':1},inputs={},construction_inputs={})\n        inc(value['result'])\n    return workflow.definition(context)\n")
         prepared = self.directory / "prepared.py"
         prepare(entry, [("tasks", module)], [], prepared, blueprint_registry=registry)
         workspace = self.directory / "workspace"

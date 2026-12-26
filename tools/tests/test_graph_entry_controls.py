@@ -180,8 +180,8 @@ class GraphEntryControls(unittest.TestCase):
                     # module needs the real callables, not a second unused DAG.
                     module = module.split("@graph_asset(", 1)[0]
                     module = module.replace(
-                        "from flow_sdk import AssetKey, DAG, graph_asset, task",
-                        "from flow_sdk import task",
+                        "from rflow import AssetKey, DAG, graph_asset, task",
+                        "from rflow import task",
                     )
                     self.prepare_yaml(manifest, {"tasks": module})
                 self.assertLessEqual(

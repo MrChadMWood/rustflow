@@ -183,7 +183,7 @@ producers:
         input_names: [first]
         window: {{axis_binding_id: '{pin}', grain: HOUR, anchor_local_seconds: '0', preceding_grains: '0'}}
 """
-        module = """from flow_sdk import TaskContext, task
+        module = """from rflow import TaskContext, task
 @task
 def hour_a(*, context: TaskContext):
     assert context.field('partition_key')['value']['values']['hour'] == 0
@@ -216,7 +216,7 @@ def day_total(first, second, *, context: TaskContext):
                 time_axis_binding_id=self.day_time,
             ),
         )
-        script = f"import sys,json;sys.path.insert(0,{str(ROOT / 'python')!r});from flow_sdk import run;print(json.dumps(run({request!r})))"
+        script = f"import sys,json;sys.path.insert(0,{str(ROOT / 'python')!r});from rflow import run;print(json.dumps(run({request!r})))"
         result = subprocess.run(
             [sys.executable, "-I", "-S", "-c", script],
             capture_output=True,
@@ -267,7 +267,7 @@ def day_total(first, second, *, context: TaskContext):
         self.prepare_windows()
         marker = self.root / "window-worker.marker"
         source = self.source.read_text().replace(
-            "from flow_sdk import", "from pathlib import Path\nfrom flow_sdk import", 1
+            "from rflow import", "from pathlib import Path\nfrom rflow import", 1
         )
         source = source.replace(
             "    return 7",

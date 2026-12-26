@@ -22,8 +22,8 @@ from tools import build_local_preview as preview
 
 SOURCE = Path(__file__).resolve().parents[2]
 PROJECT = SOURCE / "packaging/local-preview"
-PROTECTED_CLIENT = SOURCE / "python/flow_sdk/_protected_recovery.py"
-INBOX_CLIENT = SOURCE / "python/flow_sdk/_inbox_resolution.py"
+PROTECTED_CLIENT = SOURCE / "python/rflow/_protected_recovery.py"
+INBOX_CLIENT = SOURCE / "python/rflow/_inbox_resolution.py"
 FIXTURE_SQLITE = {"sqlite_compile_options": ["FIXTURE"], "sqlite_provenance_options": ["COMPILER=fixture"]}
 FIXTURE_TOOLS = {"zig": "fixture zig", "cargo_zigbuild": "fixture cargo-zigbuild", "objcopy": "fixture-objcopy"}
 
@@ -170,13 +170,13 @@ class LocalPreviewPackage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Linux aarch64 ELF"):
             preview.checked_binary(binary, "aarch64")
 
-    def test_platform_tag_is_composed_independently_of_the_python_tag(self):
+    def test_one_interpreter_independent_tag_per_platform(self):
         self.assertEqual(preview.platform_tag("x86_64"), "manylinux_2_28_x86_64")
         self.assertEqual(preview.platform_tag("aarch64"), "manylinux_2_28_aarch64")
-        for python_tag in ("cp311", "cp314"):
-            for arch in preview.PLATFORMS:
-                self.assertEqual(preview.wheel_tag(python_tag, arch),
-                                 f"{python_tag}-none-{preview.platform_tag(arch)}")
+        for arch in preview.PLATFORMS:
+            self.assertEqual(preview.wheel_tag(arch), f"py3-none-{preview.platform_tag(arch)}")
+        self.assertEqual(preview.REQUIRES_PYTHON, ">=3.11,<3.15")
+        self.assertEqual(preview.DIST, "rflow")
         self.assertEqual(preview.zig_target("aarch64"), "aarch64-unknown-linux-gnu.2.28")
         with mock.patch.object(preview, "GLIBC_FLOOR", (2, 34)):
             self.assertEqual(preview.platform_tag("aarch64"), "manylinux_2_34_aarch64")
@@ -313,15 +313,17 @@ class LocalPreviewPackage(unittest.TestCase):
 
     def test_stock_payload_imports_only_protected_recovery_and_uses_literal_cli(self):
         payload = preview.preview_payload(SOURCE, b"not an executable")
-        self.assertEqual(payload["flow_sdk/_protected_recovery.py"], PROTECTED_CLIENT.read_bytes())
-        self.assertEqual(payload["flow_sdk/_inbox_resolution.py"], INBOX_CLIENT.read_bytes())
-        self.assertNotIn("flow_sdk/client.py", payload)
-        self.assertNotIn("flow_sdk/authoring.py", payload)
+        self.assertEqual(payload["rflow/_protected_recovery.py"], PROTECTED_CLIENT.read_bytes())
+        self.assertEqual(payload["rflow/_inbox_resolution.py"], INBOX_CLIENT.read_bytes())
+        self.assertNotIn("rflow/client.py", payload)
+        self.assertNotIn("rflow/authoring.py", payload)
         for name, data in payload.items():
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        script = self.root / "flow"
+        # The console script lives in its own bin directory, as in a venv, beside the package.
+        (self.root / "bin").mkdir()
+        script = self.root / "bin/rflow"
         explicit = self.root / "other flow"
         fixture = f"#!{sys.executable}\n" + '''\
 import json
@@ -358,12 +360,12 @@ import importlib.util
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
-import flow_sdk
-from flow_sdk import (ExclusionReleaseUnknown, NativeCommandError, RepeatOnceUnknown,
+import rflow
+from rflow import (ExclusionReleaseUnknown, NativeCommandError, RepeatOnceUnknown,
                       exclusion_release_history, inspect_recovery_hold, release_without_repeat,
                       repeat_once)
-assert Path(flow_sdk.__file__).is_relative_to(sys.argv[1])
-assert set(flow_sdk.__all__) == {
+assert Path(rflow.__file__).is_relative_to(sys.argv[1])
+assert set(rflow.__all__) == {
     "ExclusionReleaseUnknown", "NativeCommandError", "PostgresRecoverySocket",
     "exclusion_release_history", "inspect_recovery_hold", "release_without_repeat",
     "DispatchSealUnknown", "InboxHoldSelector", "ReconciliationUnknown",
@@ -371,8 +373,8 @@ assert set(flow_sdk.__all__) == {
     "seal_non_start", "RepeatOnceUnknown", "repeat_once", "repeat_once_history",
     "OnceReconcileUnknown", "once_reconciliation_history", "reconcile_once",
 }
-assert importlib.util.find_spec("flow_sdk.client") is None
-assert not hasattr(flow_sdk, "record_once_recovery")
+assert importlib.util.find_spec("rflow.client") is None
+assert not hasattr(rflow, "record_once_recovery")
 db = Path(sys.argv[1]) / "protected db.sqlite"
 identity = {"run": "run", "revision": "rev", "task": "task"}
 assert inspect_recovery_hold(db, **identity) is None
@@ -415,7 +417,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         raise AssertionError(f"invalid repeat accepted: {bad}")
 '''
         subprocess.run([sys.executable, "-IB", "-c", check, str(self.root), str(explicit)],
-                       cwd=self.root, env=dict(os.environ, PATH=str(self.root)), check=True)
+                       cwd=self.root, env=dict(os.environ, PATH=str(self.root / "bin")), check=True)
 
     def test_clean_fixture_builds_and_pip_installs_narrow_wheel(self):
         try:
@@ -430,31 +432,31 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                            '[profile.dist]\ninherits = "release"\nstrip = "none"\n'),
             "crates/flow-cli/Cargo.toml": '[package]\nname = "flow-cli"\nversion = "0.0.0"\nedition = "2024"\n',
             "crates/flow-cli/src/bin/flow-local.rs": 'fn main() { println!("fixture native"); }\n',
-            "python/flow_sdk/__init__.py": "from .client import protected\n",
+            "python/rflow/__init__.py": "from .client import protected\n",
             preview.PREVIEW_INIT: (SOURCE / preview.PREVIEW_INIT).read_text(),
-            "python/flow_sdk/client.py": "protected = True\n",
-            "python/flow_sdk/local.py": "fixture = 'installed'\n",
-            "python/flow_sdk/local_config.py": "fixture = 'config'\n",
-            "python/flow_sdk/_project.py": "fixture = 'project'\n",
-            "python/flow_sdk/_local_worker.py": "fixture = 'worker'\n",
-            "python/flow_sdk/_local_deferral_worker.py": "fixture = 'checkpoint worker'\n",
-            "python/flow_sdk/_local_repair.py": "fixture = 'repair'\n",
-            "python/flow_sdk/_local_object.py": "fixture = 'object'\n",
-            "python/flow_sdk/_local_keyed.py": "fixture = 'keyed leaf'\n",
-            "python/flow_sdk/_local_deployment.py": "fixture = 'shared deployments'\n",
-            "python/flow_sdk/_local_engine_rerun.py": "fixture = 'linked engine runs'\n",
-            "python/flow_sdk/_task_changes.py": "fixture = 'task changes'\n",
-            "python/flow_sdk/_engine_worker.py": "fixture = 'engine worker'\n",
-            "python/flow_sdk/_values.py": "fixture = 'task values'\n",
-            "python/flow_sdk/observations.py": "fixture = 'observations'\n",
-            "python/flow_sdk/schedule_timer.py": "fixture = 'schedule timer'\n",
-            "python/flow_sdk/capture.py": "fixture = 'ordinary capture declaration'\n",
-            "python/flow_sdk/_protected_recovery.py": PROTECTED_CLIENT.read_text(),
-            "python/flow_sdk/_inbox_resolution.py": INBOX_CLIENT.read_text(),
-            "python/flow_sdk/_dependency.py": "fixture = 'dependency markers'\n",
-            "python/flow_sdk/_structure.py": "fixture = 'asset structure'\n",
-            "python/flow_sdk/py.typed": "",
-            "python/flow_sdk/_local_cli.py": (
+            "python/rflow/client.py": "protected = True\n",
+            "python/rflow/local.py": "fixture = 'installed'\n",
+            "python/rflow/local_config.py": "fixture = 'config'\n",
+            "python/rflow/_project.py": "fixture = 'project'\n",
+            "python/rflow/_local_worker.py": "fixture = 'worker'\n",
+            "python/rflow/_local_deferral_worker.py": "fixture = 'checkpoint worker'\n",
+            "python/rflow/_local_repair.py": "fixture = 'repair'\n",
+            "python/rflow/_local_object.py": "fixture = 'object'\n",
+            "python/rflow/_local_keyed.py": "fixture = 'keyed leaf'\n",
+            "python/rflow/_local_deployment.py": "fixture = 'shared deployments'\n",
+            "python/rflow/_local_engine_rerun.py": "fixture = 'linked engine runs'\n",
+            "python/rflow/_task_changes.py": "fixture = 'task changes'\n",
+            "python/rflow/_engine_worker.py": "fixture = 'engine worker'\n",
+            "python/rflow/_values.py": "fixture = 'task values'\n",
+            "python/rflow/observations.py": "fixture = 'observations'\n",
+            "python/rflow/schedule_timer.py": "fixture = 'schedule timer'\n",
+            "python/rflow/capture.py": "fixture = 'ordinary capture declaration'\n",
+            "python/rflow/_protected_recovery.py": PROTECTED_CLIENT.read_text(),
+            "python/rflow/_inbox_resolution.py": INBOX_CLIENT.read_text(),
+            "python/rflow/_dependency.py": "fixture = 'dependency markers'\n",
+            "python/rflow/_structure.py": "fixture = 'asset structure'\n",
+            "python/rflow/py.typed": "",
+            "python/rflow/_local_cli.py": (
                 "import subprocess\nfrom pathlib import Path\n"
                 "def main():\n    return subprocess.call([Path(__file__).parent / '_bin/flow-local'])\n"
             ),
@@ -518,11 +520,15 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         with zipfile.ZipFile(wheel) as package:
             info = next(name.rpartition("/")[0] for name in package.namelist() if name.endswith("/WHEEL"))
             self.assertEqual({name for name in package.namelist() if not name.startswith(f"{info}/")}, {
-                "flow_sdk/__init__.py", preview.NATIVE, *(f"flow_sdk/{name}" for name in preview.PYTHON_MODULES),
+                "rflow/__init__.py", preview.NATIVE, *(f"rflow/{name}" for name in preview.PYTHON_MODULES),
             })
             self.assertIn(f"Tag: {tag}\n".encode(), package.read(f"{info}/WHEEL"))
             self.assertEqual(package.read(f"{info}/licenses/LICENSE"), b"fixture license\n")
-            self.assertIn(b"\nRequires-Python: >=3.11\n", package.read(f"{info}/METADATA"))
+            metadata = package.read(f"{info}/METADATA")
+            self.assertIn(b"\nName: rflow\n", metadata)
+            self.assertIn(b"\nRequires-Python: >=3.11,<3.15\n", metadata)
+            self.assertEqual(package.read(f"{info}/entry_points.txt"),
+                             b"[console_scripts]\nrflow = rflow._local_cli:main\n")
             source = json.loads(package.read(f"{info}/local-preview-source.json"))
             self.assertEqual(source["commit"], preview.git(repo, "rev-parse", "HEAD"))
             self.assertEqual(source["tree"], preview.git(repo, "rev-parse", "HEAD^{tree}"))
@@ -570,15 +576,15 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         self.assertEqual(source["source_archive_sha256"], hashlib.sha256(source_archive.read_bytes()).hexdigest())
         with tarfile.open(source_archive) as archive:
             self.assertNotIn("ignored.py", archive.getnames())
-            self.assertIn("python/flow_sdk/client.py", archive.getnames())  # source, not the wheel
+            self.assertIn("python/rflow/client.py", archive.getnames())  # source, not the wheel
 
         run(python, "-m", "pip", "--isolated", "install", "--no-index", "--no-deps", wheel)
-        native = Path(run(python, "-c", "from flow_sdk import local; from pathlib import Path; "
+        native = Path(run(python, "-c", "from rflow import local; from pathlib import Path; "
                           "print(Path(local.__file__).parent / '_bin/flow-local')").strip())
         self.assertTrue(native.is_relative_to(run_dir / "env"))
         self.assertTrue(native.stat().st_mode & stat.S_IXUSR)
-        self.assertEqual(run(run_dir / "env/bin/flow").strip(), "fixture native")
-        self.assertEqual(run(python, "-I", "-c", "from flow_sdk import schedule_timer; "
+        self.assertEqual(run(run_dir / "env/bin/rflow").strip(), "fixture native")
+        self.assertEqual(run(python, "-I", "-c", "from rflow import schedule_timer; "
                              "print(schedule_timer.fixture)").strip(), "schedule timer")
 
     def test_explicit_cli_selection_and_offline_requirement(self):
@@ -612,14 +618,14 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             "schedule_timer.py", "capture.py", "_protected_recovery.py", "_inbox_resolution.py",
             "_dependency.py", "_structure.py", "py.typed",
         )
-        native = "flow_sdk/_bin/flow-local"
+        native = "rflow/_bin/flow-local"
         manifest = '[package]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'
         lock = '[[package]]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'
         for name, data in {
-            **{f"python/flow_sdk/{name}": f"# fixture {name}\n" for name in (*normal, "client.py")},
+            **{f"python/rflow/{name}": f"# fixture {name}\n" for name in (*normal, "client.py")},
             preview.PREVIEW_INIT: (SOURCE / preview.PREVIEW_INIT).read_text(),
-            "python/flow_sdk/_protected_recovery.py": PROTECTED_CLIENT.read_text(),
-            "python/flow_sdk/_inbox_resolution.py": INBOX_CLIENT.read_text(),
+            "python/rflow/_protected_recovery.py": PROTECTED_CLIENT.read_text(),
+            "python/rflow/_inbox_resolution.py": INBOX_CLIENT.read_text(),
             **{name: "fixture license\n" for name in preview.REPO_NOTICES},
             "Cargo.lock": lock, "crates/flow-cli/Cargo.toml": manifest,
         }.items():
@@ -664,12 +670,13 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             install_tag, _, _ = preview.platform_policy()
         except (OSError, ValueError):
             install_tag = None
-        for minor, mode in ((11, "dev"), (14, "dev"), (11, "release"), (14, "release")):
-            with self.subTest(minor=minor, mode=mode):
+        for mode in ("dev", "release"):
+            with self.subTest(mode=mode):
                 calls.clear()
-                tag = f"cp3{minor}-none-manylinux_2_28_x86_64"
-                out = self.root / f"wheel-{minor}-{mode}"
-                with mock.patch.object(preview, "platform_policy", return_value=(tag, ">=3.11", "glibc fixture")), \
+                tag = "py3-none-manylinux_2_28_x86_64"
+                out = self.root / f"wheel-{mode}"
+                with mock.patch.object(preview, "platform_policy",
+                                       return_value=(tag, preview.REQUIRES_PYTHON, "glibc fixture")), \
                         mock.patch.object(preview, "toolchain", return_value=FIXTURE_TOOLS), \
                         mock.patch.object(preview, "native_sqlite", return_value=FIXTURE_SQLITE), \
                         mock.patch.object(preview, "native_identity", side_effect=fixture_identity), \
@@ -694,16 +701,16 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                 if mode == "release":
                     version = "0.0.1a1"
                     source_version = "0.0.1-alpha.1"
-                info = f"rustflow_local_preview-{version}.dist-info"
-                self.assertEqual(wheel.name, f"rustflow_local_preview-{version}-{tag}.whl")
+                info = f"rflow-{version}.dist-info"
+                self.assertEqual(wheel.name, f"rflow-{version}-{tag}.whl")
                 with zipfile.ZipFile(wheel) as archive:
-                    names = {"flow_sdk/__init__.py", native, *(f"flow_sdk/{name}" for name in normal)}
+                    names = {"rflow/__init__.py", native, *(f"rflow/{name}" for name in normal)}
                     self.assertEqual({n for n in archive.namelist() if not n.startswith(info + "/")}, names)
                     self.assertEqual(archive.read(native), native_bytes)
                     self.assertIn(f"\nVersion: {version}\n".encode(), archive.read(f"{info}/METADATA"))
                     self.assertIn(f"\nTag: {tag}\n".encode(), archive.read(f"{info}/WHEEL"))
                     self.assertEqual(archive.read(f"{info}/entry_points.txt"),
-                                     b"[console_scripts]\nflow = flow_sdk._local_cli:main\n")
+                                     b"[console_scripts]\nrflow = rflow._local_cli:main\n")
                     prov = json.loads(archive.read(f"{info}/local-preview-source.json"))
                     self.assertEqual((prov["commit"], prov["tree"], prov["wheel_tag"]), (commit, tree, tag))
                     self.assertEqual(prov["profile"], "dist")
@@ -719,7 +726,8 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                     self.assertEqual(prov["source_archive"], f"rustflow-source-{source_version}.tar.gz")
                     self.assertEqual(prov["source_archive_sha256"],
                                      hashlib.sha256((out / prov["source_archive"]).read_bytes()).hexdigest())
-                    self.assertTrue({"kind", "features", "interpreter_sha256", "payload_sha256"}.isdisjoint(prov))
+                    self.assertTrue({"kind", "features", "interpreter_sha256", "payload_sha256",
+                                     "cpython"}.isdisjoint(prov))
                     self.assertEqual({n.filename for n in archive.infolist() if n.external_attr >> 16 & 0o111},
                                      {native})
                     for name in archive.namelist():
@@ -753,10 +761,10 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                     self.assertNotEqual(refused.returncode, 0)
                     self.assertIn(b"expected an exact pip-installed stock wheel", refused.stderr)
 
-    def test_one_native_build_is_packaged_into_every_lane_wheel(self):
+    def test_one_native_build_is_packaged_into_one_platform_wheel(self):
         repo = self.root / "source"
         for name, data in {
-            **{f"python/flow_sdk/{name}": f"# fixture {name}\n" for name in preview.PYTHON_MODULES},
+            **{f"python/rflow/{name}": f"# fixture {name}\n" for name in preview.PYTHON_MODULES},
             preview.PREVIEW_INIT: (SOURCE / preview.PREVIEW_INIT).read_text(),
             **{name: "fixture license\n" for name in preview.REPO_NOTICES},
             "Cargo.lock": '[[package]]\nname = "flow-cli"\nversion = "0.0.0"\n',
@@ -771,7 +779,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                     "-c", "commit.gpgsign=false", "commit", "-qm", "synthetic source")
         builds = []
         run = subprocess.run
-        arch = getattr(self, "lane_arch", "x86_64")
+        arch = getattr(self, "wheel_arch", "x86_64")
         target = preview.PLATFORMS[arch].target
         header = (b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00"
                   + preview.PLATFORMS[arch].elf_machine.to_bytes(2, "little") + bytes(44))
@@ -797,18 +805,10 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                       "target": {"name": "flow-local", "kind": ["bin"]}}
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(output))
 
-        policies = {"/py311": ("3.11.16", "cp311"), "/py312": ("3.12.14", "cp312"),
-                    "/py313": ("3.13.15", "cp313"), "/py314": ("3.14.7", "cp314")}
-
-        def policy(path, lane_arch):
-            self.assertEqual(lane_arch, arch)
-            version, python_tag = policies[str(path)]
-            return preview.wheel_tag(python_tag, lane_arch), version
-
-        lanes = [(Path(interpreter), self.root / f"lane-{python_tag}")
-                 for interpreter, (_, python_tag) in policies.items()]
-        with mock.patch.object(preview, "platform_policy", return_value=("host", ">=3.11", "glibc fixture")), \
-                mock.patch.object(preview, "interpreter_policy", side_effect=policy), \
+        out = self.root / "wheel"
+        tag = f"py3-none-manylinux_2_28_{arch}"
+        with mock.patch.object(preview, "platform_policy",
+                               return_value=(tag, preview.REQUIRES_PYTHON, "glibc fixture")), \
                 mock.patch.object(preview, "toolchain", return_value=FIXTURE_TOOLS), \
                 mock.patch.object(preview, "native_sqlite", return_value=FIXTURE_SQLITE), \
                 mock.patch.object(preview, "native_identity", side_effect=fixture_identity), \
@@ -816,67 +816,35 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                 mock.patch.object(preview, "stamp_build_id"), \
                 mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                 mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")):
-            wheels = preview.build(repo, None, offline=True, jobs=16, lanes=lanes, arch=arch)
+            wheel = preview.build(repo, out, offline=True, jobs=16, arch=arch)
             with self.assertRaisesRegex(ValueError, "output already exists"):
-                preview.build(repo, None, offline=True, jobs=16, lanes=lanes, arch=arch)
-            with self.assertRaisesRegex(ValueError, "its own interpreter minor"):
-                preview.build(repo, None, offline=True, jobs=16, lanes=[lanes[0], (lanes[0][0], self.root / "x")],
-                              arch=arch)
+                preview.build(repo, out, offline=True, jobs=16, arch=arch)
         self.assertEqual(len(builds), 1)
         self.assertEqual(builds[0][builds[0].index("--jobs") + 1], "16")
-        natives, archives = set(), set()
-        for wheel, (interpreter, out), (cpython, python_tag) in zip(wheels, lanes, policies.values(), strict=True):
-            tag = f"{python_tag}-none-manylinux_2_28_{arch}"
-            self.assertEqual(wheel.parent, out)
-            self.assertTrue(wheel.name.endswith(f"-{tag}.whl"))
-            with zipfile.ZipFile(wheel) as archive:
-                info = next(n.rpartition("/")[0] for n in archive.namelist() if n.endswith("/WHEEL"))
-                prov = json.loads(archive.read(f"{info}/local-preview-source.json"))
-                native = archive.read(preview.NATIVE)
-                self.assertIn(f"\nTag: {tag}\n".encode(), archive.read(f"{info}/WHEEL"))
-            self.assertEqual((prov["wheel_tag"], prov["cpython"]), (tag, cpython))
-            self.assertEqual((prov["target"], prov["native_platform"]), (target, {"arch": arch, "fixture": True}))
-            self.assertEqual(prov["native_sha256"], hashlib.sha256(native).hexdigest())
-            source_archive = out / prov["source_archive"]
-            self.assertEqual(prov["source_archive_sha256"], hashlib.sha256(source_archive.read_bytes()).hexdigest())
-            self.assertEqual(sorted(p.name for p in out.iterdir()),
-                             sorted((wheel.name, source_archive.name, preview.NATIVE_DEBUG)))
-            debug = (out / preview.NATIVE_DEBUG).read_bytes()
-            self.assertEqual(debug, b"symbols of " + header + b"build 1")
-            self.assertEqual(prov["native_debug"], fixture_debug(native, debug))
-            natives.add(native)
-            archives.add(source_archive.read_bytes())
-        self.assertEqual(natives, {header + b"build 1"})
-        self.assertEqual(len(archives), 1)
+        self.assertEqual(wheel.parent, out)
+        self.assertTrue(wheel.name.startswith("rflow-") and wheel.name.endswith(f"-{tag}.whl"))
+        with zipfile.ZipFile(wheel) as archive:
+            info = next(n.rpartition("/")[0] for n in archive.namelist() if n.endswith("/WHEEL"))
+            prov = json.loads(archive.read(f"{info}/local-preview-source.json"))
+            native = archive.read(preview.NATIVE)
+            self.assertIn(f"\nTag: {tag}\n".encode(), archive.read(f"{info}/WHEEL"))
+            self.assertIn(b"\nRequires-Python: >=3.11,<3.15\n", archive.read(f"{info}/METADATA"))
+        self.assertEqual(prov["wheel_tag"], tag)
+        self.assertNotIn("cpython", prov)
+        self.assertEqual((prov["target"], prov["native_platform"]), (target, {"arch": arch, "fixture": True}))
+        self.assertEqual(prov["native_sha256"], hashlib.sha256(native).hexdigest())
+        source_archive = out / prov["source_archive"]
+        self.assertEqual(prov["source_archive_sha256"], hashlib.sha256(source_archive.read_bytes()).hexdigest())
+        self.assertEqual(sorted(p.name for p in out.iterdir()),
+                         sorted((wheel.name, source_archive.name, preview.NATIVE_DEBUG)))
+        debug = (out / preview.NATIVE_DEBUG).read_bytes()
+        self.assertEqual(debug, b"symbols of " + header + b"build 1")
+        self.assertEqual(prov["native_debug"], fixture_debug(native, debug))
+        self.assertEqual(native, header + b"build 1")
 
-    def test_one_cross_built_native_build_is_packaged_into_every_aarch64_lane_wheel(self):
-        self.lane_arch = "aarch64"
-        self.test_one_native_build_is_packaged_into_every_lane_wheel()
-
-    def test_lane_policy_reads_the_target_interpreter(self):
-        tag, version = preview.interpreter_policy(Path(sys.executable))
-        self.assertEqual(tag, f"cp3{sys.version_info.minor}-none-manylinux_2_28_x86_64")
-        self.assertEqual(version, preview.platform.python_version())
-        tag, _ = preview.interpreter_policy(Path(sys.executable), "aarch64")
-        self.assertEqual(tag, f"cp3{sys.version_info.minor}-none-manylinux_2_28_aarch64")
-
-    def test_lane_policy_accepts_every_supported_minor_and_nothing_else(self):
-        def probe(implementation, minor, free_threaded=False):
-            stdout = json.dumps([implementation, [3, minor], f"3.{minor}.0", free_threaded])
-            return mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess((), 0, stdout))
-
-        for minor in (11, 12, 13, 14):
-            for arch in preview.PLATFORMS:
-                with self.subTest(minor=minor, arch=arch), probe("CPython", minor):
-                    self.assertEqual(preview.interpreter_policy(Path("/py"), arch),
-                                     (f"cp3{minor}-none-manylinux_2_28_{arch}", f"3.{minor}.0"))
-        for implementation, minor, free_threaded in (("CPython", 10, False), ("CPython", 15, False),
-                                                     ("CPython", 14, True), ("PyPy", 11, False)):
-            with self.subTest(implementation=implementation, minor=minor, free_threaded=free_threaded), \
-                    probe(implementation, minor, free_threaded), \
-                    self.assertRaisesRegex(ValueError, "CPython 3.11, 3.12, 3.13 or 3.14"):
-                preview.interpreter_policy(Path("/py"))
-        self.assertEqual(preview.REQUIRES_PYTHON, ">=3.11")
+    def test_one_cross_built_native_build_is_packaged_into_one_aarch64_wheel(self):
+        self.wheel_arch = "aarch64"
+        self.test_one_native_build_is_packaged_into_one_platform_wheel()
 
 
 if __name__ == "__main__":

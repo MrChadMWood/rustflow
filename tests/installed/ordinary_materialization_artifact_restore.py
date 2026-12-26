@@ -24,7 +24,7 @@ SOURCE = '''\
 
 from pathlib import Path
 
-from flow_sdk.local import COMPLETED_EMPTY, task
+from rflow.local import COMPLETED_EMPTY, task
 
 
 @task(assets={assets!r}{options})
@@ -46,7 +46,7 @@ import json
 import sys
 from pathlib import Path
 
-from flow_sdk.local import LocalCommandError, restore_materialization_artifact
+from rflow.local import LocalCommandError, restore_materialization_artifact
 
 asset, file, db, root = sys.argv[1:]
 try:

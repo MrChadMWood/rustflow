@@ -18,7 +18,7 @@ Run only trusted Python source and imports; the preview is not a sandbox.
 With the same venv active, an SDK run can use its own database:
 
 ```python
-from flow_sdk.local import inspect, run
+from rflow.local import inspect, run
 
 report = run("saved-scalars.py", db="sdk.sqlite", workers=1)
 retained = inspect(db="sdk.sqlite")
@@ -34,30 +34,30 @@ The exact shape is in the repository's `docs/formats/local-preview-native.md`.
 Plans that use a feature the execution engine does not run yet (assets, once and others) keep the earlier report, whose tasks have a
 `status` (`succeeded`, `failed`, `blocked`, `pending`, or `held`).
 
-`flow run` and `flow resume` exit `0` when every task succeeded, `1` when the
+`rflow run` and `rflow resume` exit `0` when every task succeeded, `1` when the
 completed report has a task that did not, and `2` for rejected input or a
-runtime error. `flow inspect` exits `0` on a successful read even if a task
+runtime error. `rflow inspect` exits `0` on a successful read even if a task
 failed. An exception fails the task without accepting a value or exposing the
 raw exception text or task output in the report. Its dependents are
 `upstream_failed`; unrelated tasks can succeed. Failure does not roll back effects already made by user code.
 
 ## Inspect attempt instants and failure messages
 
-For a database of the execution engine, `flow inspect --attempts` (with
+For a database of the execution engine, `rflow inspect --attempts` (with
 `--db PATH` or `--postgres`) reads every attempt of the database's only run
 (`schema: "rustflow.engine-inspect/1"`); with several runs, name one:
-`flow inspect --run-id NAME --attempts`. Each attempt has its `epoch`,
+`rflow inspect --run-id NAME --attempts`. Each attempt has its `epoch`,
 `state`, worker, start and end instants, `failure_class` and its `report` with
 the redacted `failure_message`. The rest of this section describes the earlier
 report, which plans that use a feature the execution engine does not run yet
 keep.
 
-`flow inspect --attempts` (with `--db PATH` or `--postgres`) reads the
+`rflow inspect --attempts` (with `--db PATH` or `--postgres`) reads the
 recorded lifecycle of every attempt from a fresh SQLite format 102 store or a
 dedicated PostgreSQL database. It does not change the default report:
 
 ```sh
-flow inspect --attempts --db run.sqlite
+rflow inspect --attempts --db run.sqlite
 ```
 
 The JSON report has `version: 1`, `read_at_ms`, and `runs`, `workers` and
@@ -105,11 +105,11 @@ see [task YAML authoring](yaml-dag-details.md).
 ### Bind tasks by reference or parameter name
 
 Use a bare task name in `inputs` or `after` instead of a string. Both forms
-resolve to the same declarations in `flow plan`. An input also establishes
+resolve to the same declarations in `rflow plan`. An input also establishes
 execution ordering; `after` waits without passing a value.
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 infer_inputs = True
 
@@ -149,7 +149,7 @@ entry. `producer.output` binds the producer's result, and
 `producer.named_output("right")` binds one named output:
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec="json")
 def captured() -> list[dict]:
@@ -188,7 +188,7 @@ Choose an output codec on the producer and bind its return to a
 consumer parameter. The task bodies do not serialize data or create artifacts:
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec="json")
 def produce():
@@ -206,9 +206,9 @@ then resume from its accepted result in a new runner:
 
 ```sh
 mkdir -m 700 object-cas
-flow run objects.py --db objects.sqlite --artifact-root "$PWD/object-cas" --workers 1 --max-attempts 1
-flow resume objects.py --db objects.sqlite --artifact-root "$PWD/object-cas"
-flow inspect --db objects.sqlite
+rflow run objects.py --db objects.sqlite --artifact-root "$PWD/object-cas" --workers 1 --max-attempts 1
+rflow resume objects.py --db objects.sqlite --artifact-root "$PWD/object-cas"
+rflow inspect --db objects.sqlite
 ```
 
 The first command exits 1 because the consumer is still pending. Resume needs
@@ -240,7 +240,7 @@ and an unknown worker outcome does not permit another attempt.
 
 Managed object plans do not support generic inactive restore or
 asset/materialization declarations (`assets=` on an object plan is refused
-before any state). An unconfigured `flow run` or `flow resume` with a private
+before any state). An unconfigured `rflow run` or `rflow resume` with a private
 artifact root, on SQLite or dedicated-socket PostgreSQL (where a versioned S3
 `--object-store` can replace the root), can combine
 object-passing tasks with [`all_done` control joins](#run-a-control-join-after-a-known-failure)
@@ -269,7 +269,7 @@ Every row supplies all named leaf arguments, including keyword-only parameters.
 The leaf returns a scalar (`False` and `None` are both successes).
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec={"id": "json", "max_bytes": 65536})
 def discover():
@@ -282,10 +282,10 @@ def score(*, count):
 
 ```sh
 mkdir -m 700 objects
-flow run source.py --db keyed.sqlite --artifact-root objects --keyed-child score --max-attempts 1
-flow inspect --db keyed.sqlite
-flow resume source.py --db keyed.sqlite --artifact-root objects --keyed-child score --max-attempts 1
-flow resume source.py --db keyed.sqlite --artifact-root objects --keyed-child score
+rflow run source.py --db keyed.sqlite --artifact-root objects --keyed-child score --max-attempts 1
+rflow inspect --db keyed.sqlite
+rflow resume source.py --db keyed.sqlite --artifact-root objects --keyed-child score --max-attempts 1
+rflow resume source.py --db keyed.sqlite --artifact-root objects --keyed-child score
 ```
 
 The SDK uses `keyed_child="score"` on `run` and `resume`. Keep the original
@@ -353,7 +353,7 @@ can instead select a trusted custom codec. Each consumer
 selects one exact slot:
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(outputs={
     "label": {"id": "json", "max_bytes": 64},
@@ -372,12 +372,12 @@ def label_length(label):
 ```
 
 ```sh
-flow run dag.py --db named.sqlite --artifact-root /absolute/private/cas
-flow inspect --db named.sqlite
-flow resume dag.py --db named.sqlite --artifact-root /absolute/private/cas
+rflow run dag.py --db named.sqlite --artifact-root /absolute/private/cas
+rflow inspect --db named.sqlite
+rflow resume dag.py --db named.sqlite --artifact-root /absolute/private/cas
 ```
 
-The SDK equivalents are `flow_sdk.local.run`, `inspect`, and `resume`. The
+The SDK equivalents are `rflow.local.run`, `inspect`, and `resume`. The
 producer must return a dictionary with exactly the two declared keys. The
 per-slot `max_bytes` limits bound independently encoded objects (64 MiB total
 for the pair). A wrong key set, encoding error, or over-limit output has no

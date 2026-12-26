@@ -24,7 +24,7 @@ use {
     std::time::Instant,
 };
 
-const MODULE: &str = "flow_sdk._local_deferral_worker";
+const MODULE: &str = "rflow._local_deferral_worker";
 
 const PACKAGE_FILES: &[(&str, &[u8])] = &[
     (
@@ -33,47 +33,47 @@ const PACKAGE_FILES: &[(&str, &[u8])] = &[
     ),
     (
         "local.py",
-        include_bytes!("../../../../../python/flow_sdk/local.py"),
+        include_bytes!("../../../../../python/rflow/local.py"),
     ),
     (
         "local_config.py",
-        include_bytes!("../../../../../python/flow_sdk/local_config.py"),
+        include_bytes!("../../../../../python/rflow/local_config.py"),
     ),
     (
         "_local_cli.py",
-        include_bytes!("../../../../../python/flow_sdk/_local_cli.py"),
+        include_bytes!("../../../../../python/rflow/_local_cli.py"),
     ),
     (
         "_local_worker.py",
-        include_bytes!("../../../../../python/flow_sdk/_local_worker.py"),
+        include_bytes!("../../../../../python/rflow/_local_worker.py"),
     ),
     (
         "_local_deferral_worker.py",
-        include_bytes!("../../../../../python/flow_sdk/_local_deferral_worker.py"),
+        include_bytes!("../../../../../python/rflow/_local_deferral_worker.py"),
     ),
     (
         "_local_object.py",
-        include_bytes!("../../../../../python/flow_sdk/_local_object.py"),
+        include_bytes!("../../../../../python/rflow/_local_object.py"),
     ),
     (
         "_local_repair.py",
-        include_bytes!("../../../../../python/flow_sdk/_local_repair.py"),
+        include_bytes!("../../../../../python/rflow/_local_repair.py"),
     ),
     (
         "_protected_recovery.py",
-        include_bytes!("../../../../../python/flow_sdk/_protected_recovery.py"),
+        include_bytes!("../../../../../python/rflow/_protected_recovery.py"),
     ),
     (
         "_inbox_resolution.py",
-        include_bytes!("../../../../../python/flow_sdk/_inbox_resolution.py"),
+        include_bytes!("../../../../../python/rflow/_inbox_resolution.py"),
     ),
     (
         "_dependency.py",
-        include_bytes!("../../../../../python/flow_sdk/_dependency.py"),
+        include_bytes!("../../../../../python/rflow/_dependency.py"),
     ),
     (
         "_structure.py",
-        include_bytes!("../../../../../python/flow_sdk/_structure.py"),
+        include_bytes!("../../../../../python/rflow/_structure.py"),
     ),
 ];
 
@@ -82,7 +82,7 @@ const PACKAGE_FILES: &[(&str, &[u8])] = &[
 /// ordinary execution selects the runtime; its build bytes are not pinned.
 fn installed_package() -> Result<Option<PathBuf>> {
     let binary = std::env::current_exe().map_err(|_| Error::Child)?;
-    if !binary.ends_with("flow_sdk/_bin/flow-local") {
+    if !binary.ends_with("rflow/_bin/flow-local") {
         // Source builds use the ordinary isolated module launch.
         return Ok(None);
     }

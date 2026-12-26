@@ -12,11 +12,11 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_config, local
+from rflow import _local_config, local
 
 
 _SOURCE = textwrap.dedent('''\
-    from flow_sdk.local import task
+    from rflow.local import task
 
     @task
     def work(
@@ -40,7 +40,7 @@ _SOURCE = textwrap.dedent('''\
 _COUNT = b"RUSTFLOW_CONFIG_BATCH_SIZE"
 _TOKEN = b"RUSTFLOW_SECRET_CONFIG_TOKEN"
 _PYTHON = Path(__file__).resolve().parents[2] / "python"
-_WORKER = "flow_sdk._local_config_worker"
+_WORKER = "rflow._local_config_worker"
 _BOOTSTRAP = (
     "import runpy, sys;"
     "sys.path.insert(0, sys.argv.pop(1));"
@@ -181,7 +181,7 @@ class LocalConfigReference(unittest.TestCase):
             self.frame,
             local._encode({"version": 1, "source": _SOURCE, "task": "work", "inputs": {}}),
         ):
-            result = self.run_worker(frame, self.provision, module="flow_sdk._local_worker")
+            result = self.run_worker(frame, self.provision, module="rflow._local_worker")
             self.assertEqual(result.returncode, 2)
             self.assertEqual(result.stdout, b"")
             self.assertFalse(self.entered.exists())

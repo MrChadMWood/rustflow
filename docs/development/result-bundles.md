@@ -263,13 +263,13 @@ destination consumption. Ordinary materialization does not advance a checkpoint.
 
 ### Provisional-yield materialization (R32-S04/P07)
 
-On Linux SQLite and dedicated local PostgreSQL, `flow materialize` and
-`flow_sdk.local.materialize` accept a
+On Linux SQLite and dedicated local PostgreSQL, `rflow materialize` and
+`rflow.local.materialize` accept a
 synchronous generator task authored as
 `@task(assets=["ns:a", "ns:b"], semantic_yield="bytes_v1")`. It permits one
 no-input root with two to four required byte slots, standalone or with
 ordinary `after` followers in the existing bounded materialization DAG. An
-unmarked generator and a generator submitted through ordinary `flow run`
+unmarked generator and a generator submitted through ordinary `rflow run`
 are refused.
 
 The native caller checks the ordinary all-required batch shape
@@ -309,7 +309,7 @@ and stored bytes from a separate connection while the producer is suspended.
 The local wheel builder can still select the historical private companion
 with `--semantic-yield --offline --jobs 1`. The `.semantic.yield` wheel also
 includes the public command and adds a separate
-candidate engine and `python -IB -m flow_sdk._local_semantic_yield SOURCE
+candidate engine and `python -IB -m rflow._local_semantic_yield SOURCE
 --db FRESH_DB --artifact-root ABSOLUTE_CAS`. Use a trusted, clean venv and a
 private existing CAS directory on a supported local filesystem. The private
 launcher uses the installed sidecar and the same venv's interpreter, not a

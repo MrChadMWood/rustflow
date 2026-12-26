@@ -14,7 +14,7 @@ from ordinary_weekly_window import BINDING, RETAINED, publication_checks, scalar
 
 SOURCE = """\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def a_open():
@@ -248,7 +248,7 @@ def exercise(root, flow, env, *, baseline=False, publication=None):
             refuse(label, call("bind-window", profile, graph, status=None))
         graph.write_text(PUBLICATION_SOURCE, encoding="utf-8")
         native = subprocess.check_output(
-            [flow.with_name("python"), "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
+            [flow.with_name("python"), "-I", "-c", "from rflow.local import _NATIVE; print(_NATIVE)"],
             cwd=root, env=env, text=True,
         ).strip()
         publication_checks(

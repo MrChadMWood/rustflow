@@ -1,8 +1,8 @@
 """Verify recorded attempt instants, worker hosts and bounded failure text.
 
-An installed `flow` runs a three-task DAG on SQLite or on socket-only
+An installed `rflow` runs a three-task DAG on SQLite or on socket-only
 PostgreSQL 16.4: `up` succeeds, `mid` fails once with a classified retry and
-then definitively, and `down` never runs. `flow inspect --attempts` must show
+then definitively, and `down` never runs. `rflow inspect --attempts` must show
 coordinator instants, the configured node name and slot of every worker, the
 worker-reported body times and usage, and redacted failure messages.
 """
@@ -27,7 +27,7 @@ SECRETS = ("hunter2", "bob:pw1", "s3cr3tvalue")
 SOURCE = f"""\
 from pathlib import Path
 
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 @task
@@ -129,7 +129,7 @@ def check_lifecycle(report, before, after, eligible):
     )
     require(
         first["report"]["failure_message"]
-        == "flow_sdk.local.RetryTask: connect failed password=[REDACTED] at "
+        == "rflow.local.RetryTask: connect failed password=[REDACTED] at "
         "postgres://[REDACTED]@db/x",
         f"unexpected retry message: {first['report']['failure_message']}",
     )

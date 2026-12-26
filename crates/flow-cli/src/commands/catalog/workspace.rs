@@ -771,7 +771,7 @@ fn source_cut(s: &CatalogWorkspaceSource) -> Result<String, Error> {
 ///
 /// A worker registration that no attempt or receipt names is not exported:
 /// it is not evidence of any exported work, and registering a worker (such
-/// as the one running this export) must not change the cut. `flow workers
+/// as the one running this export) must not change the cut. `rflow workers
 /// list` shows live registrations.
 pub(super) fn select(mut sources: Vec<CatalogWorkspaceSource>) -> Result<Selection, Error> {
     sources.sort_by(|a, b| a.deployment.incarnation.cmp(&b.deployment.incarnation));
@@ -2199,7 +2199,7 @@ pub(super) fn pending(
 /// The generations of `destination` beyond `keep` (and those staged and
 /// never served), as a publish prunes them after the head moved: removed,
 /// or with `dry_run` only listed. A destination without a head has none.
-/// `flow maintenance run` prunes with it while a deployment's maintenance
+/// `rflow maintenance run` prunes with it while a deployment's maintenance
 /// is not automatic.
 #[cfg(target_os = "linux")]
 pub(super) fn prune(

@@ -24,7 +24,7 @@ class CompletionBoundaries(TrustedBuilderFixture, unittest.TestCase):
     def test_retained_stage_error_precedes_late_encoded_output_mismatch(self):
         worker = self
         worker.authoring_source('''from pathlib import Path
-from flow_sdk import DAG,task,Output,TaskContext,ABSENT
+from rflow import DAG,task,Output,TaskContext,ABSENT
 @task(outputs={'scalar':Output(),'file':Output(codec='file',optional=True)},max_bytes=1)
 def produce(*,context:TaskContext):
     Path(TASK_MARKER).open('a').write('r')

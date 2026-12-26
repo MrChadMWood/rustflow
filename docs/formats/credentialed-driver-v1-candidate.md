@@ -16,7 +16,7 @@ separately adopted [result policy](trusted-python-results-candidate.md).
 
 ## Authoring and operator authority
 
-`flow_sdk.http_version(secret_ref(...), endpoint=..., account_scope=...,
+`rflow.http_version(secret_ref(...), endpoint=..., account_scope=...,
 resource_scope=..., subject_id=...)` declares three required JSON ports: `data`,
 `check`, `metrics`. The request fields are literal metadata; credential bytes
 are not arguments. The helper emits explicit `provider_operation` implementation

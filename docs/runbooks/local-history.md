@@ -8,7 +8,7 @@ Export retained SQLite and PostgreSQL history and inspect archives. Install the 
 On Linux development wheels, the deployment owner can export native task
 outcomes to Parquet, including outcomes already accepted before enrollment.
 
-1. Retain the exact namespace and incarnation. `flow capture init
+1. Retain the exact namespace and incarnation. `rflow capture init
    /srv/rustflow/capture` reports both and creates `native.sqlite`; for an
    existing store use the identity from trusted provisioning.
    Create three separate, empty owner directories for the archive, managed
@@ -28,10 +28,10 @@ outcomes to Parquet, including outcomes already accepted before enrollment.
    }
    ```
 
-3. Run `flow history enroll /srv/rustflow/history.json`. Add the returned
+3. Run `rflow history enroll /srv/rustflow/history.json`. Add the returned
    `scope` to the same private profile. Enrollment does not take over a
    previous publication or move an already enrolled store.
-4. Run `flow history export-next /srv/rustflow/history.json --limit 256`.
+4. Run `rflow history export-next /srv/rustflow/history.json --limit 256`.
    `acknowledged` returns a committed manifest pin; the manifest pins the
    immutable Parquet file. `no_work` means this cycle found no pending
    reservation or unassigned outcomes. The limit (1–256) applies only to new
@@ -46,7 +46,7 @@ response describes that export cycle and does not settle the lost reply.
 For a batch that belongs to one run, pass its exact native run ID:
 
 ```sh
-flow history export-next /srv/rustflow/history.json --limit 64 --run "$RUN"
+rflow history export-next /srv/rustflow/history.json --limit 64 --run "$RUN"
 ```
 
 The scoped response includes `run`; `no_work` applies only to that run.
@@ -62,7 +62,7 @@ retry the scoped export. Already acknowledged batches are not repartitioned.
 
 ## Include observed lineage in a managed catalog generation
 
-Use the enrolled `flow catalog publish-managed PROFILE REQUEST`
+Use the enrolled `rflow catalog publish-managed PROFILE REQUEST`
 path with one retained native run and its selected same-run ACKed history
 batches. To include one source from the stock local OpenLineage journal, add
 an `observation` object to the owner-private generation request:
@@ -72,7 +72,7 @@ an `observation` object to the owner-private generation request:
 | `workspace` | Absolute path to the private stock observation workspace |
 | `workspace_id`, `incarnation` | Exact identities from the observation `init` receipt |
 | `catalog_intent`, `source_intent` | Retained intents from observation `catalog` and `register` |
-| `source_registration_record_id` | `record.record_id` returned by `flow observation intent` for that registration |
+| `source_registration_record_id` | `record.record_id` returned by `rflow observation intent` for that registration |
 
 The publisher verifies the selected registration in the observation journal.
 Keep the generation and expected-head rules; use a fresh generation
@@ -91,9 +91,9 @@ This selection is available on the managed path; omit
 offline for static browsing.
 
 For two local sources, register each source under a separate producer
-root, then register both in one stock `flow observation catalog WORKSPACE
+root, then register both in one stock `rflow observation catalog WORKSPACE
 CATALOG_INTENT FIRST_SOURCE SECOND_SOURCE`. Apply at least one turn for each
-source with the `flow observation step` command. Set `observation`
+source with the `rflow observation step` command. Set `observation`
 in the managed request to a two-element array of the selection objects above,
 in the registered order. The two entries share a workspace, incarnation and
 catalog intent; each retains its own source intent and registration record ID.
@@ -131,7 +131,7 @@ Save a mode-`0600` JSON object with these fields as `ordered-pass.json`:
 | `sensor_evaluation` | Original sensor admission's `evaluation` ID |
 
 ```sh
-flow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json \
+rflow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json \
   --capture-pins /srv/rustflow/ordered-pass.json
 ```
 
@@ -147,13 +147,13 @@ destination as not observed. Keep both original request files for exact retry.
 ## Inspect retained history after a catalog switch
 
 After publishing a managed SQLite catalog and its successor with
-`flow catalog publish-managed PROFILE REQUEST`, stop the workers, exporter
+`rflow catalog publish-managed PROFILE REQUEST`, stop the workers, exporter
 and publisher. Keep the enrolled profile and the `root` object from the
 **immediately previous** publication acknowledgement. Save just that object
 (`path`, `sha256`, `size`) as an owner-private JSON file (mode `0600`).
 
 ```sh
-flow history inspect-retention /srv/rustflow/history.json /srv/rustflow/previous-root.json
+rflow history inspect-retention /srv/rustflow/history.json /srv/rustflow/previous-root.json
 ```
 
 The report verifies the previous root, the current completed serving head,
@@ -179,7 +179,7 @@ With the Linux SQLite workers, exporter and catalog publisher stopped, use
 the existing enrolled history profile and an owner-private references file:
 
 ```sh
-flow history inspect-roots /srv/rustflow/history.json /srv/rustflow/references.json
+rflow history inspect-roots /srv/rustflow/history.json /srv/rustflow/references.json
 ```
 
 Use absolute paths and mode `0600`. For just the roots known to the stopped
@@ -224,7 +224,7 @@ scan, reader registration, or discovery of detached holders.
 
 ## Export outcome history from dedicated local PostgreSQL
 
-On Linux, `flow history enroll-postgres` binds one active, unlinked
+On Linux, `rflow history enroll-postgres` binds one active, unlinked
 preview deployment to one private local archive. Initialize the preview
 through the PostgreSQL task path first. Use a dedicated PostgreSQL
 16+ server with TCP disabled (`listen_addresses = ''`), `fsync` enabled,
@@ -255,8 +255,8 @@ deployment, for example:
 ```
 
 ```sh
-flow history enroll-postgres /srv/rustflow/pg-history.json
-flow history export-next-postgres /srv/rustflow/pg-history.json --limit 128
+rflow history enroll-postgres /srv/rustflow/pg-history.json
+rflow history export-next-postgres /srv/rustflow/pg-history.json --limit 128
 ```
 
 The profile selects the socket explicitly; ambient DSNs do not select the

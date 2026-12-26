@@ -714,7 +714,7 @@ impl<S: Store> Engine<S> {
     }
 
     /// Make the idle jobs of `kinds` that have work due now, so the next
-    /// claim takes them whatever their interval (`flow maintenance run`).
+    /// claim takes them whatever their interval (`rflow maintenance run`).
     /// A leased job, a kind without a step, a kind with nothing to do and
     /// a job already due are left as they are. Returns the kinds made due.
     pub fn due_now(&mut self, kinds: &[MaintenanceKind]) -> Result<Vec<MaintenanceKind>> {
@@ -766,7 +766,7 @@ impl<S: Store> Engine<S> {
     /// What every step of `kind` (`workers.reap`, `retention.runs` or
     /// `retention.values`) would remove now, from the job's cursor until
     /// it has nothing left, without writing anything: each step is applied
-    /// in one transaction that is rolled back (`flow maintenance run
+    /// in one transaction that is rolled back (`rflow maintenance run
     /// --dry-run`). Every guard of the real steps holds, the schema's
     /// delete guards included. `None` for a kind whose step is done
     /// outside the store. The second value is true when the rehearsal

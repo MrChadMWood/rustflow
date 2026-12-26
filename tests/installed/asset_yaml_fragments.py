@@ -130,7 +130,7 @@ def check_installed(flow, root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, nargs="?")
-    parser.add_argument("--flow", type=Path, help="reuse an already installed flow executable")
+    parser.add_argument("--flow", type=Path, help="reuse an already installed rflow executable")
     args = parser.parse_args()
     if (args.wheel is None) == (args.flow is None):
         parser.error("provide exactly one wheel or --flow")

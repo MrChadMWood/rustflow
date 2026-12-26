@@ -89,7 +89,7 @@ The SQLite open check compares the schema with a fresh format-102 install.
 
 ## Worker report
 
-The plain local worker (`python -I -m flow_sdk._local_worker`) can append one
+The plain local worker (`python -I -m rflow._local_worker`) can append one
 line after its compact reply object: `\n` followed by a JSON object. The
 object has `started_at_ms` and `finished_at_ms`, optional `cpu_ms` and
 `peak_rss_bytes`, and an optional `error: {"type", "message"}`.
@@ -121,7 +121,7 @@ the attempt.
 worker sends only the class and `str(exc)`: no traceback, source text, path,
 stdout, stderr or payload. Plans, receipts, result bundles, retry and deferral
 records and every other table carry no exception text. Readers project the
-stored message unchanged, as `flow inspect --attempts` and the workspace
+stored message unchanged, as `rflow inspect --attempts` and the workspace
 catalog read do.
 
 Installed lanes check both sides with `tests/installed/failure_retention.py`.
@@ -168,7 +168,7 @@ WorkerRecord, AttemptLifecycle}`. A run summary is derived per `(run, revision)`
 invocation and attempt counts, `created_at_ms` (first submission),
 `started_at_ms` (first claim), `last_ended_at_ms` and live attempts.
 
-`flow inspect --attempts` (`flow-local inspect-attempts`) writes `version`,
+`rflow inspect --attempts` (`flow-local inspect-attempts`) writes `version`,
 `clock`, `read_at_ms`, `runs` (with `finished_at_ms` set once no attempt is
 live and every task is terminal or blocked by an unsuccessful predecessor),
 `workers` and `attempts` as JSON.

@@ -248,7 +248,7 @@ pub struct OutputMeta {
 }
 
 /// The leading tags of the default value registry's binary encodings
-/// (`flow_sdk._values`) and the format each names. A default value without
+/// (`rflow._values`) and the format each names. A default value without
 /// one is `value/1` JSON text.
 pub const VALUE_FORMATS: [(&[u8], &str); 2] = [
     (b"\0rustflow:arrow/1\0", "arrow/1"),

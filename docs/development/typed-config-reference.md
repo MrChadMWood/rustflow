@@ -11,7 +11,7 @@ Python task using the existing one-request worker, scalar executor and native
 SQLite acceptance.
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def work(
@@ -24,7 +24,7 @@ def work(
     return batch_size > 0
 ```
 
-The private producer `flow_sdk._local_config._encode_plan(source)` checks the
+The private producer `rflow._local_config._encode_plan(source)` checks the
 one-task module without executing it or reading environment values. It emits
 one bounded JSON frame on the existing worker framing:
 
@@ -35,7 +35,7 @@ one bounded JSON frame on the existing worker framing:
 }}
 ```
 
-The fixed entry, `flow_sdk._local_config_worker`, independently lowers that
+The fixed entry, `rflow._local_config_worker`, independently lowers that
 source and checks the task and both reference descriptors before reading
 provisioning. It only reads the two fixed worker-environment names through
 this binding, not a caller-selected environment key. Neither value belongs in
@@ -73,7 +73,7 @@ Before launch, the adapter compares the native admission's invocation, fence
 invocation and empty predecessor set to the bound plan; it sends the retained
 bytes, not the offered bytes or a reconstruction from live source.
 
-The private launcher selects `flow_sdk._local_config_worker` and an
+The private launcher selects `rflow._local_config_worker` and an
 independently chosen absolute Python path with a trusted SDK. The test stages
 the checkout SDK into an offline venv built with `/usr/bin/python3.14`. The
 launcher clears the environment and supplies only the two named values to

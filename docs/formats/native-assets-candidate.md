@@ -19,12 +19,12 @@ All commands require an explicit prepared candidate profile. Inputs are finite
 JSON files; outputs use the standard command-result envelope with `--json`.
 
 ```sh
-flow asset seal key-input.json --profile PROFILE --candidate-profile --json
-flow asset register key-record.json --workspace WORKSPACE --intent command:r128:00000000000000000000000000000100 --profile PROFILE --candidate-profile --json
-flow asset materialize materialize-input.json --workspace WORKSPACE --intent command:r128:00000000000000000000000000000101 --profile PROFILE --candidate-profile --json
-flow asset inspect RECORD_ID --workspace WORKSPACE --profile PROFILE --candidate-profile --json
-flow asset resolve BINDING_ID --workspace WORKSPACE --profile PROFILE --candidate-profile --json
-flow asset list --limit 20 --workspace WORKSPACE --profile PROFILE --candidate-profile --json
+rflow asset seal key-input.json --profile PROFILE --candidate-profile --json
+rflow asset register key-record.json --workspace WORKSPACE --intent command:r128:00000000000000000000000000000100 --profile PROFILE --candidate-profile --json
+rflow asset materialize materialize-input.json --workspace WORKSPACE --intent command:r128:00000000000000000000000000000101 --profile PROFILE --candidate-profile --json
+rflow asset inspect RECORD_ID --workspace WORKSPACE --profile PROFILE --candidate-profile --json
+rflow asset resolve BINDING_ID --workspace WORKSPACE --profile PROFILE --candidate-profile --json
+rflow asset list --limit 20 --workspace WORKSPACE --profile PROFILE --candidate-profile --json
 ```
 
 `key-input.json`:

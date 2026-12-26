@@ -182,7 +182,7 @@ fn exact_definition_worker_and_original_receipt() {
         .claim(&entry.invocation.id, &worker, child::LEASE_MS)
         .unwrap()
         .unwrap();
-    let code = root.join("worker/lib/python3.14/site-packages/flow_sdk/_local_worker.py");
+    let code = root.join("worker/lib/python3.14/site-packages/rflow/_local_worker.py");
     let checked_code = fs::read(&code).unwrap();
     fs::write(&code, [&checked_code[..], b"\n# replaced\n"].concat()).unwrap();
     assert!(matches!(

@@ -17,7 +17,7 @@ unit or discovered through asset-only declarations. A one-off explicit DAG can
 still decorate its terminal task with `asset`; no new scheduler is needed.
 
 ```python
-from flow_sdk import AssetKey, asset, graph_asset, task
+from rflow import AssetKey, asset, graph_asset, task
 
 @task
 def read(seed):
@@ -36,12 +36,12 @@ def report(value):
     return value + 1
 ```
 
-Run this through ordinary `flow run SOURCE ... --trust-project --intent NEW_ID`.
+Run this through ordinary `rflow run SOURCE ... --trust-project --intent NEW_ID`.
 Asset-only discovery expands it into `product/read`, `product/clean` and `report`.
 The factory itself is never a worker or synthetic completed task. The returned
 output's real codec, optionality, resources and complete sibling-output contract
 remain authoritative, including managed files. Capture the declared logical
-key through the existing `flow asset capture` request; source-free inspect and
+key through the existing `rflow asset capture` request; source-free inspect and
 materialization dependency inspection use the same native records as task assets.
 
 In a prepared project, the passive YAML equivalent invokes the same factory:

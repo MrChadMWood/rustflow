@@ -8,7 +8,7 @@
 # Inspect recorded consumers of a materialization
 
 ```sh
-flow asset impact MATERIALIZATION_ID --workspace workspace \
+rflow asset impact MATERIALIZATION_ID --workspace workspace \
   --profile profiles/candidates/builder-linux.json --candidate-profile --json
 ```
 

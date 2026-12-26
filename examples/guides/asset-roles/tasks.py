@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from flow_sdk.local import AssetView, Uses
+from rflow.local import AssetView, Uses
 
 
 def count_keys(source: Annotated[AssetView, Uses(match="key")]) -> int:

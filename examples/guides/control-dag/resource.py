@@ -1,7 +1,7 @@
 from contextlib import closing
 from io import StringIO
 
-from flow_sdk.local import resource, task
+from rflow.local import resource, task
 
 
 @resource

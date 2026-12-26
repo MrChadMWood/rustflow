@@ -1197,7 +1197,7 @@ class Task(Generic[_P, _R]):
                 parameter.kind is inspect.Parameter.KEYWORD_ONLY
                 and parameter.default is inspect.Parameter.empty
                 and parameter.annotation
-                in (TaskContext, "TaskContext", "flow_sdk.TaskContext"),
+                in (TaskContext, "TaskContext", "rflow.TaskContext"),
                 _CALLABLE,
             )
             self.signature = self.signature.replace(

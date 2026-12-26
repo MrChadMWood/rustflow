@@ -62,7 +62,7 @@ def check_installed(flow, cwd):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--flow", required=True, type=Path, help="installed flow executable")
+    parser.add_argument("--flow", required=True, type=Path, help="installed rflow executable")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="ordinary-yaml-fragments-") as work:
         check_installed(args.flow.absolute(), Path(work))

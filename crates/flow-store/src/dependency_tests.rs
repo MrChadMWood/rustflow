@@ -1919,32 +1919,36 @@ def down(payload): return payload + 22
                 },
                 |observed| observed["abi"].as_str().unwrap(),
             );
-        let bootstrap = include_bytes!("../../../python/rustflow_worker/bootstrap.py");
+        let bootstrap = include_bytes!("../../../python/rflow/_worker/bootstrap.py");
         let executor = [
-            include_bytes!("../../../python/rustflow_worker/values.py").as_slice(),
+            include_bytes!("../../../python/rflow/_worker/values.py").as_slice(),
             b"\n",
-            include_bytes!("../../../python/rustflow_worker/task.py").as_slice(),
+            include_bytes!("../../../python/rflow/_worker/task.py").as_slice(),
         ]
         .concat();
         let sdk = b"native fixture SDK observation";
         let mut environment_payload = object!({"interpreter_identity":interpreter,"interpreter_digest":interpreter_digest,"abi":abi,"platform_profile_id":p.profile_id,
-            "dependency_files":[{"path":"builtin:flow_sdk/bundle-v1","digest":identity::blob_digest(sdk),"size_bytes":sdk.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
-            {"path":"builtin:rustflow_worker/bootstrap.py","digest":identity::blob_digest(bootstrap),"size_bytes":bootstrap.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
-            {"path":"builtin:rustflow_worker/task.py","digest":identity::blob_digest(&executor),"size_bytes":executor.len().to_string(),"role":"TRUSTED_TASK_EXECUTOR"}],
+            "dependency_files":[{"path":"builtin:rflow/bundle-v1","digest":identity::blob_digest(sdk),"size_bytes":sdk.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
+            {"path":"builtin:rflow/_worker/bootstrap.py","digest":identity::blob_digest(bootstrap),"size_bytes":bootstrap.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
+            {"path":"builtin:rflow/_worker/task.py","digest":identity::blob_digest(&executor),"size_bytes":executor.len().to_string(),"role":"TRUSTED_TASK_EXECUTOR"}],
             "editable_source_ids":[],"relevant_context_fields":[],"preparation":{"tag":"map","entries":{}},"closure_status":"OPAQUE_NONCACHEABLE"});
         if native_mapped {
-            let authoring = include_bytes!("../../../python/flow_sdk/authoring.py");
+            let authoring = include_bytes!("../../../python/rflow/authoring.py");
             environment_payload["dependency_files"].as_array_mut().unwrap().push(
-                object!({"path":"builtin:flow_sdk/authoring.py","digest":identity::blob_digest(authoring),
+                object!({"path":"builtin:rflow/authoring.py","digest":identity::blob_digest(authoring),
                     "size_bytes":authoring.len().to_string(),"role":"TRUSTED_BOOTSTRAP"}));
         }
         if let Some(observed) = &backfill_runtime {
             environment_payload["dependency_files"].as_array_mut().unwrap().push(
                 object!({"path":"builtin:private-backfill/checkout-sdk","digest":observed["sdk"],
                     "size_bytes":observed["sdk_bytes"],"role":"TRUSTED_BOOTSTRAP"}));
-            environment_payload["dependency_files"].as_array_mut().unwrap().push(
-                object!({"path":"builtin:rustflow_worker/framing.py","digest":observed["framing"],
-                    "size_bytes":observed["framing_bytes"],"role":"TRUSTED_BOOTSTRAP"}));
+            environment_payload["dependency_files"]
+                .as_array_mut()
+                .unwrap()
+                .push(
+                    object!({"path":"builtin:rflow/_worker/framing.py","digest":observed["framing"],
+                    "size_bytes":observed["framing_bytes"],"role":"TRUSTED_BOOTSTRAP"}),
+                );
         }
         let environment = record("environment", environment_payload, &p);
         store

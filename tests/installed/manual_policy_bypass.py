@@ -4,7 +4,7 @@ One exact wheel, installed offline into a fresh environment, exercises the
 public once-only (manual recovery) policy on an ordinary SQLite DAG. The
 held task declares ``once={"asset": ..., "partition": ...}`` and a
 ``retry`` policy. After its body acts and its worker is lost, that one
-durable hold is inspectable through ``flow recovery``. Resume after the retry
+durable hold is inspectable through ``rflow recovery``. Resume after the retry
 delay (CLI, SDK and concurrent processes), every selected rerun that includes
 or expands through a once task, a new run on the same database and edited or
 removed declarations are refused or return the original hold, without another
@@ -35,7 +35,7 @@ DAG = f"""\
 import os
 from pathlib import Path
 
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 def record(name):
@@ -76,7 +76,7 @@ RESOLVE_DAG = """\
 import os
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):
@@ -124,22 +124,22 @@ RESOLVE_SDK = """\
 import json
 import sys
 
-import flow_sdk
+import rflow
 
 operation, flow, db, *rest = sys.argv[1:]
 try:
     if operation == "reconcile":
         namespace, incarnation, run, revision, task, attempt, generation, value, actor, reason = rest
-        print(json.dumps(flow_sdk.reconcile_once(
+        print(json.dumps(rflow.reconcile_once(
             db, namespace=namespace, incarnation=incarnation, run=run, revision=revision,
             task=task, attempt=attempt, hold_generation=int(generation), value=json.loads(value),
             actor=actor, reason=reason, native_executable=flow,
         )))
     elif operation == "history":
-        print(json.dumps(flow_sdk.once_reconciliation_history(db, *rest, native_executable=flow)))
+        print(json.dumps(rflow.once_reconciliation_history(db, *rest, native_executable=flow)))
     else:
-        print(json.dumps(flow_sdk.repeat_once_history(db, *rest, native_executable=flow)))
-except flow_sdk.NativeCommandError as error:
+        print(json.dumps(rflow.repeat_once_history(db, *rest, native_executable=flow)))
+except rflow.NativeCommandError as error:
     print(json.dumps({"code": str(error)}))
     sys.exit(2)
 """
@@ -147,7 +147,7 @@ except flow_sdk.NativeCommandError as error:
 FLAKY = f"""\
 from pathlib import Path
 
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 @task(retry={{"delay_ms": {RETRY_DELAY_MS}}}, once={{"asset": "warehouse:audit"}})
@@ -161,7 +161,7 @@ SDK = """\
 import json
 import sys
 
-from flow_sdk.local import LocalCommandError, LocalRunIncomplete, rerun, resume
+from rflow.local import LocalCommandError, LocalRunIncomplete, rerun, resume
 
 operation, source, db, *rest = sys.argv[1:]
 try:

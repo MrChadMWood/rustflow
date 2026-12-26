@@ -43,7 +43,7 @@ UNSUPPORTED = "TRIGGER_RULE_REQUEST_SCOPE"
 SDK = """\
 import json
 import sys
-from flow_sdk import local
+from rflow import local
 
 options = {"max_attempts": int(sys.argv[3])} if len(sys.argv) > 3 else {}
 try:
@@ -58,7 +58,7 @@ DAG = f'''\
 """{SOURCE_SENTINEL}"""
 import os
 from pathlib import Path
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 def record(name):
@@ -501,7 +501,7 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
 def bare_functions(dag):
     return "".join(
         line for line in dag.splitlines(keepends=True) if not line.startswith("@task")
-    ).replace("from flow_sdk.local import RetryTask, task", "from flow_sdk.local import RetryTask")
+    ).replace("from rflow.local import RetryTask, task", "from rflow.local import RetryTask")
 
 
 def check_postgres_refused(journey, db, invoke, source, snapshot):
@@ -525,7 +525,7 @@ def check_postgres_refused(journey, db, invoke, source, snapshot):
 
 
 def check_postgres_restore(journey, db, invoke, snapshot):
-    """The older recovery verbs run `flow restore` on the settled engine
+    """The older recovery verbs run `rflow restore` on the settled engine
     deployment: the all_done graph is restored like any other settled cut."""
     def recovery(verb, *args):
         report = json.loads(invoke(f"recovery-{verb} of a PostgreSQL all_done graph",

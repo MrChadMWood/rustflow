@@ -19,7 +19,7 @@ from os import getcwd
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):
@@ -126,7 +126,7 @@ SDK_RESUME = """\
 import json
 import sys
 from pathlib import Path
-from flow_sdk import local
+from rflow import local
 
 if sys.prefix == sys.base_prefix or not Path(local.__file__).resolve().is_relative_to(sys.prefix):
     raise RuntimeError("SDK did not import from the acceptance venv")
@@ -229,7 +229,7 @@ def check_resume(root, flow, storage, env, invoke, snapshot, *, route):
     if route != "python":
         unadorned = "\n".join(
             line for line in DAG.splitlines()
-            if not line.startswith(("@task", "from flow_sdk.local import task"))
+            if not line.startswith(("@task", "from rflow.local import task"))
         )
         original = ("# Implémentation\r\n" + unadorned.replace("\n", "\r\n")).encode()
         manifest_bytes = YAML.rstrip("\n").replace("\n", "\r\n").encode()

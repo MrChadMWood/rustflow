@@ -2,12 +2,12 @@
 
 A project is a directory with one `rflow_project.yml` at its root. This page
 is the reference for that file, its configuration fragments and the document
-`flow project show --json` prints. For a walk-through, see
+`rflow project show --json` prints. For a walk-through, see
 [Lay out a project](../runbooks/projects.md).
 
-`flow project show` and `flow project flows` read the project offline. They
+`rflow project show` and `rflow project flows` read the project offline. They
 open no backend, and they do not import or run any flow file. The settings
-are read and shown here; `flow project plan` and `flow project apply` store
+are read and shown here; `rflow project plan` and `rflow project apply` store
 them in a deployment ([plan file](project-plan.md)).
 
 ## The file
@@ -74,7 +74,7 @@ absent, the output carries the warning `TARGETS_FILE_MISSING`.
 
 A flow is found under a `flow-paths` directory without being listed:
 
-- a `*.py` file whose tasks the static planner reads, as `flow plan` does.
+- a `*.py` file whose tasks the static planner reads, as `rflow plan` does.
   Its name is the path below the flow directory with dots:
   `flows/etl/orders.py` is `etl.orders`. A Python file with no `@task` is a
   helper module and is skipped. A file that fails to plan is refused with its
@@ -148,7 +148,7 @@ settings.
 derived from whether a destination of that kind is declared, and the source
 is that destination's line.
 
-Applied with `flow project apply`, `retention.runs` removes finished runs
+Applied with `rflow project apply`, `retention.runs` removes finished runs
 (see [the retention runbook](../runbooks/retention.md)). Only rules set in
 the file count, and a run stays while any of `keep-for`, `keep-last` (per
 registered flow) or, for a failed run, `failed.keep-for` keeps it; a run no
@@ -157,7 +157,7 @@ run leaves a small tombstone. `maintenance.max-items` bounds the rows one
 maintenance step deletes (at most 256). With a `history` destination a run
 is removed only once the `history.export` job has archived it, and its
 tombstone names the archive batch; while a `retention.runs` rule is set and
-history export is off, `flow project show` and the plan carry the warning
+history export is off, `rflow project show` and the plan carry the warning
 `HISTORY_NOT_ARCHIVED`.
 
 `retention.values` lets the values of finished runs go while their runs,
@@ -180,13 +180,13 @@ shown but not yet enforced.
 switch, `class` for failure text, or a shorter `lineage.events` list. A flow's
 entry in the output lists the overrides that apply to it.
 
-Applied with `flow project apply`, workers read `generate.failure-text.store`,
+Applied with `rflow project apply`, workers read `generate.failure-text.store`,
 `generate.attempt-report.resources` and `generate.observed-schema` when they claim a task, with the
 overrides of the run's flow: `class` keeps a failed attempt's exception class
 (`ValueError`) and none of its message, and `false` keeps none of the times,
 CPU time and peak memory the worker measures; `observed-schema: false`
 records no schema of the values the worker encodes. An override only ever reduces
-what the deployment keeps. `flow inspect --run-id R --attempts` shows, per
+what the deployment keeps. `rflow inspect --run-id R --attempts` shows, per
 attempt, the settings it ran under (`generate`) and the project generation
 they came from. `catalog.contracts`, `source-in-exports`
 and `lineage.include-maintenance`, and every override of another key, are
@@ -209,9 +209,9 @@ not settings that are applied to a backend.
 | `roles` | true or false | `false` | keep the deployment's `<prefix>_read` and `<prefix>_runtime` group roles; PostgreSQL only |
 | `role-prefix` | lower-case identifier | `derived` | the group roles' name prefix; derived: the PostgreSQL schema |
 
-No target applies the project on its own: `flow run --target T` refuses a
+No target applies the project on its own: `rflow run --target T` refuses a
 target that has not applied the project as it is (`PROJECT_NOT_APPLIED`)
-until `flow project apply` does, or until a run passes `--apply`. See
+until `rflow project apply` does, or until a run passes `--apply`. See
 [Lay out a project](../runbooks/projects.md#runs-need-an-applied-project).
 
 `auto-maintenance` decides whether the deployment's workers run, on their
@@ -225,10 +225,10 @@ emission run either way. A `{profile: NAME}` target shows `null` and takes
 the default of the backend it names. See
 [Clean up a local deployment](../runbooks/retention.md#clean-up-a-local-deployment).
 
-`roles: true` makes the commands that run as the schema owner (`flow deploy
-init`, `flow restore activate`) create and grant two group roles, and
-`flow deploy check` and `flow project plan` report them when they are
-missing or out of date; `flow deploy grants --target T --apply` applies them
+`roles: true` makes the commands that run as the schema owner (`rflow deploy
+init`, `rflow restore activate`) create and grant two group roles, and
+`rflow deploy check` and `rflow project plan` report them when they are
+missing or out of date; `rflow deploy grants --target T --apply` applies them
 to an existing deployment. A SQLite target warns (`ROLES_IGNORED`) and
 ignores the setting. A `{profile: NAME}` target takes `roles` and
 `role_prefix` from its backend profile and refuses them here. See the
@@ -247,7 +247,7 @@ are written.
 
 A `catalog`, `lineage` or `history` destination is a local directory: a
 relative `location` is resolved against the project root, and a URL is
-refused. `flow project apply` stores each destination's `kind` and
+refused. `rflow project apply` stores each destination's `kind` and
 `location`, and a catalog, lineage or history destination's absolute
 `directory`, which the `catalog.export`, `lineage.emit` or `history.export`
 maintenance job writes to (see
@@ -297,7 +297,7 @@ setting both is refused.
 | `max-active-runs` | positive integer | `null` | most runs of the flow active at once; unlimited when unset |
 | `on-limit` | `wait` or `skip` | `"wait"` | a new run at max-active-runs: `wait` for an earlier run to finish, or `skip` and start nothing |
 
-By default a flow may have any number of runs at once: each `flow run
+By default a flow may have any number of runs at once: each `rflow run
 --target T FLOW` starts one. `max-active-runs` limits the runs of the flow
 that are active (unfinished, including held, deferred and waiting runs);
 `on-limit` applies only with it, and is refused alone. Applied with `flow
@@ -324,7 +324,7 @@ the YAML producer field); otherwise the source is `builtin`.
 
 ## Output: `rflow.project/1`
 
-`flow project show --json` prints one JSON object with sorted keys. The same
+`rflow project show --json` prints one JSON object with sorted keys. The same
 project gives the same bytes on every run.
 
 ```json
@@ -362,5 +362,5 @@ project gives the same bytes on every run.
   overrides that apply, when any do.
 - `warnings`: `{code, ...}` objects.
 
-`flow project flows --json` prints `rflow.project-flows/1`:
+`rflow project flows --json` prints `rflow.project-flows/1`:
 `{"schema", "project", "flows": [{"name", "kind", "file", "implementation"?, "tasks": [NAME, ...]}]}`.

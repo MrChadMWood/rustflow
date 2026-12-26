@@ -17,7 +17,7 @@ from store_fixtures import database
 
 CYCLE_MODULE = """import time
 time.sleep(0.2)
-from flow_sdk import task,graph_asset,AssetKey
+from rflow import task,graph_asset,AssetKey
 @task
 def step(value): raise RuntimeError('task must not execute')
 @graph_asset(key=AssetKey('demo',['left']))
@@ -41,7 +41,7 @@ producers:
     assets:
       result: {namespace: demo, path: [right]}
 """
-CORRECTED = """from flow_sdk import DAG,task
+CORRECTED = """from rflow import DAG,task
 @task
 def source(): return 7
 @task
@@ -213,7 +213,7 @@ class BuilderRejectionRecovery(unittest.TestCase):
         self.prepared = False
         self.source = self.root / "ordinary.py"
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
         )
         ordinary = self.call(
             "compile" if compile_only else "run",
@@ -242,7 +242,7 @@ class BuilderRejectionRecovery(unittest.TestCase):
             f"from pathlib import Path\nmarker=Path({str(self.marker)!r})\nmarker.write_text(str(int(marker.read_text())+1 if marker.exists() else 1))\n"
             + """import time
 time.sleep(0.2)
-from flow_sdk import DAG,task
+from rflow import DAG,task
 @task(task_id='same')
 def source(): raise RuntimeError('must not execute')
 with DAG('duplicate') as workflow:
@@ -257,7 +257,7 @@ with DAG('duplicate') as workflow:
             f"from pathlib import Path\nmarker=Path({str(self.marker)!r})\nmarker.write_text(str(int(marker.read_text())+1 if marker.exists() else 1))\n"
             + """import time
 time.sleep(0.2)
-from flow_sdk import task
+from rflow import task
 def factory():
     @task
     def local(): return 7
@@ -271,7 +271,7 @@ factory()
         return (
             f"from pathlib import Path\nmarker=Path({str(self.marker)!r})\nmarker.write_text(str(int(marker.read_text())+1 if marker.exists() else 1))\n"
             + prefix
-            + "import time\ntime.sleep(0.2)\nfrom flow_sdk import DAG,task\n@task\ndef unit(): raise RuntimeError('no task execution')\nwith DAG('oversized') as workflow:\n    for _ in range("
+            + "import time\ntime.sleep(0.2)\nfrom rflow import DAG,task\n@task\ndef unit(): raise RuntimeError('no task execution')\nwith DAG('oversized') as workflow:\n    for _ in range("
             + str(count)
             + "): unit()\n"
         )
@@ -421,7 +421,7 @@ channel.close()
 """
         self.source.write_text(
             prefix
-            + """from flow_sdk import DAG,task
+            + """from rflow import DAG,task
 @task
 def node(): return 1
 with DAG('cycle') as workflow:
@@ -531,7 +531,7 @@ with DAG('cycle') as workflow:
             + """import atexit,os,time
 atexit.register(lambda:os._exit(17))
 time.sleep(0.2)
-from flow_sdk import DAG,task
+from rflow import DAG,task
 @task
 def node(): return 1
 with DAG('cycle') as workflow:

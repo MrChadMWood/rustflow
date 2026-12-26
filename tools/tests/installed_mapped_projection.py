@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import local
+from rflow import local
 
 
 def digest(data):
@@ -64,7 +64,7 @@ class InstalledMappedProjection(unittest.TestCase):
             reference_path.write_text(json.dumps(reference | changed), encoding="utf-8")
             reference_path.chmod(0o600)
 
-        command = [sys.executable, "-IB", "-m", "flow_sdk._local_cli", "mapped"]
+        command = [sys.executable, "-IB", "-m", "rflow._local_cli", "mapped"]
 
         def call(verb, *args, stdout=subprocess.PIPE):
             return subprocess.run(

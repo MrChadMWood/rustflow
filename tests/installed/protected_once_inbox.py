@@ -1,15 +1,15 @@
 """Retained once-only admission through the stock SQLite sealed-JSON append inbox.
 
 Covers the installed part of R32-P29, R32-P30, R32-P31 and R32-W19 on Linux
-SQLite. Each delivery is the public `flow capture append-inbox-record` command,
-and a lost delivery is held through `flow capture append-inbox-recover`;
+SQLite. Each delivery is the public `rflow capture append-inbox-record` command,
+and a lost delivery is held through `rflow capture append-inbox-recover`;
 the append-once-per-materialization policy derives the protected operation from
 the destination scope and the exact accepted materialization. Native state is
 read only, through a separate read-only SQLite connection.
 
 It then settles held deliveries with the installed operator resolution
-(`flow recovery serve-inbox-once` / `reconcile-inbox`, `serve-seal-once` /
-`seal-non-start`, and the matching `flow_sdk` calls): a SIGKILLed delivery
+(`rflow recovery serve-inbox-once` / `reconcile-inbox`, `serve-seal-once` /
+`seal-non-start`, and the matching `rflow` calls): a SIGKILLed delivery
 whose inbox application committed reconciles to its original receipt, after
 which distinct work is admitted on that scope and repeats stay refused.
 """
@@ -114,17 +114,17 @@ def journey(root, flow, env):
             envelope = json.loads(result.stdout) if result.stdout else {}
             require(result.returncode != 0
                     and (envelope.get("error") or {}).get("code") == refused,
-                    f"flow recovery {args[0]} was not refused with {refused}: {result.stdout!r}")
+                    f"rflow recovery {args[0]} was not refused with {refused}: {result.stdout!r}")
             return None
         require(result.returncode == 0 and not result.stderr,
-                f"flow recovery {args[0]} failed: {result.stdout!r} {result.stderr!r}")
+                f"rflow recovery {args[0]} failed: {result.stdout!r} {result.stderr!r}")
         envelope = json.loads(result.stdout)
-        require(envelope["operation_status"] == "OK", f"flow recovery {args[0]}: {envelope}")
+        require(envelope["operation_status"] == "OK", f"rflow recovery {args[0]}: {envelope}")
         return envelope["data"]
 
     # Public hold discovery works on a store without holds.
     require(recovery("list", native_db, "--limit", "8") == {"holds": [], "scanned": 0, "next": None},
-            "flow recovery list did not report an empty page")
+            "rflow recovery list did not report an empty page")
 
     cursor = None
     revision = 0
@@ -203,7 +203,7 @@ def journey(root, flow, env):
     # destination write blocked so the attempt is admitted but unresolved, then
     # SIGKILL its process group. After the lease expires, the public
     # `append-inbox-recover` converts the original attempt to its durable
-    # PriorDispatchUnresolved hold, which `flow recovery` can inspect and list.
+    # PriorDispatchUnresolved hold, which `rflow recovery` can inspect and list.
     held = Inbox(capture, "held")
     before = attempts()
     blocker = sqlite3.connect(held.destination, isolation_level=None, timeout=0)
@@ -336,10 +336,10 @@ def journey(root, flow, env):
             and summary["reason"] == {"kind": "prior_dispatch_unresolved"}
             and inspected["record"]["scopes"] == [
                 {"kind": "resource", "name": held.binding["target_incarnation"]}],
-            f"flow recovery hold did not report the PriorDispatchUnresolved hold: {inspected}")
+            f"rflow recovery hold did not report the PriorDispatchUnresolved hold: {inspected}")
     listed = recovery("list", native_db, "--limit", "64")
     require([entry for entry in listed["holds"] if entry["invocation"]["revision"] == original[0]]
-            == [summary], f"flow recovery list did not list the hold exactly once: {listed}")
+            == [summary], f"rflow recovery list did not list the hold exactly once: {listed}")
     lost_state = held_state
     refuse_held("after recovery")
     require(held.recover(*b3) == hold, "a refused request changed the recovered hold")
@@ -406,7 +406,7 @@ def resolve_held(root, flow, env, capture, deployment, native_db, recovery, atte
         invocation = held_report["invocation"]
         script = """
 import json, sys
-from flow_sdk import (DispatchSealUnknown, InboxHoldSelector, NativeCommandError,
+from rflow import (DispatchSealUnknown, InboxHoldSelector, NativeCommandError,
                       ReconciliationUnknown, inbox_reconciliation_history, dispatch_seal_history,
                       reconcile_inbox, seal_non_start)
 call, history, flow, socket, uid, db, *keys, generation = sys.argv[1:]
@@ -499,7 +499,7 @@ print(json.dumps({"outcome": outcome,
             f"SDK reconciliation did not settle the original attempt: {result}")
     read = recovery("reconciliation", native_db, *ids(applied_hold))
     require(read == {"invocation": applied_hold["invocation"], "found": True, "record": audit},
-            f"flow recovery reconciliation did not read the SDK-recorded audit: {read} {audit}")
+            f"rflow recovery reconciliation did not read the SDK-recorded audit: {read} {audit}")
     receipt = applied.record(*b6)
     fence = receipt["receipt"]["completion"]["fence"]
     require(fence["attempt"] == applied_hold["hold"]["attempt"] and fence["epoch"] == 1

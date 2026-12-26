@@ -1,4 +1,4 @@
-"""A scheduled job repeats one plain `flow run`, on SQLite or PostgreSQL.
+"""A scheduled job repeats one plain `rflow run`, on SQLite or PostgreSQL.
 
 The job has no knowledge of what the previous job did. The same command
 continues the one unfinished run of its plan revision and starts a new run
@@ -42,7 +42,7 @@ from os import getcwd, getpid
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def gated(name):
@@ -81,7 +81,7 @@ from os import getcwd
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -282,7 +282,7 @@ def check_concurrent(journey, postgres):
 
 def check_several(journey, postgres):
     case = Case(journey, "several", postgres)
-    (case.dir / "dag.py").write_text("from flow_sdk.local import task\n\n\n"
+    (case.dir / "dag.py").write_text("from rflow.local import task\n\n\n"
                                      "@task\ndef one():\n    return 1\n", encoding="utf-8")
     first, _ = case.report("new run 1", "run", "dag.py", "--new-run", "--slots", "0")
     second, _ = case.report("new run 2", "run", "dag.py", "--new-run", "--slots", "0")

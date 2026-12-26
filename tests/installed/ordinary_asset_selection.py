@@ -51,7 +51,7 @@ SDK = """\
 import json
 import sys
 
-from flow_sdk.local import rerun
+from rflow.local import rerun
 
 source, parent, target = sys.argv[1:]
 postgres = parent == "--postgres"

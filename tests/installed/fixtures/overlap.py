@@ -3,7 +3,7 @@
 from pathlib import Path
 from time import monotonic, sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def rendezvous(own, peer):

@@ -1,4 +1,4 @@
-//! Ordinary `flow run` asset tasks in one fresh, unconfigured PostgreSQL
+//! Ordinary `rflow run` asset tasks in one fresh, unconfigured PostgreSQL
 //! local graph.
 //!
 //! Each asset task pins its own [`AssetOutputContract`] (required or subset

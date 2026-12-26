@@ -6,18 +6,18 @@ PostgreSQL 16.4 that accepts only hostssl + SCRAM):
     tests/postgres_shared_deployment_fixture.sh \\
         python3 -B tests/installed/shared_deployment_workers.py WHEEL
 
-From a fresh venv with the wheel installed, through the installed ``flow``:
+From a fresh venv with the wheel installed, through the installed ``rflow``:
 
-- ``flow deploy init`` creates two deployments, one per schema, in one
+- ``rflow deploy init`` creates two deployments, one per schema, in one
   database; a second init of a schema is refused; insecure profiles are
   refused before any connection;
-- two ``flow worker`` processes, each in its own working directory, join one
+- two ``rflow worker`` processes, each in its own working directory, join one
   deployment with their measured capability; the first is killed (SIGKILL)
   mid-task and the run completes on the other, which recovers the
   retry-safe task once the lease ends on the database clock;
 - a worker that is stopped (SIGSTOP) past its lease and continued later is
   fenced: its late completion or renewal is refused and changes nothing;
-- ``flow workers drain`` and ``flow worker --replace`` drain a worker: it
+- ``rflow workers drain`` and ``rflow worker --replace`` drain a worker: it
   finishes what it holds, admits nothing new and exits ``drained``; SIGTERM
   does the same;
 - a worker that reaches the database over plain TCP through the R32-F fault
@@ -48,7 +48,7 @@ SOURCE = """\
 import os
 import time
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 
 
@@ -189,7 +189,7 @@ def env_var(name):
 
 
 class Node:
-    """One `flow worker` process in its own working directory."""
+    """One `rflow worker` process in its own working directory."""
 
     # Every worker this test started: what bounds a wait that names none.
     started = []
@@ -328,7 +328,7 @@ def journey(root, wheel):
          "install", "--no-index", "--no-deps", "--quiet", wheel],
         check=True, timeout=TIMEOUT,
     )
-    flow = str(venv / "bin/flow")
+    flow = str(venv / "bin/rflow")
     profiles = root / "profiles"
     profiles.mkdir(mode=0o700)
     url = env_var("RUSTFLOW_TEST_POSTGRES_TLS_URL")

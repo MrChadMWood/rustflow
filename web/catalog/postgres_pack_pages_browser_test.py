@@ -60,7 +60,7 @@ def publish(journey, row_limits):
     # history export-engine` exports. Stage 8 ports these readers to the
     # engine; stage 3 moves the budgets facet, so it must re-seed this fixture
     # or land that port first.
-    source.write_text("from flow_sdk.local import task\n" + "".join(
+    source.write_text("from rflow.local import task\n" + "".join(
         f"@task\ndef item_{i:02d}():\n    return {i}\n" for i in range(64)
     ) + 'budgets = {"task_ms": 600000, "exchange_ms": 5000, "staging_ms": 30000}\n')
     journey.command("accept 64 ordinary tasks", [journey.flow, "run", "--postgres", source, "--workers", "2"],

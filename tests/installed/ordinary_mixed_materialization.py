@@ -31,7 +31,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from flow_sdk.local import COMPLETED_EMPTY, task
+from rflow.local import COMPLETED_EMPTY, task
 
 
 {DECLARATION}
@@ -82,7 +82,7 @@ SDK = """\
 import json
 import sys
 
-from flow_sdk.local import (
+from rflow.local import (
     LocalCommandError, LocalRunIncomplete, inspect_materialization, materialize,
 )
 
@@ -401,7 +401,7 @@ def check_journey(root, flow, python, env, pg=None):
     sdk = [python, "-I", driver]
     module = command(
         "locate installed engine",
-        [python, "-I", "-c", "from flow_sdk import local; print(local.__file__)"],
+        [python, "-I", "-c", "from rflow import local; print(local.__file__)"],
         operator,
         env,
     ).strip()

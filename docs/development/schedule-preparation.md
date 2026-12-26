@@ -298,7 +298,7 @@ commands below use the same native path for explicitly provisioned deployments.
 
 ### Private operator entry
 
-The wheel's native `flow_sdk/_bin/flow-local` member supports these private
+The wheel's native `rflow/_bin/flow-local` member supports these private
 selectors:
 
 ```text
@@ -307,7 +307,7 @@ __daily_schedule_operator resolve CONFIG
 __daily_schedule_operator inspect CONFIG EVALUATION_ID REQUEST_KEY
 ```
 
-Use the public `flow schedule` commands below for normal manual operation.
+Use the public `rflow schedule` commands below for normal manual operation.
 Both entries use the same adapter and JSON responses. The operator runs as a
 trusted deployment UID. Provision the original native database and, for wake
 or resolve, a separate mode-0700 handoff directory. The commands require an
@@ -359,7 +359,7 @@ cargo test --locked --offline -p flow-cli --test schedule_operator \
 
 ### Public manual wake handoff (Linux SQLite)
 
-`flow schedule` forwards the owner-private profile and optional exact inspection
+`rflow schedule` forwards the owner-private profile and optional exact inspection
 selector to the bundled native adapter. The database, profile and handoff are
 owned by a trusted local operator. Use an absolute profile path. An existing
 native registration and its exact catalog cut authorize the bounded route;
@@ -379,9 +379,9 @@ In use, only the trusted producer supplies `observed_utc` from its clock; the
 adapter reads that explicit inclusive cut from the profile.
 
 ```text
-flow schedule wake-once FIRST_PROFILE
-flow schedule inspect FIRST_PROFILE EVALUATION_ID schedule-tick-v1:86400
-flow schedule resolve FIRST_PROFILE
+rflow schedule wake-once FIRST_PROFILE
+rflow schedule inspect FIRST_PROFILE EVALUATION_ID schedule-tick-v1:86400
+rflow schedule resolve FIRST_PROFILE
 ```
 
 **Consumer.** On an untouched trigger, the first command accepts revision 1
@@ -473,7 +473,7 @@ exclusive wake custody for that trigger during the handoff, including against
 manual writers. This is trusted local provisioning, not a new ACL, DB lease,
 multi-host election, or an exemption from native active-incarnation checks.
 
-**Clock and durable owner seam.** Use `flow_sdk.schedule_timer` from the installed
+**Clock and durable owner seam.** Use `rflow.schedule_timer` from the installed
 wheel in the trusted owner process. Before arming an external one-shot timer,
 provision a unique mode-0700 owner directory and
 a separate fresh mode-0700 `commands_dir` under trusted absolute paths. In the
@@ -493,7 +493,7 @@ or continuity cannot be established. There is no default clock nor input from
 the timer payload; for example a Linux `timerfd` expiration is only a signal
 to call the adapter, not the clock sample. Run the handler from a fixed trusted
 environment with its owner path and clock provider configured independently of
-the notifier. The SDK invokes the designated `flow` with an empty environment
+the notifier. The SDK invokes the designated `rflow` with an empty environment
 and input from `/dev/null`. The owner takes one cut (floors to
 epoch seconds). An unhealthy or early sample does not launch, and a late
 sample durably expires the designation. Never backdate, resample a dispatched
@@ -570,7 +570,7 @@ this `wake` object in the designation's profile and the window set to
 {"expected_cursor_revision":0,"page_days":3,"after_revision":0,"evaluation_limit":2}
 ```
 
-The owner's one `flow schedule wake-once /absolute/owner/wake.json` accepts
+The owner's one `rflow schedule wake-once /absolute/owner/wake.json` accepts
 revision 1 and links exactly one request:
 
 | Local label (2026) | Decision at this cut |
@@ -582,7 +582,7 @@ revision 1 and links exactly one request:
 Discovery starts at zero and returns that request. With an empty overlap
 slot, expect `status: "admitted"`, the accepted evaluation ID in both
 `evaluation.id` and `selected.evaluation_id`, the key above, one ordinary
-invocation for `task`, and `next: null`. `flow schedule inspect` with the
+invocation for `task`, and `next: null`. `rflow schedule inspect` with the
 same profile and the exact selected pair returns the original cut
 `1796265000` and exact target pins, not a worker grant. The later fold
 instant neither opens another occurrence nor renews the deadline; a cut one
@@ -591,7 +591,7 @@ second later on an untouched trigger would record a miss instead.
 **Duplicate, reopen and uncertainty.** Do not recycle either directory or
 launch again from a spent designation, even if the response was lost, the
 handoff is empty, the CLI timed out, or a slot later opens. On reopening use
-the original profile and `flow schedule resolve /absolute/owner/wake.json`
+the original profile and `rflow schedule resolve /absolute/owner/wake.json`
 only. For the example, if the reply was lost after both commits, expect both
 `acceptance` and `admission` to be `retained`, with the same cut, exact pair
 and invocation. If only evaluation committed, its request is durable and
@@ -709,13 +709,13 @@ test "$#" -eq 1
 FLOW_LOCAL=$("$SCRATCH/venv/bin/python" -I - "$SOURCE" "$(git rev-parse 'HEAD^{tree}')" "$1" <<'PY'
 import hashlib, importlib.metadata, json, os, re, sys, zipfile
 from pathlib import Path
-from flow_sdk import schedule_timer
+from rflow import schedule_timer
 
 source, tree, wheel = sys.argv[1:]
 assert re.fullmatch(r"[0-9a-f]{40}", source)
 assert sys.prefix != sys.base_prefix
-member = "flow_sdk/_bin/flow-local"
-dist = importlib.metadata.distribution("rustflow-local-preview")
+member = "rflow/_bin/flow-local"
+dist = importlib.metadata.distribution("rflow")
 with zipfile.ZipFile(wheel) as archive:
     entries = [n for n in archive.namelist() if n.endswith(".dist-info/local-preview-source.json")]
     assert len(entries) == 1
@@ -729,12 +729,12 @@ with zipfile.ZipFile(wheel) as archive:
     installed = binary.read_bytes()
     assert hashlib.sha256(installed).hexdigest() == pin["native_sha256"]
     assert installed == archive.read(member)
-    assert Path(schedule_timer.__file__).read_bytes() == archive.read("flow_sdk/schedule_timer.py")
+    assert Path(schedule_timer.__file__).read_bytes() == archive.read("rflow/schedule_timer.py")
 print(binary)
 PY
 )
 sha256sum -- "$1" "$FLOW_LOCAL"
-FLOW="$SCRATCH/venv/bin/flow"
+FLOW="$SCRATCH/venv/bin/rflow"
 mkdir -m 700 "$SCRATCH/schedule-tmp" "$SCRATCH/public-tmp" "$SCRATCH/inspection-tmp" "$SCRATCH/ordered-tmp" "$SCRATCH/timer-tmp"
 RF_M405_INSTALLED_FLOW_LOCAL="$FLOW_LOCAL" \
   TMPDIR="$SCRATCH/schedule-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
@@ -774,7 +774,7 @@ cursor, database/WAL/journal bytes, and retained command bytes stay unchanged.
 
 The timer restart harness uses Linux `timerfd`, a controlled UTC clock port,
 and a separate owner process importing the installed SDK for each notification.
-It calls the wheel's `bin/flow` for the timer wake and every manual wake,
+It calls the wheel's `bin/rflow` for the timer wake and every manual wake,
 inspection, and resolution. Unhealthy and early observations leave the original
 designation unused.
 It verifies the missed-wake/fold history described above, that pre-dispatch

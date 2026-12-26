@@ -14,7 +14,7 @@ native capture, exact-version checks and explicit publication acceptance.
 ## Python without a hand-written task DAG
 
 ```python
-from flow_sdk import AssetKey, asset
+from rflow import AssetKey, asset
 
 @asset(key=AssetKey("demo", ["raw"]))
 def raw():
@@ -25,7 +25,7 @@ def clean(value):
     return value + 1
 ```
 
-Run this with the normal public `flow run` command, explicit project trust,
+Run this with the normal public `rflow run` command, explicit project trust,
 interpreter, workspace, profile and command intent. Ordinary prepared projects
 can import only their terminal asset; finite transitive producers are included
 once. `multi_asset(assets={port: AssetKey(...)})` binds multiple logical outputs
@@ -38,7 +38,7 @@ outputs to an explicit mixed task graph. No declaration calls a task body.
 `tasks.py`:
 
 ```python
-from flow_sdk import task
+from rflow import task
 
 @task
 def raw():
@@ -70,13 +70,13 @@ producers:
 Using the selected native executable and operational profile:
 
 ```sh
-python -m flow_sdk.prepare --yaml workflow.yaml \
+python -m rflow.prepare --yaml workflow.yaml \
   --native-executable /path/to/flow --profile /path/to/profile.json \
   --module tasks tasks.py --out workflow.rfpy
 ```
 
 Add `--candidate-profile` only when explicitly selecting a candidate profile.
-Run `workflow.rfpy` through normal `flow run ... --prepared-project` with explicit
+Run `workflow.rfpy` through normal `rflow run ... --prepared-project` with explicit
 project trust and interpreter. YAML parsing and preparation do not import the task
 implementation. Execution needs no YAML parser, source module files, installation
 or network fetch. The retained source contains the exact original YAML and its
@@ -103,7 +103,7 @@ response-byte cap. No profile cap is raised to admit a larger declaration.
 
 ## Capture an author-declared output
 
-After a successful source run, `flow asset capture request.json ... --intent ...`
+After a successful source run, `rflow asset capture request.json ... --intent ...`
 accepts this short request:
 
 ```json

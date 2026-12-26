@@ -4,9 +4,9 @@ import copy
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import DAG
-from flow_sdk import blueprint as b
-from flow_sdk.authoring import AuthoringError, _active
+from rflow import DAG
+from rflow import blueprint as b
+from rflow.authoring import AuthoringError, _active
 from test_blueprint_boundaries import value_task
 from test_blueprints import manifests
 from test_keyed_map_authoring import rows, mapped, state
@@ -187,7 +187,7 @@ class BlueprintTransactions(unittest.TestCase):
                 b._expanding.reset(token)
 
     def test_observer_install_preparation_failure_keeps_parent_and_discards_draft(self):
-        from flow_sdk._locations import CallLocations
+        from rflow._locations import CallLocations
 
         observer = CallLocations.__new__(CallLocations)
         observer.calls, observer.count = {}, 0

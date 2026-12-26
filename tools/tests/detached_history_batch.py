@@ -40,7 +40,7 @@ def journey(flow, root):
 
     source = work / "tasks.py"
     source.write_text(
-        "from flow_sdk.local import task\n"
+        "from rflow.local import task\n"
         "@task\ndef first():\n    return 37\n"
         "@task\ndef second():\n    return False\n",
         encoding="utf-8",
@@ -120,7 +120,7 @@ def journey(flow, root):
 
 if __name__ == "__main__":
     flow = Path(sys.argv[1]).resolve(strict=True)
-    assert flow.is_file() and flow.name == "flow"
+    assert flow.is_file() and flow.name == "rflow"
     with tempfile.TemporaryDirectory(prefix="rf-detached-history-") as temp:
         journey(flow, Path(temp).resolve())
     print("Detached history: exact acknowledged rows, scoped miss, and crossed, missing or damaged evidence refused.")

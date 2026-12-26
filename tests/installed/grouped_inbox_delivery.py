@@ -2,7 +2,7 @@
 
 Covers the installed SQLite part of R32-P33/W25 (regroup a previously
 admitted batch) and R32-P34/W26 (strict predecessors within a group). Every
-delivery is the public `flow capture append-inbox-record` command. Strict
+delivery is the public `rflow capture append-inbox-record` command. Strict
 per-landing delivery stays the default; `append-inbox-init --grouped` declares
 an `AtomicGroupInSourceOrder` target incarnation up front, rooted at the
 source's first accepted landing, and `append-inbox-record --grouped` names the

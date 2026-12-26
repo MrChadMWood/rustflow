@@ -1,6 +1,6 @@
 """Installed SQLite no-op merge advances confirmed consumption only (R32-W11).
 
-Runs the stock `flow backfill` campaign journey from
+Runs the stock `rflow backfill` campaign journey from
 `daily_backfill_campaign.py` against the exact wheel: its day 3 is a
 nonempty input whose rows already match the merge target. Afterwards the
 retained native state is read through a separate read-only connection:

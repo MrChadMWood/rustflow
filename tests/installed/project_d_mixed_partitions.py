@@ -1,7 +1,7 @@
 """R32-D: one installed task reads many hourly partitions and an unpartitioned
 input and publishes several daily partitions and a second asset (SQLite).
 
-The stock `flow mapped` route binds a registered, sparse time x region space
+The stock `rflow mapped` route binds a registered, sparse time x region space
 on a DYNAMIC hourly axis inside a Wednesday-start New York week (including the
 2024 fall-back fold) to one ordinary consumer. The consumer also reads one
 unpartitioned DATA input and returns five civil days of `daily:total` (Nov 3
@@ -64,7 +64,7 @@ def chosen_hours():
 
 def graph_source(selected, side):
     """One scalar root per selected hourly tuple, one whole root, and the consumer."""
-    lines = ["from pathlib import Path", "from flow_sdk.local import task", ""]
+    lines = ["from pathlib import Path", "from rflow.local import task", ""]
     for row in selected:
         lines += ["@task", f"def {row['producer']}():", f"    return {row['utc_seconds'] % 100003}", ""]
     lines += ["@task", f"def {side['producer']}():", "    return 23", ""]

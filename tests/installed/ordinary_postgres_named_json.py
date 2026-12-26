@@ -33,7 +33,7 @@ from shared_deployment_workers import FaultProxy
 SDK = """\
 import json
 import sys
-from flow_sdk.local import inspect, resume
+from rflow.local import inspect, resume
 if len(sys.argv) == 1:
     report = inspect(postgres=True)
 else:

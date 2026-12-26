@@ -5,7 +5,7 @@ import os
 import time
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(assets=["ns:a", "ns:b"], retry={"delay_ms": 300})

@@ -15,7 +15,7 @@ from test_source_cli import SourceCli
 class NativeBranches(TerminalHandlers):
     def construct_branch(self, selection="'left'", capability=True, data=False, transform=lambda source: source):
         self.construct(source=transform("""from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 def mark(name):
     with Path(TASK_MARKER).open('a') as stream:
         stream.write(name+'\\n')
@@ -223,7 +223,7 @@ producers:
     callable: tasks.join
     trigger_rule: none_failed_min_one_success
     after: [left, right]
-""", {"tasks": """from flow_sdk import task
+""", {"tasks": """from rflow import task
 @task
 def select(): return SELECTION
 @task
@@ -306,7 +306,7 @@ def join(): return 3
         self.passed = True
 
     def test_independent_selectors_cannot_claim_same_skip(self):
-        self.construct(source="""from flow_sdk import DAG, task
+        self.construct(source="""from rflow import DAG, task
 @task(branch=True)
 def first(): return []
 @task(branch=True)
@@ -329,7 +329,7 @@ with DAG('collision') as workflow:
         from test_declared_expansion import DeclaredExpansion
 
         DeclaredExpansion.enable_declared(self)
-        self.construct(source="""from flow_sdk import DAG, task, TaskContext
+        self.construct(source="""from rflow import DAG, task, TaskContext
 @task(branch=True)
 def select(): return 'rows'
 @task(codec='file', max_bytes=4096)
@@ -352,7 +352,7 @@ with DAG('mapped_branch') as workflow:
 
     def test_quiescent_unknown_selector_is_not_an_empty_decision(self):
         self.construct(source="""from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(branch=True)
 def a_select():
     Path(TASK_MARKER).write_text('once')
@@ -421,7 +421,7 @@ with DAG('unknown_branch') as workflow:
         self.assert_cold(outcome)
 
     def test_failed_other_parent_cannot_bypass_invalid_undecided_selector_at_finish(self):
-        self.construct(source="""from flow_sdk import DAG, task
+        self.construct(source="""from rflow import DAG, task
 @task
 def a_failed(): raise ValueError('production')
 @task(branch=True)
@@ -470,7 +470,7 @@ with DAG('invalid_decision') as workflow:
         self.passed = True
 
     def test_nested_selector_preserves_shared_outer_join(self):
-        self.construct(source="""from flow_sdk import DAG, task
+        self.construct(source="""from rflow import DAG, task
 @task(branch=True)
 def outer(): return ['inner', 'other']
 @task(branch=True)

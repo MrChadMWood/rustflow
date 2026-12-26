@@ -93,7 +93,7 @@ class CheckedLocalSql(unittest.TestCase):
         module = self.root / "sql_recipe.py"
         self.source = self.root / "project.rfpy"
         entry.write_text(
-            "from flow_sdk import DAG\nfrom sql_recipe import snapshot_total\n"
+            "from rflow import DAG\nfrom sql_recipe import snapshot_total\n"
             "with DAG('checked-sql') as workflow:\n"
             f"    snapshot_total({str(snapshot)!r}, {sha256!r})\n"
         )
@@ -101,7 +101,7 @@ class CheckedLocalSql(unittest.TestCase):
         self.execute(
             [sys.executable, "-I", "-S", "-B", "-c",
              "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
-             "runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+             "runpy.run_module('rflow.prepare',run_name='__main__')",
              source.ROOT / "python", "--entry", entry,
              "--module", "sql_recipe", module, "--out", self.source]
         )

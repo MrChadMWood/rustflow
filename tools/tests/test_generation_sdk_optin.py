@@ -4,8 +4,8 @@ import copy
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import DAG, TaskContext, definition_from_manifest, task
-from flow_sdk.authoring import AuthoringError, _active, _keyed_expansion_specs
+from rflow import DAG, TaskContext, definition_from_manifest, task
+from rflow.authoring import AuthoringError, _active, _keyed_expansion_specs
 
 import test_keyed_map_authoring as predecessor
 

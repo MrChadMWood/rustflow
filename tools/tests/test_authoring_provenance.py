@@ -51,7 +51,7 @@ class AuthoringProvenance(unittest.TestCase):
         self.assertEqual(raw[start:end].decode('utf-8'),lexeme)
 
     def test_nested_calls_remain_distinct_after_native_task_sorting(self):
-        text='''from flow_sdk import DAG,task
+        text='''from rflow import DAG,task
 @task
 def z():raise RuntimeError('body')
 @task
@@ -62,11 +62,11 @@ with DAG('calls') as workflow:
         data=self.construct(text);self.assert_call(data,'a',text,'a(z())');self.assert_call(data,'z',text,'z()')
 
     def test_unicode_and_crlf_keep_original_byte_offsets_and_scalar_columns(self):
-        text="from flow_sdk import DAG,task\r\n@task\r\ndef echo(value):raise RuntimeError('body')\r\nwith DAG('unicode') as workflow:\r\n    label='é'; echo(1); echo(2)\r\n"
+        text="from rflow import DAG,task\r\n@task\r\ndef echo(value):raise RuntimeError('body')\r\nwith DAG('unicode') as workflow:\r\n    label='é'; echo(1); echo(2)\r\n"
         data=self.construct(text);self.assert_call(data,'echo',text,'echo(1)');self.assert_call(data,'echo_2',text,'echo(2)')
 
     def test_multiline_group_call_maps_to_the_call_not_the_entire_file(self):
-        text='''from flow_sdk import DAG,task,TaskGroup
+        text='''from rflow import DAG,task,TaskGroup
 @task
 def value(number):raise RuntimeError('body')
 with DAG('multiline') as workflow:
@@ -78,7 +78,7 @@ with DAG('multiline') as workflow:
         data=self.construct(text);self.assert_call(data,'group/value',text,'value(\n            7\n        )')
 
     def test_decorated_dag_preserves_inner_executed_call_site(self):
-        text='''from flow_sdk import dag,task
+        text='''from rflow import dag,task
 @task
 def value():raise RuntimeError('body')
 @dag
@@ -94,13 +94,13 @@ workflow=pipeline()
         self.assertEqual(len(entries),1);self.assertEqual(entries[0]['semantic_pointer'],'')
 
     def test_map_replay_survives_original_source_removal(self):
-        text="from flow_sdk import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('replay') as workflow:value()\n"
+        text="from rflow import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('replay') as workflow:value()\n"
         data=self.construct(text);self.assert_call(data,'value',text,'value()');self.source.unlink()
         replay=self.call();self.assertEqual(replay.returncode,0,replay.stderr)
         self.assertTrue(json.loads(replay.stdout)['replayed']);self.assertEqual(json.loads(replay.stdout)['source_map'],data['source_map'])
 
     def test_comments_change_source_map_without_changing_semantic_definition(self):
-        text="from flow_sdk import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('identity') as workflow:value()\n"
+        text="from rflow import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('identity') as workflow:value()\n"
         first=self.construct(text)
         self.setUp();second=self.construct('# shifted source only\n'+text)
         self.assertEqual(first['definition']['record_id'],second['definition']['record_id'])
@@ -108,17 +108,17 @@ workflow=pipeline()
         self.assert_call(second,'value','# shifted source only\n'+text,'value()')
 
     def test_cr_only_source_does_not_use_utf8_byte_columns_as_scalar_columns(self):
-        text="from flow_sdk import DAG,task\r@task\rdef value():raise RuntimeError('body')\rwith DAG('cr') as workflow:\r\tlabel='é'; value()\r"
+        text="from rflow import DAG,task\r@task\rdef value():raise RuntimeError('body')\rwith DAG('cr') as workflow:\r\tlabel='é'; value()\r"
         data=self.construct(text);self.assert_call(data,'value',text,'value()')
 
     def test_dynamic_snippet_does_not_invent_a_captured_call_span(self):
-        text="from flow_sdk import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('dynamic') as workflow:exec('value()')\n"
+        text="from rflow import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('dynamic') as workflow:exec('value()')\n"
         data=self.construct(text)
         self.assertEqual([task['path'] for task in data['definition']['payload']['tasks']],['value'])
         self.assertEqual([entry['semantic_pointer'] for entry in data['source_map']['payload']['entries']],[''])
 
     def test_late_native_store_map_controls_refuse_without_mutation(self):
-        self.source.write_text("# é\nfrom flow_sdk import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('late') as workflow:value()\n")
+        self.source.write_text("# é\nfrom rflow import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('late') as workflow:value()\n")
         process, ready = self.paused('invalid-source-map-controls')
         self.assertEqual(ready['state'], 'SOURCE_MAP_VALIDATED')
         def files():

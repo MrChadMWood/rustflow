@@ -49,7 +49,7 @@ def main():
             row=run_command(command,cwd=ROOT,env=dict(env,RUSTFLOW_FRONTEND_EVIDENCE=str(evidence),RUSTFLOW_FRONTEND_LOSS_EVIDENCE=str(evidence.with_name(evidence.stem+'-loss.json')),RUSTFLOW_FRONTEND_IO_EVIDENCE=str(evidence.with_name(evidence.stem+'-io.json')),RUSTFLOW_FRONTEND_BATCH_EVIDENCE=str(evidence.with_name(evidence.stem+'-batch.json')),RUSTFLOW_FRONTEND_REFS_EVIDENCE=str(evidence.with_name(evidence.stem+'-refs.json')),RUSTFLOW_FRONTEND_CORPUS_EVIDENCE=str(evidence.with_name(evidence.stem+'-corpus.json'))),timeout=1200 if command[-1]=='test-tools' else 180,retain_timeout=True)
             row['elapsed_seconds']=time.monotonic()-started
             row['batch_id']=batch_id
-            observed_binary=temporary/'build/debug/flow'
+            observed_binary=temporary/'build/debug/rflow'
             if observed_binary.is_file():
                 status=observed_binary.stat();row['native_binary']=dict(sha256=sha(observed_binary),size_bytes=status.st_size,device=status.st_dev,inode=status.st_ino)
             read_native_packet(evidence,row,'frontend_observations',errors,require_cases=True)
@@ -58,7 +58,7 @@ def main():
                                 ('corpus','frontend_corpus_observations')):
                 read_native_packet(evidence.with_name(evidence.stem+'-'+suffix+'.json'),row,key,errors,require_cases=True)
             rows.append(row);print(json.dumps(dict(command=command,exit_code=row['exit_code'],elapsed_seconds=row['elapsed_seconds'])),flush=True)
-        binary=temporary/'build/debug/flow'
+        binary=temporary/'build/debug/rflow'
         if binary.is_file():artifact=archive_binary(binary,'flow')
         final_identity=git_identity(ROOT)
         if snapshot()!=source or final_identity['revision']!=revision:errors.append('SOURCE_CHANGED_DURING_CHECKS')

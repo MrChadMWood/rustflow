@@ -19,7 +19,7 @@ so a forward reference to a task defined further down the module imports
 (``_DeclarationLoader``). A failure while importing the module is a task
 failure, as an exception in the body is. Values travel as files of the
 attempt's private directory ``"dir"``, encoded by their codec
-(``flow_sdk._values``): ``"inputs"`` maps each data parameter to
+(``rflow._values``): ``"inputs"`` maps each data parameter to
 ``{"file": "in-N", "codec": DESCRIPTOR}`` (or ``null``, an optional input
 whose producer did not succeed) and ``"outputs"`` each output slot to
 ``{"file": "out-N", "codec": DESCRIPTOR}``, which the child creates. A task

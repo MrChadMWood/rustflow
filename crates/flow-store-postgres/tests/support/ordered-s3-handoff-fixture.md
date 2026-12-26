@@ -77,10 +77,10 @@ release or replay authority.
 
 The owner supplies an absolute, symlink-free, owner-only JSON file (for example
 mode `0600`, under a mode `0700` directory). Invoke the private packaged
-binary directly, not `flow` or the SDK:
+binary directly, not `rflow` or the SDK:
 
 ```sh
-"$site_packages/flow_sdk/_bin/flow-local" __ordered_postgres_status resolve /absolute/private/profile.json
+"$site_packages/rflow/_bin/flow-local" __ordered_postgres_status resolve /absolute/private/profile.json
 ```
 
 Profile version `1` requires all of the following:

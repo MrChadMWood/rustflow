@@ -11,7 +11,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
-from flow_sdk import client
+from rflow import client
 
 
 class MappedSdk(unittest.TestCase):

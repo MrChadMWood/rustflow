@@ -1,10 +1,10 @@
 # Completed-task publication: physical ENOSPC control
 
-Use the prepared interpreter and a source-matched native `flow` build:
+Use the prepared interpreter and a source-matched native `rflow` build:
 
 ```sh
 .venv-dev/bin/python -B tools/tests/task_log_enospc_physical.py \
-  --flow target/enospc-build/debug/flow \
+  --flow target/enospc-build/debug/rflow \
   --out ownlogs/management-20261111/task-log-enospc01/fresh-run
 ```
 
@@ -42,7 +42,7 @@ Run the real descendant-containment controls separately:
 
 ```sh
 .venv-dev/bin/python -B tools/tests/task_log_enospc_cleanup.py \
-  --flow target/enospc-build/debug/flow \
+  --flow target/enospc-build/debug/rflow \
   --out ownlogs/management-20261111/task-log-enospc02/fresh-cleanup
 ```
 

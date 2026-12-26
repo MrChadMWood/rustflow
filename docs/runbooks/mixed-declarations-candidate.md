@@ -65,10 +65,10 @@ scope, bindings and footprints. Existing terminal-only manifest `after` and the
 ## Inspect and explicitly register metadata
 
 ```sh
-flow asset graph SOURCE_COMMAND_ID --workspace WORKSPACE \
+rflow asset graph SOURCE_COMMAND_ID --workspace WORKSPACE \
   --profile PROFILE --candidate-profile --json
 
-flow asset declare-source REQUEST.json --intent command:r128:<32 lowercase hex> \
+rflow asset declare-source REQUEST.json --intent command:r128:<32 lowercase hex> \
   --workspace WORKSPACE --profile PROFILE --candidate-profile --json
 ```
 

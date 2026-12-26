@@ -124,7 +124,7 @@ impl PreparedSdkNamedProducer {
     ) -> Result<Self, Error> {
         let mut loader = NamedSdkLoader::prepare(proof, profile, interpreter)?;
         let codec = read_installed_codec(
-            std::fs::File::open(installed.join("flow_sdk/_local_object.py"))
+            std::fs::File::open(installed.join("rflow/_local_object.py"))
                 .map_err(|_| INSTALLED_CODEC_MISMATCH)?,
         )?;
         loader.installed_executor = Some(format!("{codec}\n{}", crate::python_worker::TASK_SOURCE));

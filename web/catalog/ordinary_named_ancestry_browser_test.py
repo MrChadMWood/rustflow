@@ -6,13 +6,13 @@ Usage: CATALOG_BROWSER_PYTHON -B web/catalog/ordinary_named_ancestry_browser_tes
 The exact wheel runs named producer/consumer pairs and fanouts (Python and
 YAML, JSON and mixed codecs) on the execution engine, in SQLite files or
 dedicated PostgreSQL 16.4 databases. For each accepted consumer,
-`flow catalog upstream` returns its exact supplied DATA ancestry: the
+`rflow catalog upstream` returns its exact supplied DATA ancestry: the
 accepted producer and consumer outcomes and the producer slot each edge
 reads, computed here independently from the engine's own rows. `--linked`
 adds a linked rerun of the consumer, whose reused producer names the run it
 is bound from; `--inactive-linked` reads it from a deactivated deployment (on
-SQLite, its `flow restore copy`); `--passive-copy` reads a deactivated
-PostgreSQL deployment through a SELECT-only reader. `flow catalog
+SQLite, its `rflow restore copy`); `--passive-copy` reads a deactivated
+PostgreSQL deployment through a SELECT-only reader. `rflow catalog
 export-workspace` (or `export-workspace-postgres`) seals every deployment
 into one rustflow.read/2 generation; with the sources, stores and server
 offline, Chromium on a plain GET-only server opens each run and each

@@ -1,4 +1,4 @@
-//! `flow-local artifact-restore` and the DATA ancestry of `flow catalog
+//! `flow-local artifact-restore` and the DATA ancestry of `rflow catalog
 //! upstream` over an execution-engine deployment.
 //!
 //! `artifact-restore TASK FILE (--db PATH | --postgres) [--run RUN]
@@ -18,9 +18,9 @@
 //! first, and the output's `expired` record is cleared in the same
 //! transaction ([`Engine::restore_value`]). A value of a run the policy
 //! still lets go is expired again by the next `retention.values` pass; pin
-//! the run (`flow retention pin`) to keep it.
+//! the run (`rflow retention pin`) to keep it.
 //!
-//! [`upstream`] answers `flow catalog upstream DB TASK ATTEMPT` for an
+//! [`upstream`] answers `rflow catalog upstream DB TASK ATTEMPT` for an
 //! engine deployment: from one accepted attempt, the accepted (or, in a
 //! linked run, bound) outcome of every task whose value it received, and
 //! each DATA edge with the output slot it read, at one read snapshot.
@@ -55,7 +55,7 @@ const FLAGS: &[&str] = &[
 
 fn usage(message: impl std::fmt::Display) -> Error {
     Error::Engine(format!(
-        "ENGINE_ARTIFACT_RESTORE_USAGE: {message}; usage: flow artifact-restore TASK FILE \
+        "ENGINE_ARTIFACT_RESTORE_USAGE: {message}; usage: rflow artifact-restore TASK FILE \
          (--db PATH | --postgres) [--run-id RUN] [--slot SLOT] (--artifact-root DIR | \
          --object-store CONFIG); nothing was written"
     ))

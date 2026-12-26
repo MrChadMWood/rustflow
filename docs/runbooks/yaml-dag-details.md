@@ -34,15 +34,15 @@ producers:
 ```
 
 ```sh
-flow list tasks.py --yaml dag.yaml
-flow list tasks.py --yaml dag.yaml --json
-flow plan tasks.py --yaml dag.yaml --json
-flow run tasks.py --yaml dag.yaml --db run.sqlite
-flow inspect --db run.sqlite
+rflow list tasks.py --yaml dag.yaml
+rflow list tasks.py --yaml dag.yaml --json
+rflow plan tasks.py --yaml dag.yaml --json
+rflow run tasks.py --yaml dag.yaml --db run.sqlite
+rflow inspect --db run.sqlite
 ```
 
-`flow_sdk.local.list_tasks("tasks.py", yaml="dag.yaml")` returns the same task
-list as `flow list ... --json`: names, direct input bindings, `after` edges and
+`rflow.local.list_tasks("tasks.py", yaml="dag.yaml")` returns the same task
+list as `rflow list ... --json`: names, direct input bindings, `after` edges and
 trigger rules (`all_success` by default). Listing validates both files through
 the same passive YAML plan path, without importing `tasks.py`, dispatching
 work, or opening a store.
@@ -57,10 +57,10 @@ After the original runner exits, use both exact original files to
 [continue the same run](resume-details.md):
 
 ```sh
-flow resume tasks.py --yaml dag.yaml --db run.sqlite
+rflow resume tasks.py --yaml dag.yaml --db run.sqlite
 ```
 
-The SDK equivalent is `flow_sdk.local.resume("tasks.py", yaml="dag.yaml", db="run.sqlite")`.
+The SDK equivalent is `rflow.local.resume("tasks.py", yaml="dag.yaml", db="run.sqlite")`.
 The original Python bytes and the digest of the exact YAML bytes are part of
 the native plan pin. Even a comment-only manifest change is refused; identical
 task declarations alone are not enough. Accepted producers do not run again.
@@ -84,7 +84,7 @@ fragments:
           flag: {task: read_flag, output: result}
 ```
 
-Use the same `flow plan`, `flow run`, and `flow resume` commands. The merged
+Use the same `rflow plan`, `rflow run`, and `rflow resume` commands. The merged
 DAG can reference tasks across fragments and the top-level map. A task key has
 one declaration: repeating it, even with identical settings, reports
 `YAML_DUPLICATE_KEY` with both key locations before execution. Up to 64
@@ -95,11 +95,11 @@ supports producer declarations only.
 
 ### Validate generated asset declarations
 
-Use `flow validate-asset-yaml FILE` for passive validation of an AssetWorkflow
+Use `rflow validate-asset-yaml FILE` for passive validation of an AssetWorkflow
 manifest. It reads one regular UTF-8 YAML file up to 64 KiB and returns one
 JSON manifest on success. It does not import callables or check them against
 the graph, resolve mapping IDs against a registry, or create a Definition or
-run. `flow plan`, `flow run`, and `flow resume` keep their task YAML scope.
+run. `rflow plan`, `rflow run`, and `rflow resume` keep their task YAML scope.
 
 The asset grammar also accepts up to 64 `fragments` in that file, each
 containing a `producers` or `partition_predecessors` map, or both. Top-level
@@ -139,8 +139,8 @@ fragments:
 With a fresh SQLite database path and an existing private artifact directory:
 
 ```sh
-flow materialize tasks.py --yaml assets.yaml --db totals.sqlite --artifact-root /absolute/private/cas
-flow inspect-materialization sales:daily/totals --db totals.sqlite
+rflow materialize tasks.py --yaml assets.yaml --db totals.sqlite --artifact-root /absolute/private/cas
+rflow inspect-materialization sales:daily/totals --db totals.sqlite
 ```
 
 The equivalent SDK call is `local.materialize("tasks.py", "totals.sqlite",
@@ -172,7 +172,7 @@ in this manifest, regardless of declaration order. YAML uses its existing
 `inputs: {parameter: {task: upstream, output: result}}` form for explicit
 bindings. Explicit bindings win and must be valid. Python defaults and
 injected arguments are not inferred. Select a named output explicitly; the
-planner does not choose one of several slots. `flow plan ... --yaml ... --json`
+planner does not choose one of several slots. `rflow plan ... --yaml ... --json`
 shows the resolved bindings.
 
 ### Defer one scalar root
@@ -192,7 +192,7 @@ producers:
 In `tasks.py`, define an unadorned synchronous function:
 
 ```python
-from flow_sdk.local import defer
+from rflow.local import defer
 
 
 def poll(*, checkpoint):
@@ -202,8 +202,8 @@ def poll(*, checkpoint):
     return 42
 ```
 
-`flow plan` and `flow list` validate this declaration without executing the
-function. `flow run tasks.py --yaml dag.yaml --db run.sqlite` can stop with
+`rflow plan` and `rflow list` validate this declaration without executing the
+function. `rflow run tasks.py --yaml dag.yaml --db run.sqlite` can stop with
 `status: deferred` and an `eligible_at_ms`. Inspect without the source files;
 at or after eligibility, resume with both exact original files as above.
 For dedicated Unix-socket PostgreSQL, use `--postgres` instead of `--db`.
@@ -234,8 +234,8 @@ its own return can still be a scalar. The default size bound for
 `output_codec: json` is the same 16 MiB as the Python declaration.
 
 ```sh
-flow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS"
-flow resume tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS"
+rflow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS"
+rflow resume tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS"
 ```
 
 Use an existing private local CAS directory. For a dedicated PostgreSQL
@@ -274,10 +274,10 @@ and subset rule as the Python
 more keys) accepts any nonempty subset; each check names one declared key,
 with `severity` `error` (the default) or `warn`. The plain Python function
 returns `bytes`, a dictionary of keys to `bytes`, or
-`flow_sdk.local.AssetResult`. Run with an artifact root:
+`rflow.local.AssetResult`. Run with an artifact root:
 
 ```sh
-flow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS"
+rflow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS"
 ```
 
 The YAML and equivalent Python declarations lower to the same plan.
@@ -322,12 +322,12 @@ runs the tasks. A value above 16 KiB is stored in the artifact store, as
 [Task values and storage](values-and-storage.md) describes:
 
 ```sh
-flow run tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS" --trust-codecs
-flow inspect --db named.sqlite
-flow resume tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS" --trust-codecs
+rflow run tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS" --trust-codecs
+rflow inspect --db named.sqlite
+rflow resume tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS" --trust-codecs
 ```
 
-Use the same arguments in `flow_sdk.local.run` and `resume` via the `yaml`,
+Use the same arguments in `rflow.local.run` and `resume` via the `yaml`,
 `db`, `artifact_root` and `trust_codecs` keywords. `resume` requires the
 exact original Python source. `inspect` reports each slot in `outputs` with
 its codec contract, size and digest, even when the authoring files and the
@@ -357,11 +357,11 @@ also accept trusted pickle and packaged custom codecs.
 
 To stop after accepting just the producer, use
 `--workers 1 --max-attempts 1`. Exit 1 reports the pending consumer. Run
-`flow resume` as above with the original YAML, Python source, database, and
+`rflow resume` as above with the original YAML, Python source, database, and
 artifact root; the producer's accepted receipt and codec descriptor are reused.
 Manifest edits (including descriptor changes) are refused. A missing decoder
 module, missing class, or decoder exception yields a `decode` failure before
-the consumer body runs. `flow inspect --db run.sqlite` reads retained metadata
+the consumer body runs. `rflow inspect --db run.sqlite` reads retained metadata
 without loading either source file, the codec package, or object bytes.
 
 ### Run a control-only join after a definitive failure
@@ -391,7 +391,7 @@ beside retries and `deadline_at_ms` (on the join or any task); an accepted
 object or a definitive body or object stage failure settles each parent, and
 a parent that reaches its cutoff unaccepted leaves the join blocked. Scalar
 PostgreSQL YAML and linked rerun/resume do not support `all_done`. Other non-default trigger
-rules are not supported. `flow plan --json` and `flow list --json` show
+rules are not supported. `rflow plan --json` and `rflow list --json` show
 `all_done` without running the implementation.
 
 ### Run a follow-up
@@ -415,14 +415,14 @@ producers:
     trigger_rule: on_failure
 ```
 
-Omit `inputs` and `retry` on the hooks. The normal `flow run` and `flow resume`
+Omit `inputs` and `retry` on the hooks. The normal `rflow run` and `rflow resume`
 commands use the same [accepted-result semantics](control-dag-details.md#run-a-follow-up-after-accepted-parent-outcomes)
 as the Python form. PostgreSQL hooks use Python declarations on the
 dedicated socket-only scalar route.
 
 ### Opt in to retry
 
-On `flow run` / `flow resume`, add a literal policy under the producer that can
+On `rflow run` / `rflow resume`, add a literal policy under the producer that can
 be safely repeated:
 
 ```yaml
@@ -434,7 +434,7 @@ be safely repeated:
 ```
 
 Keep `summarize` undecorated. Its Python body may import and raise the exact
-`flow_sdk.local.RetryTask` exception to request a retry. Other exceptions
+`rflow.local.RetryTask` exception to request a retry. Other exceptions
 (including subclasses) and `RetryTask` without a policy fail without a retry.
 This is not permission to repeat uncertain effects.
 
@@ -442,8 +442,8 @@ Use an integer `delay_ms` of 1–60,000. The defaults are one retry after the
 initial attempt and `fixed` backoff. Scalar SQLite also supports
 `max_retries` of 1–3 and `backoff: exponential` (double the delay on each
 successive retry, capped at 60 seconds). Local PostgreSQL supports only the
-one-retry fixed policy. `flow plan --json` includes the normalized policy;
-`flow list` still lists names and direct dependencies. Neither executes Python.
+one-retry fixed policy. `rflow plan --json` includes the normalized policy;
+`rflow list` still lists names and direct dependencies. Neither executes Python.
 
 The run exits while the retry is waiting. Inspect `eligible_at_ms` and resume
 using the exact same manifest and Python bytes. Reopening early does not
@@ -466,7 +466,7 @@ safe even when the original process may still act:
 ```
 
 This uses the same [runner-loss recovery](recovery.md#resume-after-runner-loss)
-as Python authoring. After the lease expires, exact `flow resume` with both
+as Python authoring. After the lease expires, exact `rflow resume` with both
 original files can take a fresh attempt of the same invocation. Omit the
 policy to keep the default hold. Do not combine the policy with `retry` or
 `deadline_at_ms` on that producer, or with `all_done` anywhere in the graph.
@@ -488,7 +488,7 @@ producer's effect covers:
 Use one mapping or a list of up to eight non-overlapping mappings; omit
 `partition` for the whole asset. This uses the same
 [once-only recovery](recovery.md#require-manual-recovery-for-a-once-only-scope)
-as Python authoring: a lost attempt stays held for `flow recovery`, and
+as Python authoring: a lost attempt stays held for `rflow recovery`, and
 `retry`, resume and rerun never start the producer again. Do not combine
 `once` with `loss_policy`, `deadline_at_ms`, `output_codec`, `deferral` or
 `all_done` in the DAG.
@@ -509,11 +509,11 @@ a producer:
 ```
 
 Use an unquoted positive signed 64-bit integer in Unix epoch milliseconds;
-`flow plan --json` shows the literal cutoff. Neither restarting nor changing
+`rflow plan --json` shows the literal cutoff. Neither restarting nor changing
 the manifest can renew it: resume requires both original files. On SQLite,
 the same producer can declare `retry`, and a waiting retry retains its
 original eligibility. At or after the cutoff no new
-attempt can start and no late result can be accepted. `flow inspect` shows
+attempt can start and no late result can be accepted. `rflow inspect` shows
 `deadline_expired` and the original cutoff for expired unclaimed work.
 Previously accepted results remain unchanged. See the
 [deadline behavior](retry-details.md#set-an-absolute-cutoff-on-a-task)
@@ -527,15 +527,15 @@ continue the original, use the same two files from a run **without any retry,
 loss policy, deadline or `all_done` declarations**:
 
 ```sh
-flow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task summarize --dry-run
-flow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task summarize --db selected.sqlite
-flow resume-linked tasks.py --yaml dag.yaml --db selected.sqlite
+rflow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task summarize --dry-run
+rflow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task summarize --db selected.sqlite
+rflow resume-linked tasks.py --yaml dag.yaml --db selected.sqlite
 ```
 
 The dry run reports the exact retained `read_flag` receipt; only `summarize`
 is selected here. Linked continuation reads the target, not the parent, and
 does not reset failures, cancellations or holds. Use `yaml="dag.yaml"` with
-`flow_sdk.local.rerun` and `flow_sdk.local.resume_linked` as well. The same
+`rflow.local.rerun` and `rflow.local.resume_linked` as well. The same
 scalar path works on [local PostgreSQL](postgres-preview.md#rerun-named-tasks-in-a-separate-database).
 
 For an unconfigured SQLite YAML JSON parent, use the original private CAS
@@ -543,11 +543,11 @@ on all three commands. For example, select `b` and its descendants in
 `a → b → c`:
 
 ```sh
-flow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task b --include-downstream \
+rflow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task b --include-downstream \
   --artifact-root "$CAS" --dry-run
-flow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task b --include-downstream \
+rflow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task b --include-downstream \
   --artifact-root "$CAS" --db selected.sqlite
-flow resume-linked tasks.py --yaml dag.yaml --db selected.sqlite --artifact-root "$CAS"
+rflow resume-linked tasks.py --yaml dag.yaml --db selected.sqlite --artifact-root "$CAS"
 ```
 
 The dry run shows the accepted `a` receipt, its retained object reference,

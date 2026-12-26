@@ -17,9 +17,9 @@ PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 class FrontendIO(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        build=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
+        build=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin', 'rflow'],cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
         if build.returncode:raise AssertionError(build.stderr)
-        cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow';cls.observations=[]
+        cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/rflow';cls.observations=[]
 
     def setUp(self):
         temporary=tempfile.TemporaryDirectory(prefix='frontend-io-',dir=ROOT/'target');self.addCleanup(temporary.cleanup)

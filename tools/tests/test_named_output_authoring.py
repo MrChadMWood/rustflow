@@ -4,11 +4,11 @@ from hashlib import sha256
 from types import ModuleType
 import unittest
 
-from flow_sdk.authoring import AuthoringError, definition_from_module
+from rflow.authoring import AuthoringError, definition_from_module
 
 
 SOURCE = """\
-from flow_sdk import DAG, Output, task
+from rflow import DAG, Output, task
 
 @task(outputs={"right": Output(codec="json"), "left": Output(codec="json")})
 def producer():

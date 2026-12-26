@@ -19,7 +19,7 @@ class CandidateSlotCodec(unittest.TestCase):
     def probe(self, body):
         program = (
             "__name__='slot_probe'\n"
-            + (ROOT / "python/rustflow_worker/sdk_handle.py").read_text()
+            + (ROOT / "python/rflow/_worker/sdk_handle.py").read_text()
             + "\n"
             + preflight.SOURCE
             + "\n"
@@ -151,7 +151,7 @@ class NativeCandidateSlot(unittest.TestCase):
     def compile_graph(self, count, cycle=False, prefix=""):
         self.source.write_text(
             prefix
-            + "from flow_sdk import DAG,task\n@task\ndef unit():raise RuntimeError('no body')\nwith DAG('bulk') as workflow:\n    first=unit()\n    for _ in range("
+            + "from rflow import DAG,task\n@task\ndef unit():raise RuntimeError('no body')\nwith DAG('bulk') as workflow:\n    first=unit()\n    for _ in range("
             + str(count - 1)
             + "):unit()\n"
             + ("    first >> first\n" if cycle else "")
@@ -230,7 +230,7 @@ class NativeCandidateSlot(unittest.TestCase):
 
     def test_dense_inline_output_commits_after_member_compaction(self):
         self.source.write_text(
-            "from flow_sdk import DAG,task,Output\n@task(outputs={f'port_{i}':Output() for i in range(128)})\ndef unit():raise RuntimeError('no body')\nwith DAG('dense') as workflow:unit()\n"
+            "from rflow import DAG,task,Output\n@task(outputs={f'port_{i}':Output() for i in range(128)})\ndef unit():raise RuntimeError('no body')\nwith DAG('dense') as workflow:unit()\n"
         )
         result = self.call("compile")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -258,7 +258,7 @@ class NativeCandidateSlot(unittest.TestCase):
         self.prepare(
             "from tasks import workflow\n",
             {
-                "tasks": "from flow_sdk import DAG,task\n@task\ndef unit():raise RuntimeError('no body')\nwith DAG('prepared') as workflow:\n    for _ in range(16):unit()\n"
+                "tasks": "from rflow import DAG,task\n@task\ndef unit():raise RuntimeError('no body')\nwith DAG('prepared') as workflow:\n    for _ in range(16):unit()\n"
             },
         )
         result = self.call("compile")

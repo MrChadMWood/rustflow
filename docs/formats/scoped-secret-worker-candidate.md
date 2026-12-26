@@ -14,7 +14,7 @@ or external-effect/provider qualification.
 ## Declaration and explicit grant
 
 ```python
-from flow_sdk import DAG, task, secret_ref
+from rflow import DAG, task, secret_ref
 
 @task
 def consume(credential):
@@ -76,7 +76,7 @@ inspection require no live credential and never reread it.
 
 ### Opt-in ordinary CLI reporting
 
-Add `--task-logs` to an ordinary `flow run SOURCE ...` invocation to receive
+Add `--task-logs` to an ordinary `rflow run SOURCE ...` invocation to receive
 bounded transient task-log NDJSON on stderr **after native execution and Store
 teardown**. It is run-only, may appear once, and does not change command identity,
 stdout JSON, native outcomes or stored records. Omit it for the original behavior.
@@ -120,7 +120,7 @@ live delivery, backpressure or release qualification.
 
 ### Explicit optional retention and passive retrieval
 
-Instead of `--task-logs`, select `flow run SOURCE ... --retain-task-logs --json`.
+Instead of `--task-logs`, select `rflow run SOURCE ... --retain-task-logs --json`.
 The native fenced Store publishes immutable safe completed-task segments after
 native commit/quiescence, **before the next workflow scheduling step**. Earlier
 successfully published segments survive a controller crash during later work.
@@ -138,7 +138,7 @@ says `TASK_LOGS_REPLAY_UNCHANGED` and never touches an earlier report.
 After exit, without author source, Python/PATH, credential grants or environment:
 
 ```text
-flow inspect --workspace DIR --intent command:r128:HEX --profile PROFILE \
+rflow inspect --workspace DIR --intent command:r128:HEX --profile PROFILE \
   --candidate-profile --task-logs --json
 ```
 

@@ -29,7 +29,7 @@ class RuntimeContextWorker(unittest.TestCase):
 
     def source_for(self,field='run_id',expression='value',extra=''):
         self.source.write_text('''from pathlib import Path
-from flow_sdk import DAG,task,TaskContext,context_ref
+from rflow import DAG,task,TaskContext,context_ref
 @task
 def consume(value,*,context: TaskContext):
     Path('''+repr(str(self.marker))+''').write_text('body')
@@ -111,7 +111,7 @@ def wait_and_return(value):
 
     def test_stop_interrupts_managed_file_gate_release_ack_wait(self):
         self.source.write_text('''from pathlib import Path
-from flow_sdk import DAG, task, TaskContext
+from rflow import DAG, task, TaskContext
 @task(codec='file', max_bytes=32)
 def consume(*, context: TaskContext):
     Path(''' + repr(str(self.marker)) + ''').write_text('must not execute')
@@ -149,7 +149,7 @@ with DAG('release-stop') as workflow:
     def test_context_references_match_native_admission_and_typed_worker_context(self):
         self.source.write_text('''import json
 from pathlib import Path
-from flow_sdk import DAG,task,TaskContext,context_ref
+from rflow import DAG,task,TaskContext,context_ref
 @task
 def consume(run,attempt,segment,path,kind,cfg,*,context: TaskContext):
     assert (run,attempt,segment,path)==(context.run_id,context.attempt_id,context.segment_id,context.task_path)
@@ -237,7 +237,7 @@ with DAG('runtime_context') as workflow:
         self.assertFalse(self.marker.exists())
 
     def test_shared_run_context_refs_keep_distinct_attempts_across_data_edge(self):
-        self.source.write_text('''from flow_sdk import DAG,task,TaskContext,context_ref
+        self.source.write_text('''from rflow import DAG,task,TaskContext,context_ref
 @task
 def produce(run,*,context: TaskContext):
     assert run==context.run_id

@@ -7,16 +7,16 @@ PostgreSQL 16.4 that accepts only hostssl + SCRAM):
     tests/postgres_shared_deployment_fixture.sh \\
         python3 -B tests/installed/shared_deployment_eligibility.py WHEEL
 
-From a fresh venv with the wheel installed, through the installed ``flow``:
+From a fresh venv with the wheel installed, through the installed ``rflow``:
 
-- ``flow policy publish`` sets the deployment's task groups, a pool route and
+- ``rflow policy publish`` sets the deployment's task groups, a pool route and
   an owned domain; republishing replays, an overlapping policy is refused;
 - a plan declares ``@task(requires=[...], groups=[...])``; three workers
   declare ``--capability``, ``--allow-group``, ``--exclude-group``,
   ``--pool`` and ``--allow-task``; every task runs only on the worker that
   is eligible for it, and the owned-domain task waits until
-  ``flow domains assign`` names its owner;
-- ``flow tasks explain`` and ``flow workers inspect`` give the same answer as
+  ``rflow domains assign`` names its owner;
+- ``rflow tasks explain`` and ``rflow workers inspect`` give the same answer as
   the claims (stable reason codes per worker);
 - with the only eligible worker drained, its task stays ``ready`` and is
   explained (eligible but not admitting); an eligible replacement, made the
@@ -40,7 +40,7 @@ from shared_deployment_workers import (
 SOURCE = """\
 import os
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def mark(name):
@@ -99,7 +99,7 @@ def journey(root, wheel):
          "install", "--no-index", "--no-deps", "--quiet", wheel],
         check=True, timeout=TIMEOUT,
     )
-    flow = str(venv / "bin/flow")
+    flow = str(venv / "bin/rflow")
     profiles = root / "profiles"
     profiles.mkdir(mode=0o700)
     write_profile(

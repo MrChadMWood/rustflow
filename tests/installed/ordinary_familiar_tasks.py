@@ -4,7 +4,7 @@ A fresh venv installs only the wheel. Ordinary Python tasks then return an
 integer, False and None, retry once after a classified failure, wait on a
 control-only dependency, compact local files without declaring an asset, join
 a failed and a successful branch with a tolerant all_done rule, and produce a
-declared asset. Each run reaches ordinary success through `flow run` or `flow
+declared asset. Each run reaches ordinary success through `rflow run` or `flow
 materialize` alone: no business check, publication or approval command. The
 same story runs on SQLite or (with --postgres) disposable socket-only
 PostgreSQL 16.
@@ -27,7 +27,7 @@ from local_preview import ROOT, command, require
 FAMILIAR = '''\
 from pathlib import Path
 
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 @task
@@ -75,7 +75,7 @@ def total(n, f, e, r):
 TOLERANT = '''\
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -100,7 +100,7 @@ def summarize():
 '''
 
 ASSET = '''\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(assets=["sales:daily/totals"])
@@ -274,7 +274,7 @@ def install(root, wheel, env):
         venv / "bin/python", "-I", "-m", "pip", "--isolated",
         "--disable-pip-version-check", "install", "--no-index", wheel,
     ], root, env)
-    flow = venv / "bin/flow"
+    flow = venv / "bin/rflow"
     for verb in ("run", "materialize", "inspect"):
         require("usage" in command(f"{verb} help", [flow, verb, "--help"], root, env),
                 f"{verb} help missing")

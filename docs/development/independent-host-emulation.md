@@ -79,16 +79,16 @@ the old host's files except its relay endpoint.
 
 ## R32-B journey
 
-1. An operator on node-b runs `flow deploy init` and `flow deploy submit
-   dag.py --run-id join`. node-a starts `flow worker --slots 1`, which runs the
-   seed and one branch. While that body runs, `flow worker` on node-b and
+1. An operator on node-b runs `rflow deploy init` and `rflow deploy submit
+   dag.py --run-id join`. node-a starts `rflow worker --slots 1`, which runs the
+   seed and one branch. While that body runs, `rflow worker` on node-b and
    node-c join the deployment and take the other branches. They use their own
    copies of the same profile and their own installations. PostgreSQL then
    holds three concurrent active attempts from three workers on three hosts.
    The hosts have no peer connections and no run-wide lock.
 2. node-a is lost. node-c is partitioned and paused. node-b finishes its branch,
    reclaims both `retry_safe` branches after their leases expire on the
-   database clock, and runs the join; `flow deploy inspect` reports the run
+   database clock, and runs the join; `rflow deploy inspect` reports the run
    succeeded. Every accepted value comes from node-b's worker except the seed,
    which was accepted from node-a.
 3. node-c returns late. Its clocks are set back by the pause, so its own lease
@@ -102,7 +102,7 @@ host, the closest emulation of a worker that only *appears* lost.
 
 ### Control-exchange latency
 
-This history predates the TLS route: the journey then ran `flow run
+This history predates the TLS route: the journey then ran `rflow run
 --postgres` through a host-local Unix-socket relay on each worker host.
 Before `TCP_NODELAY` was set on the relays, Nagle/delayed-ACK interaction made
 each PostgreSQL round trip take about 45 ms. Nodes then failed at random with

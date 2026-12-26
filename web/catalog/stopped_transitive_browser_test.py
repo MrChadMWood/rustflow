@@ -2,8 +2,8 @@
 
 Usage: CATALOG_BROWSER_PYTHON -B web/catalog/stopped_transitive_browser_test.py FLOW
 
-The installed `flow` runs the crisscross DAG on the execution engine and
-`flow catalog export-workspace` seals it (`receipt_journey` in
+The installed `rflow` runs the crisscross DAG on the execution engine and
+`rflow catalog export-workspace` seals it (`receipt_journey` in
 tests/installed/native_lineage_boundary.py checks the generation against
 the engine's rows). With the database, source and artifact root offline,
 Chromium on a plain GET-only server opens the run's **Task receipt lineage
@@ -181,7 +181,7 @@ def fresh(pw, base, seen, directory, receipts, incarnation, evidence):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("flow", type=Path, help="matching installed flow executable")
+    parser.add_argument("flow", type=Path, help="matching installed rflow executable")
     parser.add_argument("--evidence", type=Path, help="keep the screenshots in this existing directory")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="rf-stopped-transitive-") as scratch:

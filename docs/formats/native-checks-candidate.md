@@ -7,7 +7,7 @@
 
 # Independent native checks candidate
 
-`flow check` evaluates existing native materializations without rerunning their
+`rflow check` evaluates existing native materializations without rerunning their
 producer, importing author code or accessing providers. Declaration, evaluation,
 evidence retention and asset publication are distinct operations. Current local
 predicates are full typed-Value equality, exact Value tag and two-subject equality.
@@ -28,10 +28,10 @@ Declare a contract in `contract-input.json`:
 ```
 
 ```sh
-flow check seal contract-input.json --profile PROFILE --candidate-profile --json
-flow check register contract-record.json --workspace WORKSPACE --intent command:r128:00000000000000000000000000000200 --profile PROFILE --candidate-profile --json
-flow check run check-input.json --workspace WORKSPACE --intent command:r128:00000000000000000000000000000201 --profile PROFILE --candidate-profile --json
-flow check inspect CHECK_ID --workspace WORKSPACE --profile PROFILE --candidate-profile --json
+rflow check seal contract-input.json --profile PROFILE --candidate-profile --json
+rflow check register contract-record.json --workspace WORKSPACE --intent command:r128:00000000000000000000000000000200 --profile PROFILE --candidate-profile --json
+rflow check run check-input.json --workspace WORKSPACE --intent command:r128:00000000000000000000000000000201 --profile PROFILE --candidate-profile --json
+rflow check inspect CHECK_ID --workspace WORKSPACE --profile PROFILE --candidate-profile --json
 ```
 
 Save the `seal` result's `data` record as `contract-record.json`. `check-input.json`
@@ -80,11 +80,11 @@ continues to reject this opcode; existing v1 contract payloads/IDs are unchanged
 
 ## Required typed fields on an exact output
 
-Initialize a fresh candidate workspace with `flow init --output-schema-checks`
+Initialize a fresh candidate workspace with `rflow init --output-schema-checks`
 in addition to the normal candidate/profile/workspace/intent options. This
 development selection is off by default, cannot upgrade a workspace, and is
 not composable with the other development init flags in this increment.
-After an ordinary prepared task run, use `flow asset capture` to register the
+After an ordinary prepared task run, use `rflow asset capture` to register the
 named output, then use the `check` commands above with its materialization ID.
 For example:
 

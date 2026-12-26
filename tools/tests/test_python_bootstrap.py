@@ -154,7 +154,7 @@ class IsolatedBootstrap(unittest.TestCase):
         raw=canonical(task['source_record']['payload']); domain=b'source_snapshot'
         preimage=b'localflow\0'+struct.pack('>HH',1,len(domain))+domain+struct.pack('>Q',len(raw))+raw
         task['source_record']['record_id']='source_snapshot:sha256:'+hashlib.sha256(preimage).hexdigest()
-        executor=(ROOT/'python/rustflow_worker/values.py').read_bytes()+b'\n'+(ROOT/'python/rustflow_worker/task.py').read_bytes()
+        executor=(ROOT/'python/rflow/_worker/values.py').read_bytes()+b'\n'+(ROOT/'python/rflow/_worker/task.py').read_bytes()
         fd=os.memfd_create('ast-boundary-executor',os.MFD_CLOEXEC|os.MFD_ALLOW_SEALING)
         self.addCleanup(os.close,fd);os.write(fd,executor);fcntl.fcntl(fd,1033,0x0f)
         digest='sha256:'+hashlib.sha256(executor).hexdigest()

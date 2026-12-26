@@ -24,8 +24,8 @@ EXPONENTIAL_RETRIES = 3
 RECOVER_SOURCE = """\
 from pathlib import Path
 
-from flow_sdk.local import RetryTask
-from flow_sdk.local import task
+from rflow.local import RetryTask
+from rflow.local import task
 
 
 def record(name):
@@ -73,8 +73,8 @@ RECOVER = RECOVER_SOURCE % (
 FAILURE_SOURCE = """\
 from pathlib import Path
 
-from flow_sdk.local import RetryTask
-from flow_sdk.local import task
+from rflow.local import RetryTask
+from rflow.local import task
 
 
 @task%s
@@ -89,7 +89,7 @@ LOST_SOURCE = """\
 import os
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(retry=%r)
@@ -106,7 +106,7 @@ SDK_RESUME = """\
 import json
 import sys
 
-from flow_sdk.local import LocalRunIncomplete, resume
+from rflow.local import LocalRunIncomplete, resume
 
 source, *storage = sys.argv[1:]
 backend = {"postgres": True} if storage == ["--postgres"] else {"db": storage[1]}
@@ -513,14 +513,14 @@ def install_sqlite_venv(root, wheel):
         root,
         env,
     )
-    return bin_dir / "flow", env
+    return bin_dir / "rflow", env
 
 
 def check_native_policy_preflight(root, flow, env):
     python = flow.with_name("python")
     native = Path(
         subprocess.check_output(
-            [python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
+            [python, "-I", "-c", "from rflow.local import _NATIVE; print(_NATIVE)"],
             env=env,
             text=True,
             timeout=10,
@@ -528,7 +528,7 @@ def check_native_policy_preflight(root, flow, env):
     )
     policy = exponential_policy(SHORT_DELAY_MS)
     source = (
-        "from pathlib import Path\nfrom flow_sdk.local import task\n"
+        "from pathlib import Path\nfrom rflow.local import task\n"
         f"@task(retry={policy!r})\ndef work():\n"
         "    Path('executed').touch()\n    return True\n"
     )

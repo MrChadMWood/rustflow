@@ -567,7 +567,7 @@ fn older_recovery_and_linked_resume_forms_name_their_engine_command() {
     for (old, restore) in [
         (
             vec!["recovery-status", "--db", &path],
-            format!("flow restore status --db {path};"),
+            format!("rflow restore status --db {path};"),
         ),
         (
             vec![
@@ -577,7 +577,7 @@ fn older_recovery_and_linked_resume_forms_name_their_engine_command() {
                 "--expect-incarnation",
                 "i",
             ],
-            format!("flow restore deactivate --db {path} --expect-incarnation i;"),
+            format!("rflow restore deactivate --db {path} --expect-incarnation i;"),
         ),
         (
             vec![
@@ -591,7 +591,7 @@ fn older_recovery_and_linked_resume_forms_name_their_engine_command() {
                 "--artifact-root",
                 "/cas",
             ],
-            format!("flow restore copy --db {path} --target-db {target} --expect-incarnation i;"),
+            format!("rflow restore copy --db {path} --target-db {target} --expect-incarnation i;"),
         ),
         (
             vec![
@@ -604,7 +604,7 @@ fn older_recovery_and_linked_resume_forms_name_their_engine_command() {
                 "/cas",
             ],
             format!(
-                "flow restore activate --db {path} --expect-incarnation i --artifact-root /cas;"
+                "rflow restore activate --db {path} --expect-incarnation i --artifact-root /cas;"
             ),
         ),
     ] {
@@ -616,7 +616,7 @@ fn older_recovery_and_linked_resume_forms_name_their_engine_command() {
     assert!(message.starts_with("ENGINE_RESUME_FORM: "), "{message}");
     assert!(
         message.contains(&format!(
-            "Run: flow resume SOURCE --db {path} --artifact-root /cas --run-id "
+            "Run: rflow resume SOURCE --db {path} --artifact-root /cas --run-id "
         )),
         "{message}"
     );
@@ -1696,7 +1696,7 @@ fn tasks_backed_by_one_function_share_code_and_keep_their_own_definitions() {
     engine.submit(&lowered.plan, &lowered.request).unwrap();
 }
 
-/// `flow catalog upstream` over an engine deployment: the accepted outcome
+/// `rflow catalog upstream` over an engine deployment: the accepted outcome
 /// of every task whose value reached the root, each DATA edge with the slot
 /// it read, and the CONTROL predecessors that supplied nothing.
 #[test]

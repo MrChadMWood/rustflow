@@ -1,4 +1,4 @@
-//! Durable OpenLineage emission (`flow lineage emit`, the `lineage.emit`
+//! Durable OpenLineage emission (`rflow lineage emit`, the `lineage.emit`
 //! maintenance job): the deployment's events, reserved under a batch in the
 //! store ([`flow_store_api::lineage`]), written as one immutable NDJSON
 //! segment and one manifest per batch to each destination directory, then

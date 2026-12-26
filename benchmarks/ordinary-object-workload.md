@@ -1,13 +1,13 @@
 # Installed ordinary-object workload (local SQLite)
 
 `tools/ordinary_object_workload.py` records raw observations for a bounded slice
-of R32-M6-02. It uses `flow_sdk.local.task`, `run`, and `inspect` from the installed
+of R32-M6-02. It uses `rflow.local.task`, `run`, and `inspect` from the installed
 preview wheel. It does not replace the maintained gate or the installed object,
 retry, recovery, and scientific-package verification journeys.
 
 ## Run
 
-Supply the exact existing Linux composed `rustflow_local_preview` wheel and a
+Supply the exact existing Linux composed `rflow` wheel and a
 trusted, disposable CPython 3.13+ venv into which it is already installed. The
 tool neither builds nor installs anything. If the exact wheel and a compatible
 interpreter are already local, an operator can provision a throwaway venv with

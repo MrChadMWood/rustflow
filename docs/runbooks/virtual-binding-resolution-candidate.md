@@ -15,7 +15,7 @@ registry, passive Snapshot and operation budget; there is no second scheduler or
 new authoritative writer.
 
 ```sh
-flow asset resolve ASSET_BINDING_ID --workspace WORKSPACE \
+rflow asset resolve ASSET_BINDING_ID --workspace WORKSPACE \
   --profile PROFILE --candidate-profile --json
 ```
 

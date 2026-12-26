@@ -1,4 +1,4 @@
-//! Ordinary `flow run` asset tasks beside object passing in one fresh,
+//! Ordinary `rflow run` asset tasks beside object passing in one fresh,
 //! unconfigured PostgreSQL local preview, accepted on the owned control route.
 #![cfg(target_os = "linux")]
 

@@ -92,7 +92,7 @@ class ViewDeclarations(unittest.TestCase):
             self.source.unlink()
         self.prepared = False
         self.source = self.root / "view-cycle.py"
-        self.source.write_text("""from flow_sdk import DAG, AssetKey, virtual_asset, view_asset
+        self.source.write_text("""from rflow import DAG, AssetKey, virtual_asset, view_asset
 v = view_asset(key=AssetKey("demo", ["v"]), inputs=[AssetKey("demo", ["a"])], expression="not evaluated")
 a = virtual_asset(key=AssetKey("demo", ["a"]), target=v)
 with DAG("cycle", declarations=[v,a]) as workflow: pass
@@ -138,7 +138,7 @@ with DAG("cycle", declarations=[v,a]) as workflow: pass
     def test_view_prerequisite_cannot_be_removed_from_a_native_proposal(self):
         program = (ROOT / "tests/fixtures/authoring/view_declarations.py").read_text()
         program += """
-from flow_sdk import DAG
+from rflow import DAG
 original_definition = DAG.definition
 def tampered(self, context):
     payload = original_definition(self, context)
@@ -163,8 +163,8 @@ DAG.definition = tampered
     def test_view_constructor_is_atomic_and_keeps_an_unevaluated_dependency_set(self):
         sys.path.insert(0, str(ROOT / "python"))
         try:
-            from flow_sdk import AssetKey, DAG, task, view_asset, virtual_asset
-            from flow_sdk.authoring import AuthoringError
+            from rflow import AssetKey, DAG, task, view_asset, virtual_asset
+            from rflow.authoring import AuthoringError
         finally:
             sys.path.pop(0)
         producer = task(view_reader)
@@ -377,7 +377,7 @@ DAG.definition = tampered
     def test_view_registration_matches_dependency_keys_scope_expression_and_replays(
         self,
     ):
-        module = """from flow_sdk import asset, AssetKey, AssetRef, virtual_asset, view_asset
+        module = """from rflow import asset, AssetKey, AssetRef, virtual_asset, view_asset
 @asset(key=AssetKey("demo", ["base"]))
 def base(): return 42
 a = virtual_asset(key=AssetKey("demo", ["a"]), target=AssetRef(base, "result"))

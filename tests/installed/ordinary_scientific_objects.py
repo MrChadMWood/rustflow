@@ -23,7 +23,7 @@ from ordinary_rerun import check_effects, facts
 DAG = """\
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):
@@ -179,7 +179,7 @@ DEFAULT_CASES = ("numpy", "pandas")
 def environment(root, cases):
     venv = Path(sys.prefix).resolve()
     bin_dir = venv / "bin"
-    flow = bin_dir / "flow"
+    flow = bin_dir / "rflow"
     require(not venv.is_relative_to(ROOT), "provision the venv outside this checkout")
     require(flow.is_file(), "install the composed RustFlow wheel in the venv first")
     env = {
@@ -204,7 +204,7 @@ def environment(root, cases):
 
                 prefix = Path(sys.prefix).resolve()
                 print(f"CPython {platform.python_version()}")
-                packages = [("flow_sdk", "rustflow-local-preview")]
+                packages = [("rflow", "rflow")]
                 packages.extend((name, name) for name in sys.argv[1:])
                 for name, distribution in packages:
                     module = importlib.import_module(name)
@@ -250,7 +250,7 @@ def yaml_authoring(root, flow, env, source, name):
     source.rename(decorated)
     source.write_text("".join(
         line for line in decorated.read_text(encoding="utf-8").splitlines(keepends=True)
-        if not line.startswith(("@task(", "from flow_sdk.local import task"))
+        if not line.startswith(("@task(", "from rflow.local import task"))
     ), encoding="utf-8")
     manifest = root / "dag.yaml"
     manifest.write_text(YAML_MANIFEST, encoding="utf-8")

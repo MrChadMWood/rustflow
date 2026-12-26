@@ -6,9 +6,9 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import DAG, task
-from flow_sdk.authoring import AuthoringError
-from flow_sdk.blueprint import Registry, prepared_permission
+from rflow import DAG, task
+from rflow.authoring import AuthoringError
+from rflow.blueprint import Registry, prepared_permission
 from test_blueprints import manifests
 
 
@@ -289,7 +289,7 @@ class BlueprintBoundaries(unittest.TestCase):
         outer["name"] = "outer"
         outer["builder"]["implementation"]["callable"] = "outer"
         registry = Registry([inner, outer])
-        from flow_sdk.blueprint import _budget
+        from rflow.blueprint import _budget
 
         required = None
         for iteration in range(3):

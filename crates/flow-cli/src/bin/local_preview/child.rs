@@ -30,14 +30,14 @@ use std::{
 pub const LEASE_MS: u32 = 35_000;
 pub(super) const LEASE_MARGIN_MS: u32 = 5_000;
 const TICK: Duration = Duration::from_millis(5);
-const WORKER_MODULE: &str = "flow_sdk._local_worker";
+const WORKER_MODULE: &str = "rflow._local_worker";
 const PIPE_LIMIT: Duration = Duration::from_secs(5);
 const REAP_GRACE: Duration = Duration::from_millis(100);
 pub(super) const MAX_STAGE_INPUTS: usize = 64;
 const MAX_STAGE_FDS: usize = MAX_STAGE_INPUTS + 1;
 const STAGE_ARG: &str = "--attempt-descriptors";
 #[cfg(test)]
-const TYPED_CONFIG_MODULE: &str = "flow_sdk._local_config_worker";
+const TYPED_CONFIG_MODULE: &str = "rflow._local_config_worker";
 #[cfg(test)]
 pub(super) const CONFIG_BATCH: &str = "RUSTFLOW_CONFIG_BATCH_SIZE";
 #[cfg(test)]
@@ -366,7 +366,7 @@ fn run_with(
         .unwrap_or(request.materialization_assets);
     let reply = exchange(
         launch,
-        "flow_sdk._local_worker",
+        "rflow._local_worker",
         &frame,
         stages,
         live,
@@ -600,7 +600,7 @@ fn static_reply(python: &Path, request: serde_json::Value) -> Result<Vec<u8>> {
     // wire message: an engine plan may hold the full task ceiling.
     exchange_inner(
         Launch::Direct(python),
-        "flow_sdk._local_repair",
+        "rflow._local_repair",
         &frame,
         MAX_RUN_BYTES,
         Vec::new(),
@@ -610,7 +610,7 @@ fn static_reply(python: &Path, request: serde_json::Value) -> Result<Vec<u8>> {
     )
 }
 
-/// Per task of `tasks`, whether the static `flow_sdk._task_changes` child
+/// Per task of `tasks`, whether the static `rflow._task_changes` child
 /// finds its code and every shared module byte unchanged from `parent` to
 /// `source`. Neither source is imported or executed. Any failure, or a
 /// request over the frame limit, reports every task changed.
@@ -652,7 +652,7 @@ pub(super) fn unchanged_tasks(
     };
     match exchange(
         Launch::Direct(python),
-        "flow_sdk._task_changes",
+        "rflow._task_changes",
         &frame,
         Vec::new(),
         || deadline.live(),
@@ -751,7 +751,7 @@ pub(super) fn admitted_fixture_exchange(
     let until = Instant::now() + PIPE_LIMIT;
     exchange_inner(
         Launch::Direct(python),
-        "flow_sdk._local_worker",
+        "rflow._local_worker",
         frame,
         MAX_REQUEST_BYTES,
         stages,
@@ -817,9 +817,9 @@ fn exchange_inner(
                     "-c",
                     "import importlib.util, runpy, sys\n\
                      sys.pycache_prefix = '/dev/null'\n\
-                     spec = importlib.util.spec_from_file_location('flow_sdk', sys.argv.pop(1))\n\
+                     spec = importlib.util.spec_from_file_location('rflow', sys.argv.pop(1))\n\
                      package = importlib.util.module_from_spec(spec)\n\
-                     sys.modules['flow_sdk'] = package\n\
+                     sys.modules['rflow'] = package\n\
                      spec.loader.exec_module(package)\n\
                      runpy.run_module(sys.argv.pop(1), run_name='__main__')",
                 ])
@@ -839,7 +839,7 @@ fn exchange_inner(
                 .args([
                     "-ISB",
                     "-c",
-                    include_str!("../../../../../python/rustflow_worker/monthly.py"),
+                    include_str!("../../../../../python/rflow/_worker/monthly.py"),
                 ])
                 .current_dir(cwd)
                 .env_clear()
@@ -855,7 +855,7 @@ fn exchange_inner(
         }
         #[cfg(test)]
         Launch::DeploymentFixture(endpoints) => {
-            if !socket_mode || module != "flow_sdk._local_worker" {
+            if !socket_mode || module != "rflow._local_worker" {
                 return Err(Error::Child);
             }
             return endpoints.exchange(frame, stages, live, pipe_limit, write_until);
@@ -1131,7 +1131,7 @@ mod tests {
                 launch,
                 &Request {
                     version: 1,
-                    source: "from flow_sdk.local import task\n\n@task\ndef demo():\n    return 42\n",
+                    source: "from rflow.local import task\n\n@task\ndef demo():\n    return 42\n",
                     task: "demo",
                     inputs: BTreeMap::new(),
                     object_io: (mode == "missing-stages").then(|| super::super::wire::ObjectIo {
@@ -1220,7 +1220,7 @@ mod tests {
             max_bytes: 8,
             module: Some("flow_stage_codec".into()),
         };
-        let source = r#"from flow_sdk.local import task
+        let source = r#"from rflow.local import task
 
 @task(output_codec={'id':'custom','version':7,'module':'flow_stage_codec','max_bytes':8})
 def producer():

@@ -81,7 +81,7 @@ class WorkflowSelection(unittest.TestCase):
 
     def program(self):
         self.log = self.root / "executed.txt"
-        self.source.write_text(f"""from flow_sdk import DAG,task,Output
+        self.source.write_text(f"""from rflow import DAG,task,Output
 def mark(name):
     with open({str(self.log)!r},'a') as stream: stream.write(name+'\\n')
 @task
@@ -172,7 +172,7 @@ with DAG('selected') as workflow:
         self,
     ):
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef known(): return 7\nwith DAG('recovery') as workflow:\n    known()\n"
+            "from rflow import DAG,task\n@task\ndef known(): return 7\nwith DAG('recovery') as workflow:\n    known()\n"
         )
         rejected = []
         for offset, target in enumerate([("missing", None), ("known", "missing")]):
@@ -231,7 +231,7 @@ with DAG('selected') as workflow:
             with self.subTest(extra=extra):
                 self.setUp()
                 self.source.write_text(
-                    "from flow_sdk import DAG,task\n@task\ndef known(): return 7\nwith DAG('corrupt') as workflow:\n    known()\n"
+                    "from rflow import DAG,task\n@task\ndef known(): return 7\nwith DAG('corrupt') as workflow:\n    known()\n"
                 )
                 self.targets = [("missing", None)]
                 failure = self.call()
@@ -293,7 +293,7 @@ with DAG('selected') as workflow:
 
     def test_selector_flag_values_are_literal_on_cli_and_sdk(self):
         self.source.write_text(
-            "from flow_sdk import DAG,task,Output\n@task(task_id='--json',outputs={'--json':Output(),'--startup-observation':Output(),'--no-startup-timing':Output(),'--intent':Output()})\ndef literal(): return {'--json':7,'--startup-observation':8,'--no-startup-timing':9,'--intent':10}\nwith DAG('literal') as workflow:\n    literal()\n"
+            "from rflow import DAG,task,Output\n@task(task_id='--json',outputs={'--json':Output(),'--startup-observation':Output(),'--no-startup-timing':Output(),'--intent':Output()})\ndef literal(): return {'--json':7,'--startup-observation':8,'--no-startup-timing':9,'--intent':10}\nwith DAG('literal') as workflow:\n    literal()\n"
         )
         self.targets = [("--json", "--json")]
         result = self.call()
@@ -320,7 +320,7 @@ with DAG('selected') as workflow:
                     stderr=invoked.stderr,
                 )
             )
-        script = "import sys,json;sys.path.insert(0,sys.argv[1]);from flow_sdk import run;print(json.dumps(run(json.loads(sys.argv[2]))))"
+        script = "import sys,json;sys.path.insert(0,sys.argv[1]);from rflow import run;print(json.dumps(run(json.loads(sys.argv[2]))))"
         for index, name in enumerate(
             ("--json", "--startup-observation", "--no-startup-timing", "--intent")
         ):
@@ -362,7 +362,7 @@ with DAG('selected') as workflow:
             )
 
     def test_opaque_reexecution_is_the_public_oracle_for_future_eligible_reuse(self):
-        source = """from flow_sdk import DAG,task
+        source = """from rflow import DAG,task
 @task
 def producer(seed): return seed*2
 @task
@@ -459,7 +459,7 @@ with DAG('reuse_oracle') as workflow:
     def test_explicit_optional_output_absence_fails_the_goal_but_not_the_task_contract(
         self,
     ):
-        self.source.write_text("""from flow_sdk import DAG,task,Output,ABSENT
+        self.source.write_text("""from rflow import DAG,task,Output,ABSENT
 @task(outputs={'left':Output(optional=True),'right':Output()})
 def pair(): return {'left':ABSENT,'right':8}
 with DAG('optional_goal') as workflow:
@@ -496,7 +496,7 @@ with DAG('optional_goal') as workflow:
         for roots in (["branch03"], ["branch05", "branch01", "branch03"]):
             with self.subTest(roots=roots):
                 self.setUp()
-                self.source.write_text("""from flow_sdk import DAG,task
+                self.source.write_text("""from rflow import DAG,task
 with DAG('finite_branches') as workflow:
     for index in range(6):
         @task(task_id=f'branch{index:02d}')
@@ -539,7 +539,7 @@ with DAG('finite_branches') as workflow:
     ):
         # Equal-length long names isolate the comparison callback's charge from
         # target parsing, copying and lookup charges in this concrete control.
-        self.source.write_text("""from flow_sdk import DAG,task,Output
+        self.source.write_text("""from rflow import DAG,task,Output
 names=[f'port{index:02d}'+'x'*61 for index in range(8)]
 @task(outputs={name:Output() for name in names})
 def parent(): return {name:7 for name in names}
@@ -584,7 +584,7 @@ with DAG('siblings') as workflow:
     def test_typed_plan_resolution_preserves_legacy_wire_meter_and_callback_boundaries(
         self,
     ):
-        self.source.write_text("""from flow_sdk import DAG,task,Output
+        self.source.write_text("""from rflow import DAG,task,Output
 @task(outputs={})
 def control(): return None
 @task(outputs={'left':Output(),'right':Output()})
@@ -659,7 +659,7 @@ with DAG('typed_plan') as workflow:
     def test_selected_failure_blocks_only_selected_descendants_and_requires_siblings(
         self,
     ):
-        self.source.write_text("""from flow_sdk import DAG,task
+        self.source.write_text("""from rflow import DAG,task
 @task
 def fail(): raise RuntimeError('expected failure')
 @task
@@ -678,7 +678,7 @@ with DAG('failure') as workflow:
         self.assertEqual(data["workflow"]["blocked_tasks"], ["child"])
         self.assertEqual(data["workflow"]["shutdown"], "QUIESCENT")
         self.setUp()
-        self.source.write_text("""from flow_sdk import DAG,task,Output
+        self.source.write_text("""from rflow import DAG,task,Output
 @task(outputs={'left':Output(),'right':Output()})
 def pair(): return {'right':8}
 with DAG('missing_sibling') as workflow:
@@ -734,7 +734,7 @@ with DAG('missing_sibling') as workflow:
         self.assertEqual(
             initialized.returncode, 0, initialized.stdout + initialized.stderr
         )
-        self.source.write_text("""from flow_sdk import DAG,task
+        self.source.write_text("""from rflow import DAG,task
 @task
 def up(): return 7
 @task
@@ -862,7 +862,7 @@ with DAG('legacy') as workflow:
         self,
     ):
         modules = {
-            "tasks": """from flow_sdk import task,Output
+            "tasks": """from rflow import task,Output
 @task
 def origin(): return 7
 @task(outputs={})
@@ -903,7 +903,7 @@ producers:
     def test_selected_asset_capture_keeps_closed_task_effects_and_all_sibling_assets(
         self,
     ):
-        self.source.write_text("""from flow_sdk import DAG,task,Output,asset,multi_asset,AssetKey
+        self.source.write_text("""from rflow import DAG,task,Output,asset,multi_asset,AssetKey
 @asset(key=AssetKey('demo',['origin']))
 def origin(): return 7
 @task(outputs={'left':Output(),'right':Output()})
@@ -1036,12 +1036,12 @@ with DAG('selected_assets') as workflow:
         script = """import json,sys,copy
 from unittest.mock import patch
 sys.path.insert(0,sys.argv[1])
-from flow_sdk import run
+from rflow import run
 request=json.loads(sys.argv[2])
 original=copy.deepcopy(request)
 result=run(request)
 assert request==original
-with patch('flow_sdk.client.subprocess.run',side_effect=AssertionError('native must not be invoked')):
+with patch('rflow.client.subprocess.run',side_effect=AssertionError('native must not be invoked')):
     for targets in [None,False,1,[],{},[None],[{'task_path':'pair'}],[{'task_path':False,'output_name':None}],[{'task_path':'pair','output_name':{}}]]:
         bad=dict(request,targets=targets)
         before=copy.deepcopy(bad)

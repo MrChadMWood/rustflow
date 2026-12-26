@@ -3,7 +3,7 @@ use std::io::Write;
 use std::process::Stdio;
 
 const SOURCE: &str = "sealed-json:inventory";
-const DECLARATION: &[u8] = b"from flow_sdk.capture import sealed_json_rows\nfrom flow_sdk.local import task\n\n@task\ndef capture_rows():\n    return sealed_json_rows()\n";
+const DECLARATION: &[u8] = b"from rflow.capture import sealed_json_rows\nfrom rflow.local import task\n\n@task\ndef capture_rows():\n    return sealed_json_rows()\n";
 
 #[path = "sealed_json_recovery.rs"]
 mod recovery;
@@ -47,7 +47,7 @@ fn installed_journey(scheduled: bool) {
     let console = PathBuf::from(
         std::env::var_os("RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW").expect("verified flow console"),
     );
-    assert!(console.is_absolute() && console.ends_with("bin/flow"));
+    assert!(console.is_absolute() && console.ends_with("bin/rflow"));
     assert_eq!(console.ancestors().nth(2), engine.ancestors().nth(6));
     journey(&engine, Some(&console), scheduled);
 }

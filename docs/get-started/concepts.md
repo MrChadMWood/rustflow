@@ -6,7 +6,7 @@ This page explains the words the rest of the documentation uses. The
 ## Task
 
 A task is one Python function that RustFlow runs for you. Mark it with
-`@task` from `flow_sdk.local`, or name it in a YAML file. A task runs in a fresh
+`@task` from `rflow.local`, or name it in a YAML file. A task runs in a fresh
 Python interpreter for each attempt, so it must not rely on state from another
 task's process.
 
@@ -18,7 +18,7 @@ tasks it depends on, and whether it may be retried.
 === "Python"
 
     ```python
-    from flow_sdk.local import task
+    from rflow.local import task
 
     @task
     def extract():
@@ -55,16 +55,16 @@ graph (DAG). There are two kinds of dependency:
 - An **`after`** dependency only orders two tasks; no value is passed.
 
 The DAG is static: RustFlow reads it from your source without running any task.
-`flow plan` and `flow list` show it, and `flow run --check` reports any
+`rflow plan` and `rflow list` show it, and `rflow run --check` reports any
 refused feature combination before anything runs.
 
 ## Run
 
-A run is one execution of a DAG against a store. `flow run` creates it,
-`flow inspect` reports it, and `flow resume` continues it after the runner
-exits. One database can hold many runs: `flow run` continues the unfinished
+A run is one execution of a DAG against a store. `rflow run` creates it,
+`rflow inspect` reports it, and `rflow resume` continues it after the runner
+exits. One database can hold many runs: `rflow run` continues the unfinished
 run of the same source, or starts a new one when there is none, and
-`flow runs list` lists them. Within a run:
+`rflow runs list` lists them. Within a run:
 
 - each task has one or more **attempts**;
 - an attempt whose result is accepted makes the task **succeeded**, and that
@@ -91,9 +91,9 @@ def totals():
     return b"total=12\n"
 ```
 
-`flow materialize` runs the producer and records a **materialization**: a
+`rflow materialize` runs the producer and records a **materialization**: a
 durable record that this exact data now exists for that asset. Tasks are what
-runs; assets describe the data those runs produce. One `flow materialize`
+runs; assets describe the data those runs produce. One `rflow materialize`
 producer can write up to four assets, and an asset can be split into
 partitions, such as one per day.
 
@@ -107,13 +107,13 @@ materialization wrote. RustFlow distinguishes three kinds:
 - **execution** lineage, from what actually ran and was accepted;
 - **observed** lineage, from OpenLineage events that other tools report.
 
-`flow catalog openlineage-engine` exports execution lineage as standard
+`rflow catalog openlineage-engine` exports execution lineage as standard
 OpenLineage events.
 
 ## Catalog
 
 A catalog is a static, read-only export of runs, tasks, assets,
-materializations and lineage. `flow catalog export-workspace` writes it to a
+materializations and lineage. `rflow catalog export-workspace` writes it to a
 directory that any static web server can serve. Reading a catalog needs no
 running RustFlow process and no access to your workflow code.
 

@@ -1,9 +1,9 @@
 """Worker roles route work, bounds stop a worker claiming, and
-``flow run --target`` is the single scheduled-job command.
+``rflow run --target`` is the single scheduled-job command.
 
     python3 -B tests/installed/worker_roles.py WHEEL [--postgres]
 
-From a fresh venv with the wheel installed, through the installed ``flow``,
+From a fresh venv with the wheel installed, through the installed ``rflow``,
 on a SQLite profile, or (``--postgres``) a disposable socket-only PostgreSQL
 16.4 profile for the role guard and ``run --target``:
 
@@ -20,9 +20,9 @@ on a SQLite profile, or (``--postgres``) a disposable socket-only PostgreSQL
    ``bounded`` (SQLite);
 5. command-line flags narrow a worker profile and never widen it: a wider
    role or bound is refused and nothing is written (SQLite);
-6. ``flow run --target T FLOW --run-id R --apply`` initializes the target,
+6. ``rflow run --target T FLOW --run-id R --apply`` initializes the target,
    applies the project, runs the flow and does due maintenance; run again
-   (without ``--apply``), and ``flow run --target T`` with no flow, it
+   (without ``--apply``), and ``rflow run --target T`` with no flow, it
    writes no rows: the deployment's full dump is unchanged.
 
 The worker profile normally comes from the project (``--profile-name``);
@@ -46,7 +46,7 @@ from local_preview import ROOT, require
 from postgres_preview import Journey
 
 SOURCE = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task()
@@ -67,7 +67,7 @@ def c():
 SLOW = """\
 import time
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task()
@@ -115,7 +115,7 @@ class Case:
         return json.loads(stdout) if code == 0 and stdout.strip() else None
 
     def worker(self, name, *options):
-        """One `flow worker` to its exit: its exit event."""
+        """One `rflow worker` to its exit: its exit event."""
         stdout = self.journey.command(
             f"worker {name}",
             [self.journey.flow, "worker", "--profile", self.profile, "--logical-id", name,

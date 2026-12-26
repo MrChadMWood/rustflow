@@ -5,7 +5,7 @@ Export static catalogs of runs, assets and lineage that work with the engine sto
 
 ## Browse several runs, partitions and lineage in one catalog
 
-A plain `flow run tasks.py --db runs.sqlite` runs on the execution engine, and
+A plain `rflow run tasks.py --db runs.sqlite` runs on the execution engine, and
 every such run, under its own run ID, is kept in that one database. Plans that
 use a feature the engine does not run yet (assets and the others in the [current implementation](../reference/current-implementation.md))
 keep their old route, whose database holds
@@ -15,7 +15,7 @@ one workspace catalog from up to eight owner-private native SQLite databases of
 the same workspace into a dedicated directory:
 
 ```sh
-flow catalog export-workspace "$SNAPSHOT" runs.sqlite week.sqlite chain.sqlite
+rflow catalog export-workspace "$SNAPSHOT" runs.sqlite week.sqlite chain.sqlite
 ```
 
 The export is the versioned `rustflow.read/2` read model, served with the
@@ -35,23 +35,23 @@ inputs as execution lineage, workers, and declared asset roles; the engine
 records no materializations, partitions, checks, recovery holds or automations
 yet, so its runs add none.
 PostgreSQL deployments use
-`flow catalog export-workspace-postgres "$SNAPSHOT" PROFILE [PROFILE ...]`, one
+`rflow catalog export-workspace-postgres "$SNAPSHOT" PROFILE [PROFILE ...]`, one
 reader profile per deployment; a database where both engine and old-route runs
 were made holds two deployments and takes two profiles
 ([PostgreSQL workspace catalog](postgres-preview.md#publish-every-run-of-several-databases-as-one-catalog)).
 
 The engine's other readers work on one engine deployment, SQLite or
-PostgreSQL. `flow catalog export-engine` publishes the same read model from
-engine deployments only; name a run with `--run-id` (`flow runs list` lists
+PostgreSQL. `rflow catalog export-engine` publishes the same read model from
+engine deployments only; name a run with `--run-id` (`rflow runs list` lists
 them):
 
 ```sh
 mkdir "$SNAPSHOT" "$HISTORY"
-flow run tasks.py --db runs.sqlite --run-id etl           # or --postgres
-flow catalog export-engine "$SNAPSHOT" --db runs.sqlite    # or --postgres
-flow history export-engine "$HISTORY" --db runs.sqlite     # Parquet batches
-flow catalog openlineage-engine --db runs.sqlite --run-id etl > etl.openlineage.json
-flow inspect --run-id etl --attempts --db runs.sqlite
+rflow run tasks.py --db runs.sqlite --run-id etl           # or --postgres
+rflow catalog export-engine "$SNAPSHOT" --db runs.sqlite    # or --postgres
+rflow history export-engine "$HISTORY" --db runs.sqlite     # Parquet batches
+rflow catalog openlineage-engine --db runs.sqlite --run-id etl > etl.openlineage.json
+rflow inspect --run-id etl --attempts --db runs.sqlite
 ```
 
 `history export-engine` resumes a batch whose acknowledgement was lost and
@@ -60,7 +60,7 @@ An event larger than the export's 256 KiB limit is listed under `skipped` in
 the reply instead of failing the export.
 
 The OpenLineage export names jobs after the workflow, not the run: a plain
-`flow run tasks.py` reports the job `tasks` and, per task, `tasks.TASK`,
+`rflow run tasks.py` reports the job `tasks` and, per task, `tasks.TASK`,
 whose parent is the run; each output is the dataset `tasks/TASK/SLOT` with
 the value's digest as its version. Every run of the workflow reports to the
 same jobs and datasets under its own run IDs. The namespace
@@ -78,7 +78,7 @@ An engine export shows, on each task's page, where its function is (the
 file relative to the source bundle the plan carries, the `def` line and the bundle's
 digest), its docstring, its retry policy and the parameters and output
 slots it declares. The run page names the run's job (the registered flow,
-or the module of a plain `flow run`), and each accepted attempt lists its
+or the module of a plain `rflow run`), and each accepted attempt lists its
 values by slot with their size, digest, codec and format. Nothing new is
 declared: the export reads the plan and the output rows the store already
 holds, and it works the same with the source file moved or deleted.
@@ -103,7 +103,7 @@ recorded; nothing is inferred.
 
 In the export they are the asset's `description`, `owners` and `tags`, and
 its `declared` object, which names the deployment and plan revision and
-keeps each owner's type and each tag's value. `flow catalog
+keeps each owner's type and each tag's value. `rflow catalog
 openlineage-engine` sends the same fields on the one OpenLineage
 `DatasetEvent` of each bound asset and plan revision (in its `declared`
 section), as the standard `documentation`, `ownership` and `tags` dataset
@@ -124,13 +124,13 @@ is `ValueError`. The catalog's coverage records this as
 1,024 bytes, cut with ` [truncated]`), opt in on the export:
 
 ```sh
-flow catalog export-workspace "$SNAPSHOT" runs.sqlite --failure-messages
-flow catalog export-engine "$SNAPSHOT" --db runs.sqlite --failure-messages
-flow catalog openlineage-engine --db runs.sqlite --run-id etl --failure-messages
+rflow catalog export-workspace "$SNAPSHOT" runs.sqlite --failure-messages
+rflow catalog export-engine "$SNAPSHOT" --db runs.sqlite --failure-messages
+rflow catalog openlineage-engine --db runs.sqlite --run-id etl --failure-messages
 ```
 
-`flow catalog export-workspace-postgres` takes the same option. The catalog
-then records `failure_messages: "redacted"`. `flow inspect` reads the
+`rflow catalog export-workspace-postgres` takes the same option. The catalog
+then records `failure_messages: "redacted"`. `rflow inspect` reads the
 deployment directly and always shows the message.
 Commands and replies are in the repository's
 `docs/formats/local-preview-native.md` (engine read verbs).
@@ -142,7 +142,7 @@ sources and the export options, not the time of the export. Exporting an
 unchanged store again writes nothing and answers with the served
 generation and `"unchanged": true`, so a scheduled export can run as often
 as it likes. A worker that only registered and ran nothing is not evidence:
-the catalog lists the workers of exported attempts, and `flow workers list`
+the catalog lists the workers of exported attempts, and `rflow workers list`
 shows live registrations.
 
 The window bounds the runs exported with their tasks and attempts. A run is
@@ -155,7 +155,7 @@ missing. `--keep-generations N` keeps the served generation and its
 `N - 1` predecessors and removes older ones after the head has moved:
 
 ```sh
-flow catalog export-engine "$SNAPSHOT" --db runs.sqlite --runs-per-flow 20 --days 7 --keep-generations 2
+rflow catalog export-engine "$SNAPSHOT" --db runs.sqlite --runs-per-flow 20 --days 7 --keep-generations 2
 ```
 
 `export-workspace` and `export-workspace-postgres` take the same options.
@@ -183,16 +183,16 @@ retention:
     keep-generations: 2
 ```
 
-`flow project apply` stores the destination with its absolute directory. Any
-idle `flow worker` holding the `catalog` role (the default roles hold it)
-publishes the same generation `flow catalog export-engine "$SITE" --db ...
+`rflow project apply` stores the destination with its absolute directory. Any
+idle `rflow worker` holding the `catalog` role (the default roles hold it)
+publishes the same generation `rflow catalog export-engine "$SITE" --db ...
 --runs-per-flow 20 --days 7 --keep-generations 2` would, creating the
 directory owner-private if it is missing (its parent must exist);
 `generate.failure-text.export: message` adds the redacted failure messages.
 It publishes only when that would change the destination: an unchanged
 store gives no claim, no write and no new generation. A resident worker
-looks at most once a minute; a worker that exits after its tasks (`flow run`,
-`--idle-exit`) publishes them before it exits. `flow maintenance status`
+looks at most once a minute; a worker that exits after its tasks (`rflow run`,
+`--idle-exit`) publishes them before it exits. `rflow maintenance status`
 shows the job, its last success and the last generation published
 (`cursor`). A worker started with `--role tasks` or `--no-maintenance` never
 publishes, and a project worker profile that lists `destinations` must name
@@ -222,8 +222,8 @@ The edges are the inputs the run bound to each task, between accepted
 successes of the same run: not observed reads or proof that the code read
 them. Control-only predecessors, equal outcomes and task names that differ
 only in case are not edges. A task that a linked rerun reused has no receipt
-of its own in that run; follow it with `flow catalog upstream` in the run it
-is bound from. `flow catalog export-sqlite` reads old-route stores only and
+of its own in that run; follow it with `rflow catalog upstream` in the run it
+is bound from. `rflow catalog export-sqlite` reads old-route stores only and
 refuses an execution-engine database with `CATALOG_ENGINE_SOURCE`, writing
 nothing.
 
@@ -236,7 +236,7 @@ optional observation selector to include one registered source from the
 [local OpenLineage journal](local-openlineage.md#replay-local-openlineage-segments):
 
 ```sh
-flow catalog export-sqlite "$DB" "$SNAPSHOT" "$RUN" sales:Daily \
+rflow catalog export-sqlite "$DB" "$SNAPSHOT" "$RUN" sales:Daily \
   --observation "$OBS_WORKSPACE" "$CATALOG_INTENT" "$SOURCE_INTENT"
 ```
 
@@ -258,7 +258,7 @@ For a native run with at least one accepted task, select 1–64
 distinct revision/task pairs in one `--invocations` section:
 
 ```sh
-flow catalog export-sqlite "$DB" "$SNAPSHOT" "$RUN" \
+rflow catalog export-sqlite "$DB" "$SNAPSHOT" "$RUN" \
   --invocations "$REVISION/$TASK"
 ```
 
@@ -276,7 +276,7 @@ From the stock Linux wheel, export one exact accepted native run and, for
 `local-materialization-v1`, up to four selected accepted asset keys:
 
 ```sh
-flow catalog export-postgres "$OWNER_PROFILE" "$SNAPSHOT"
+rflow catalog export-postgres "$OWNER_PROFILE" "$SNAPSHOT"
 ```
 
 Use an absolute path to an owner-private profile file (mode `0600`) with
@@ -322,7 +322,7 @@ does not authorize retry or resolution.
 Use the same SELECT-only PostgreSQL catalog profile. Set `run` to
 `local-preview-v1`, set `assets` to `[]`, and omit `invocations`,
 `supplied_inputs` and `archive`. From the exact successful attempt returned
-by `flow catalog upstream`, pin its root and attempt:
+by `rflow catalog upstream`, pin its root and attempt:
 
 ```json
 "ordinary_ancestry": {
@@ -335,7 +335,7 @@ by `flow catalog upstream`, pin its root and attempt:
 
 Use the ancestry SELECT grants listed in the repository's
 `web/catalog/README.md` and publish with
-`flow catalog export-postgres "$OWNER_PROFILE" "$SNAPSHOT"`.
+`rflow catalog export-postgres "$OWNER_PROFILE" "$SNAPSHOT"`.
 The selected run, accepted receipts, historical worker policies, any
 classified retry prefix, and sealed inputs are verified in the same SQL snapshot. A compatible
 worker replacement does not replace a previously accepted producer receipt.
@@ -386,8 +386,8 @@ additional SELECT grants described in `web/catalog/README.md`.
 Use the same private profile to print the exact ancestry or publish it:
 
 ```sh
-flow catalog upstream --postgres-profile /private/catalog-copy.json TASK ATTEMPT
-flow catalog export-postgres /private/catalog-copy.json /srv/rustflow/catalog
+rflow catalog upstream --postgres-profile /private/catalog-copy.json TASK ATTEMPT
+rflow catalog export-postgres /private/catalog-copy.json /srv/rustflow/catalog
 ```
 
 Both commands recheck the copy's closed settled history and original slot
@@ -419,7 +419,7 @@ for that run using the read permissions above.
 
 Select one to eight distinct batches. Use the exact IDs and pins from
 [history ACK readback](local-history-packs.md#read-back-one-exact-postgresql-history-ack)
-or retain the pin from the original successful export. Run `flow catalog
+or retain the pin from the original successful export. Run `rflow catalog
 export-postgres` as the trusted OS owner of the enrolled archive. Keep the
 catalog profile on its separate SELECT-only SQL role; the history writer
 profile and credentials are not inputs. Keep the archive and all profiles
@@ -444,7 +444,7 @@ invocation evidence records the time of each snapshot.
 ### Publish the supplied inputs of one exact PostgreSQL materialization
 
 For the dedicated PostgreSQL three-task scalar chain, use the same owner
-profile as `flow catalog export-postgres`. Set `run` to
+profile as `rflow catalog export-postgres`. Set `run` to
 `local-materialization-v1`, list exactly one asset under `assets`, and add
 the `id` and `commit` from the accepted `materialization` report:
 
@@ -466,11 +466,11 @@ lineage. This profile does not join archive or observation evidence.
 ### Publish the supplied inputs of one exact SQLite materialization
 
 For the three-task scalar materialization chain, take `id` and `commit` from
-the accepted `materialization` report (or `flow inspect-materialization`).
+the accepted `materialization` report (or `rflow inspect-materialization`).
 Select the asset, materialization ID, and commit together:
 
 ```sh
-flow catalog export-sqlite "$DB" "$SNAPSHOT" local-materialization-v1 \
+rflow catalog export-sqlite "$DB" "$SNAPSHOT" local-materialization-v1 \
   --supplied-inputs "$ASSET" "$MATERIALIZATION_ID" "$COMMIT"
 ```
 
@@ -490,9 +490,9 @@ scheduling authority.
 
 Enroll this materialization's SQLite database with the
 [history profile](local-history.md#export-retained-sqlite-history). Export its run with
-`flow history export-next PROFILE --limit 64 --run local-materialization-v1`.
+`rflow history export-next PROFILE --limit 64 --run local-materialization-v1`.
 Retain the acknowledged batch IDs. In a mode-`0600` request for
-`flow catalog publish-managed PROFILE REQUEST`, use the `generation`
+`rflow catalog publish-managed PROFILE REQUEST`, use the `generation`
 and `expected` fields, set `run` to `local-materialization-v1`, and list the
 single asset under `assets`. Add the exact accepted materialization and commit:
 
@@ -506,7 +506,7 @@ materialization, and ACKed outcomes in one native read snapshot. Omit
 `observation`, `packed_layout`, and `--capture-pins` for this selection.
 
 Retain the original request for exact replay against the enrolled database and
-archive, even after a successor is served. `flow history inspect-retention`
+archive, even after a successor is served. `rflow history inspect-retention`
 verifies the two consecutive roots, their pages, and archive references. For
 stopped browsing, serve the sealed catalog tree: the browser verifies its
 generation-local manifest copies before showing supplied inputs, without the

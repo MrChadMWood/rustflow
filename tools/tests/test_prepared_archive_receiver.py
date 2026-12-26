@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SCOPE = {"__name__": "archive_receiver_control"}
-exec(compile((ROOT / "python/rustflow_worker/sdk_handle.py").read_bytes(),
+exec(compile((ROOT / "python/rflow/_worker/sdk_handle.py").read_bytes(),
              "sdk_handle.py", "exec"), SCOPE)
 receive = SCOPE["receive_prepared_archive"]
 

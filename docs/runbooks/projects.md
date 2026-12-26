@@ -2,13 +2,13 @@
 
 A project keeps your flows and their configuration in one directory, usually
 one repository. One file at the root, `rflow_project.yml`, says where the
-flows and the configuration are. `flow project show` then prints every
+flows and the configuration are. `rflow project show` then prints every
 setting and every task value in effect, and where each one came from: your
 file and line, or a built-in default.
 
-`flow project flows` and `flow project show` work offline. They open no
-database, and they do not import or run your flow files. `flow project plan`
-and `flow project apply` then compare the project with a deployment and
+`rflow project flows` and `rflow project show` work offline. They open no
+database, and they do not import or run your flow files. `rflow project plan`
+and `rflow project apply` then compare the project with a deployment and
 apply it, so that workers run the flows by name.
 
 ## Lay out the directory
@@ -42,7 +42,7 @@ declares `@task` functions is a flow, named by its path with dots
 Write `flows/etl/orders.py`:
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -60,7 +60,7 @@ def load(rows):
 Run from the project directory or any directory below it:
 
 ```sh
-flow project flows
+rflow project flows
 ```
 
 ```text
@@ -73,7 +73,7 @@ directory.
 ## Show the effective configuration
 
 ```sh
-flow project show
+rflow project show
 ```
 
 Each line is one setting: its value, then its origin and source.
@@ -99,7 +99,7 @@ Task values (`loss_policy`, `queue`, `trigger_rule`, `retry`,
 `deadline_at_ms`, `attempt_timeout_ms`) appear for every task. Set them on the
 task as usual; the project file never repeats them.
 
-`flow project show --json` prints the same information as one JSON document.
+`rflow project show --json` prints the same information as one JSON document.
 Two runs on the same files print the same bytes, so you can commit the output
 or compare it in review.
 
@@ -112,7 +112,7 @@ retention:
   runs: {keep-for: 90d, keep-last: 50}
 ```
 
-`flow project show` now reports `retention.runs.keep-for = "90d"` with source
+`rflow project show` now reports `retention.runs.keep-for = "90d"` with source
 `config/retention.yml:2`. A setting may be defined only once: if two files set
 the same key, the command names both places and exits 2.
 
@@ -134,7 +134,7 @@ targets:
 ```
 
 ```sh
-flow project show --target prod
+rflow project show --target prod
 ```
 
 Write passwords and keys as references: `{env: NAME}` or `{file: PATH}`.
@@ -143,14 +143,14 @@ prints only the reference, never the value of the variable or file.
 
 ## Plan and apply
 
-`flow project plan` compares the project with a target's deployment and
-writes everything it would change to a plan file. `flow project apply` makes
+`rflow project plan` compares the project with a target's deployment and
+writes everything it would change to a plan file. `rflow project apply` makes
 exactly those changes, in one transaction:
 
 ```sh
-flow deploy init --profile dev.json       # once: create the deployment
-flow project plan --target dev --out plan.json
-flow project apply plan.json
+rflow deploy init --profile dev.json       # once: create the deployment
+rflow project plan --target dev --out plan.json
+rflow project apply plan.json
 ```
 
 ```text
@@ -170,16 +170,16 @@ a target's backend is used only to open the deployment. See the
 
 Applying the same file again writes nothing and says so (`already applied`).
 If the deployment changed after the plan was written, for example by another
-apply or by `flow policy publish --override-project`, the apply is refused
+apply or by `rflow policy publish --override-project`, the apply is refused
 with `PROJECT_PLAN_STALE`: plan again. A plan file edited by hand is refused with
-`PROJECT_PLAN_DIGEST`. `flow project status` shows what the deployment last
+`PROJECT_PLAN_DIGEST`. `rflow project status` shows what the deployment last
 applied.
 
 After an apply, any node with access to the deployment can submit a flow by
 its name, without the flow's source:
 
 ```sh
-flow deploy submit --flow etl.orders --run-id orders-2026-12-24 --profile dev.json
+rflow deploy submit --flow etl.orders --run-id orders-2026-12-24 --profile dev.json
 ```
 
 A run keeps the revision it started with. If you change a flow and apply
@@ -195,7 +195,7 @@ the age after which an unseen worker registration is removed, and
 with `--profile-name`:
 
 ```sh
-flow worker --profile dev.json --profile-name loader
+rflow worker --profile dev.json --profile-name loader
 ```
 
 The worker takes the profile's roles, bounds, pools, queues, capabilities,
@@ -208,12 +208,12 @@ Plan in every pull request and apply on merge:
 
 ```sh
 # pull request: fail on an error, report whether anything would change
-flow project plan --target prod --out plan.json --detailed-exitcode
+rflow project plan --target prod --out plan.json --detailed-exitcode
 # 0: no changes, 2: changes (attach plan.json to the review), 1: error
 
 # merge: plan again and apply that plan
-flow project plan --target prod --out plan.json
-flow project apply plan.json --actor "$CI_ACTOR" --source-ref "$CI_COMMIT"
+rflow project plan --target prod --out plan.json
+rflow project apply plan.json --actor "$CI_ACTOR" --source-ref "$CI_COMMIT"
 ```
 
 A plan applied after another apply landed is refused as stale, so two merges
@@ -222,27 +222,27 @@ it is the exact record of what was applied.
 
 ### Runs need an applied project
 
-`flow run --target T [FLOW]` runs only on a target that applied the project
+`rflow run --target T [FLOW]` runs only on a target that applied the project
 as it is now. Before it writes anything it plans the project against the
-target, as `flow project plan` does, and if the plan has a change it stops
+target, as `rflow project plan` does, and if the plan has a change it stops
 with exit 2:
 
 ```text
-$ flow run --target dev etl.orders
-flow: PROJECT_NOT_APPLIED: target dev applied project generation 3, and the project changed since (update flow etl.orders); apply it first (`flow project plan --target dev --out plan.json`, then `flow project apply plan.json`), or apply it as part of this run with `flow run --target dev etl.orders --apply`; nothing was written
+$ rflow run --target dev etl.orders
+flow: PROJECT_NOT_APPLIED: target dev applied project generation 3, and the project changed since (update flow etl.orders); apply it first (`rflow project plan --target dev --out plan.json`, then `rflow project apply plan.json`), or apply it as part of this run with `rflow run --target dev etl.orders --apply`; nothing was written
 ```
 
 A target that never applied the project, including a SQLite file that does
 not exist yet, is refused the same way. A change is anything the plan would
 create, update, adopt, reactivate or retire: an edited flow file, an edited
 setting such as `max-active-runs`, a new flow. A routing policy published
-over the project's own with `flow policy publish --override-project` is a
+over the project's own with `rflow policy publish --override-project` is a
 deliberate override, not a pending change; the next apply restores it.
 
 During local development, apply and run in one command with `--apply`:
 
 ```sh
-flow run --target dev etl.orders --apply
+rflow run --target dev etl.orders --apply
 ```
 
 ```text
@@ -251,18 +251,18 @@ flow: applied project generation 4 to target dev (1 changes)
 {"action":"started",...}
 ```
 
-`--apply` applies the plan exactly as `flow project apply` would, with the
+`--apply` applies the plan exactly as `rflow project apply` would, with the
 same refusals (`RESOURCE_OWNED_ELSEWHERE`, `FLOW_PROTECTED`,
 `PROJECT_PLAN_STALE`), prints each applied change on stderr, and initializes
 a SQLite target that does not exist yet. With nothing pending it applies
 nothing. It never retires a flow and never takes ownership: a plan that
 retires a flow is refused with `PROJECT_NOT_APPLIED`, and `--prune` and
-`--take-ownership` exist only on `flow project plan`. In production, apply
-from CI as above and schedule `flow run --target prod FLOW` without
+`--take-ownership` exist only on `rflow project plan`. In production, apply
+from CI as above and schedule `rflow run --target prod FLOW` without
 `--apply`, so that a run never applies a file nobody reviewed.
 
-A run of a file, `flow run tasks.py`, names no target and does not read the
-project file. `flow worker` and `flow deploy submit` take a backend profile,
+A run of a file, `rflow run tasks.py`, names no target and does not read the
+project file. `rflow worker` and `rflow deploy submit` take a backend profile,
 not a target, and read only what the deployment applied.
 
 ## Retire a flow
@@ -270,8 +270,8 @@ not a target, and read only what the deployment applied.
 Delete the flow's file, then plan with `--prune`:
 
 ```sh
-flow project plan --target dev --out plan.json --prune
-flow project apply plan.json
+rflow project plan --target dev --out plan.json --prune
+rflow project apply plan.json
 ```
 
 ```text
@@ -294,9 +294,9 @@ flow. To bring a retired flow back, add its file again; the plan shows
 
 ## Take over what is already there
 
-A routing policy published with `flow policy publish` before the first apply
+A routing policy published with `rflow policy publish` before the first apply
 appears in the plan as `adopt`: the apply replaces it with the project's and
-the project manages it from then on. After that, `flow policy publish` is
+the project manages it from then on. After that, `rflow policy publish` is
 refused with `RESOURCE_MANAGED_BY_PROJECT`. To change the policy in an
 emergency, publish with `--override-project`; the next plan shows the policy
 as `drifted`, and applying it puts the project's policy back. Change the

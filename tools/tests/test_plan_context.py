@@ -18,7 +18,7 @@ class PlanContext(unittest.TestCase):
     def setUpClass(cls):
         cls.observations = []
         build = subprocess.run(['cargo','build','--locked','--offline','-p','flow-store','--example','plan_context',
-            '--example','environment_registry','--example','qualification','--example','source_capture','--example','compile_approval','-p','flow-cli','--bin','flow'],
+            '--example','environment_registry','--example','qualification','--example','source_capture','--example','compile_approval','-p','flow-cli','--bin', 'rflow'],
             cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
         if build.returncode: raise AssertionError('Plan context inspector must build: '+build.stderr)
         target = ROOT/os.environ.get('CARGO_TARGET_DIR','target')
@@ -27,7 +27,7 @@ class PlanContext(unittest.TestCase):
         cls.owner = target/'debug/examples/qualification'
         cls.source_driver = target/'debug/examples/source_capture'
         cls.approval_driver = target/'debug/examples/compile_approval'
-        cls.flow = target/'debug/flow'
+        cls.flow = target/'debug/rflow'
 
     @classmethod
     def tearDownClass(cls):

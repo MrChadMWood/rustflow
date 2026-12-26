@@ -14,7 +14,7 @@ The database and the RustFlow workspace must be separate.
 
 ## Reproduce in a private workspace
 
-From the repository root, use a matching prepared `flow` CLI and Python
+From the repository root, use a matching prepared `rflow` CLI and Python
 interpreter for the ordinary `profiles/candidates/builder-linux.json` profile.
 The [focused recipe test](../../tools/tests/test_checked_local_sql.py) creates its
 own workspace and records the public commands and responses. It needs neither
@@ -45,20 +45,20 @@ does not delete the evidence or use it for the cold read.
 2. **Stage the old version deliberately.** Copy the [task module](../../tests/fixtures/authoring/checked_local_sql.py)
    to `sql_recipe.py`. In `entry.py`, import `snapshot_total` from `sql_recipe`
    and invoke `snapshot_total('/absolute/private/v1.sqlite', 'V1_SHA256')` inside
-   `with DAG('checked-sql') as workflow:` (`DAG` comes from `flow_sdk`). Use
-   `python -m flow_sdk.prepare --entry entry.py --module sql_recipe sql_recipe.py
-   --out project.rfpy`, then `flow run project.rfpy --prepared-project
+   `with DAG('checked-sql') as workflow:` (`DAG` comes from `rflow`). Use
+   `python -m rflow.prepare --entry entry.py --module sql_recipe sql_recipe.py
+   --out project.rfpy`, then `rflow run project.rfpy --prepared-project
    --interpreter PYTHON --trust-project` with the workspace/profile, JSON flag
    and fresh intent. The task verifies the pin and declares `total` with the
    JSON codec. It returns **42** from v1 even though the application file now
    contains a total of **43**. Capture `snapshot_total` / `total` from that exact
-   source-run intent with `flow asset capture`, as in the
+   source-run intent with `rflow asset capture`, as in the
    [native publication runbook](native-publication-candidate.md). Use key
    `demo/checked-sql-total`, scope `production` / `local` / `demo`, producer
    `main`, and empty map metadata. Capture's materialization names the exact
    run's native Result ID; neither ID is the SQLite digest.
 3. **Check independently, then publish explicitly.** Seal and register this
-   contract using `flow check seal/register`:
+   contract using `rflow check seal/register`:
 
    ```json
    {"kind":"NATIVE_CHECK_CONTRACT_V1","revision":"1","subjects":["data"],
@@ -66,13 +66,13 @@ does not delete the evidence or use it for the cold read.
                  "expected":{"tag":"int","decimal":"42"}}}
    ```
 
-   Run `flow check run` with `contract_id` and `subjects: {"data": "V1_MATERIALIZATION_ID"}`.
+   Run `rflow check run` with `contract_id` and `subjects: {"data": "V1_MATERIALIZATION_ID"}`.
    It records PASS on that materialization/Result pair without moving the head.
-   Use `flow asset activate-policy` with that contract/materialization and the
+   Use `rflow asset activate-policy` with that contract/materialization and the
    current `expected_parent` to require the check. Activation alone publishes no
-   data. `flow asset prepare-publication` with the activation event as parent and
+   data. `rflow asset prepare-publication` with the activation event as parent and
    the v1 materialization produces its own required PASS on the exact pair.
-   Only `flow asset accept CANDIDATE_ID` makes 42 visible in `asset published`.
+   Only `rflow asset accept CANDIDATE_ID` makes 42 visible in `asset published`.
 4. **Try the changed version without weakening policy.** Prepare and run the
    same task with v2's path/digest and a fresh intent. Capture the returned 43
    at the same coordinate. Both `check run` and preparation against the current
@@ -80,8 +80,8 @@ does not delete the evidence or use it for the cold read.
    Explicit acceptance exits 5 (`REQUIRED_CHECK_NOT_PASS`). The earlier PASS
    cannot satisfy v2's requirement; the accepted head, root and binding stay on v1.
 5. **Read cold.** Move the owned application file, both pinned copies and all
-   preparation inputs/archives out of their original paths. `flow asset published`
-   still reports the v1 binding; `flow inspect --intent V1_SOURCE_INTENT` returns
+   preparation inputs/archives out of their original paths. `rflow asset published`
+   still reports the v1 binding; `rflow inspect --intent V1_SOURCE_INTENT` returns
    its retained value 42 with the same Result ID. Neither command takes a project
    path or interpreter. Health remains `NOT_EVALUATED`.
 
@@ -99,14 +99,14 @@ Back up the RustFlow workspace separately from the application database. Use
 new destination directories and the same candidate profile:
 
 ```sh
-flow backup --workspace WORKSPACE --output NEW_BACKUP_DIR \
+rflow backup --workspace WORKSPACE --output NEW_BACKUP_DIR \
   --profile profiles/candidates/builder-linux.json --candidate-profile --json
-flow restore --input NEW_BACKUP_DIR --output NEW_INACTIVE_DIR \
+rflow restore --input NEW_BACKUP_DIR --output NEW_INACTIVE_DIR \
   --profile profiles/candidates/builder-linux.json --candidate-profile --json
 ```
 
-On the inactive restore, use `flow asset published`, `flow inspect --intent
-V1_SOURCE_INTENT`, and `flow check inspect CHECK_ID` with the restored workspace
+On the inactive restore, use `rflow asset published`, `rflow inspect --intent
+V1_SOURCE_INTENT`, and `rflow check inspect CHECK_ID` with the restored workspace
 and the same profile. In this fixture, they returned the accepted `42` and both
 retained check records: PASS for `42` and FAIL for `43`. Replaying even the
 original successful `asset accept` command refused with `INACTIVE_WORKSPACE`.

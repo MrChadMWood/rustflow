@@ -15,7 +15,7 @@ S3-compatible MinIO bucket, or both:
   codec) and one consumer binds four parameters to it, one slot twice;
 - pickle and custom codecs are refused with ``TRUST_POLICY_FORBIDS_CODEC``
   before anything is written unless the run passes ``--trust-codecs``;
-- ``flow inspect`` shows each output's stored metadata and only a small
+- ``rflow inspect`` shows each output's stored metadata and only a small
   plain value as itself; resuming the finished run runs no body again.
 """
 
@@ -81,7 +81,7 @@ import decimal
 import uuid
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 from {PROJECT}.model import Colour, Point, Reading
 
 REPEAT = 512

@@ -36,7 +36,7 @@ class NamedSourceStatus(unittest.TestCase):
     def fixture(self):
         binaries = Path(os.environ["RF_NAMED_STATUS_SOURCE_BIN_DIR"]).resolve(strict=True)
         fixture = construction.NamedPlanConstruction()
-        fixture.flow = binaries / "flow"
+        fixture.flow = binaries / "rflow"
         fixture.builder = binaries / "examples/trusted_builder"
         fixture.policy = binaries / "examples/execution_policy"
         return fixture, binaries / "flow-local"

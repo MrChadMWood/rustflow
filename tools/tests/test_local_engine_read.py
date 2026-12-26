@@ -1,4 +1,4 @@
-"""The `flow` CLI verbs of the shared v2 reader map onto `flow-local __engine_read`.
+"""The `rflow` CLI verbs of the shared v2 reader map onto `flow-local __engine_read`.
 
 Only request construction is checked here; tests/browser/views/engine_export.py
 runs the verbs on an installed wheel against SQLite and PostgreSQL engine runs.
@@ -10,7 +10,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, local
+from rflow import _local_cli, local
 
 
 class EngineReadRequests(unittest.TestCase):

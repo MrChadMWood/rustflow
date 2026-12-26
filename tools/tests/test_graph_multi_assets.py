@@ -13,7 +13,7 @@ import test_graph_assets as fixture
 from store_fixtures import database
 
 
-PROGRAM = """from flow_sdk import task,asset,graph_multi_asset,AssetKey,AssetRef,Output
+PROGRAM = """from rflow import task,asset,graph_multi_asset,AssetKey,AssetRef,Output
 @task
 def source(seed): return seed*2
 @task(outputs={'score':Output(),'audit':Output()})
@@ -67,7 +67,7 @@ producers:
       result: {namespace: demo, path: [report]}
 """
 
-CONTROL_ENTRY = """from flow_sdk import DAG
+CONTROL_ENTRY = """from rflow import DAG
 from tasks import ready,product,report
 with DAG('assets') as workflow:
     gate=ready()
@@ -206,7 +206,7 @@ class GraphMultiAssets(unittest.TestCase):
             json.loads(collision.stdout)["error"]["code"], "INTENT_COLLISION"
         )
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
         )
         self.targets = []
         self.assertEqual(set(self.run_ok(3004)["workflow"]["tasks"]), {"ordinary"})
@@ -278,7 +278,7 @@ producers:
         self.assertEqual(meaning(definitions[0]), meaning(definitions[1]))
 
     def test_file_null_and_optional_absence_keep_distinct_terminal_contracts(self):
-        self.source.write_text("""from flow_sdk import task,graph_multi_asset,AssetKey,TaskContext,Output,ABSENT
+        self.source.write_text("""from rflow import task,graph_multi_asset,AssetKey,TaskContext,Output,ABSENT
 @task
 def source(): return 7
 @task(outputs={'data':Output(codec='file'),'null':Output(),'maybe':Output(optional=True)},max_bytes=32)
@@ -320,7 +320,7 @@ def payload():
                 0,
             )
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
         )
         self.targets = []
         self.run_ok(3201)
@@ -334,7 +334,7 @@ def payload():
                 "@asset(key=AssetKey('demo',['report']),inputs={'value':AssetRef(product,'value')})",
                 "@task",
             )
-            + "\nfrom flow_sdk import task\n@task(outputs={})\ndef ready(): return None\n"
+            + "\nfrom rflow import task\n@task(outputs={})\ndef ready(): return None\n"
         )
         self.prepare(
             CONTROL_ENTRY,
@@ -378,7 +378,7 @@ def payload():
     ):
         module = (
             PROGRAM
-            + "\nfrom flow_sdk import task\n@task(outputs={})\ndef ready(): return None\n"
+            + "\nfrom rflow import task\n@task(outputs={})\ndef ready(): return None\n"
         )
         self.prepare(CONTROL_ENTRY, {"tasks": module})
         self.targets = [("product/finish", "score")]
@@ -421,7 +421,7 @@ def payload():
         self.assertEqual(json.loads(inspected.stdout)["data"], original)
         self.source = self.root / "ordinary-after-capture.py"
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
         )
         self.prepared = False
         self.targets = []
@@ -509,7 +509,7 @@ def payload():
             self.assertEqual(json.loads(replay.stdout)["error"], error)
         self.source = self.root / "ordinary-cycle.py"
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
         )
         self.prepared = False
         self.run_ok(3503)
@@ -544,7 +544,7 @@ def payload():
                 self.assertEqual(json.loads(replay.stdout)["error"], error)
             self.source = self.root / "ordinary-key.py"
             self.source.write_text(
-                "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
+                "from rflow import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
             )
             self.prepared = False
             self.run_ok(3602)

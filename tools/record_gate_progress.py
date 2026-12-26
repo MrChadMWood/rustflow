@@ -146,7 +146,7 @@ def main():
             'host':platform.platform(),'lock_sha256':sha(ROOT/'Cargo.lock'),
             'gate_profile_sha256':sha(ROOT/'profiles/candidates/gate-linux.json'),
             'helper_contract_sha256':sha(ROOT/'contracts/namespace-helper.json'),
-            'python_bootstrap_source_sha256':sha(ROOT/'python/rustflow_worker/bootstrap.py'),
+            'python_bootstrap_source_sha256':sha(ROOT/'python/rflow/_worker/bootstrap.py'),
             'interpreter_contract_sha256':sha(ROOT/'contracts/python-bootstrap-interpreter.json'),
             'fixed_runtime_pin_sha256':sha(ROOT/'contracts/python-fixed-runtime.json'),
             'builder_interpreter_contract_sha256':sha(ROOT/'contracts/python-builder-interpreter.json'),

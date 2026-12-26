@@ -93,7 +93,7 @@ milliseconds named `*_ms` (decision D7).
 
 ## Resources
 
-`flow catalog export-workspace` (SQLite) and `export-workspace-postgres`
+`rflow catalog export-workspace` (SQLite) and `export-workspace-postgres`
 emit, for up to eight native sources of one workspace, each read in one
 read-only snapshot, the collections below. A source is an execution-engine
 deployment or an old-route store: `export-workspace` reads each SQLite file in
@@ -102,7 +102,7 @@ schema `flow_native_v2` or the old schema `flow_native_v1`. Engine and
 old-route deployments of one workspace share its namespace and mix in one
 generation.
 
-`flow catalog export-engine DIRECTORY (--db PATH ... | --postgres)` emits the
+`rflow catalog export-engine DIRECTORY (--db PATH ... | --postgres)` emits the
 same generation from up to eight execution-engine (v2, format 200)
 deployments only. One reader in `flow-store-api` (`read::snapshot`) reads runs,
 invocations, edges, attempts, acceptances and output metadata with the same
@@ -284,7 +284,7 @@ schema the worker observed when it encoded the value (store format 215; see
 [Observed schemas](#observed-schemas)), else null; a value whose bytes
 were not read takes its `format` from it.
 
-A run's `job` is the registered flow it was submitted as (`flow deploy
+A run's `job` is the registered flow it was submitted as (`rflow deploy
 submit --flow`), else the module of its plan's code.
 
 The facts are part of the source cut, so an unchanged store keeps its
@@ -328,7 +328,7 @@ declaring none of them has no `declared` object and keeps `description`,
 list. The asset status rollup carries the same `owners`, `tags` and
 `description`. No data contract is generated from these fields.
 
-`flow catalog openlineage-engine` reads the same snapshot and puts these
+`rflow catalog openlineage-engine` reads the same snapshot and puts these
 fields on the one declared OpenLineage 2-0-2 `DatasetEvent` of each bound
 asset and plan revision (R32-G03), named by the asset key in the deployment's
 job namespace `rflow://ID`, as the standard
@@ -357,7 +357,7 @@ its `bindings` (see
 
 Since store format 212 the engine records each asset materialization of a
 `record_assets=True` task, and one verdict per check it declares, in the
-transaction that accepts the task's success (`flow run` with no artifact
+transaction that accepts the task's success (`rflow run` with no artifact
 root, on SQLite and PostgreSQL). An engine source exports them through the
 existing 2.3 relations, so no field is new and the format stays 2.3:
 
@@ -427,7 +427,7 @@ root's `failure_messages` coverage code is `not_exported` or `redacted`
 (the stored redacted text, at most 1,024 bytes).
 
 An asset task declared with `record_assets=True` (or YAML assets run with
-`flow run` or `flow materialize`) retains its authored keys, check names and
+`rflow run` or `rflow materialize`) retains its authored keys, check names and
 severities: its assets carry `key` (for example `sales:totals/by_region`),
 and each `check_result` names the authored `check` and its `severity`
 (`error` or `warn`); a failed `warn` check counts as `warned` in the asset

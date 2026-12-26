@@ -4,8 +4,8 @@
 
 A fresh venv installs only the wheel. On a SQLite deployment or
 (``--postgres``) a disposable socket-only PostgreSQL 16.4 deployment, a
-project flow ``sales.orders`` is planned and applied with ``flow project
-plan/apply``; runs are submitted by flow name and run by ``flow worker``.
+project flow ``sales.orders`` is planned and applied with ``rflow project
+plan/apply``; runs are submitted by flow name and run by ``rflow worker``.
 Its task ``load`` (``record_assets=True``) materializes ``sales:orders``
 from a ``polars.DataFrame``: the flow's own stand-in class writes an Arrow
 IPC stream that Polars 2.2.0 recorded (``order_id`` int64, ``region``
@@ -20,7 +20,7 @@ Polars. ``notes`` returns a JSON value. The journey checks that:
    links none;
 2. (R32-G05-2) the type change gives a second digest: the store holds the
    two schemas, each once;
-3. (R32-G05-3) ``flow catalog openlineage-engine`` gives each ``load``
+3. (R32-G05-3) ``rflow catalog openlineage-engine`` gives each ``load``
    COMPLETE output the standard ``schema`` facet (SchemaDatasetFacet 1-2-0)
    with the observed fields and types, ``outputStatistics.rowCount`` 3 and
    ``rflow_schema`` (level ``observed``, the digest); the ``notes`` output
@@ -80,7 +80,7 @@ generate:
 FLOW = """\
 from pathlib import Path
 
-from flow_sdk.local import AssetResult, task
+from rflow.local import AssetResult, task
 
 
 class DataFrame:

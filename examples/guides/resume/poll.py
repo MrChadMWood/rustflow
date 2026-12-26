@@ -1,4 +1,4 @@
-from flow_sdk.local import defer, task
+from rflow.local import defer, task
 
 
 @task(deferral="checkpoint_v1")

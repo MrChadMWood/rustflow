@@ -134,7 +134,7 @@ class DefaultWorker(unittest.TestCase):
             'layers':[dict(layer=name,source_id='fixture:'+name,pointer='/'+name,values=fixtures.tagged({'count':1} if name=='engine' else {'count':9,'nullable':None} if override and name=='task' else {})) for name in ('engine','component','project','dag','task','invocation')],
             'invocation_overrides':[],'schema_defaults':{'layer':'component','source_id':'fixture:schema','pointer':'/schema'}}
         self.source.write_text('''from pathlib import Path
-from flow_sdk import DAG,task,TaskContext,context_ref
+from rflow import DAG,task,TaskContext,context_ref
 @task(configuration='''+repr(request)+''')
 def consume(value,*,context: TaskContext):
     assert value['count']==context.configuration['count']=='''+str(9 if override else 7)+'''

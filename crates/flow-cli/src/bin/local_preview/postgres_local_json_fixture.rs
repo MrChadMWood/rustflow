@@ -27,7 +27,7 @@ fn postgres_local_json_exact_consumer() {
     let root = PathBuf::from(std::env::var_os("RF_PG_JSON_FIXTURE_ROOT").unwrap());
     assert!(python.is_absolute() && root.is_absolute());
     let source = r#"
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec={"id":"json","version":1,"max_bytes":256})
 def producer():

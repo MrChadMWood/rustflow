@@ -21,7 +21,7 @@ cargo build --offline --locked -j1 -p flow-runtime --example sensor_fresh_writer
 cargo test --offline --locked -j1 -p flow-store --lib \
   --features sqlite-sensor-settled-reader-fixture --no-run --message-format=json \
   >"$TMPDIR/reconciled-store-build.json"
-cargo test --offline --locked -j1 -p flow-cli --bin flow \
+cargo test --offline --locked -j1 -p flow-cli --bin rflow \
   --features sqlite-reconciled-sensor-static-fixture --no-run --message-format=json \
   >"$TMPDIR/reconciled-cli-build.json"
 artifact() {
@@ -30,7 +30,7 @@ artifact() {
     "$1"
 }
 fixture=$(artifact flow_store <"$TMPDIR/reconciled-store-build.json")
-publisher=$(artifact flow <"$TMPDIR/reconciled-cli-build.json")
+publisher=$(artifact rflow <"$TMPDIR/reconciled-cli-build.json")
 unshare --user --map-root-user --map-auto --mount --propagation private \
   --pid --fork --kill-child --net -- \
   python3 -B -m tools.tests.orders_merge_split_roles "$fixture" \

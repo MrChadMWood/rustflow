@@ -378,7 +378,7 @@
       "implementation_status": "NOT_STARTED",
       "implementation_surfaces": [
         "pyproject.toml",
-        "python/flow_sdk",
+        "python/rflow",
         "crates/flow-runtime/src/python_location.rs",
         "crates/flow-runtime/src/python_worker.rs"
       ],
@@ -492,8 +492,8 @@
       ],
       "implementation_status": "NOT_STARTED",
       "implementation_surfaces": [
-        "python/flow_sdk/authoring.py",
-        "python/flow_sdk/client.py",
+        "python/rflow/authoring.py",
+        "python/rflow/client.py",
         "crates/flow-model/src/control.rs",
         "crates/flow-model/src/execution_policy.rs",
         "crates/flow-runtime/src/python.rs",

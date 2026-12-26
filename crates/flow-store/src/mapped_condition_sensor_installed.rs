@@ -22,7 +22,7 @@ use std::{
 
 const TRIGGER: &str = "ordinary-sensor-v1:mapped-condition-v1:installed";
 const SCOPED_TRIGGER: &str = "ordinary-sensor-v1:mapped-slice-v1:";
-const EVALUATOR: &str = r#"from flow_sdk.local import task
+const EVALUATOR: &str = r#"from rflow.local import task
 
 @task
 def source_input():
@@ -489,7 +489,7 @@ impl Journey {
         let target_plan = |value| {
             json!({
                 "version":1,
-                "source":format!("from flow_sdk.local import task\n@task\ndef load(): return {value}\n"),
+                "source":format!("from rflow.local import task\n@task\ndef load(): return {value}\n"),
                 "tasks":[{"name":"load","inputs":{}}],
             })
         };

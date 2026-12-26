@@ -1,8 +1,8 @@
 # Owner-provisioned daily Python root
 
 This Linux SQLite bridge connects one admitted daily occurrence to the
-ordinary Python task worker. It uses the regular `flow schedule` profile and
-the same Python environment as ordinary `flow run`. Schedule inspection and
+ordinary Python task worker. It uses the regular `rflow schedule` profile and
+the same Python environment as ordinary `rflow run`. Schedule inspection and
 resolution remain read-only.
 
 ## Operating one root
@@ -25,7 +25,7 @@ Both files must be owner-private regular files. The plan uses the ordinary
 version-1 Python plan format. For one callable with no inputs:
 
 ```json
-{"version":1,"source":"from flow_sdk.local import task\n\n@task\ndef validate():\n    return False\n","tasks":[{"name":"validate","inputs":{}}]}
+{"version":1,"source":"from rflow.local import task\n\n@task\ndef validate():\n    return False\n","tasks":[{"name":"validate","inputs":{}}]}
 ```
 
 Use `{}` as the contents of `inputs.json` for that plan. For a callable with
@@ -36,10 +36,10 @@ definition, retained-input and output-contract pins; a profile may also
 state these pins explicitly to require equality.
 
 ```sh
-flow schedule provision-task "$profile"
-flow schedule wake-once "$profile"
-flow schedule launch-task "$profile" "$evaluation_id" "$request_key"
-flow schedule resolve-task "$profile" "$evaluation_id" "$request_key"
+rflow schedule provision-task "$profile"
+rflow schedule wake-once "$profile"
+rflow schedule launch-task "$profile" "$evaluation_id" "$request_key"
+rflow schedule resolve-task "$profile" "$evaluation_id" "$request_key"
 ```
 
 Provision publishes and registers the exact cut atomically. Wake evaluates
@@ -82,9 +82,9 @@ for `skip-task` and `cancel-task`.
 A definitive refusal does not authorize a different request, window or
 retry under a new identity; correct the profile or let the owner decide.
 `CONFLICT` can follow an earlier admission whose reply was lost, so use
-`flow schedule resolve` to read what the original call admitted.
+`rflow schedule resolve` to read what the original call admitted.
 `UNCONFIRMED` is not proof that nothing committed: stop and resolve only the
-retained command with `flow schedule resolve`; never resubmit. Earlier
+retained command with `rflow schedule resolve`; never resubmit. Earlier
 input and binding refusals (`SCHEDULE_PIN_MISMATCH`,
 `DAILY_WAKE_BINDING_MISMATCH`, `DAILY_OPERATOR_STALE_CURSOR`) are unchanged
 and happen before any native write. The separate private batch provisioner
@@ -127,7 +127,7 @@ under its own name; do not repoint an earlier profile to a later directory.
 - A wake can record an explicit missed deadline or civil gap and can queue
   several eligible days. An accepted request stays queued even after its
   original deadline. Use
-  `flow schedule inspect-day "$profile" "$evaluation_id" "$epoch_day"` to
+  `rflow schedule inspect-day "$profile" "$evaluation_id" "$epoch_day"` to
   read one verified decision from that exact retained page. An occurrence
   includes its request key and a nullable admitted invocation; a missing
   evaluation is `inconclusive`.
@@ -147,7 +147,7 @@ under its own name; do not repoint an earlier profile to a later directory.
   even if the overlap slot has since opened. A later expressly authorized
   step uses a fresh handoff. Replaying a used handoff does not enqueue a
   substitute or rerun a body.
-- `flow schedule skip-task PROFILE EVALUATION_ID REQUEST_KEY --reason "…"`
+- `rflow schedule skip-task PROFILE EVALUATION_ID REQUEST_KEY --reason "…"`
   permanently skips one retained queued occurrence of the profile's ordinary
   root. Use the original evaluation and logical request key from `inspect-day`
   or a waiting wake. The reason is retained verbatim (1–1024 UTF-8 bytes,
@@ -164,7 +164,7 @@ under its own name; do not repoint an earlier profile to a later directory.
 
 ### Inspect the pending queue
 
-`flow schedule pending PROFILE [--limit 16] [--after NEXT]` lists queued
+`rflow schedule pending PROFILE [--limit 16] [--after NEXT]` lists queued
 ordinary daily requests from already accepted evaluations, in evaluation
 revision and request order. Each `occurrences` entry contains `evaluation_id`,
 `request_key`, and `day` (civil epoch day). These are the original selectors for
@@ -262,7 +262,7 @@ expiry, cross-schedule guards, reconciliation, release without repeat and
 restore validation. The installed fixture
 `schedule_operator scheduled_once::wheel_installed_scheduled_once_hold_survives_backfill_and_resolves`
 (`RF_M405_INSTALLED_FLOW`) runs the same case through the public `flow
-schedule` and `flow recovery` commands. Its first held day is a real worker
+schedule` and `rflow recovery` commands. Its first held day is a real worker
 loss: the fixture SIGKILLs the `launch-task` process group after the body's
 effect. The day's own relaunch stays `DAILY_TASK_NOT_CLAIMABLE` while the
 killed claim's lease runs. After the lease expires, the relaunch is refused with
@@ -274,11 +274,11 @@ and that reconciliation and release without repeat work. See
 ## Installed timer and ordinary root
 
 `wheel_installed_timer_launches_original_daily_root_once` uses the existing
-one-shot Linux timer with the wheel's `flow_sdk.schedule_timer` and
-`flow schedule wake-once`. The owner never starts an ordinary worker.
+one-shot Linux timer with the wheel's `rflow.schedule_timer` and
+`rflow schedule wake-once`. The owner never starts an ordinary worker.
 The test provisioner designates the original UTC tick, computes its expected
 evaluation independently of the wake reply, and pins the binding before the
-notification. A separately invoked `flow schedule launch-task` claims only
+notification. A separately invoked `rflow schedule launch-task` claims only
 the admitted root in the original private handoff.
 
 Launch requires the schedule profile and retained
@@ -301,7 +301,7 @@ source archive, installed binary and wheel verification procedure in
 then use its console script and interpreter:
 
 ```sh
-RF_M405_INSTALLED_FLOW="$venv/bin/flow" \
+RF_M405_INSTALLED_FLOW="$venv/bin/rflow" \
   cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
     wheel_installed_timer_launches_original_daily_root_once -- --ignored --exact
 ```
@@ -315,7 +315,7 @@ restore, or the capture workflow.
 The multi-day command check uses the same verified console script:
 
 ```sh
-RF_M405_INSTALLED_FLOW="$venv/bin/flow" \
+RF_M405_INSTALLED_FLOW="$venv/bin/rflow" \
   cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
     ordinary_catchup::wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds \
     -- --ignored --exact
@@ -377,7 +377,7 @@ cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
   -- --ignored --exact --test-threads=1
 ```
 
-The installed timer and `flow schedule resolve` are the wheel's; the
+The installed timer and `rflow schedule resolve` are the wheel's; the
 fixture actions run the test binary against the same store, and the test
 first checks that the installed `flow-local` refuses the old hidden
 `__daily_root_wheel_fixture` verb. The test discards timer and completion

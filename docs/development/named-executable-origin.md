@@ -300,7 +300,7 @@ orchestrator does not run this journey.
 ### Installed private SQLite operator with explicit launch approval
 
 The installed native binary's `__named_sqlite_operator` entry remains outside
-the `flow` shim and ordinary runner. The coordinator is the trusted local
+the `rflow` shim and ordinary runner. The coordinator is the trusted local
 deployment owner (the invoking effective UID); there is no delegation to
 another caller, cross-user approval service or sandbox for hostile code.
 Provision a committed construction, the exact pending pair in a dedicated
@@ -393,22 +393,22 @@ The public CLI candidate accepts the **one logical name** provisioned for
 this Linux installation:
 
 ```sh
-flow inspect --retained named-example-01
+rflow inspect --retained named-example-01
 ```
 
 `--retained` is an alternative to `--db` or `--postgres`, not an extra
 filter. Supply it once with no database, project, artifact, or worker
-arguments. This leaves ordinary `flow inspect --db PATH` and
-`flow inspect --postgres` unchanged. An unprovisioned installation refuses
+arguments. This leaves ordinary `rflow inspect --db PATH` and
+`rflow inspect --postgres` unchanged. An unprovisioned installation refuses
 retained inspection. The native command checks the effective Linux UID
 against owner-private installation metadata; knowing the name does not
 authorize another caller.
 
 The private fixture entry point still calls the same native reader directly.
-The `flow` shim does not expose or invoke that entry point:
+The `rflow` shim does not expose or invoke that entry point:
 
 ```sh
-"$site_packages/flow_sdk/_bin/flow-local" __named_sqlite_status \
+"$site_packages/rflow/_bin/flow-local" __named_sqlite_status \
   named-example-01
 ```
 
@@ -495,7 +495,7 @@ the reviewed CPython:
 ```sh
 CARGO_TARGET_DIR="$private_target" CARGO_PROFILE_DEV_DEBUG=0 \
   cargo build --locked --offline --jobs 2 -p flow-cli -p flow-runtime -p flow-store \
-  --bin flow-local --bin flow --example trusted_builder --example execution_policy
+  --bin flow-local --bin rflow --example trusted_builder --example execution_policy
 TMPDIR=/tmp/opencode RF_NAMED_STATUS_SOURCE_BIN_DIR="$private_target/debug" \
   RF_NAMED_PLAN_PYTHON=/absolute/path/to/reviewed/python3.13 \
   PYTHONPATH=python:tools/tests python3 -B -m unittest \
@@ -528,7 +528,7 @@ The project author supplies `named.py` through the existing trusted
 construction path:
 
 ```python
-from flow_sdk import DAG, Output, task
+from rflow import DAG, Output, task
 
 @task(outputs={"right": Output(codec="json"), "left": Output(codec="json")})
 def producer():
@@ -542,13 +542,13 @@ with DAG("named_example") as workflow:
     consumer(payload=producer()["right"])
 ```
 
-[`definition_from_module`](../../python/flow_sdk/authoring.py) records both
+[`definition_from_module`](../../python/rflow/authoring.py) records both
 required outputs and the DATA edge `producer.right → consumer.payload`.
 After construction and a separate deployment launch approval, a caller
 selects that exact execution:
 
 ```sh
-flow run --retained named-example-01
+rflow run --retained named-example-01
 ```
 
 Do not combine `--retained` with a source, YAML, backend, artifact-root,
@@ -556,7 +556,7 @@ worker-count, or attempt option. The candidate does not build a
 pair, register a worker, or accept a plan from standard input.
 
 The deployment owner provisions a separate owner-only `.named-launch`
-directory beside the **running** `flow_sdk/_bin/flow-local`, with an
+directory beside the **running** `rflow/_bin/flow-local`, with an
 owner-private `reference.json` (at most 16 KiB) containing:
 
 - `version: 1`, `name`, and `owner_uid` (numeric Linux UID). The real and
@@ -859,7 +859,7 @@ export CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/named-decoder-isolation.XXXXX
 export CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 cargo build --offline --locked -j1 -p flow-store -p flow-runtime --lib
 cargo build --offline --locked -j1 -p flow-cli -p flow-runtime -p flow-store \
-  --bin flow --bin flow-local --example trusted_builder --example execution_policy
+  --bin rflow --bin flow-local --example trusted_builder --example execution_policy
 export RF_NAMED_DECODER_DEFAULT_BUILDER="$CARGO_TARGET_DIR/default-trusted-builder"
 cp "$CARGO_TARGET_DIR/debug/examples/trusted_builder" "$RF_NAMED_DECODER_DEFAULT_BUILDER"
 
@@ -1026,20 +1026,19 @@ with ZipFile(wheel) as installed:
     provenance = json.loads(installed.read(info))
     assert (package / info).read_bytes() == installed.read(info)
     assert provenance["commit"] == commit and provenance["tree"] == tree
-    assert provenance["wheel_tag"] == "cp313-none-linux_x86_64"
-    assert provenance["cpython"] == ".".join(map(str, sys.version_info[:3]))
+    assert provenance["wheel_tag"] == "py3-none-manylinux_2_28_x86_64"
     assert provenance["cargo_lock_sha256"] == digest(git("show", "HEAD:Cargo.lock"))
     archive = wheel.with_name(f"rustflow-source-{commit}.tar.gz")
     assert provenance["source_archive"] == archive.name
     assert provenance["source_archive_sha256"] == digest(archive.read_bytes())
     with gzip.open(archive, "rb") as source:
         assert digest(source.read()) == digest(git("archive", "--format=tar", commit))
-    binary = "flow_sdk/_bin/flow-local"
+    binary = "rflow/_bin/flow-local"
     assert provenance["native_sha256"] == digest(installed.read(binary))
     assert (package / binary).read_bytes() == installed.read(binary)
     for leaf in ("local", "_local_worker", "_local_object"):
-        member = f"flow_sdk/{leaf}.py"
-        module = importlib.import_module(f"flow_sdk.{leaf}")
+        member = f"rflow/{leaf}.py"
+        module = importlib.import_module(f"rflow.{leaf}")
         assert Path(module.__file__) == package / member
         assert Path(module.__file__).read_bytes() == installed.read(member) == git(
             "show", f"HEAD:python/{member}"
@@ -1053,10 +1052,10 @@ with ZipFile(wheel) as installed:
 PY
 # CPython 3.11 is outside the wheel tag. Copy only the installed SDK Python
 # files for the wrong-interpreter control; do not install the wheel there.
-mkdir "$scratch/worker311/lib/python3.11/site-packages/flow_sdk"
-cp "$scratch/worker313/lib/python3.13/site-packages/flow_sdk/"*.py \
-  "$scratch/worker311/lib/python3.11/site-packages/flow_sdk/"
-"$RF_PORT_ORIGIN_WRONG_PYTHON" -IB -c 'import flow_sdk._local_worker, sys; assert sys.version_info[:2] == (3, 11)'
+mkdir "$scratch/worker311/lib/python3.11/site-packages/rflow"
+cp "$scratch/worker313/lib/python3.13/site-packages/rflow/"*.py \
+  "$scratch/worker311/lib/python3.11/site-packages/rflow/"
+"$RF_PORT_ORIGIN_WRONG_PYTHON" -IB -c 'import rflow._local_worker, sys; assert sys.version_info[:2] == (3, 11)'
 cd "$repo"
 cargo test --offline --locked -j2 -p flow-store --lib native_port_registry_exports_admitted_named_builder_fixture
 cargo test --offline --locked -j2 -p flow-store --lib named_origin_submission_and_first_claim_are_exact_and_atomic -- --ignored

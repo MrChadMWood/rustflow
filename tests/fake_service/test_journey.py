@@ -39,14 +39,14 @@ class ExternalEffects(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.observations = []
-        build = subprocess.run(["cargo", "build", "--locked", "--offline", "-p", "flow-runtime", "--example", "external_effect", "--example", "trusted_builder", "-p", "flow-store", "--example", "execution_policy", "-p", "flow-cli", "--bin", "flow"], cwd=ROOT, capture_output=True, text=True)
+        build = subprocess.run(["cargo", "build", "--locked", "--offline", "-p", "flow-runtime", "--example", "external_effect", "--example", "trusted_builder", "-p", "flow-store", "--example", "execution_policy", "-p", "flow-cli", "--bin", "rflow"], cwd=ROOT, capture_output=True, text=True)
         if build.returncode:
             raise AssertionError(build.stderr)
         target = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "debug"
         cls.effect_driver = target / "examples/external_effect"
         cls.driver = target / "examples/trusted_builder"
         cls.policy_driver = target / "examples/execution_policy"
-        cls.flow = target / "flow"
+        cls.flow = target / "rflow"
 
     def setUp(self):
         fixtures.TrustedBuilder.setUp(self)
@@ -82,7 +82,7 @@ class ExternalEffects(unittest.TestCase):
         port = json.loads(service.stdout.readline())["port"]
         self.service_port = port
         operation = operation_id("account-a", "key-one")
-        self.authoring_source(f'''from flow_sdk import DAG, task
+        self.authoring_source(f'''from rflow import DAG, task
 import json
 import urllib.request
 import os

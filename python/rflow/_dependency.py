@@ -73,7 +73,7 @@ del _name, _form
 
 
 class TaskFunction(Protocol[P, R]):
-    """Static view of a ``flow_sdk.local`` task: the plain function plus markers.
+    """Static view of a ``rflow.local`` task: the plain function plus markers.
 
     ``output`` is typed as the task's return type so a consumer parameter can
     use it as its default without a type error. ``bind`` takes the

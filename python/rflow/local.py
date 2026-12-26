@@ -139,7 +139,7 @@ _STATUSES = frozenset(
 _DEADLINE_OMITTED = object()
 _HOOK_RULES = ("on_success", "on_failure")
 _TERMINAL_RULES = ("all_done", *_HOOK_RULES)
-# Trigger rules only the execution engine runs (`flow run --slots`); a plan
+# Trigger rules only the execution engine runs (`rflow run --slots`); a plan
 # that an old route keeps is refused with ENGINE_TRIGGER_RULE_ON_OLD_ROUTE.
 _ENGINE_RULES = ("all_success", "one_success", "none_failed", "none_failed_min_one_success")
 _TRIGGER_RULES = (*_TERMINAL_RULES, *_ENGINE_RULES)
@@ -167,7 +167,7 @@ _CANCEL_DISPOSITIONS = ("cancelled_before_dispatch", "held", "already_accepted")
 _RUN_CANCEL_DISPOSITIONS = (*_CANCEL_DISPOSITIONS, "exclusion_released")
 _RUN_CANCEL_OUTCOMES = ("cancelled", "unresolved", "partially_completed", "already_completed")
 _NATIVE = Path(__file__).with_name("_bin") / "flow-local"
-_DISTRIBUTION = "rustflow-local-preview"
+_DISTRIBUTION = "rflow"
 _ENVIRONMENT_LIMIT = 2048
 # Match the native PreviewEnvironment token grammars.
 _ENVIRONMENT_TOKEN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?")
@@ -189,7 +189,7 @@ class LocalRunIncomplete(LocalCommandError):
 
     ``report`` is the decoded run report, the value a successful call would
     have returned, with every task's state. ``returncode`` is 1, the exit
-    status of the matching ``flow`` command.
+    status of the matching ``rflow`` command.
     """
 
     def __init__(self, report):
@@ -214,7 +214,7 @@ artifact. The worker compares by identity; ``None`` and empty bytes do not count
 
 
 class AssetResult:
-    """The result of a ``record_assets=True`` task on ``flow run``.
+    """The result of a ``record_assets=True`` task on ``rflow run``.
 
     ``outputs`` maps produced declared asset keys to bytes: every declared key,
     or for a subsettable task a nonempty subset (the rest stay unfilled).
@@ -399,11 +399,11 @@ def task(
     this description). Calling the function still runs the plain body.
 
     ``requires`` lists capability facts every eligible worker must declare
-    (``flow worker --capability gpu``; ``os:linux``, ``arch:x86_64`` and
+    (``rflow worker --capability gpu``; ``os:linux``, ``arch:x86_64`` and
     ``python:3.14`` are measured). ``groups`` adds the task to task groups
-    that workers allow or exclude (``flow worker --allow-group etl``) and the
+    that workers allow or exclude (``rflow worker --allow-group etl``) and the
     deployment policy routes. Both are literal lists of names, honoured by
-    ``flow deploy submit`` to a shared deployment.
+    ``rflow deploy submit`` to a shared deployment.
 
     Use task names or bare names of declared functions in ``inputs`` and
     ``after``. ``infer_inputs`` overrides the module's literal
@@ -433,7 +433,7 @@ def task(
     declare the write scope this task's effect covers and require manual
     recovery for it. RustFlow admits that scope at most once: the admission is
     retained after success or failure, a lost attempt is held until an operator
-    resolves it with ``flow recovery``, and resume, ``retry``, rerun or a
+    resolves it with ``rflow recovery``, and resume, ``retry``, rerun or a
     changed definition never start the task again. Independent scopes and tasks
     continue. This option requires an unconfigured scalar SQLite run, resume or
     rerun. A ``retry`` declared on the same task never repeats it.
@@ -487,12 +487,12 @@ def task(
     ``requested_assets``.
 
     Set ``record_assets=True`` to record the declared keys (one to sixteen) as
-    this task's outputs on ``flow run`` (no retry, loss policy, deadline,
+    this task's outputs on ``rflow run`` (no retry, loss policy, deadline,
     trigger rule, ``output_codec``, ``outputs`` or ``once``). Without an
     artifact root the execution engine records each key's materialization
     and every check verdict with the task's accepted success, on SQLite and
     PostgreSQL; a key's value is any value of the default codec. With an
-    artifact root (``flow run`` or ``resume``, fresh, no object store) the
+    artifact root (``rflow run`` or ``resume``, fresh, no object store) the
     task returns bytes (one key), a dict of keys to bytes, or an
     ``AssetResult``; up to 2 KiB in total. All declared keys are required
     unless ``subsettable=True`` (two or more keys), which accepts a nonempty
@@ -722,7 +722,7 @@ def _task_options(
             if not allow_eligibility:
                 raise _declaration_error(
                     value,
-                    f"{option} is honoured only by `flow deploy submit` to a shared deployment",
+                    f"{option} is honoured only by `rflow deploy submit` to a shared deployment",
                 )
             if option in seen:
                 raise _declaration_error(value, f"{option} may be declared at most once")
@@ -1313,7 +1313,7 @@ def _resource_dependencies(node):
     return _required_parameters(node)
 
 
-# The flow_sdk.local names a task module imports to declare its plan.
+# The rflow.local names a task module imports to declare its plan.
 _DECLARATION_IMPORTS = frozenset((
     "task", "resource", "RetryTask", "COMPLETED_EMPTY", "defer", "AssetResult",
     "asset", "AssetView", "Uses",
@@ -1321,7 +1321,7 @@ _DECLARATION_IMPORTS = frozenset((
 
 
 def _entry_points():
-    """The public functions of flow_sdk.local that start or read work
+    """The public functions of rflow.local that start or read work
     (``run``, ``resume``, ``inspect`` and the rest). A task module may import
     them, and the other public names, for its ``__main__`` block."""
     return frozenset(
@@ -1381,7 +1381,7 @@ def _check_entry_calls(tree):
     entry_names = {
         alias.asname or alias.name
         for node in tree.body
-        if isinstance(node, ast.ImportFrom) and node.module == "flow_sdk.local" and not node.level
+        if isinstance(node, ast.ImportFrom) and node.module == "rflow.local" and not node.level
         for alias in node.names if alias.name in _entry_points()
     }
     if not entry_names:
@@ -1411,7 +1411,7 @@ def _imports(node):
             raise _declaration_error(
                 node, "relative and wildcard imports are unsupported"
             )
-        if node.module == "flow_sdk.local" and all(
+        if node.module == "rflow.local" and all(
             alias.name in __all__
             and (alias.name not in _DECLARATION_IMPORTS or alias.asname is None)
             for alias in node.names
@@ -1428,7 +1428,7 @@ def _imports(node):
             node,
             "only standard library imports, the local task, resource, RetryTask, "
             "COMPLETED_EMPTY, AssetResult, defer, asset, AssetView and Uses declarations "
-            "and the other public flow_sdk.local names are supported",
+            "and the other public rflow.local names are supported",
         )
     return [alias.asname or alias.name.split(".")[0] for alias in node.names]
 
@@ -1768,7 +1768,7 @@ def _plan(
             eligibility_out[name] = declared
         if "task" not in bindings:
             raise _declaration_error(
-                where, "import task from flow_sdk.local before using it"
+                where, "import task from rflow.local before using it"
             )
         if node.args.posonlyargs or node.args.vararg or node.args.kwarg:
             raise _declaration_error(
@@ -1857,13 +1857,13 @@ def _plan(
                 names = _imports(node)
             except ValueError:
                 if open_scope_out is None or (
-                    isinstance(node, ast.ImportFrom) and node.module == "flow_sdk.local"
+                    isinstance(node, ast.ImportFrom) and node.module == "rflow.local"
                 ):
                     raise
                 _open_statement(node, open_scope_out)
                 opened.extend(_bound_names(node))
                 continue
-            sdk_import = isinstance(node, ast.ImportFrom) and node.module == "flow_sdk.local"
+            sdk_import = isinstance(node, ast.ImportFrom) and node.module == "rflow.local"
             if "task" in names and not sdk_import:
                 raise _declaration_error(
                     node, "task is reserved for the local decorator"
@@ -1940,7 +1940,7 @@ def _plan(
             )
             if is_resource:
                 if not resource_imported or node.name in generators:
-                    raise _declaration_error(node, "import resource from flow_sdk.local and return a context manager")
+                    raise _declaration_error(node, "import resource from rflow.local and return a context manager")
                 factories[node.name] = (node, parameters)
                 if len(factories) > _RESOURCE_LIMIT:
                     raise _declaration_error(node, "at most sixteen resource factories are supported")
@@ -2691,7 +2691,7 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
             eol = newline[0] if newline else "\n"
             inserts = []
             if number == first:
-                inserts.extend((f"# RustFlow YAML source {digest}", "from flow_sdk.local import task"))
+                inserts.extend((f"# RustFlow YAML source {digest}", "from rflow.local import task"))
             if by_line[number] is not None:
                 inserts.append("@" + decorator(by_line[number]))
             generated.extend(text + eol for text in inserts)
@@ -3003,7 +3003,7 @@ def _code_module(path):
     stem = stem[:-3] if stem.endswith(".py") else stem
     if (
         _identifier(stem) and not keyword.iskeyword(stem) and stem != "__main__"
-        and stem not in sys.stdlib_module_names and stem not in ("flow_sdk", "rustflow")
+        and stem not in sys.stdlib_module_names and stem not in ("rflow", "rustflow")
     ):
         return stem
     return _DEFAULT_MODULE
@@ -3188,7 +3188,7 @@ def _probe_codec_origins(modules):
     try:
         result = subprocess.run(
             [_python_args()[1], "-I", "-c",
-             "import json, sys; from flow_sdk.local import _codec_origins; "
+             "import json, sys; from rflow.local import _codec_origins; "
              "print(json.dumps(_codec_origins(sys.argv[1:])))", *modules],
             stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=5,
         )
@@ -5331,7 +5331,7 @@ def materialize(
     _reject_all_done(plan["tasks"])
     _reject_extended_retry(plan["tasks"])
     if any("record_assets" in entry for entry in plan["tasks"]):
-        raise ValueError("record_assets tasks record their outputs with flow run")
+        raise ValueError("record_assets tasks record their outputs with rflow run")
     ordinary, prerequisites = None, ()
     if empty_asset is not None:
         entry = _mixed_producer(plan["tasks"], empty_asset)
@@ -5670,7 +5670,7 @@ def _recovery(
     result = _native((args, None), capture=True, diagnostic=True)
     if result.returncode != 0:
         # An execution-engine deployment refuses this form before it reads
-        # or writes anything and names its `flow restore` command, which
+        # or writes anything and names its `rflow restore` command, which
         # this function then runs with the same arguments.
         refusal = _engine_failure(result, f"{command} report")
         if str(refusal).startswith("ENGINE_RECOVERY_FORM:") and not provision:
@@ -5767,7 +5767,7 @@ def recovery_status(db=None, *, postgres=False):
     """Read the existing deployment's version-1 namespace, incarnation and active state.
 
     On an execution-engine deployment each ``recovery_*`` function runs the
-    matching ``flow restore`` verb with the same arguments and returns its
+    matching ``rflow restore`` verb with the same arguments and returns its
     report (``"route": "engine"``). Engine validation verifies every stored
     value; a problem raises LocalCommandError naming it.
     """
@@ -5944,7 +5944,7 @@ def resume_linked(
     )
     result = _native(request, capture=True, diagnostic=True)
     if result.returncode == 2:
-        # An execution-engine deployment names its `flow resume --run-id`.
+        # An execution-engine deployment names its `rflow resume --run-id`.
         refusal = _engine_failure(result, "report")
         if str(refusal).startswith("ENGINE_RESUME_FORM:"):
             raise refusal

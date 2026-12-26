@@ -10,7 +10,7 @@
 LF-T008 selected decorated tasks support one required builtin `file`/v1 result:
 
 ```python
-from flow_sdk import DAG, TaskContext, task
+from rflow import DAG, TaskContext, task
 
 @task(codec="file", max_bytes=1_048_576)
 def produce(*, context: TaskContext):
@@ -63,7 +63,7 @@ Result birth, registered launch, producer completion and projections.
 
 ## Worker code and bounded transport
 
-`python/rustflow_worker/task.py` holds the execution implementation formerly inline
+`python/rflow/_worker/task.py` holds the execution implementation formerly inline
 in the bootstrap. It is captured as a builtin environment dependency, checked
 against the native binary's embedded bytes and delivered as data; the isolated
 bootstrap loads it only after matching EXECUTE_PERMISSION. This keeps literal argv

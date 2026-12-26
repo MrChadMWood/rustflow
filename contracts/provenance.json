@@ -51,9 +51,9 @@
       "docs/formats/monthly-calendar-windows.md"
     ],
     "adaptation_inputs": {
-      "docs/formats/monthly-calendar-windows.md": "505883f60401c6ea80c4ad48e58e277481880e24089733d2f10eaca0209f3943",
+      "docs/formats/monthly-calendar-windows.md": "35e3b68e5398397b86ba2a4d483138d0b946277155261c2dadf250079c8f455f",
       "docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md": "0f3f4a1d5c32796a68f2104daf3c72450bf2737cde76213fa7737b195ed9ac1e",
-      "docs/formats/blueprints.md": "da15cc7d020b8aec6d093dfab664c9d9c89472efbef759284cf33c77fbceda14",
+      "docs/formats/blueprints.md": "c097e0aa4a2b69a2f124dd999f209684e18981d99e12ed12ade4be445ac74037",
       "schemas/blueprint-provenance-defs.json": "6237481a0cbc48832460b9306539789f2adaf9afd90da129aa7f63322aeede85",
       "docs/formats/expansion-cohort-contract-model-v3.md": "d1a45d89bc828e84096af0ef226c68c6d720e5063b639a8025c944d785a27428",
       "docs/formats/declared-expansion-generations-model-v2.md": "f2741c6a23961c4c1506c1d05595cd9aecdc8206c9c7128e75c8d1e9e57a193d",
@@ -66,7 +66,7 @@
       "schemas/partition-membership.schema.json": "2088cf0464ab25c7030f2765511733d9b6412c0d961885999594fdf2ebbf2d5b",
       "schemas/asset-declaration.schema.json": "5070b61265f85ce5c1852cc42a7964fd3c70626490a09eeee70fa3b55e71697f",
       "schemas/asset-graph.schema.json": "6882084ddb3b02d3122c38b26dca503dfb006fda5005fb043e6c35453ac19715",
-      "docs/decisions/RF-SDK-FIRST-002/ASSET_GRAPH.md": "8e74cf93c25871740a27a99ab646a996cb9fa44aa366f5fcf5293e5a89fcafac",
+      "docs/decisions/RF-SDK-FIRST-002/ASSET_GRAPH.md": "3a255603d02fc26bf5e5782763b8645346e443959d80a1a2ed04d8641f3a1d64",
       "docs/decisions/RF-SDK-FIRST-002/ASSET_VIEWS.md": "12f3bd03ca0b903c75f1de3e9f2d50991d051318c27f361696e24b1c459e58da",
       "docs/decisions/RF-SDK-FIRST-002/ASSET_REGISTERED_TARGETS.md": "7dd28be3c602d9ebc282ca666da48a5ad231765319a6702e609fcb6d14f4c19f",
       "schemas/native-checks.schema.json": "c47fce420a2f16b92c51b2406f0ed6b4b9ca8ed30e6ef987fdea94d388efed1c",

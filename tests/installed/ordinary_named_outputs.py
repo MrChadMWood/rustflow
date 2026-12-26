@@ -43,7 +43,7 @@ def consumer(value):
     return sum(value["numbers"])
 """
 
-DAG = ("from flow_sdk.local import task\n" + SOURCE).replace(
+DAG = ("from rflow.local import task\n" + SOURCE).replace(
     "def producer(",
     '@task(outputs={"left": {"id": "json", "max_bytes": 8},'
     ' "right": {"id": "json", "max_bytes": 48}})\ndef producer(',
@@ -101,7 +101,7 @@ def authoring_sources(*, mixed):
 SDK_EXECUTE = """\
 import json
 import sys
-from flow_sdk.local import LocalRunIncomplete, resume, run
+from rflow.local import LocalRunIncomplete, resume, run
 action, trust, source, db, root, *manifest = sys.argv[1:]
 execute = {"run": run, "resume": resume}[action]
 options = {"max_attempts": 1} if action == "run" else {"workers": 2}
@@ -313,7 +313,7 @@ def check(root, flow, python, env, mode, *, yaml=False, mixed=False):
 STORED = """\
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 PAD = "p" * 20000
 

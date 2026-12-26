@@ -15,7 +15,7 @@ Select an exact registered TIME_INSTANTS binding together with the existing spar
 space/member selection:
 
 ```sh
-flow run workflow.py --workspace workspace \
+rflow run workflow.py --workspace workspace \
   --profile profiles/candidates/prepared-python-linux.json --candidate-profile \
   --interpreter /absolute/path/to/prepared/python --trust-project \
   --partition-space partition_space:sha256:<exact-space-id> --partition-index 0 \
@@ -25,7 +25,7 @@ flow run workflow.py --workspace workspace \
 
 Obtain IDs from the public registry responses described in
 [registered TIME-axis bindings](partition-time-axis-candidate.md). The equivalent
-`flow_sdk.run(request)` uses:
+`rflow.run(request)` uses:
 
 ```python
 request["partition"] = {

@@ -40,7 +40,7 @@ class NamedYamlConstruction(unittest.TestCase):
             workspace = path / "workspace"
             witness_workspace = path / "witness"
             for target in (workspace, witness_workspace):
-                self.call([binary / "flow", "init", "--workspace", target, "--profile", PROFILE,
+                self.call([binary / "rflow", "init", "--workspace", target, "--profile", PROFILE,
                            "--candidate-profile", "--intent", "command:r128:" + "a" * 32, "--json"])
             capture_policy = self.call([binary / "examples/execution_policy", "describe-capture",
                                         workspace, PROFILE, "unused", "unused"])["record_id"]

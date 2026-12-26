@@ -6,7 +6,7 @@
 //! second schedule's backfill of that day, while that backfill's other day
 //! proceeds and the held schedule's later day waits. The occurrences are then
 //! settled by one deliberate repeat, a reconciliation and a release without
-//! repeat through the public `flow recovery` commands.
+//! repeat through the public `rflow recovery` commands.
 
 use super::*;
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ const DAY_FOUR: &str = "schedule-tick-v1:345600";
 const DAY_FIVE: &str = "schedule-tick-v1:432000";
 const OBSERVED: i64 = 6 * DAY;
 
-const SOURCE: &str = r#"from flow_sdk.local import task
+const SOURCE: &str = r#"from rflow.local import task
 
 @task(once={"asset": "warehouse:orders", "partition": "day-occurrence.period"})
 def load():

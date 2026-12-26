@@ -1,4 +1,4 @@
-//! Public exclusion-only release (`flow recovery release-without-repeat`) on
+//! Public exclusion-only release (`rflow recovery release-without-repeat`) on
 //! owner-private SQLite and on a dedicated local PostgreSQL socket, through the
 //! native CLI, the installed console script and the installed SDK. Release
 //! never starts a queued repeat; a deliberate repeat stays separate history.
@@ -315,8 +315,8 @@ fn public_exclusion_release_preserves_once_and_operation_admission() {
     let flow = Path::new(env!("CARGO_BIN_EXE_flow-local"));
     sqlite_journey(flow, None, true);
     sqlite_journey(flow, None, false);
-    // The native `flow` binary shares the same route.
-    sqlite_journey(Path::new(env!("CARGO_BIN_EXE_flow")), None, true);
+    // The native `rflow` binary shares the same route.
+    sqlite_journey(Path::new(env!("CARGO_BIN_EXE_rflow")), None, true);
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn postgres_exclusion_release_preserves_once_and_operation_admission() {
     postgres_journey(flow, None, true, "native_once");
     postgres_journey(flow, None, false, "native_operation");
     postgres_journey(
-        Path::new(env!("CARGO_BIN_EXE_flow")),
+        Path::new(env!("CARGO_BIN_EXE_rflow")),
         None,
         true,
         "native_flow_once",
@@ -720,7 +720,7 @@ fn exclusion_journey<S: JourneyStore>(
                     r#"
 import json
 import sys
-from flow_sdk import (PostgresRecoverySocket, exclusion_release_history, inspect_recovery_hold,
+from rflow import (PostgresRecoverySocket, exclusion_release_history, inspect_recovery_hold,
                       release_without_repeat)
 
 flow, target, selector = sys.argv[1:]
@@ -917,7 +917,7 @@ fn record_repeat(
                     r#"
 import json
 import sys
-from flow_sdk import NativeCommandError, PostgresRecoverySocket, repeat_once
+from rflow import NativeCommandError, PostgresRecoverySocket, repeat_once
 
 flow, target, selector = sys.argv[1:]
 target, selector = json.loads(target), json.loads(selector)
@@ -976,7 +976,10 @@ print(json.dumps(record))
 
 #[test]
 fn deliberate_repeat_runs_one_explicit_replacement() {
-    for flow in [env!("CARGO_BIN_EXE_flow-local"), env!("CARGO_BIN_EXE_flow")] {
+    for flow in [
+        env!("CARGO_BIN_EXE_flow-local"),
+        env!("CARGO_BIN_EXE_rflow"),
+    ] {
         repeat_sqlite(Path::new(flow), None);
     }
 }
@@ -999,7 +1002,7 @@ fn postgres_deliberate_repeat_runs_one_explicit_replacement() {
         "native_repeat",
     );
     repeat_postgres(
-        Path::new(env!("CARGO_BIN_EXE_flow")),
+        Path::new(env!("CARGO_BIN_EXE_rflow")),
         None,
         "native_flow_repeat",
     );

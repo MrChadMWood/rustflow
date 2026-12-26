@@ -23,10 +23,10 @@ class ConfigCli(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.observations=[]
-        build=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,
+        build=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin', 'rflow'],cwd=ROOT,
             env=dict(os.environ),capture_output=True,text=True)
         if build.returncode:raise AssertionError(build.stderr)
-        cls.flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'
+        cls.flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/rflow'
 
     def setUp(self):
         temp=tempfile.TemporaryDirectory(prefix='config-cli-',dir=ROOT/'target');self.addCleanup(temp.cleanup)

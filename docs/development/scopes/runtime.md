@@ -48,8 +48,8 @@ protected holds and independent eligible progress through all these boundaries.
 
 ### Protected destination dispatch
 
-On Linux with SQLite, `flow protected-plan submit CONFIG --json` pins a gated
-write-once plan. `flow protected-plan check CONFIG --json` opens the database
+On Linux with SQLite, `rflow protected-plan submit CONFIG --json` pins a gated
+write-once plan. `rflow protected-plan check CONFIG --json` opens the database
 read-only and compares the complete expected pins. Neither command reserves,
 authorizes, dispatches, or makes a readiness decision. The deployment-owned
 private JSON file (mode `0600`, at most 64 KiB) contains `version: 1`, absolute
@@ -170,15 +170,15 @@ store. The v8 request is a flat JSON object of at most 1024 bytes containing
 accepted on the wire. The reply is one byte and a write half-close: 18 confirms
 the decision (fresh or exact replay), 19 denies, and 20 means unconfirmed.
 The client checks the endpoint and server UID and sends only once. A missing or
-invalid reply is unconfirmed; inspect `flow recovery combined-reconciliation`
+invalid reply is unconfirmed; inspect `rflow recovery combined-reconciliation`
 instead of inferring non-commit or repeating dispatch.
 
 On Linux, deployment code can launch the service, and the separate client
 sends one request without opening a writable database:
 
 ```text
-flow recovery serve-combined-once CONFIG --json
-flow recovery reconcile-combined SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
+rflow recovery serve-combined-once CONFIG --json
+rflow recovery reconcile-combined SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
 ```
 
 `CONFIG` is a deployment-owned private regular JSON file (use mode `0600`),
@@ -229,7 +229,7 @@ the decision, or grant authority. Legacy reconciliation lookup stays separate.
 On Linux, use the read-only SQLite CLI projection:
 
 ```text
-flow recovery combined-reconciliation NATIVE_DB RUN REVISION TASK --json
+rflow recovery combined-reconciliation NATIVE_DB RUN REVISION TASK --json
 ```
 
 Select the original invocation. A successful `found: false` with `record: null`
@@ -353,9 +353,9 @@ The adapter cannot reserve or dispatch work. The separate Linux SQLite CLI
 endpoint below uses this adapter; there is no PostgreSQL mutation listener.
 
 ```text
-flow recovery serve-once-recovery-once CONFIG --json
-flow recovery record-once-recovery SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK --json
-flow recovery once-recovery NATIVE_DB RUN REVISION TASK --json
+rflow recovery serve-once-recovery-once CONFIG --json
+rflow recovery record-once-recovery SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK --json
+rflow recovery once-recovery NATIVE_DB RUN REVISION TASK --json
 ```
 
 Use a separate owner-only version-1 config with `socket`, `native_db`,
@@ -703,7 +703,7 @@ can resolve the original receipt; there is no replay of the task or fresh
 source read for an unsettled identity.
 
 The mapped `--ordinary-capture-consumers-static` variant of
-`tools.tests.orders_merge_split_roles` uses the installed `flow` console to
+`tools.tests.orders_merge_split_roles` uses the installed `rflow` console to
 produce all four capture windows, then reuses the existing two ordered
 consumers and detached static inspection. The initial and corrected landings
 retain exact inputs across empty polls, producer restart and independent
@@ -765,7 +765,7 @@ capture command still uses independently verified versioned-object proof;
 the dedicated local journey makes no shared storage or replacement claim.
 
 With the same-cut `local_merge_binding` fixture, `orders_merge_operator` and
-wheel-installed `flow`, run:
+wheel-installed `rflow`, run:
 
 ```sh
 unshare --user --map-root-user --map-auto --mount --propagation private \
@@ -1149,7 +1149,7 @@ history rather than treating a retry as permission to act again. This handler
 does not provision a listener or load deployment configuration itself.
 
 On Linux, a deployment account provisions a one-request listener with
-`flow recovery serve-inbox-once CONFIG`. Use an absolute path to an owner-only
+`rflow recovery serve-inbox-once CONFIG`. Use an absolute path to an owner-only
 regular JSON file, for example:
 
 ```json
@@ -1186,21 +1186,21 @@ listener as the service account, then use the following from the operator accoun
 in the same trusted UID namespace:
 
 ```sh
-flow recovery reconcile-inbox SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
+rflow recovery reconcile-inbox SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
 ```
 
-The stock local preview wheel's `flow` console provides `serve-inbox-once`,
+The stock local preview wheel's `rflow` console provides `serve-inbox-once`,
 `reconcile-inbox`, `serve-seal-once`, `seal-non-start` and the passive
 `reconciliation` and `seal` reads, with the same services, grant checks and
 private-path rules. The other socket services stay in the source-built CLI.
 
-Use `flow recovery hold` through an authorized read path to identify the attempt
+Use `rflow recovery hold` through an authorized read path to identify the attempt
 and generation. The client opens only the explicit socket and checks the server
 UID before sending the request. The listener exits after one connection, including
 a refusal; successful service exit means it sent a status, not necessarily that
 it reconciled the hold. It never adopts an existing socket. After a forced stop,
 the service owner must verify a remaining socket is stale before removing it.
-For a lost response or store error, check `flow recovery reconciliation` through
+For a lost response or store error, check `rflow recovery reconciliation` through
 an authorized read path; don't infer failure or grant repeat authority. No other
 resolution actions are exposed by this command. The Python SDK uses the same
 native socket client; see [the Python boundary](python.md#inbox-reconciliation).
@@ -1215,8 +1215,8 @@ config is refused by the read-only inbox reconciliation listener; the stop
 listener refuses configs without an exact stop selector.
 
 ```sh
-flow recovery serve-inbox-stop-once CONFIG --json
-flow recovery stop-and-release-inbox SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
+rflow recovery serve-inbox-stop-once CONFIG --json
+rflow recovery stop-and-release-inbox SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
 ```
 
 The listener only accepts stop requests. The client sends no proof, outcome,
@@ -1227,7 +1227,7 @@ the store never takes an assessed release for this hold's route (a gated
 original, such as the stock append inbox). No inbox stop record or native
 decision exists, so the original delivery can still be reconciled; otherwise
 use a non-start seal or a held-resolution decision.
-For `INBOX_RELEASE_UNKNOWN_CHECK_HISTORY` or a lost reply, use `flow recovery
+For `INBOX_RELEASE_UNKNOWN_CHECK_HISTORY` or a lost reply, use `rflow recovery
 release` through an authorized read path and compare the original attempt and
 generation. An absent audit is not proof that the destination stop failed. An
 assessed release permits distinct work, not a repeated operation. See the
@@ -1241,12 +1241,12 @@ that supplied the selector, checks the exact deployment, invocation, attempt
 and generation, and compares all retained hold details with the grant. The
 native command rechecks active authority and the full hold before mutating.
 No inbox or destination credentials are involved. If the result is unclear,
-inspect `flow recovery seal` rather than inferring that no seal committed.
+inspect `rflow recovery seal` rather than inferring that no seal committed.
 On Linux, provision a separate private configuration and endpoint for SQLite:
 
 ```sh
-flow recovery serve-seal-once CONFIG --json
-flow recovery seal-non-start SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
+rflow recovery serve-seal-once CONFIG --json
+rflow recovery seal-non-start SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
 ```
 
 Use the same owner, socket and native database requirements as above. Omit
@@ -1262,7 +1262,7 @@ non-start cannot be proven) or `12` (`DISPATCH_SEAL_REFUSED`: route, plan,
 inactive deployment or a different retained seal). Both are definite: no seal
 was written. A store mismatch found by the command is `STALE_RECOVERY_SELECTION`.
 A lost reply or `DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY` (an unconfirmed native
-outcome) calls for a passive `flow recovery seal` read, not an automatic
+outcome) calls for a passive `rflow recovery seal` read, not an automatic
 retry. Neither sealing nor reading its audit releases
 exclusion or permits another attempt. PostgreSQL listener provisioning is not
 included. See the [Python SDK equivalent](python.md#sealing-a-dispatch-gate).
@@ -1282,9 +1282,9 @@ destination access is needed to inspect that history.
 On Linux with a native SQLite database:
 
 ```text
-flow recovery serve-eligibility-once CONFIG --json
-flow recovery record-eligibility SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK --json
-flow recovery eligibility NATIVE_DB RUN REVISION TASK --json
+rflow recovery serve-eligibility-once CONFIG --json
+rflow recovery record-eligibility SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK --json
+rflow recovery eligibility NATIVE_DB RUN REVISION TASK --json
 ```
 
 Use an owner-only version-1 config with `socket`, `native_db`, `peer_uid`,
@@ -1302,7 +1302,7 @@ and peer checks as the seal listener. Other recovery actions are refused.
 
 `eligibility_recorded: true` acknowledges either a new decision or an exact
 retained decision. `ELIGIBILITY_UNKNOWN_CHECK_HISTORY` is not proof of failure;
-inspect `flow recovery eligibility` and compare the authority, original
+inspect `rflow recovery eligibility` and compare the authority, original
 attempt, hold generation, and named replacement. An absent record is not
 authorization to retry. This endpoint does not transfer exclusion, dispatch
 a replacement, or authorize repeat after possible execution. PostgreSQL
@@ -1320,7 +1320,7 @@ rechecks active authority and the exact hold and pins before a fresh record.
 
 Recording or acknowledging a prior record does not transfer exclusion, prove
 the original stopped, or authorize a claim. After an ambiguous response or a
-resolved hold, use passive `flow recovery deliberate-repeat` history without
+resolved hold, use passive `rflow recovery deliberate-repeat` history without
 automatically retrying.
 
 The separate trusted `protected_consumption::dispatch_deliberate_repeat` route
@@ -1335,9 +1335,9 @@ Ordinary dispatch and the public audit endpoint do not select this route.
 On Linux with native SQLite:
 
 ```text
-flow recovery serve-repeat-once CONFIG --json
-flow recovery record-deliberate-repeat SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK --json
-flow recovery deliberate-repeat NATIVE_DB RUN REVISION TASK --json
+rflow recovery serve-repeat-once CONFIG --json
+rflow recovery record-deliberate-repeat SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK --json
+rflow recovery deliberate-repeat NATIVE_DB RUN REVISION TASK --json
 ```
 
 Use a separate owner-only version-1 config with the same common fields and
@@ -1370,14 +1370,14 @@ the selector supplies none of those policy fields. The native transaction
 checks active authority and the full hold for a fresh decision, or acknowledges
 an exact retained decision without changing it. The audit generation is not a
 reservation or dispatch grant. After an uncertain result, read passive
-`flow recovery held-resolutions` history instead of retrying automatically.
+`rflow recovery held-resolutions` history instead of retrying automatically.
 
 On Linux with SQLite, use a separately provisioned one-shot listener:
 
 ```text
-flow recovery serve-held-resolution-once CONFIG --json
-flow recovery record-held-resolution SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
-flow recovery held-resolutions NATIVE_DB RUN REVISION TASK --json
+rflow recovery serve-held-resolution-once CONFIG --json
+rflow recovery record-held-resolution SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION --json
+rflow recovery held-resolutions NATIVE_DB RUN REVISION TASK --json
 ```
 
 The owner-only version-1 config uses the common identity, socket, native

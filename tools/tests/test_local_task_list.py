@@ -10,13 +10,13 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import local
+from rflow import local
 
 
 _SOURCE = textwrap.dedent("""\
     from fractions import local_task_list_import_probe
     from pathlib import Path
-    from flow_sdk.local import task
+    from rflow.local import task
 
     @task(after=["source_b", "source_a"], trigger_rule="all_done")
     def finish():
@@ -67,7 +67,7 @@ class LocalTaskList(unittest.TestCase):
 
     def cli(self, command, *args):
         return subprocess.run(
-            [sys.executable, "-B", "-s", "-m", "flow_sdk._local_cli", command, self.source, *args],
+            [sys.executable, "-B", "-s", "-m", "rflow._local_cli", command, self.source, *args],
             cwd=self.root,
             env={
                 **os.environ,
@@ -112,7 +112,7 @@ class LocalTaskList(unittest.TestCase):
             (self.definition.replace('after=["source_a"]', 'after=["unknown"]'), "unknown upstream"),
             (self.definition.replace("@task\ndef source_a", '@task(after=["consume"])\ndef source_a'),
              "contains a cycle"),
-            ('from flow_sdk.local import task\n'
+            ('from rflow.local import task\n'
              '@task(assets=["ns:a", "ns:b"], subsettable=True)\n'
              'def source_a(requested_asset): return b"bytes"\n',
              "subsettable tasks require selected materialization"),

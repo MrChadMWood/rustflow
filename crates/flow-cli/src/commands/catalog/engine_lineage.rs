@@ -134,7 +134,7 @@ pub(crate) struct Export {
     pub entries: Vec<Entry>,
 }
 
-/// One event of an [`Export`], for durable emission (`flow lineage emit`).
+/// One event of an [`Export`], for durable emission (`rflow lineage emit`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     /// [`identity`] of the event.

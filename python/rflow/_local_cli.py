@@ -22,7 +22,7 @@ _RECOVERY_HELP = {
 
 
 # Commands that the argparse tree does not parse: (command words, owner,
-# summary). The owner is a `flow_sdk` module whose `main` parses the command
+# summary). The owner is a `rflow` module whose `main` parses the command
 # (and whose `owns`, when present, may decline it), or "native" for the
 # bundled engine. `main` dispatches on the first word; the reference
 # generator reads the same table.
@@ -65,7 +65,7 @@ def _subparser(parser, *path):
     return parser
 
 
-# `flow observation` verbs, their help and their native positional operands.
+# `rflow observation` verbs, their help and their native positional operands.
 _OBSERVATION_COMMANDS = (
     ("init", "initialize an owner-private observation workspace", ("intent",)),
     ("register", "enroll an exact local source generation", ("intent", "directory", "registration")),
@@ -261,16 +261,16 @@ def _recover(options):
 
 
 def build_parser():
-    """The `flow` argparse tree; delegated commands are in `DELEGATED`."""
+    """The `rflow` argparse tree; delegated commands are in `DELEGATED`."""
     parser = _ArgumentParser(
-        prog="flow",
+        prog="rflow",
         description=(
             "Plan, list tasks, explain a task, run, resume, rerun, or inspect a local DAG, "
             "materialize a producer's assets, cancel one task, restore a missing artifact, "
             "recover a local deployment, or operate a provisioned SQLite schedule or projection."
         ),
-        epilog="Use 'flow recovery --help' for protected-hold commands, 'flow deploy --help' for "
-        "shared deployments and workers, or 'flow --version' for the package version.",
+        epilog="Use 'rflow recovery --help' for protected-hold commands, 'rflow deploy --help' for "
+        "shared deployments and workers, or 'rflow --version' for the package version.",
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -780,14 +780,14 @@ def build_parser():
                 "--target", metavar="T",
                 help="the single scheduled-job command on target T of the project: refuse "
                 "with PROJECT_NOT_APPLIED (exit 2, nothing written) unless the target applied "
-                "the project as it is, or with --apply apply it first as `flow project apply` "
+                "the project as it is, or with --apply apply it first as `rflow project apply` "
                 "would (never pruning or taking ownership); start a new "
                 "run of FLOW (a project flow name, in place of SOURCE; exit 3 with "
                 "RUN_LIMIT_REACHED when its max-active-runs with on-limit skip refuses it), "
                 "then work on every unfinished run and do due maintenance within the worker "
                 "options --role, --max-wall and --max-items, and exit; maintenance that deletes "
                 "runs only where the target's auto-maintenance is on (off for SQLite; see "
-                "`flow deploy --help` and `flow maintenance run`)",
+                "`rflow deploy --help` and `rflow maintenance run`)",
             )
             run.add_argument(
                 "--new-run", action="store_true",
@@ -1399,7 +1399,7 @@ def main(argv=None):
         if getattr(module, "owns", lambda _argv: True)(argv):
             return module.main(argv)
     if argv[:1] == ["run"] and "--help" not in argv and "-h" not in argv:
-        # `flow run --target T [FLOW]`: the shared-deployment form.
+        # `rflow run --target T [FLOW]`: the shared-deployment form.
         from . import _local_deployment
 
         if _local_deployment.owns(argv):
@@ -1533,7 +1533,7 @@ def main(argv=None):
     if options.command == "rerun" and not (options.task or options.asset):
         rerun.print_usage(sys.stderr)
         rerun.exit(
-            2, "flow rerun: requires at least one task or asset seed (--task or --asset)\n"
+            2, "rflow rerun: requires at least one task or asset seed (--task or --asset)\n"
         )
     try:
         if getattr(options, "config", None) is not None:

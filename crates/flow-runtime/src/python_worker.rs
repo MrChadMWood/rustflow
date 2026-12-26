@@ -24,31 +24,30 @@ use std::{
 mod local_launch_example;
 
 pub const SOURCE: &str = concat!(
-    include_str!("../../../python/rustflow_worker/sdk_handle.py"),
+    include_str!("../../../python/rflow/_worker/sdk_handle.py"),
     "\n",
-    include_str!("../../../python/rustflow_worker/framing.py"),
+    include_str!("../../../python/rflow/_worker/framing.py"),
     "\n",
-    include_str!("../../../python/rustflow_worker/bootstrap.py")
+    include_str!("../../../python/rflow/_worker/bootstrap.py")
 );
 /// The exact ordinary executor bytes retained in prepared environments.
 pub const TASK_SOURCE: &str = concat!(
-    include_str!("../../../python/rustflow_worker/values.py"),
+    include_str!("../../../python/rflow/_worker/values.py"),
     "\n",
-    include_str!("../../../python/rustflow_worker/task.py")
+    include_str!("../../../python/rflow/_worker/task.py")
 );
 pub(crate) const NAMED_TASK_SOURCE: &str = concat!(
-    include_str!("../../../python/flow_sdk/_local_object.py"),
+    include_str!("../../../python/rflow/_local_object.py"),
     "\n",
-    include_str!("../../../python/rustflow_worker/values.py"),
+    include_str!("../../../python/rflow/_worker/values.py"),
     "\n",
-    include_str!("../../../python/rustflow_worker/task.py")
+    include_str!("../../../python/rflow/_worker/task.py")
 );
-pub(crate) const NAMED_CODEC_SOURCE: &str =
-    include_str!("../../../python/flow_sdk/_local_object.py");
+pub(crate) const NAMED_CODEC_SOURCE: &str = include_str!("../../../python/rflow/_local_object.py");
 pub(crate) const PROVIDER_TASK_SOURCE: &str = concat!(
-    include_str!("../../../python/rustflow_worker/values.py"),
+    include_str!("../../../python/rflow/_worker/values.py"),
     "\n",
-    include_str!("../../../python/rustflow_worker/provider_task.py")
+    include_str!("../../../python/rflow/_worker/provider_task.py")
 );
 const CAPABILITY: &str = "bootstrap.shutdown.v1";
 const IMAGE_CAP: u64 = 64 * 1024 * 1024;

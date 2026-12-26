@@ -45,14 +45,14 @@ class TrustedBuilder(TrustedBuilderFixture, unittest.TestCase):
             environment=json.loads(connection.execute('SELECT canonical_body FROM records WHERE record_id=?',(environment_id,)).fetchone()[0])
             self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0],0)
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
-        sdk=[item for item in environment['dependency_files'] if item['path']=='builtin:flow_sdk/authoring.py']
-        self.assertEqual(len(sdk),1);self.assertEqual(sdk[0]['digest'],'sha256:'+hashlib.sha256((ROOT/'python/flow_sdk/authoring.py').read_bytes()).hexdigest())
+        sdk=[item for item in environment['dependency_files'] if item['path']=='builtin:rflow/authoring.py']
+        self.assertEqual(len(sdk),1);self.assertEqual(sdk[0]['digest'],'sha256:'+hashlib.sha256((ROOT/'python/rflow/authoring.py').read_bytes()).hexdigest())
         self.source.unlink();inspected=subprocess.run([str(self.flow),'inspect','--workspace',str(self.workspace),
             '--profile',str(PROFILE),'--candidate-profile','--json'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.assertEqual(inspected.returncode,0,inspected.stderr);self.assertFalse(self.task_marker.exists())
 
     def test_authoring_decorated_dag_records_typed_literals_without_calling_tasks(self):
-        self.authoring_source('''from flow_sdk import dag, task
+        self.authoring_source('''from rflow import dag, task
 @task
 def echo(value):
     raise RuntimeError('must not execute')
@@ -67,7 +67,7 @@ workflow=pipeline()
             'count':{'tag':'int','decimal':'7'},'text':{'tag':'text','value':'${produce.result}'}}}})
 
     def test_authoring_closure_rejects_with_explicit_diagnostic_without_body(self):
-        self.authoring_source('''from flow_sdk import DAG, task
+        self.authoring_source('''from rflow import DAG, task
 def make_task():
     @task
     def nested():
@@ -85,7 +85,7 @@ with DAG('bad') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='definition'").fetchone()[0],0)
 
     def test_authoring_duplicate_explicit_task_path_is_not_automatically_renamed(self):
-        self.authoring_source('''from flow_sdk import DAG, task
+        self.authoring_source('''from rflow import DAG, task
 @task(task_id='same')
 def a():pass
 @task(task_id='same')
@@ -116,7 +116,7 @@ with DAG('bad') as workflow:
         self.forged_authoring_graph("data['edges'][0]['output_name']='missing'; data['tasks'][1]['bindings']['value']['output_name']='missing'",'UNKNOWN_OUTPUT_REFERENCE')
 
     def test_authoring_unknown_codec_has_no_pickle_fallback(self):
-        self.authoring_source('''from flow_sdk import DAG, task
+        self.authoring_source('''from rflow import DAG, task
 @task(codec='pickle')
 def a():
     raise RuntimeError('must not execute')
@@ -126,7 +126,7 @@ with DAG('bad') as workflow:
         result=self.call();self.assertIn('UNSUPPORTED_AUTHORING_CODEC',result.stderr)
 
     def test_authoring_async_dag_is_not_silently_compiled_as_an_empty_graph(self):
-        self.authoring_source('''from flow_sdk import dag
+        self.authoring_source('''from rflow import dag
 @dag
 async def pipeline():
     raise RuntimeError('unawaited construction must reject')
@@ -136,7 +136,7 @@ workflow=pipeline()
         self.assertIn('UNSUPPORTED_PYTHON_CALLABLE',result.stderr)
 
     def test_authoring_async_generator_task_is_explicitly_unsupported(self):
-        self.authoring_source('''from flow_sdk import DAG,task
+        self.authoring_source('''from rflow import DAG,task
 @task
 async def values():
     yield 1
@@ -589,7 +589,7 @@ with DAG('bad') as workflow:
     def decorated_runtime_setup(self,extra=''):
         self.authoring_source('''import json,os
 from pathlib import Path
-from flow_sdk import DAG,task
+from rflow import DAG,task
 Path('''+repr(str(self.import_marker))+''').open('a').write('imported\\n')
 @task
 def execute(value):
@@ -608,7 +608,7 @@ with DAG('runtime') as workflow:
 
     def scalar_runtime_setup(self,expression='7'):
         self.authoring_source('''from pathlib import Path
-from flow_sdk import DAG,task
+from rflow import DAG,task
 @task
 def execute():
     Path(TASK_MARKER).open('a').write('run\\n')
@@ -622,7 +622,7 @@ with DAG('scalar') as workflow:
 
     def scalar_chain_setup(self,expression='7'):
         self.authoring_source('''from pathlib import Path
-from flow_sdk import DAG,task
+from rflow import DAG,task
 Path('''+repr(str(self.import_marker))+''').open('a').write('imported\\n')
 @task
 def produce():
@@ -922,7 +922,7 @@ with DAG('chain') as workflow:
         environment=receipt['bindings']['environment_id']
         with database(self.workspace/'metadata.sqlite') as connection:
             payload=json.loads(connection.execute('SELECT canonical_body FROM records WHERE record_id=?',(environment,)).fetchone()[0])
-            next(item for item in payload['dependency_files'] if item['path']=='builtin:flow_sdk/authoring.py')['digest']='sha256:'+'0'*64
+            next(item for item in payload['dependency_files'] if item['path']=='builtin:rflow/authoring.py')['digest']='sha256:'+'0'*64
             raw=json.dumps(payload,sort_keys=True,separators=(',',':')).encode()
             connection.execute('UPDATE records SET canonical_body=?,body_digest=? WHERE record_id=?',(raw,'sha256:'+hashlib.sha256(raw).hexdigest(),environment))
         _,error=process.communicate(input='release\n');self.assertNotEqual(process.returncode,0)

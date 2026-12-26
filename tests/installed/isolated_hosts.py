@@ -420,10 +420,10 @@ class Host:
         staged.unlink()
         # The TMPDIR of profile_env and socket_env.
         (self.dir / "tmp").mkdir(mode=0o700, exist_ok=True)
-        return "/run/host/venv/bin/flow"
+        return "/run/host/venv/bin/rflow"
 
     def profile_env(self, extra=None):
-        """Environment of the installed ``flow`` with this host's own
+        """Environment of the installed ``rflow`` with this host's own
         deployment profiles (``/run/host/profiles``, see ``write_profile``)."""
         return {
             "PATH": os.pathsep.join(("/run/host/venv/bin", os.defpath)),

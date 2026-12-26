@@ -1,22 +1,22 @@
-"""`flow deploy`, `flow worker`, `flow workers`, `flow tasks`, `flow policy`,
-`flow domains`, `flow maintenance` and `flow run --target`: shared
+"""`rflow deploy`, `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`,
+`rflow domains`, `rflow maintenance` and `rflow run --target`: shared
 deployments.
 
 A backend profile names one deployment (a SQLite file, or one schema of a
 PostgreSQL database over a Unix socket or verified TLS). The native engine
 reads and validates the profile; this module only compiles plans for
-``deploy submit`` and supervises ``flow worker`` so that SIGTERM/SIGINT drain
+``deploy submit`` and supervises ``rflow worker`` so that SIGTERM/SIGINT drain
 it (a second signal stops it).
 
-``flow run --target T [FLOW]`` is the single scheduled-job command: it reads
+``rflow run --target T [FLOW]`` is the single scheduled-job command: it reads
 the project's target, refuses it with ``PROJECT_NOT_APPLIED`` unless the
 target applied the project as it is (``--apply`` applies it first), starts a
 new run of FLOW (unless the flow's applied
 ``max-active-runs`` with ``on-limit: skip`` refuses it: exit 3, nothing
-written), then runs one ``flow worker --once`` that works on every
+written), then runs one ``rflow worker --once`` that works on every
 unfinished run, does due maintenance its roles allow within its bounds, and
 exits. The maintenance that deletes runs on its own only where the target's
-``auto-maintenance`` is on (derived off for SQLite); ``flow maintenance run``
+``auto-maintenance`` is on (derived off for SQLite); ``rflow maintenance run``
 runs it on demand.
 """
 
@@ -32,46 +32,46 @@ from pathlib import Path
 from . import _project, local
 
 _USAGE = """usage:
-  flow deploy init (--backend NAME | --profile FILE | --target T)
-  flow deploy status (--backend NAME | --profile FILE | --target T)
-  flow deploy grants [--apply] [--role-prefix P]
+  rflow deploy init (--backend NAME | --profile FILE | --target T)
+  rflow deploy status (--backend NAME | --profile FILE | --target T)
+  rflow deploy grants [--apply] [--role-prefix P]
                      (--backend NAME | --profile FILE | --target T)
-  flow deploy check (--backend NAME | --profile FILE | --target T)
-  flow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN
+  rflow deploy check (--backend NAME | --profile FILE | --target T)
+  rflow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN
                      (--backend NAME | --profile FILE)
-  flow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
-  flow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
-  flow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
-  flow worker (--backend NAME | --profile FILE) [--slots N] [--queue Q]...
+  rflow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
+  rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
+  rflow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
+  rflow worker (--backend NAME | --profile FILE) [--slots N] [--queue Q]...
               [--logical-id ID] [--lease-ms MS] [--idle-exit SECONDS]
               [--replace INCARNATION] [--pool P]... [--capability FACT]...
               [--allow-task T]... [--allow-group G]...
               [--exclude-task T]... [--exclude-group G]...
               [--role R]... [--max-wall DURATION] [--max-items N]
               [--profile-name P] [--no-maintenance] [--once]
-  flow run --target T [FLOW] [--run-id RUN] [--project DIR] [--apply]
+  rflow run --target T [FLOW] [--run-id RUN] [--project DIR] [--apply]
            [worker options]
-  flow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
+  rflow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]
-  flow workers drain INCARNATION (--backend NAME | --profile FILE)
-  flow workers inspect INCARNATION (--backend NAME | --profile FILE)
+  rflow workers drain INCARNATION (--backend NAME | --profile FILE)
+  rflow workers inspect INCARNATION (--backend NAME | --profile FILE)
                        [--run-id RUN] [--after TASK] [--limit N]
-  flow tasks explain --run-id RUN --task TASK (--backend NAME | --profile FILE)
+  rflow tasks explain --run-id RUN --task TASK (--backend NAME | --profile FILE)
                      [--after INCARNATION] [--limit N]
-  flow policy publish POLICY.json (--backend NAME | --profile FILE)
+  rflow policy publish POLICY.json (--backend NAME | --profile FILE)
                       [--expect-generation N] [--override-project]
-  flow policy show (--backend NAME | --profile FILE)
-  flow domains list (--backend NAME | --profile FILE)
-  flow domains assign NAME --owner INCARNATION (--backend NAME | --profile FILE)
-  flow domains release NAME (--backend NAME | --profile FILE)
-  flow maintenance status (--backend NAME | --profile FILE | --target T) [--json]
-  flow maintenance run (--backend NAME | --profile FILE | --target T)
+  rflow policy show (--backend NAME | --profile FILE)
+  rflow domains list (--backend NAME | --profile FILE)
+  rflow domains assign NAME --owner INCARNATION (--backend NAME | --profile FILE)
+  rflow domains release NAME (--backend NAME | --profile FILE)
+  rflow maintenance status (--backend NAME | --profile FILE | --target T) [--json]
+  rflow maintenance run (--backend NAME | --profile FILE | --target T)
                        [--job KIND]... [--dry-run] [--json]
                        [--artifact-root DIR | --object-store CONFIG]
-  flow retention explain [RUN_ID] (--backend NAME | --profile FILE) [--json]
+  rflow retention explain [RUN_ID] (--backend NAME | --profile FILE) [--json]
                          [--after RUN_ID] [--limit N]
-  flow retention pin RUN_ID [--reason TEXT] (--backend NAME | --profile FILE)
-  flow retention unpin RUN_ID (--backend NAME | --profile FILE)
+  rflow retention pin RUN_ID [--reason TEXT] (--backend NAME | --profile FILE)
+  rflow retention unpin RUN_ID (--backend NAME | --profile FILE)
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -85,7 +85,7 @@ commands:
                         that are missing or out of date (exit 1)
   deploy submit         compile SOURCE and submit it as run RUN, unexecuted;
                         with --flow, submit the flow NAME an applied project
-                        registered (`flow project apply`), reading no source
+                        registered (`rflow project apply`), reading no source
   deploy inspect        show the state of run RUN and its tasks
   deploy cancel         cancel run RUN, or only its task TASK (exit 1: no such run)
   worker                register a worker and run tasks until it is drained
@@ -157,25 +157,25 @@ worker options:
   --max-items N         stop claiming after N claims (tasks and maintenance
                         jobs), and examine at most N rows per maintenance step
   --profile-name P      start from worker profile P of the applied project
-                        (`flow project apply`): its roles, bounds, pools,
+                        (`rflow project apply`): its roles, bounds, pools,
                         queues, capabilities, allow and exclude lists, slots
                         and idle exit; flags may only narrow it
   --once                do the work available now and exit; with none, exit
-                        without registering (what `flow run --target` runs)
+                        without registering (what `rflow run --target` runs)
   Options followed by ... repeat. Roles and bounds are stored in the
   worker's capability; flags may only narrow the worker's profile, never
   widen it. Roles route work; they are not isolation.
 
-flow run --target T [FLOW] reads target T of the project at or above the
+rflow run --target T [FLOW] reads target T of the project at or above the
 current directory (or --project DIR). With FLOW, each invocation starts a new
 run of the flow under a generated run id, also while other runs of it are
 unfinished; with --run-id RUN, that run is submitted, or replayed with
 nothing written. Without FLOW, repeated on a deployment with nothing left to
 do, it writes nothing. Schedule it as one job, for example:
-  */15 * * * *  cd /srv/project && flow run --target prod orders --max-wall 14m
+  */15 * * * *  cd /srv/project && rflow run --target prod orders --max-wall 14m
 
 A flow may limit its active runs in the project file
-(flows.settings.FLOW.max-active-runs: N, applied with `flow project apply`).
+(flows.settings.FLOW.max-active-runs: N, applied with `rflow project apply`).
 With on-limit: wait (the default) a new run is created and none of its tasks
 starts until fewer than N earlier runs of the flow are active; the command
 then waits like any worker, until its idle exit (1 s for --once, or
@@ -183,22 +183,22 @@ then waits like any worker, until its idle exit (1 s for --once, or
 started: the command prints RUN_LIMIT_REACHED, writes nothing and exits 3.
 Held, deferred and waiting runs count as active.
 
-Before it writes anything, flow run --target plans the project against the
-target, as flow project plan does, and refuses with PROJECT_NOT_APPLIED (exit
+Before it writes anything, rflow run --target plans the project against the
+target, as rflow project plan does, and refuses with PROJECT_NOT_APPLIED (exit
 2, nothing written) when the plan has a change: the target never applied the
 project, or the project changed since it was applied, also a flow setting
-such as max-active-runs. Apply it with `flow project plan --target T --out
-plan.json` and `flow project apply plan.json`. With --apply the command
+such as max-active-runs. Apply it with `rflow project plan --target T --out
+plan.json` and `rflow project apply plan.json`. With --apply the command
 applies that plan itself, through the same checks (RESOURCE_OWNED_ELSEWHERE,
 FLOW_PROTECTED, PROJECT_PLAN_STALE), prints what it applied on stderr and
 then runs; it initializes a SQLite target that does not exist yet. --apply
 never retires a flow (a plan that would is refused with PROJECT_NOT_APPLIED)
-and never takes ownership: use flow project plan --prune or --take-ownership
-and flow project apply for those. A routing policy published over the
+and never takes ownership: use rflow project plan --prune or --take-ownership
+and rflow project apply for those. A routing policy published over the
 project's own with --override-project is not a pending change.
 
 Tasks declare requirements and groups with @task(requires=[...],
-groups=[...]); `flow deploy submit` sends them with the plan. A worker runs a
+groups=[...]); `rflow deploy submit` sends them with the plan. A worker runs a
 task only if it has every required capability, its allow/exclude lists and
 the policy's routes admit the task, and, for a task of an owned domain, it is
 the domain's owner. A route may also `prefer` some of its eligible workers:
@@ -207,7 +207,7 @@ the domain's owner. A route may also `prefer` some of its eligible workers:
 A ready task then waits up to fallback_after_ms (database clock) for a
 preferred worker before any other eligible worker may claim it.
 
-Holds of a shared deployment are resolved with `flow recovery list|inspect|
+Holds of a shared deployment are resolved with `rflow recovery list|inspect|
 resolve (--backend NAME | --profile FILE)`.
 
 --backend NAME reads $RUSTFLOW_PROFILE_DIR/NAME.json (default
@@ -254,7 +254,7 @@ def _status(code):
 
 
 def _submit(argv):
-    parser = _Parser(prog="flow deploy submit", add_help=False, allow_abbrev=False)
+    parser = _Parser(prog="rflow deploy submit", add_help=False, allow_abbrev=False)
     parser.add_argument("source", nargs="?")
     parser.add_argument("--yaml")
     parser.add_argument("--flow")
@@ -332,7 +332,7 @@ def _worker(argv):
     return _status(code)
 
 
-# `flow run --target` options passed on to `flow worker --once`.
+# `rflow run --target` options passed on to `rflow worker --once`.
 _WORKER_VALUES = ("--slots", "--logical-id", "--lease-ms", "--idle-exit", "--max-wall",
                   "--max-items", "--reap-idle-ms", "--profile-document", "--profile-name")
 _WORKER_REPEATED = ("--queue", "--pool", "--capability", "--allow-task", "--allow-group",
@@ -441,9 +441,9 @@ class _NotApplied(Exception):
 
 
 def _applied_message(name, why, run_args):
-    return (f"target {name} {why}; apply it first (`flow project plan --target {name} "
-            f"--out plan.json`, then `flow project apply plan.json`), or apply it as part "
-            f"of this run with `flow run --target {name}{run_args} --apply`; nothing was "
+    return (f"target {name} {why}; apply it first (`rflow project plan --target {name} "
+            f"--out plan.json`, then `rflow project apply plan.json`), or apply it as part "
+            f"of this run with `rflow run --target {name}{run_args} --apply`; nothing was "
             f"written")
 
 
@@ -462,7 +462,7 @@ def _summary(actions, limit=6):
 def _check_applied(name, frame, backend, apply, run_args):
     """Refuse (``_NotApplied``) a target whose applied project is not the
     file's: one read-only plan of the project against the deployment. With
-    ``apply``, apply that plan as `flow project apply` would and print what
+    ``apply``, apply that plan as `rflow project apply` would and print what
     it applied; a plan that retires a flow is still refused."""
     plan_bytes = _project._call(["project", "plan", *backend], frame)
     plan = json.loads(plan_bytes)
@@ -478,9 +478,9 @@ def _check_applied(name, frame, backend, apply, run_args):
     retired = [action["name"] for action in pending if action["action"] == "retire"]
     if retired:
         raise _NotApplied(
-            f"target {name}: the plan retires flow {', '.join(retired)}, which `flow run "
-            f"--apply` never does; review and apply it with `flow project plan --target "
-            f"{name} --out plan.json` and `flow project apply plan.json`; nothing was written")
+            f"target {name}: the plan retires flow {', '.join(retired)}, which `rflow run "
+            f"--apply` never does; review and apply it with `rflow project plan --target "
+            f"{name} --out plan.json` and `rflow project apply plan.json`; nothing was written")
     report = json.loads(_project._call(["project", "apply", *backend], plan_bytes))
     for action in pending:
         print(f"flow: applied {action['action']} {action['kind']} {action['name']}",
@@ -490,7 +490,7 @@ def _check_applied(name, frame, backend, apply, run_args):
 
 
 def _run_target(argv):
-    parser = _Parser(prog="flow run", add_help=False, allow_abbrev=False)
+    parser = _Parser(prog="rflow run", add_help=False, allow_abbrev=False)
     parser.add_argument("flow", nargs="?")
     parser.add_argument("--target", required=True)
     parser.add_argument("--run-id")
@@ -523,10 +523,10 @@ def _run_target(argv):
     target = document["settings"]["targets"][options.target]
     _target_warnings(document, options.target)
     if options.flow is not None and options.flow not in {f["name"] for f in document["flows"]}:
-        print(f"flow: the project has no flow {options.flow}; see `flow project flows`",
+        print(f"flow: the project has no flow {options.flow}; see `rflow project flows`",
               file=sys.stderr)
         return 2
-    # The desired state lowers every flow as `flow project plan` does; the
+    # The desired state lowers every flow as `rflow project plan` does; the
     # run submits the same lowered plan of FLOW.
     try:
         desired = _project._desired(document, root, options.target)
@@ -547,7 +547,7 @@ def _run_target(argv):
         try:
             if fresh and not options.apply:
                 raise _NotApplied(_applied_message(
-                    options.target, "does not exist yet (`flow deploy init --target "
+                    options.target, "does not exist yet (`rflow deploy init --target "
                     f"{options.target}` creates it) and has never applied this project",
                     run_args))
             if fresh:
@@ -575,7 +575,7 @@ def _run_target(argv):
 
 
 def _maintenance_run(argv):
-    """``flow maintenance run``: on a project target, the target's local
+    """``rflow maintenance run``: on a project target, the target's local
     artifact directory is the store the orphan sweep lists, unless a store
     is given."""
     try:
@@ -639,7 +639,7 @@ def _publish_policy(argv):
 
 
 def owns(argv):
-    """`flow run` is this module's only with `--target`."""
+    """`rflow run` is this module's only with `--target`."""
     return argv[:1] != ["run"] or any(
         arg == "--target" or arg.startswith("--target=") for arg in argv
     )

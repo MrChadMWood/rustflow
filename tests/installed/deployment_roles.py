@@ -7,7 +7,7 @@ PostgreSQL 16.4 server with trust authentication (no login has a password),
 an administrator creates three logins: ``rf_owner`` (may create schemas and
 roles), ``rf_node`` and ``rf_dash``. A project names one target per login,
 each with ``roles: true``, and a SQLite target with the setting. Through the
-installed ``flow``:
+installed ``rflow``:
 
 1. ``project show`` reports ``roles`` and the derived ``role-prefix`` (the
    schema) of each target; the SQLite target's setting is a warning;
@@ -21,7 +21,7 @@ installed ``flow``:
    worker's registration (before any claim), and nothing is written; the read
    member plans the project, inspects a run, lists runs and exports the
    catalog;
-4. ``project apply`` and ``flow run --target T FLOW`` as the runtime member:
+4. ``project apply`` and ``rflow run --target T FLOW`` as the runtime member:
    the flow completes and the worker does the due maintenance, the applied
    retention pass and catalog export included; the orphan sweep runs as the
    runtime member on a worker with an artifact store. ``project apply`` by a
@@ -37,7 +37,7 @@ installed ``flow``:
 7. the deployment, dumped without owner or privileges and restored into a
    new database, has no grants: the runtime member is refused until
    ``restore activate`` (as the owner) grants the roles again, then runs;
-8. on the SQLite target the setting is a warning and ``flow run --target
+8. on the SQLite target the setting is a warning and ``rflow run --target
    --apply`` (which initializes and applies the target) succeeds.
 
 Every connection is a Unix socket with trust authentication and no
@@ -87,7 +87,7 @@ retention:
   orphans: {{sweep: true}}
 """
 ORDERS = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -249,7 +249,7 @@ def refusals(case):
     _, stderr = case.flow("apply as the read member", "project", "apply", read_plan,
                           "--target", "dash", code=2, error="DEPLOY_PERMISSION")
     require("permission denied for table" in stderr and RUNTIME in stderr
-            and "flow deploy grants --apply" in stderr, f"refusal: {stderr}")
+            and "rflow deploy grants --apply" in stderr, f"refusal: {stderr}")
     dash = case.profiles["rf_dash", "roles"]
     case.flow("submit as the read member", "deploy", "submit", case.project / "flows" / "orders.py",
               "--run-id", "refused", "--profile", dash, code=2, error="DEPLOY_PERMISSION")
@@ -337,7 +337,7 @@ def owner_and_check(case):
     checked = case.json("deploy check after a new table", "deploy", "check", "--target",
                         "shared", code=1)
     require([finding["code"] for finding in checked["findings"]] == ["ROLES_OUT_OF_DATE"]
-            and checked["findings"][0]["command"] == "flow deploy grants --apply",
+            and checked["findings"][0]["command"] == "rflow deploy grants --apply",
             f"stale check: {checked}")
     planned = case.json("plan with stale roles", "project", "plan", "--target", "dash",
                         "--out", case.root / "stale.json", "--json")

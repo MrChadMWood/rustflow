@@ -7,7 +7,7 @@ R32-G07, an asset's optional description, owners and tags
 Python checks run without a native build. On a built ``flow-local``
 (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build) the YAML parser, the
 native plan check and engine runs on SQLite are exercised too; task bodies
-run in an interpreter that imports this checkout's ``flow_sdk`` in isolated
+run in an interpreter that imports this checkout's ``rflow`` in isolated
 mode (``local_plan_check.body_python``).
 """
 
@@ -21,13 +21,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, _local_worker, local
-from flow_sdk.local import AssetView, UndeclaredRole, Uses, asset
+from rflow import _local_cli, _local_worker, local
+from rflow.local import AssetView, UndeclaredRole, Uses, asset
 from local_plan_check import engine as local_engine, use_engine
 
 _DAG = '''\
 from typing import Annotated
-from flow_sdk.local import AssetView, Uses, asset, task
+from rflow.local import AssetView, Uses, asset, task
 
 dim_customer = asset("dw:dim_customer", roles={"key": "customer_id", "valid_from": ["valid_from"]})
 orders = asset("dw:orders", roles={"key": "order_id"})
@@ -51,7 +51,7 @@ def audit(other: Target):
 
 _TASKS_PY = '''\
 from typing import Annotated
-from flow_sdk.local import AssetView, Uses
+from rflow.local import AssetView, Uses
 
 
 def extract():
@@ -105,7 +105,7 @@ _BOUND = {
 
 _REUSE = """\
 from typing import Annotated
-from flow_sdk.local import AssetView, Uses, asset, task
+from rflow.local import AssetView, Uses, asset, task
 
 customers = asset("crm:customers", roles={"key": "customer_id"})
 products = asset("erp:products", roles={"key": ["sku", "region"]})
@@ -137,7 +137,7 @@ def side():
 
 _REUSE_TASKS = """\
 from typing import Annotated
-from flow_sdk.local import AssetView, Uses
+from rflow.local import AssetView, Uses
 
 
 def extract():
@@ -202,7 +202,7 @@ _REUSE_PLAN = {
 _MYPY_GOOD = """\
 from typing import Annotated
 
-from flow_sdk.local import AssetView, Uses, asset, task
+from rflow.local import AssetView, Uses, asset, task
 
 customers = asset("crm:customers", roles={"key": "customer_id"})
 products = asset("erp:products", roles={"key": ["sku", "region"]})
@@ -228,7 +228,7 @@ def total(a: int = customer_keys.output, b: int = product_keys.output) -> int:
 """
 
 _MYPY_BAD = """\
-from flow_sdk.local import AssetView, asset, task
+from rflow.local import AssetView, asset, task
 
 customers = asset("crm:customers", roles={"key": "customer_id"})
 
@@ -332,7 +332,7 @@ class PythonPlan(Folder):
 
     def test_plan_without_structure_has_no_new_members(self):
         self.source.write_text(
-            "from flow_sdk.local import task\n@task\ndef a(): return 1\n", encoding="utf-8",
+            "from rflow.local import task\n@task\ndef a(): return 1\n", encoding="utf-8",
         )
         report = local.plan(self.source)
         self.assertEqual(report, {"version": 1, "tasks": [{"name": "a", "inputs": {}}]})
@@ -483,12 +483,12 @@ class EngineWorkerDelivery(Folder):
     """SC04 on the execution engine's worker: views come from the request."""
 
     def run_task(self, task, inputs, bound, *, source=_DAG, **extra):
-        from flow_sdk import _engine_worker
+        from rflow import _engine_worker
 
         bundle = self.directory / "bundle"
         bundle.mkdir(exist_ok=True)
         (bundle / "structure_bundle.py").write_text(source, encoding="utf-8")
-        from flow_sdk import _values
+        from rflow import _values
 
         # Values travel as files of a private attempt directory (default codec).
         values = Path(tempfile.mkdtemp(dir=self.directory))
@@ -686,7 +686,7 @@ class Native(Folder):
         self.tasks.write_text(_REUSE_TASKS, encoding="utf-8")
         self.yaml.write_text(_REUSE_YAML, encoding="utf-8")
         values = {"extract": 3, "customer_keys": 4, "product_keys": 5, "total": 45, "side": 0}
-        from flow_sdk import _local_engine_rerun
+        from rflow import _local_engine_rerun
 
         for label, source, edits, kwargs in (
             ("python", self.write("reuse.py", _REUSE), _REUSE, {}),
@@ -730,7 +730,7 @@ class Native(Folder):
         self.tasks.write_text(_REUSE_TASKS, encoding="utf-8")
         self.yaml.write_text(_REUSE_YAML, encoding="utf-8")
         local.run(self.tasks, self.db, yaml=self.yaml, run_id="parent")
-        from flow_sdk import _local_engine_rerun
+        from rflow import _local_engine_rerun
 
         names = ("extract", "customer_keys", "product_keys", "total", "side")
 
@@ -767,7 +767,7 @@ class Native(Folder):
              bind | {"product_keys": "run", "total": "run"}, {}),
             ("the shared callable", tasks, _REUSE_TASKS.replace("return rows +", "return 1 + rows +"),
              bind | {"customer_keys": "run", "product_keys": "run", "total": "run"}, {}),
-            ("shared module code", tasks, _REUSE_TASKS.replace("from flow_sdk", "import os\nfrom flow_sdk"),
+            ("shared module code", tasks, _REUSE_TASKS.replace("from rflow", "import os\nfrom rflow"),
              dict.fromkeys(names, "run"), {}),
             ("an added task", manifest, added, bind, {"extra_keys": "run"}),
             ("a removed leaf", manifest, removed, {name: bind[name] for name in names if name != "total"}, {}),
@@ -852,7 +852,7 @@ class Native(Folder):
         self.tasks.write_text(_TASKS_PY + "\n\ndef side():\n    return 0\n", encoding="utf-8")
         assets_file = self.write("assets.yaml", _ASSETS_YAML)
         local.run(self.tasks, self.db, yaml=self.yaml, assets=assets_file, run_id="parent")
-        from flow_sdk import _local_engine_rerun
+        from rflow import _local_engine_rerun
 
         def decision(text, run):
             assets_file.write_text(text, encoding="utf-8")
@@ -883,7 +883,7 @@ class Native(Folder):
         )
         self.source.write_text(source, encoding="utf-8")
         local.run(self.source, self.db, run_id="parent")
-        from flow_sdk import _local_engine_rerun
+        from rflow import _local_engine_rerun
 
         def rerun(text, **options):
             self.source.write_text(text, encoding="utf-8")
@@ -909,7 +909,7 @@ class Native(Folder):
 
 
 _DESCRIBED = """\
-from flow_sdk.local import AssetView, asset, task
+from rflow.local import AssetView, asset, task
 
 orders = asset(
     "dw:orders",
@@ -1062,7 +1062,7 @@ class NativeDescribed(Folder):
     def test_yaml_descriptive_edits_run_nothing_again(self):
         db = self.directory / "run.db"
         local.run(self.tasks, db, yaml=self.yaml, run_id="parent")
-        from flow_sdk import _local_engine_rerun
+        from rflow import _local_engine_rerun
 
         self.yaml.write_text(_DESCRIBED_YAML.replace("One row per order.", "Orders.").replace(
             "[pii, {tier: gold}]", "[pii]"), encoding="utf-8")

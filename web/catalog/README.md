@@ -29,7 +29,7 @@ published selection, with no live fallback.
 
 ## Export a multi-run workspace catalog
 
-A plain `flow run` runs on the execution engine, and one engine database holds
+A plain `rflow run` runs on the execution engine, and one engine database holds
 every run made with it, each under its own run ID. Plans that keep an old route
 (assets, ...) use a database per run, and every one
 reuses the same run ID (`local-preview-v1`, `local-materialization-v1`). To
@@ -40,7 +40,7 @@ browser:
 
 ```sh
 mkdir snapshot
-flow catalog export-workspace snapshot runs.sqlite week.sqlite chain.sqlite
+rflow catalog export-workspace snapshot runs.sqlite week.sqlite chain.sqlite
 python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
 ```
 
@@ -92,7 +92,7 @@ index packs and the run's pack, never the whole export.
 ### From one PostgreSQL deployment
 
 A PostgreSQL database holds the execution engine's deployment (schema
-`flow_native_v2`: every plain `flow run --postgres`), an old-route deployment
+`flow_native_v2`: every plain `rflow run --postgres`), an old-route deployment
 (schema `flow_native_v1`: a materialization chain or several operator-approved
 `approved:<name>` runs), or both. Publish every run of up to eight such
 deployments of one workspace as one catalog, each through an owner-private
@@ -105,7 +105,7 @@ profile for each, and the reader role needs `USAGE` and `SELECT` on each schema
 it reads:
 
 ```sh
-flow catalog export-workspace-postgres snapshot /abs/approved.json /abs/engine.json
+rflow catalog export-workspace-postgres snapshot /abs/approved.json /abs/engine.json
 ```
 
 All runs of one deployment are read in one `REPEATABLE READ` read-only
@@ -122,7 +122,7 @@ recorded plan budgets of a stock run are on its run. Other databases,
 such as operator-approved runs, retain each task's predecessor list but not
 its parameter names; their lineage edges are `declared` with `predecessor`
 evidence (`retained_predecessors`). A standalone materialization and the
-recorded asset outputs of `flow run` use their native
+recorded asset outputs of `rflow run` use their native
 `asset_binding:sha256:...` ID with `key` and `partitioning` null on both
 backends, because those routes keep no exported asset key.
 
@@ -141,7 +141,7 @@ created with the local SDK's `materialize` uses the run ID below:
 
 ```sh
 mkdir snapshot
-flow catalog export-sqlite run.sqlite snapshot local-materialization-v1 sales:Daily
+rflow catalog export-sqlite run.sqlite snapshot local-materialization-v1 sales:Daily
 python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
 ```
 
@@ -162,15 +162,15 @@ for its separate source provisioning.
 
 ### Export one exact native consumption point
 
-On Linux, install the native `flow` from the **full exact RustFlow source
+On Linux, install the native `rflow` from the **full exact RustFlow source
 tree** in a separate operator prefix, using a prepared pinned toolchain and
-locked offline Cargo inputs. The `rustflow-local-preview` wheel supports the
+locked offline Cargo inputs. The `rflow` wheel supports the
 joined delivery export below; this standalone consumption-point selector
 requires the source-built operator:
 
 ```sh
 cargo install --offline --locked --debug --jobs 1 --path crates/flow-cli \
-  --bin flow --root "$OPERATOR_INSTALL"
+  --bin rflow --root "$OPERATOR_INSTALL"
 ```
 
 Use a fresh prefix. For a local archive rather than a trusted checkout, follow
@@ -179,7 +179,7 @@ authenticate the matching archive before extracting it; record the installed
 operator SHA-256 from that controlled build and check it before export.
 The wheel hash authenticates the companion source, not a prebuilt catalog
 operator. Refuse a mismatched binary; do not fall back to the stock wheel's
-`flow` or replace a working prefix.
+`rflow` or replace a working prefix.
 
 Keep the two prefixes distinct and invoke the native executable by absolute
 path. This is a source-based local install, not a published Cargo crate or
@@ -194,10 +194,10 @@ diagnostic and does not exercise this catalog route.
 Use the installed exporter with a local operator-provisioned selection:
 
 ```sh
-printf '%s  bin/flow\n' "$TRUSTED_OPERATOR_SHA256" |
+printf '%s  bin/rflow\n' "$TRUSTED_OPERATOR_SHA256" |
   (cd "$OPERATOR_INSTALL" && sha256sum --strict --check -) || exit 1
 mkdir snapshot
-"$OPERATOR_INSTALL/bin/flow" catalog export-sqlite run.sqlite snapshot PRODUCER_RUN \
+"$OPERATOR_INSTALL/bin/rflow" catalog export-sqlite run.sqlite snapshot PRODUCER_RUN \
   --exact-consumption selection.json --json
 python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
 ```
@@ -302,12 +302,12 @@ publisher and does not install a native operator or serve a live endpoint.
 
 ### Export a capture window with a confirmed delivery and a recovery hold
 
-On Linux, the stock wheel's `flow` joins three run-detail sections in one
+On Linux, the stock wheel's `rflow` joins three run-detail sections in one
 read-only SQLite snapshot. Run the publisher as the deployment owner with the
 owner-private native database and an existing dedicated output directory:
 
 ```sh
-flow catalog export-capture run.sqlite snapshot CONSUMER_RUN \
+rflow catalog export-capture run.sqlite snapshot CONSUMER_RUN \
   --pins /absolute/private/delivery.json
 ```
 
@@ -347,7 +347,7 @@ transaction.
 
 **Optional landing recency:** Add `"capture_recency": {"at_ms": 1797062400000,
 "max_age_ms": 3600000}` to the owner-private cross-run profile above when using
-`flow catalog export-capture` in a stock SQLite workspace matching the installed
+`rflow catalog export-capture` in a stock SQLite workspace matching the installed
 wheel's format. Supply the
 operator's chosen UTC Unix-millisecond cut and a positive maximum age in
 milliseconds as JSON integers. This option measures the **original accepted
@@ -485,7 +485,7 @@ copies.
 
 To exercise recency on the same fixture, pass `--capture-recency-static
 "$installed_flow" "$detached"` instead of `--cross-run-sensor-static` (use
-the wheel's public `flow` console here). Browse with
+the wheel's public `rflow` console here). Browse with
 `--published-capture-recency "$detached/catalog"`. The fixture checks the
 fresh and expired boundaries, refusal without a head switch, and a browser
 tab pinned to the preceding generation while a new tab sees the assessment.
@@ -546,7 +546,7 @@ the static host.
 Use the existing read-only SQLite exporter with an owner-private pins file:
 
 ```sh
-flow catalog export-capture DB STATIC_DIRECTORY CONFIRMED_CONSUMER_RUN --pins PROFILE
+rflow catalog export-capture DB STATIC_DIRECTORY CONFIRMED_CONSUMER_RUN --pins PROFILE
 ```
 
 | Field | Exact operand |
@@ -575,12 +575,12 @@ its `capture pending` reads the two destination scopes independently.
 
 ```sh
 export RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE="$(mktemp -d /tmp/opencode/sealed-json-stopped.XXXXXX)"
-export RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW=/absolute/private/venv/bin/flow
-export RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE=/absolute/private/venv/lib/python3.14/site-packages/flow_sdk/_bin/flow-local
+export RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW=/absolute/private/venv/bin/rflow
+export RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE=/absolute/private/venv/lib/python3.14/site-packages/rflow/_bin/flow-local
 cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox -- \
   wheel_installed_sealed_json_capture_feeds_exact_inbox \
   wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox --ignored
-cargo test --offline --locked -j1 -p flow-cli --bin flow -- \
+cargo test --offline --locked -j1 -p flow-cli --bin rflow -- \
   sealed_json_stopped_inbox_projection --ignored
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/sealed_json_inbox_browser_test.py \
   "$RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE"
@@ -603,7 +603,7 @@ selections preserve the serving head.
 ### Export independent ordered deliveries of the same source input
 
 For the Linux SQLite ordered sensor route, an owner can select one unresolved
-destination and one confirmed destination in a single `flow catalog
+destination and one confirmed destination in a single `rflow catalog
 export-capture` publication. Both must have original ungated strict sensor
 admissions for the same initial accepted batch, with the same source revision
 cut and singleton materialization. The destinations, scopes, selected readers,
@@ -664,7 +664,7 @@ check with `--inactive-copy` on the new detached catalog. This variant serves
 only the generation published from the verified copy.
 
 Use the printed `local_merge_binding` executable, the built `orders_merge_operator`,
-the absolute `flow` from a wheel installed from the same cut, a fresh absolute
+the absolute `rflow` from a wheel installed from the same cut, a fresh absolute
 detached output path, and Python with Playwright and Chromium.
 
 ### Read checks for one exact native version
@@ -673,7 +673,7 @@ For retained SQLite native materializations with known acceptance identities,
 query a specific candidate evaluation commit without starting the engine:
 
 ```sh
-flow catalog check-sqlite run.sqlite SUBJECT_COMMIT MATERIALIZATION_ID EVALUATION_COMMIT --json
+rflow catalog check-sqlite run.sqlite SUBJECT_COMMIT MATERIALIZATION_ID EVALUATION_COMMIT --json
 ```
 
 `SUBJECT_COMMIT` is the producing acceptance commit; `MATERIALIZATION_ID` is
@@ -713,7 +713,7 @@ evaluation commit:
 
 ```sh
 mkdir snapshot
-flow catalog export-sqlite run.sqlite snapshot RUN \
+rflow catalog export-sqlite run.sqlite snapshot RUN \
   --exact-check ASSET_BINDING_ID ASSET_COORDINATE_ID SUBJECT_COMMIT MATERIALIZATION_ID EVALUATION_COMMIT --json
 python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
 ```
@@ -754,7 +754,7 @@ With the engine stopped, use a trusted native SQLite database whose deployment
 is still active. Supply all three native control-plane keys:
 
 ```sh
-flow catalog invocation-sqlite run.sqlite RUN REVISION TASK --json
+rflow catalog invocation-sqlite run.sqlite RUN REVISION TASK --json
 ```
 
 This is an exact point read, not discovery by run, asset, declaration or
@@ -794,14 +794,14 @@ an unscoped cancellation hold, exact misses, and unchanged acceptance after
 an independently recorded release. It uses no artifact store.
 
 ```sh
-cargo test --offline --locked -j 1 -p flow-cli --bin flow -- \
+cargo test --offline --locked -j 1 -p flow-cli --bin rflow -- \
   commands::catalog::invocation_detail::fixture::sqlite_engine_stopped_hold_and_acceptance --exact
 ```
 
 ### Include exact invocation evidence in the SQLite export
 
 ```sh
-flow catalog export-sqlite run.sqlite snapshot RUN --invocations REVISION/TASK [REVISION/TASK ...]
+rflow catalog export-sqlite run.sqlite snapshot RUN --invocations REVISION/TASK [REVISION/TASK ...]
 ```
 
 The stock wheel accepts one `--invocations` section with 1–64 distinct
@@ -816,7 +816,7 @@ The export reads these points with the same typed validator as the point
 command, in the SQLite transaction that captures the accepted run.
 An optional `--observation` selection still captures a separate passive
 journal cut; it does not link or change the native invocation points.
-`--archive` remains source-native only. The source-built `flow` also accepts
+`--archive` remains source-native only. The source-built `rflow` also accepts
 `--invocations`, placed before any `--archive` or `--observation` section,
 and reads any selected archive pins from the same native transaction.
 The publisher binds the resulting triples, misses, receipts
@@ -855,7 +855,7 @@ materialization run can select up to four supported unpartitioned asset keys
 in sorted order.
 
 ```sh
-flow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json
+rflow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json
 ```
 
 The acknowledged response gives the generation and its `root` pin
@@ -928,14 +928,14 @@ enrolled history profile and generation request above, plus the exact
 [cross-run capture delivery pins](#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold):
 
 ```sh
-flow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json \
+rflow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json \
   --capture-pins /srv/rustflow/delivery.json
 ```
 
 Set `run` in the generation request to the confirmed consumer run named in
 the delivery pins. Keep `assets` empty. The selected acknowledged batches
 must belong to that run and include its exact confirmation commit. Use
-[`flow history export-next … --run "$RUN"`](../../docs/runbooks/local-history.md#export-retained-sqlite-history)
+[`rflow history export-next … --run "$RUN"`](../../docs/runbooks/local-history.md#export-retained-sqlite-history)
 to reserve only that run's outcomes in a multi-run workspace. An existing
 batch spanning runs cannot be split by the publisher.
 
@@ -1114,13 +1114,13 @@ The browser reads that root and its run index and detail only when followed.
 ### Browse a run's task receipt lineage and impact (Linux)
 
 A plain run executes on the engine, so its receipt lineage and impact are
-part of the workspace export: publish the database with `flow catalog
+part of the workspace export: publish the database with `rflow catalog
 export-workspace` and serve the directory.
 
 ```sh
 mkdir -m 700 "$HTTP_ROOT"
-flow run tasks.py --db "$DB" --run-id "$RUN"
-flow catalog export-workspace "$HTTP_ROOT" "$DB"
+rflow run tasks.py --db "$DB" --run-id "$RUN"
+rflow catalog export-workspace "$HTTP_ROOT" "$DB"
 python3 -m http.server --bind 127.0.0.1 --directory "$HTTP_ROOT" 8765
 ```
 
@@ -1143,8 +1143,8 @@ or scheduling authority. Control-only predecessors (listed as **Other
 predecessors**), equal outcomes, colliding labels and same-named assets are
 not DATA edges. The card does not infer asset-version lineage, join observed
 reports or query archives; a task that a linked rerun reused has no receipt
-in that run, and `flow catalog upstream` follows it to the run it is bound
-from. `flow catalog export-sqlite --receipt-lineage` reads old-route stores
+in that run, and `rflow catalog upstream` follows it to the run it is bound
+from. `rflow catalog export-sqlite --receipt-lineage` reads old-route stores
 only; an engine database refuses with `CATALOG_ENGINE_SOURCE` and nothing is
 written.
 
@@ -1171,7 +1171,7 @@ Use the stock Linux wheel with the original SQLite named pair or fanout, or
 with the target of an exact stock JSON named-consumer selected rerun:
 
 ```sh
-flow catalog export-sqlite "$DB" "$HTTP_ROOT/catalog" local-preview-v1 \
+rflow catalog export-sqlite "$DB" "$HTTP_ROOT/catalog" local-preview-v1 \
   --ancestry "$REVISION" "$TASK" "$ATTEMPT"
 ```
 
@@ -1194,15 +1194,15 @@ With the exact wheel's Python version and prepared Playwright/Chromium:
 ```
 
 The test runs Python and YAML pairs and fanouts, with JSON and mixed codecs,
-on the execution engine. For each accepted consumer it compares `flow catalog
+on the execution engine. For each accepted consumer it compares `rflow catalog
 upstream` with the graph computed from the engine's own rows, refuses a
-crossed attempt, seals every deployment with `flow catalog export-workspace`
+crossed attempt, seals every deployment with `rflow catalog export-workspace`
 and, with the sources and stores offline, opens each run and each consumer's
 named input in the web app using only GETs. `--linked` adds a linked rerun of
 the consumer: its graph names the reused producer's parent attempt and the
 run it is bound from, and the exported linked run lists the bound tasks as
 succeeded without attempts of their own. `--inactive-linked` reads the
-`flow restore copy` of the deactivated deployment.
+`rflow restore copy` of the deactivated deployment.
 
 ```sh
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --inactive-linked
@@ -1211,10 +1211,10 @@ succeeded without attempts of their own. `--inactive-linked` reads the
 ### Export accepted native PostgreSQL metadata (Linux)
 
 ```sh
-flow catalog export-postgres "$OWNER_PROFILE" "$HTTP_ROOT/catalog"
+rflow catalog export-postgres "$OWNER_PROFILE" "$HTTP_ROOT/catalog"
 ```
 
-Use the `flow` console from the stock Linux wheel and an existing trusted
+Use the `rflow` console from the stock Linux wheel and an existing trusted
 destination directory dedicated to static export. The owner supplies an
 absolute path to a private, regular, operator-owned JSON file (use mode `0600`,
 with trusted, symlink-free parents, at most 32 KiB). The owner records the exact namespace
@@ -1401,7 +1401,7 @@ With the exact installed wheel's interpreter and prepared Playwright/Chromium:
 ```
 
 The `--postgres` variants of the named-ancestry test use one dedicated
-database per engine deployment and `flow catalog export-workspace-postgres`
+database per engine deployment and `rflow catalog export-workspace-postgres`
 through a SELECT-only reader; `--inactive-linked` and `--passive-copy` read
 deactivated deployments.
 
@@ -1437,7 +1437,7 @@ The writer binds the immediately previous archive-bearing root from the same
 deployment and enrolled archive while holding the destination switch lock.
 The link is sealed in the successor root, with no separate publication marker
 to reconcile. Use
-[`flow history inspect-retention-postgres`](../../docs/runbooks/local-history-packs.md#inspect-postgresql-archive-objects-after-a-catalog-switch)
+[`rflow history inspect-retention-postgres`](../../docs/runbooks/local-history-packs.md#inspect-postgresql-archive-objects-after-a-catalog-switch)
 with the head's profile to check both sets of selected objects and their live
 ACKs in one SQL snapshot. With `--include-older`, the same inspector follows
 one more sealed pin and reports `older` alongside the pair. The owner-side
@@ -1447,7 +1447,7 @@ It grants no removal authority, and the owner-side report is not served by
 the browser. The browser verifies the generation-local manifest copies.
 
 For a compact PostgreSQL generation, pack the exact originals with
-[`flow history pack-postgres`](../../docs/runbooks/local-history-packs.md#pack-acknowledged-postgresql-history)
+[`rflow history pack-postgres`](../../docs/runbooks/local-history-packs.md#pack-acknowledged-postgresql-history)
 and add `archive.packed_layout` to the catalog export profile. Its selected
 cut binds the archive enrollment, layout, exact ACKs, and typed packed
 detail. The same `packed_history` run-detail protocol serves SQLite and
@@ -1475,7 +1475,7 @@ cached PostgreSQL 16.4 (Docker), Cargo inputs and prepared Playwright/Chromium:
 ```sh
 # Set CATALOG_BROWSER_PYTHON if Playwright is not in python3.
 # Optionally set PLAYWRIGHT_CHROMIUM_EXECUTABLE to the prepared Chromium binary.
-INSTALLED_FLOW=/absolute/path/to/fresh-venv/bin/flow bash web/catalog/postgres_operator_fixture.sh
+INSTALLED_FLOW=/absolute/path/to/fresh-venv/bin/rflow bash web/catalog/postgres_operator_fixture.sh
 ```
 
 The script uses fresh databases, no external network or image pull, and a
@@ -1548,14 +1548,14 @@ existing deployment.
 
 To include the passive lineage of one registered local observation source,
 append the following to the stock `export-sqlite` command using the journal
-from `flow observation init`:
+from `rflow observation init`:
 
 ```text
 --observation OBS_WORKSPACE CATALOG_INTENT SOURCE_INTENT
 ```
 
-Use the retained intents from `flow observation catalog` and
-`flow observation register`. The stock exporter uses the same fixed Btrfs/SQLite
+Use the retained intents from `rflow observation catalog` and
+`rflow observation register`. The stock exporter uses the same fixed Btrfs/SQLite
 profile as the observation commands. The development CLI still supports the
 explicit profile form for its existing fixtures:
 
@@ -1597,8 +1597,8 @@ expressions, before authorizing the export. Serve this directory only to
 its intended readers: ordinary static hosting grants read access to its
 files. The output is one-shot, and ordinary export refuses to reuse it.
 
-Use `flow observation lineage-snapshot OBS_WORKSPACE CATALOG_INTENT SOURCE_INTENT`
-for `as_of_cut` and the six scope keys below. Use `flow observation intent
+Use `rflow observation lineage-snapshot OBS_WORKSPACE CATALOG_INTENT SOURCE_INTENT`
+for `as_of_cut` and the six scope keys below. Use `rflow observation intent
 OBS_WORKSPACE TURN_INTENT` to review the applied receipt and match the
 reported occurrence ID to its retained occurrence and payload digest.
 An occurrence ID is the SHA-256 digest of the canonical JSON physical
@@ -1629,7 +1629,7 @@ digest of the event's exact bytes. The policy is a closed JSON object:
 ```
 
 ```sh
-flow catalog export-sqlite DB DIRECTORY RUN \
+rflow catalog export-sqlite DB DIRECTORY RUN \
   --observation OBS_WORKSPACE CATALOG_INTENT SOURCE_INTENT \
   --transform-metadata PRIVATE_POLICY
 ```
@@ -1917,7 +1917,7 @@ one ordinary workflow and optional bytes; that manifest is not the accepted
 history/compaction inventory. `asset_impact.rs` exposes selected native direct
 impact, not a merged catalog. PostgreSQL `flow-store-postgres::read_transaction`
 provides a read-only repeatable-read transaction helper, not the above joined
-projection. The existing `flow serve` browser and its capability session remain
+projection. The existing `rflow serve` browser and its capability session remain
 unchanged. The unblock action is to expose cut-bound indexed catalog rows plus
 the accepted archive pins/watermarks under the shared capture and retention
 contract, then prove interrupted export, compaction/late ingestion and old-run
@@ -1975,7 +1975,7 @@ M5 task.
   correction Unknown together, without selecting completed-empty evidence.
 - For the exact consumption and joined delivery selectors, build the CLI and Linux fixture
   helper in a private target with `cargo build --offline --locked -j1 -p flow-cli
-  --bin flow` and `cargo test --offline --locked -j1 -p flow-cli --bin flow --no-run`.
+  --bin rflow` and `cargo test --offline --locked -j1 -p flow-cli --bin rflow --no-run`.
   Run `python3 -B web/catalog/native_consumption_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_TEST_EXE`
   with prepared Playwright and Chromium. The fixture passes its original plan
   pins through the real CLI. The test recomputes four native cut digests
@@ -1993,7 +1993,7 @@ M5 task.
   ordinary invocation evidence or substitute another confirmed consumer run.
 - To check the installed ordered inbox on the same read path, set
   `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE` and `RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW`
-  to absolute paths to `flow-local` and `bin/flow` from the same verified stock
+  to absolute paths to `flow-local` and `bin/rflow` from the same verified stock
   wheel installation. Set `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE_SHA256` and
   `RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW_SHA256` to the independently verified
   executable digests. Point `RUSTFLOW_TEST_NATIVE_CATALOG_STATIC_OUTPUT` at a
@@ -2010,13 +2010,13 @@ M5 task.
   and rejection behavior before detaching only sealed frontend files. The
   browser starts after fixture exit and checks the preserved empty poll,
   original confirmation, and distinct pending hold on one generation.
-- `cargo test --offline --locked -j 1 -p flow-cli --bin flow -- commands::catalog::checked::exact_version_check_uses_only_the_selected_acceptance --exact`
+- `cargo test --offline --locked -j 1 -p flow-cli --bin rflow -- commands::catalog::checked::exact_version_check_uses_only_the_selected_acceptance --exact`
   creates a private native SQLite fixture with two accepted versions of one
   asset, prepares and accepts a real evaluation of the older version, and
   queries exact evidence after closing the writer and removing artifact access.
-- Build `flow` and its Linux fixture helper into the same private target with
-  `cargo build --offline --locked -j 1 -p flow-cli --bin flow` and
-  `cargo test --offline --locked -j 1 -p flow-cli --bin flow --no-run`.
+- Build `rflow` and its Linux fixture helper into the same private target with
+  `cargo build --offline --locked -j 1 -p flow-cli --bin rflow` and
+  `cargo test --offline --locked -j 1 -p flow-cli --bin rflow --no-run`.
   With prepared Playwright, run
   `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/native_exact_check_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_TEST_EXE`.
   The fixture checks exact cut digests and refusal of malformed, mismatched
@@ -2041,13 +2041,13 @@ M5 task.
 - `cargo test --offline --locked -p flow-store --lib catalog_read_keeps_the_transaction_cut`
   commits a second real accepted receipt on another connection after the read
   pins its transaction; only the refreshed read can see that receipt.
-- Build `flow` with `cargo build --offline --locked -j 1 -p flow-cli --bin flow`
-  and the helper with `cargo test --offline --locked -j 1 -p flow-cli --bin flow --no-run`
+- Build `rflow` with `cargo build --offline --locked -j 1 -p flow-cli --bin rflow`
+  and the helper with `cargo test --offline --locked -j 1 -p flow-cli --bin rflow --no-run`
   into the same private target. With prepared Playwright and the wheel
   installed, run
   `"$CATALOG_BROWSER_PYTHON" -B web/catalog/native_invocation_browser_test.py "$INSTALLED_FLOW" "$CATALOG_FLOW_TEST_EXE" --installed`,
-  where `CATALOG_FLOW_TEST_EXE` is the `flow` test executable printed by Cargo.
-  Omit `--installed` and pass the source-built `flow` to exercise its existing route.
+  where `CATALOG_FLOW_TEST_EXE` is the `rflow` test executable printed by Cargo.
+  Omit `--installed` and pass the source-built `rflow` to exercise its existing route.
   The private test executable alone seeds native receipts and holds and records
   an audited release; the exporter only reads those records. Both exports run with the engine
   stopped. The test checks exact content and selection digest, malformed
@@ -2063,7 +2063,7 @@ M5 task.
   registered source without root turnover. Chromium point reads the accepted
   asset and observed upstream claims over GET after both stores and source
   files are removed.
-- For explicit-profile fixture coverage, build `flow` and `flow-local` from the same cut and run
+- For explicit-profile fixture coverage, build `rflow` and `flow-local` from the same cut and run
   `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/native_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_LOCAL`
   with prepared Playwright and a non-tmpfs `TMPDIR`. Uses a private source-built
   SDK setup (not an installed-wheel qualification). Exercises a real accepted
@@ -2080,7 +2080,7 @@ M5 task.
 - For the selected archive join, run
   `cargo test --offline --locked -p flow-store --lib catalog_archive_ack_visibility_stays_at_native_read_cut`.
   Build the dedicated browser fixture helper with
-  `cargo test --offline --locked -p flow-cli --bin flow --no-run`; pass the
+  `cargo test --offline --locked -p flow-cli --bin rflow --no-run`; pass the
   printed `deps/flow-…` test executable as the third argument to
   `native_browser_test.py`. This adds unacknowledged, missing and corrupt pin
   refusals (root unchanged). After the root switch, the browser fixture
@@ -2095,7 +2095,7 @@ M5 task.
 
 Run `"$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_packed_browser_test.py "$INSTALLED_FLOW"`
 with the stock wheel and Chromium. The managed publisher joins one exact run
-and 2–4 ACKed batch IDs to the retained `packed_layout` pin from `flow history
+and 2–4 ACKed batch IDs to the retained `packed_layout` pin from `rflow history
 pack`. The v1 browser reads the pinned run detail and generation-local ACK
 manifest copies over GET. It verifies the entire selected membership before
 displaying exact outcomes, with no Parquet or engine access. The fixture also
@@ -2186,7 +2186,7 @@ published after its lease expires. It then survives repeated and fresh-target
 requests and a PostgreSQL SIGKILL restart without another attempt. Only the
 original destination receipt settles it before the successor applies. For an explicit
 historical target read, add `"ordered_merge_destination": "/absolute/private/merge.sqlite"`
-to the private `flow catalog export-postgres` profile with `ordered_consumption`.
+to the private `rflow catalog export-postgres` profile with `ordered_consumption`.
 This is the actual local SQLite inbox written by the stock ordered merge
 under PostgreSQL coordination. The reader opens it read-only and checks the
 original operation's receipt, deliveries and merge effect against the exact

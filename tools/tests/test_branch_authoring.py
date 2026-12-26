@@ -2,8 +2,8 @@
 import copy
 import unittest
 
-from flow_sdk import DAG, task
-from flow_sdk.authoring import AuthoringError, Task, definition_from_manifest
+from rflow import DAG, task
+from rflow.authoring import AuthoringError, Task, definition_from_manifest
 from test_handler_authoring import bare, context, manifest_producer, state
 
 

@@ -118,7 +118,7 @@ fn bundle(artifacts: &LocalArtifacts, outputs: &[(&EmptyOutputSlot, &[u8])]) -> 
 }
 
 fn read(action: &str, db: &Path, id: &InvocationId, success: bool) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_flow"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rflow"))
         .args(["recovery", action])
         .arg(db)
         .args([&id.run, &id.revision, &id.task, "--json"])
@@ -159,7 +159,7 @@ import sys
 sdk, flow, db, corrupt_db, invocation = sys.argv[1:]
 assert sys.version_info[:2] == (3, 13), sys.version
 sys.path.insert(0, sdk)
-from flow_sdk import NativeCommandError, combined_reconciliation_history
+from rflow import NativeCommandError, combined_reconciliation_history
 
 flow, db, corrupt_db = map(Path, (flow, db, corrupt_db))
 original = json.loads(invocation)
@@ -183,7 +183,7 @@ assert not absent.exists()
 "#,
         ])
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-        .arg(env!("CARGO_BIN_EXE_flow"))
+        .arg(env!("CARGO_BIN_EXE_rflow"))
         .arg(db)
         .arg(corrupt_db)
         .arg(expected["invocation"].to_string())
@@ -232,7 +232,7 @@ fn client_command(
     let hold = &request.hold.summary;
     let invocation = &hold.invocation;
     let generation = hold.generation + i64::from(matches!(reply, Reply::Denied));
-    let flow = env!("CARGO_BIN_EXE_flow");
+    let flow = env!("CARGO_BIN_EXE_rflow");
     if let Some(python) = python {
         let mut cmd = Command::new(python);
         cmd.args([
@@ -247,7 +247,7 @@ import sys
 sdk, flow, socket, selector, expected = sys.argv[1:]
 assert sys.version_info[:2] == (3, 13), sys.version
 sys.path.insert(0, sdk)
-from flow_sdk import (
+from rflow import (
     CombinedReconciliationUnknown, NativeCommandError, reconcile_combined_consumption,
 )
 
@@ -365,7 +365,7 @@ struct Server(Option<Child>);
 impl Server {
     fn spawn(config: &Path) -> Self {
         Self(Some(
-            Command::new(env!("CARGO_BIN_EXE_flow"))
+            Command::new(env!("CARGO_BIN_EXE_rflow"))
                 .args(["recovery", SERVICE])
                 .arg(config)
                 .arg("--json")

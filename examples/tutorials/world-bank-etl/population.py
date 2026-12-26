@@ -3,7 +3,7 @@ from json import load
 from pathlib import Path
 from urllib.request import urlopen
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(output_codec="json")

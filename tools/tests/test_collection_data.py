@@ -82,7 +82,7 @@ class CollectionData(files.FileWorkflow):
         )
         source = (
             """from pathlib import Path
-from flow_sdk import DAG, task, TaskContext, ABSENT
+from rflow import DAG, task, TaskContext, ABSENT
 @task(codec='file', max_bytes=4096)
 def produce(*, context: TaskContext):
     output=context.output_file()
@@ -136,8 +136,8 @@ with DAG('collection_data') as workflow:
             )
         if asset_collector:
             source = source.replace(
-                "from flow_sdk import DAG, task, TaskContext, ABSENT",
-                "from flow_sdk import DAG, task, TaskContext, ABSENT, asset, AssetKey",
+                "from rflow import DAG, task, TaskContext, ABSENT",
+                "from rflow import DAG, task, TaskContext, ABSENT, asset, AssetKey",
             )
             source = source.replace(
                 "@task\ndef collect_rows(rows):",

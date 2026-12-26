@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):

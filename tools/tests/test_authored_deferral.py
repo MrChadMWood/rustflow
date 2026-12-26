@@ -8,12 +8,12 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-from flow_sdk import _local_deferral_worker, local
+from rflow import _local_deferral_worker, local
 
 _SDK = Path(__file__).resolve().parents[2] / "python"
-_CANDIDATE = "flow_sdk._local_deferral_worker"
+_CANDIDATE = "rflow._local_deferral_worker"
 _SOURCE = """\
-from flow_sdk.local import defer, task
+from rflow.local import defer, task
 
 @task(deferral="checkpoint_v1")
 def poll(*, checkpoint):
@@ -85,7 +85,7 @@ class AuthoredDeferral(unittest.TestCase):
 
     def test_no_default_launch_or_cold_continuation(self):
         request = {"version": 1, "source": _SOURCE, "task": "poll", "inputs": {}}
-        self.assertEqual(_worker(request, "flow_sdk._local_worker"), (2, None))
+        self.assertEqual(_worker(request, "rflow._local_worker"), (2, None))
         self.assertEqual(_worker(request | {"phase": "first"}), (0, {
             "version": 1, "status": "deferred", "delay_ms": 1,
             "checkpoint_hex": "7b22637572736f72223a377d",

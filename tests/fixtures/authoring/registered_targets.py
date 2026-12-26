@@ -1,7 +1,7 @@
 """Exact metadata pins do not execute historical or same-key current producers."""
 
 from pathlib import Path
-from flow_sdk import AssetKey, asset, registered_asset, virtual_asset, view_asset
+from rflow import AssetKey, asset, registered_asset, virtual_asset, view_asset
 
 outside = registered_asset(
     key=AssetKey("demo", ["outside-pin"]),

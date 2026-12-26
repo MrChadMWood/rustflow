@@ -8,7 +8,7 @@
 # Literal CFG-1 resolver candidate — LF-T009
 
 `flow-core::config::resolve` is a pure, bounded literal-configuration operation.
-The public candidate command is `flow config FILE --profile PROFILE
+The public candidate command is `rflow config FILE --profile PROFILE
 --candidate-profile --json`. It opens only the explicit regular request/profile
 files, imports no Python, acquires no metadata owner and creates no workspace.
 

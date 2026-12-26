@@ -63,7 +63,7 @@ class AssetAuthoring(unittest.TestCase):
                 "-B",
                 "-S",
                 "-c",
-                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('rflow.prepare',run_name='__main__')",
                 str(fixture.ROOT / "python"),
                 "--entry",
                 str(entry_path),
@@ -95,7 +95,7 @@ class AssetAuthoring(unittest.TestCase):
                 "-B",
                 "-S",
                 "-c",
-                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('rflow.prepare',run_name='__main__')",
                 str(fixture.ROOT / "python"),
                 "--yaml",
                 str(manifest),
@@ -209,7 +209,7 @@ class AssetAuthoring(unittest.TestCase):
     def test_asset_only_chain_runs_and_captures_exact_native_versions_without_source(
         self,
     ):
-        self.source.write_text("""from flow_sdk import asset, AssetKey
+        self.source.write_text("""from rflow import asset, AssetKey
 @asset(key=AssetKey('demo', ['raw']))
 def raw():
     return 7
@@ -259,7 +259,7 @@ def clean(value):
         self.assertEqual(self.capture("clean", 31), clean)
 
     def test_multi_asset_producer_retains_all_ports_and_full_execution_footprint(self):
-        self.source.write_text("""from flow_sdk import asset, multi_asset, AssetKey, AssetRef
+        self.source.write_text("""from rflow import asset, multi_asset, AssetKey, AssetRef
 @multi_asset(assets={'left': AssetKey('demo', ['left']), 'right': AssetKey('demo', ['right'])})
 def pair():
     return {'left': 3, 'right': 9}
@@ -320,7 +320,7 @@ def total(value):
             )
 
     def test_duplicate_logical_key_refuses_before_any_task_admission(self):
-        self.source.write_text("""from flow_sdk import asset, AssetKey
+        self.source.write_text("""from rflow import asset, AssetKey
 @asset(key=AssetKey('demo', ['same']))
 def a(): return 1
 @asset(key=AssetKey('demo', ['same']))
@@ -340,7 +340,7 @@ def b(): return 2
             )
 
     def test_asset_outputs_can_attach_to_an_explicit_mixed_task_graph(self):
-        self.source.write_text("""from flow_sdk import DAG, task, asset, AssetKey
+        self.source.write_text("""from rflow import DAG, task, asset, AssetKey
 @task
 def prepare(): return 7
 @asset(key=AssetKey('demo', ['answer']))
@@ -364,7 +364,7 @@ with DAG('mixed') as workflow:
     def test_invalid_late_asset_mapping_is_rejected_by_native_graph_before_admission(
         self,
     ):
-        self.source.write_text("""from flow_sdk import DAG, asset, AssetKey
+        self.source.write_text("""from rflow import DAG, asset, AssetKey
 @asset(key=AssetKey('demo', ['a']))
 def a(): return 1
 @asset(key=AssetKey('demo', ['b']))
@@ -400,8 +400,8 @@ def build_definition(context):
         self,
     ):
         modules = {
-            "a": "from flow_sdk import asset,AssetKey\n@asset(key=AssetKey('demo',['a']))\ndef source(): return 7\n",
-            "b": "from flow_sdk import asset,AssetKey\n@asset(key=AssetKey('demo',['b']))\ndef source(): return 20\n",
+            "a": "from rflow import asset,AssetKey\n@asset(key=AssetKey('demo',['a']))\ndef source(): return 7\n",
+            "b": "from rflow import asset,AssetKey\n@asset(key=AssetKey('demo',['b']))\ndef source(): return 20\n",
         }
         for aliases in (
             "from a import source as aa\nfrom b import source as bb\n",
@@ -411,7 +411,7 @@ def build_definition(context):
                 self.setUp()
                 self.prepare(
                     aliases
-                    + """from flow_sdk import asset,AssetKey
+                    + """from rflow import asset,AssetKey
 @asset(key=AssetKey('demo',['consumer']),inputs={'value':bb})
 def consumer(value): return value+1
 """,
@@ -467,15 +467,15 @@ def consumer(value): return value+1
         self.prepare(
             "from final import total\n",
             {
-                "base": "from flow_sdk import asset,AssetKey\n@asset(key=AssetKey('demo',['base']))\ndef base(): return 7\n",
-                "branches": """from flow_sdk import asset,AssetKey
+                "base": "from rflow import asset,AssetKey\n@asset(key=AssetKey('demo',['base']))\ndef base(): return 7\n",
+                "branches": """from rflow import asset,AssetKey
 from base import base
 @asset(key=AssetKey('demo',['left']),inputs={'value':base})
 def left(value): return value+1
 @asset(key=AssetKey('demo',['right']),inputs={'value':base})
 def right(value): return value+10
 """,
-                "final": """from flow_sdk import asset,AssetKey
+                "final": """from rflow import asset,AssetKey
 from branches import left,right
 @asset(key=AssetKey('demo',['total']),inputs={'a':left,'b':right})
 def total(a,b): return a+b
@@ -499,7 +499,7 @@ def total(a,b): return a+b
             )
 
     def test_nested_groups_keep_same_leaf_assets_distinct_and_capturable(self):
-        self.source.write_text("""from flow_sdk import DAG,TaskGroup,asset,AssetKey
+        self.source.write_text("""from rflow import DAG,TaskGroup,asset,AssetKey
 @asset(key=AssetKey('demo',['first']),task_id='answer')
 def first(): return 1
 @asset(key=AssetKey('demo',['second']),task_id='answer')
@@ -529,7 +529,7 @@ with DAG('groups') as workflow:
         self,
     ):
         implementation = self.root / "tasks.py"
-        implementation.write_text("""from flow_sdk import task
+        implementation.write_text("""from rflow import task
 @task
 def raw(seed): return seed
 @task
@@ -559,7 +559,7 @@ producers:
                 "-I",
                 "-S",
                 "-c",
-                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('rflow.prepare',run_name='__main__')",
                 str(fixture.ROOT / "python"),
                 "--yaml",
                 str(manifest),
@@ -613,7 +613,7 @@ producers:
         self.assertEqual(json.loads(replay.stdout)["data"], receipt)
 
     def test_observed_impact_keeps_exact_output_and_input_multiplicity_without_source(self):
-        self.source.write_text("""from flow_sdk import DAG,task,Output,asset,multi_asset,AssetKey
+        self.source.write_text("""from rflow import DAG,task,Output,asset,multi_asset,AssetKey
 @task(outputs={'left':Output(),'right':Output()})
 def pair(): return {'left':42,'right':42}
 pair=multi_asset(assets={'left':AssetKey('demo',['left']),'right':AssetKey('demo',['right'])})(pair.__wrapped__)
@@ -657,7 +657,7 @@ with DAG('impact') as workflow:
         self,
     ):
         modules = {
-            "tasks": """from flow_sdk import task,Output
+            "tasks": """from rflow import task,Output
 @task(outputs={'left':Output(),'right':Output()})
 def pair(seed): return {'left':seed,'right':seed+2}
 @task
@@ -667,7 +667,7 @@ def notify(): return None
 """
         }
         python = """import tasks
-from flow_sdk import DAG,TaskGroup,multi_asset,asset,AssetKey
+from rflow import DAG,TaskGroup,multi_asset,asset,AssetKey
 pair=multi_asset(assets={'left':AssetKey('demo',['left']),'right':AssetKey('demo',['right'])})(tasks.pair.__wrapped__)
 consume=asset(key=AssetKey('demo',['total']))(tasks.consume.__wrapped__)
 notify=tasks.notify
@@ -863,7 +863,7 @@ producers:
         )
         near = "9" * 63
         modules = {
-            "tasks": """from flow_sdk import task
+            "tasks": """from rflow import task
 @task
 def numbers(huge=9007199254740993,near=0,zero=-0.0,missing=None,enabled=False,nested=None,fallback=11):
     return dict(huge=huge,near=near,zero=zero,missing=missing,enabled=enabled,nested=nested,fallback=fallback)
@@ -928,7 +928,7 @@ BINDINGS
         implementation.write_text(
             "from pathlib import Path\nPath("
             + repr(str(marker))
-            + ").write_text('imported')\nfrom flow_sdk import task\n@task\ndef produce(): return 7\n"
+            + ").write_text('imported')\nfrom rflow import task\n@task\ndef produce(): return 7\n"
         )
         source = self.root / "manifest.yaml"
         output = self.root / "refused.rfpy"
@@ -948,7 +948,7 @@ BINDINGS
                         "-I",
                         "-S",
                         "-c",
-                        "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+                        "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('rflow.prepare',run_name='__main__')",
                         str(fixture.ROOT / "python"),
                         "--yaml",
                         str(source),
@@ -978,7 +978,7 @@ BINDINGS
                 "-I",
                 "-S",
                 "-c",
-                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('rflow.prepare',run_name='__main__')",
                 str(fixture.ROOT / "python"),
                 "--yaml",
                 str(source),
@@ -1009,7 +1009,7 @@ BINDINGS
         )
         implementation = self.root / "tasks.py"
         implementation.write_text(
-            "from flow_sdk import task\n@task\ndef produce(): return 7\n"
+            "from rflow import task\n@task\ndef produce(): return 7\n"
         )
         wrapper = self.root / "native-wrapper"
         wrapper.write_text(
@@ -1031,7 +1031,7 @@ BINDINGS
                 "-I",
                 "-S",
                 "-c",
-                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+                "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('rflow.prepare',run_name='__main__')",
                 str(fixture.ROOT / "python"),
                 "--yaml",
                 str(source),
@@ -1084,7 +1084,7 @@ BINDINGS
                 self.setUp()
                 marker = self.root / "body-must-not-run"
                 modules = {
-                    "tasks": "from pathlib import Path\nfrom flow_sdk import task\n@task\ndef node(value=0):\n    Path("
+                    "tasks": "from pathlib import Path\nfrom rflow import task\n@task\ndef node(value=0):\n    Path("
                     + repr(str(marker))
                     + ').write_text("body")\n    return value\n'
                 }
@@ -1112,7 +1112,7 @@ BINDINGS
         body = self.root / "body-forbidden"
         modules = {
             "tasks": """from pathlib import Path
-from flow_sdk import task
+from rflow import task
 if Path(SEEN).exists():
     __loader__ = None
 else:
@@ -1158,7 +1158,7 @@ def node():
         results = []
         for index, name in enumerate(("original", "renamed")):
             self.source.write_text(
-                "from pathlib import Path\nfrom flow_sdk import asset,AssetKey\n"
+                "from pathlib import Path\nfrom rflow import asset,AssetKey\n"
                 + "@asset(key=AssetKey('demo',['stable']))\ndef "
                 + name
                 + "():\n"
@@ -1195,7 +1195,7 @@ def node():
         for label, program, operation, key, expected, exit_code in (
             (
                 "failed",
-                "from flow_sdk import asset,AssetKey\n@asset(key=AssetKey('demo',['data']))\ndef data(): raise RuntimeError('expected')\n",
+                "from rflow import asset,AssetKey\n@asset(key=AssetKey('demo',['data']))\ndef data(): raise RuntimeError('expected')\n",
                 "run",
                 "data",
                 "MATERIALIZATION_PRODUCER_MISMATCH",
@@ -1203,7 +1203,7 @@ def node():
             ),
             (
                 "absent",
-                "from flow_sdk import multi_asset,AssetKey,Output,ABSENT\n@multi_asset(assets={'result':AssetKey('demo',['data'])},outputs={'result':Output(optional=True)})\ndef data(): return {'result':ABSENT}\n",
+                "from rflow import multi_asset,AssetKey,Output,ABSENT\n@multi_asset(assets={'result':AssetKey('demo',['data'])},outputs={'result':Output(optional=True)})\ndef data(): return {'result':ABSENT}\n",
                 "run",
                 "data",
                 "ASSET_OUTPUT_NOT_PRESENT",
@@ -1211,7 +1211,7 @@ def node():
             ),
             (
                 "unexecuted",
-                "from flow_sdk import asset,AssetKey\n@asset(key=AssetKey('demo',['data']))\ndef data(): return 7\n",
+                "from rflow import asset,AssetKey\n@asset(key=AssetKey('demo',['data']))\ndef data(): return 7\n",
                 "compile",
                 "data",
                 "PUBLICATION_SOURCE_NOT_AUTHORIZED",
@@ -1219,7 +1219,7 @@ def node():
             ),
             (
                 "unknown",
-                "from flow_sdk import asset,AssetKey\n@asset(key=AssetKey('demo',['data']))\ndef data(): return 7\n",
+                "from rflow import asset,AssetKey\n@asset(key=AssetKey('demo',['data']))\ndef data(): return 7\n",
                 "run",
                 "unknown",
                 "ASSET_DECLARATION_NOT_FOUND",
@@ -1280,7 +1280,7 @@ def node():
         script = """import json,os,sys
 from pathlib import Path
 sys.path.insert(0,sys.argv[1])
-from flow_sdk.prepare import prepare_yaml
+from rflow.prepare import prepare_yaml
 source,native,profile,output,marker=sys.argv[2:]
 before=set(os.listdir('/proc/self/fd'))
 children=Path(f'/proc/{os.getpid()}/task/{os.getpid()}/children')

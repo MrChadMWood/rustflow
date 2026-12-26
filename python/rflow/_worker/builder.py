@@ -388,7 +388,7 @@ def evaluate_build(channel, initial, sdk_grant, grant, slot, verified_sdk):
     with load_sdk_handle(verified_sdk).install("builder") as sdk:
         call_sources: dict[str, tuple[str, bytes]] = {}
         if "prepared_archive" in grant:
-            from flow_sdk._prepared import install
+            from rflow._prepared import install
 
             with install(
                 grant["source_utf8"],
@@ -407,9 +407,9 @@ def evaluate_build(channel, initial, sdk_grant, grant, slot, verified_sdk):
 
 
 def build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=None):
-    from flow_sdk.authoring import _construction_budget
-    from flow_sdk.blueprint import prepared_permission
-    from flow_sdk._prepared import PREFIX, NATIVE_PREFIX
+    from rflow.authoring import _construction_budget
+    from rflow.blueprint import prepared_permission
+    from rflow._prepared import PREFIX, NATIVE_PREFIX
 
     modules = {}
     registry = None
@@ -448,7 +448,7 @@ def build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=No
 
 
 def _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=None):
-    from flow_sdk._locations import CallLocations
+    from rflow._locations import CallLocations
 
     locations = CallLocations(sdk, grant, tree, raw, call_sources)
     try:
@@ -461,7 +461,7 @@ def _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=N
             if "build_definition" in module.__dict__
             else sdk.definition_from_module(module, grant["context"])
         )
-        from flow_sdk.blueprint import validate_requests
+        from rflow.blueprint import validate_requests
 
         validate_requests(definition)
     except sdk.AuthoringError as error:
@@ -476,7 +476,7 @@ def _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=N
                 getattr(error, "blueprint_instance", None)
             )
             if origin is not None:
-                from flow_sdk._prepared import _source_id
+                from rflow._prepared import _source_id
 
                 yaml_raw = module.__dict__["_RUSTFLOW_YAML_SOURCE"].encode("utf-8")
                 diagnostic = {
@@ -512,7 +512,7 @@ def _build(channel, initial, grant, tree, raw, module, sdk, slot, call_sources=N
     mapping["entries"].extend(locations.take_entries(definition))
     origins = module.__dict__.get("_RUSTFLOW_YAML_ORIGINS")
     if origins is not None:
-        from flow_sdk._prepared import _source_id
+        from rflow._prepared import _source_id
 
         require(
             type(origins) is dict

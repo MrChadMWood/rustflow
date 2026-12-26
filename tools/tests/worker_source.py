@@ -1,7 +1,7 @@
 """Assemble embedded worker fragments for direct protocol tests."""
 from pathlib import Path
 
-WORKER = Path(__file__).resolve().parents[2] / 'python/rustflow_worker'
+WORKER = Path(__file__).resolve().parents[2] / 'python/rflow/_worker'
 
 
 def worker_source(*names: str) -> str:

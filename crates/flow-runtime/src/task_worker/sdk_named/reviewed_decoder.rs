@@ -141,7 +141,7 @@ impl ReviewedFixtureDecoder {
             return Err(REFUSED);
         }
         let codec = read_installed_codec(crate::python_location::open_regular(
-            &installed.join("flow_sdk/_local_object.py"),
+            &installed.join("rflow/_local_object.py"),
             INSTALLED_CODEC_MISMATCH,
         )?)?;
         let codec_digest = identity::blob_digest(codec.as_bytes());

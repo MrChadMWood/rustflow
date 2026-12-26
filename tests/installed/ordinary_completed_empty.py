@@ -30,7 +30,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from flow_sdk.local import task, COMPLETED_EMPTY
+from rflow.local import task, COMPLETED_EMPTY
 
 
 @task(assets=["namespace:key"])
@@ -72,7 +72,7 @@ SDK = """\
 import json
 import sys
 
-from flow_sdk.local import (
+from rflow.local import (
     LocalCommandError, LocalRunIncomplete, inspect_materialization, materialize,
 )
 
@@ -373,7 +373,7 @@ def check_postgres_preflight(pg, db, cwd, source, cas, python, sdk, flow, empty)
     # endpoint. Reuse the installed module path, not a source-tree binary.
     module = pg.command(
         "locate installed engine",
-        [python, "-I", "-c", "from flow_sdk import local; print(local.__file__)"],
+        [python, "-I", "-c", "from rflow import local; print(local.__file__)"],
     ).strip()
     native = Path(module).with_name("_bin") / "flow-local"
     require(native.is_file(), "installed native engine not found")

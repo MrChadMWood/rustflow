@@ -30,7 +30,7 @@ SOURCE = '''\
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 def record(name):
     with Path({run!r} + "." + name + ".effect").open("ab") as f:
@@ -142,7 +142,7 @@ def journey(pg):
     def sdk(statement):
         return json.loads(pg.command("sdk", [
             pg.flow.with_name("python"), "-I", "-c",
-            "import json, sys; from flow_sdk import local; "
+            "import json, sys; from rflow import local; "
             f"print(json.dumps({statement}))",
         ], cwd=cwd, env=env))
 

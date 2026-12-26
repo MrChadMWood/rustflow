@@ -21,7 +21,7 @@ PATH_SENTINEL = "G2C_PRIVATE_PATH_23D5"
 DAG = f'''\
 """{SOURCE_SENTINEL}"""
 from pathlib import Path
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 def record(name):
@@ -100,7 +100,7 @@ PLAN = {
 SDK_PLAN = """\
 import json
 import sys
-from flow_sdk.local import plan
+from rflow.local import plan
 
 print(json.dumps(plan(sys.argv[1])))
 """
@@ -159,7 +159,7 @@ def storage_for(journey, cwd, postgres):
 @contextmanager
 def native_probe(site_packages):
     # Hide the bundled binary and detect even a swallowed attempt to launch it.
-    native = site_packages / "flow_sdk/_bin/flow-local"
+    native = site_packages / "rflow/_bin/flow-local"
     saved = native.with_name("flow-local.saved")
     native.rename(saved)
     try:

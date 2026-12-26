@@ -1,4 +1,4 @@
-//! `flow recovery list | inspect | resolve` on the execution engine.
+//! `rflow recovery list | inspect | resolve` on the execution engine.
 //!
 //! Selected by `--db PATH`, `--postgres` or a shared deployment's
 //! `--backend NAME | --profile FILE`; the older positional recovery verbs of
@@ -48,10 +48,10 @@ struct Options {
     result: Option<PathBuf>,
 }
 
-/// A malformed `flow recovery list|inspect|resolve` command line, named.
+/// A malformed `rflow recovery list|inspect|resolve` command line, named.
 fn usage(message: impl std::fmt::Display) -> Error {
     Error::Engine(format!(
-        "ENGINE_RECOVERY_USAGE: {message}; see `flow recovery --help`; nothing was read or \
+        "ENGINE_RECOVERY_USAGE: {message}; see `rflow recovery --help`; nothing was read or \
          recorded"
     ))
 }
@@ -414,7 +414,7 @@ fn resolve<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<Value>
         options.epoch,
     ) else {
         return Err(invalid(
-            "give --run, --task and --epoch of the hold, as `flow recovery list` shows them",
+            "give --run, --task and --epoch of the hold, as `rflow recovery list` shows them",
         ));
     };
     let (actor, explanation) = audit_text(options)?;
@@ -439,7 +439,7 @@ fn resolve<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<Value>
     let resolved = engine.resolve(&request).map_err(|error| match error {
         flow_engine::Error::Rejected(reason) => Error::Engine(format!(
             "ENGINE_RESOLUTION_REFUSED: {reason:?}; nothing was recorded. Stale: no open \
-             hold at that epoch; run `flow recovery list` for the current one. Conflict: the \
+             hold at that epoch; run `rflow recovery list` for the current one. Conflict: the \
              hold's record contradicts the action (a cancelled task can only be abandoned or \
              established as not started), or a different request already recorded it. \
              Invalid: the request does not match the hold"

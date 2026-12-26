@@ -397,8 +397,8 @@ import json
 import sys
 from pathlib import Path
 
-import flow_sdk.local as local
-from flow_sdk.local import inspect, run, task
+import rflow.local as local
+from rflow.local import inspect, run, task
 
 if sys.prefix == sys.base_prefix or not Path(local.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()):
     raise RuntimeError("SDK did not import from the acceptance venv")
@@ -444,7 +444,7 @@ def main():
             bin_dir = venv / "bin"
             env["PATH"] = os.pathsep.join((str(bin_dir), os.defpath))
             python = bin_dir / "python"
-            flow = bin_dir / "flow"
+            flow = bin_dir / "rflow"
             pip = [
                 python,
                 "-I",
@@ -460,7 +460,7 @@ def main():
                     command(f"installed flow {flag}", [flow, flag], root, env) == expected_version,
                     "installed CLI version does not match the wheel",
                 )
-            help_text = command("installed flow help", [flow, "--help"], root, env)
+            help_text = command("installed rflow help", [flow, "--help"], root, env)
             require(
                 {"run", "inspect"} <= set(re.findall(r"\w+", help_text)),
                 "missing commands",

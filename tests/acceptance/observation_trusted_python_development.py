@@ -44,8 +44,8 @@ class TrustedProducer(unittest.TestCase):
                 "--candidate-profile", "--intent", "command:r128:" + "a" * 32, "--json"])
         source = root / "producer.py"
         # The secret is never embedded in source, a request, or a retained fixture.
-        source.write_text(f'''from flow_sdk import DAG, task, secret_ref
-from flow_sdk.observations import publish_completed_event
+        source.write_text(f'''from rflow import DAG, task, secret_ref
+from rflow.observations import publish_completed_event
 import os
 @task
 def produce(credential):

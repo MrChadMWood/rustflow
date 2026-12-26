@@ -6,7 +6,7 @@ import sys
 import unittest
 
 import test_frontend_identity as frontend
-from flow_sdk.prepare import prepare
+from rflow.prepare import prepare
 from historical_inputs import historical_executable, provisioned_path
 
 
@@ -46,7 +46,7 @@ class CallableLayout(frontend.FrontendIdentity):
         root = self.root / name
         root.mkdir()
         entry = root / 'entry.py'
-        entry.write_text("from flow_sdk import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
+        entry.write_text("from rflow import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
         member = root / 'identity_tasks.py'
         member.write_text(module)
         source = root / 'project.rfpy'

@@ -14,7 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
-from flow_sdk.observations import _canonical, _canonical_size_bounded, publish_completed_event, publish_empty_list
+from rflow.observations import _canonical, _canonical_size_bounded, publish_completed_event, publish_empty_list
 
 
 class ProducerAdmission(unittest.TestCase):

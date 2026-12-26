@@ -6,7 +6,7 @@ Run under ``tests/postgres_shared_deployment_fixture.sh``:
         python3 -B tests/installed/shared_deployment_modes.py WHEEL [--rounds N] [--out FILE]
 
 One installed wheel, one PostgreSQL deployment over verified TLS and two
-``flow worker`` processes (``w1``, ``w2``; two slots each) that stay up for
+``rflow worker`` processes (``w1``, ``w2``; two slots each) that stay up for
 every sample. A skewed DAG (a hot group of eight 0.6 s bodies, a cold group
 of four 0.15 s bodies and a sink that takes all twelve values) runs under
 three policies published as successive generations of the same deployment:
@@ -53,7 +53,7 @@ MODES = ("shared", "affinity", "owned")
 
 
 def source():
-    lines = ["import time", "from flow_sdk.local import task", ""]
+    lines = ["import time", "from rflow.local import task", ""]
     for i, name in enumerate(HOT):
         lines += ["", "@task()", f"def {name}():", "    time.sleep(0.6)", f"    return {i * 10}", ""]
     for i, name in enumerate(COLD):
@@ -129,7 +129,7 @@ def journey(root, wheel, rounds, fallback_ms):
          "install", "--no-index", "--no-deps", "--quiet", wheel],
         check=True, timeout=TIMEOUT,
     )
-    flow = str(venv / "bin/flow")
+    flow = str(venv / "bin/rflow")
     profiles = root / "profiles"
     profiles.mkdir(mode=0o700)
     write_profile(profiles / "team.json", backend="postgres",

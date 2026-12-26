@@ -28,15 +28,15 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import local
-from flow_sdk.local_config import ConfigSnapshot
+from rflow import local
+from rflow.local_config import ConfigSnapshot
 from local_plan_check import engine as local_engine
 
 HERE = Path(__file__).resolve().parent
 CORPUS = HERE / "fixtures/plan_request_corpus.json"
 LEGACY = HERE / "local_legacy_request_rules.py"
 
-_HEAD = "from flow_sdk.local import task\n\n"
+_HEAD = "from rflow.local import task\n\n"
 SOURCES = {
     "scalar": "@task\ndef root():\n    return 1\n\n@task(inputs={'value': 'root'})\ndef child(value):\n    return value\n",
     "retry_fixed": "@task(retry={'delay_ms': 5})\ndef root():\n    return 1\n",

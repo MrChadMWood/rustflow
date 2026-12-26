@@ -26,11 +26,11 @@ class EnvironmentStore(unittest.TestCase):
         cls.observations = []
         env = dict(os.environ)
         build = subprocess.run(['cargo','build','--locked','--offline','-p','flow-store','--example','environment_registry',
-            '-p','flow-cli','--bin','flow'],cwd=ROOT,env=env,capture_output=True,text=True)
+            '-p','flow-cli','--bin', 'rflow'],cwd=ROOT,env=env,capture_output=True,text=True)
         if build.returncode: raise AssertionError('Environment registry must build: '+build.stderr)
         target = ROOT/os.environ.get('CARGO_TARGET_DIR','target')
         cls.driver = target/'debug/examples/environment_registry'
-        cls.flow = target/'debug/flow'
+        cls.flow = target/'debug/rflow'
 
     @classmethod
     def tearDownClass(cls):

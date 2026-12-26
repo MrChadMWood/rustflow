@@ -83,7 +83,7 @@ class OperatorJourney(DeclaredExpansion):
     def check_operator_journey(self, left_values, right_values, strict_zip_failure=False):
         self.enable_declared()
         source = '''from pathlib import Path
-from flow_sdk import DAG, task, TaskContext
+from rflow import DAG, task, TaskContext
 def mark(text):
     with Path(TASK_MARKER).open('a') as stream:
         stream.write(text+'\\n')

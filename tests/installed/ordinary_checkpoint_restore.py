@@ -149,7 +149,7 @@ def fence_probe(backend, probe, source, target, active, workers, queued):
 
 SOURCE = """\
 from pathlib import Path
-from flow_sdk.local import defer, task
+from rflow.local import defer, task
 
 
 def record(name):

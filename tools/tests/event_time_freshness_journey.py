@@ -85,7 +85,7 @@ class Fixture(PartitionCompleteness):
 
 ENTRY = """from hashlib import sha256
 from json import loads
-from flow_sdk import asset, AssetKey
+from rflow import asset, AssetKey
 from pinned_snapshot import SNAPSHOT
 
 @asset(key=AssetKey('demo', ['covered']))
@@ -191,7 +191,7 @@ def main():
     assert int(empty["coverage"]["evidence_cut"]) < int(fresh["coverage"]["evidence_cut"])
     assert good.application_state() == base
 
-    good.prepare("from flow_sdk import asset, AssetKey\n@asset(key=AssetKey('demo',['covered']))\n"
+    good.prepare("from rflow import asset, AssetKey\n@asset(key=AssetKey('demo',['covered']))\n"
                  "def produce():\n    raise ValueError('selected refresh intentionally failed')\n", {"fixture_data": "EMPTY = []\n"})
     good.selected = (space_id, 0)
     failure_intent = "command:r128:" + f"{58102:032x}"
@@ -232,7 +232,7 @@ def main():
 
     absent = stage("wrong-producer", grant, space_id, bundle)
     # Ordinary ungranted producer remains accepted, never promotes its ordinary data.
-    absent.prepare("from flow_sdk import asset, AssetKey\n@asset(key=AssetKey('demo',['covered']))\n"
+    absent.prepare("from rflow import asset, AssetKey\n@asset(key=AssetKey('demo',['covered']))\n"
                    "def produce():\n    return {'rows': []}\n", {"fixture_data": "EMPTY = []\n"})
     run, material = absent.produce_one()
     verify(absent, absent.publish([material]), "UNKNOWN", "PRODUCER_NOT_GRANTED")

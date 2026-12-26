@@ -8,7 +8,7 @@ FIXTURES = Path(__file__).resolve().parent
 ROOT = FIXTURES.parents[1]
 sys.path[:0] = [str(FIXTURES), str(ROOT), str(ROOT / "python")]
 
-from flow_sdk import local  # noqa: E402
+from rflow import local  # noqa: E402
 from ordinary_definition_handoff import preflight  # noqa: E402
 from tools.build_local_preview import PREVIEW_INIT  # noqa: E402
 from tools.tests.native_task_launch_fixture import (  # noqa: E402
@@ -18,7 +18,7 @@ from tools.tests.native_task_launch_fixture import (  # noqa: E402
 )
 
 def approved(name):
-    return PREVIEW_INIT if name == "__init__.py" else read_decoder_file(ROOT / "python/flow_sdk" / name)
+    return PREVIEW_INIT if name == "__init__.py" else read_decoder_file(ROOT / "python/rflow" / name)
 
 
 def site(root):
@@ -39,7 +39,7 @@ def stage(root):
     # This is deployment-owned scratch, not a wheel build. Do not include the
     # authoring SDK or caller-controlled packages/hooks in the worker venv.
     EnvBuilder(with_pip=False, symlinks=True).create(root / "worker")
-    package = site(root) / "flow_sdk"
+    package = site(root) / "rflow"
     package.mkdir()
     for name in DECODER_MODULES:
         (package / name).write_bytes(approved(name))
@@ -47,8 +47,8 @@ def stage(root):
 
 def measure(root):
     packages = site(root)
-    package = packages / "flow_sdk"
-    if ({p.name for p in packages.iterdir()} != {"flow_sdk"}
+    package = packages / "rflow"
+    if ({p.name for p in packages.iterdir()} != {"rflow"}
             or {p.name for p in package.iterdir()} != set(DECODER_MODULES)):
         raise ValueError("unexpected SDK files, caches or site hooks")
     return decoder_identity(root / "worker/bin/python", [approved(name) for name in DECODER_MODULES])

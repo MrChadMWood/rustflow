@@ -37,7 +37,7 @@ deny ordinary publication. It holds both locks through publication and ACK.
 From the repository root, use the exact wheel-installed executable:
 
 ```bash
-INSTALLED_FLOW=/absolute/path/to/venv/bin/flow bash tests/installed/postgres_history.sh
+INSTALLED_FLOW=/absolute/path/to/venv/bin/rflow bash tests/installed/postgres_history.sh
 ```
 
 The fixture also runs the delayed-commit native check below in a separate

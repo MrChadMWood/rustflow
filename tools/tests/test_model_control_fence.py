@@ -25,7 +25,7 @@ def setUpModule():
 
 SOURCE = '''from pathlib import Path
 import json
-from flow_sdk import DAG, task, TaskContext
+from rflow import DAG, task, TaskContext
 @task(codec='file', max_bytes=4096)
 def rows(*, context: TaskContext):
     Path(TASK_MARKER).write_text('must not execute')

@@ -103,7 +103,7 @@ class CredentialDriverWorkflow(unittest.TestCase):
         self.trusted_results = True
         self.source.write_text("""import json
 import urllib.request
-from flow_sdk import DAG, task, secret_ref
+from rflow import DAG, task, secret_ref
 @task
 def ordinary(credential):
     request = urllib.request.Request(ENDPOINT, headers={'Authorization': 'Bearer ' + credential.reveal_text()})
@@ -122,7 +122,7 @@ with DAG('ordinary-sdk') as workflow:
 
     def test_mixed_optional_provider_and_trusted_python_share_engine(self):
         self.trusted_results = True
-        self.source.write_text("""from flow_sdk import DAG, http_version, task, secret_ref
+        self.source.write_text("""from rflow import DAG, http_version, task, secret_ref
 @task
 def ordinary(data, credential):
     assert credential.reveal_text()
@@ -140,7 +140,7 @@ with DAG('mixed') as workflow:
 
     def test_different_operator_endpoint_refuses_before_lookup_and_io(self):
         self.resource_endpoint=self.endpoint+'/other';self.environment.pop('RUSTFLOW_TEST_CREDENTIAL')
-        self.source.write_text("from flow_sdk import DAG,http_version,secret_ref\nwith DAG('substitution') as workflow:\n    http_version(secret_ref('credential','account-a'),endpoint="+repr(self.endpoint)+",account_scope='account-a',resource_scope='objects.orders',subject_id='orders')\n")
+        self.source.write_text("from rflow import DAG,http_version,secret_ref\nwith DAG('substitution') as workflow:\n    http_version(secret_ref('credential','account-a'),endpoint="+repr(self.endpoint)+",account_scope='account-a',resource_scope='objects.orders',subject_id='orders')\n")
         result=self.call();self.assertNotEqual(result.returncode,0)
         self.assertEqual(json.loads(result.stdout)['error']['code'],'DRIVER_RESOURCE_NOT_AUTHORIZED')
         self.assertEqual(self.requests,[]);self.assert_not_persisted(result)
@@ -303,7 +303,7 @@ with DAG('mixed') as workflow:
     def test_installed_sdk_runs_same_native_driver_with_literal_operator_grants(self):
         script='''import json,sys
 sys.path.insert(0,sys.argv[1])
-from flow_sdk import run
+from rflow import run
 source,workspace,profile,native,resources=sys.argv[2:]
 result=run(dict(source=source,workspace=workspace,profile=profile,native_executable=native,
     trust_project=True,candidate_profile=True,command_id='command:r128:'+'b'*32,
@@ -325,7 +325,7 @@ print(json.dumps(result))
         self.resource_definitions=dict(schema_version=1,resources=[dict(resource_ref='local_sample',provider_id='rustflow.local-text.v1',operation='summarize',
             account_scope='local',resource_scope='sample',subject_id='sample',configuration=dict(text='one\ntwo\nthree'),credential_bindings={})])
         self.environment.pop('RUSTFLOW_TEST_CREDENTIAL')
-        self.source.write_text("from flow_sdk import DAG,provider_operation\nwith DAG('local') as workflow:\n    provider_operation('rustflow.local-text.v1','summarize',resource='local_sample',outputs=('metrics',))\n")
+        self.source.write_text("from rflow import DAG,provider_operation\nwith DAG('local') as workflow:\n    provider_operation('rustflow.local-text.v1','summarize',resource='local_sample',outputs=('metrics',))\n")
         result=self.call();self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         task=json.loads(result.stdout)['data']['workflow']['tasks']['summarize']
         value=task['outputs']['metrics']['result']['payload']['value']['entries']['values']['entries']['rows']

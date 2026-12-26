@@ -9,7 +9,7 @@ effect, while another input is admitted on a different target. When the
 original continues and completes, the refused delivery is admitted on the
 same target with the next reservation generation.
 
-The route is the stock SQLite `flow capture append-inbox-record`, whose
+The route is the stock SQLite `rflow capture append-inbox-record`, whose
 write scope is the bound target incarnation and which imposes no source order
 between landings, so only the write scope can serialize the two writers.
 """

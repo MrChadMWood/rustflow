@@ -6,22 +6,22 @@ A fresh venv installs only the wheel. On a SQLite deployment or
 (``--postgres``) a disposable socket-only PostgreSQL 16.4 deployment, a
 project with two flows (``etl.orders`` and ``hr.payroll``, each a task that
 succeeds and one that fails with a marker its source never spells out) is
-planned and applied with ``flow project plan/apply``; runs are submitted by
-flow name and run by ``flow worker``. The journey checks that:
+planned and applied with ``rflow project plan/apply``; runs are submitted by
+flow name and run by ``rflow worker``. The journey checks that:
 
-1. (R32-PC09-3) with the defaults ``flow project show`` lists
+1. (R32-PC09-3) with the defaults ``rflow project show`` lists
    ``generate.failure-text.store`` ``message`` and
    ``generate.attempt-report.resources`` true with origin ``default``; the
    failing attempt keeps ``Class: message`` (the marker is in the database
    files: the control for every later grep), the succeeding one its times,
-   CPU and peak memory, and ``flow inspect --attempts`` names the settings
+   CPU and peak memory, and ``rflow inspect --attempts`` names the settings
    and the project generation each attempt ran under;
 2. (R32-PC09-1) with ``failure-text.store: class`` (and
    ``failure-text.export: message``) the failing attempt's report holds the
    class alone: the marker is in no database file (SQLite: the database,
    its WAL and shared memory; PostgreSQL: the whole data directory after a
-   checkpoint), and neither ``flow catalog export-engine
-   --failure-messages`` nor ``flow catalog openlineage-engine
+   checkpoint), and neither ``rflow catalog export-engine
+   --failure-messages`` nor ``rflow catalog openlineage-engine
    --failure-messages`` writes it, while both carry the class; the plan
    shows the changed value with ``before`` and ``after``;
 3. (R32-PC09-2) with ``attempt-report.resources: false`` and the override
@@ -63,7 +63,7 @@ targets:
 # The marker is joined at run time, so no stored plan or source bundle
 # holds it: only failure text can bring it into the store.
 FLOW = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 PHASE = {phase!r}
 
@@ -179,7 +179,7 @@ class Case:
         return run_id
 
     def attempts(self, run_id):
-        """`{task: attempt}` of `flow inspect --attempts`."""
+        """`{task: attempt}` of `rflow inspect --attempts`."""
         report = json.loads(self.command("inspect", "inspect", "--run-id", run_id, "--attempts",
                                          *self.store))
         require(report["schema"] == "rustflow.engine-inspect/1", f"inspect: {report}")

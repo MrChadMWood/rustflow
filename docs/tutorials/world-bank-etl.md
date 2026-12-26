@@ -27,14 +27,14 @@ last task writes a CSV in the working directory and returns the number of rows.
 
 ```sh
 mkdir -m 700 artifacts
-flow run population.py --db population.sqlite --artifact-root "$PWD/artifacts"
+rflow run population.py --db population.sqlite --artifact-root "$PWD/artifacts"
 cat population.csv
 ```
 
 Expect a header of `year,population` and one row per available year, ordered from
 2020 to 2023. The World Bank can revise its estimates, so the population values
 aren't fixed here. The run report shows the number of rows under `load_csv`.
-If the API is unavailable, check `flow inspect --db population.sqlite` to see
+If the API is unavailable, check `rflow inspect --db population.sqlite` to see
 where the workflow stopped.
 
 ## Try a stop after the network request
@@ -43,15 +43,15 @@ Use a fresh database and artifact directory for this second run:
 
 ```sh
 mkdir -m 700 paused-artifacts
-flow run population.py --db paused.sqlite --artifact-root "$PWD/paused-artifacts" --max-attempts 1
+rflow run population.py --db paused.sqlite --artifact-root "$PWD/paused-artifacts" --max-attempts 1
 ```
 
 The command deliberately exits `1` with `extract` accepted and the other tasks
 pending. Inspect that state, then resume:
 
 ```sh
-flow inspect --db paused.sqlite
-flow resume population.py --db paused.sqlite --artifact-root "$PWD/paused-artifacts"
+rflow inspect --db paused.sqlite
+rflow resume population.py --db paused.sqlite --artifact-root "$PWD/paused-artifacts"
 ```
 
 Resume uses the saved API response; it doesn't call the World Bank again. This

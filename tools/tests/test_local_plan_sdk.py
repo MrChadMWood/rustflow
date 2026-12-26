@@ -9,11 +9,11 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_repair, _local_worker, local
+from rflow import _local_repair, _local_worker, local
 from local_plan_check import admit_checks, assert_admitted, assert_refused, assert_refused_or_raises
 
 
-_IMPORT = "from flow_sdk.local import task, RetryTask\n"
+_IMPORT = "from rflow.local import task, RetryTask\n"
 _ROOT = _IMPORT + "@task\ndef root(): return False\n"
 _RETRY_ROOT = _ROOT.replace("@task", '@task(retry={POLICY}, assets=["ns:output"])')
 _MIXED = _IMPORT + textwrap.dedent("""\

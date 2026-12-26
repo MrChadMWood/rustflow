@@ -36,10 +36,10 @@ that binary's actual source cut.
 
 ```sh
 if [ -z "${FLOW:-}" ]; then
-  cargo build --release --locked --offline -p flow-cli --bin flow
+  cargo build --release --locked --offline -p flow-cli --bin rflow
   case "${CARGO_TARGET_DIR:-target}" in
-    /*) FLOW="$CARGO_TARGET_DIR/release/flow" ;;
-    *)  FLOW="$PWD/${CARGO_TARGET_DIR:-target}/release/flow" ;;
+    /*) FLOW="$CARGO_TARGET_DIR/release/rflow" ;;
+    *)  FLOW="$PWD/${CARGO_TARGET_DIR:-target}/release/rflow" ;;
   esac
 fi
 : "${PYTHON:?Set PYTHON to the absolute path of the admitted CPython executable}"
@@ -56,7 +56,7 @@ failed evidence. Keep it for inspection; no cleanup command is required.
 
 ```sh
 cat > "$DEMO/workflow.py" <<'PY'
-from flow_sdk import DAG, task
+from rflow import DAG, task
 
 @task
 def produce():
@@ -133,7 +133,7 @@ original receipt instead of executing the tasks again. This is distinct from
 - [Eligible whole-group reuse](workflow-reuse-candidate.md), with its declared purity
   and supported-input restrictions.
 - For optional diagnostics, add `--retain-task-logs` to a new run and use
-  `flow inspect ... --intent COMMAND_ID --task-logs --json`. This reads only
+  `rflow inspect ... --intent COMMAND_ID --task-logs --json`. This reads only
   retained completed-task diagnostic segments. Limits can drop segments;
   absence is not proof of no output, and this is not a live log stream.
 

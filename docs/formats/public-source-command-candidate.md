@@ -8,13 +8,13 @@
 # Public native SOURCE command candidate
 
 LF-T008 now exposes trusted source compilation and execution through the native
-`flow` executable. Start from an explicitly initialized workspace and prepared
+`rflow` executable. Start from an explicitly initialized workspace and prepared
 qualified interpreter. The public candidate forms are:
 
 ```text
-flow compile SOURCE --workspace DIR --profile FILE --candidate-profile --interpreter PATH --trust-project --intent COMMAND_ID --json
-flow run SOURCE --workspace DIR --profile FILE --candidate-profile --interpreter PATH --trust-project --intent COMMAND_ID --json
-flow inspect --workspace DIR --profile FILE --candidate-profile --intent COMMAND_ID --json
+rflow compile SOURCE --workspace DIR --profile FILE --candidate-profile --interpreter PATH --trust-project --intent COMMAND_ID --json
+rflow run SOURCE --workspace DIR --profile FILE --candidate-profile --interpreter PATH --trust-project --intent COMMAND_ID --json
+rflow inspect --workspace DIR --profile FILE --candidate-profile --intent COMMAND_ID --json
 ```
 
 `COMMAND_ID` is a caller-generated `command:r128:` ID with 32 lowercase hex digits.
@@ -83,7 +83,7 @@ when commit succeeded. Help/version retain their constant native-only startup pa
 
 ### Retained authoring call locations
 
-`flow inspect ... --source-locations --json` (mutually exclusive with `--task-logs`)
+`rflow inspect ... --source-locations --json` (mutually exclusive with `--task-logs`)
 returns passive retained context for a completed native SOURCE construction:
 `root_source_snapshot_id`, `definition_id`, `source_map`, `sources`, and explicit
 `retained_bytes_verified` / `semantic_mapping_verified` flags. Each source contains
@@ -142,7 +142,7 @@ task or release qualification.
 The authoring/worker builtin API remains separate from the invoking-process client:
 
 ```python
-from flow_sdk import compile_definition, run
+from rflow import compile_definition, run
 
 ref = compile_definition(
     "workflow.py", True, "profiles/candidates/builder-linux.json",

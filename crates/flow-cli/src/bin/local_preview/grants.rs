@@ -67,7 +67,7 @@ pub(super) fn permission(message: &str) -> Error {
         "DEPLOY_PERMISSION",
         format!(
             "{message}: this login may not do that; {roles} (the schema owner runs \
-             `flow deploy grants --apply`, an administrator grants the role to the login); \
+             `rflow deploy grants --apply`, an administrator grants the role to the login); \
              nothing was written"
         ),
     )
@@ -98,13 +98,13 @@ fn roles_error(error: roles::Error) -> Error {
     match error {
         roles::Error::NoSchema => refused(
             "DEPLOY_NOT_FOUND",
-            "the profile's deployment schema does not exist; run `flow deploy init`",
+            "the profile's deployment schema does not exist; run `rflow deploy init`",
         ),
         roles::Error::NotOwner(message) => refused(
             "DEPLOY_NOT_OWNER",
             format!(
                 "{message}; apply the grants with the schema owner's credential, or print \
-                 them with `flow deploy grants` for the owner; nothing was written"
+                 them with `rflow deploy grants` for the owner; nothing was written"
             ),
         ),
         other => refused("DEPLOY_STORE", other),
@@ -127,7 +127,7 @@ fn unfinished(names: &Names, applied: &roles::Applied, schema: &str) {
     warn(&format!(
         "ROLES_UNFINISHED: this login may not create roles (it lacks CREATEROLE), so {} \
          {} not created and not granted; someone who may create roles runs the SQL below, \
-         then the schema owner runs `flow deploy grants --apply`:\n{}",
+         then the schema owner runs `rflow deploy grants --apply`:\n{}",
         applied.not_created.join(" and "),
         if applied.not_created.len() == 1 {
             "was"
@@ -166,7 +166,7 @@ pub(super) fn maintain(profile: &Profile) -> Option<Value> {
                 _ => "the roles could not be granted".to_owned(),
             };
             warn(&format!(
-                "ROLES_UNFINISHED: {message}; the schema owner runs `flow deploy grants \
+                "ROLES_UNFINISHED: {message}; the schema owner runs `rflow deploy grants \
                  --apply` (or the SQL below):\n{}",
                 roles::script(&schema, &names)
             ));
@@ -265,9 +265,9 @@ fn stale(states: &[RoleState; 2]) -> Option<Value> {
         "roles": roles,
         "message": format!(
             "the deployment's group roles are {what}; the schema owner runs \
-             `flow deploy grants --apply` with this target"
+             `rflow deploy grants --apply` with this target"
         ),
-        "command": "flow deploy grants --apply",
+        "command": "rflow deploy grants --apply",
     }))
 }
 

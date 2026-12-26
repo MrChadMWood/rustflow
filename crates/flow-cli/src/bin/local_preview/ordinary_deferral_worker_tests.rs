@@ -237,14 +237,14 @@ fn worker_loss_or_invalid_evidence_holds_without_replay() {
         let scratch = Scratch::new(kind);
         let marker = scratch.0.join("reply-written");
         let source = match kind {
-            "gone" => "import os\nfrom flow_sdk.local import task\n@task\ndef source():\n    os._exit(3)\n".into(),
-            "malformed" => "from flow_sdk.local import task\n@task\ndef source():\n    return _fixture_defer(1, b'{\"cursor\":7,\"cursor\":8}')\n".into(),
+            "gone" => "import os\nfrom rflow.local import task\n@task\ndef source():\n    os._exit(3)\n".into(),
+            "malformed" => "from rflow.local import task\n@task\ndef source():\n    return _fixture_defer(1, b'{\"cursor\":7,\"cursor\":8}')\n".into(),
             // Trusted fault injector: write the normal fixture reply, close the
             // real protocol FD to produce EOF, then exit nonzero or overrun.
             _ => format!(
                 r#"import os
 import time
-from flow_sdk.local import task
+from rflow.local import task
 @task
 def source():
     exit_now, write = os._exit, os.write

@@ -64,7 +64,7 @@ def {name}({"credential" if private else ""}):
 ''')
             calls.append(f"    {name}(" + (f"secret_ref('credential', {account!r})" if private else "") + ")" + (" >> child()" if branch else ""))
             enrollments.append({"task_path": name, "effect": {"version": 1, "account_scope": account, "destination": "resource-a", "operation_key": key, "arguments": {"amount": {"tag": "int", "decimal": "1"}}, "contract": "local-fake-v1", "dedup_expires_unix_ms": None, "previous_operation": previous, "observation_output": "result"}})
-        self.authoring_source(f'''from flow_sdk import DAG, task, secret_ref
+        self.authoring_source(f'''from rflow import DAG, task, secret_ref
 import json
 import urllib.request
 import os

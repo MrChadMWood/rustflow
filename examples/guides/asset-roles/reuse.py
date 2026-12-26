@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from flow_sdk.local import AssetView, Uses, asset, task
+from rflow.local import AssetView, Uses, asset, task
 
 customers = asset("crm:customers", roles={"key": "customer_id"})
 products = asset("erp:products", roles={"key": ["sku", "region"]})

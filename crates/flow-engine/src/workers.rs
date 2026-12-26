@@ -184,7 +184,7 @@ impl<S: Store> Engine<S> {
     }
 
     /// As [`Engine::publish_policy`], also over the policy an applied
-    /// project manages (`flow policy publish --override-project`). The new
+    /// project manages (`rflow policy publish --override-project`). The new
     /// generation is the record of the override: that project's next plan
     /// shows its policy `drifted` and its apply restores the project's.
     pub fn publish_policy_overriding_project(

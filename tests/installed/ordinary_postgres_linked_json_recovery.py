@@ -1,8 +1,8 @@
 """Validate an offline dump/load of a settled PostgreSQL linked JSON run on the engine.
 
 The parent run and its linked run share one execution-engine deployment. It
-is fenced (`flow restore deactivate`), dumped and loaded, and the loaded cut
-is validated (`flow restore validate`): every retained value, bound or not,
+is fenced (`rflow restore deactivate`), dumped and loaded, and the loaded cut
+is validated (`rflow restore validate`): every retained value, bound or not,
 is verified in the store, and damaged link, binding, receipt or output rows
 are named problems that refuse activation. The loaded copy then activates
 under a fresh incarnation with nothing left to run.
@@ -22,7 +22,7 @@ from preview_matrix import POSTGRES_IMAGE
 
 SOURCE = '''\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 def record(name):
     with Path("effects").open("a") as effect:

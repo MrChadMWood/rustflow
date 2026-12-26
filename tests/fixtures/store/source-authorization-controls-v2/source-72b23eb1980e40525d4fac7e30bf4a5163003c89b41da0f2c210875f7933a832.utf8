@@ -1,0 +1,7 @@
+from pathlib import Path
+from rflow import DAG,task
+@task
+def unit():
+    Path('/home/cwood/Projects/RustFlow/worktrees/r32-rflow-rename/target/r32-auth-out/journey/task-executed').write_text('executed')
+    return 9
+with DAG('authorization') as workflow: unit()

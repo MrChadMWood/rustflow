@@ -98,7 +98,7 @@ def containment_fixture(out, flow, control):
     source = fixture / "task.py"
     source.write_text(f'''from pathlib import Path
 import time
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def hold():
     Path({str(fixture / 'worker-ready')!r}).write_text('native worker entered task')
@@ -155,7 +155,7 @@ def scenario(out, flow, fail_task):
                 env={"PATH": "/nonexistent"})
             return result
 
-        source.write_text("from flow_sdk import DAG, task\n@task\ndef first():\n"
+        source.write_text("from rflow import DAG, task\n@task\ndef first():\n"
                           "    print('earlier synced diagnostic')\n    return 7\n"
                           "with DAG('first') as workflow:\n    first()\n")
         first = run("first-run", "b")
@@ -172,7 +172,7 @@ def scenario(out, flow, fail_task):
         # iteration limit prevents even a broken ENOSPC expectation filling a host FS.
         source.write_text(f'''import errno, json, os
 from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def fill():
     root = Path({str(mount)!r})
