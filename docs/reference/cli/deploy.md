@@ -25,7 +25,7 @@ usage:
               [--exclude-task T]... [--exclude-group G]...
               [--role R]... [--max-wall DURATION] [--max-items N]
               [--profile-name P] [--no-maintenance] [--once]
-  flow run --target T [FLOW] [--run-id RUN] [--project DIR]
+  flow run --target T [FLOW] [--run-id RUN] [--project DIR] [--apply]
            [worker options]
   flow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]
@@ -66,7 +66,8 @@ commands:
   deploy cancel         cancel run RUN, or only its task TASK (exit 1: no such run)
   worker                register a worker and run tasks until it is drained
                         (SIGTERM or SIGINT drains; a second signal stops it)
-  run --target          the single scheduled-job command: start a new run of
+  run --target          the single scheduled-job command: check that the
+                        target applied the project, start a new run of
                         FLOW, then run one worker that works on every
                         unfinished run, does due maintenance and exits once
                         nothing it may do is left
@@ -146,8 +147,7 @@ current directory (or --project DIR). With FLOW, each invocation starts a new
 run of the flow under a generated run id, also while other runs of it are
 unfinished; with --run-id RUN, that run is submitted, or replayed with
 nothing written. Without FLOW, repeated on a deployment with nothing left to
-do, it writes nothing. A SQLite target that does not exist yet is
-initialized first. Schedule it as one job, for example:
+do, it writes nothing. Schedule it as one job, for example:
   */15 * * * *  cd /srv/project && flow run --target prod orders --max-wall 14m
 
 A flow may limit its active runs in the project file
@@ -157,8 +157,21 @@ starts until fewer than N earlier runs of the flow are active; the command
 then waits like any worker, until its idle exit (1 s for --once, or
 --idle-exit) or --max-wall. With on-limit: skip a new run at the limit is not
 started: the command prints RUN_LIMIT_REACHED, writes nothing and exits 3.
-Held, deferred and waiting runs count as active. A project that sets a limit
-the target has not applied is refused with RUN_LIMIT_NOT_APPLIED.
+Held, deferred and waiting runs count as active.
+
+Before it writes anything, flow run --target plans the project against the
+target, as flow project plan does, and refuses with PROJECT_NOT_APPLIED (exit
+2, nothing written) when the plan has a change: the target never applied the
+project, or the project changed since it was applied, also a flow setting
+such as max-active-runs. Apply it with `flow project plan --target T --out
+plan.json` and `flow project apply plan.json`. With --apply the command
+applies that plan itself, through the same checks (RESOURCE_OWNED_ELSEWHERE,
+FLOW_PROTECTED, PROJECT_PLAN_STALE), prints what it applied on stderr and
+then runs; it initializes a SQLite target that does not exist yet. --apply
+never retires a flow (a plan that would is refused with PROJECT_NOT_APPLIED)
+and never takes ownership: use flow project plan --prune or --take-ownership
+and flow project apply for those. A routing policy published over the
+project's own with --override-project is not a pending change.
 
 Tasks declare requirements and groups with @task(requires=[...],
 groups=[...]); `flow deploy submit` sends them with the plan. A worker runs a

@@ -164,6 +164,7 @@ LATEST_JOURNEYS = {
     "project file and effective configuration": ("project_show",),
     "project plan and apply": ("project_apply", "postgres-project_apply"),
     "project prune, adoption and drift": ("project_prune", "postgres-project_prune"),
+    "runs need an applied project": ("run_applied", "postgres-run_applied"),
     "run retention": ("run_retention", "postgres-run_retention"),
     "value retention and orphan sweep": ("value_expiry", "postgres-value_expiry"),
     "local cleanup": ("local_cleanup", "postgres-local_cleanup"),

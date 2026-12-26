@@ -219,16 +219,21 @@ profile is the default, every role and no bound.
 current directory (or `--project DIR`) and does everything its roles allow
 within its bounds, then exits:
 
-1. with `FLOW`, starts a new run of the flow under a generated run id, also
+1. checks that the target applied the project as it is now, and otherwise
+   refuses with `PROJECT_NOT_APPLIED` (exit 2) and writes nothing; with
+   `--apply` it applies the pending plan first, as `flow project apply`
+   would, and prints what it applied;
+2. with `FLOW`, starts a new run of the flow under a generated run id, also
    while other runs of it are unfinished (`--run-id RUN` submits that run,
    or replays it with nothing written);
-2. runs one `flow worker --once`, which works on every unfinished run of the
+3. runs one `flow worker --once`, which works on every unfinished run of the
    deployment, does due maintenance, and exits once nothing it may do is
    left, or when a bound is reached.
 
 Worker options (`--role`, `--max-wall`, `--max-items`, `--slots`, …) pass
-through. A SQLite target that does not exist yet is initialized first.
-Without `FLOW`, run again with nothing left to do, it registers no worker and
+through. A SQLite target that does not exist yet is refused like any
+target that never applied the project; `--apply` initializes it, applies
+and runs. Without `FLOW`, run again with nothing left to do, it registers no worker and
 writes nothing. It uses the same worker loop as `flow worker`; there is no
 second scheduler.
 
@@ -277,9 +282,14 @@ Replaying an existing `--run-id` is never refused.
 The limit is deployment state: the target must have applied it. When the
 project file sets a limit that the target's deployment has not applied (or
 applied with other values), `flow run --target T FLOW` is refused with
-`RUN_LIMIT_NOT_APPLIED` and writes nothing.
+`PROJECT_NOT_APPLIED`, naming `update flow FLOW`, and writes nothing, as for
+any other unapplied change; see
+[Runs need an applied project](projects.md#runs-need-an-applied-project).
 
-From cron, every 15 minutes, bounded below the interval:
+Apply the project from CI or by hand (`flow project plan` and `flow project
+apply`) before the schedule picks up a change; a scheduled job without
+`--apply` never applies a file on its own. From cron, every 15 minutes,
+bounded below the interval:
 
 ```console
 */15 * * * *  cd /srv/sales && flow run --target prod orders --max-wall 14m

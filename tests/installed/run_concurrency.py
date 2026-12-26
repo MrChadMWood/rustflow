@@ -13,13 +13,14 @@ installed ``flow``:
 1. (R32-PC04-7) ``flow project show`` reports ``max-active-runs`` as
    ``null`` and ``on-limit`` as ``wait`` (default) for ``free``, and the
    explicit values for the others; ``flow project plan`` carries them;
-2. (R32-PC04-8) two ``flow run --target T free`` processes started at
+2. (R32-PC04-9) before the project and its limit are applied, ``flow run
+   --target T guarded`` is refused with ``PROJECT_NOT_APPLIED`` and writes
+   nothing; then ``flow project apply``;
+3. (R32-PC04-8) two ``flow run --target T free`` processes started at
    once both start a run, with distinct generated run ids, and both finish;
    the two runs' tasks run at the same time (each waits for the other to
    start);
-3. (R32-PC04-9) before the limit is applied, ``flow run --target T
-   guarded`` is refused with ``RUN_LIMIT_NOT_APPLIED`` and writes nothing;
-4. (R32-PC04-9) after ``flow project apply``, with one unfinished run of
+4. (R32-PC04-9) with one unfinished run of
    ``guarded`` (``deploy submit --flow``), ``flow run --target T guarded``
    prints ``RUN_LIMIT_REACHED``, exits 3 and writes nothing (the full
    deployment dump is unchanged); once that run finished, it starts a run;
@@ -242,7 +243,7 @@ def show(case):
 
 
 def unlimited(case):
-    # 2. Two invocations at once: two runs with distinct ids, both finish.
+    # 3. Two invocations at once: two runs with distinct ids, both finish.
     first = Invocation(case, "free-1", "free")
     second = Invocation(case, "free-2", "free")
     runs = []
@@ -258,15 +259,17 @@ def unlimited(case):
     require(case.free_marks.read_text().count("start") == 2, "the tasks did not both run")
 
 
-def skip(case, plan):
-    # 3. A limit the deployment has not applied is refused.
+def not_applied(case, plan):
+    # 2. A limit the deployment has not applied is refused.
     before = case.dump()
     case.command("run --target before apply", "run", "--target", "shared", "guarded",
-                 code=2, error="RUN_LIMIT_NOT_APPLIED")
+                 code=2, error="PROJECT_NOT_APPLIED")
     require(case.dump() == before, "a refused run --target wrote rows")
     applied = json.loads(case.command("project apply", "project", "apply", plan, "--json"))
     require(applied["generation"] >= 1, f"apply: {applied}")
 
+
+def skip(case):
     # 4. At the limit, skip starts nothing, says so and exits 3.
     held = case.flow("deploy", "submit", "--flow", "guarded", "--run-id", "held")
     require(held["run"] == "held" and held["run_limit"]["ahead"] == 0, f"submit: {held}")
@@ -324,8 +327,9 @@ def run(journey, postgres):
     case = Case(journey, postgres)
     try:
         plan = show(case)
+        not_applied(case, plan)
         unlimited(case)
-        skip(case, plan)
+        skip(case)
         wait(case)
     finally:
         for invocation in case.started:

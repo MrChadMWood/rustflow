@@ -690,6 +690,8 @@ project_apply	40.000
 postgres-project_apply	45.000
 project_prune	30.000
 postgres-project_prune	35.000
+run_applied	30.000
+postgres-run_applied	35.000
 run_retention	60.000
 postgres-run_retention	60.000
 local_cleanup	60.000

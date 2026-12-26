@@ -35,7 +35,9 @@ with `WORKER_PROFILE_WIDENED` if they would widen it.
 
 `flow run --target T [FLOW]` is the single scheduled-job command: it reads
 target `T` of the project (`sqlite`, `postgres` or a named `profile`
-backend), initializes a missing SQLite target, starts a new run of `FLOW`
+backend), refuses a target that has not applied the project
+(`PROJECT_NOT_APPLIED`, PC-15; `--apply` applies it first and initializes a
+missing SQLite target), starts a new run of `FLOW`
 under a generated run id that records the flow's name (`run.flow`), also
 while other runs of it are unfinished (`--run-id` submits or replays that
 run), then runs one `flow worker --once` of the same worker loop: it works
@@ -62,7 +64,9 @@ transaction that admits the run or claims its task: SQLite's single writer,
 and on PostgreSQL a per-flow transaction advisory anchor (`run_limit/FLOW`,
 waited for on submission, tried on claim). When the project file sets a
 limit the target has not applied, `flow run --target` is refused with
-`RUN_LIMIT_NOT_APPLIED`. Replaying an existing run id is never refused.
+`PROJECT_NOT_APPLIED` (PC-15; this replaces the earlier
+`RUN_LIMIT_NOT_APPLIED`, which no longer exists). Replaying an existing run
+id is never refused.
 
 `flow worker --profile-name P` starts from worker profile `P` of the
 applied project (PC-03), and the applied `maintenance.strict` holds for
@@ -637,6 +641,53 @@ rehearses each step in a write transaction it rolls back
 (`Engine::rehearse_maintenance`, read-only `Engine::rehearse_sweep`, and the
 catalog's removable list) and writes nothing.
 
+## PC-15 a run refuses an unapplied project
+
+User decision of 25 December 2026: a run never applies the project file on
+its own, on any backend, SQLite included. By default `flow run --target T
+[FLOW]` is refused when the target has not applied the project as it is;
+the opt-in `--apply` applies it as part of the run. The `auto-apply` target
+setting of the research design (derived on for SQLite) is removed; a project
+file that sets it is refused as an unknown key.
+
+Before anything is written (before `deploy init` of a missing SQLite file,
+the submission or the worker), `flow run --target` builds the same desired
+state as `flow project plan` (`flow_sdk._project._desired`, lowering every
+flow once; the submitted plan of `FLOW` is that lowering) and asks the
+engine for the plan (`flow-local project plan`, one read transaction). The
+target is applied when no action is `create`, `update`, `adopt`,
+`reactivate` or `retire`; a `drifted` routing policy (`flow policy publish
+--override-project`) is a deliberate override and is not pending. Otherwise
+the command prints `PROJECT_NOT_APPLIED` and exits 2. The message says
+whether the target never applied the project (project generation 0, or a
+SQLite file that does not exist) or which entries changed since the applied
+generation (`update flow daily`), names `flow project plan --target T --out
+plan.json` and `flow project apply plan.json`, and names the same command
+with `--apply`. A plan refusal (`RESOURCE_OWNED_ELSEWHERE`, `FLOW_PROTECTED`)
+is printed as itself. An unapplied `max-active-runs` is one such change, so
+`RUN_LIMIT_NOT_APPLIED` and `deploy submit --expect-limit` are gone.
+
+`--apply` initializes a missing SQLite target, then applies the same plan
+document with `flow-local project apply` (digest, stale-base and ownership
+checks unchanged; two invocations that planned against the same base apply
+once and replay once), prints each applied action and the new generation on
+stderr, and runs. With nothing pending it writes no revision. It never
+implies `--prune` or `--take-ownership`: a plan with a `retire` action, from
+`flows.on-missing: retire`, is refused with `PROJECT_NOT_APPLIED`, and a row
+another project owns stays `RESOURCE_OWNED_ELSEWHERE`.
+
+What the project does not govern: `flow run tasks.py` (a local run of one
+file names no target and reads no project file), `flow worker` and `flow
+deploy submit` (a backend profile; they read only applied state).
+
+Cost: the check adds one static lowering of each flow beyond `FLOW` and one
+read-only engine call; there is no store format change and no stored digest.
+On the installed cp314 wheel against an applied SQLite target, the whole
+check (lowering and engine plan) took a median of 5 ms with one three-task
+flow, 9 ms with five and 20 ms with twenty, against about 1.5 s for the
+whole `flow run --target T FLOW` (most of it the worker's idle exit) and
+80 to 135 ms for `flow run --target T` with nothing to do.
+
 ## AZ-01 owner and runtime logins (replaces PC-13)
 
 User decision of 25 December 2026: AZ-01 replaces PC-13 (owner and runtime
@@ -703,7 +754,7 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC04-6 no widening | Command-line flags cannot widen a worker profile |
 | PC04-7 limit reported | `flow project show` and `flow project plan` report `max-active-runs` (default `null`, unlimited) and `on-limit` (default `wait`) for every flow; `on-limit` alone is refused |
 | PC04-8 concurrent runs | Two `flow run --target T FLOW` invocations at once, without a limit, start two runs with distinct ids whose tasks run at the same time, and both finish |
-| PC04-9 skip at the limit | With `max-active-runs: 1, on-limit: skip` and one active run, `flow run --target T FLOW` prints `RUN_LIMIT_REACHED`, exits 3 and writes nothing; a limit the target has not applied is refused with `RUN_LIMIT_NOT_APPLIED` |
+| PC04-9 skip at the limit | With `max-active-runs: 1, on-limit: skip` and one active run, `flow run --target T FLOW` prints `RUN_LIMIT_REACHED`, exits 3 and writes nothing; a limit the target has not applied is refused with `PROJECT_NOT_APPLIED` |
 | PC04-10 wait at the limit | With `max-active-runs: 1` (`on-limit: wait`), a second invocation creates its run, which starts none of its tasks until the first run finishes, then completes; the two never overlap |
 | PC04-11 admission on every store | Engine conformance on the memory, SQLite and PostgreSQL stores: concurrent runs without a limit, skip refusal and replay, first-come admission by creation, a waiting run never hiding an admitted run's work, held runs counting and a started run unaffected by a lowered limit; the installed PostgreSQL lane repeats PC04-8 to PC04-10 across separate worker processes |
 | PC03-1 plan an empty deployment | A plan against an empty deployment lists `create` for every flow, the policy and each settings resource, every value with its origin. Planning twice gives identical bytes |
@@ -752,6 +803,12 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC07-4 replayed batch | An export stopped between writing a run batch and acknowledging it (`RUSTFLOW_HISTORY_CRASH=after-write`) leaves the batch open and the run kept; the next export writes the same file byte for byte and acknowledges it |
 | PC07-5 history role | A tasks-only worker, or one whose declared destinations omit the history destination, never claims `history.export`; a default worker that exits after its tasks exports them, also with `auto-maintenance` off; `flow maintenance run --job history.export` is refused with `MAINTENANCE_JOB` |
 | PC07-6 every store | Engine conformance on the memory, SQLite and PostgreSQL stores: due only with a destination, claimed only by the `history` family, the `unexported_history` guard; on SQLite and PostgreSQL run batches resume, acknowledge once, release their runs and survive them in the tombstone |
+| PC15-1 never applied | `flow run --target T FLOW` and `flow run --target T` on a target that never applied the project are refused with `PROJECT_NOT_APPLIED`, exit 2, naming `flow project plan --target T --out plan.json`, `flow project apply plan.json` and `--apply`; the deployment dump is unchanged, and a SQLite target that does not exist is not created |
+| PC15-2 changed since | After an apply, editing a flow file or a setting makes the next `flow run --target T FLOW` refuse with `PROJECT_NOT_APPLIED`, naming the applied generation and the changed entry (`update flow FLOW`, `update retention_policy runs`); the dump is unchanged |
+| PC15-3 apply as part of the run | `flow run --target T FLOW --apply` applies the pending plan, names each applied entry and the new generation (which `flow project status` reports), then runs the flow; with nothing pending it applies nothing; on a SQLite target that does not exist it initializes, applies and runs in one command |
+| PC15-4 no implied prune or ownership | `--apply` refuses a plan that retires a flow (`flows.on-missing: retire`) with `PROJECT_NOT_APPLIED`, a protected flow with `FLOW_PROTECTED`, and another project's flow with `RESOURCE_OWNED_ELSEWHERE`; the dump is unchanged each time |
+| PC15-5 drift is not pending | After `flow policy publish --override-project` over the project's policy, `flow run --target T FLOW` runs |
+| PC15-6 file runs ungoverned | `flow run tasks.py` in the project directory runs while the target has not applied the project |
 | LC01-1 derived default | `flow project show` lists `targets.T.auto-maintenance` derived `false` for SQLite and `true` for PostgreSQL; `flow maintenance status` reports the same |
 | LC01-2 nothing by default | On SQLite, repeated `flow run --target`, an idle `flow worker` and `flow run tasks.py` past every rule's age and interval delete no run, registration, object or catalog generation; on PostgreSQL workers take the kinds that delete on their own |
 | LC01-3 dry run | `flow maintenance run --target T --dry-run` names what would be removed and the deployment, artifact and catalog directories are unchanged |

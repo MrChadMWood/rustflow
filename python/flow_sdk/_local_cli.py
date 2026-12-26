@@ -778,7 +778,10 @@ def build_parser():
             )
             run.add_argument(
                 "--target", metavar="T",
-                help="the single scheduled-job command on target T of the project: start a new "
+                help="the single scheduled-job command on target T of the project: refuse "
+                "with PROJECT_NOT_APPLIED (exit 2, nothing written) unless the target applied "
+                "the project as it is, or with --apply apply it first as `flow project apply` "
+                "would (never pruning or taking ownership); start a new "
                 "run of FLOW (a project flow name, in place of SOURCE; exit 3 with "
                 "RUN_LIMIT_REACHED when its max-active-runs with on-limit skip refuses it), "
                 "then work on every unfinished run and do due maintenance within the worker "
