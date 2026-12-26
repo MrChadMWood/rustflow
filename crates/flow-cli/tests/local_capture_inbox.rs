@@ -14,7 +14,9 @@ use flow_model::{
     identity::blob_digest,
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent, protected_admission},
     native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
-    native_task::{Cancellation, Checkpoint, EmptyCapture, InvocationId, TaskCommands},
+    native_task::{
+        Cancellation, Checkpoint, EmptyCapture, InvocationId, MAX_LEASE_MS, TaskCommands,
+    },
     native_trigger::TriggerEvaluation,
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
@@ -698,8 +700,10 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>, source: &str, payload: 
     let intent = ProtectedConsumptionIntent::for_selection(&selection, &operation).unwrap();
     let declaration = protected_admission(&selection, &operation, writes.clone()).unwrap();
     let worker = store.register_worker("lost-delivery-fixture").unwrap();
+    // The lease outlives the test on a loaded host; it ends only where the
+    // test expires it below, never because the steps in between were slow.
     let fence = store
-        .reserve_ordered_gated_consumption(&id, &worker, 500, &declaration, &intent)
+        .reserve_ordered_gated_consumption(&id, &worker, MAX_LEASE_MS, &declaration, &intent)
         .unwrap()
         .unwrap();
     assert!(store.authorize_gated_dispatch(&fence).unwrap());
@@ -708,11 +712,20 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>, source: &str, payload: 
         .unwrap()
         .apply(&intent, &writes)
         .unwrap();
-    let until = Instant::now() + Duration::from_secs(5);
-    while !store.expired(10).unwrap().contains(&id) {
-        assert!(Instant::now() < until);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    assert!(!store.expired(10).unwrap().contains(&id));
+    // Lose the lease deterministically: move its database-clock deadline
+    // into the past instead of waiting for the store clock to pass it.
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    assert_eq!(
+        raw.execute(
+            "UPDATE attempt SET deadline = 0 WHERE id = ?1 AND state = 'dispatch'",
+            [&fence.attempt]
+        )
+        .unwrap(),
+        1
+    );
+    drop(raw);
+    assert_eq!(store.expired(10).unwrap(), std::slice::from_ref(&id));
     assert_eq!(
         store.recover_expired(&id).unwrap(),
         flow_model::native_task::Recovery::Held
