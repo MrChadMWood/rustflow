@@ -83,7 +83,7 @@ SETTINGS = (
     ("generate.failure-text.store", "message|class", "message", "failure text kept in the store"),
     ("generate.failure-text.export", "message|class", "class", "failure text in lineage and catalog exports"),
     ("generate.attempt-report.resources", "bool", True, "times, CPU and peak memory per attempt"),
-    ("generate.observed-schema", "bool", True, "observed column names and types"),
+    ("generate.observed-schema", "bool", True, "observed Arrow field names, types, nullability and rows, and NumPy dtype and shape, recorded at encode time"),
     ("generate.source-in-exports", "bool", False, "task source in exports"),
     ("generate.history.export", "auto|bool", "auto", "history export; auto is on when a history destination exists"),
     ("generate.lineage.emit", "auto|bool", "auto", "lineage emission; auto is on when a lineage destination exists"),
