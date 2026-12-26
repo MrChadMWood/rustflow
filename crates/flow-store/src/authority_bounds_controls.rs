@@ -80,6 +80,9 @@ struct Fixture {
 }
 
 fn fixture(label: &str, visit: impl FnOnce(&mut Store<'_>, &Fixture)) {
+    // Proof phases assert rows, bytes and refusals, not elapsed time; hold the
+    // 10 s/30 s bound invocation clock so host load cannot expire it.
+    let _clock = crate::workspace::invocation_budgets::frozen_clock::freeze();
     let p = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/prepared-python-linux-dx008.json"),
         true,

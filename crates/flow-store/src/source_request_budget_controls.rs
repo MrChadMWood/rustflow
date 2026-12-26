@@ -9,6 +9,7 @@ fn source_request_warm_work_response_and_deadline_bounds_preserve_catalog() {
         true,
     )
     .unwrap();
+    let _clock = crate::workspace::invocation_budgets::frozen_clock::freeze();
     let (_scratch, store, source, _, _) = fresh(&p);
     let before = catalog(&store.connection);
     let operation =

@@ -265,6 +265,7 @@ fn scoped_source_acquisition_reaches_rollback_and_exact_transaction_bounds() {
         true,
     )
     .unwrap();
+    let _clock = crate::workspace::invocation_budgets::frozen_clock::freeze();
     let (_scratch, mut store, source, _, _) = fresh(&p);
     let before = catalog(&store.connection);
     assert_eq!(
@@ -369,6 +370,7 @@ fn scoped_source_parent_publication_rolls_back_after_terminal_header_and_project
         true,
     )
     .unwrap();
+    let _clock = crate::workspace::invocation_budgets::frozen_clock::freeze();
     let (_scratch, mut store, source, children, built) = fresh(&p);
     store.stamp = acquire(&mut store, &p, &source, false).unwrap();
     let workflow = complete_live_workflow(&mut store, &p, &source, &children, &built);
@@ -534,6 +536,7 @@ fn scoped_source_refusals_preserve_pending_work_and_execution_ownership() {
         true,
     )
     .unwrap();
+    let _clock = crate::workspace::invocation_budgets::frozen_clock::freeze();
     let (_scratch, mut store, source, _, _) = fresh(&p);
     let before = catalog(&store.connection);
     let derived = store.source_workflow_request(&source).unwrap();
@@ -597,6 +600,7 @@ fn source_child_request_derivation_preserves_declared_selection_and_reuse() {
     .unwrap();
     let extra =
         object!({"targets":[{"task_path":"unit","output_name":null}],"reuse_eligible":true});
+    let _clock = crate::workspace::invocation_budgets::frozen_clock::freeze();
     let (_scratch, store, source, children, built) = fresh_with_arguments(&p, Some(&extra), false);
     let before = catalog(&store.connection);
     let child = store.source_workflow_request(&source).unwrap();
@@ -621,6 +625,7 @@ fn scoped_source_metadata_publication_rolls_back_and_preserves_execution_predece
         true,
     )
     .unwrap();
+    let _clock = crate::workspace::invocation_budgets::frozen_clock::freeze();
     let (_scratch, mut store, source, children, built) = fresh(&p);
     let producer = store.stamp();
     store.stamp = acquire(&mut store, &p, &source, false).unwrap();

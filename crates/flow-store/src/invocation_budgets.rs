@@ -125,10 +125,11 @@ pub(super) fn observe(p: &OperationalProfile) -> Result<ClockObservation, Error>
 /// between acquisition and a later admission. While a [`Frozen`] guard lives,
 /// this thread's first observation is the real native one and every later
 /// observation repeats it, so the budget never elapses on its own. Expiry
-/// oracles stay explicit (for example a moved observation before commit).
+/// oracles stay explicit: a moved observation before commit, or [`advance`]
+/// in place of sleeping past a budget.
 #[cfg(test)]
 pub(crate) mod frozen_clock {
-    use super::{ClockObservation, Error};
+    use super::{ClockObservation, Error, OperationalProfile};
     use std::cell::RefCell;
 
     thread_local! {
@@ -154,6 +155,27 @@ pub(crate) mod frozen_clock {
     #[must_use]
     pub(crate) fn freeze() -> Frozen {
         Frozen(FROZEN.replace(Some(None)))
+    }
+
+    /// Move this thread's held observation forward by `ms`, as real boottime
+    /// would pass during a sleep or suspend. Replaces sleeping past a budget:
+    /// every later check sees exactly this much elapsed, whatever the load.
+    /// The bound clock has centisecond resolution, so `ms` is a multiple of 10.
+    pub(crate) fn advance(ms: u64, p: &OperationalProfile) {
+        assert_eq!(ms % 10, 0, "the bound clock has centisecond resolution");
+        FROZEN.with_borrow_mut(|frozen| {
+            let held = frozen
+                .as_mut()
+                .and_then(Option::as_mut)
+                .expect("advance needs a frozen clock that has observed");
+            let mut raw = held.observation().clone();
+            for bound in ["lower_bound_ms", "upper_bound_ms"] {
+                let moved =
+                    flow_model::worker::unsigned(raw[bound].as_str().unwrap()).unwrap() + ms;
+                raw[bound] = moved.to_string().into();
+            }
+            *held = ClockObservation::parse(&raw, p).unwrap();
+        });
     }
 
     pub(crate) struct Frozen(Option<Option<ClockObservation>>);
