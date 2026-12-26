@@ -953,6 +953,7 @@ fn concurrent_plain_starts_choose_one_key() {
         sealed: true,
         cancel_requested_at_ms: None,
         flow: None,
+        context: None,
     };
     assert_eq!(
         plain_run_key(

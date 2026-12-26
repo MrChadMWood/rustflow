@@ -24,6 +24,7 @@ missing mutation, and belongs in this crate.
 | `src/testkit.rs` | `Controlled<S>`: clock offset, commit faults and lost hints over any store |
 | `src/read.rs` | The one reader: dialect-rendered statements over a backend `Session`, bounded snapshots for export and inspection, history reservations over `event_outbox`, and the deployment's `VersionKey` (redacted `Debug`, never serialized) that keys the published value and outcome IDs |
 | `src/history.rs` | History run manifests over the same `Session` (format 214): `reserve_runs` resumes the one open `history_run_batch` or reserves the manifests of finished runs whose every outcome is in an acknowledged outcome batch, under the lock `rustflow/history-runs`; `batch_manifests` renders them from the members' rows, checked against the reserved digests; `acknowledge_runs` pins the batch's file once; `runs_pin` answers for a removed run's tombstone |
+| `src/automation.rs` | Automation's loads and writes over the same `Session` (format 216): the `automation`, `automation_request`, `automation_evaluation` and `automation_member` rows, due and pending discovery, and `finished_runs`, the run condition's anti-join over `run_flow` (finished runs of a flow without a request of the automation keyed by the run) |
 | `src/lineage.rs` | Lineage reservations over the same `Session`: `reserve_lineage` resumes the one open `lineage_batch` or reserves the next offered event identities under the lock `rustflow/lineage-emit`; `acknowledge_lineage` pins the batch's manifest once |
 
 Readers (catalog export, history, OpenLineage, inspect) do not go through `Store`: a
@@ -58,7 +59,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (215). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (216). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -88,6 +89,20 @@ every claim (which holds the deployment share lock while it reads the worker and
 the attempt that would protect it) and every domain assignment (which also locks the
 deployment exclusively), so the guard below never meets a reference that a concurrent
 transaction is about to commit.
+
+An automation command (format 216) takes the `deployment` row (share), then one
+`automation` row (`load_automation` or `load_due_automations` under `Intent::Write`,
+`FOR UPDATE`; discovery by `load_due_automations` uses `FOR UPDATE SKIP LOCKED`, so a
+second evaluator passes over a row the first holds), then that automation's
+`automation_request` rows in key order (`load_open_requests`, `load_request`, `FOR
+UPDATE`). It never locks an invocation or attempt. The one transaction that takes both is
+a sensor's completion: its invocation (4) and attempt (5), then its automation row and
+requests. No automation transaction takes 4 or 5, so the order cannot invert. Pending
+requests are found without a lock (`load_pending_requests`); a dispatch marks a request
+with an `UpdateRequest` that expects it still `pending`, and the run key lock of
+`load_submit_context` (2) orders two dispatches of one request. Run removal never
+touches these tables: a request outlives its run (its tombstone answers for it), and the
+retention facts report a run that an automation names as its latest evaluator run.
 
 A claim or renewal may also update its own `worker` row (`TouchWorker`, at most once per
 resolution of the idle age): on PostgreSQL that is the one place a share lock (3) becomes
@@ -229,7 +244,14 @@ constraint of its own; change the description and both renderings follow. Genera
 guards reject updates of immutable columns. Deletion is per table (`schema::Deletion`):
 `propagation` is `Always` deletable; `worker` is `Unreferenced`, so its guard
 (`worker_no_delete`, a `BEFORE DELETE` trigger on both dialects) refuses a row while an
-`attempt.worker_incarnation` or a `domain.owner` names it; every other table refuses every
+`attempt.worker_incarnation` or a `domain.owner` names it; `plan` likewise while a `run`,
+a `flow` or a backfill's `automation.pinned_revision` names it. The automation tables
+(format 216) are `Unreferenced` too, with references that may match several columns
+(`Reference::also`) and count only referencing rows in some states
+(`Reference::where_in`): an `automation` is kept while it is `active` or `paused` (it
+names itself) and while any request, evaluation or member of it is left; a request while
+it is `pending` or its run exists; an evaluation while it is the latest of a live
+automation; a member while its automation is live. Every other table refuses every
 delete except the per-run tables, which are `OfExpiringRun`: their guard
 (`<table>_no_delete`; on PostgreSQL the function `t_delete_guard()`) refuses a row unless
 the `run_tombstone` of its run is `expiring`. `output` and `input_unavailable` find their
@@ -241,7 +263,7 @@ queries read a fresh READ COMMITTED snapshot.
 | --- | --- | --- |
 | `deployment`, `deployment_incarnation` | singleton / incarnation | namespace, current incarnation, active flag, format marker; incarnation history |
 | `plan` | `revision` | plan document bytes, stored once |
-| `run` | `run` | revision, parameters digest, deadline, `max_running`, declared task count, `sealed`, cancel intent, and the registered `flow` it was submitted as (`NULL` for a plan submitted directly; immutable, partial index `(flow, run)`) |
+| `run` | `run` | revision, parameters digest, deadline, `max_running`, declared task count, `sealed`, cancel intent, the registered `flow` it was submitted as (`NULL` for a plan submitted directly; immutable, partial index `(flow, run)`), and its `context` (format 216: why it started, canonical JSON, immutable, `NULL` without one) |
 | `invocation` | `(run, task)` | state, epoch, `retries_used`, `not_before_ms`, deadline, timeout, pinned digests, `output_slots`, `checkpoint` contract, loss policy, queue, trigger rule, retry policy, failure, cancel flag, `assets` (the task's asset declarations: slot per asset and checks, `{}` when none) |
 | `edge` | `(run, task, predecessor)` | kind, slot, parameter, optional |
 | `attempt` | `id`; unique `(run, task, epoch)`; unique `commit_id` | worker and deployment incarnation, state, lease, timing, commit id, status, outcome digest, failure class, report |
@@ -260,7 +282,7 @@ queries read a fresh READ COMMITTED snapshot.
 | `resource` | `(kind, name)` | a desired-state resource of kind `route_policy`, `worker_profile`, `generation`, `retention_policy` or `maintenance`: digest and document of its values, owner, changing generation. The routing policy also keeps its own `route_policy` generations |
 | `run_tombstone` | `run` | what a removed run leaves: revision, flow, created and finished times, outcome, task count, the rule and policy generation that expired it, state `expiring` or `removed`, decided and removed times, and an `archive_batch` for the history export (PC-07). Never deleted; `removed_at_ms` is set once |
 | `retention_pin` | `(kind, name)` | an operator pin; kind `run` (`rflow retention pin`): reason and time; deleted by `unpin` |
-| `maintenance_job` | `(kind, scope)` | one row per maintenance kind on scope `deployment` (`artifacts.sweep`, `catalog.export`, `contracts.generate`, `history.compact`, `history.export`, `lineage.emit`, `retention.runs`, `retention.values`, `workers.reap`), seeded at init; a kind whose `MaintenanceKind::implemented` is false is never due or claimed: state `idle` or `leased`, epoch, owner incarnation and lease end (set exactly when leased), next due time, page cursor, last success, items of the last step and in total, last error |
+| `maintenance_job` | `(kind, scope)` | one row per maintenance kind on scope `deployment` (`artifacts.sweep`, `catalog.export`, `contracts.generate`, `history.compact`, `history.export`, `lineage.emit`, `retention.automation`, `retention.runs`, `retention.values`, `workers.reap`), seeded at init; a kind whose `MaintenanceKind::implemented` is false is never due or claimed: state `idle` or `leased`, epoch, owner incarnation and lease end (set exactly when leased), next due time, page cursor, last success, items of the last step and in total, last error |
 | `event_outbox` | `seq`; unique `(run, task, epoch, kind)` | one row per transition |
 | `lineage_batch` | `batch`; open index where no manifest | a reserved lineage emission batch: incarnation, reservation time and, once acknowledged, the manifest's SHA-256 and size (both or neither); never deleted |
 | `lineage_event` | `event`; `(batch, event)`, `(run, last)` | one reserved OpenLineage event identity: its run (`NULL` for a static event), whether it is the run's terminal event, its batch; deleted with its run |
@@ -273,6 +295,10 @@ queries read a fresh READ COMMITTED snapshot.
 | `once_admission` | `(name, slice)` | owning run, task and epoch, state `admitted`, `completed` or `void`, `repeat_authorised`, admission time |
 | `hold` | `(run, task, epoch)` | reason, the accepted failure's commit id if any, opened time, state `open` or `closed` |
 | `resolution` | `(run, task, epoch, action)` | actor, explanation, evidence digest, commit id, the scopes it released, record digest, time; never updated |
+| `automation` | `name`; `automation_due (due_at_ms, name)` where due, `(flow, name)`, `(evaluation_run)` where present | format 216: a schedule, sensor, condition or backfill (`kind`; `recovery` is checked and reserved for AU-11's recovery evaluators), its target `flow` (`NULL` only for a sensor), state `active`, `paused`, `retired`, `completed` or `cancelled`, digest and document of its definition, owner and changing generation, a backfill's `pinned_revision` (present exactly for a backfill), cursor and its revision, evaluation number and a sensor's latest `evaluation_run`, due, paused and last evaluated times, `last_result`. Name, kind, flow and pinned revision are immutable |
+| `automation_request` | `(automation, key)`; `request_pending (not_before_ms, created_at_ms, automation, key)` where `pending`; unique `request_run (run)` where present; `request_open (automation, state)` where no outcome | one request of an automation: flow, run context and its digest, producing evaluation, backfill member ordinal, creation time; state `pending`, `dispatched` (exactly when `run` is present, with its revision and dispatch time) or `skipped` (with a reason; `hold_closed` is reserved for AU-11), `not_before_ms`, and the run's outcome and finish time once recorded. Outlives its run |
+| `automation_evaluation` | `(automation, evaluation)` | one evaluation that decided something: time, result (`resolved`, `no_action` and `resolution_refused` are reserved for AU-11), cursor revision before and after, request count, the cut it read, its bounded explanation and a sensor's evaluator run. Immutable |
+| `automation_member` | `(automation, ordinal)`; unique `(automation, key)` | one key of a backfill's listed membership. Immutable |
 
 The invocation row also carries its declared `writes` (canonical JSON, `[]` when none) and
 `once`, both immutable.

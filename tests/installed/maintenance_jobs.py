@@ -50,8 +50,8 @@ from postgres_preview import Journey
 REAP_IDLE_MS = 8_000
 # Every maintenance kind has its job from init; these have a step.
 KINDS = ["artifacts.sweep", "catalog.export", "contracts.generate", "history.compact",
-         "history.export", "lineage.emit", "retention.runs", "retention.values",
-         "workers.reap"]
+         "history.export", "lineage.emit", "retention.automation", "retention.runs",
+         "retention.values", "workers.reap"]
 STEPS = {"artifacts.sweep", "catalog.export", "history.export", "lineage.emit",
          "retention.runs", "retention.values", "workers.reap"}
 # Steps with no work here: no catalog, history or lineage destination, no

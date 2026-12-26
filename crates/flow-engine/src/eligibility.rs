@@ -653,6 +653,7 @@ pub fn role_family(kind: MaintenanceKind) -> &'static str {
     match kind {
         MaintenanceKind::RetentionRuns
         | MaintenanceKind::RetentionValues
+        | MaintenanceKind::RetentionAutomation
         | MaintenanceKind::ArtifactsSweep
         | MaintenanceKind::WorkersReap => "retention",
         MaintenanceKind::HistoryExport | MaintenanceKind::HistoryCompact => "history",

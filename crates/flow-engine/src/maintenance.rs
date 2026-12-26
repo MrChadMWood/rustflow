@@ -192,9 +192,9 @@ impl MaintenanceSettings {
             MaintenanceKind::LineageEmit => self.lineage_interval_ms,
             MaintenanceKind::HistoryExport => self.history_interval_ms,
             // Never due: no step yet.
-            MaintenanceKind::ContractsGenerate | MaintenanceKind::HistoryCompact => {
-                MAX_REAP_INTERVAL_MS
-            }
+            MaintenanceKind::ContractsGenerate
+            | MaintenanceKind::HistoryCompact
+            | MaintenanceKind::RetentionAutomation => MAX_REAP_INTERVAL_MS,
         }
     }
 

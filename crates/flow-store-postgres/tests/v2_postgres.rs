@@ -106,13 +106,83 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 117);
+    assert_eq!(all.len(), 124);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
         initialize(&schema);
         case(&mut Harness::new(Pg { schema }));
     }
+}
+
+/// Due automations under a write intent are row-locked `FOR UPDATE SKIP
+/// LOCKED`: a second evaluator passes over a row the first holds instead of
+/// waiting for it, and finds it again once the first transaction ends. A
+/// targeted load locks the row too.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn due_automations_skip_a_row_another_evaluator_holds() {
+    use flow_store_api::{
+        AutomationKind, AutomationRow, AutomationState, Intent, Mutation, Store, Tx,
+    };
+    let schema = fresh_schema("automation");
+    initialize(&schema);
+    let row = |name: &str, due: i64| AutomationRow {
+        name: name.into(),
+        kind: AutomationKind::Schedule,
+        flow: Some("etl.orders".into()),
+        state: AutomationState::Active,
+        digest: blob_digest(name.as_bytes()),
+        document: "{}".into(),
+        managed_by: "direct".into(),
+        changed_generation: 0,
+        pinned_revision: None,
+        cursor: None,
+        revision: 0,
+        evaluation: 0,
+        evaluation_run: None,
+        due_at_ms: Some(due),
+        paused_at_ms: None,
+        last_evaluated_at_ms: None,
+        last_result: None,
+        changed_at_ms: 0,
+    };
+    let mut store = open(&schema);
+    let mut tx = store.begin(Intent::Write).unwrap();
+    tx.apply(vec![
+        Mutation::InsertAutomation(row("first", 1)),
+        Mutation::InsertAutomation(row("second", 2)),
+        Mutation::InsertAutomation(row("third", 3)),
+    ])
+    .unwrap();
+    tx.commit().unwrap();
+    let names = |rows: Vec<AutomationRow>| rows.into_iter().map(|r| r.name).collect::<Vec<_>>();
+    let mut one = open(&schema);
+    let mut two = open(&schema);
+    let mut held = one.begin(Intent::Write).unwrap();
+    assert_eq!(names(held.load_due_automations(1).unwrap()), ["first"]);
+    let mut other = two.begin(Intent::Write).unwrap();
+    assert_eq!(
+        names(other.load_due_automations(10).unwrap()),
+        ["second", "third"]
+    );
+    drop(other);
+    // A read takes no lock and sees every due row.
+    let mut reader = open(&schema);
+    let mut snapshot = reader.begin(Intent::Read).unwrap();
+    assert_eq!(
+        names(snapshot.load_due_automations(10).unwrap()),
+        ["first", "second", "third"]
+    );
+    drop(snapshot);
+    drop(held);
+    let mut targeted = one.begin(Intent::Write).unwrap();
+    assert!(targeted.load_automation("second").unwrap().is_some());
+    let mut other = two.begin(Intent::Write).unwrap();
+    assert_eq!(
+        names(other.load_due_automations(10).unwrap()),
+        ["first", "third"]
+    );
 }
 
 /// Publication ordering under faults: no committed output names missing
@@ -426,7 +496,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
         Err(error @ StoreError::Format { .. }) => {
             assert!(error.to_string().contains(&missing), "{error}");
             assert!(
-                error.to_string().contains("execution format 215"),
+                error.to_string().contains("execution format 216"),
                 "{error}"
             );
         }

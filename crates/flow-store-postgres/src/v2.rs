@@ -23,7 +23,7 @@
 use flow_model::native_task::{Fence, InvocationId, valid_key};
 use flow_store_api::schema::{FORMAT, render_postgres};
 use flow_store_api::*;
-use flow_store_api::{retention, values};
+use flow_store_api::{automation, retention, values};
 use postgres::error::SqlState;
 use postgres::types::ToSql;
 use postgres::{Client, IsolationLevel, Row, Statement, Transaction};
@@ -105,15 +105,15 @@ queries! {
     // Only submissions insert invocations and each holds the key lock, so the
     // count in the same statement is current.
     SUBMIT_RUN = "SELECT r.run, r.revision, r.parameters, r.created_at_ms,
-        r.deadline_at_ms, r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow,
+        r.deadline_at_ms, r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow, r.context,
         (SELECT count(*) FROM @invocation c WHERE c.run = r.run)
         FROM @run r WHERE r.run = $1 /*lock*/ FOR UPDATE";
     RUN_EXCLUSIVE = "SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
-        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow
+        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow, r.context
         FROM @run r WHERE r.run = $1 /*lock*/ FOR UPDATE";
     INVOCATION_COUNT = "SELECT count(*) FROM @invocation WHERE run = $1";
     RUN = "SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
-        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow
+        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow, r.context
         FROM @run r WHERE r.run = $1 /*lock*/ FOR SHARE";
     // Lock 2 of a claim: exclusive only when the run has a budget, because
     // the budget counts rows of that run. `max_running` is immutable.
@@ -121,7 +121,7 @@ queries! {
             FOR SHARE),
         x AS (SELECT * FROM @run WHERE run = $1 AND max_running IS NOT NULL FOR UPDATE)
         SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
-            r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow
+            r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow, r.context
         FROM (SELECT * FROM s UNION ALL SELECT * FROM x) r";
     INVOCATION = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
@@ -273,13 +273,13 @@ queries! {
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.state = 'running' ORDER BY a.lease_until_ms, a.run, a.task LIMIT $1";
     RUNS = "SELECT run, revision, parameters, created_at_ms, deadline_at_ms, max_running,
-        tasks, sealed, cancel_requested_at_ms, flow FROM @run ORDER BY run LIMIT $1";
+        tasks, sealed, cancel_requested_at_ms, flow, context FROM @run ORDER BY run LIMIT $1";
     RUNS_AFTER = "SELECT run, revision, parameters, created_at_ms, deadline_at_ms, max_running,
-        tasks, sealed, cancel_requested_at_ms, flow FROM @run WHERE run > $2 ORDER BY run LIMIT $1";
+        tasks, sealed, cancel_requested_at_ms, flow, context FROM @run WHERE run > $2 ORDER BY run LIMIT $1";
     EVENTS = "SELECT run, task, epoch, kind, commit_id, at_ms FROM @event_outbox
         ORDER BY seq LIMIT $1";
     RUN_PLAIN = "SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
-        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow
+        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow, r.context
         FROM @run r WHERE r.run = $1";
     RUN_STATES = "SELECT state, count(*) FROM @invocation WHERE run = $1 GROUP BY state";
     SET_DEPLOYMENT = "UPDATE @deployment SET incarnation = $2, active = $3
@@ -290,8 +290,8 @@ queries! {
         ON CONFLICT (revision) DO NOTHING";
     PLAN_DOCUMENT = "SELECT document FROM @plan WHERE revision = $1";
     INSERT_RUN = "INSERT INTO @run (run, revision, parameters, created_at_ms, deadline_at_ms,
-        max_running, tasks, sealed, cancel_requested_at_ms, flow)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+        max_running, tasks, sealed, cancel_requested_at_ms, flow, context)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
     SEAL_RUN = "UPDATE @run SET sealed = true WHERE run = $1 AND NOT sealed";
     REQUEST_RUN_CANCEL = "UPDATE @run SET cancel_requested_at_ms = $2
         WHERE run = $1 AND cancel_requested_at_ms IS NULL";
@@ -1065,6 +1065,7 @@ fn run_row(row: &Row) -> StoreResult<RunRow> {
         sealed: get(row, 7)?,
         cancel_requested_at_ms: get(row, 8)?,
         flow: get(row, 9)?,
+        context: get(row, 10)?,
     })
 }
 
@@ -1308,7 +1309,7 @@ impl Tx for PostgresTx<'_> {
             self.query(Q::SUBMIT_KEY, &[&key])?;
         }
         let (run_row, submitted) = match self.query_opt(Q::SUBMIT_RUN, &[&run])? {
-            Some(row) => (Some(run_row(&row)?), get(&row, 10)?),
+            Some(row) => (Some(run_row(&row)?), get(&row, 11)?),
             None => {
                 let row = self.query_opt(Q::INVOCATION_COUNT, &[&run])?;
                 (None, get(&row.ok_or_else(|| corrupt("count"))?, 0)?)
@@ -2278,6 +2279,86 @@ impl Tx for PostgresTx<'_> {
         self.retention(|session| values::flow_revisions(session, flow, limit))
     }
 
+    fn load_automation(&mut self, name: &str) -> StoreResult<Option<AutomationRow>> {
+        let lock = self.intent == Intent::Write;
+        self.retention(|session| automation::automation(session, name, lock))
+    }
+
+    fn load_due_automations(&mut self, limit: u32) -> StoreResult<Vec<AutomationRow>> {
+        let lock = self.intent == Intent::Write;
+        self.retention(|session| automation::due(session, limit, lock))
+    }
+
+    fn load_automations(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRow>> {
+        self.retention(|session| automation::automations(session, after, limit))
+    }
+
+    fn load_pending_requests(&mut self, limit: u32) -> StoreResult<Vec<AutomationRequestRow>> {
+        self.retention(|session| automation::pending(session, limit))
+    }
+
+    fn load_request(
+        &mut self,
+        automation: &str,
+        key: &str,
+    ) -> StoreResult<Option<AutomationRequestRow>> {
+        let lock = self.intent == Intent::Write;
+        self.retention(|session| automation::request(session, automation, key, lock))
+    }
+
+    fn load_open_requests(
+        &mut self,
+        automation: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRequestRow>> {
+        let lock = self.intent == Intent::Write;
+        self.retention(|session| automation::open(session, automation, limit, lock))
+    }
+
+    fn load_requests(
+        &mut self,
+        automation: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRequestRow>> {
+        self.retention(|session| automation::requests(session, automation, after, limit))
+    }
+
+    fn load_evaluations(
+        &mut self,
+        automation: &str,
+        after: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationEvaluationRow>> {
+        self.retention(|session| automation::evaluations(session, automation, after, limit))
+    }
+
+    fn load_members(
+        &mut self,
+        automation: &str,
+        after: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationMemberRow>> {
+        self.retention(|session| automation::members(session, automation, after, limit))
+    }
+
+    fn load_finished_runs(
+        &mut self,
+        flow: &str,
+        automation: &str,
+        created_from_ms: i64,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<FinishedRun>> {
+        self.retention(|session| {
+            automation::finished_runs(session, flow, automation, created_from_ms, after, limit)
+        })
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return Err(StoreError::Conflict("apply in a read transaction".into()));
@@ -2488,6 +2569,7 @@ impl PostgresTx<'_> {
                     &row.sealed,
                     &row.cancel_requested_at_ms,
                     &row.flow,
+                    &row.context,
                 ],
             ),
             Mutation::SealRun { run } => self.one("run missing or sealed", Q::SEAL_RUN, &[&run]),
@@ -3025,6 +3107,48 @@ impl PostgresTx<'_> {
             }
             Mutation::DeletePlan { revision } => {
                 self.retention(|session| values::delete_plan(session, &revision))
+            }
+            Mutation::InsertAutomation(row) => {
+                self.retention(|session| automation::insert_automation(session, &row))
+            }
+            Mutation::UpdateAutomation {
+                expect_revision,
+                expect_evaluation,
+                row,
+            } => self.retention(|session| {
+                automation::update_automation(session, expect_revision, expect_evaluation, &row)
+            }),
+            Mutation::DeleteAutomation { name } => {
+                self.retention(|session| automation::delete_automation(session, &name))
+            }
+            Mutation::InsertRequest(row) => {
+                self.retention(|session| automation::insert_request(session, &row))
+            }
+            Mutation::UpdateRequest {
+                automation,
+                key,
+                expect_state,
+                set,
+            } => self.retention(|session| {
+                automation::update_request(session, &automation, &key, expect_state, &set)
+            }),
+            Mutation::DeleteRequest { automation, key } => {
+                self.retention(|session| automation::delete_request(session, &automation, &key))
+            }
+            Mutation::InsertEvaluation(row) => {
+                self.retention(|session| automation::insert_evaluation(session, &row))
+            }
+            Mutation::DeleteEvaluation {
+                automation,
+                evaluation,
+            } => self.retention(|session| {
+                automation::delete_evaluation(session, &automation, evaluation)
+            }),
+            Mutation::InsertMember(row) => {
+                self.retention(|session| automation::insert_member(session, &row))
+            }
+            Mutation::DeleteMembers { automation, limit } => {
+                self.retention(|session| automation::delete_members(session, &automation, limit))
             }
         }
     }

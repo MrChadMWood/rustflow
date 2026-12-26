@@ -7,7 +7,9 @@
 //! invocation has an accepted success, its own or the bound one of a linked
 //! run, whose outputs are intact (an external value is verified in its
 //! artifact store through the engine's `ArtifactCheck`); each running invocation has its running
-//! attempt; each linked run's parent exists. Activation revalidates in its
+//! attempt; each linked run's parent exists; each dispatched automation
+//! request names a run that exists or its tombstone, and each sensor's
+//! latest evaluator run exists. Activation revalidates in its
 //! own write transaction, refuses while an unsettled invocation carries an
 //! absolute deadline (a restore never renews a cutoff on another clock), then
 //! records a fresh incarnation that was never recorded before and settles
@@ -103,6 +105,47 @@ fn scan<T: Tx + ?Sized>(
         let Some(last) = holds.last() else { break };
         after_hold = Some((last.run.clone(), last.task.clone(), last.epoch));
         report.open_holds += holds.len() as u64;
+    }
+    scan_automation(tx, report)
+}
+
+/// Automation's references (format 216): a `dispatched` request names a
+/// run that exists or its tombstone; a sensor's latest evaluator run exists.
+fn scan_automation<T: Tx + ?Sized>(tx: &mut T, report: &mut RestoreReport) -> StoreResult<()> {
+    let mut after: Option<String> = None;
+    loop {
+        let automations = tx.load_automations(after.as_deref(), PAGE)?;
+        let Some(last) = automations.last() else {
+            break;
+        };
+        after = Some(last.name.clone());
+        for automation in automations {
+            if let Some(run) = &automation.evaluation_run
+                && tx.load_run_summary(run)?.is_none()
+            {
+                report.problems.push(format!(
+                    "automation {}: evaluator run {run} missing",
+                    automation.name
+                ));
+            }
+            let mut after_key: Option<String> = None;
+            loop {
+                let requests = tx.load_requests(&automation.name, after_key.as_deref(), PAGE)?;
+                let Some(last) = requests.last() else { break };
+                after_key = Some(last.key.clone());
+                for request in requests {
+                    let Some(run) = request.run.as_ref() else {
+                        continue;
+                    };
+                    if tx.load_run_summary(run)?.is_none() && tx.load_tombstone(run)?.is_none() {
+                        report.problems.push(format!(
+                            "automation {} request {}: run {run} missing",
+                            automation.name, request.key
+                        ));
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

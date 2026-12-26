@@ -9,7 +9,7 @@
 use flow_model::native_task::{Fence, InvocationId, valid_key};
 use flow_store_api::schema::{FORMAT, SQLITE_APPLICATION_ID, render_sqlite};
 use flow_store_api::*;
-use flow_store_api::{retention, values};
+use flow_store_api::{automation, retention, values};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
@@ -361,7 +361,7 @@ const ATTEMPT: &str = "id, run, task, epoch, worker_incarnation, deployment_inca
     placement";
 const RUN: &str =
     "run, revision, parameters, created_at_ms, deadline_at_ms, max_running, tasks, sealed,
-    cancel_requested_at_ms, flow";
+    cancel_requested_at_ms, flow, context";
 
 /// Claim discovery: the first claimable invocation of a sealed run after the
 /// cursor `(?1, ?2, ?3)` in the queues of JSON array `?4` (`[]` is every queue).
@@ -522,6 +522,7 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunRow> {
         sealed: row.get(7)?,
         cancel_requested_at_ms: row.get(8)?,
         flow: row.get(9)?,
+        context: row.get(10)?,
     })
 }
 
@@ -1849,6 +1850,89 @@ impl Tx for SqliteTx<'_> {
         values::flow_revisions(&mut self.session(), flow, limit)
     }
 
+    // The writer lock of `BEGIN IMMEDIATE` is every row lock automation's
+    // loads name.
+    fn load_automation(&mut self, name: &str) -> StoreResult<Option<AutomationRow>> {
+        automation::automation(&mut self.session(), name, false)
+    }
+
+    fn load_due_automations(&mut self, limit: u32) -> StoreResult<Vec<AutomationRow>> {
+        automation::due(&mut self.session(), limit, false)
+    }
+
+    fn load_automations(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRow>> {
+        automation::automations(&mut self.session(), after, limit)
+    }
+
+    fn load_pending_requests(&mut self, limit: u32) -> StoreResult<Vec<AutomationRequestRow>> {
+        automation::pending(&mut self.session(), limit)
+    }
+
+    fn load_request(
+        &mut self,
+        automation: &str,
+        key: &str,
+    ) -> StoreResult<Option<AutomationRequestRow>> {
+        automation::request(&mut self.session(), automation, key, false)
+    }
+
+    fn load_open_requests(
+        &mut self,
+        automation: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRequestRow>> {
+        automation::open(&mut self.session(), automation, limit, false)
+    }
+
+    fn load_requests(
+        &mut self,
+        automation: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRequestRow>> {
+        automation::requests(&mut self.session(), automation, after, limit)
+    }
+
+    fn load_evaluations(
+        &mut self,
+        automation: &str,
+        after: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationEvaluationRow>> {
+        automation::evaluations(&mut self.session(), automation, after, limit)
+    }
+
+    fn load_members(
+        &mut self,
+        automation: &str,
+        after: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationMemberRow>> {
+        automation::members(&mut self.session(), automation, after, limit)
+    }
+
+    fn load_finished_runs(
+        &mut self,
+        flow: &str,
+        automation: &str,
+        created_from_ms: i64,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<FinishedRun>> {
+        automation::finished_runs(
+            &mut self.session(),
+            flow,
+            automation,
+            created_from_ms,
+            after,
+            limit,
+        )
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return Err(StoreError::Conflict("apply in a read transaction".into()));
@@ -1917,7 +2001,9 @@ impl SqliteTx<'_> {
             }
             Mutation::InsertRun(row) => self.one(
                 "run",
-                &format!("INSERT INTO run ({RUN}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
+                &format!(
+                    "INSERT INTO run ({RUN}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+                ),
                 params![
                     row.run,
                     row.revision,
@@ -1928,7 +2014,8 @@ impl SqliteTx<'_> {
                     row.tasks,
                     row.sealed,
                     row.cancel_requested_at_ms,
-                    row.flow
+                    row.flow,
+                    row.context
                 ],
             ),
             Mutation::SealRun { run } => self.one(
@@ -2572,6 +2659,49 @@ impl SqliteTx<'_> {
             }
             Mutation::DeletePlan { revision } => {
                 values::delete_plan(&mut self.session(), &revision)
+            }
+            Mutation::InsertAutomation(row) => {
+                automation::insert_automation(&mut self.session(), &row)
+            }
+            Mutation::UpdateAutomation {
+                expect_revision,
+                expect_evaluation,
+                row,
+            } => automation::update_automation(
+                &mut self.session(),
+                expect_revision,
+                expect_evaluation,
+                &row,
+            ),
+            Mutation::DeleteAutomation { name } => {
+                automation::delete_automation(&mut self.session(), &name)
+            }
+            Mutation::InsertRequest(row) => automation::insert_request(&mut self.session(), &row),
+            Mutation::UpdateRequest {
+                automation,
+                key,
+                expect_state,
+                set,
+            } => automation::update_request(
+                &mut self.session(),
+                &automation,
+                &key,
+                expect_state,
+                &set,
+            ),
+            Mutation::DeleteRequest { automation, key } => {
+                automation::delete_request(&mut self.session(), &automation, &key)
+            }
+            Mutation::InsertEvaluation(row) => {
+                automation::insert_evaluation(&mut self.session(), &row)
+            }
+            Mutation::DeleteEvaluation {
+                automation,
+                evaluation,
+            } => automation::delete_evaluation(&mut self.session(), &automation, evaluation),
+            Mutation::InsertMember(row) => automation::insert_member(&mut self.session(), &row),
+            Mutation::DeleteMembers { automation, limit } => {
+                automation::delete_members(&mut self.session(), &automation, limit)
             }
         }
     }

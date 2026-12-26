@@ -812,6 +812,7 @@ pub(crate) fn run_row(row: Vec<Cell>) -> StoreResult<RunRow> {
         sealed: c.bool()?,
         cancel_requested_at_ms: c.opt_int()?,
         flow: c.opt_text()?,
+        context: c.opt_text()?,
     })
 }
 
