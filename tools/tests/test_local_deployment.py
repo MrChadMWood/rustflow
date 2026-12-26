@@ -202,6 +202,77 @@ class SqliteProfile(unittest.TestCase):
                                        "--backend", "team")[0], 2)
         self.assertIn("ROLES_IGNORED", err.getvalue())
 
+    def run_target(self, project, *args):
+        """`flow run --target` in `project`: its exit code, JSON lines and stderr."""
+        stdout = self.directory / "stdout"
+        err = io.StringIO()
+        with (stdout.open("w+") as out, patch("sys.stdout", out),
+              contextlib.redirect_stderr(err)):
+            saved = os.dup(1)
+            os.dup2(out.fileno(), 1)
+            try:
+                code = _local_cli.main(["run", "--target", "lite", "--project", str(project),
+                                        *args])
+            finally:
+                os.dup2(saved, 1)
+                os.close(saved)
+        lines = [json.loads(line) for line in stdout.read_text().splitlines()
+                 if line.startswith("{")]
+        return code, lines, err.getvalue()
+
+    def test_run_target_refuses_a_project_the_target_has_not_applied(self):
+        project = self.directory / "project"
+        (project / "flows").mkdir(parents=True)
+        config = project / "rflow_project.yml"
+        config.write_text("version: 1\nname: team\ntargets:\n  lite:\n"
+                          "    backend: {sqlite: lite.db}\n")
+        (project / "flows" / "daily.py").write_text(_DAG, encoding="utf-8")
+        database = project / "lite.db"
+        # A SQLite target that does not exist yet stays absent.
+        code, lines, err = self.run_target(project, "daily")
+        self.assertEqual((code, lines), (2, []))
+        self.assertIn("PROJECT_NOT_APPLIED", err)
+        self.assertIn("flow project plan --target lite --out plan.json", err)
+        self.assertIn("flow run --target lite daily --apply", err)
+        self.assertFalse(database.exists())
+        # Initialized but never applied, with and without FLOW.
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.flow("deploy", "init", "--target", "lite", "--project",
+                                       str(project))[0], 0)
+        before = database.read_bytes()
+        for args in (("daily",), ()):
+            code, lines, err = self.run_target(project, *args)
+            self.assertEqual((code, lines), (2, []))
+            self.assertIn("has never applied this project", err)
+        self.assertEqual(database.read_bytes(), before)
+        # --apply applies, says what, then runs.
+        code, lines, err = self.run_target(project, "daily", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertIn("applied create flow daily", err)
+        self.assertIn("applied project generation 1 to target lite", err)
+        self.assertEqual(lines[0]["action"], "started")
+        # Applied: a run needs no flag, and --apply applies nothing.
+        code, lines, err = self.run_target(project, "daily", "--apply")
+        self.assertEqual((code, "applied" in err), (0, False), err)
+        # Changed since: refused, naming what changed.
+        config.write_text(config.read_text() + "flows:\n  settings:\n    daily:\n"
+                          "      max-active-runs: 2\n")
+        before = database.read_bytes()
+        code, lines, err = self.run_target(project, "daily")
+        self.assertEqual((code, lines), (2, []))
+        self.assertIn("applied project generation 1, and the project changed since "
+                      "(update flow daily)", err)
+        self.assertEqual(database.read_bytes(), before)
+        # --apply never retires a flow.
+        config.write_text("version: 1\nname: team\ntargets:\n  lite:\n"
+                          "    backend: {sqlite: lite.db}\nflows: {on-missing: retire}\n")
+        (project / "flows" / "other.py").write_text(_DAG, encoding="utf-8")
+        self.assertEqual(self.run_target(project, "other", "--apply")[0], 0)
+        (project / "flows" / "daily.py").unlink()
+        code, lines, err = self.run_target(project, "other", "--apply")
+        self.assertEqual((code, lines), (2, []))
+        self.assertIn("the plan retires flow daily", err)
+
     def test_policy_explain_inspect_and_domains(self):
         self.assertEqual(self.flow("deploy", "init", "--backend", "team")[0], 0)
         source = self.directory / "eligible.py"

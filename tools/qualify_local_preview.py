@@ -718,6 +718,11 @@ _JOURNEY_GROUPS = (
             # refuse new ones, and a hand-published policy is drifted.
             journey("project_prune"),
             postgres("project_prune"),
+            # A run refuses a project its target has not applied
+            # (PROJECT_NOT_APPLIED) and `flow run --target --apply` applies
+            # it first, on SQLite and socket-only PostgreSQL.
+            journey("run_applied"),
+            postgres("run_applied"),
             # Run retention applied by a project on SQLite and socket-only
             # PostgreSQL: keep-last, guards, interrupted removal, tombstones,
             # RUN_EXPIRED and the schema's guarded deletes.

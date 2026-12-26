@@ -205,12 +205,14 @@ not settings that are applied to a backend.
 | `backend` | mapping | `null` | `{sqlite: PATH}`, `{postgres: {url, schema, password}}` or `{profile: NAME}`; required |
 | `artifacts` | mapping | `null` | `{local: PATH}` or `{s3: {bucket, prefix, region, endpoint, credentials}}` |
 | `namespace` | name | `derived` | the deployment namespace; derived from `name` |
-| `auto-apply` | true or false | `derived` | apply before a local run; derived: on for SQLite, off otherwise |
 | `auto-maintenance` | true or false | `derived` | workers run the maintenance that deletes on their own; derived: off for SQLite, on for PostgreSQL |
 | `roles` | true or false | `false` | keep the deployment's `<prefix>_read` and `<prefix>_runtime` group roles; PostgreSQL only |
 | `role-prefix` | lower-case identifier | `derived` | the group roles' name prefix; derived: the PostgreSQL schema |
 
-`auto-apply: true` is refused for PostgreSQL.
+No target applies the project on its own: `flow run --target T` refuses a
+target that has not applied the project as it is (`PROJECT_NOT_APPLIED`)
+until `flow project apply` does, or until a run passes `--apply`. See
+[Lay out a project](../runbooks/projects.md#runs-need-an-applied-project).
 
 `auto-maintenance` decides whether the deployment's workers run, on their
 own, the maintenance that deletes: `workers.reap`, `retention.runs`,

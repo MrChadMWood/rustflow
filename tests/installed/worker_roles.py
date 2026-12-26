@@ -20,9 +20,10 @@ on a SQLite profile, or (``--postgres``) a disposable socket-only PostgreSQL
    ``bounded`` (SQLite);
 5. command-line flags narrow a worker profile and never widen it: a wider
    role or bound is refused and nothing is written (SQLite);
-6. ``flow run --target T FLOW --run-id R`` initializes the target, runs the
-   flow and does due maintenance; run again, and ``flow run --target T``
-   with no flow, it writes no rows: the deployment's full dump is unchanged.
+6. ``flow run --target T FLOW --run-id R --apply`` initializes the target,
+   applies the project, runs the flow and does due maintenance; run again
+   (without ``--apply``), and ``flow run --target T`` with no flow, it
+   writes no rows: the deployment's full dump is unchanged.
 
 The worker profile normally comes from the project (``--profile-name``);
 the test-only ``--profile-document FILE`` stands in for it here.
@@ -266,7 +267,9 @@ def run_target(case):
     if not case.postgres:
         # The first scheduled job initializes the SQLite target.
         (project / ".rflow").mkdir()
-    lines = scheduled("first run --target", "orders", "--run-id", "nightly")
+    # It also applies the project, which a run otherwise refuses
+    # (PROJECT_NOT_APPLIED).
+    lines = scheduled("first run --target", "orders", "--run-id", "nightly", "--apply")
     submitted = next(line for line in lines if "action" in line)
     exited = next(line for line in lines if line.get("event") == "exited")
     # PostgreSQL workers do the maintenance that deletes on their own; a

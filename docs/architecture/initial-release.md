@@ -273,6 +273,12 @@ any worker whose role allows it, in bounded batches. It is not a second
 scheduler and needs no resident process. Maintenance a user writes remains an
 ordinary task. Workers hold every role by default.
 
+User decision of 25 December 2026: a run never applies the project file on its
+own, on any backend. A run on a target that has not applied the project as it
+is fails and names the apply to perform first; an opt-in flag on the run
+applies it as part of the run, with every check of an apply, and never prunes
+or takes ownership.
+
 ## Development control
 
 The maintained `contracts/work-items.json` and `contracts/acceptance.json` name

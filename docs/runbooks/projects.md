@@ -220,6 +220,51 @@ A plan applied after another apply landed is refused as stale, so two merges
 never overwrite each other silently. Keep the plan file as a build artifact:
 it is the exact record of what was applied.
 
+### Runs need an applied project
+
+`flow run --target T [FLOW]` runs only on a target that applied the project
+as it is now. Before it writes anything it plans the project against the
+target, as `flow project plan` does, and if the plan has a change it stops
+with exit 2:
+
+```text
+$ flow run --target dev etl.orders
+flow: PROJECT_NOT_APPLIED: target dev applied project generation 3, and the project changed since (update flow etl.orders); apply it first (`flow project plan --target dev --out plan.json`, then `flow project apply plan.json`), or apply it as part of this run with `flow run --target dev etl.orders --apply`; nothing was written
+```
+
+A target that never applied the project, including a SQLite file that does
+not exist yet, is refused the same way. A change is anything the plan would
+create, update, adopt, reactivate or retire: an edited flow file, an edited
+setting such as `max-active-runs`, a new flow. A routing policy published
+over the project's own with `flow policy publish --override-project` is a
+deliberate override, not a pending change; the next apply restores it.
+
+During local development, apply and run in one command with `--apply`:
+
+```sh
+flow run --target dev etl.orders --apply
+```
+
+```text
+flow: applied update flow etl.orders
+flow: applied project generation 4 to target dev (1 changes)
+{"action":"started",...}
+```
+
+`--apply` applies the plan exactly as `flow project apply` would, with the
+same refusals (`RESOURCE_OWNED_ELSEWHERE`, `FLOW_PROTECTED`,
+`PROJECT_PLAN_STALE`), prints each applied change on stderr, and initializes
+a SQLite target that does not exist yet. With nothing pending it applies
+nothing. It never retires a flow and never takes ownership: a plan that
+retires a flow is refused with `PROJECT_NOT_APPLIED`, and `--prune` and
+`--take-ownership` exist only on `flow project plan`. In production, apply
+from CI as above and schedule `flow run --target prod FLOW` without
+`--apply`, so that a run never applies a file nobody reviewed.
+
+A run of a file, `flow run tasks.py`, names no target and does not read the
+project file. `flow worker` and `flow deploy submit` take a backend profile,
+not a target, and read only what the deployment applied.
+
 ## Retire a flow
 
 Delete the flow's file, then plan with `--prune`:

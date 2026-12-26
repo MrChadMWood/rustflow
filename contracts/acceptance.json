@@ -4467,7 +4467,7 @@
       "family": "PROJECT",
       "source_case_id": "PC04-9",
       "title": "Skip at the active-run limit",
-      "expected_result": "With max-active-runs 1 and on-limit skip and one active run, flow run --target T FLOW prints RUN_LIMIT_REACHED, exits 3 and writes nothing; a limit the target has not applied is refused with RUN_LIMIT_NOT_APPLIED",
+      "expected_result": "With max-active-runs 1 and on-limit skip and one active run, flow run --target T FLOW prints RUN_LIMIT_REACHED, exits 3 and writes nothing; a limit the target has not applied is refused with PROJECT_NOT_APPLIED",
       "source": {
         "path": "docs/architecture/project-configuration.md",
         "heading": "Acceptance cases",
@@ -4479,7 +4479,7 @@
       "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/run_concurrency.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/run_concurrency.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "The installed journey through the installed flow, on a SQLite deployment and a socket-only PostgreSQL 16.4 deployment that a project target names, with flows free (no limit), guarded (max-active-runs 1, on-limit skip) and serial (max-active-runs 1, on-limit defaulted to wait): before project apply, run --target guarded is refused with RUN_LIMIT_NOT_APPLIED and the full deployment dump is unchanged; after apply, with run held submitted by deploy submit --flow guarded, deploy submit --flow guarded of another run and run --target guarded exit 3 with RUN_LIMIT_REACHED and a skipped reply, the dump unchanged; replaying held answers replayed; once held finished, run --target guarded starts and finishes a run. The engine conformance case a_skip_limit_refuses_a_new_run_and_writes_nothing covers submit_as and submit_flow refusal, replay at the limit, plain submissions outside the flow and a cancelled run no longer counting.",
+        "covers": "The installed journey through the installed flow, on a SQLite deployment and a socket-only PostgreSQL 16.4 deployment that a project target names, with flows free (no limit), guarded (max-active-runs 1, on-limit skip) and serial (max-active-runs 1, on-limit defaulted to wait): before project apply, run --target guarded is refused with PROJECT_NOT_APPLIED (the unapplied limit is a pending update of flow guarded, PC-15) and the full deployment dump is unchanged; after apply, with run held submitted by deploy submit --flow guarded, deploy submit --flow guarded of another run and run --target guarded exit 3 with RUN_LIMIT_REACHED and a skipped reply, the dump unchanged; replaying held answers replayed; once held finished, run --target guarded starts and finishes a run. The engine conformance case a_skip_limit_refuses_a_new_run_and_writes_nothing covers submit_as and submit_flow refusal, replay at the limit, plain submissions outside the flow and a cancelled run no longer counting.",
         "limitations": "Exit 3 is the documented status of a skip; the scheduler, not RustFlow, decides what to do with it. The skip check counts runs that record their flow (run.flow), so runs submitted without --flow or --target do not count.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
@@ -6396,6 +6396,138 @@
         "covers": "The engine conformance cases history_export_is_due_only_with_a_destination_and_claimed_by_a_history_worker_that_may_write_it and run_retention_keeps_a_run_whose_history_is_not_archived_while_history_is_exported on the memory store, SQLite and PostgreSQL; the reader conformance case history_run_batches_archive_finished_runs_and_their_tombstones_name_the_batch on SQLite and PostgreSQL: outcome batches are exported first, only finished runs with every outcome acknowledged are reserved, an open batch resumes, its manifests carry the reserved digests, acknowledgement is idempotent for the same pin and refuses another pin and an unknown batch, retention removes both runs, each tombstone names the batch, Engine::history_archive answers the destination and pin, and the history_run rows go with their runs while the history_run_batch row stays.",
         "limitations": "The history destination is one local directory; an s3:// destination is not offered. Only finished runs whose accepted outcomes are all in acknowledged outcome batches are archived; a run batch file holds the run's manifest (each task's final state and accepted outcomes with their outcome batch), not its values, events or attempts. The archive is never compacted or pruned by this job, and an operator who removes a run batch file loses that run's archived answer (HISTORY_BATCH_UNAVAILABLE). The crash hook stops the command form; the worker's step runs the same exporter. A store of format 212 or 213 is refused; there is no upgrade path.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython, Docker with the cached postgres:16.4 image for the --postgres journey; for the conformance cases, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC15-1",
+      "family": "PROJECT",
+      "source_case_id": "PC15-1",
+      "title": "Never applied",
+      "expected_result": "flow run --target T FLOW and flow run --target T on a target that never applied the project are refused with PROJECT_NOT_APPLIED, exit 2, naming flow project plan --target T --out plan.json, flow project apply plan.json and --apply; the deployment dump is unchanged, and a SQLite target that does not exist is not created",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC15-1 never applied"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/run_applied.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/run_applied.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=. python3 -m unittest tools.tests.test_local_deployment",
+        "covers": "The installed journey through the installed flow, on a project with flows daily and hourly whose target shared is a SQLite deployment or a socket-only PostgreSQL 16.4 deployment, and a second target fresh, a SQLite file that does not exist: before fresh exists, run --target fresh daily exits 2 with PROJECT_NOT_APPLIED, names flow deploy init --target fresh and creates no file; after deploy init --target shared, run --target shared daily and run --target shared (no flow) exit 2 with PROJECT_NOT_APPLIED, has never applied this project, the plan and apply commands and the same command with --apply, print no reply, and the full deployment dump (SQLite iterdump or pg_dump --data-only) is unchanged. The unit test test_run_target_refuses_a_project_the_target_has_not_applied repeats this against the debug engine, comparing the database file bytes.",
+        "limitations": "The check is in the Python command before any native write; it is a plan against one read snapshot, so an apply that lands between the check and the submission is not detected by the submission.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC15-2",
+      "family": "PROJECT",
+      "source_case_id": "PC15-2",
+      "title": "Changed since the apply",
+      "expected_result": "After an apply, editing a flow file or a setting makes the next flow run --target T FLOW refuse with PROJECT_NOT_APPLIED, naming the applied generation and the changed entry (update flow FLOW, update retention_policy runs); the dump is unchanged",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC15-2 changed since"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/run_applied.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/run_applied.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=. python3 -m unittest tools.tests.test_local_deployment",
+        "covers": "The installed journey through the installed flow, on a project with flows daily and hourly whose target shared is a SQLite deployment or a socket-only PostgreSQL 16.4 deployment, and a second target fresh, a SQLite file that does not exist: after flow project plan and flow project apply (generation 1) run --target shared daily starts a run that succeeds; after daily.py's return value is edited the run exits 2 with applied project generation 1, and the project changed since (update flow daily), and after retention.runs.keep-last is set instead it names update retention_policy runs; the dump is unchanged each time. The unit test also covers an edited max-active-runs (update flow daily).",
+        "limitations": "Only plan actions count: warnings such as FLOW_MISSING, NAMESPACE_DIFFERS or ROLES_MISSING do not refuse a run.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC15-3",
+      "family": "PROJECT",
+      "source_case_id": "PC15-3",
+      "title": "Apply as part of the run",
+      "expected_result": "flow run --target T FLOW --apply applies the pending plan, names each applied entry and the new generation (which flow project status reports), then runs the flow; with nothing pending it applies nothing; on a SQLite target that does not exist it initializes, applies and runs in one command",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC15-3 apply as part of the run"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/run_applied.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/run_applied.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=. python3 -m unittest tools.tests.test_local_deployment",
+        "covers": "The installed journey through the installed flow, on a project with flows daily and hourly whose target shared is a SQLite deployment or a socket-only PostgreSQL 16.4 deployment, and a second target fresh, a SQLite file that does not exist: with daily.py and retention.runs edited, run --target shared daily --apply prints applied update flow daily, applied update retention_policy runs and applied project generation 2 to target shared (2 changes) on stderr, starts a run that succeeds, and project status reports generation 2; a second --apply prints nothing applied and the generation stays 2; run --target fresh daily --apply creates fresh.db, prints applied project generation 1 to target fresh, its run succeeds and project status --target fresh reports generation 1.",
+        "limitations": "The applied changes are printed on stderr; stdout keeps the submission reply and worker events.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC15-4",
+      "family": "PROJECT",
+      "source_case_id": "PC15-4",
+      "title": "No implied prune or ownership",
+      "expected_result": "--apply refuses a plan that retires a flow (flows.on-missing: retire) with PROJECT_NOT_APPLIED, a protected flow with FLOW_PROTECTED, and another project's flow with RESOURCE_OWNED_ELSEWHERE; the dump is unchanged each time",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC15-4 no implied prune or ownership"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/run_applied.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/run_applied.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=. python3 -m unittest tools.tests.test_local_deployment",
+        "covers": "The installed journey through the installed flow, on a project with flows daily and hourly whose target shared is a SQLite deployment or a socket-only PostgreSQL 16.4 deployment, and a second target fresh, a SQLite file that does not exist: with flows.on-missing: retire and hourly.py deleted, run --target shared daily --apply exits 2 with PROJECT_NOT_APPLIED and the plan retires flow hourly; after protect: true is applied for hourly (by --apply) and hourly.py is deleted again, run --target shared daily with and without --apply exits 2 with FLOW_PROTECTED; a second project other that declares daily on the same deployment gets RESOURCE_OWNED_ELSEWHERE from run --target shared daily --apply; the dump is unchanged each time.",
+        "limitations": "Retiring and adopting another project's rows stay explicit: flow project plan --prune or --take-ownership, then flow project apply.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC15-5",
+      "family": "PROJECT",
+      "source_case_id": "PC15-5",
+      "title": "Drift is not pending",
+      "expected_result": "After flow policy publish --override-project over the project's policy, flow run --target T FLOW runs",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC15-5 drift is not pending"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/run_applied.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/run_applied.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=. python3 -m unittest tools.tests.test_local_deployment",
+        "covers": "The installed journey through the installed flow, on a project with flows daily and hourly whose target shared is a SQLite deployment or a socket-only PostgreSQL 16.4 deployment, and a second target fresh, a SQLite file that does not exist: after flow policy publish --override-project of a hand policy over the applied project's routing policy (the next plan shows it drifted), run --target shared daily starts a run that succeeds.",
+        "limitations": "A drifted policy is restored by the next apply, including one made by --apply for another pending change.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC15-6",
+      "family": "PROJECT",
+      "source_case_id": "PC15-6",
+      "title": "File runs are not governed",
+      "expected_result": "flow run tasks.py in the project directory runs while the target has not applied the project",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC15-6 file runs ungoverned"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/run_applied.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/run_applied.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=. python3 -m unittest tools.tests.test_local_deployment",
+        "covers": "The installed journey through the installed flow, on a project with flows daily and hourly whose target shared is a SQLite deployment or a socket-only PostgreSQL 16.4 deployment, and a second target fresh, a SQLite file that does not exist: with daily.py edited after the last apply (run --target shared daily is refused with PROJECT_NOT_APPLIED), flow run flows/daily.py in the project directory exits 0.",
+        "limitations": "flow worker and flow deploy submit take a backend profile, not a target, and are not exercised here.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
       }
     },
     {

@@ -119,7 +119,6 @@ TARGET_FIELDS = (
     ("backend", "sqlite|postgres|profile", None, "`{sqlite: PATH}`, `{postgres: {url, schema, password}}` or `{profile: NAME}`; required"),
     ("artifacts", "local|s3", None, "`{local: PATH}` or `{s3: {bucket, prefix, region, endpoint, credentials}}`"),
     ("namespace", "name", "derived", "the deployment namespace; derived from `name`"),
-    ("auto-apply", "bool", "derived", "apply before a local run; derived: on for SQLite, off otherwise"),
     ("auto-maintenance", "bool", "derived", "workers run the maintenance that deletes on their own; derived: off for SQLite, on for PostgreSQL"),
     ("roles", "bool", False, "keep the deployment's `<prefix>_read` and `<prefix>_runtime` group roles; PostgreSQL only"),
     ("role-prefix", "role prefix", "derived", "the group roles' name prefix; derived: the PostgreSQL schema"),
@@ -622,13 +621,6 @@ def _targets(document, name_leaf, warnings):
             resolved["namespace"] = _explicit_value(fields["namespace"][0], f"{path}.namespace", "name")
         else:
             resolved["namespace"] = _leaf(name_leaf["value"], "derived", name_leaf["source"])
-        if "auto-apply" in fields:
-            child = fields["auto-apply"][0]
-            resolved["auto-apply"] = _explicit_value(child, f"{path}.auto-apply", "bool")
-            if kind == "postgres" and child.value:
-                _fail(child, f"{path}.auto-apply is always off for PostgreSQL")
-        else:
-            resolved["auto-apply"] = _leaf(kind == "sqlite", "derived", backend_node.where)
         if "auto-maintenance" in fields:
             resolved["auto-maintenance"] = _explicit_value(
                 fields["auto-maintenance"][0], f"{path}.auto-maintenance", "bool")

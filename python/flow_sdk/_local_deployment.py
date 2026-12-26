@@ -9,7 +9,9 @@ reads and validates the profile; this module only compiles plans for
 it (a second signal stops it).
 
 ``flow run --target T [FLOW]`` is the single scheduled-job command: it reads
-the project's target, starts a new run of FLOW (unless the flow's applied
+the project's target, refuses it with ``PROJECT_NOT_APPLIED`` unless the
+target applied the project as it is (``--apply`` applies it first), starts a
+new run of FLOW (unless the flow's applied
 ``max-active-runs`` with ``on-limit: skip`` refuses it: exit 3, nothing
 written), then runs one ``flow worker --once`` that works on every
 unfinished run, does due maintenance its roles allow within its bounds, and
@@ -47,7 +49,7 @@ _USAGE = """usage:
               [--exclude-task T]... [--exclude-group G]...
               [--role R]... [--max-wall DURATION] [--max-items N]
               [--profile-name P] [--no-maintenance] [--once]
-  flow run --target T [FLOW] [--run-id RUN] [--project DIR]
+  flow run --target T [FLOW] [--run-id RUN] [--project DIR] [--apply]
            [worker options]
   flow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]
@@ -88,7 +90,8 @@ commands:
   deploy cancel         cancel run RUN, or only its task TASK (exit 1: no such run)
   worker                register a worker and run tasks until it is drained
                         (SIGTERM or SIGINT drains; a second signal stops it)
-  run --target          the single scheduled-job command: start a new run of
+  run --target          the single scheduled-job command: check that the
+                        target applied the project, start a new run of
                         FLOW, then run one worker that works on every
                         unfinished run, does due maintenance and exits once
                         nothing it may do is left
@@ -168,8 +171,7 @@ current directory (or --project DIR). With FLOW, each invocation starts a new
 run of the flow under a generated run id, also while other runs of it are
 unfinished; with --run-id RUN, that run is submitted, or replayed with
 nothing written. Without FLOW, repeated on a deployment with nothing left to
-do, it writes nothing. A SQLite target that does not exist yet is
-initialized first. Schedule it as one job, for example:
+do, it writes nothing. Schedule it as one job, for example:
   */15 * * * *  cd /srv/project && flow run --target prod orders --max-wall 14m
 
 A flow may limit its active runs in the project file
@@ -179,8 +181,21 @@ starts until fewer than N earlier runs of the flow are active; the command
 then waits like any worker, until its idle exit (1 s for --once, or
 --idle-exit) or --max-wall. With on-limit: skip a new run at the limit is not
 started: the command prints RUN_LIMIT_REACHED, writes nothing and exits 3.
-Held, deferred and waiting runs count as active. A project that sets a limit
-the target has not applied is refused with RUN_LIMIT_NOT_APPLIED.
+Held, deferred and waiting runs count as active.
+
+Before it writes anything, flow run --target plans the project against the
+target, as flow project plan does, and refuses with PROJECT_NOT_APPLIED (exit
+2, nothing written) when the plan has a change: the target never applied the
+project, or the project changed since it was applied, also a flow setting
+such as max-active-runs. Apply it with `flow project plan --target T --out
+plan.json` and `flow project apply plan.json`. With --apply the command
+applies that plan itself, through the same checks (RESOURCE_OWNED_ELSEWHERE,
+FLOW_PROTECTED, PROJECT_PLAN_STALE), prints what it applied on stderr and
+then runs; it initializes a SQLite target that does not exist yet. --apply
+never retires a flow (a plan that would is refused with PROJECT_NOT_APPLIED)
+and never takes ownership: use flow project plan --prune or --take-ownership
+and flow project apply for those. A routing policy published over the
+project's own with --override-project is not a pending change.
 
 Tasks declare requirements and groups with @task(requires=[...],
 groups=[...]); `flow deploy submit` sends them with the plan. A worker runs a
@@ -415,12 +430,72 @@ def _on_target(argv, target_name, project):
             return 2
 
 
+# Plan actions that leave a target's applied project behind its file. A
+# routing policy published over the project's own (`drifted`) is a deliberate
+# override, not a pending change.
+_PENDING = ("create", "update", "adopt", "reactivate", "retire")
+
+
+class _NotApplied(Exception):
+    """``PROJECT_NOT_APPLIED``: the refusal's message."""
+
+
+def _applied_message(name, why, run_args):
+    return (f"target {name} {why}; apply it first (`flow project plan --target {name} "
+            f"--out plan.json`, then `flow project apply plan.json`), or apply it as part "
+            f"of this run with `flow run --target {name}{run_args} --apply`; nothing was "
+            f"written")
+
+
+def _pending(plan):
+    """The actions of a plan document that are not applied yet."""
+    return [action for action in plan["actions"] if action["action"] in _PENDING]
+
+
+def _summary(actions, limit=6):
+    named = [f"{a['action']} {a['kind']} {a['name']}" for a in actions[:limit]]
+    if len(actions) > limit:
+        named.append(f"{len(actions) - limit} more")
+    return ", ".join(named)
+
+
+def _check_applied(name, frame, backend, apply, run_args):
+    """Refuse (``_NotApplied``) a target whose applied project is not the
+    file's: one read-only plan of the project against the deployment. With
+    ``apply``, apply that plan as `flow project apply` would and print what
+    it applied; a plan that retires a flow is still refused."""
+    plan_bytes = _project._call(["project", "plan", *backend], frame)
+    plan = json.loads(plan_bytes)
+    pending = _pending(plan)
+    if not pending:
+        return
+    generation = plan["base"]["project_generation"]
+    why = ("has never applied this project" if generation == 0 else
+           f"applied project generation {generation}, and the project changed since "
+           f"({_summary(pending)})")
+    if not apply:
+        raise _NotApplied(_applied_message(name, why, run_args))
+    retired = [action["name"] for action in pending if action["action"] == "retire"]
+    if retired:
+        raise _NotApplied(
+            f"target {name}: the plan retires flow {', '.join(retired)}, which `flow run "
+            f"--apply` never does; review and apply it with `flow project plan --target "
+            f"{name} --out plan.json` and `flow project apply plan.json`; nothing was written")
+    report = json.loads(_project._call(["project", "apply", *backend], plan_bytes))
+    for action in pending:
+        print(f"flow: applied {action['action']} {action['kind']} {action['name']}",
+              file=sys.stderr)
+    print(f"flow: applied project generation {report['generation']} to target {name} "
+          f"({report['changes']} changes)", file=sys.stderr)
+
+
 def _run_target(argv):
     parser = _Parser(prog="flow run", add_help=False, allow_abbrev=False)
     parser.add_argument("flow", nargs="?")
     parser.add_argument("--target", required=True)
     parser.add_argument("--run-id")
     parser.add_argument("--project")
+    parser.add_argument("--apply", action="store_true")
     for flag in _WORKER_VALUES:
         parser.add_argument(flag)
     for flag in _WORKER_REPEATED:
@@ -447,24 +522,22 @@ def _run_target(argv):
         return 2
     target = document["settings"]["targets"][options.target]
     _target_warnings(document, options.target)
+    if options.flow is not None and options.flow not in {f["name"] for f in document["flows"]}:
+        print(f"flow: the project has no flow {options.flow}; see `flow project flows`",
+              file=sys.stderr)
+        return 2
+    # The desired state lowers every flow as `flow project plan` does; the
+    # run submits the same lowered plan of FLOW.
+    try:
+        desired = _project._desired(document, root, options.target)
+    except _project.ProjectError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    frame = local._encode(desired)
     plan = None
     if options.flow is not None:
-        flows = {flow["name"]: flow for flow in document["flows"]}
-        if options.flow not in flows:
-            print(f"flow: the project has no flow {options.flow}; see `flow project flows`",
-                  file=sys.stderr)
-            return 2
-        flow = flows[options.flow]
-        try:
-            if flow["kind"] == "yaml":
-                plan = local._execution_plan(
-                    str(root / flow["implementation"]), yaml=str(root / flow["file"]), code=True,
-                )
-            else:
-                plan = local._execution_plan(str(root / flow["file"]), eligibility=True, code=True)
-        except (OSError, ValueError, local.LocalCommandError) as exc:
-            print(f"flow: {exc}", file=sys.stderr)
-            return 2
+        plan = next(f["sdk"] for f in desired["flows"] if f["name"] == options.flow).encode()
+    run_args = f" {options.flow}" if options.flow is not None else ""
     with tempfile.TemporaryDirectory(prefix="rflow-run-") as temp:
         try:
             backend, fresh = _target_profile(target, root, temp)
@@ -472,25 +545,30 @@ def _run_target(argv):
             print(f"flow: target {options.target}: {exc}", file=sys.stderr)
             return 2
         try:
+            if fresh and not options.apply:
+                raise _NotApplied(_applied_message(
+                    options.target, "does not exist yet (`flow deploy init --target "
+                    f"{options.target}` creates it) and has never applied this project",
+                    run_args))
             if fresh:
                 code = _status(local._native((["deploy", "init", *backend], None),
                                              capture=False).returncode)
                 if code != 0:
                     return code
+            _check_applied(options.target, frame, backend, options.apply, run_args)
             if plan is not None:
                 args = ["deploy", "submit", *backend, "--as-flow", options.flow]
                 if options.run_id is not None:
                     args += ["--run", options.run_id]
-                limit = document["settings"]["flows"]["settings"][options.flow]
-                if limit["max-active-runs"]["value"] is not None:
-                    args += ["--expect-limit", f"{limit['max-active-runs']['value']}:"
-                             f"{limit['on-limit']['value']}"]
-                code = _status(local._native((args, local._encode(plan)), capture=False).returncode)
+                code = _status(local._native((args, plan), capture=False).returncode)
                 # Exit 3 (RUN_LIMIT_REACHED): the flow is at its limit with
                 # on-limit skip; nothing was started, and no worker runs.
                 if code != 0:
                     return code
-        except local.LocalCommandError as exc:
+        except _NotApplied as exc:
+            print(f"flow: PROJECT_NOT_APPLIED: {exc}", file=sys.stderr)
+            return 2
+        except (_project.ProjectError, local.LocalCommandError) as exc:
             print(f"flow: {exc}", file=sys.stderr)
             return 2
         return _worker([*backend, "--once", *worker])

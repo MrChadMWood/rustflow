@@ -37,8 +37,8 @@ installed ``flow``:
 7. the deployment, dumped without owner or privileges and restored into a
    new database, has no grants: the runtime member is refused until
    ``restore activate`` (as the owner) grants the roles again, then runs;
-8. on the SQLite target the setting is a warning and ``flow run --target``
-   succeeds.
+8. on the SQLite target the setting is a warning and ``flow run --target
+   --apply`` (which initializes and applies the target) succeeds.
 
 Every connection is a Unix socket with trust authentication and no
 password (case 8 of the acceptance list).
@@ -389,7 +389,7 @@ def restore(case):
 def sqlite(case):
     # 8. The setting on SQLite: a warning, and the command succeeds.
     stdout, stderr = case.flow("run --target on SQLite", "run", "--target", "lite", "orders",
-                               "--run-id", "lite")
+                               "--run-id", "lite", "--apply")
     require("ROLES_IGNORED" in stderr, f"no warning on SQLite: {stderr}")
     require(case.exited(stdout)["succeeded"] == 2, "the SQLite run did not finish")
 

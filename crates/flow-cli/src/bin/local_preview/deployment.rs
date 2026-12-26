@@ -455,9 +455,6 @@ struct Options {
     /// `deploy submit --as-flow NAME` (`flow run --target T FLOW`): the plan
     /// on stdin is a new run of flow NAME.
     as_flow: Option<String>,
-    /// `deploy submit --expect-limit N:wait|skip`: the active-run limit the
-    /// project sets for the flow, which the deployment must have applied.
-    expect_limit: Option<flow_engine::RunLimit>,
     /// `project apply --actor | --source-ref`: recorded with the revision.
     actor: Option<String>,
     source_ref: Option<String>,
@@ -626,22 +623,6 @@ fn parse(
             "--run" => options.run = Some(key(value)?),
             "--flow" => options.flow = Some(key(value)?),
             "--as-flow" => options.as_flow = Some(key(value)?),
-            "--expect-limit" => {
-                let (max, on_limit) = value.split_once(':').ok_or(Error::Usage)?;
-                let max_active = number(max.to_owned())?;
-                let on_limit = match on_limit {
-                    "wait" => flow_engine::OnLimit::Wait,
-                    "skip" => flow_engine::OnLimit::Skip,
-                    _ => return Err(Error::Usage),
-                };
-                options.expect_limit = Some(flow_engine::RunLimit {
-                    max_active: i64::try_from(max_active)
-                        .ok()
-                        .filter(|n| *n > 0)
-                        .ok_or(Error::Usage)?,
-                    on_limit,
-                });
-            }
             "--actor" | "--source-ref" => {
                 if value.len() > 256 || value.chars().any(char::is_control) {
                     return Err(Error::Usage);
@@ -875,15 +856,11 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                     grants::check(&parse(args, &with_flags(&["--json"]), false)?.profile()?)
                 }
                 Some("submit") => {
-                    let mut options = parse(
-                        args,
-                        &with_flags(&["--run", "--flow", "--as-flow", "--expect-limit"]),
-                        false,
-                    )?;
+                    let mut options =
+                        parse(args, &with_flags(&["--run", "--flow", "--as-flow"]), false)?;
                     let run = options.run.take();
-                    let expect = options.expect_limit.take();
                     match (options.flow.take(), options.as_flow.take()) {
-                        (Some(flow), None) if expect.is_none() => {
+                        (Some(flow), None) => {
                             let run = run.ok_or(Error::Usage)?;
                             submit_flow(options.profile()?, &flow, &run)
                         }
@@ -891,10 +868,9 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                             options.profile()?,
                             &flow,
                             run.as_deref(),
-                            expect,
                             std::io::stdin().lock(),
                         ),
-                        (None, None) if expect.is_none() => {
+                        (None, None) => {
                             submit(options.profile()?, run.as_deref(), std::io::stdin().lock())
                         }
                         _ => Err(Error::Usage),
@@ -1431,17 +1407,11 @@ fn with_run_limit<S: Store>(engine: &mut Engine<S>, run: &str, json: &mut Value)
 
 /// `flow run --target T FLOW`: the plan on stdin as a run of flow `flow`.
 /// Without a run name every call admits a new run under a generated key;
-/// with one, the same name and plan replay. `expect` is the active-run
-/// limit the project file sets for the flow: a deployment that has not
-/// applied the same limit refuses (`RUN_LIMIT_NOT_APPLIED`), so a limit is
-/// never silently ignored.
-fn submit_as(
-    profile: Profile,
-    flow: &str,
-    run: Option<&str>,
-    expect: Option<flow_engine::RunLimit>,
-    stdin: impl Read,
-) -> Result<u8> {
+/// with one, the same name and plan replay. `flow run --target` first
+/// refuses a target that has not applied its project
+/// (`PROJECT_NOT_APPLIED`), so the flow's applied values, such as its
+/// active-run limit, are the project's.
+fn submit_as(profile: Profile, flow: &str, run: Option<&str>, stdin: impl Read) -> Result<u8> {
     let mut raw = Vec::new();
     stdin
         .take(super::wire::MAX_RUN_BYTES as u64 + 1)
@@ -1450,29 +1420,6 @@ fn submit_as(
     let postgres = matches!(profile.backend, Backend::Postgres { .. });
     let lowered = lower_submission(raw, postgres, run)?;
     let reply = with_profile!(profile, |engine| {
-        if let Some(expect) = expect {
-            let applied = engine.run_limit(flow).map_err(engine_error)?;
-            if applied != Some(expect) {
-                return Err(refused(
-                    "RUN_LIMIT_NOT_APPLIED",
-                    format!(
-                        "the project sets max-active-runs {} (on-limit {}) for flow {flow}, \
-                         but the deployment applied {}; apply the project \
-                         (`flow project plan` and `flow project apply`) first; nothing was written",
-                        expect.max_active,
-                        expect.on_limit.as_str(),
-                        match applied {
-                            Some(limit) => format!(
-                                "max-active-runs {} (on-limit {})",
-                                limit.max_active,
-                                limit.on_limit.as_str()
-                            ),
-                            None => "no limit".to_owned(),
-                        }
-                    ),
-                ));
-            }
-        }
         let submitted = match engine.submit_as(&lowered.plan, &lowered.request, flow) {
             Err(error) => return skipped(error, flow).map(Err),
             Ok(submitted) => submitted,
