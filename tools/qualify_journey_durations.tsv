@@ -705,6 +705,10 @@ lineage_emit_job	30.000
 postgres-lineage_emit_job	30.000
 history_export_job	30.000
 postgres-history_export_job	30.000
+s3-lineage_emit_job	26.024
+postgres-s3-lineage_emit_job	25.055
+s3-history_export_job	34.095
+postgres-s3-history_export_job	36.286
 generation_settings	45.000
 postgres-generation_settings	45.000
 engine_assets	30.000
