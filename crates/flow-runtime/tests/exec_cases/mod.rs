@@ -794,7 +794,13 @@ fn stopped_worker<D: Deployment>(h: &Harness<D>) {
     let mut tasks = vec![task("s1"), task("s2"), safe, kept, after("tail", &["safe"])];
     // More waiting work behind the held task than one reconcile page.
     tasks.extend((0..600).map(|n| after(&format!("w{n:03}"), &["kept"])));
-    let run = submit(&mut h.engine(), &plan(tasks), "resumed");
+    let mut engine = h.engine();
+    let run = submit(&mut engine, &plan(tasks), "resumed");
+    // Time is not real here: the store clock and the lease clocks stand
+    // still, and the store clock moves once, past the stopped worker's
+    // leases. No lease of the resuming worker can end, however late a
+    // loaded host schedules it or commits for it.
+    h.controls.freeze_clock(engine.now_ms().unwrap());
     let ledger = Ledger::default();
     let seen = ledger.clone();
     let programs = program(move |attempt, stop| {
@@ -808,6 +814,7 @@ fn stopped_worker<D: Deployment>(h: &Harness<D>) {
     let stop = Arc::new(AtomicBool::new(false));
     let lease = ExecOptions {
         lease_ms: 500,
+        lease_clock: LeaseClock::manual(),
         ..options(2)
     };
     let interrupted = thread::scope(|scope| {
@@ -830,6 +837,7 @@ fn stopped_worker<D: Deployment>(h: &Harness<D>) {
 
     // Another worker continues the same run: nothing is submitted or reset.
     // Once the leases end, the loss policy decides each abandoned attempt.
+    h.controls.advance(i64::from(lease.lease_ms));
     let resumed = resume(&mut h.engine(), &programs, &run.run, &lease).unwrap();
     assert_eq!(resumed.exit, Exit::Settled);
     assert_eq!(
@@ -1390,9 +1398,20 @@ pub fn killed_child<S: Store>(open: impl FnOnce(&str) -> S) {
     let (Ok(store), Ok(dir)) = (std::env::var(KILLED_STORE), std::env::var(KILLED_MARKS)) else {
         return;
     };
-    let mut engine = Engine::open(open(&store)).unwrap();
+    // Time stands still for this worker: however late a loaded host
+    // schedules it, none of its leases ends before it is killed, so the
+    // parent finds both long attempts running. The parent's clock, read
+    // later, has passed this frozen instant.
+    let controls = Controls::default();
+    let mut engine = Engine::open(Controlled {
+        inner: open(&store),
+        controls: controls.clone(),
+    })
+    .unwrap();
+    controls.freeze_clock(engine.now_ms().unwrap());
     let options = ExecOptions {
         lease_ms: KILLED_LEASE_MS,
+        lease_clock: LeaseClock::manual(),
         ..options(2)
     };
     let _ = execute(
@@ -1453,9 +1472,16 @@ pub fn killed_parent<D: Deployment>(
     let before = run_status(&mut h.engine(), &run.run).unwrap().unwrap();
     assert_eq!((before.counts.succeeded, before.counts.running), (2, 2));
 
-    // Another worker on the same host continues the same run.
+    // Another worker on the same host continues the same run. The dead
+    // worker's leases began at its frozen instant, before this read of the
+    // running clock, so the store clock stops here and moves once, one
+    // lease on: its leases have ended and no lease of the replacement can,
+    // however late a loaded host commits for it.
+    h.controls
+        .freeze_clock(h.engine().now_ms().unwrap() + i64::from(KILLED_LEASE_MS));
     let options = ExecOptions {
         lease_ms: KILLED_LEASE_MS,
+        lease_clock: LeaseClock::manual(),
         ..options(2)
     };
     let resumed = resume(
