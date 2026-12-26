@@ -1019,7 +1019,7 @@ user task coordination API.
 **Installed evidence (2026-12-04):** the full `ordinary_linked_json.py` journey,
 including this overlap, passed with Linux x86-64 CPython 3.14.7 in a fresh
 offline venv, using the prebuilt
-`rflow-0.1.0.dev0+g2e7c1480984ca4fd1da5db9a60d8159b8f5d1891-cp314-none-linux_x86_64.whl`.
+`rustflow_local_preview-0.1.0.dev0+g2e7c1480984ca4fd1da5db9a60d8159b8f5d1891-cp314-none-linux_x86_64.whl`.
 The wheel SHA-256 is
 `aeb65f71ec41a68f6931a8f9861c3b89bab6b05c3a52b0350fb2f21a0fc9e706`.
 Both the wheel and source archive matched the supplied `SHA256SUMS` before

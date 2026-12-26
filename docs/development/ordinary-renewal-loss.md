@@ -55,7 +55,7 @@ failover or power loss.
   the existing CPython 3.14 Linux x86-64 wheel from
   `/tmp/opencode/r32-lineage-41d6baa8.E2RM8a/release/e/local-preview-41d6baa8-ffgnf_st/python3.14/`.
   Filename:
-  `rflow-0.1.0.dev0+g41d6baa843cc3c7eeea44d9bfb38057193f5149a-cp314-none-linux_x86_64.whl`.
+  `rustflow_local_preview-0.1.0.dev0+g41d6baa843cc3c7eeea44d9bfb38057193f5149a-cp314-none-linux_x86_64.whl`.
   SHA-256: `f022b74086be19d064ec2a5184d6ba1d6d61bbcbacba907885912f341390c5fe`
   (checked against the existing `SHA256SUMS` and exact-cut qualification output).
 - Fixture base: `83816b9b2b087b5fc011152c9dfd87dc3ae5da06`. The installed
