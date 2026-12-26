@@ -599,7 +599,14 @@ fn gen2_current_stage_admission_keeps_registration_before_origin_errors() {
 #[test]
 #[ignore = "owned AUTHORITY_BOUNDS_FIXTURES; live native permit work/physical-stage control, no Python/gate release"]
 fn gen2_file_authorization_borrow_preserves_inherited_work_and_stage_error() {
-    fixture("file-launch-budget", |store, f| {
+    file_launch_budget("file-launch-budget");
+}
+
+/// Build the completed file-launch budget workspace under its own `label` and
+/// return its path. Every consumer builds its own, so no test depends on
+/// another having run first in the same fixture directory.
+fn file_launch_budget(label: &str) -> PathBuf {
+    fixture(label, |store, f| {
         let command = task_command(store, f, 10, "rows");
         let (admitted, launch, binding, process, _stages) = registered(store, f, &command, 10);
         drop(store.permit_launch(&launch).unwrap());
@@ -670,18 +677,18 @@ fn gen2_file_authorization_borrow_preserves_inherited_work_and_stage_error() {
         assert_eq!(logical(&store.connection), before);
         assert_eq!(store.connection.total_changes(), writes);
     });
+    PathBuf::from(std::env::var("AUTHORITY_BOUNDS_FIXTURES").unwrap()).join(label)
 }
 
 #[test]
-#[ignore = "owned completed AUTHORITY_BOUNDS_FIXTURES/file-launch-budget; read-only pinned SQLite program envelope"]
+#[ignore = "owned AUTHORITY_BOUNDS_FIXTURES; read-only pinned SQLite program envelope over its own completed file-launch budget workspace"]
 fn gen2_file_launch_borrow_has_bounded_origin_sql() {
+    let path = file_launch_budget("file-launch-sql");
     let p = flow_model::profile::parse(
         include_bytes!("../../../profiles/candidates/prepared-python-linux-dx008.json"),
         true,
     )
     .unwrap();
-    let path = PathBuf::from(std::env::var("AUTHORITY_BOUNDS_FIXTURES").unwrap())
-        .join("file-launch-budget");
     let snapshot = Snapshot::open(&path, &p).unwrap();
     let c = &snapshot.connection;
     let writes = c.total_changes();
