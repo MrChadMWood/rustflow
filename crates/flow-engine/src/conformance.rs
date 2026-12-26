@@ -13,6 +13,7 @@
 
 mod artifacts;
 mod assets;
+mod automation;
 mod catalog;
 mod checkpoints;
 mod eligibility;
@@ -140,6 +141,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(runs::cases::<B>());
     cases.extend(assets::cases::<B>());
     cases.extend(observed::cases::<B>());
+    cases.extend(automation::cases::<B>());
     cases
 }
 

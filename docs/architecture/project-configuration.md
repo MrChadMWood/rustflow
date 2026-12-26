@@ -185,6 +185,51 @@ Not yet: schedules and sensors are not project resources (PC-11), so
 retiring a flow has none to disable; a resource (other than a flow) missing
 from the project is only warned about (`RESOURCE_MISSING`), never retired.
 
+## PC-11 schedules, sensors and automation: store (AU-01)
+
+Design: `evidence/development/r32-automation-design/REPORT.md` (R32-M4-05).
+AU-01 lands its store alone, in store format 216; no command writes the
+rows yet, and nothing else changes behaviour.
+
+- `automation` (one per name, a valid key of at most 63 bytes): kind
+  `schedule`, `sensor`, `condition`, `backfill` or `recovery` (a recovery
+  evaluator, AU-11); target flow (absent only
+  for a sensor); state `active`, `paused`, `retired`, `completed` or
+  `cancelled`; definition digest and document with its owner; a backfill's
+  pinned plan revision; cursor and cursor revision; evaluation number and a
+  sensor's latest evaluator run; `due_at_ms` on the database clock (absent:
+  never due); paused, last evaluated and last result.
+- `automation_request` (one per automation and key, a valid key of at most
+  64 bytes): flow, run context and its digest, state `pending`,
+  `dispatched` (its run exists; one request per run) or `skipped` with a
+  reason (`already_succeeded`, `cancelled`, `flow_retired`,
+  `hold_closed`, `missed_deadline`, `operator`, `predecessor_failed`,
+  `run_conflict`, `run_expired`, `run_limit`), and the run's outcome once
+  recorded.
+- `automation_evaluation` (one per evaluation that decided something:
+  result `advanced`, `backlog_full`, `cursor_superseded`, `failed`,
+  `membership_unsupported`, `no_action`, `requested`, `request_conflict`,
+  `resolved`, `resolution_refused`, `target_missing` or `target_retired`;
+  cursor revisions, request count, cut, explanation) and
+  `automation_member` (a backfill's listed keys).
+- `run.context`: why a run started, canonical JSON, immutable.
+- The maintenance kind `retention.automation` (role family `retention`) is
+  seeded like every kind and has no step yet. The recovery vocabulary
+  (kind `recovery`, reason `hold_closed`, results `resolved`, `no_action`
+  and `resolution_refused`; design section 8.0) is checked now and written
+  from AU-11, so recovery evaluators need no second format change.
+
+The schema keeps what the design needs kept: a live automation, a pending
+request, a request whose run exists, a live automation's latest evaluation
+and members are never deleted, an automation with any record left neither,
+and a backfill's pinned revision keeps its plan from plan retention. Run
+retention leaves a removed run's request (its tombstone answers for it) and
+keeps a sensor's latest evaluator run (`automation_evaluator`). Restore
+validation refuses a dispatched request whose run is gone without a
+tombstone and an evaluator run that does not exist. The runtime role
+(AZ-01) holds every privilege the automation pass needs on the four
+tables, as on every table.
+
 ## PC-08 catalog generations
 
 `rflow catalog export-workspace`, `export-workspace-postgres` and
@@ -401,7 +446,9 @@ acceptances), while history is exported to a history destination,
 `unexported_history` (no acknowledged history batch holds the run's
 manifest; PC-07), and, while run
 events are emitted to a lineage destination, `unemitted_lineage` (the run's
-terminal event is in no acknowledged lineage batch; PC-10). The rules give
+terminal event is in no acknowledged lineage batch; PC-10), and
+`automation_evaluator` (an automation names the run as its latest evaluator
+run, format 216; PC-11). The rules give
 `keep_for`, `keep_last`, `failed_keep_for` or `no_rule`.
 
 Removal is the maintenance job `retention.runs` (role family `retention`),
@@ -526,13 +573,15 @@ Plan retention is a phase of `retention.runs`, after its run pages, while
 and no flow names and that removed runs used (a tombstone names it) is
 deleted once `keep-for` (from its newest removed run's finish) and
 `keep-last` (the newest revisions of its flow) let it go. `plan` is
-deletable only while unreferenced by `run.revision` and `flow.revision`
-(index `run_revision`), so the schema refuses any other delete.
+deletable only while unreferenced by `run.revision`, `flow.revision` and,
+from format 216, a backfill's `automation.pinned_revision` (index
+`run_revision`), so the schema refuses any other delete.
 
 Format 209 also gives every maintenance kind of section 6.7 its job row
 (`artifacts.sweep`, `catalog.export`, `contracts.generate`,
 `history.compact`, `history.export`, `lineage.emit`, `retention.runs`,
-`retention.values`, `workers.reap`); a kind without a step in this build
+`retention.values`, `workers.reap`; format 216 adds
+`retention.automation`); a kind without a step in this build
 (`MaintenanceKind::implemented`) is listed by `rflow maintenance status`
 and never claimed.
 
@@ -630,7 +679,8 @@ unseen for `retention.workers.idle`, default `1d`, with no attempt),
 `retention.orphans.sweep`); `catalog.export` also prunes generations beyond
 `retention.catalog.keep-generations` (default 2). `lineage.emit` and
 `history.export` delete nothing; `contracts.generate` and `history.compact`
-have no step. Before the decision every `rflow worker` and `rflow run --target` worker
+have no step, nor yet `retention.automation`, which joins the deleting
+kinds with its step. Before the decision every `rflow worker` and `rflow run --target` worker
 on SQLite took all of them when due (`workers.reap` at once, the others only
 under a rule); plain `rflow run SOURCE` never ran maintenance.
 

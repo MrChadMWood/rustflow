@@ -400,6 +400,81 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_flow_revisions(flow, limit)
     }
 
+    fn load_automation(&mut self, name: &str) -> StoreResult<Option<AutomationRow>> {
+        self.inner.load_automation(name)
+    }
+
+    fn load_due_automations(&mut self, limit: u32) -> StoreResult<Vec<AutomationRow>> {
+        self.inner.load_due_automations(limit)
+    }
+
+    fn load_automations(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRow>> {
+        self.inner.load_automations(after, limit)
+    }
+
+    fn load_pending_requests(&mut self, limit: u32) -> StoreResult<Vec<AutomationRequestRow>> {
+        self.inner.load_pending_requests(limit)
+    }
+
+    fn load_request(
+        &mut self,
+        automation: &str,
+        key: &str,
+    ) -> StoreResult<Option<AutomationRequestRow>> {
+        self.inner.load_request(automation, key)
+    }
+
+    fn load_open_requests(
+        &mut self,
+        automation: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRequestRow>> {
+        self.inner.load_open_requests(automation, limit)
+    }
+
+    fn load_requests(
+        &mut self,
+        automation: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRequestRow>> {
+        self.inner.load_requests(automation, after, limit)
+    }
+
+    fn load_evaluations(
+        &mut self,
+        automation: &str,
+        after: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationEvaluationRow>> {
+        self.inner.load_evaluations(automation, after, limit)
+    }
+
+    fn load_members(
+        &mut self,
+        automation: &str,
+        after: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationMemberRow>> {
+        self.inner.load_members(automation, after, limit)
+    }
+
+    fn load_finished_runs(
+        &mut self,
+        flow: &str,
+        automation: &str,
+        created_from_ms: i64,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<FinishedRun>> {
+        self.inner
+            .load_finished_runs(flow, automation, created_from_ms, after, limit)
+    }
+
     fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
         self.inner.load_capability(revision)
     }

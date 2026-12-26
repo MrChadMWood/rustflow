@@ -213,6 +213,7 @@ vocabulary! {
         HistoryCompact => "history.compact",
         HistoryExport => "history.export",
         LineageEmit => "lineage.emit",
+        RetentionAutomation => "retention.automation",
         RetentionRuns => "retention.runs",
         RetentionValues => "retention.values",
         WorkersReap => "workers.reap",
@@ -241,7 +242,7 @@ impl MaintenanceKind {
     /// is not automatic (the `auto-maintenance` target setting); the
     /// others only produce (`catalog.export`, `history.export`,
     /// `lineage.emit`) or have no
-    /// step yet.
+    /// step yet (`retention.automation` joins these when it has one).
     pub const fn deletes(self) -> bool {
         matches!(
             self,
@@ -401,6 +402,91 @@ vocabulary! {
     }
 }
 
+vocabulary! {
+    /// How an automation's evaluations are computed (format 216).
+    /// `Recovery` (a recovery evaluator over held tasks) is reserved for
+    /// AU-11: checked by the schema, not yet written.
+    AutomationKind {
+        Backfill => "backfill",
+        Condition => "condition",
+        Recovery => "recovery",
+        Schedule => "schedule",
+        Sensor => "sensor",
+    }
+}
+
+vocabulary! {
+    /// An automation's operational state. `Active` and `Paused` keep its
+    /// records; the others have ended and may be removed by
+    /// `retention.automation`.
+    AutomationState {
+        Active => "active",
+        Paused => "paused",
+        Retired => "retired",
+        Completed => "completed",
+        Cancelled => "cancelled",
+    }
+}
+
+impl AutomationState {
+    /// States whose automation and records are kept by the schema's guards.
+    pub const LIVE: &'static [&'static str] = &["active", "paused"];
+
+    pub const fn ended(self) -> bool {
+        !matches!(self, Self::Active | Self::Paused)
+    }
+}
+
+vocabulary! {
+    /// A request's state: `Pending` until its run is submitted,
+    /// `Dispatched` once its run exists, `Skipped` with a reason when it
+    /// never runs.
+    RequestState {
+        Pending => "pending",
+        Dispatched => "dispatched",
+        Skipped => "skipped",
+    }
+}
+
+vocabulary! {
+    /// Why a request is skipped, or was moved without running.
+    /// `HoldClosed` (a recovery evaluator's hold was resolved before its run
+    /// was dispatched) is reserved for AU-11.
+    RequestReason {
+        AlreadySucceeded => "already_succeeded",
+        Cancelled => "cancelled",
+        FlowRetired => "flow_retired",
+        HoldClosed => "hold_closed",
+        MissedDeadline => "missed_deadline",
+        Operator => "operator",
+        PredecessorFailed => "predecessor_failed",
+        RunConflict => "run_conflict",
+        RunExpired => "run_expired",
+        RunLimit => "run_limit",
+    }
+}
+
+vocabulary! {
+    /// What one evaluation of an automation decided (`automation.last_result`
+    /// and `automation_evaluation.result`). `Resolved`, `NoAction` and
+    /// `ResolutionRefused` (a recovery evaluator's action recorded, declined
+    /// or refused by the engine) are reserved for AU-11.
+    EvaluationResult {
+        Advanced => "advanced",
+        BacklogFull => "backlog_full",
+        CursorSuperseded => "cursor_superseded",
+        Failed => "failed",
+        MembershipUnsupported => "membership_unsupported",
+        NoAction => "no_action",
+        Requested => "requested",
+        RequestConflict => "request_conflict",
+        Resolved => "resolved",
+        ResolutionRefused => "resolution_refused",
+        TargetMissing => "target_missing",
+        TargetRetired => "target_retired",
+    }
+}
+
 /// `managed_by` of a resource no project applied.
 pub const MANAGED_DIRECT: &str = "direct";
 
@@ -488,6 +574,9 @@ pub struct RunRow {
     /// --flow`), or `None` for a run of a plan submitted directly. The
     /// stable rflow identity: the name a project derives for the flow.
     pub flow: Option<String>,
+    /// Why the run started (format 216): canonical JSON, immutable, `None`
+    /// for a run without one. `parameters` is its digest when present.
+    pub context: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1132,6 +1221,9 @@ pub struct RetentionFacts {
     /// The run's terminal OpenLineage event is in an acknowledged lineage
     /// batch (`lineage_event.last`): the emitter has nothing more of it.
     pub lineage_emitted: bool,
+    /// An automation names the run as its latest evaluator run
+    /// (`automation.evaluation_run`).
+    pub automation_evaluator: bool,
 }
 
 /// One applied project plan: append-only; the greatest generation is the
@@ -1177,4 +1269,145 @@ pub struct ResourceRow {
     pub document: String,
     pub managed_by: String,
     pub changed_generation: i64,
+}
+
+/// A named automation (format 216): its definition and operational state.
+/// `name`, `kind`, `flow` and `pinned_revision` never change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomationRow {
+    /// A valid key of at most 63 bytes.
+    pub name: String,
+    pub kind: AutomationKind,
+    /// The target flow; `None` for a sensor whose requests name flows.
+    pub flow: Option<String>,
+    pub state: AutomationState,
+    /// Digest of `document`.
+    pub digest: String,
+    /// The definition with its origins, canonical JSON.
+    pub document: String,
+    /// `project:<name>` or [`MANAGED_DIRECT`].
+    pub managed_by: String,
+    /// The project generation that last changed this row (0: never).
+    pub changed_generation: i64,
+    /// The plan revision a backfill pinned; `None` for every other kind.
+    pub pinned_revision: Option<String>,
+    pub cursor: Option<String>,
+    /// The cursor's revision: increased by every change of `cursor`.
+    pub revision: i64,
+    /// The number of the latest evaluation.
+    pub evaluation: i64,
+    /// A sensor's latest evaluator run.
+    pub evaluation_run: Option<String>,
+    /// Database time it is next due; `None`: never.
+    pub due_at_ms: Option<i64>,
+    pub paused_at_ms: Option<i64>,
+    pub last_evaluated_at_ms: Option<i64>,
+    pub last_result: Option<EvaluationResult>,
+    pub changed_at_ms: i64,
+}
+
+/// One request of an automation, by `(automation, key)`: the dedup record
+/// of its key and, once dispatched, the link to its run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomationRequestRow {
+    pub automation: String,
+    /// A valid key of at most 64 bytes.
+    pub key: String,
+    pub flow: String,
+    /// The run context document, canonical JSON.
+    pub context: String,
+    /// Digest of `context`: the run's `parameters`.
+    pub payload_digest: String,
+    /// The evaluation that produced it.
+    pub evaluation: i64,
+    /// A backfill member's ordinal.
+    pub member: Option<i64>,
+    pub created_at_ms: i64,
+    pub state: RequestState,
+    pub reason: Option<RequestReason>,
+    pub not_before_ms: i64,
+    /// The run, present exactly while `dispatched`.
+    pub run: Option<String>,
+    /// The flow revision dispatched.
+    pub revision: Option<String>,
+    pub dispatched_at_ms: Option<i64>,
+    /// The run's outcome, once it finished.
+    pub outcome: Option<RunOutcome>,
+    pub finished_at_ms: Option<i64>,
+}
+
+/// The mutable part of a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestUpdate {
+    pub state: RequestState,
+    pub reason: Option<RequestReason>,
+    pub not_before_ms: i64,
+    pub run: Option<String>,
+    pub revision: Option<String>,
+    pub dispatched_at_ms: Option<i64>,
+    pub outcome: Option<RunOutcome>,
+    pub finished_at_ms: Option<i64>,
+}
+
+impl AutomationRequestRow {
+    pub fn update(&self) -> RequestUpdate {
+        RequestUpdate {
+            state: self.state,
+            reason: self.reason,
+            not_before_ms: self.not_before_ms,
+            run: self.run.clone(),
+            revision: self.revision.clone(),
+            dispatched_at_ms: self.dispatched_at_ms,
+            outcome: self.outcome,
+            finished_at_ms: self.finished_at_ms,
+        }
+    }
+
+    pub fn apply(&mut self, set: RequestUpdate) {
+        self.state = set.state;
+        self.reason = set.reason;
+        self.not_before_ms = set.not_before_ms;
+        self.run = set.run;
+        self.revision = set.revision;
+        self.dispatched_at_ms = set.dispatched_at_ms;
+        self.outcome = set.outcome;
+        self.finished_at_ms = set.finished_at_ms;
+    }
+}
+
+/// One evaluation that decided something. Immutable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomationEvaluationRow {
+    pub automation: String,
+    pub evaluation: i64,
+    pub at_ms: i64,
+    pub result: EvaluationResult,
+    pub revision_before: i64,
+    pub revision_after: i64,
+    /// Requests it produced.
+    pub requests: i64,
+    /// The cut it read, canonical JSON.
+    pub cut: Option<String>,
+    /// Its decisions with their reasons, bounded canonical JSON.
+    pub explanation: String,
+    /// The evaluator run of a sensor evaluation.
+    pub run: Option<String>,
+}
+
+/// One key of a backfill's listed membership, by ordinal. Immutable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomationMemberRow {
+    pub automation: String,
+    pub ordinal: i64,
+    pub key: String,
+}
+
+/// A finished run of a flow with no request of an automation (the run
+/// condition's anti-join).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedRun {
+    pub run: RunRow,
+    pub outcome: RunOutcome,
+    /// The time of the run's last event, else its creation time.
+    pub finished_at_ms: i64,
 }

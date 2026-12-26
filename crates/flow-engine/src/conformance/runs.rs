@@ -31,7 +31,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     ]
 }
 
-const FLOW: &str = "etl.orders";
+pub(super) const FLOW: &str = "etl.orders";
 
 fn value(path: &str, value: Json) -> Value {
     Value {
@@ -43,7 +43,7 @@ fn value(path: &str, value: Json) -> Value {
 }
 
 /// Apply a project whose one flow has these limit values.
-fn apply<S: Store>(e: &mut Engine<S>, plan: &PlanSpec, limit: Option<(i64, &str)>) {
+pub(super) fn apply<S: Store>(e: &mut Engine<S>, plan: &PlanSpec, limit: Option<(i64, &str)>) {
     let mut values = vec![value("file", json!("flows/etl/orders.py"))];
     if let Some((max, on_limit)) = limit {
         values.push(value("max-active-runs", json!(max)));

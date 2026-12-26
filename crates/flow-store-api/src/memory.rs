@@ -75,6 +75,13 @@ struct State {
     pins: BTreeMap<(PinKind, String), RetentionPinRow>,
     /// `(store, digest)`.
     condemned: BTreeMap<Key2, CondemnedRow>,
+    automations: BTreeMap<String, AutomationRow>,
+    /// `(automation, key)`.
+    requests: BTreeMap<Key2, AutomationRequestRow>,
+    /// `(automation, evaluation)`.
+    evaluations: BTreeMap<(String, i64), AutomationEvaluationRow>,
+    /// `(automation, ordinal)`.
+    members: BTreeMap<(String, i64), AutomationMemberRow>,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -376,6 +383,52 @@ impl State {
 
     /// What the worker delete guard checks: an attempt names the worker
     /// or it owns a domain.
+    /// The schema's checks of an automation row.
+    fn check_automation(row: &AutomationRow) -> StoreResult<()> {
+        let valid = (1..=63).contains(&row.name.len())
+            && row.changed_generation >= 0
+            && row.revision >= 0
+            && row.evaluation >= 0
+            && (row.kind == AutomationKind::Backfill) == row.pinned_revision.is_some()
+            && (row.kind == AutomationKind::Sensor || row.flow.is_some());
+        if valid {
+            Ok(())
+        } else {
+            conflict("automation: check rejected")
+        }
+    }
+
+    /// The schema's checks of a request row, and its unique run.
+    fn check_request(&self, row: &AutomationRequestRow) -> StoreResult<()> {
+        let valid = (1..=64).contains(&row.key.len())
+            && row.evaluation >= 0
+            && (row.state == RequestState::Dispatched) == row.run.is_some()
+            && row.run.is_none() == row.dispatched_at_ms.is_none()
+            && row.run.is_none() == row.revision.is_none()
+            && row.outcome.is_none() == row.finished_at_ms.is_none()
+            && (row.outcome.is_none() || row.run.is_some())
+            && (row.state != RequestState::Skipped || row.reason.is_some());
+        if !valid {
+            return conflict("automation_request: check rejected");
+        }
+        if let Some(run) = &row.run {
+            let taken = self.requests.values().any(|other| {
+                other.run.as_ref() == Some(run)
+                    && (other.automation != row.automation || other.key != row.key)
+            });
+            if taken {
+                return conflict("automation_request: run exists");
+            }
+        }
+        Ok(())
+    }
+
+    fn automation_live(&self, name: &str) -> bool {
+        self.automations
+            .get(name)
+            .is_some_and(|row| !row.state.ended())
+    }
+
     fn referenced(&self, incarnation: &str) -> bool {
         self.attempts
             .values()
@@ -1214,6 +1267,10 @@ impl Tx for MemoryTx<'_> {
                     archive_batch: None,
                     // Nor a lineage emitter: nothing is emitted.
                     lineage_emitted: false,
+                    automation_evaluator: state
+                        .automations
+                        .values()
+                        .any(|a| a.evaluation_run.as_deref() == Some(run)),
                 }
             })
             .collect())
@@ -1364,6 +1421,12 @@ impl Tx for MemoryTx<'_> {
             .filter(|revision| after.is_none_or(|after| revision.as_str() > after))
             .filter(|revision| !state.runs.values().any(|r| &r.revision == *revision))
             .filter(|revision| !state.flows.values().any(|f| &f.revision == *revision))
+            .filter(|revision| {
+                !state
+                    .automations
+                    .values()
+                    .any(|a| a.pinned_revision.as_ref() == Some(*revision))
+            })
             .filter_map(|revision| {
                 let newest = state
                     .tombstones
@@ -1409,6 +1472,189 @@ impl Tx for MemoryTx<'_> {
             .take(limit as usize)
             .map(|(_, revision)| revision)
             .collect())
+    }
+
+    fn load_automation(&mut self, name: &str) -> StoreResult<Option<AutomationRow>> {
+        Ok(self.state.automations.get(name).cloned())
+    }
+
+    fn load_due_automations(&mut self, limit: u32) -> StoreResult<Vec<AutomationRow>> {
+        let mut due: Vec<&AutomationRow> = self
+            .state
+            .automations
+            .values()
+            .filter(|a| a.due_at_ms.is_some())
+            .collect();
+        due.sort_by(|a, b| (a.due_at_ms, &a.name).cmp(&(b.due_at_ms, &b.name)));
+        Ok(due.into_iter().take(limit as usize).cloned().collect())
+    }
+
+    fn load_automations(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRow>> {
+        Ok(self
+            .state
+            .automations
+            .values()
+            .filter(|a| after.is_none_or(|after| a.name.as_str() > after))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn load_pending_requests(&mut self, limit: u32) -> StoreResult<Vec<AutomationRequestRow>> {
+        let mut pending: Vec<&AutomationRequestRow> = self
+            .state
+            .requests
+            .values()
+            .filter(|q| q.state == RequestState::Pending)
+            .collect();
+        pending.sort_by(|a, b| {
+            (a.not_before_ms, a.created_at_ms, &a.automation, &a.key).cmp(&(
+                b.not_before_ms,
+                b.created_at_ms,
+                &b.automation,
+                &b.key,
+            ))
+        });
+        Ok(pending.into_iter().take(limit as usize).cloned().collect())
+    }
+
+    fn load_request(
+        &mut self,
+        automation: &str,
+        key: &str,
+    ) -> StoreResult<Option<AutomationRequestRow>> {
+        Ok(self
+            .state
+            .requests
+            .get(&(automation.to_owned(), key.to_owned()))
+            .cloned())
+    }
+
+    fn load_open_requests(
+        &mut self,
+        automation: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRequestRow>> {
+        Ok(self
+            .state
+            .requests
+            .range((automation.to_owned(), String::new())..)
+            .take_while(|((a, _), _)| a == automation)
+            .map(|(_, q)| q)
+            .filter(|q| q.outcome.is_none() && q.state != RequestState::Skipped)
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn load_requests(
+        &mut self,
+        automation: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRequestRow>> {
+        Ok(self
+            .state
+            .requests
+            .range((automation.to_owned(), String::new())..)
+            .take_while(|((a, _), _)| a == automation)
+            .map(|(_, q)| q)
+            .filter(|q| after.is_none_or(|after| q.key.as_str() > after))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn load_evaluations(
+        &mut self,
+        automation: &str,
+        after: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationEvaluationRow>> {
+        let from = after.map_or(i64::MIN, |after| after.saturating_add(1));
+        Ok(self
+            .state
+            .evaluations
+            .range((automation.to_owned(), from)..)
+            .take_while(|((a, _), _)| a == automation)
+            .take(limit as usize)
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn load_members(
+        &mut self,
+        automation: &str,
+        after: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationMemberRow>> {
+        let from = after.map_or(i64::MIN, |after| after.saturating_add(1));
+        Ok(self
+            .state
+            .members
+            .range((automation.to_owned(), from)..)
+            .take_while(|((a, _), _)| a == automation)
+            .take(limit as usize)
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn load_finished_runs(
+        &mut self,
+        flow: &str,
+        automation: &str,
+        created_from_ms: i64,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<FinishedRun>> {
+        let state = &*self.state;
+        let mut out = Vec::new();
+        for row in state.runs.values() {
+            if out.len() >= limit as usize {
+                break;
+            }
+            let eligible = row.flow.as_deref() == Some(flow)
+                && row.sealed
+                && row.created_at_ms >= created_from_ms
+                && after.is_none_or(|after| row.run.as_str() > after)
+                && !state.tombstones.contains_key(&row.run)
+                && !state
+                    .requests
+                    .contains_key(&(automation.to_owned(), row.run.clone()));
+            if !eligible {
+                continue;
+            }
+            let mut states: BTreeMap<InvocationState, i64> = BTreeMap::new();
+            for ((_, _), invocation) in state
+                .invocations
+                .range((row.run.clone(), String::new())..)
+                .take_while(|((owner, _), _)| *owner == row.run)
+            {
+                *states.entry(invocation.state).or_insert(0) += 1;
+            }
+            let states: Vec<_> = states.into_iter().collect();
+            let Some(outcome) = RunOutcome::of(true, row.cancel_requested_at_ms.is_some(), &states)
+            else {
+                continue;
+            };
+            let finished_at_ms = state
+                .events
+                .iter()
+                .filter(|e| e.run == row.run)
+                .map(|e| e.at_ms)
+                .max()
+                .unwrap_or(row.created_at_ms);
+            out.push(FinishedRun {
+                run: row.clone(),
+                outcome,
+                finished_at_ms,
+            });
+        }
+        Ok(out)
     }
 
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
@@ -1875,10 +2121,144 @@ impl Tx for MemoryTx<'_> {
                 Mutation::DeleteCondemned { store, digest } => {
                     state.condemned.remove(&(store, digest));
                 }
+                Mutation::InsertAutomation(row) => {
+                    State::check_automation(&row)?;
+                    if state.automations.contains_key(&row.name) {
+                        return conflict("automation exists");
+                    }
+                    state.automations.insert(row.name.clone(), row);
+                }
+                Mutation::UpdateAutomation {
+                    expect_revision,
+                    expect_evaluation,
+                    row,
+                } => {
+                    State::check_automation(&row)?;
+                    match state.automations.get_mut(&row.name) {
+                        Some(stored)
+                            if stored.revision == expect_revision
+                                && stored.evaluation == expect_evaluation
+                                && stored.kind == row.kind =>
+                        {
+                            if stored.flow != row.flow
+                                || stored.pinned_revision != row.pinned_revision
+                            {
+                                return conflict("automation: immutable column update rejected");
+                            }
+                            *stored = row;
+                        }
+                        _ => return conflict("automation missing or changed"),
+                    }
+                }
+                Mutation::DeleteAutomation { name } => {
+                    // The schema's guard.
+                    let recorded = state.requests.keys().any(|(a, _)| *a == name)
+                        || state.evaluations.keys().any(|(a, _)| *a == name)
+                        || state.members.keys().any(|(a, _)| *a == name);
+                    if state.automation_live(&name) || recorded {
+                        return conflict("automation: referenced delete rejected");
+                    }
+                    state.automations.remove(&name);
+                }
+                Mutation::InsertRequest(row) => {
+                    state.check_request(&row)?;
+                    let position = (row.automation.clone(), row.key.clone());
+                    if state.requests.contains_key(&position) {
+                        return conflict("request exists");
+                    }
+                    state.requests.insert(position, row);
+                }
+                Mutation::UpdateRequest {
+                    automation,
+                    key,
+                    expect_state,
+                    set,
+                } => {
+                    let position = (automation, key);
+                    let mut row = match state.requests.get(&position) {
+                        Some(stored) if stored.state == expect_state => stored.clone(),
+                        _ => return conflict("request missing or changed"),
+                    };
+                    row.apply(set);
+                    state.check_request(&row)?;
+                    state.requests.insert(position, row);
+                }
+                Mutation::DeleteRequest { automation, key } => {
+                    let position = (automation, key);
+                    if let Some(row) = state.requests.get(&position) {
+                        let run_exists = row
+                            .run
+                            .as_ref()
+                            .is_some_and(|run| state.runs.contains_key(run));
+                        if row.state == RequestState::Pending || run_exists {
+                            return conflict("automation_request: referenced delete rejected");
+                        }
+                        state.requests.remove(&position);
+                    }
+                }
+                Mutation::InsertEvaluation(row) => {
+                    if row.evaluation <= 0 || row.requests < 0 {
+                        return conflict("automation_evaluation: check rejected");
+                    }
+                    let position = (row.automation.clone(), row.evaluation);
+                    if state.evaluations.contains_key(&position) {
+                        return conflict("evaluation exists");
+                    }
+                    state.evaluations.insert(position, row);
+                }
+                Mutation::DeleteEvaluation {
+                    automation,
+                    evaluation,
+                } => {
+                    let current = state
+                        .automations
+                        .get(&automation)
+                        .is_some_and(|a| a.evaluation == evaluation && !a.state.ended());
+                    let position = (automation, evaluation);
+                    if state.evaluations.contains_key(&position) {
+                        if current {
+                            return conflict("automation_evaluation: referenced delete rejected");
+                        }
+                        state.evaluations.remove(&position);
+                    }
+                }
+                Mutation::InsertMember(row) => {
+                    if row.ordinal < 0 || !(1..=64).contains(&row.key.len()) {
+                        return conflict("automation_member: check rejected");
+                    }
+                    let position = (row.automation.clone(), row.ordinal);
+                    let key_taken = state
+                        .members
+                        .values()
+                        .any(|m| m.automation == row.automation && m.key == row.key);
+                    if key_taken || state.members.contains_key(&position) {
+                        return conflict("member exists");
+                    }
+                    state.members.insert(position, row);
+                }
+                Mutation::DeleteMembers { automation, limit } => {
+                    let doomed: Vec<_> = state
+                        .members
+                        .range((automation.clone(), i64::MIN)..)
+                        .take_while(|((a, _), _)| *a == automation)
+                        .take(limit as usize)
+                        .map(|(position, _)| position.clone())
+                        .collect();
+                    if !doomed.is_empty() && state.automation_live(&automation) {
+                        return conflict("automation_member: referenced delete rejected");
+                    }
+                    for position in doomed {
+                        state.members.remove(&position);
+                    }
+                }
                 Mutation::DeletePlan { revision } => {
                     // The schema's guard.
                     if state.runs.values().any(|r| r.revision == revision)
                         || state.flows.values().any(|f| f.revision == revision)
+                        || state
+                            .automations
+                            .values()
+                            .any(|a| a.pinned_revision.as_ref() == Some(&revision))
                     {
                         return conflict("plan: delete rejected");
                     }
@@ -2004,7 +2384,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 215"
+            "unsupported store format: found execution format 106, this build reads only execution format 216"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

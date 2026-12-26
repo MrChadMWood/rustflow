@@ -44,7 +44,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
 const RUNS: &[MaintenanceKind] = &[MaintenanceKind::RetentionRuns];
 const DAY: i64 = 86_400_000;
 
-fn engine<B: Backend>(h: &mut Harness<B>, batch: u32) -> E<B> {
+pub(super) fn engine<B: Backend>(h: &mut Harness<B>, batch: u32) -> E<B> {
     let mut e = h.engine();
     e.set_maintenance(MaintenanceSettings {
         batch,
@@ -54,7 +54,7 @@ fn engine<B: Backend>(h: &mut Harness<B>, batch: u32) -> E<B> {
     e
 }
 
-fn rule(path: &str, value: Json) -> Setting {
+pub(super) fn rule(path: &str, value: Json) -> Setting {
     Setting {
         path: path.into(),
         value,
@@ -72,7 +72,7 @@ fn default(path: &str, value: Json) -> Setting {
 }
 
 /// Apply a `retention_policy runs` with these values.
-fn apply_policy<S: Store>(e: &mut Engine<S>, values: Vec<Setting>) {
+pub(super) fn apply_policy<S: Store>(e: &mut Engine<S>, values: Vec<Setting>) {
     let desired = Desired {
         project: "retained".into(),
         target: "prod".into(),
@@ -94,7 +94,7 @@ fn apply_policy<S: Store>(e: &mut Engine<S>, values: Vec<Setting>) {
 }
 
 /// Run every task of `run` to completion, failing those in `fails`.
-fn finish<S: Store>(e: &mut Engine<S>, worker: &str, _run: &Submitted, fails: &[&str]) {
+pub(super) fn finish<S: Store>(e: &mut Engine<S>, worker: &str, _run: &Submitted, fails: &[&str]) {
     loop {
         drain(e);
         let Some(next) = e.claim(worker, &Selector::default(), LEASE).unwrap() else {
@@ -117,7 +117,7 @@ fn explain<S: Store>(e: &mut Engine<S>, run: &str) -> crate::retention::RunReten
     report.runs.remove(0)
 }
 
-fn kept<S: Store>(e: &mut Engine<S>, run: &str) -> Vec<Reason> {
+pub(super) fn kept<S: Store>(e: &mut Engine<S>, run: &str) -> Vec<Reason> {
     match explain(e, run).decision {
         Decision::Kept(reasons) => reasons,
         other => panic!("{run} must be kept, got {other:?}"),
@@ -126,7 +126,11 @@ fn kept<S: Store>(e: &mut Engine<S>, run: &str) -> Vec<Reason> {
 
 /// Make `retention.runs` due, then claim and complete it until it is not
 /// due now. Returns the runs removed.
-fn retain_all<S: Store>(e: &mut Engine<S>, controls: &Controls, worker: &str) -> Vec<String> {
+pub(super) fn retain_all<S: Store>(
+    e: &mut Engine<S>,
+    controls: &Controls,
+    worker: &str,
+) -> Vec<String> {
     controls.advance(
         e.maintenance_settings()
             .interval_ms(MaintenanceKind::RetentionRuns),

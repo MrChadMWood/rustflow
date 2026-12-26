@@ -565,6 +565,7 @@ impl<S: Store> Engine<S> {
                         sealed: false,
                         cancel_requested_at_ms: None,
                         flow: flow.map(str::to_owned),
+                        context: None,
                     }));
                     if let (Some(rerun), Some(linked)) = (rerun, &linked) {
                         mutations.push(Mutation::InsertRunLink(RunLinkRow {

@@ -606,9 +606,57 @@ pub enum Mutation {
         digest: String,
     },
     /// Remove a plan revision. The schema's guard refuses (as
-    /// [`StoreError::Conflict`]) while a run or a flow names it.
+    /// [`StoreError::Conflict`]) while a run, a flow or a backfill
+    /// (`automation.pinned_revision`) names it.
     DeletePlan {
         revision: String,
+    },
+    /// A new automation (format 216). Fails on an existing name.
+    InsertAutomation(AutomationRow),
+    /// Replaces every mutable column of the automation `row.name`,
+    /// expecting its stored `revision` and `evaluation`.
+    UpdateAutomation {
+        expect_revision: i64,
+        expect_evaluation: i64,
+        row: AutomationRow,
+    },
+    /// No effect when absent. The schema's guard refuses (as
+    /// [`StoreError::Conflict`]) while the automation is `active` or
+    /// `paused`, or any request, evaluation or member of it is left.
+    DeleteAutomation {
+        name: String,
+    },
+    /// Fails on an existing `(automation, key)` or an existing `run`.
+    InsertRequest(AutomationRequestRow),
+    /// Replaces the request's mutable columns, expecting its stored state.
+    UpdateRequest {
+        automation: String,
+        key: String,
+        expect_state: RequestState,
+        set: RequestUpdate,
+    },
+    /// No effect when absent. The schema's guard refuses while the request
+    /// is `pending` or its run exists.
+    DeleteRequest {
+        automation: String,
+        key: String,
+    },
+    /// Fails on an existing `(automation, evaluation)`.
+    InsertEvaluation(AutomationEvaluationRow),
+    /// No effect when absent. The schema's guard refuses while the
+    /// automation is `active` or `paused` and its `evaluation` is this one.
+    DeleteEvaluation {
+        automation: String,
+        evaluation: i64,
+    },
+    /// Fails on an existing ordinal or key of the automation.
+    InsertMember(AutomationMemberRow),
+    /// Deletes at most `limit` members of `automation`, in ordinal order.
+    /// The schema's guard refuses while the automation is `active` or
+    /// `paused`.
+    DeleteMembers {
+        automation: String,
+        limit: u32,
     },
 }
 
@@ -923,7 +971,8 @@ pub trait Tx {
     fn load_referenced(&mut self, store: &str, digests: &[String]) -> StoreResult<Vec<String>>;
 
     /// Up to `limit` plan revisions with key greater than `after` that no
-    /// run and no flow names and that a tombstone names, ascending.
+    /// run, no flow and no backfill names and that a tombstone names,
+    /// ascending.
     fn load_plan_candidates(
         &mut self,
         after: Option<&str>,
@@ -934,6 +983,94 @@ pub trait Tx {
     /// the newest creation time of a run or tombstone naming each, newest
     /// first. Locks nothing.
     fn load_flow_revisions(&mut self, flow: &str, limit: u32) -> StoreResult<Vec<String>>;
+
+    // Automation (format 216). Lock order after the deployment row (share):
+    // the `automation` row, then its `automation_request` rows in key
+    // order. No automation load locks an invocation or attempt.
+
+    /// One automation. Under `Intent::Write` it row-locks it (PostgreSQL
+    /// `FOR UPDATE`; SQLite's writer lock).
+    fn load_automation(&mut self, name: &str) -> StoreResult<Option<AutomationRow>>;
+
+    /// Up to `limit` automations with a due time, ascending by
+    /// `(due_at_ms, name)`, whatever that time is: the engine compares it
+    /// with `now_ms`. Under `Intent::Write` PostgreSQL locks each
+    /// `FOR UPDATE SKIP LOCKED`, so a row another transaction holds is
+    /// passed over rather than waited for.
+    fn load_due_automations(&mut self, limit: u32) -> StoreResult<Vec<AutomationRow>>;
+
+    /// Up to `limit` automations with name greater than `after`, ascending.
+    /// Locks nothing.
+    fn load_automations(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRow>>;
+
+    /// Up to `limit` `pending` requests in dispatch order
+    /// `(not_before_ms, created_at_ms, automation, key)`, whatever their
+    /// `not_before_ms`. Locks nothing: discovery; a dispatch marks a request
+    /// with an `UpdateRequest` that expects it still `pending`.
+    fn load_pending_requests(&mut self, limit: u32) -> StoreResult<Vec<AutomationRequestRow>>;
+
+    /// One request. Under `Intent::Write` it row-locks it, after its
+    /// automation's row.
+    fn load_request(
+        &mut self,
+        automation: &str,
+        key: &str,
+    ) -> StoreResult<Option<AutomationRequestRow>>;
+
+    /// Up to `limit` outstanding requests of `automation` (`pending` or
+    /// `dispatched`, without an outcome), ascending by key. Under
+    /// `Intent::Write` it row-locks them in key order, after the
+    /// automation's row.
+    fn load_open_requests(
+        &mut self,
+        automation: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRequestRow>>;
+
+    /// Up to `limit` requests of `automation` with key greater than
+    /// `after`, ascending. Locks nothing.
+    fn load_requests(
+        &mut self,
+        automation: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRequestRow>>;
+
+    /// Up to `limit` evaluations of `automation` with number greater than
+    /// `after`, ascending. Locks nothing.
+    fn load_evaluations(
+        &mut self,
+        automation: &str,
+        after: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationEvaluationRow>>;
+
+    /// Up to `limit` members of `automation` with ordinal greater than
+    /// `after`, ascending. Locks nothing.
+    fn load_members(
+        &mut self,
+        automation: &str,
+        after: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationMemberRow>>;
+
+    /// Up to `limit` finished runs (sealed, every invocation terminal) of
+    /// registered flow `flow` without a tombstone, created at or after
+    /// `created_from_ms`, with key greater than `after`, that no request of
+    /// `automation` has as its key; ascending by run. The anti-join of a run
+    /// condition: no watermark over a serial. Locks nothing.
+    fn load_finished_runs(
+        &mut self,
+        flow: &str,
+        automation: &str,
+        created_from_ms: i64,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<FinishedRun>>;
 
     /// Applies in order. Any failure poisons the transaction: drop it.
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()>;

@@ -132,6 +132,7 @@ pub fn facts(
                 WHERE h.\"run\" = r.\"run\" AND b.\"manifest_sha256\" IS NOT NULL),
             (SELECT count(*) FROM @lineage_event l JOIN @lineage_batch b ON b.\"batch\" = l.\"batch\"
                 WHERE l.\"run\" = r.\"run\" AND l.\"last\" AND b.\"manifest_sha256\" IS NOT NULL),
+            (SELECT count(*) FROM @automation u WHERE u.\"evaluation_run\" = r.\"run\"),
             p.\"reason\", p.\"pinned_at_ms\"
          FROM @run r LEFT JOIN @retention_pin p ON p.\"kind\" = 'run' AND p.\"name\" = r.\"run\"
          WHERE {NO_TOMBSTONE} {page}
@@ -144,6 +145,7 @@ pub fn facts(
         Type::Int,
         Type::Text,
         Type::Int,
+        Type::Int,
         Type::Text,
         Type::Int,
     ]);
@@ -152,7 +154,7 @@ pub fn facts(
     let width = columns("run").1.len();
     let mut out = Vec::with_capacity(rows.len());
     for mut row in rows {
-        if row.len() != width + 8 {
+        if row.len() != width + 9 {
             return Err(StoreError::Corrupt("short retention row".into()));
         }
         let rest = row.split_off(width);
@@ -164,6 +166,7 @@ pub fn facts(
         let linked_runs = c.int()?;
         let archive_batch = c.opt_text()?;
         let lineage_emitted = c.int()? > 0;
+        let automation_evaluator = c.int()? > 0;
         let reason = c.opt_text()?;
         let pin = c.opt_int()?.map(|pinned_at_ms| RetentionPinRow {
             kind: PinKind::Run,
@@ -182,6 +185,7 @@ pub fn facts(
             linked_runs,
             archive_batch,
             lineage_emitted,
+            automation_evaluator,
         });
     }
     Ok(out)

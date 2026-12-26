@@ -114,6 +114,7 @@ pub enum Reason {
     LinkedRerun,
     UnexportedHistory,
     UnemittedLineage,
+    AutomationEvaluator,
     KeepFor,
     KeepLast,
     FailedKeepFor,
@@ -132,6 +133,7 @@ impl Reason {
             Self::LinkedRerun => "linked_rerun",
             Self::UnexportedHistory => "unexported_history",
             Self::UnemittedLineage => "unemitted_lineage",
+            Self::AutomationEvaluator => "automation_evaluator",
             Self::KeepFor => "keep_for",
             Self::KeepLast => "keep_last",
             Self::FailedKeepFor => "failed_keep_for",
@@ -296,6 +298,11 @@ fn guards(facts: &RetentionFacts, policy: &RunPolicy) -> Vec<Reason> {
     // Likewise the emitter's: it records a run's terminal event last.
     if policy.lineage_emit && !facts.lineage_emitted {
         found.push(Reason::UnemittedLineage);
+    }
+    // A sensor's latest evaluator run: its automation names it, and a
+    // restore checks that the run exists.
+    if facts.automation_evaluator {
+        found.push(Reason::AutomationEvaluator);
     }
     found
 }
@@ -699,6 +706,7 @@ mod tests {
                 sealed: true,
                 cancel_requested_at_ms: None,
                 flow: Some("daily".into()),
+                context: None,
             },
             states: states.to_vec(),
             finished_at_ms: 0,
@@ -708,6 +716,7 @@ mod tests {
             linked_runs: 0,
             archive_batch: None,
             lineage_emitted: false,
+            automation_evaluator: false,
         }
     }
 
@@ -771,6 +780,9 @@ mod tests {
         assert_eq!(guards(&none, &emitting), vec![Reason::UnemittedLineage]);
         none.lineage_emitted = true;
         assert_eq!(guards(&none, &emitting), vec![]);
+        // A sensor's latest evaluator run is kept.
+        none.automation_evaluator = true;
+        assert_eq!(guards(&none, &emitting), vec![Reason::AutomationEvaluator]);
         // A deferred run is not finished either.
         assert_eq!(outcome(&facts(&[(S::Deferred, 1)])), None);
     }

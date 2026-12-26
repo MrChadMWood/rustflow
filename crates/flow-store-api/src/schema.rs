@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 215;
+pub const FORMAT: i64 = 216;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -144,16 +144,38 @@ pub enum RunOf {
 const OF_RUN: Deletion = Deletion::OfExpiringRun(RunOf::Column("run"));
 const OF_COMMIT: Deletion = Deletion::OfExpiringRun(RunOf::Commit("commit_id"));
 
-/// `table.column` names a row of the guarded table by its `key` column.
+/// `table.column` names a row of the guarded table by its `key` column
+/// (and every further `also` pair), counting only referencing rows whose
+/// `where_in` column has one of its values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reference {
     pub table: &'static str,
     pub column: &'static str,
     pub key: &'static str,
+    /// Further `(column, key)` pairs that must match too.
+    pub also: &'static [(&'static str, &'static str)],
+    pub where_in: Option<(&'static str, &'static [&'static str])>,
 }
 
 const fn names(table: &'static str, column: &'static str, key: &'static str) -> Reference {
-    Reference { table, column, key }
+    Reference {
+        table,
+        column,
+        key,
+        also: &[],
+        where_in: None,
+    }
+}
+
+impl Reference {
+    const fn also(mut self, pairs: &'static [(&'static str, &'static str)]) -> Self {
+        self.also = pairs;
+        self
+    }
+    const fn where_in(mut self, column: &'static str, values: &'static [&'static str]) -> Self {
+        self.where_in = Some((column, values));
+        self
+    }
 }
 
 use Type::{Bool, Bytes, Int, Serial, Text};
@@ -200,11 +222,12 @@ pub const TABLES: &[Table] = &[
         indexes: &[],
         checks: &[],
         // Plan retention (`retention.runs`) removes a revision only once
-        // no run and no registered flow names it: what is left of its use
-        // is the tombstones of removed runs.
+        // no run, no registered flow and no backfill names it: what is left
+        // of its use is the tombstones of removed runs.
         deletable: Deletion::Unreferenced(&[
             names("run", "revision", "revision"),
             names("flow", "revision", "revision"),
+            names("automation", "pinned_revision", "revision"),
         ]),
     },
     Table {
@@ -220,6 +243,8 @@ pub const TABLES: &[Table] = &[
             col("sealed", Bool).mutable(),
             col("cancel_requested_at_ms", Int).null().mutable(),
             col("flow", Text).null(),
+            // Why the run started (format 216): canonical JSON.
+            col("context", Text).null(),
         ],
         primary_key: &["run"],
         // A registered flow's unfinished runs (`rflow project plan`).
@@ -1021,6 +1046,156 @@ pub const TABLES: &[Table] = &[
         checks: &["size >= 0"],
         deletable: Deletion::Always,
     },
+    // Automation (format 216): schedules, sensors, conditions and
+    // backfills. An automation is kept while it is active or paused (it
+    // names itself), and while any record of it is left; its records go
+    // first, by `retention.automation`.
+    Table {
+        name: "automation",
+        columns: &[
+            col("name", Text),
+            col("kind", Text).one_of(AutomationKind::NAMES),
+            col("flow", Text).null(),
+            col("state", Text).mutable().one_of(AutomationState::NAMES),
+            col("digest", Text).mutable(),
+            col("document", Text).mutable(),
+            col("managed_by", Text).mutable(),
+            col("changed_generation", Int).mutable(),
+            col("pinned_revision", Text).null(),
+            col("cursor", Text).null().mutable(),
+            col("revision", Int).mutable(),
+            col("evaluation", Int).mutable(),
+            col("evaluation_run", Text).null().mutable(),
+            col("due_at_ms", Int).null().mutable(),
+            col("paused_at_ms", Int).null().mutable(),
+            col("last_evaluated_at_ms", Int).null().mutable(),
+            col("last_result", Text)
+                .null()
+                .mutable()
+                .one_of(EvaluationResult::NAMES),
+            col("changed_at_ms", Int).mutable(),
+        ],
+        primary_key: &["name"],
+        indexes: &[
+            // `load_due_automations`, in due order.
+            index("automation_due", &["due_at_ms", "name"]).where_present("due_at_ms"),
+            index("automation_flow", &["flow", "name"]),
+            // The retention guard of a sensor's evaluator run.
+            index("automation_evaluation_run", &["evaluation_run"]).where_present("evaluation_run"),
+        ],
+        checks: &[
+            "length(name) BETWEEN 1 AND 63",
+            "changed_generation >= 0",
+            "revision >= 0",
+            "evaluation >= 0",
+            "(kind = 'backfill') = (pinned_revision IS NOT NULL)",
+            "kind = 'sensor' OR flow IS NOT NULL",
+        ],
+        deletable: Deletion::Unreferenced(&[
+            names("automation", "name", "name").where_in("state", AutomationState::LIVE),
+            names("automation_request", "automation", "name"),
+            names("automation_evaluation", "automation", "name"),
+            names("automation_member", "automation", "name"),
+        ]),
+    },
+    // One request per `(automation, key)`: the key's dedup record and,
+    // once dispatched, its run. Never deleted while pending or while its
+    // run exists; a removed run leaves its request.
+    Table {
+        name: "automation_request",
+        columns: &[
+            col("automation", Text),
+            col("key", Text),
+            col("flow", Text),
+            col("context", Text),
+            col("payload_digest", Text),
+            col("evaluation", Int),
+            col("member", Int).null(),
+            col("created_at_ms", Int),
+            col("state", Text).mutable().one_of(RequestState::NAMES),
+            col("reason", Text)
+                .null()
+                .mutable()
+                .one_of(RequestReason::NAMES),
+            col("not_before_ms", Int).mutable(),
+            col("run", Text).null().mutable(),
+            col("revision", Text).null().mutable(),
+            col("dispatched_at_ms", Int).null().mutable(),
+            col("outcome", Text)
+                .null()
+                .mutable()
+                .one_of(RunOutcome::NAMES),
+            col("finished_at_ms", Int).null().mutable(),
+        ],
+        primary_key: &["automation", "key"],
+        indexes: &[
+            // `load_pending_requests`, in dispatch order.
+            index(
+                "request_pending",
+                &["not_before_ms", "created_at_ms", "automation", "key"],
+            )
+            .where_in("state", &["pending"]),
+            // One request per run.
+            index("request_run", &["run"]).unique().where_present("run"),
+            // `load_open_requests`: outstanding requests of an automation.
+            index("request_open", &["automation", "state"]).where_absent("outcome"),
+        ],
+        checks: &[
+            "length(key) BETWEEN 1 AND 64",
+            "evaluation >= 0",
+            "(state = 'dispatched') = (run IS NOT NULL)",
+            "(run IS NULL) = (dispatched_at_ms IS NULL)",
+            "(run IS NULL) = (revision IS NULL)",
+            "(outcome IS NULL) = (finished_at_ms IS NULL)",
+            "outcome IS NULL OR run IS NOT NULL",
+            "state <> 'skipped' OR reason IS NOT NULL",
+        ],
+        deletable: Deletion::Unreferenced(&[
+            names("run", "run", "run"),
+            names("automation_request", "automation", "automation")
+                .also(&[("key", "key")])
+                .where_in("state", &["pending"]),
+        ]),
+    },
+    // One row per evaluation that decided something. Immutable. A live
+    // automation's latest evaluation is kept.
+    Table {
+        name: "automation_evaluation",
+        columns: &[
+            col("automation", Text),
+            col("evaluation", Int),
+            col("at_ms", Int),
+            col("result", Text).one_of(EvaluationResult::NAMES),
+            col("revision_before", Int),
+            col("revision_after", Int),
+            col("requests", Int),
+            col("cut", Text).null(),
+            col("explanation", Text),
+            col("run", Text).null(),
+        ],
+        primary_key: &["automation", "evaluation"],
+        indexes: &[],
+        checks: &["evaluation > 0", "requests >= 0"],
+        deletable: Deletion::Unreferenced(&[names("automation", "name", "automation")
+            .also(&[("evaluation", "evaluation")])
+            .where_in("state", AutomationState::LIVE)]),
+    },
+    // A backfill's listed membership, by ordinal. Immutable; removed with
+    // its automation once that has ended.
+    Table {
+        name: "automation_member",
+        columns: &[
+            col("automation", Text),
+            col("ordinal", Int),
+            col("key", Text),
+        ],
+        primary_key: &["automation", "ordinal"],
+        indexes: &[index("automation_member_key", &["automation", "key"]).unique()],
+        checks: &["ordinal >= 0", "length(key) BETWEEN 1 AND 64"],
+        deletable: Deletion::Unreferenced(&[
+            names("automation", "name", "automation").where_in("state", AutomationState::LIVE)
+        ]),
+    },
 ];
 
 pub fn table(name: &str) -> Option<&'static Table> {
@@ -1189,11 +1364,21 @@ fn referenced_guard(
     let referenced = references
         .iter()
         .map(|reference| {
-            format!(
-                "EXISTS (SELECT 1 FROM {} WHERE {} = OLD.{})",
-                qualify(reference.table),
+            let mut matches = vec![format!(
+                "{} = OLD.{}",
                 quoted(reference.column),
                 quoted(reference.key)
+            )];
+            for (column, key) in reference.also {
+                matches.push(format!("{} = OLD.{}", quoted(column), quoted(key)));
+            }
+            if let Some((column, values)) = reference.where_in {
+                matches.push(format!("{} IN ({})", quoted(column), literals(values)));
+            }
+            format!(
+                "EXISTS (SELECT 1 FROM {} WHERE {})",
+                qualify(reference.table),
+                matches.join(" AND ")
             )
         })
         .collect::<Vec<_>>()
@@ -1341,13 +1526,24 @@ mod tests {
                 guarded
             );
         }
-        // Only `plan` and `worker` admit a delete while unreferenced.
+        // Only `plan`, `worker` and the automation tables admit a delete
+        // while unreferenced.
         let conditional: Vec<_> = TABLES
             .iter()
             .filter(|table| matches!(table.deletable, Deletion::Unreferenced(_)))
             .map(|table| table.name)
             .collect();
-        assert_eq!(conditional, ["plan", "worker"]);
+        assert_eq!(
+            conditional,
+            [
+                "plan",
+                "worker",
+                "automation",
+                "automation_request",
+                "automation_evaluation",
+                "automation_member"
+            ]
+        );
         let always: Vec<_> = TABLES
             .iter()
             .filter(|table| table.deletable == Deletion::Always)
@@ -1442,9 +1638,75 @@ mod tests {
             if let Deletion::Unreferenced(references) = table.deletable {
                 for reference in references {
                     let other = super::table(reference.table).expect("referencing table");
-                    assert!(other.columns.iter().any(|c| c.name == reference.column));
-                    assert!(table.columns.iter().any(|c| c.name == reference.key));
+                    let pairs = std::iter::once((reference.column, reference.key))
+                        .chain(reference.also.iter().copied());
+                    for (column, key) in pairs {
+                        assert!(other.columns.iter().any(|c| c.name == column));
+                        assert!(table.columns.iter().any(|c| c.name == key));
+                    }
+                    if let Some((column, _)) = reference.where_in {
+                        assert!(other.columns.iter().any(|c| c.name == column));
+                    }
                 }
+            }
+        }
+        // A backfill's pinned revision keeps its plan; a live automation and
+        // a pending request keep themselves; a request whose run exists and
+        // an automation's latest evaluation are kept.
+        assert!(sqlite.contains(
+            "CREATE TRIGGER \"plan_no_delete\" BEFORE DELETE ON \"plan\" WHEN \
+             EXISTS (SELECT 1 FROM \"run\" WHERE \"revision\" = OLD.\"revision\") \
+             OR EXISTS (SELECT 1 FROM \"flow\" WHERE \"revision\" = OLD.\"revision\") \
+             OR EXISTS (SELECT 1 FROM \"automation\" WHERE \"pinned_revision\" = OLD.\"revision\") BEGIN"
+        ));
+        assert!(sqlite.contains(
+            "CREATE TRIGGER \"automation_no_delete\" BEFORE DELETE ON \"automation\" WHEN \
+             EXISTS (SELECT 1 FROM \"automation\" WHERE \"name\" = OLD.\"name\" AND \
+             \"state\" IN ('active', 'paused')) \
+             OR EXISTS (SELECT 1 FROM \"automation_request\" WHERE \"automation\" = OLD.\"name\") \
+             OR EXISTS (SELECT 1 FROM \"automation_evaluation\" WHERE \"automation\" = OLD.\"name\") \
+             OR EXISTS (SELECT 1 FROM \"automation_member\" WHERE \"automation\" = OLD.\"name\") BEGIN"
+        ));
+        assert!(postgres.contains(&format!(
+            "IF EXISTS (SELECT 1 FROM \"{POSTGRES_SCHEMA}\".\"run\" WHERE \"run\" = OLD.\"run\") \
+             OR EXISTS (SELECT 1 FROM \"{POSTGRES_SCHEMA}\".\"automation_request\" WHERE \
+             \"automation\" = OLD.\"automation\" AND \"key\" = OLD.\"key\" AND \
+             \"state\" IN ('pending')) THEN"
+        )));
+        assert!(postgres.contains(&format!(
+            "IF EXISTS (SELECT 1 FROM \"{POSTGRES_SCHEMA}\".\"automation\" WHERE \
+             \"name\" = OLD.\"automation\" AND \"evaluation\" = OLD.\"evaluation\" AND \
+             \"state\" IN ('active', 'paused')) THEN"
+        )));
+        assert!(postgres.contains(&format!(
+            "CREATE UNIQUE INDEX \"request_run\" ON \"{POSTGRES_SCHEMA}\".\"automation_request\" \
+             (\"run\") WHERE \"run\" IS NOT NULL"
+        )));
+        assert!(sqlite.contains(
+            "CREATE INDEX \"automation_due\" ON \"automation\" (\"due_at_ms\", \"name\") \
+             WHERE \"due_at_ms\" IS NOT NULL"
+        ));
+        assert!(sqlite.contains(
+            "CREATE INDEX \"request_pending\" ON \"automation_request\" (\"not_before_ms\", \
+             \"created_at_ms\", \"automation\", \"key\") WHERE \"state\" IN ('pending')"
+        ));
+        // `run.context` is immutable like the rest of a run's identity.
+        assert!(sqlite.contains("\"flow\" TEXT,\n  \"context\" TEXT,\n  PRIMARY KEY (\"run\")"));
+        assert!(sqlite.contains(
+            "CREATE TRIGGER \"run_immutable\" BEFORE UPDATE OF \"run\", \"revision\", \
+             \"parameters\", \"created_at_ms\", \"deadline_at_ms\", \"max_running\", \
+             \"tasks\", \"flow\", \"context\" ON \"run\""
+        ));
+        for vocabulary in [
+            AutomationKind::NAMES,
+            AutomationState::NAMES,
+            RequestState::NAMES,
+            RequestReason::NAMES,
+            EvaluationResult::NAMES,
+        ] {
+            for word in vocabulary {
+                assert!(sqlite.contains(&format!("'{word}'")), "{word}");
+                assert!(postgres.contains(&format!("'{word}'")), "{word}");
             }
         }
         for state in InvocationState::NAMES {

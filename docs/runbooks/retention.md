@@ -57,6 +57,7 @@ Whatever the policy says, a run stays while it has:
 | `linked_rerun` | a retained rerun that names it as parent or uses one of its results |
 | `unexported_history` | the run's history not yet archived, while a history destination is declared (below) |
 | `unemitted_lineage` | the run's last OpenLineage event not yet acknowledged, while run events are emitted to a lineage destination |
+| `automation_evaluator` | a sensor names it as its latest evaluation run |
 
 A run kept by a policy rule shows `keep_for`, `keep_last` or
 `failed_keep_for`, and a run no set rule covers shows `no_rule`.

@@ -242,7 +242,8 @@ SOCKET = (
     case("regroup_cases_postgres", "completed_b1_regrouped_with_b2_is_refused_and_b2_proceeds"),
     # The execution-kernel store (flow_store_postgres::v2): conformance, format
     # and guards, races with pause points, a COMMIT lost on the wire (through
-    # a TCP relay) and the per-command exchange budget.
+    # a TCP relay), the per-command exchange budget and automation discovery
+    # skipping a row another evaluator holds.
     *(
         case("v2_postgres", test)
         for test in (
@@ -263,6 +264,7 @@ SOCKET = (
             "claims_and_placement_writes_have_one_transactional_order",
             "postgres_store_passes_every_publication_fault_case",
             "postgres_runs_the_artifact_journey_on_local_and_s3_stores",
+            "due_automations_skip_a_row_another_evaluator_holds",
         )
     ),
     # The deployment's group roles: conformance as a runtime member, what

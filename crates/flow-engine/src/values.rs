@@ -254,8 +254,9 @@ fn run_guards(facts: &RetentionFacts, runs: &RunPolicy) -> Vec<ValueReason> {
         let mapped = match reason {
             Reason::Pinned => ValueReason::Pinned,
             Reason::LinkedRerun => ValueReason::LinkedRerun,
-            // History export holds the run's rows, not its values.
-            Reason::UnexportedHistory => continue,
+            // History export and an automation hold the run's rows, not
+            // its values.
+            Reason::UnexportedHistory | Reason::AutomationEvaluator => continue,
             _ => ValueReason::UnfinishedRun,
         };
         if !found.contains(&mapped) {

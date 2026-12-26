@@ -195,6 +195,8 @@ pub fn plan_candidates(
          WHERE EXISTS (SELECT 1 FROM @run_tombstone t WHERE t.\"revision\" = p.\"revision\")
            AND NOT EXISTS (SELECT 1 FROM @run r WHERE r.\"revision\" = p.\"revision\")
            AND NOT EXISTS (SELECT 1 FROM @flow f WHERE f.\"revision\" = p.\"revision\")
+           AND NOT EXISTS (SELECT 1 FROM @automation u
+                           WHERE u.\"pinned_revision\" = p.\"revision\")
            {filter}
          ORDER BY p.\"revision\" LIMIT ?1"
     );
