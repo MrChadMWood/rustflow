@@ -151,7 +151,7 @@ def install_venv(root, wheel):
     bin_dir = venv / "bin"
     env["PATH"] = os.pathsep.join((str(bin_dir), os.defpath))
     pip = [bin_dir / "python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check"]
-    command("install wheel", [*pip, "install", "--no-index", wheel], root, env)
+    command("install wheel", [*pip, "install", "--no-index", "--find-links", Path(wheel).parent, f"{wheel}[all]"], root, env)
     return bin_dir / "rflow", env
 
 

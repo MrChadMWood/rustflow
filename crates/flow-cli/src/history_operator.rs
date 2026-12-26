@@ -181,6 +181,8 @@ pub(crate) fn publish_catalog(args: &[OsString]) -> Result<Value, Error> {
         }
         _ => return Err(REQUEST),
     };
+    // Verify the optional reader before the scope is opened.
+    crate::catalog_publication::catalog::ui_files::installed()?;
     let uid = rustix::process::geteuid().as_raw();
     let request: CatalogRequest =
         read_private_config(Path::new(request), uid, 8 * 1024).map_err(|_| REQUEST)?;

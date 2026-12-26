@@ -325,7 +325,7 @@ def journey(root, wheel):
     subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True, timeout=TIMEOUT)
     subprocess.run(
         [venv / "bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
-         "install", "--no-index", "--no-deps", "--quiet", wheel],
+         "install", "--no-index", "--quiet", "--find-links", Path(wheel).parent, f"{wheel}[all]"],
         check=True, timeout=TIMEOUT,
     )
     flow = str(venv / "bin/rflow")

@@ -101,7 +101,7 @@ class Journey:
                 "--disable-pip-version-check",
                 "install",
                 "--no-index",
-                wheel,
+                "--find-links", Path(wheel).parent, f"{wheel}[all]",
             ],
         )
         for subcommand in ("run", "inspect"):

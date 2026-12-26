@@ -2,8 +2,11 @@
 
 RustFlow is distributed as one Python wheel per platform. The distribution,
 the command and the Python package are all named `rflow`: the wheel contains
-the `rflow` command, the `rflow` Python package and the native engine. Today you build
-that wheel from source. A prebuilt wheel, downloadable from the project's
+the `rflow` command, the `rflow` Python package and the native engine. The web
+UI that catalog exports serve is the separate `rflow-ui` wheel, one for every
+platform, which the `ui` and `all` extras add; see
+[choose what to install](choose-what-to-install.md). Today you build
+both wheels from source. A prebuilt wheel, downloadable from the project's
 releases, is coming.
 
 ## Requirements
@@ -54,17 +57,18 @@ git clone https://github.com/MrChadMWood/rustflow.git
 cd rustflow
 build_dir=$(mktemp -d)
 python3.14 -B tools/build_local_preview.py --out-dir "$build_dir" --jobs 2
-wheel=$(find "$build_dir" -maxdepth 1 -name '*.whl' -print)
+wheel=$(find "$build_dir" -maxdepth 1 -name 'rflow-*.whl' -print)
 ```
 
-The script builds from the committed source of the checkout and writes one
-wheel, named like `rflow-VERSION-py3-none-manylinux_2_28_x86_64.whl`, into
-`$build_dir`, next to an archive of the exact source it built. The
+The script builds from the committed source of the checkout and writes the
+platform wheel, named like `rflow-VERSION-py3-none-manylinux_2_28_x86_64.whl`,
+and the web UI wheel `rflow_ui-VERSION-py3-none-any.whl` of the same version
+into `$build_dir`, next to an archive of the exact source it built. The
 checkout must be clean, without uncommitted or untracked files.
 
 To build the ARM64 wheel on the same x86-64 host, add `--arch aarch64`. It
-writes `rflow-VERSION-py3-none-manylinux_2_28_aarch64.whl`;
-copy it to the ARM64 machine and install it there with any supported CPython. The same commit and toolchain build the same wheel bytes.
+writes `rflow-VERSION-py3-none-manylinux_2_28_aarch64.whl` and the same
+`rflow_ui` wheel; copy both to the ARM64 machine and install it there with any supported CPython. The same commit and toolchain build the same wheel bytes.
 
 The build compiles the native engine in release mode. With `--jobs 4` and the
 Cargo dependencies already downloaded, it took under three minutes on a recent
@@ -83,10 +87,17 @@ cd "$work"
 unset PYTHONPATH PYTHONHOME
 python3.14 -m venv .venv
 . .venv/bin/activate
-python -m pip --isolated install --no-index --no-deps "$wheel"
+python -m pip --isolated install --no-index --find-links "$build_dir" "$wheel[all]"
 ```
 
-The wheel has no Python dependencies, so `pip` needs no network access.
+`[all]` adds the `rflow-ui` wheel from `$build_dir`, pinned to the same
+version. Neither wheel has other Python dependencies, so `pip` needs no
+network access. For a scheduled job or a worker, which never serves the web
+UI, install the core alone:
+
+```sh
+python -m pip --isolated install --no-index "$wheel"
+```
 
 ## Check the installation
 
@@ -94,6 +105,7 @@ The wheel has no Python dependencies, so `pip` needs no network access.
 rflow --version
 rflow limits
 python -c "import rflow.local; print(rflow.local.__name__)"
+python -m pip --isolated check
 ```
 
 `rflow --version` prints the package version. `rflow limits` prints the native
@@ -124,6 +136,6 @@ not safe.
 
 ## Coming: a prebuilt wheel
 
-A prebuilt wheel will be published as a download on the project's releases
-page, so installing becomes one `pip install` command without a Rust
-toolchain. Until then, build from source as above.
+Prebuilt wheels will be published as downloads on the project's releases
+page, so installing becomes one `pip install "rflow[all]"` command without a
+Rust toolchain. Until then, build from source as above.

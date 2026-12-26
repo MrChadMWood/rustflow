@@ -13,7 +13,7 @@ pub(crate) fn publish(
     request: &CatalogRequest,
 ) -> Result<ObjectPin, CatalogPublicationError> {
     if request.packed_layout.is_some() {
-        return guard.publish_packed_catalog(request, FRONTEND);
+        return guard.publish_packed_catalog(request, ui_files::reader());
     }
     let render = |read, supplied_inputs, manifests: &[Vec<u8>]| {
         // The scope calls the formatter only for a fresh capture, never for
@@ -109,7 +109,7 @@ pub(super) fn candidate(
     Ok(CatalogCandidate {
         root: projection.root,
         pages,
-        frontend: Some(FRONTEND),
+        frontend: ui_files::reader(),
     })
 }
 

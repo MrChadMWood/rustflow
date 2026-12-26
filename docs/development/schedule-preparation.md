@@ -703,9 +703,9 @@ test -z "$(ls -A -- "$SCRATCH")"
 umask 077
 TMPDIR="$SCRATCH" python3.13 -B tools/build_local_preview.py --offline --jobs 2 --out-dir "$SCRATCH/wheel"
 python3.13 -m venv "$SCRATCH/venv"
-set -- "$SCRATCH"/wheel/*.whl
+set -- "$SCRATCH"/wheel/rflow-*.whl
 test "$#" -eq 1
-"$SCRATCH/venv/bin/python" -m pip --isolated install --no-index --no-deps "$1"
+"$SCRATCH/venv/bin/python" -m pip --isolated install --no-index --find-links "$SCRATCH/wheel" "$1[all]"
 FLOW_LOCAL=$("$SCRATCH/venv/bin/python" -I - "$SOURCE" "$(git rev-parse 'HEAD^{tree}')" "$1" <<'PY'
 import hashlib, importlib.metadata, json, os, re, sys, zipfile
 from pathlib import Path

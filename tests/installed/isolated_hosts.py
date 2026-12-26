@@ -410,14 +410,22 @@ class Host:
                 sleep(0.05)
 
     def install(self, wheel):
-        """Install the exact wheel into this host's own fresh virtual environment."""
-        staged = self.dir / Path(wheel).name
-        shutil.copyfile(wheel, staged)
+        """Install ``rflow[all]`` from the exact wheels into this host's own fresh virtual environment.
+
+        The core wheel and the ``rflow-ui`` wheel next to it are staged in a
+        private wheelhouse, the only place pip looks.
+        """
+        wheel = Path(wheel)
+        house = self.dir / "wheelhouse"
+        house.mkdir(mode=0o700)
+        for path in (wheel, *wheel.parent.glob("rflow_ui-*.whl")):
+            shutil.copyfile(path, house / path.name)
         self.nsenter([os.path.realpath(sys.executable), "-I", "-m", "venv", "/run/host/venv"], capture=True)
         self.nsenter(["/run/host/venv/bin/python", "-I", "-m", "pip", "--isolated",
                       "--disable-pip-version-check", "install", "--no-index",
-                      f"/run/host/{staged.name}"], capture=True, timeout=300)
-        staged.unlink()
+                      "--find-links", "/run/host/wheelhouse", f"/run/host/wheelhouse/{wheel.name}[all]"],
+                     capture=True, timeout=300)
+        shutil.rmtree(house)
         # The TMPDIR of profile_env and socket_env.
         (self.dir / "tmp").mkdir(mode=0o700, exist_ok=True)
         return "/run/host/venv/bin/rflow"

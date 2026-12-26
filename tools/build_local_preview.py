@@ -66,9 +66,31 @@ PYTHON_MODULES = (
     "_engine_worker.py", "_values.py",
     "observations.py",
     "schedule_timer.py", "capture.py", "_protected_recovery.py", "_inbox_resolution.py",
-    "_dependency.py", "_structure.py", "py.typed",
+    "_dependency.py", "_structure.py", "_ui.py", "py.typed",
 )
 NATIVE = "rflow/_bin/flow-local"
+# The opt-in web UI: the pure-Python ``rflow-ui`` companion, selected by the
+# ``ui`` and ``all`` extras of ``rflow`` and pinned to its exact version both
+# ways. The engine embeds no web files; it verifies these against the manifest.
+UI_DIST = "rflow-ui"
+UI_PACKAGE = "rflow_ui"
+UI_TAG = "py3-none-any"
+UI_FORMAT = "rflow-ui/1"
+UI_MANIFEST = f"{UI_PACKAGE}/manifest.json"
+EXTRAS = ("ui", "all")  # ``all``: every first-party extra; today only the UI.
+UI_FILES = {
+    "catalog/index.html": "web/catalog/index.html",
+    "catalog/catalog.js": "web/catalog/catalog.js",
+    "catalog/source.js": "web/catalog/source.js",
+    "catalog/catalog.css": "web/catalog/catalog.css",
+    "app/index.html": "web/app/dist/index.html",
+    "app/app.js": "web/app/dist/app.js",
+    "app/app.css": "web/app/dist/app.css",
+    "app/app-layout.js": "web/app/dist/app-layout.js",
+}
+# Third-party notices of the bundled browser code (the reader has none).
+UI_NOTICES = {"THIRD_PARTY_NOTICES.md": "web/app/THIRD_PARTY_NOTICES.md"}
+UI_INIT = b'"""The RustFlow web UI files; the rflow console serves them on catalog export."""\n'
 SEMANTIC_YIELD_NATIVE = "rflow/_bin/flow-local-semantic-yield"
 # The packaged engine is fully stripped. Its symbol table and DWARF go to this
 # separate debug file, written next to each wheel and bound to the shipped
@@ -663,6 +685,87 @@ def preview_payload(source: Path, binary: bytes) -> dict[str, bytes]:
     return files
 
 
+def ui_wheel_name(version: str) -> str:
+    return f"{UI_PACKAGE}-{version}-{UI_TAG}.whl"
+
+
+def ui_payload(source: Path, version: str) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """The ``rflow_ui`` package files and the distribution's license files.
+
+    ``manifest.json`` records the version and the SHA-256 and size of every
+    served file and notice; the engine refuses files that differ from it.
+    """
+    files = {name: (source / path).read_bytes() for name, path in UI_FILES.items()}
+    notices = {name: (source / path).read_bytes() for name, path in UI_NOTICES.items()}
+    if not all(files.values()) or not all(notices.values()):
+        raise ValueError("the web UI files and notices must not be empty")
+    pins = lambda members: {name: {"sha256": digest(body), "bytes": len(body)}  # noqa: E731
+                            for name, body in sorted(members.items())}
+    manifest = {"format": UI_FORMAT, "version": version, "files": pins(files), "notices": pins(notices)}
+    payload = {f"{UI_PACKAGE}/{name}": body for name, body in {**files, **notices}.items()}
+    payload[f"{UI_PACKAGE}/__init__.py"] = UI_INIT
+    payload[UI_MANIFEST] = json_bytes(manifest)
+    licenses = {path: (source / path).read_bytes() for path in ("LICENSE", "NOTICE.md")}
+    licenses.update(notices)
+    return payload, licenses
+
+
+def package_ui(path: Path, version: str, requires_python: str, payload: dict[str, bytes],
+               licenses: dict[str, bytes]) -> None:
+    info = f"{UI_PACKAGE}-{version}.dist-info"
+    files = dict(payload)
+    files[f"{info}/WHEEL"] = ("Wheel-Version: 1.0\nGenerator: rflow-build\n"
+                              f"Root-Is-Purelib: true\nTag: {UI_TAG}\n").encode()
+    headers = ["Metadata-Version: 2.4", f"Name: {UI_DIST}", f"Version: {version}",
+               "Summary: RustFlow web UI files for catalog exports (not for publication)",
+               f"Requires-Python: {requires_python}", "License-Expression: AGPL-3.0-or-later",
+               f"Requires-Dist: {DIST}=={version}"]
+    for name, contents in sorted(licenses.items()):
+        headers.append(f"License-File: {name}")
+        files[f"{info}/licenses/{name}"] = contents
+    files[f"{info}/METADATA"] = ("\n".join(headers) + "\n\n").encode()
+    write_wheel(path, files, info, ())
+
+
+def wheel_metadata(wheel: Path) -> dict[str, list[str]]:
+    """The headers of a wheel's one ``METADATA`` file, each name to its values."""
+    with zipfile.ZipFile(wheel) as package:
+        names = [name for name in package.namelist()
+                 if name.count("/") == 1 and name.endswith(".dist-info/METADATA")]
+        if len(names) != 1:
+            raise ValueError(f"{wheel.name}: expected one METADATA file")
+        text = package.read(names[0]).decode()
+    headers: dict[str, list[str]] = {}
+    for line in text.split("\n\n", 1)[0].splitlines():
+        name, _, value = line.partition(": ")
+        headers.setdefault(name, []).append(value)
+    return headers
+
+
+def check_pair(core: Path, ui: Path) -> str:
+    """Refuse a core and UI wheel pair that are not one exact version; return it.
+
+    Both must carry the same version and Python range, the core must offer
+    exactly the ``ui`` and ``all`` extras, each pinning ``rflow-ui`` to that
+    version, and the UI must pin ``rflow`` to it.
+    """
+    core_meta, ui_meta = wheel_metadata(core), wheel_metadata(ui)
+    versions = core_meta.get("Version", [])
+    version = versions[0] if len(versions) == 1 else None
+    if (core_meta.get("Name") != [DIST] or ui_meta.get("Name") != [UI_DIST] or version is None
+            or ui_meta.get("Version") != [version]):
+        raise ValueError(f"rflow and rflow-ui versions differ: {core.name}, {ui.name}")
+    if core_meta.get("Requires-Python") != ui_meta.get("Requires-Python"):
+        raise ValueError("rflow and rflow-ui declare different Requires-Python ranges")
+    pins = [f'{UI_DIST}=={version}; extra == "{extra}"' for extra in EXTRAS]
+    if (core_meta.get("Provides-Extra") != list(EXTRAS) or core_meta.get("Requires-Dist") != pins
+            or ui_meta.get("Requires-Dist") != [f"{DIST}=={version}"]):
+        raise ValueError("rflow extras or rflow-ui pins are not the exact version")
+    if core.name.split("-")[1] != version or ui.name != ui_wheel_name(version):
+        raise ValueError("wheel file names do not carry the metadata version")
+    return version
+
+
 def package(path: Path, info: str, version: str, tag: str, requires_python: str,
             payload: dict[str, bytes], licenses: dict[str, bytes], provenance: dict,
             executables: tuple[str, ...]) -> None:
@@ -673,6 +776,8 @@ def package(path: Path, info: str, version: str, tag: str, requires_python: str,
     headers = ["Metadata-Version: 2.4", "Name: rflow", f"Version: {version}",
                "Summary: RustFlow local ordinary-task preview (not for publication)",
                f"Requires-Python: {requires_python}", "License-Expression: AGPL-3.0-or-later"]
+    headers += [f"Provides-Extra: {extra}" for extra in EXTRAS]
+    headers += [f'Requires-Dist: {UI_DIST}=={version}; extra == "{extra}"' for extra in EXTRAS]
     for name, contents in sorted(licenses.items()):
         headers.append(f"License-File: {name}")
         files[f"{info}/licenses/{name}"] = contents
@@ -686,6 +791,8 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None,
     """Build one native binary for ``arch`` and package it as the platform's one wheel in ``out``.
 
     The wheel is ``py3-none-<platform>``: every supported CPython installs the same file.
+    Beside it goes the ``rflow_ui-<version>-py3-none-any.whl`` companion of the same cut,
+    which ``rflow[ui]`` and ``rflow[all]`` install. Returns the core wheel.
     """
     if arch not in PLATFORMS:
         raise ValueError(f"unsupported wheel platform {arch}; choose one of {', '.join(PLATFORMS)}")
@@ -710,7 +817,7 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None,
     info = f"{DIST}-{version}.dist-info"
     archive_name = f"rustflow-source-{source_version}.tar.gz"
     out.mkdir(parents=True, exist_ok=True)
-    outputs = (f"{DIST}-{version}-{tag}.whl", archive_name, NATIVE_DEBUG,
+    outputs = (f"{DIST}-{version}-{tag}.whl", ui_wheel_name(version), archive_name, NATIVE_DEBUG,
                *((SEMANTIC_YIELD_DEBUG,) if semantic_yield else ()))
     if any(os.path.lexists(out / name) for name in outputs):
         raise ValueError("output already exists; use a fresh --out-dir")
@@ -725,7 +832,8 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None,
             if any(not (entry.isfile() or entry.isdir()) for entry in tar):
                 raise ValueError("source archive must contain only regular files and directories")
             tar.extractall(source, filter="data")
-        package_inputs = [PREVIEW_INIT, *(f"python/rflow/{name}" for name in PYTHON_MODULES)]
+        package_inputs = [PREVIEW_INIT, *(f"python/rflow/{name}" for name in PYTHON_MODULES),
+                          *UI_FILES.values(), *UI_NOTICES.values()]
         if missing := [name for name in package_inputs if not (source / name).is_file()]:
             raise ValueError(f"commit {commit} lacks preview Python modules: {', '.join(missing)}")
         env = cargo_environment(work)
@@ -783,13 +891,17 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None,
             )
         wheel = stage / f"{DIST}-{version}-{tag}.whl"
         package(wheel, info, version, tag, requires_python, payload, licenses, provenance, executables)
+        ui_wheel = stage / ui_wheel_name(version)
+        package_ui(ui_wheel, version, requires_python, *ui_payload(source, version))
+        check_pair(wheel, ui_wheel)
         shutil.copyfile(archive, stage / archive_name)
         for name, body in debug_files.items():
             (stage / name).write_bytes(body)
         # Every deliverable is complete before exposing any. Never clobber a prior cut.
         published = []
         try:
-            for name in (archive_name, *debug_files, wheel.name):
+            # The companion first and the core last, as for an upload.
+            for name in (archive_name, *debug_files, ui_wheel.name, wheel.name):
                 os.link(stage / name, out / name)
                 published.append(out / name)
         except OSError:

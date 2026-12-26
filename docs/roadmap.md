@@ -19,7 +19,10 @@ ships when it works end to end in the installed package.
 - A PostgreSQL deployment shared by workers on several machines, with task
   groups and worker eligibility.
 - Inspection of runs, plans and limits without importing your workflow code,
-  and a static catalog that works with RustFlow stopped.
+  and a static catalog that works with RustFlow stopped. The catalog's web UI
+  is the opt-in `rflow-ui` distribution, installed with `rflow[ui]` or
+  `rflow[all]`; without it an export writes its data only. See
+  [choose what to install](get-started/choose-what-to-install.md).
 - CPython 3.11, 3.12, 3.13 and 3.14 on x86-64 and ARM64 (aarch64) Linux with
   glibc 2.28 or newer. The ARM64 build is checked under emulation, not yet on
   ARM64 hardware.
@@ -48,8 +51,9 @@ refused today.
   it. Other work keeps running.
 - **Lineage and catalog.** Standard OpenLineage events, and a searchable asset
   and run catalog that reads a stopped deployment.
-- **One-command install.** A prebuilt wheel published as a release download,
-  so you no longer need to build from source.
+- **One-command install.** Prebuilt `rflow` and `rflow-ui` wheels published as
+  release downloads, so `pip install "rflow[all]"` replaces the build from
+  source.
 - **ARM64 hardware verification.** The ARM64 wheel run on real ARM64
   machines, including the hosts serverless and batch services provide.
 

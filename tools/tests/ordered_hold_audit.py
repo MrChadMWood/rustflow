@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from tools.tests.orders_merge_split_roles import sealed_cross_run_members, stage
+from tools.tests.orders_merge_split_roles import sealed_cross_run_members, stage, stage_ui
 from tools.tests.provider_upload_ipc_subprocess import check, check_namespace
 
 
@@ -45,6 +45,7 @@ def main():
             mount(device, "--bind", f"/dev/{name}")
         for source, name in zip(args, ("fixture", "sidecar", "flow-local", "flow"), strict=True):
             stage(root, Path(source), name)
+        stage_ui(root, args[2])
         (root / "merge-fixture").write_text("split roles\n")
         catalog = root / "hold-view/catalog"
         catalog.parent.mkdir(mode=0o700)
@@ -65,6 +66,7 @@ def main():
             "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": "/flow-local",
             "RUSTFLOW_TEST_ORDERED_HOLD_AUDIT": "/flow",
             "RUSTFLOW_TEST_CROSS_RUN_CATALOG": "/hold-view/catalog",
+            "RFLOW_UI_DIR": "/rflow-ui",
         }
         if restore:
             env["RUSTFLOW_TEST_ORDERED_RESTORE"] = "1"

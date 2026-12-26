@@ -173,6 +173,22 @@ def stage(root, source, name):
     print(f"{name} sha256={digest}", flush=True)
 
 
+def installed_ui(engine):
+    """The ``rflow_ui`` package installed next to the wheel-installed engine."""
+    ui = Path(engine).resolve(strict=True).parents[2] / "rflow_ui"
+    check((ui / "manifest.json").is_file(), "expected rflow[all]: no rflow_ui next to the engine")
+    return ui
+
+
+def stage_ui(root, engine):
+    """Stage the installed web UI files read-only as /rflow-ui for a direct engine."""
+    shutil.copytree(installed_ui(engine), root / "rflow-ui",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    for path in sorted((root / "rflow-ui").rglob("*"), reverse=True):
+        path.chmod(0o555 if path.is_dir() else 0o444)
+    (root / "rflow-ui").chmod(0o555)
+
+
 def stage_daily_python(root, python, engine):
     check(python.is_absolute() and python.is_file(), "expected the installed venv Python")
     executable, stdlib, version = json.loads(subprocess.check_output(
@@ -211,6 +227,12 @@ def stage_daily_python(root, python, engine):
     for module in package.glob("*.py"):
         shutil.copyfile(module, sdk / module.name)
     (sdk / "_bin/flow-local").symlink_to("/flow-local")
+    # The console finds rflow-ui by module name and compares both versions.
+    site = sdk.parent
+    shutil.copytree(installed_ui(engine), site / "rflow_ui", ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("rflow", "rflow_ui"):
+        (info,) = package.parent.glob(f"{name}-*.dist-info")
+        shutil.copytree(info, site / info.name)
 
 
 def main():
@@ -365,6 +387,7 @@ def run(detached):
                 text=True,
             ).strip())
             stage(root, engine, "flow-local")
+            stage_ui(root, engine)
             stage_daily_python(root, python, engine)
             shutil.copyfile(flow, root / "installed-flow")
             (root / "installed-flow").chmod(0o444)
@@ -373,7 +396,9 @@ def run(detached):
                   "installed flow console stage mismatch")
             print(f"installed-flow sha256={digest}", flush=True)
         elif installed_capture or cross_run or ordered_sensor:
-            stage(root, Path(sys.argv[4] if cross_run or ordered_sensor else sys.argv[5]), "flow-local")
+            engine = Path(sys.argv[4] if cross_run or ordered_sensor else sys.argv[5])
+            stage(root, engine, "flow-local")
+            stage_ui(root, engine)
         if daily_policy or sensor_race:
             stage_daily_python(root, Path(sys.argv[5]), Path(sys.argv[4]))
         if static:
@@ -447,6 +472,8 @@ def run(detached):
             "RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE": "/sidecar",
             "LD_LIBRARY_PATH": "/fixture-libs",
         }
+        if (root / "rflow-ui").is_dir():
+            env["RFLOW_UI_DIR"] = "/rflow-ui"
         if installed_capture or cross_run or ordered_sensor:
             env["RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE"] = "/flow-local"
         if installed_capture and registered_landing:

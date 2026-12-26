@@ -40,7 +40,7 @@ SDK_JOURNEYS = {
     "install, authoring and plan emission": (
         "local_preview", "control_dag", "structural_columns", "ordinary_definition_handoff",
         "ordinary_asset_run", "ordinary_capture_declaration", "ordinary_familiar_tasks",
-        "tutorial_examples", "guide_examples",
+        "tutorial_examples", "guide_examples", "ui_core_only", "ui_metadata",
     ),
     "values and codecs": (
         "engine_values", "ordinary_objects", "ordinary_artifact", "ordinary_named_outputs",
@@ -145,7 +145,7 @@ LATEST_JOURNEYS = {
     ),
     "scale, limits and backend parity": (
         "backend_parity", "postgres-concurrent-kill", "many_runs", "plan_limit_boundary",
-        "plan_100k_tasks", "daily_backfill_large_resume", "daily_backfill_large_resume_4096",
+        "plan_100k_tasks", "daily_backfill_large_resume", "daily_backfill_large_resume_4096", "ui_sizes",
     ),
     "independent hosts and shared deployments": (
         "postgres-independent-hosts", "postgres-automation-independent-hosts",

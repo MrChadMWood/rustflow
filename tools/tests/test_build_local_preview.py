@@ -28,6 +28,11 @@ FIXTURE_SQLITE = {"sqlite_compile_options": ["FIXTURE"], "sqlite_provenance_opti
 FIXTURE_TOOLS = {"zig": "fixture zig", "cargo_zigbuild": "fixture cargo-zigbuild", "objcopy": "fixture-objcopy"}
 
 
+# The web UI sources the builder packages into the rflow-ui companion.
+UI_FIXTURE = {path: f"/* fixture {name} */\n" for name, path in preview.UI_FILES.items()} | {
+    path: f"fixture notice {name}\n" for name, path in preview.UI_NOTICES.items()}
+
+
 def fixture_identity(binary, arch):
     return {"arch": arch, "fixture": True}
 
@@ -455,12 +460,14 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             "python/rflow/_inbox_resolution.py": INBOX_CLIENT.read_text(),
             "python/rflow/_dependency.py": "fixture = 'dependency markers'\n",
             "python/rflow/_structure.py": "fixture = 'asset structure'\n",
+            "python/rflow/_ui.py": "fixture = 'web ui lookup'\n",
             "python/rflow/py.typed": "",
             "python/rflow/_local_cli.py": (
                 "import subprocess\nfrom pathlib import Path\n"
                 "def main():\n    return subprocess.call([Path(__file__).parent / '_bin/flow-local'])\n"
             ),
             ".gitignore": "/ignored.py\n__pycache__/\n",
+            **UI_FIXTURE,
         }
         for name, body in [*fixture.items(), *((name, "fixture license\n") for name in preview.REPO_NOTICES)]:
             path = repo / name
@@ -586,6 +593,14 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         self.assertEqual(run(run_dir / "env/bin/rflow").strip(), "fixture native")
         self.assertEqual(run(python, "-I", "-c", "from rflow import schedule_timer; "
                              "print(schedule_timer.fixture)").strip(), "schedule timer")
+        # The core alone has no UI; rflow[all] adds exactly the cut's companion, offline.
+        installed = "import importlib.util as u; print(u.find_spec('rflow_ui') is not None)"
+        self.assertEqual(run(python, "-I", "-c", installed).strip(), "False")
+        ui = out / preview.ui_wheel_name(wheel.name.split("-")[1])
+        self.check_ui_pair(out / wheel.name, ui)
+        run(python, "-m", "pip", "--isolated", "install", "--no-index", "--find-links", out, f"{wheel}[all]")
+        self.assertEqual(run(python, "-I", "-c", installed).strip(), "True")
+        run(python, "-m", "pip", "--isolated", "check")
 
     def test_explicit_cli_selection_and_offline_requirement(self):
         out = self.root / "output"
@@ -616,7 +631,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             "_local_deployment.py", "_local_engine_rerun.py", "_task_changes.py",
             "_engine_worker.py", "_values.py", "observations.py",
             "schedule_timer.py", "capture.py", "_protected_recovery.py", "_inbox_resolution.py",
-            "_dependency.py", "_structure.py", "py.typed",
+            "_dependency.py", "_structure.py", "_ui.py", "py.typed",
         )
         native = "rflow/_bin/flow-local"
         manifest = '[package]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'
@@ -627,7 +642,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             "python/rflow/_protected_recovery.py": PROTECTED_CLIENT.read_text(),
             "python/rflow/_inbox_resolution.py": INBOX_CLIENT.read_text(),
             **{name: "fixture license\n" for name in preview.REPO_NOTICES},
-            "Cargo.lock": lock, "crates/flow-cli/Cargo.toml": manifest,
+            "Cargo.lock": lock, "crates/flow-cli/Cargo.toml": manifest, **UI_FIXTURE,
         }.items():
             path = repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -769,6 +784,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             **{name: "fixture license\n" for name in preview.REPO_NOTICES},
             "Cargo.lock": '[[package]]\nname = "flow-cli"\nversion = "0.0.0"\n',
             "crates/flow-cli/Cargo.toml": '[package]\nname = "flow-cli"\nversion = "0.0.0"\n',
+            **UI_FIXTURE,
         }.items():
             path = repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -835,12 +851,64 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         self.assertEqual(prov["native_sha256"], hashlib.sha256(native).hexdigest())
         source_archive = out / prov["source_archive"]
         self.assertEqual(prov["source_archive_sha256"], hashlib.sha256(source_archive.read_bytes()).hexdigest())
+        ui = out / preview.ui_wheel_name(wheel.name.split("-")[1])
         self.assertEqual(sorted(p.name for p in out.iterdir()),
-                         sorted((wheel.name, source_archive.name, preview.NATIVE_DEBUG)))
+                         sorted((wheel.name, ui.name, source_archive.name, preview.NATIVE_DEBUG)))
+        self.check_ui_pair(wheel, ui)
         debug = (out / preview.NATIVE_DEBUG).read_bytes()
         self.assertEqual(debug, b"symbols of " + header + b"build 1")
         self.assertEqual(prov["native_debug"], fixture_debug(native, debug))
         self.assertEqual(native, header + b"build 1")
+
+    def check_ui_pair(self, wheel, ui):
+        """The companion holds exactly the manifest-pinned UI files and pins the core both ways."""
+        version = preview.check_pair(wheel, ui)
+        self.assertTrue(ui.name.startswith("rflow_ui-") and ui.name.endswith("-py3-none-any.whl"))
+        core = preview.wheel_metadata(wheel)
+        self.assertEqual(core["Provides-Extra"], ["ui", "all"])
+        self.assertEqual(core["Requires-Dist"], [f'rflow-ui=={version}; extra == "ui"',
+                                                 f'rflow-ui=={version}; extra == "all"'])
+        companion = preview.wheel_metadata(ui)
+        self.assertEqual(companion["Requires-Dist"], [f"rflow=={version}"])
+        self.assertEqual(companion["Requires-Python"], [preview.REQUIRES_PYTHON])
+        info = f"rflow_ui-{version}.dist-info"
+        with zipfile.ZipFile(ui) as archive:
+            names = set(archive.namelist())
+            manifest = json.loads(archive.read(preview.UI_MANIFEST))
+            self.assertEqual(manifest["format"], "rflow-ui/1")
+            self.assertEqual(manifest["version"], version)
+            self.assertEqual(set(manifest["files"]), set(preview.UI_FILES))
+            self.assertEqual(set(manifest["notices"]), set(preview.UI_NOTICES))
+            for members in (manifest["files"], manifest["notices"]):
+                for name, pin in members.items():
+                    body = archive.read(f"rflow_ui/{name}")
+                    self.assertEqual(pin, {"sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)})
+            self.assertEqual({n for n in names if not n.startswith(f"{info}/")}, {
+                "rflow_ui/__init__.py", preview.UI_MANIFEST,
+                *(f"rflow_ui/{name}" for name in (*preview.UI_FILES, *preview.UI_NOTICES))})
+            self.assertIn(b"\nRoot-Is-Purelib: true\nTag: py3-none-any\n", archive.read(f"{info}/WHEEL"))
+            self.assertIn(f"{info}/licenses/THIRD_PARTY_NOTICES.md", names)
+            self.assertNotIn(f"{info}/entry_points.txt", names)
+            self.assertFalse(any(n.external_attr >> 16 & 0o111 for n in archive.infolist()))
+        # A pair of differing versions, or a core without the exact pins, is refused.
+        other = self.root / "other"
+        other.mkdir(exist_ok=True)
+        with zipfile.ZipFile(ui) as archive:
+            payload = {n: archive.read(n) for n in archive.namelist() if n.startswith("rflow_ui/")}
+            licenses = {n.removeprefix(f"{info}/licenses/"): archive.read(n)
+                        for n in archive.namelist() if n.startswith(f"{info}/licenses/")}
+        for name, label, variant in (
+            (preview.ui_wheel_name("9.9.9"), "versions differ", "9.9.9"),
+            (ui.name, "Requires-Python", ">=3.12"),
+        ):
+            stray = other / name
+            stray.unlink(missing_ok=True)
+            if label == "versions differ":
+                preview.package_ui(stray, variant, preview.REQUIRES_PYTHON, payload, licenses)
+            else:
+                preview.package_ui(stray, version, variant, payload, licenses)
+            with self.assertRaisesRegex(ValueError, label):
+                preview.check_pair(wheel, stray)
 
     def test_one_cross_built_native_build_is_packaged_into_one_aarch64_wheel(self):
         self.wheel_arch = "aarch64"

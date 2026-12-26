@@ -183,10 +183,12 @@ operator. Refuse a mismatched binary; do not fall back to the stock wheel's
 
 Keep the two prefixes distinct and invoke the native executable by absolute
 path. This is a source-based local install, not a published Cargo crate or
-portable native release package. The native CLI embeds the four exact
-`web/catalog` frontend files; export stages them automatically, or checks
-that any preinstalled files are byte-identical. The ordinary wheel bundles
-the same frontend for the joined delivery command. There is no maintained,
+portable native release package. The native CLI embeds no web files: it
+stages the four reader files from the `rflow_ui` directory named in
+`RFLOW_UI_DIR` (see [the reader files](#the-reader-files-come-from-rflow-ui)),
+or checks that any preinstalled files are byte-identical; without it the
+export holds data only. The `rflow-ui` wheel carries the same files for the
+joined delivery command. There is no maintained,
 redistributable native-operator/static-site package with target/library
 compatibility guarantees; the local native package smoke is a separate
 diagnostic and does not exercise this catalog route.
@@ -252,53 +254,31 @@ metadata before sharing a snapshot; static hosting supplies no access control.
 If separating export and hosting, copy the matching `index.html`,
 `catalog.js`, `source.js`, and `catalog.css`, the published `catalog-v1.json`,
 and the complete selected generation under `generations/`. Use the
-[checked frontend install](#install-the-matching-frontend-outside-source)
+[reader files of rflow-ui](#the-reader-files-come-from-rflow-ui)
 to stage the four reader files. Preserve all
 referenced relative paths and bytes. Do not serve the exporter, SQLite files,
 pin file, publisher lock, or any other operator inputs. No RustFlow process
 or wheel is needed on the static host.
 
-#### Install the matching frontend outside source
+#### The reader files come from rflow-ui
 
-Use the ordinary preview wheel and its companion exact Git source archive
-from the [local preview builder](../../docs/development/local-preview-package.md).
-Get the full source commit and the **expected wheel SHA-256** from your
-trusted build record (or a locally controlled build at the time you produce
-it). A digest supplied alongside an otherwise untrusted pair is not a trust
-anchor. Complete the separate native export first; do not run the publisher
-concurrently with staging. With immutable local artifacts, a trusted export
-tree and a fresh staging path under an existing private parent:
+The engine carries no web files. The four reader files, like the web app,
+ship in the `rflow-ui` distribution, which `pip install "rflow[ui]"` (or
+`rflow[all]`) installs at exactly the core version. Its `rflow_ui/manifest.json`
+lists the SHA-256 and size of every file. The `rflow` console finds the
+package by its module name, refuses a version that differs from the core and
+names its directory to the engine in `RFLOW_UI_DIR`; the engine verifies every
+file against the manifest before an export writes it, and refuses a changed,
+missing or linked file. Without `rflow-ui` an export writes its data only and
+the console says so on stderr. A source-built operator reads the same
+variable: point it at the `rflow_ui` directory of an installed `rflow[ui]` of
+the same cut, or the export holds data only.
 
-```sh
-python3 -I "$INSTALLER" --commit "$SOURCE_COMMIT" \
-  --wheel "$WHEEL" --wheel-sha256 "$TRUSTED_WHEEL_SHA256" \
-  --source-archive "$SOURCE_ARCHIVE" --export-dir "$SNAPSHOT" --out "$DETACHED"
-```
-
-`INSTALLER` is the absolute path to this directory's `install_frontend.py`
-from trusted tooling. It runs from an unrelated working directory with
-Python 3.11+ and its standard library; it does not install or run the wheel.
-It verifies the wheel digest, checks the stock CPython 3.13/3.14 preview
-provenance and exact source archive identity, then reads only the four
-allowlisted frontend files without extracting the source tree. It checks their
-bytes against the regular files in the native export. A mismatch refuses
-before creating output; an existing destination is never reused or replaced.
-Before a separate native source build, use the same command with
-`--verify-source-only` in place of `--export-dir` and `--out` to check the
-artifact pair without reading an export or writing anything.
-Keep staging offline until it is complete; discard an incomplete fresh
-directory after a local interruption.
-
-This installs **only** the four static reader files, not the native exporter,
-credentials, data, or any server. Copy the sealed generation and published
-root as described above, preserving relative paths, before exposing the
-detached tree on an ordinary read-only static host. The installer deliberately
-does not select, validate, or switch a catalog generation. It proves
-frontend-byte agreement, not the provenance of a native binary, the correctness
-of snapshot metadata, or destination finality. The
+To stage a detached copy, check that the export's four reader files equal the
+files the installed `rflow_ui/catalog/` directory lists in its manifest, then
+copy them with the sealed data. The
 [installed smoke](installed-consumption-fixture.md) covers the bounded
-SQLite consumption view. The frontend installer is independent of the
-publisher and does not install a native operator or serve a live endpoint.
+SQLite consumption view.
 
 ### Export a capture window with a confirmed delivery and a recovery hold
 

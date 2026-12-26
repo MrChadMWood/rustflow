@@ -347,7 +347,9 @@
         "R32-WP01",
         "R32-WP05",
         "R32-WP06",
-        "R32-WP13"
+        "R32-WP13",
+        "R32-PK01-1",
+        "R32-PK01-2"
       ],
       "source_refs": [
         {
@@ -373,6 +375,10 @@
         {
           "path": "docs/architecture/initial-release.md",
           "heading": "Portable microbatch processing and reproducible failure testing (2 December 2026)"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Distributions and the opt-in web UI (25 December 2026)"
         }
       ],
       "implementation_status": "NOT_STARTED",

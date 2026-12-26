@@ -23,11 +23,18 @@ package works; the installed-package checks below do that.
 
 The static web app in `web/app` (Preact, TypeScript, Vite) reads
 `rustflow.read/2` exports. Its built files are committed in `web/app/dist`
-(`index.html`, `app.js`, `app.css`, `app-layout.js`) and embedded in the `rflow`
-binary, so building the wheel needs no Node.js and no network. `rflow catalog
-export-workspace` and `export-workspace-postgres` write them as the export's
-whole frontend; open the export root on the static server. Single-run
-evidence exports keep the reader in `web/catalog`. The files have
+(`index.html`, `app.js`, `app.css`, `app-layout.js`), so building the wheels
+needs no Node.js and no network. The engine embeds no web files: the builder
+packages the app and the single-run reader in `web/catalog` into the separate
+pure-Python `rflow-ui` wheel, with a SHA-256 manifest of them, and `rflow[ui]`
+or `rflow[all]` installs it (see
+[choose what to install](../get-started/choose-what-to-install.md)). With it,
+`rflow catalog export-workspace` and `export-workspace-postgres` write the app
+as the export's whole frontend; open the export root on the static server.
+Without it they write the data only. Rust unit tests of `flow-cli` read the
+checkout's files; integration tests and harnesses that run a built engine
+directly name an `rflow_ui` directory in `RFLOW_UI_DIR`, as the console does.
+The files have
 fixed names, a strict Content-Security-Policy and no CDN or runtime network
 access beyond same-origin GET requests for the export.
 
@@ -487,7 +494,7 @@ and for an excluded check that this section does not name.
 
 Journey families on both release-gate lanes (and every lane of the full matrix):
 
-- install, authoring and plan emission: the lane's pip installs the wheel and the lane's SDK imports task modules, decorates and emits the plan; a defect in import, introspection or emission differs by interpreter. `local_preview`, `control_dag`, `structural_columns`, `ordinary_definition_handoff`, `ordinary_asset_run`, `ordinary_capture_declaration`, `ordinary_familiar_tasks`, `tutorial_examples`, `guide_examples`.
+- install, authoring and plan emission: the lane's pip installs the wheel and the lane's SDK imports task modules, decorates and emits the plan; a defect in import, introspection or emission differs by interpreter. `local_preview`, `control_dag`, `structural_columns`, `ordinary_definition_handoff`, `ordinary_asset_run`, `ordinary_capture_declaration`, `ordinary_familiar_tasks`, `tutorial_examples`, `guide_examples`, `ui_core_only`, `ui_metadata`.
 - values and codecs: values are encoded and decoded in the lane's Python (pickle, JSON, custom codecs, named outputs), so codec behaviour is interpreter-specific. `engine_values`, `ordinary_objects`, `ordinary_artifact`, `ordinary_named_outputs`, `ordinary_named_custom`.
 - typed config: typed configuration is parsed and validated by the SDK through the lane's typing and dataclass machinery. `ordinary_typed_config_cli`, `ordinary_typed_config_sdk`.
 - YAML: the SDK loads and resolves YAML definitions and fragments in the lane's Python. `ordinary_yaml`, `ordinary_yaml_json`, `asset_yaml_fragments`, `asset_yaml_materialization`, `ordinary_yaml_retry`.
@@ -506,7 +513,7 @@ Journey families on 3.14 only in the release gate (every lane in the full matrix
 - schedules, sensors, windows and backfills: timers, sensors, windows and backfill campaigns are evaluated natively. `ordinary_daily_schedule`, `ordinary_monthly_window`, `project_d_mixed_partitions`, `ordinary_dynamic_membership`, `ordinary_all_mapping`, `ordinary_object_schedule`, `ordinary_sparse_region_window`, `daily_backfill_campaign`, `daily_backfill_stage_repair`, `daily_backfill_prior_day_policy`, `daily_backfill_registered_membership`, `daily_backfill_stage_restart`, `ordinary_sensor_atomic`, `ordinary-sensor-cursor-reset`, `ordinary-sensor-multiple-targets`, `ordinary-sensor-dispatch`, `ordinary-sensor-rounds`, `ordinary-sensor-exact-cut`.
 - recovery, restore, repair and rerun: recovery, restore and repair are native store and engine operations driven through the CLI. `ordinary_recovery`, `ordinary_restore_activation`, `ordinary_linked_json`, `ordinary_linked_resume`, `ordinary_repair`, `ordinary_rerun`, `ordinary_named_recovery`, `ordinary_named_slot_repair`, `ordinary_named_upstream`, `ordinary_multi_repair`, `ordinary_checkpoint_restore`, `ordinary_keyed_children`, `recovery-live-source`, `yaml-sqlite-linked-json`, `yaml-sqlite-retry-safe-loss`, `ordinary_deferral_reentry`, `ordinary_failure_reexecution`, `ordinary_named_fanout`, `postgres-ordinary_recovery`, `postgres-ordinary_restore_activation`, `postgres-ordinary_multi_repair`, `postgres-ordinary_checkpoint_restore`, `postgres-recovery-live-source`, `postgres-recovery-live-backup`, `postgres-s3-restore-activation`, `ordinary_upstream`, `linked_ancestry`.
 - engine arbitration and fault boundaries: claim races, seals and joins are native arbitration; the worker-side fault journeys stay on both release-gate lanes. `fault-cancel-race`, `fault-run-cancel-race`, `ordinary_claim_race`, `ordinary_keyed_seal_loss`, `ordinary_shared_join`, `ordinary_tolerant_join`.
-- scale, limits and backend parity: scale and limits measure the native planner and store. `backend_parity`, `postgres-concurrent-kill`, `many_runs`, `plan_limit_boundary`, `plan_100k_tasks`, `daily_backfill_large_resume`, `daily_backfill_large_resume_4096`.
+- scale, limits and backend parity: scale and limits measure the native planner and store. `backend_parity`, `postgres-concurrent-kill`, `many_runs`, `plan_limit_boundary`, `plan_100k_tasks`, `daily_backfill_large_resume`, `daily_backfill_large_resume_4096`, `ui_sizes`.
 - independent hosts and shared deployments: host emulation and shared deployment policy are native routing and fencing. `postgres-independent-hosts`, `postgres-automation-independent-hosts`, `shared_deployment_workers`, `shared_deployment_eligibility`, `shared_deployment_isolated_nodes`, `shared_deployment_control`, `shared_deployment_modes`, `maintenance_jobs`, `postgres-maintenance_jobs`, `worker_roles`, `postgres-worker_roles`, `run_concurrency`, `postgres-run_concurrency`.
 - native S3 observation route: the observation route is native S3 I/O. `s3-observation-route`.
 - lineage and catalog exports: the OpenLineage and catalog exporters and the durable lineage emitter are native readers of the store. `engine_lineage_export`, `catalog_export_job`, `lineage_emit_job`, `postgres-lineage_emit_job`, `history_export_job`, `postgres-history_export_job`, `engine_assets`, `postgres-engine_assets`, `engine_observed_schema`, `postgres-engine_observed_schema`.
@@ -611,8 +618,12 @@ top-level harness totals. Format and Clippy use their exit statuses.
    - **one native build and one wheel** for every lane. `wheels/build`
      compiles the native library once and packages it into the platform's one
      `rflow-VERSION-py3-none-manylinux_2_28_x86_64.whl` under `<out>/wheel/`,
-     which every lane installs (3.11 and 3.14 in the release gate; 3.11, 3.12,
-     3.13 and 3.14 in the full matrix). `wheels/native-identity` checks that
+     beside the pure-Python `rflow_ui-VERSION-py3-none-any.whl` of the same
+     cut. Every lane installs `rflow[all]` from that directory offline (3.11
+     and 3.14 in the release gate; 3.11, 3.12, 3.13 and 3.14 in the full
+     matrix); `ui_core_only` installs `rflow` alone, `ui_metadata` checks the
+     pair's pins and refuses a mismatched `rflow-ui`, and the scale tier's
+     `ui_sizes` reports both wheels' sizes, with no budget. `wheels/native-identity` checks that
      the wheel's recorded native digest is its payload's and that the engine's
      ELF machine, loader, libraries and glibc symbol versions match the
      `manylinux_2_28_x86_64` tag. It also checks that the fully stripped
@@ -620,13 +631,14 @@ top-level harness totals. Format and Clippy use their exit statuses.
      that the engine's debug link names the debug file with its CRC-32, and
      that the debug file has the digest of the provenance. `native.json`
      records them. Each lane's
-     `SHA256SUMS` covers the wheel, source archive and debug file, and the
+     `SHA256SUMS` covers both wheels, the source archive and the debug file, and the
      installed GDB journey that breaks on bundled SQLite symbols
      (`ordinary_keyed_seal_loss`) loads the debug file by build ID, so GDB
      attaches to the exact installed bytes;
    - after that build, **one cross-built ARM64 native build**, beside the
      native track and the lanes. `wheels/aarch64` packages it into one
      `py3-none-manylinux_2_28_aarch64` wheel under `<out>/aarch64/wheel/`,
+     beside its own copy of the `rflow-ui` wheel,
      and `wheels/native-identity-aarch64` applies the same checks and writes
      `native-aarch64.json`. Nothing installs or runs these wheels on the
      x86-64 gate host;

@@ -1206,7 +1206,7 @@ fn interrupted_publication_keeps_the_previous_head_and_republication_switches() 
     );
     // The read-model web app is the whole frontend, byte for byte; the
     // legacy reader is not shipped.
-    for (name, bytes) in READ_APP {
+    for (name, bytes) in super::super::ui_files::installed().unwrap().unwrap().app() {
         assert_eq!(fs::read(output.join(name)).unwrap(), bytes, "{name}");
     }
     for legacy in ["catalog.js", "source.js", "catalog.css", "app.html"] {

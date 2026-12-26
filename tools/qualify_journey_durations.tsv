@@ -22,6 +22,9 @@ postgres-ordinary_two_scalar_materialization	140.354
 postgres-fault-backend-loss	129.358
 tools-tests/test_secret_worker.py	127.528
 tutorial_examples	120.000
+ui_metadata	40.000
+ui_core_only	20.000
+ui_sizes	10.000
 ordinary_sensor_atomic	119.340
 ordinary_daily_schedule	119.000
 ordinary_deferral_reentry	116.000
@@ -552,7 +555,6 @@ native-postgres/engine_history_on_postgres_replays_a_lost_acknowledgement	0.368
 tools-tests/test_native_test_cases.py	0.363
 tools-tests/test_binding_cli.py	0.360
 native-postgres/local_bytes_plan_accepts_asset_tasks_and_refuses_unsupported_pins	0.354
-tools-tests/test_install_catalog_frontend.py	0.353
 native-postgres/scheduled_restore_validates_order_and_preserves_slot	0.348
 native-postgres/restore_retains_once_recovery_audits	0.339
 tools-tests/test_local_objects.py	0.336

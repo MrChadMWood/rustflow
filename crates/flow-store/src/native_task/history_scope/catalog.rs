@@ -179,8 +179,8 @@ pub struct CatalogCandidate {
     pub frontend: Option<CatalogFrontend>,
 }
 
-/// The trusted publisher's bundled reader, shared across generations.
-/// Callers supply bytes for only these fixed names.
+/// The trusted publisher's reader (from the optional `rflow-ui` files),
+/// shared across generations. Callers supply bytes for only these fixed names.
 pub struct CatalogFrontend {
     pub index_html: &'static [u8],
     pub catalog_js: &'static [u8],
@@ -282,11 +282,11 @@ impl ScopeGuard {
     }
 
     /// Serve the exact ACKed rows from one retained stock pack through the
-    /// ordinary managed generation protocol and bundled static reader.
+    /// ordinary managed generation protocol and, when given, the static reader.
     pub fn publish_packed_catalog(
         &mut self,
         request: &CatalogRequest,
-        frontend: CatalogFrontend,
+        frontend: Option<CatalogFrontend>,
     ) -> Publication {
         require(self.opened.format == SidecarFormat::Managed && request.packed_layout.is_some())?;
         self.catalog(
@@ -294,7 +294,7 @@ impl ScopeGuard {
             |read, manifests| {
                 let layout = request.packed_layout.as_ref().ok_or(CommandError::Format)?;
                 let (rows, _) = packed::read_stock_layout(&self.archive, layout, &read.archives)?;
-                packed::project(request, read, manifests, rows, Some(frontend))
+                packed::project(request, read, manifests, rows, frontend)
             },
             |_| Ok(()),
         )

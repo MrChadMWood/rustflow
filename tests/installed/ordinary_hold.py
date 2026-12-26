@@ -349,7 +349,7 @@ def check_sqlite(root, wheel):
             "--disable-pip-version-check",
             "install",
             "--no-index",
-            wheel,
+            "--find-links", Path(wheel).parent, f"{wheel}[all]",
         ],
         root,
         env,

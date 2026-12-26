@@ -62,7 +62,7 @@ def journey(root, wheel, env):
     command("fresh venv", [sys.executable, "-I", "-m", "venv", venv], root, env)
     env["PATH"] = os.pathsep.join((str(venv / "bin"), os.defpath))
     command("install wheel", [venv / "bin/python", "-I", "-m", "pip", "--isolated",
-                              "--disable-pip-version-check", "install", "--no-index", wheel],
+                              "--disable-pip-version-check", "install", "--no-index", "--find-links", Path(wheel).parent, f"{wheel}[all]"],
             root, env)
     flow = venv / "bin/rflow"
     (root / "pipeline.py").write_text(PIPELINE, encoding="utf-8")
