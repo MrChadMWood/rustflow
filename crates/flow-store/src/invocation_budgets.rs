@@ -107,7 +107,65 @@ fn domain() -> Result<(String, String, String), Error> {
     ))
 }
 
+/// The bound boottime observation every invocation budget and segment check
+/// takes. Outside tests this is exactly the native `/proc` observation; under
+/// `cfg(test)` a fixture may hold it fixed with [`frozen_clock::freeze`].
 pub(super) fn observe(p: &OperationalProfile) -> Result<ClockObservation, Error> {
+    #[cfg(test)]
+    return frozen_clock::observe(|| observe_native(p));
+    #[cfg(not(test))]
+    observe_native(p)
+}
+
+/// Test-only fixed invocation clock.
+///
+/// Fixtures that prove rows, bytes, rollback and refusals under a genuine
+/// bound-clock invocation policy must not depend on how much real boottime
+/// their many proof phases take: on a loaded host a 10 s segment passed
+/// between acquisition and a later admission. While a [`Frozen`] guard lives,
+/// this thread's first observation is the real native one and every later
+/// observation repeats it, so the budget never elapses on its own. Expiry
+/// oracles stay explicit (for example a moved observation before commit).
+#[cfg(test)]
+pub(crate) mod frozen_clock {
+    use super::{ClockObservation, Error};
+    use std::cell::RefCell;
+
+    thread_local! {
+        static FROZEN: RefCell<Option<Option<ClockObservation>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn observe(
+        native: impl FnOnce() -> Result<ClockObservation, Error>,
+    ) -> Result<ClockObservation, Error> {
+        FROZEN.with_borrow_mut(|frozen| match frozen {
+            None => native(),
+            Some(Some(held)) => Ok(held.clone()),
+            Some(slot) => {
+                let held = native()?;
+                *slot = Some(held.clone());
+                Ok(held)
+            }
+        })
+    }
+
+    /// Hold this thread's invocation clock at its next native observation until
+    /// the guard drops.
+    #[must_use]
+    pub(crate) fn freeze() -> Frozen {
+        Frozen(FROZEN.replace(Some(None)))
+    }
+
+    pub(crate) struct Frozen(Option<Option<ClockObservation>>);
+
+    impl Drop for Frozen {
+        fn drop(&mut self) {
+            FROZEN.set(self.0.take());
+        }
+    }
+}
+
+fn observe_native(p: &OperationalProfile) -> Result<ClockObservation, Error> {
     if !cfg!(target_os = "linux") {
         return Err(Error("UNSUPPORTED_INVOCATION_CLOCK"));
     }
