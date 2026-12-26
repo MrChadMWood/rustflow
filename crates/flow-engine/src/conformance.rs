@@ -25,6 +25,7 @@ mod maintenance;
 mod observed;
 mod project;
 mod protected;
+mod prune;
 mod retention;
 mod runs;
 mod values;
@@ -129,6 +130,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(checkpoints::cases::<B>());
     cases.extend(maintenance::cases::<B>());
     cases.extend(project::cases::<B>());
+    cases.extend(prune::cases::<B>());
     cases.extend(retention::cases::<B>());
     cases.extend(catalog::cases::<B>());
     cases.extend(lineage::cases::<B>());

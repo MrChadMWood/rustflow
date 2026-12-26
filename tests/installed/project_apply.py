@@ -17,7 +17,10 @@ SQLite deployment or (``--postgres``) a disposable socket-only PostgreSQL
    value shows ``before`` and ``after``;
 4. plan A, edit, plan B, apply B, apply A: ``PROJECT_PLAN_STALE``, nothing
    written;
-5. ``flow policy publish`` between plan and apply: ``PROJECT_PLAN_STALE``;
+5. ``flow policy publish --override-project`` between plan and apply:
+   ``PROJECT_PLAN_STALE`` (without the flag the publication is refused with
+   ``RESOURCE_MANAGED_BY_PROJECT``), and the next plan shows the policy
+   ``drifted``;
 6. a plan file with one value edited by hand: ``PROJECT_PLAN_DIGEST``;
 7. after a flow file is deleted the plan carries ``FLOW_MISSING`` with the
    flow's unfinished-run count and no action for it, and after the apply the
@@ -284,11 +287,16 @@ def run(journey, postgres):
     plan_c, _ = case.plan("c")
     policy = case.root / "policy.json"
     policy.write_text(json.dumps(POLICY))
-    case.deploy("policy publish", "policy", "publish", policy)
+    case.deploy("policy publish", "policy", "publish", policy, code=2,
+                error="RESOURCE_MANAGED_BY_PROJECT")
+    case.deploy("policy publish --override-project", "policy", "publish", policy,
+                "--override-project")
     case.apply(plan_c, code=2, error="PROJECT_PLAN_STALE")
     plan_d, restored = case.plan("d")
     require([(kind, name) for kind, name, *_ in changed(restored)]
             == [("route_policy", "default")], f"after publish: {changed(restored)}")
+    require([action["action"] for action in restored["actions"]
+             if action["kind"] == "route_policy"] == ["drifted"], "the policy is not drifted")
     require(case.apply(plan_d)["policy_generation"] == 3, "the project's policy again")
 
     # 6. One value edited by hand.
@@ -307,8 +315,11 @@ def run(journey, postgres):
     case.deploy("submit report", "deploy", "submit", "--flow", "report", "--run-id", "rep-1")
     (case.project / "flows" / "report.py").unlink()
     plan_f, missing = case.plan("missing")
-    require(missing["warnings"] == [{"code": "FLOW_MISSING", "flow": "report",
-                                     "unfinished_runs": 1}],
+    # The project sets retention.runs without a history destination, so
+    # every plan also carries HISTORY_NOT_ARCHIVED (PC-07).
+    require([warning for warning in missing["warnings"]
+             if warning["code"] != "HISTORY_NOT_ARCHIVED"]
+            == [{"code": "FLOW_MISSING", "flow": "report", "unfinished_runs": 1}],
             f"warnings: {missing['warnings']}")
     require(all(action["name"] != "report" for action in missing["actions"]),
             "a missing flow has an action")

@@ -4749,6 +4749,138 @@
       }
     },
     {
+      "acceptance_id": "R32-PC12-1",
+      "family": "PROJECT",
+      "source_case_id": "PC12-1",
+      "title": "Retire with an unfinished run",
+      "expected_result": "`flow project plan --prune` (or `flows.on-missing: retire`) after a flow file is deleted plans `retire` with the flow's unfinished runs, open holds and once admissions; after the apply the unfinished run finishes on its original revision, and a new `deploy submit --flow` is refused with `FLOW_RETIRED` and writes nothing",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC12-1 retire with an unfinished run"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_prune.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_prune.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite deployment and a socket-only PostgreSQL 16.4 deployment that a project target names, with flows etl.orders, guarded (max-active-runs 1, on-limit skip) and report (protect true): a policy published by hand before any project is planned as adopt from direct and replaced by the apply; with orders-1 stopped unfinished and guarded-1 active, deleting both flow files plans FLOW_MISSING warnings and no action, and --prune plans retire for each with unfinished_runs 1, open_holds 0 and once_admissions 0 (also in the rendered plan); after the apply both are retired with their revisions, deploy submit --flow of either exits 2 with FLOW_RETIRED and the dump of run, invocation, flow, resource, project_revision and route_policy is unchanged, orders-1 replays and a worker finishes both runs on their original revisions; deleting report fails the plan with FLOW_PROTECTED with --prune (exit 2, and 1 with --detailed-exitcode) and with flows.on-missing retire; a hand policy publish is refused with RESOURCE_MANAGED_BY_PROJECT, --override-project publishes, the next plan shows route_policy drifted with the hand revision before and the project's after and the apply restores it; declaring the flows again plans reactivate with max-active-runs before 1 and after 2 and a new run is admitted; a second project billing is refused with RESOURCE_OWNED_ELSEWHERE and adopts report with --take-ownership. The engine conformance cases a_pruned_flow_is_retired_its_runs_finish_and_new_runs_are_refused (ignore, warn and retire, open hold and once admission counts, FLOW_RETIRED through submit_flow and submit_as, replay, the hold left open, reactivate), a_protected_flow_fails_a_plan_that_would_retire_it, a_hand_published_policy_is_adopted_refused_or_drifted (adopt, RESOURCE_MANAGED_BY_PROJECT, replay of the current policy, override, drifted, restore, take-ownership) and a_retired_flow_keeps_its_active_run_limit_for_its_runs (a waiting run keeps waiting until the earlier run finishes) on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Schedules and sensors are not project resources yet (PC-11), so retiring disables none. A resource other than a flow is never retired; a missing one is only warned about (RESOURCE_MISSING). The routing policy is the only resource an imperative command changes, so it is the only one that can drift. The open-hold and once-admission counts are exercised with nonzero values by the engine conformance case, not by the installed journey.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC12-2",
+      "family": "PROJECT",
+      "source_case_id": "PC12-2",
+      "title": "Protected flow",
+      "expected_result": "With `protect: true` applied, a plan that would retire the flow fails with `FLOW_PROTECTED`, with `--prune` and with `on-missing: retire`",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC12-2 protected flow"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_prune.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_prune.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite deployment and a socket-only PostgreSQL 16.4 deployment that a project target names, with flows etl.orders, guarded (max-active-runs 1, on-limit skip) and report (protect true): a policy published by hand before any project is planned as adopt from direct and replaced by the apply; with orders-1 stopped unfinished and guarded-1 active, deleting both flow files plans FLOW_MISSING warnings and no action, and --prune plans retire for each with unfinished_runs 1, open_holds 0 and once_admissions 0 (also in the rendered plan); after the apply both are retired with their revisions, deploy submit --flow of either exits 2 with FLOW_RETIRED and the dump of run, invocation, flow, resource, project_revision and route_policy is unchanged, orders-1 replays and a worker finishes both runs on their original revisions; deleting report fails the plan with FLOW_PROTECTED with --prune (exit 2, and 1 with --detailed-exitcode) and with flows.on-missing retire; a hand policy publish is refused with RESOURCE_MANAGED_BY_PROJECT, --override-project publishes, the next plan shows route_policy drifted with the hand revision before and the project's after and the apply restores it; declaring the flows again plans reactivate with max-active-runs before 1 and after 2 and a new run is admitted; a second project billing is refused with RESOURCE_OWNED_ELSEWHERE and adopts report with --take-ownership. The engine conformance cases a_pruned_flow_is_retired_its_runs_finish_and_new_runs_are_refused (ignore, warn and retire, open hold and once admission counts, FLOW_RETIRED through submit_flow and submit_as, replay, the hold left open, reactivate), a_protected_flow_fails_a_plan_that_would_retire_it, a_hand_published_policy_is_adopted_refused_or_drifted (adopt, RESOURCE_MANAGED_BY_PROJECT, replay of the current policy, override, drifted, restore, take-ownership) and a_retired_flow_keeps_its_active_run_limit_for_its_runs (a waiting run keeps waiting until the earlier run finishes) on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Schedules and sensors are not project resources yet (PC-11), so retiring disables none. A resource other than a flow is never retired; a missing one is only warned about (RESOURCE_MISSING). The routing policy is the only resource an imperative command changes, so it is the only one that can drift. The open-hold and once-admission counts are exercised with nonzero values by the engine conformance case, not by the installed journey.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC12-3",
+      "family": "PROJECT",
+      "source_case_id": "PC12-3",
+      "title": "Drift",
+      "expected_result": "A hand `flow policy publish` on a project-managed policy is refused with `RESOURCE_MANAGED_BY_PROJECT`; with `--override-project` it publishes, the next plan shows the policy `drifted` with the revision it restores, and the apply restores it",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC12-3 drift"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_prune.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_prune.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite deployment and a socket-only PostgreSQL 16.4 deployment that a project target names, with flows etl.orders, guarded (max-active-runs 1, on-limit skip) and report (protect true): a policy published by hand before any project is planned as adopt from direct and replaced by the apply; with orders-1 stopped unfinished and guarded-1 active, deleting both flow files plans FLOW_MISSING warnings and no action, and --prune plans retire for each with unfinished_runs 1, open_holds 0 and once_admissions 0 (also in the rendered plan); after the apply both are retired with their revisions, deploy submit --flow of either exits 2 with FLOW_RETIRED and the dump of run, invocation, flow, resource, project_revision and route_policy is unchanged, orders-1 replays and a worker finishes both runs on their original revisions; deleting report fails the plan with FLOW_PROTECTED with --prune (exit 2, and 1 with --detailed-exitcode) and with flows.on-missing retire; a hand policy publish is refused with RESOURCE_MANAGED_BY_PROJECT, --override-project publishes, the next plan shows route_policy drifted with the hand revision before and the project's after and the apply restores it; declaring the flows again plans reactivate with max-active-runs before 1 and after 2 and a new run is admitted; a second project billing is refused with RESOURCE_OWNED_ELSEWHERE and adopts report with --take-ownership. The engine conformance cases a_pruned_flow_is_retired_its_runs_finish_and_new_runs_are_refused (ignore, warn and retire, open hold and once admission counts, FLOW_RETIRED through submit_flow and submit_as, replay, the hold left open, reactivate), a_protected_flow_fails_a_plan_that_would_retire_it, a_hand_published_policy_is_adopted_refused_or_drifted (adopt, RESOURCE_MANAGED_BY_PROJECT, replay of the current policy, override, drifted, restore, take-ownership) and a_retired_flow_keeps_its_active_run_limit_for_its_runs (a waiting run keeps waiting until the earlier run finishes) on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Schedules and sensors are not project resources yet (PC-11), so retiring disables none. A resource other than a flow is never retired; a missing one is only warned about (RESOURCE_MISSING). The routing policy is the only resource an imperative command changes, so it is the only one that can drift. The open-hold and once-admission counts are exercised with nonzero values by the engine conformance case, not by the installed journey.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC12-4",
+      "family": "PROJECT",
+      "source_case_id": "PC12-4",
+      "title": "Adopt",
+      "expected_result": "A routing policy published before any project is applied is planned as `adopt` from `direct`, and the apply replaces it with the project's",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC12-4 adopt"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_prune.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_prune.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite deployment and a socket-only PostgreSQL 16.4 deployment that a project target names, with flows etl.orders, guarded (max-active-runs 1, on-limit skip) and report (protect true): a policy published by hand before any project is planned as adopt from direct and replaced by the apply; with orders-1 stopped unfinished and guarded-1 active, deleting both flow files plans FLOW_MISSING warnings and no action, and --prune plans retire for each with unfinished_runs 1, open_holds 0 and once_admissions 0 (also in the rendered plan); after the apply both are retired with their revisions, deploy submit --flow of either exits 2 with FLOW_RETIRED and the dump of run, invocation, flow, resource, project_revision and route_policy is unchanged, orders-1 replays and a worker finishes both runs on their original revisions; deleting report fails the plan with FLOW_PROTECTED with --prune (exit 2, and 1 with --detailed-exitcode) and with flows.on-missing retire; a hand policy publish is refused with RESOURCE_MANAGED_BY_PROJECT, --override-project publishes, the next plan shows route_policy drifted with the hand revision before and the project's after and the apply restores it; declaring the flows again plans reactivate with max-active-runs before 1 and after 2 and a new run is admitted; a second project billing is refused with RESOURCE_OWNED_ELSEWHERE and adopts report with --take-ownership. The engine conformance cases a_pruned_flow_is_retired_its_runs_finish_and_new_runs_are_refused (ignore, warn and retire, open hold and once admission counts, FLOW_RETIRED through submit_flow and submit_as, replay, the hold left open, reactivate), a_protected_flow_fails_a_plan_that_would_retire_it, a_hand_published_policy_is_adopted_refused_or_drifted (adopt, RESOURCE_MANAGED_BY_PROJECT, replay of the current policy, override, drifted, restore, take-ownership) and a_retired_flow_keeps_its_active_run_limit_for_its_runs (a waiting run keeps waiting until the earlier run finishes) on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Schedules and sensors are not project resources yet (PC-11), so retiring disables none. A resource other than a flow is never retired; a missing one is only warned about (RESOURCE_MISSING). The routing policy is the only resource an imperative command changes, so it is the only one that can drift. The open-hold and once-admission counts are exercised with nonzero values by the engine conformance case, not by the installed journey.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC12-5",
+      "family": "PROJECT",
+      "source_case_id": "PC12-5",
+      "title": "Owned elsewhere",
+      "expected_result": "A plan of a second project that declares a flow the first applied is refused with `RESOURCE_OWNED_ELSEWHERE`; with `--take-ownership` it is `adopt` and the apply records the new owner",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC12-5 owned elsewhere"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_prune.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_prune.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite deployment and a socket-only PostgreSQL 16.4 deployment that a project target names, with flows etl.orders, guarded (max-active-runs 1, on-limit skip) and report (protect true): a policy published by hand before any project is planned as adopt from direct and replaced by the apply; with orders-1 stopped unfinished and guarded-1 active, deleting both flow files plans FLOW_MISSING warnings and no action, and --prune plans retire for each with unfinished_runs 1, open_holds 0 and once_admissions 0 (also in the rendered plan); after the apply both are retired with their revisions, deploy submit --flow of either exits 2 with FLOW_RETIRED and the dump of run, invocation, flow, resource, project_revision and route_policy is unchanged, orders-1 replays and a worker finishes both runs on their original revisions; deleting report fails the plan with FLOW_PROTECTED with --prune (exit 2, and 1 with --detailed-exitcode) and with flows.on-missing retire; a hand policy publish is refused with RESOURCE_MANAGED_BY_PROJECT, --override-project publishes, the next plan shows route_policy drifted with the hand revision before and the project's after and the apply restores it; declaring the flows again plans reactivate with max-active-runs before 1 and after 2 and a new run is admitted; a second project billing is refused with RESOURCE_OWNED_ELSEWHERE and adopts report with --take-ownership. The engine conformance cases a_pruned_flow_is_retired_its_runs_finish_and_new_runs_are_refused (ignore, warn and retire, open hold and once admission counts, FLOW_RETIRED through submit_flow and submit_as, replay, the hold left open, reactivate), a_protected_flow_fails_a_plan_that_would_retire_it, a_hand_published_policy_is_adopted_refused_or_drifted (adopt, RESOURCE_MANAGED_BY_PROJECT, replay of the current policy, override, drifted, restore, take-ownership) and a_retired_flow_keeps_its_active_run_limit_for_its_runs (a waiting run keeps waiting until the earlier run finishes) on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Schedules and sensors are not project resources yet (PC-11), so retiring disables none. A resource other than a flow is never retired; a missing one is only warned about (RESOURCE_MISSING). The routing policy is the only resource an imperative command changes, so it is the only one that can drift. The open-hold and once-admission counts are exercised with nonzero values by the engine conformance case, not by the installed journey.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC12-6",
+      "family": "PROJECT",
+      "source_case_id": "PC12-6",
+      "title": "Limits and reactivation",
+      "expected_result": "A retired flow keeps its `max-active-runs` for its unfinished runs (a waiting run waits until the earlier one finishes) and a new run is refused with `FLOW_RETIRED`, not `RUN_LIMIT_REACHED`; declaring the flow again plans `reactivate` with the changed limit's `before` and `after`, and the flow accepts runs",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC12-6 limits and reactivation"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_prune.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_prune.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite deployment and a socket-only PostgreSQL 16.4 deployment that a project target names, with flows etl.orders, guarded (max-active-runs 1, on-limit skip) and report (protect true): a policy published by hand before any project is planned as adopt from direct and replaced by the apply; with orders-1 stopped unfinished and guarded-1 active, deleting both flow files plans FLOW_MISSING warnings and no action, and --prune plans retire for each with unfinished_runs 1, open_holds 0 and once_admissions 0 (also in the rendered plan); after the apply both are retired with their revisions, deploy submit --flow of either exits 2 with FLOW_RETIRED and the dump of run, invocation, flow, resource, project_revision and route_policy is unchanged, orders-1 replays and a worker finishes both runs on their original revisions; deleting report fails the plan with FLOW_PROTECTED with --prune (exit 2, and 1 with --detailed-exitcode) and with flows.on-missing retire; a hand policy publish is refused with RESOURCE_MANAGED_BY_PROJECT, --override-project publishes, the next plan shows route_policy drifted with the hand revision before and the project's after and the apply restores it; declaring the flows again plans reactivate with max-active-runs before 1 and after 2 and a new run is admitted; a second project billing is refused with RESOURCE_OWNED_ELSEWHERE and adopts report with --take-ownership. The engine conformance cases a_pruned_flow_is_retired_its_runs_finish_and_new_runs_are_refused (ignore, warn and retire, open hold and once admission counts, FLOW_RETIRED through submit_flow and submit_as, replay, the hold left open, reactivate), a_protected_flow_fails_a_plan_that_would_retire_it, a_hand_published_policy_is_adopted_refused_or_drifted (adopt, RESOURCE_MANAGED_BY_PROJECT, replay of the current policy, override, drifted, restore, take-ownership) and a_retired_flow_keeps_its_active_run_limit_for_its_runs (a waiting run keeps waiting until the earlier run finishes) on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Schedules and sensors are not project resources yet (PC-11), so retiring disables none. A resource other than a flow is never retired; a missing one is only warned about (RESOURCE_MISSING). The routing policy is the only resource an imperative command changes, so it is the only one that can drift. The open-hold and once-admission counts are exercised with nonzero values by the engine conformance case, not by the installed journey.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
       "acceptance_id": "R32-PC08-1",
       "family": "PROJECT",
       "source_case_id": "PC08-1",

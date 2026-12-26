@@ -304,8 +304,8 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_resource(kind, name)
     }
 
-    fn load_unfinished_runs(&mut self, flow: &str) -> StoreResult<i64> {
-        self.inner.load_unfinished_runs(flow)
+    fn load_flow_usage(&mut self, flow: &str) -> StoreResult<FlowUsage> {
+        self.inner.load_flow_usage(flow)
     }
 
     fn load_run_admission(

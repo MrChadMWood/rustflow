@@ -1048,21 +1048,41 @@ impl Tx for MemoryTx<'_> {
         Ok(self.state.resources.get(&(kind, name.to_owned())).cloned())
     }
 
-    fn load_unfinished_runs(&mut self, flow: &str) -> StoreResult<i64> {
+    fn load_flow_usage(&mut self, flow: &str) -> StoreResult<FlowUsage> {
         let state = &*self.state;
-        Ok(state
+        let runs: BTreeSet<&str> = state
             .runs
             .values()
             .filter(|run| run.flow.as_deref() == Some(flow))
-            .filter(|run| {
-                !run.sealed
-                    || state
-                        .invocations
-                        .range((run.run.clone(), String::new())..)
-                        .take_while(|((owner, _), _)| *owner == run.run)
-                        .any(|(_, invocation)| !invocation.state.is_terminal())
-            })
-            .count() as i64)
+            .map(|run| run.run.as_str())
+            .collect();
+        Ok(FlowUsage {
+            unfinished_runs: state
+                .runs
+                .values()
+                .filter(|run| runs.contains(run.run.as_str()))
+                .filter(|run| {
+                    !run.sealed
+                        || state
+                            .invocations
+                            .range((run.run.clone(), String::new())..)
+                            .take_while(|((owner, _), _)| *owner == run.run)
+                            .any(|(_, invocation)| !invocation.state.is_terminal())
+                })
+                .count() as i64,
+            open_holds: state
+                .holds
+                .values()
+                .filter(|hold| hold.state == HoldState::Open && runs.contains(hold.run.as_str()))
+                .count() as i64,
+            once_admissions: state
+                .once
+                .values()
+                .filter(|once| {
+                    once.state == OnceState::Admitted && runs.contains(once.run.as_str())
+                })
+                .count() as i64,
+        })
     }
 
     fn load_run_admission(

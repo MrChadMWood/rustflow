@@ -62,6 +62,8 @@ fn apply<S: Store>(e: &mut Engine<S>, plan: &PlanSpec, limit: Option<(i64, &str)
         policy_values: Vec::new(),
         resources: Vec::new(),
         warnings: Vec::new(),
+        on_missing: Default::default(),
+        take_ownership: false,
     };
     let planned = e.plan_project(&desired).unwrap();
     e.apply_project(&planned.document, None, None).unwrap();

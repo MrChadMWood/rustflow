@@ -15,7 +15,8 @@
 //! while one of its invocations is not terminal: waiting, ready, running,
 //! deferred, waiting to retry or held. A run that has started (holds an
 //! attempt) is never stopped by a limit lowered later. Only runs that
-//! record their flow (`run.flow`) count.
+//! record their flow (`run.flow`) count. A retired flow keeps its limit for
+//! the runs it still has and admits no new run.
 
 use crate::project::stored_values;
 use crate::*;
@@ -120,11 +121,19 @@ impl ClaimLimits {
     }
 }
 
-/// The limit check of a new run of `flow`, in the transaction that admits
-/// it: with `on-limit: skip`, refused at the limit. Takes the flow's
-/// admission anchor, so concurrent submissions are counted in order.
+/// The checks of a new run of `flow`, in the transaction that admits it: a
+/// retired flow is refused (`FLOW_RETIRED`), and with `on-limit: skip` a
+/// flow at its limit. Takes the flow's admission anchor, so concurrent
+/// submissions are counted in order.
 pub(crate) fn admit_new<T: Tx>(tx: &mut T, flow: &str) -> Result<()> {
-    let Some(limit) = tx.load_flow(flow)?.as_ref().and_then(run_limit) else {
+    let row = tx.load_flow(flow)?;
+    if row
+        .as_ref()
+        .is_some_and(|row| row.state == FlowState::Retired)
+    {
+        return Err(crate::project::retired(flow));
+    }
+    let Some(limit) = row.as_ref().and_then(run_limit) else {
         return Ok(());
     };
     if limit.on_limit != OnLimit::Skip {

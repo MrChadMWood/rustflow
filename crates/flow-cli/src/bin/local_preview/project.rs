@@ -8,7 +8,8 @@
 //!  "flows": [{"name": F, "sdk": "<SDK plan frame text>", "values": [V...]}],
 //!  "policy": {<route policy>}, "policy_values": [V...],
 //!  "resources": [{"kind": K, "name": R, "values": [V...]}],
-//!  "warnings": [...]}
+//!  "warnings": [...],
+//!  "on_missing": "ignore" | "warn" | "retire", "take_ownership": false}
 //! V = {"path": ..., "value": ..., "origin": ..., "source": ...}
 //! ```
 //!
@@ -18,7 +19,9 @@
 use super::{Error, Result};
 use flow_engine::eligibility::PolicySpec;
 use flow_engine::plan::PlanSpec;
-use flow_engine::project::{Desired, DesiredFlow, DesiredResource, ProjectStatus, Value};
+use flow_engine::project::{
+    Desired, DesiredFlow, DesiredResource, OnMissing, ProjectStatus, Value,
+};
 use flow_store_api::ResourceKind;
 use serde_json::{Value as Json, json};
 
@@ -106,6 +109,15 @@ pub fn desired(raw: &[u8], mut lower: impl FnMut(&[u8]) -> Result<PlanSpec>) -> 
         policy_values: values(&frame, "policy_values")?,
         resources,
         warnings: array("warnings")?.clone(),
+        on_missing: frame
+            .get("on_missing")
+            .and_then(Json::as_str)
+            .and_then(OnMissing::parse)
+            .ok_or_else(|| invalid("the desired state has no on_missing"))?,
+        take_ownership: frame
+            .get("take_ownership")
+            .and_then(Json::as_bool)
+            .ok_or_else(|| invalid("the desired state has no take_ownership"))?,
     })
 }
 

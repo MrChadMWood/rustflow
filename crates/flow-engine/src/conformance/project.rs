@@ -62,6 +62,8 @@ fn desired(project: &str, keep_for: &str) -> Desired {
             values: vec![value("keep-for", json!(keep_for))],
         }],
         warnings: Vec::new(),
+        on_missing: Default::default(),
+        take_ownership: false,
     }
 }
 
@@ -181,12 +183,16 @@ fn stale_plans<B: Backend>(h: &mut Harness<B>) {
             children: Default::default(),
         },
     );
-    e.publish_policy(&spec, None).unwrap();
+    assert_eq!(
+        code(e.publish_policy(&spec, None)),
+        "RESOURCE_MANAGED_BY_PROJECT"
+    );
+    e.publish_policy_overriding_project(&spec, None).unwrap();
     assert_eq!(
         code(e.apply_project(&c.document, None, None)),
         "PROJECT_PLAN_STALE"
     );
-    // The next plan shows the published policy as the policy's before.
+    // The next plan shows the published policy drifted, as its before.
     let d = e.plan_project(&desired("sales", "7d")).unwrap();
     let parsed = document(&d.document);
     let policy = parsed["actions"]
@@ -195,7 +201,7 @@ fn stale_plans<B: Backend>(h: &mut Harness<B>) {
         .iter()
         .find(|a| a["kind"] == "route_policy")
         .unwrap();
-    assert_eq!(policy["action"], "update");
+    assert_eq!(policy["action"], "drifted");
     let applied = e.apply_project(&d.document, None, None).unwrap();
     assert_eq!(applied.policy_generation, 3);
 }

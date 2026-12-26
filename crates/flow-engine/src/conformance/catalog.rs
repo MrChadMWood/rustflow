@@ -55,6 +55,8 @@ fn apply<S: Store>(e: &mut Engine<S>, generation: Vec<Setting>, keep: Option<u32
         policy_values: Vec::new(),
         resources,
         warnings: Vec::new(),
+        on_missing: Default::default(),
+        take_ownership: false,
     };
     let plan = e.plan_project(&desired).unwrap();
     e.apply_project(&plan.document, Some("ci"), None).unwrap();

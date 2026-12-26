@@ -122,15 +122,64 @@ revision without any source on the node and records the name on the run
 (`run.flow`); later lineage and catalog jobs (G-02) name the same flow. A run
 keeps the revision it was admitted with, so an unfinished run completes on
 its original revision after an apply and a new run uses the newest. A flow
-that is no longer in the project is not removed (pruning is PC-12): the
-plan warns `FLOW_MISSING` with its unfinished-run count and has no action for
-it, and the flow keeps accepting submissions.
+that is no longer in the project is not removed: by default the plan warns
+`FLOW_MISSING` with its unfinished-run count and has no action for it, and
+the flow keeps accepting submissions; PC-12 below retires it on request.
 
 Not yet: typed flow configuration (`flows.settings.NAME.config`) is recorded
 as a value but not lowered into the registered plan; route `queues` are
-recorded and warned about (`ROUTE_QUEUES_NOT_ENFORCED`), not enforced; a
-hand-published policy is shown as an `update` of the project's policy
-rather than adopted (PC-12).
+recorded and warned about (`ROUTE_QUEUES_NOT_ENFORCED`), not enforced.
+
+## PC-12 prune, adoption and drift
+
+`flows.on-missing` (`ignore`, `warn` by default, or `retire`) says what a
+plan does with a flow this project applied and no longer declares; `flow
+project plan --prune` is `retire` for one plan. `ignore` does nothing and
+warns nothing, `warn` is the `FLOW_MISSING` warning above, and `retire`
+gives the flow a `retire` action that names its `unfinished_runs`,
+`open_holds` (open recovery holds of its runs) and `once_admissions` (once
+admissions its runs own that are neither completed nor void). Apply sets the
+flow row's state to `retired` and keeps its revision and values: unfinished
+runs continue on the revision they pinned, its `max-active-runs` and
+`on-limit` keep governing them (a waiting run still waits for an earlier one
+to finish), and prune never cancels a run or resolves a hold. A new run of a
+retired flow is refused with `FLOW_RETIRED` and nothing is written:
+`deploy submit --flow`, `flow run --target` and `Engine::submit_as` alike,
+checked in the transaction that would admit it and before the `skip` limit;
+replaying an admitted run is not refused. A retired flow is no longer
+missing, so later plans have nothing for it; declaring it again plans
+`reactivate` (with `before` and `after` of any changed value, such as a new
+limit) and apply makes it `active`. Retiring deletes no history; removal is
+retention's.
+
+A flow whose applied values set `protect: true` (`flows.settings.NAME.protect`)
+fails every plan that would retire it with `FLOW_PROTECTED`, whether `--prune`
+or `on-missing: retire` asked; apply `protect: false` first, then remove the
+flow.
+
+A flow or resource row no project applied (`managed_by` `direct`), and a
+routing policy published with `flow policy publish` before any project
+managed it, is planned as `adopt` with `managed_by: "direct"`, showing the
+values it will set; apply takes ownership. A row another project applied is
+refused with `RESOURCE_OWNED_ELSEWHERE`; with `flow project plan
+--take-ownership` it is `adopt` with the previous owner instead.
+
+Once a project manages the routing policy, `flow policy publish` is refused
+with `RESOURCE_MANAGED_BY_PROJECT` and writes nothing (publishing the current
+policy again still replays). `--override-project` publishes anyway; the new
+policy generation is the record of the override. The project's next plan
+compares the current policy with the revision it last applied and shows the
+policy `drifted`, with the hand-published revision as `before` and the
+project's as `after`; apply publishes the project's again. Operator actions
+(draining a worker, assigning a domain, cancelling a run, resolving a hold,
+pinning a run) are never drift and are not refused. No store column or table
+is added: the retired state is the `flow.state` value format 208 defined, and
+drift is the difference between the applied `revision` value of the
+`route_policy` resource and the current policy generation.
+
+Not yet: schedules and sensors are not project resources (PC-11), so
+retiring a flow has none to disable; a resource (other than a flow) missing
+from the project is only warned about (`RESOURCE_MISSING`), never retired.
 
 ## PC-08 catalog generations
 
@@ -661,12 +710,18 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC03-2 apply and replay | Apply gives generation 1. Applying the same file again answers `replayed: true` and row counts are unchanged |
 | PC03-3 detailed exit code | Re-plan with no edits: zero actions, exit 0 with `--detailed-exitcode`; after an edit, exit 2 and exactly the edited values show `before` and `after` |
 | PC03-4 stale plan | Plan A, edit, plan B, apply B, apply A: `PROJECT_PLAN_STALE`, nothing written |
-| PC03-5 policy publish between | `flow policy publish` between plan and apply: `PROJECT_PLAN_STALE` |
+| PC03-5 policy publish between | `flow policy publish` between plan and apply: `PROJECT_PLAN_STALE` (since PC-12 a policy the project manages needs `--override-project` to be published) |
 | PC03-6 edited plan | A plan file with one value edited by hand: `PROJECT_PLAN_DIGEST` |
 | PC03-7 missing flow | Delete a flow file: plan carries `FLOW_MISSING` with its unfinished-run count and no action; after apply the flow still accepts a submission |
 | PC03-8 revision of a running run | Start a run, stop it unfinished, edit the flow, apply: the unfinished run completes on its original revision and a new run uses the new one |
 | PC03-9 submit by name | `deploy submit --flow NAME` works from an empty directory |
 | PC03-10 no secrets | The plan file contains no password and no environment value |
+| PC12-1 retire with an unfinished run | `flow project plan --prune` (or `flows.on-missing: retire`) after a flow file is deleted plans `retire` with the flow's unfinished runs, open holds and once admissions; after the apply the unfinished run finishes on its original revision, and a new `deploy submit --flow` is refused with `FLOW_RETIRED` and writes nothing |
+| PC12-2 protected flow | With `protect: true` applied, a plan that would retire the flow fails with `FLOW_PROTECTED`, with `--prune` and with `on-missing: retire` |
+| PC12-3 drift | A hand `flow policy publish` on a project-managed policy is refused with `RESOURCE_MANAGED_BY_PROJECT`; with `--override-project` it publishes, the next plan shows the policy `drifted` with the revision it restores, and the apply restores it |
+| PC12-4 adopt | A routing policy published before any project is applied is planned as `adopt` from `direct`, and the apply replaces it with the project's |
+| PC12-5 owned elsewhere | A plan of a second project that declares a flow the first applied is refused with `RESOURCE_OWNED_ELSEWHERE`; with `--take-ownership` it is `adopt` and the apply records the new owner |
+| PC12-6 limits and reactivation | A retired flow keeps its `max-active-runs` for its unfinished runs (a waiting run waits until the earlier one finishes) and a new run is refused with `FLOW_RETIRED`, not `RUN_LIMIT_REACHED`; declaring the flow again plans `reactivate` with the changed limit's `before` and `after`, and the flow accepts runs |
 | PC08-1 unchanged store | Two exports of an unchanged store leave one generation: the second answers `unchanged: true` with the same generation |
 | PC08-2 keep generations | With `keep-generations` 2, a fourth export leaves two generations, and the root never names a removed one |
 | PC08-3 window coverage | A windowed export states its window and coverage, and a run outside the window is indexed as `outside_window`, not missing |

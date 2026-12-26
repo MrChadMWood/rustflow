@@ -22,6 +22,18 @@
 //! (`run.flow`), and later lineage and catalog jobs name the same flow. The
 //! `flow` row names the plan revision new runs use; a run keeps the revision
 //! it was admitted with.
+//!
+//! Ownership, pruning and drift (PC-12): a flow this project applied and no
+//! longer declares is warned about (`FLOW_MISSING`), ignored, or, with
+//! [`OnMissing::Retire`], retired: its row keeps its revision and values,
+//! new runs are refused with [`FLOW_RETIRED`], and the plan counts its
+//! unfinished runs, open holds and once admissions. A protected flow fails
+//! such a plan ([`FLOW_PROTECTED`]). A flow or resource no project applied
+//! (`direct`, or a routing policy published by hand) is `adopt`ed; one
+//! another project applied is refused ([`RESOURCE_OWNED_ELSEWHERE`]) unless
+//! the plan takes ownership. A routing policy published over the project's
+//! own (`flow policy publish --override-project`) is `drifted`, and apply
+//! restores the project's.
 
 use crate::eligibility::PolicySpec;
 use crate::plan::{Diagnostic, PlanSpec, RunRequest};
@@ -37,6 +49,40 @@ pub const PLAN_SCHEMA: &str = "rflow.project-plan/1";
 pub const SINGLETON: &str = "default";
 /// The `retention_policy` resource whose `idle` value `workers.reap` reads.
 pub const WORKER_RETENTION: &str = "workers";
+
+/// A new run of a retired flow.
+pub const FLOW_RETIRED: &str = "FLOW_RETIRED";
+/// A plan that would retire a flow whose applied `protect` is true.
+pub const FLOW_PROTECTED: &str = "FLOW_PROTECTED";
+/// A flow or resource another project applied.
+pub const RESOURCE_OWNED_ELSEWHERE: &str = "RESOURCE_OWNED_ELSEWHERE";
+/// An imperative change of a resource a project manages, without
+/// `--override-project`.
+pub const RESOURCE_MANAGED_BY_PROJECT: &str = "RESOURCE_MANAGED_BY_PROJECT";
+
+/// What a plan does with a flow this project applied and no longer
+/// declares (`flows.on-missing`; `--prune` is `Retire`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OnMissing {
+    /// Nothing, and no warning.
+    Ignore,
+    /// Nothing; the plan warns `FLOW_MISSING`.
+    #[default]
+    Warn,
+    /// The plan retires the flow.
+    Retire,
+}
+
+impl OnMissing {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "ignore" => Some(Self::Ignore),
+            "warn" => Some(Self::Warn),
+            "retire" => Some(Self::Retire),
+            _ => None,
+        }
+    }
+}
 
 /// One effective value of a flow or resource.
 #[derive(Debug, Clone, PartialEq)]
@@ -83,6 +129,11 @@ pub struct Desired {
     pub resources: Vec<DesiredResource>,
     /// Warnings of the project loader, carried into the plan.
     pub warnings: Vec<Json>,
+    /// What to do with an applied flow the project no longer declares.
+    pub on_missing: OnMissing,
+    /// Adopt flows and resources another project applied instead of
+    /// refusing them (`--take-ownership`).
+    pub take_ownership: bool,
 }
 
 /// A computed plan.
@@ -116,7 +167,7 @@ pub struct ProjectStatus {
     pub state_digest: String,
 }
 
-fn refusal(code: &'static str, message: impl Into<String>) -> Error {
+pub(crate) fn refusal(code: &'static str, message: impl Into<String>) -> Error {
     Error::Invalid(vec![Diagnostic {
         code,
         task: None,
@@ -298,21 +349,45 @@ struct Planned {
     digest: String,
     /// Stored `(digest, values, changed_generation)`; `None` creates.
     stored: Option<(String, Vec<Value>, i64)>,
+    /// `adopt`, `drifted`, `reactivate` or `retire`, whatever the digests.
+    forced: Option<&'static str>,
+    /// Members of the action beyond the common ones (the previous owner of
+    /// an adopted row, the counts of a retired flow).
+    extra: Map<String, Json>,
 }
 
 impl Planned {
+    fn new(
+        kind: &'static str,
+        name: String,
+        values: Vec<Value>,
+        stored: Option<(String, Vec<Value>, i64)>,
+    ) -> Self {
+        Self {
+            kind,
+            name,
+            digest: values_digest(&values),
+            values,
+            stored,
+            forced: None,
+            extra: Map::new(),
+        }
+    }
+
     fn action(&self) -> &'static str {
-        match &self.stored {
-            None => "create",
-            Some((digest, _, _)) if *digest == self.digest => "none",
-            Some(_) => "update",
+        match (&self.stored, self.forced) {
+            (_, Some(forced)) => forced,
+            (None, None) => "create",
+            (Some((digest, _, _)), None) if *digest == self.digest => "none",
+            (Some(_), None) => "update",
         }
     }
 
     fn json(&self) -> Json {
         let action = self.action();
+        let compared = self.stored.is_some() && !matches!(action, "none" | "retire");
         let before: BTreeMap<&str, &Json> = match &self.stored {
-            Some((_, values, _)) if action == "update" => values
+            Some((_, values, _)) if compared => values
                 .iter()
                 .map(|value| (value.path.as_str(), &value.value))
                 .collect(),
@@ -323,7 +398,7 @@ impl Planned {
             .iter()
             .map(|value| {
                 let mut entry = value_json(value);
-                if action == "update" {
+                if compared {
                     let old = before.get(value.path.as_str()).copied();
                     if old != Some(&value.value) {
                         let object = entry.as_object_mut().expect("object");
@@ -355,8 +430,35 @@ impl Planned {
         if let Some((digest, _, _)) = &self.stored {
             entry["before"] = json!(digest);
         }
+        for (key, value) in &self.extra {
+            entry[key] = value.clone();
+        }
         entry
     }
+}
+
+/// What a plan does with a stored row of another owner: adopt a `direct`
+/// one, or with `take_ownership` one of another project; otherwise refuse.
+fn ownership(
+    planned: &mut Planned,
+    managed_by: &str,
+    owner: &str,
+    desired: &Desired,
+) -> Result<()> {
+    if managed_by == owner {
+        return Ok(());
+    }
+    if managed_by != MANAGED_DIRECT && !desired.take_ownership {
+        return Err(owned_elsewhere(
+            planned.kind,
+            &planned.name,
+            managed_by,
+            &desired.project,
+        ));
+    }
+    planned.forced = Some("adopt");
+    planned.extra.insert("managed_by".into(), json!(managed_by));
+    Ok(())
 }
 
 fn state_digest(state: &ProjectState, policy: Option<&PolicyHead>) -> String {
@@ -409,8 +511,11 @@ fn managed(project: &str) -> String {
 
 fn owned_elsewhere(kind: &str, name: &str, owner: &str, project: &str) -> Error {
     refusal(
-        "RESOURCE_OWNED_ELSEWHERE",
-        format!("{kind} {name} is managed by {owner}, not project {project}"),
+        RESOURCE_OWNED_ELSEWHERE,
+        format!(
+            "{kind} {name} is managed by {owner}, not project {project}; \
+             plan with --take-ownership to adopt it"
+        ),
     )
 }
 
@@ -499,19 +604,8 @@ impl<S: Store> Engine<S> {
                 with_value(flow.values.clone(), "revision", json!(revision), source),
                 &flow.name,
             )?;
-            let stored = state.flows.iter().find(|row| row.name == flow.name);
-            if let Some(row) = stored
-                && row.managed_by != owner
-                && row.managed_by != MANAGED_DIRECT
-            {
-                return Err(owned_elsewhere(
-                    "flow",
-                    &flow.name,
-                    &row.managed_by,
-                    &desired.project,
-                ));
-            }
-            let stored = stored
+            let row = state.flows.iter().find(|row| row.name == flow.name);
+            let stored = row
                 .map(|row| {
                     let values = stored_values(&row.document).ok_or_else(|| {
                         StoreError::Corrupt(format!("document of flow {}", row.name))
@@ -526,21 +620,62 @@ impl<S: Store> Engine<S> {
             {
                 documents.insert(revision.clone(), json!(base64(&flow.plan.document())));
             }
-            planned.push(Planned {
-                kind: "flow",
-                name: flow.name.clone(),
-                digest: values_digest(&values),
-                values,
-                stored,
-            });
+            let mut entry = Planned::new("flow", flow.name.clone(), values, stored);
+            if let Some(row) = row {
+                ownership(&mut entry, &row.managed_by, &owner, desired)?;
+                if entry.forced.is_none() && row.state == FlowState::Retired {
+                    entry.forced = Some("reactivate");
+                }
+            }
+            planned.push(entry);
         }
         for row in &state.flows {
-            if row.managed_by == owner && !names.contains(&row.name) {
-                warnings.push(json!({
+            if row.managed_by != owner
+                || names.contains(&row.name)
+                || row.state == FlowState::Retired
+            {
+                continue;
+            }
+            match desired.on_missing {
+                OnMissing::Ignore => {}
+                OnMissing::Warn => warnings.push(json!({
                     "code": "FLOW_MISSING",
                     "flow": row.name,
-                    "unfinished_runs": tx.load_unfinished_runs(&row.name)?,
-                }));
+                    "unfinished_runs": tx.load_flow_usage(&row.name)?.unfinished_runs,
+                })),
+                OnMissing::Retire => {
+                    let values = stored_values(&row.document).ok_or_else(|| {
+                        StoreError::Corrupt(format!("document of flow {}", row.name))
+                    })?;
+                    if values
+                        .iter()
+                        .any(|value| value.path == "protect" && value.value == json!(true))
+                    {
+                        return Err(refusal(
+                            FLOW_PROTECTED,
+                            format!(
+                                "flow {} is protected (flows.settings.{}.protect) and is no \
+                                 longer in the project, so this plan would retire it; declare \
+                                 it again, or apply protect: false before removing it",
+                                row.name, row.name
+                            ),
+                        ));
+                    }
+                    let usage = tx.load_flow_usage(&row.name)?;
+                    let stored = (row.digest.clone(), values.clone(), row.changed_generation);
+                    let mut entry = Planned::new("flow", row.name.clone(), values, Some(stored));
+                    entry.forced = Some("retire");
+                    entry
+                        .extra
+                        .insert("unfinished_runs".into(), json!(usage.unfinished_runs));
+                    entry
+                        .extra
+                        .insert("open_holds".into(), json!(usage.open_holds));
+                    entry
+                        .extra
+                        .insert("once_admissions".into(), json!(usage.once_admissions));
+                    planned.push(entry);
+                }
             }
         }
         // The routing policy: its revision is a derived value, and its stored
@@ -595,17 +730,7 @@ impl<S: Store> Engine<S> {
                 .resources
                 .iter()
                 .find(|row| row.kind == kind && row.name == name);
-            if let Some(row) = row
-                && row.managed_by != owner
-                && row.managed_by != MANAGED_DIRECT
-            {
-                return Err(owned_elsewhere(
-                    kind.as_str(),
-                    &name,
-                    &row.managed_by,
-                    &desired.project,
-                ));
-            }
+            let mut forced = None;
             let mut stored = row
                 .map(|row| {
                     let values = stored_values(&row.document).ok_or_else(|| {
@@ -619,8 +744,23 @@ impl<S: Store> Engine<S> {
                     .as_ref()
                     .map(|head| head.policy.revision.clone());
                 if let Some(current) = &current {
-                    // A direct `flow policy publish` shows as a difference
-                    // of the derived revision.
+                    // A policy published by hand before any project managed
+                    // it is adopted; one published over the project's own
+                    // (`--override-project`) is drifted. Either shows as a
+                    // difference of the derived revision.
+                    match row {
+                        None => forced = Some("adopt"),
+                        Some(row)
+                            if row.managed_by == owner
+                                && stored
+                                    .as_ref()
+                                    .and_then(|(_, values, _)| revision_of(values))
+                                    != Some(current.as_str()) =>
+                        {
+                            forced = Some("drifted");
+                        }
+                        Some(_) => {}
+                    }
                     let (generation, values) = match stored.take() {
                         Some((_, values, generation)) => (generation, values),
                         None => (0, Vec::new()),
@@ -636,13 +776,17 @@ impl<S: Store> Engine<S> {
                     );
                 }
             }
-            planned.push(Planned {
-                kind: kind.as_str(),
-                name,
-                digest: values_digest(&values),
-                values,
-                stored,
-            });
+            let mut entry = Planned::new(kind.as_str(), name, values, stored);
+            entry.forced = forced;
+            if entry.forced == Some("adopt") {
+                entry
+                    .extra
+                    .insert("managed_by".into(), json!(MANAGED_DIRECT));
+            }
+            if let Some(row) = row {
+                ownership(&mut entry, &row.managed_by, &owner, desired)?;
+            }
+            planned.push(entry);
         }
         for row in &state.resources {
             if row.managed_by == owner
@@ -753,6 +897,31 @@ impl<S: Store> Engine<S> {
             changes += 1;
             let digest = values_digest(&action.values);
             let document = values_document(&action.values);
+            if action.kind == "flow" && action.action == "retire" {
+                // The row keeps its revision and values: unfinished runs
+                // continue on their own revision, and its limit holds.
+                let stored = state
+                    .flows
+                    .iter()
+                    .find(|row| row.name == action.name && row.managed_by == owner)
+                    .ok_or_else(|| {
+                        refusal("PROJECT_PLAN_DIGEST", "a retired flow is not stored")
+                    })?;
+                mutations.push(Mutation::PutFlow {
+                    expect_generation: Some(stored.changed_generation),
+                    row: FlowRow {
+                        state: FlowState::Retired,
+                        digest,
+                        document,
+                        changed_generation: generation,
+                        ..stored.clone()
+                    },
+                });
+                continue;
+            }
+            if action.action == "retire" {
+                return Err(refusal("PROJECT_PLAN_DIGEST", "only a flow is retired"));
+            }
             if action.kind == "flow" {
                 let stored = state.flows.iter().find(|row| row.name == action.name);
                 let revision = revision_of(&action.values)
@@ -865,7 +1034,8 @@ impl<S: Store> Engine<S> {
             Some(_) => return Err(Rejection::Conflict.into()),
             None => match tx.load_flow(flow)? {
                 Some(row) if row.state == FlowState::Active => row.revision,
-                _ => {
+                Some(_) => return Err(retired(flow)),
+                None => {
                     return Err(refusal(
                         "FLOW_NOT_REGISTERED",
                         format!("no applied project registers flow {flow}"),
@@ -991,6 +1161,17 @@ impl<S: Store> Engine<S> {
     }
 }
 
+/// The refusal of a new run of the retired flow `flow`.
+pub(crate) fn retired(flow: &str) -> Error {
+    refusal(
+        FLOW_RETIRED,
+        format!(
+            "flow {flow} is retired: a project no longer declares it; runs already \
+             admitted continue, and declaring it again and applying reactivates it"
+        ),
+    )
+}
+
 fn probe_request() -> RunRequest {
     RunRequest {
         run: None,
@@ -1088,8 +1269,10 @@ impl Checked {
                 action: field("action").ok_or_else(edited)?,
                 values,
             };
-            if !matches!(action.action.as_str(), "create" | "update" | "none")
-                || field("after").as_deref() != Some(&values_digest(&action.values))
+            if !matches!(
+                action.action.as_str(),
+                "create" | "update" | "none" | "adopt" | "drifted" | "reactivate" | "retire"
+            ) || field("after").as_deref() != Some(&values_digest(&action.values))
             {
                 return Err(edited());
             }

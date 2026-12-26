@@ -55,7 +55,7 @@ Compare the project with a target's deployment and write the plan file.
 
 ```text
 usage: flow project plan [-h] [--target T] --out FILE [--detailed-exitcode]
-                         [--project DIR] [--json]
+                         [--prune] [--take-ownership] [--project DIR] [--json]
 
 options:
   -h, --help           show this help message and exit
@@ -63,6 +63,10 @@ options:
   --out FILE           where to write the plan document
   --detailed-exitcode  exit 0 without changes, 2 with changes and 1 on an
                        error
+  --prune              retire the flows this project applied and no longer
+                       declares (flows.on-missing: retire for this plan)
+  --take-ownership     adopt flows and resources another project applied
+                       instead of refusing them
   --project DIR        project directory (default: the nearest directory with
                        rflow_project.yml)
   --json               print the document as JSON
