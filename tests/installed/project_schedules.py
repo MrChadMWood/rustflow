@@ -124,8 +124,8 @@ class Case:
         return plan
 
     def schedules(self, *args, code=0, error=None):
-        stdout = self.command(f"schedules {' '.join(args)}", "schedules", *args, code=code,
-                              error=error)
+        stdout = self.command(f"schedules {' '.join(args)}", "schedules", *args, "--target",
+                              "shared", code=code, error=error)
         return json.loads(stdout) if code == 0 else None
 
     def show(self, name):
