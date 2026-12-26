@@ -1398,8 +1398,13 @@ def main(argv=None):
     try:
         ui = _ui.export_environment()
     except _ui.VersionMismatch as exc:
-        print(f"flow: {exc}", file=sys.stderr)
-        return 2
+        # Only an export writes browser files; every other command, including
+        # a worker, runs as usual and its engines see no web files.
+        if argv[:1] == ["catalog"] and argv[1:2] and argv[1] in _UI_EXPORTS:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+        os.environ.pop(_ui.ENVIRONMENT, None)
+        ui = False
     if owner == "native":
         try:
             status = local._native((argv, None), capture=False).returncode

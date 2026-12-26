@@ -222,13 +222,14 @@ def metadata_check(wheel, root):
     wrong, other = mismatched(ui, version, root)
     refused = venv.pip("install", "--no-index", "--find-links", house, other, code=1)
     require(f"rflow=={wrong}" in refused.stdout + refused.stderr, f"pip refusal: {refused.stderr}")
-    # Forced past pip, every command refuses it at run time, naming both versions.
+    # Forced past pip, an export refuses it at run time, naming both versions;
+    # commands that use no browser files run as usual.
     venv.pip("install", "--no-index", "--no-deps", "--force-reinstall", other)
     catalog, result = venv.export(work, code=2)
     require(f"rflow-ui {wrong} does not match rflow {version}" in result.stderr
             and f'pip install "rflow[ui]=={version}"' in result.stderr, f"mismatch: {result.stderr!r}")
     require(not any(catalog.iterdir()), "a refused export wrote files")
-    run([venv.dir / "bin/rflow", "inspect", "--db", work / "stopped.sqlite"], venv.env, work, code=2)
+    run([venv.dir / "bin/rflow", "inspect", "--db", work / "stopped.sqlite"], venv.env, work)
 
     # The matching version again, with one changed web file: the engine refuses it.
     venv.pip("install", "--no-index", "--find-links", house, "--force-reinstall", f"{target}[all]")

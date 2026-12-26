@@ -292,7 +292,8 @@ distribution (`py3-none-any`), with a SHA-256 manifest of its files and their
 third-party notices. `rflow` provides the extras `ui` and `all`, each pinning
 `rflow-ui` to its exact version; `rflow-ui` requires that exact `rflow`; both
 share one version and one `Requires-Python`. The console finds `rflow_ui` by
-module name (no entry points), refuses a version that differs from the core,
+module name (no entry points), refuses a catalog export when its version
+differs from the core (other commands, including workers, never read it),
 and names its directory to the engine, which embeds no web files and verifies
 every file against the manifest. Without `rflow-ui` a catalog export writes its
 data only and names `pip install "rflow[ui]"`. There are no other extras, no
@@ -307,7 +308,8 @@ Acceptance cases:
   `pip check` is clean.
 - PK01-2 exact extras: the extras resolve offline from exactly the cut's two
   wheels at one version, and a `rflow-ui` of another version is refused by pip
-  and, when forced, by every command at run time; a changed web file is
+  and, when forced, by every catalog export at run time while other commands
+  run; a changed web file is
   refused by the engine.
 
 ## Development control

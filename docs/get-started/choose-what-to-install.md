@@ -12,13 +12,16 @@ A scheduled job or a worker needs only `rflow`. Install `rflow[ui]` where
 you export a catalog to browse.
 
 Both extras pin `rflow-ui` to exactly the version of `rflow`, and `rflow-ui`
-requires that exact `rflow`. The `rflow` command checks this before it runs
+requires that exact `rflow`. A catalog export checks this before it writes
 anything: after a partial upgrade it stops and names both versions, for
 example
 
 ```text
 flow: rflow-ui 0.2.0 does not match rflow 0.3.0; install the same version of both, for example: pip install "rflow[ui]==0.3.0" (or pip uninstall rflow-ui)
 ```
+
+Other commands, including workers, never read the browser files and run as
+usual.
 
 The `rflow-ui` files carry a SHA-256 manifest. The engine checks every file
 against it before an export writes it, and refuses a changed, missing or
