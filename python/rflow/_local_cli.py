@@ -6,10 +6,16 @@ import json
 import os
 import sys
 
-from . import _project, local
+from . import _project, _ui, local
 from .local_config import ConfigSnapshot
 
 _CONFIG_FILE_LIMIT = 48 * 1024
+# `rflow catalog` commands that write browser files beside their data when
+# rflow-ui is installed, and otherwise name it.
+_UI_EXPORTS = frozenset({
+    "export-sqlite", "export-postgres", "export-capture", "export-workspace",
+    "export-workspace-postgres", "export-engine", "publish-managed",
+})
 _CONFIG_TYPES = {"bool": bool, "int": int, "str": str}
 
 _RECOVERY_HELP = {
@@ -320,7 +326,9 @@ def build_parser():
     )
     asset_yaml.add_argument("source", metavar="FILE")
     catalog = commands.add_parser(
-        "catalog", help="inspect or publish exact retained catalog evidence", allow_abbrev=False
+        "catalog", help="inspect or publish exact retained catalog evidence", allow_abbrev=False,
+        epilog="An export's browser files come from the optional rflow-ui distribution "
+        '(pip install "rflow[ui]"); without it an export writes its data only.',
     )
     catalog_commands = catalog.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     ordinary_upstream = catalog_commands.add_parser(
@@ -1387,6 +1395,16 @@ def main(argv=None):
         print(f"RustFlow {local._distribution_version()}")
         return 0
     owner = _delegated_owner(argv)
+    try:
+        ui = _ui.export_environment()
+    except _ui.VersionMismatch as exc:
+        # Only an export writes browser files; every other command, including
+        # a worker, runs as usual and its engines see no web files.
+        if argv[:1] == ["catalog"] and argv[1:2] and argv[1] in _UI_EXPORTS:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+        os.environ.pop(_ui.ENVIRONMENT, None)
+        ui = False
     if owner == "native":
         try:
             status = local._native((argv, None), capture=False).returncode
@@ -2254,6 +2272,8 @@ def main(argv=None):
             ))
             return 1 if diagnostics else 0
         status = local._native(request, capture=False).returncode
+        if status == 0 and not ui and options.command == "catalog" and options.operation in _UI_EXPORTS:
+            print(_ui.DATA_ONLY, file=sys.stderr)
         # The execution engine answers an unknown task with a reply and exit 1.
         if options.command == "cancel" and status not in (0, 1, 2):
             print("flow: no usable cancellation acknowledgement", file=sys.stderr)

@@ -2258,7 +2258,9 @@ pub(super) fn publish(
     sources: Vec<CatalogWorkspaceSource>,
     options: &ExportOptions,
 ) -> Result<Value, Error> {
-    // Refuse inconsistent selections before touching the destination.
+    // Refuse inconsistent selections or unverified browser files before
+    // touching the destination. Without rflow-ui only the data is written.
+    let app = super::ui_files::installed()?.map_or_else(Vec::new, super::ui_files::UiFiles::app);
     let selection = checked_selection(sources, options)?;
     let generation = selection.generation(options)?;
     let head = ReadHead::open(destination)?;
@@ -2290,7 +2292,7 @@ pub(super) fn publish(
         "bodies":projected.files.bodies,"uncompressed_bytes":projected.files.raw_bytes});
     let stage = projected.files.into_stage()?;
     // The web app is the whole frontend of a read-model export.
-    let head = stage.finish(&projected.root_bytes, &READ_APP)?;
+    let head = stage.finish(&projected.root_bytes, &app)?;
     crash_point("before-prune");
     finish_reply(reply, &head, options)
 }

@@ -213,7 +213,7 @@ def install(root, wheel, env, *, codec_source=CODEC):
     python = bin_dir / "python"
     command(
         "install composed wheel",
-        [python, *PIP, "install", "--no-index", wheel],
+        [python, *PIP, "install", "--no-index", "--find-links", Path(wheel).parent, f"{wheel}[all]"],
         root,
         env,
     )

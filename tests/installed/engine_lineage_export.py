@@ -190,7 +190,7 @@ def install(root, wheel, env):
     subprocess.run([sys.executable, "-I", "-m", "venv", venv], env=env, check=True)
     subprocess.run(
         [venv / "bin/python", "-m", "pip", "--isolated", "--disable-pip-version-check",
-         "install", "--no-index", "--no-deps", wheel],
+         "install", "--no-index", "--find-links", Path(wheel).parent, f"{wheel}[all]"],
         env=env, check=True, stdout=subprocess.DEVNULL,
     )
     env["PATH"] = os.pathsep.join((str(venv / "bin"), os.defpath))

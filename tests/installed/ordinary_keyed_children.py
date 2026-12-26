@@ -229,7 +229,7 @@ def main():
         command("fresh venv", [sys.executable, "-I", "-m", "venv", venv], root, env)
         python = venv / "bin/python"
         command("install wheel", [python, "-I", "-m", "pip", "--isolated", "install",
-                                  "--no-index", "--no-deps", options.wheel], root, env)
+                                  "--no-index", "--find-links", Path(options.wheel).parent, f"{options.wheel}[all]"], root, env)
         journey(root, venv / "bin/rflow", python, env)
     print("installed SQLite keyed child journey passed")
 

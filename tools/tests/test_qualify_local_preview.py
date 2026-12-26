@@ -17,6 +17,40 @@ from tools import qualify_local_preview as qualify
 from tools.tests import rust_ignored_inventory
 
 
+def ui_wheel(wheel):
+    """The rflow-ui wheel beside a fake core ``wheel``, created when missing."""
+    version = wheel.name.split("-")[1]
+    ui = wheel.parent / qualify.build_local_preview.ui_wheel_name(version)
+    if not ui.exists():
+        ui.write_bytes(b"ui wheel")
+    return ui
+
+
+def core_metadata(version):
+    pins = "".join(f'Requires-Dist: rflow-ui=={version}; extra == "{extra}"\n' for extra in ("ui", "all"))
+    return (f"Name: rflow\nVersion: {version}\nRequires-Python: >=3.11,<3.15\n"
+            f"Provides-Extra: ui\nProvides-Extra: all\n{pins}\n")
+
+
+def write_ui_wheel(wheel):
+    """A metadata-only rflow-ui wheel matching the fake core ``wheel``."""
+    version = wheel.name.split("-")[1]
+    ui = wheel.parent / qualify.build_local_preview.ui_wheel_name(version)
+    with zipfile.ZipFile(ui, "w") as file:
+        file.writestr(f"rflow_ui-{version}.dist-info/METADATA",
+                      f"Name: rflow-ui\nVersion: {version}\nRequires-Python: >=3.11,<3.15\n"
+                      f"Requires-Dist: rflow=={version}\n\n")
+    return ui
+
+
+def installed_ui(engine):
+    """The rflow_ui package a fake rflow[all] install puts beside ``engine``."""
+    ui = Path(engine).parents[2] / "rflow_ui"
+    ui.mkdir(parents=True, exist_ok=True)
+    (ui / "manifest.json").write_text("{}")
+    return ui
+
+
 class QualificationTests(unittest.TestCase):
     def setUp(self):
         root = self.enterContext(tempfile.TemporaryDirectory())
@@ -293,6 +327,7 @@ class QualificationTests(unittest.TestCase):
                 engine = argv[0].parents[1] / "site-packages/rflow/_bin/flow-local"
                 engine.parent.mkdir(parents=True)
                 engine.touch()
+                installed_ui(engine)
                 return SimpleNamespace(stdout=f"{engine}\n")
 
         with (
@@ -313,7 +348,9 @@ class QualificationTests(unittest.TestCase):
             if any(spec.name.endswith(case.name) for case in qualify.INSTALLED_HISTORY):
                 self.assertEqual(spec.args[-3:], ("--", "--ignored", "--test-threads=1"))
                 flow = Path(env.pop("RF_M503_INSTALLED_FLOW"))
+                ui = Path(env.pop("RFLOW_UI_DIR"))
                 self.assertEqual(env, {})
+                self.assertEqual(ui.relative_to(flow.parents[1]), Path("site-packages/rflow_ui"))
                 self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/rflow"))
                 continue
             self.assertEqual(spec.args[-3:], ("--", "--ignored", "--exact"))
@@ -345,14 +382,14 @@ class QualificationTests(unittest.TestCase):
         self.assertTrue({spec.tier for spec in every} <= {qualify.BLOCKING, qualify.SCALE})
         scale = {spec.name for spec in every if spec.tier == qualify.SCALE}
         self.assertEqual(scale, {
-            "plan_100k_tasks", "daily_backfill_large_resume_4096",
+            "plan_100k_tasks", "daily_backfill_large_resume_4096", "ui_sizes",
             "local_preview_ten_thousand_task_plan_pages_and_records_budgets",
         })
         # Each scale run keeps a cheaper blocking proof of the same behaviour.
         names = {spec.name for spec in every if spec.tier == qualify.BLOCKING}
         self.assertTrue({"plan_limit_boundary", "daily_backfill_large_resume",
                          "local_preview_thousand_task_plan_pages_and_records_budgets",
-                         "tools-tests"} <= names)
+                         "tools-tests", "ui_metadata"} <= names)
         # The blocking developer modules are the whole discovery less an
         # explicit exclusion, each excluded module existing and given a reason.
         modules = qualify.TOOLS_TEST_MODULES
@@ -386,6 +423,7 @@ class QualificationTests(unittest.TestCase):
         gate = qualify.Gate(self.gate.args, self.root, {})
         self.assertEqual(sorted(gate.lane_steps("3.14")), [
             "python3.14/daily_backfill_large_resume_4096", "python3.14/plan_100k_tasks",
+            "python3.14/ui_sizes",
         ])
         # The scale runs are 3.14-only outside the full matrix.
         self.assertEqual(gate.lane_steps("3.11"), [])
@@ -1034,15 +1072,15 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(len(blocked), sum(len(self.gate.lane_steps(minor)) + 1 for minor, _ in interpreters))
 
     def test_local_hij_hashes_refuse_an_artifact_changed_after_the_maintained_lane(self):
-        wheel = self.root / "preview.whl"
+        wheel = self.root / f"rflow-0.1.0.dev0+g{self.cut}-py3-none-manylinux_2_28_x86_64.whl"
         archive = self.root / "source.tar.gz"
         debug = self.root / qualify.build_local_preview.NATIVE_DEBUG
         wheel.write_bytes(b"wheel")
         archive.write_bytes(b"source")
         debug.write_bytes(b"symbols")
-        hashes = "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive, debug))
+        hashes = "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, ui_wheel(wheel), archive, debug))
         qualify.verify_lane_hashes(wheel, archive, hashes)
-        for changed in (archive, debug):
+        for changed in (ui_wheel(wheel), archive, debug):
             original = changed.read_bytes()
             changed.write_bytes(b"changed after the maintained lane")
             with self.assertRaisesRegex(ValueError, "differs from the maintained lane"):
@@ -1057,6 +1095,7 @@ class QualificationTests(unittest.TestCase):
         log = self.root / "local-hij.log"
         flow = self.root / "venv/bin/rflow"
         engine = self.root / "venv/lib/rflow/_bin/flow-local"
+        ui = installed_ui(engine)
         browser = self.root / "browser"
         with patch.object(self.gate, "command") as command:
             self.gate.sealed_json_stopped(fixture, flow, engine, browser, log)
@@ -1068,6 +1107,7 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(capture.kwargs["extra"], stopped | {
                 "RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW": str(flow),
                 "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": str(engine),
+                "RFLOW_UI_DIR": str(ui),
             })
             self.assertEqual(proofs.kwargs["extra"], stopped)
             self.assertEqual(chromium.args, (
@@ -1092,8 +1132,9 @@ class QualificationTests(unittest.TestCase):
         debug = b"symbols of " + native
         (out / qualify.build_local_preview.NATIVE_DEBUG).write_bytes(debug)
         wheel = out / f"rflow-0.1.0.dev0+g{self.cut}-{tag}.whl"
+        write_ui_wheel(wheel)
         with zipfile.ZipFile(wheel, "w") as file:
-            file.writestr("rflow.dist-info/METADATA", "Requires-Python: >=3.11,<3.15\n\n")
+            file.writestr("rflow.dist-info/METADATA", core_metadata("0.1.0.dev0+g" + self.cut))
             file.writestr(qualify.build_local_preview.NATIVE, native)
             file.writestr(
                 "rflow.dist-info/local-preview-source.json",
@@ -1191,7 +1232,7 @@ class QualificationTests(unittest.TestCase):
 
     def test_hashes_retained_and_rechecked_on_installed_failure(self):
         def mutate(interpreter, lane, wheel, wheel_digest):
-            self.assertEqual(len((lane / "SHA256SUMS").read_text().splitlines()), 3)
+            self.assertEqual(len((lane / "SHA256SUMS").read_text().splitlines()), 4)
             self.assertEqual(qualify.sha256(wheel), wheel_digest)
             wheel.write_bytes(b"tampered")
             return False
@@ -1222,7 +1263,7 @@ class QualificationTests(unittest.TestCase):
         debug = built / qualify.build_local_preview.NATIVE_DEBUG
         debug.write_bytes(b"symbols")
         digest = qualify.sha256(wheel)
-        hashes = "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive, debug))
+        hashes = "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, ui_wheel(wheel), archive, debug))
         (lane / "SHA256SUMS").write_text(hashes)
         prefix = "python3.14/supplements"
 
@@ -1314,6 +1355,7 @@ class QualificationTests(unittest.TestCase):
             archive.write_bytes(b"tracked source")
             (out / qualify.build_local_preview.NATIVE_DEBUG).write_bytes(b"symbols")
             wheel = out / "rflow-0.0.1a1-py3-none-manylinux_2_28_x86_64.whl"
+            write_ui_wheel(wheel)
             with zipfile.ZipFile(wheel, "w") as file:
                 file.writestr("rflow.dist-info/METADATA",
                               "Requires-Python: >=3.11,<3.15\nVersion: 0.0.1a2\n\n")
@@ -1487,7 +1529,7 @@ class QualificationTests(unittest.TestCase):
         debug = built / qualify.build_local_preview.NATIVE_DEBUG
         debug.write_bytes(b"symbols")
         (lane / "SHA256SUMS").write_text(
-            "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive, debug)))
+            "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, ui_wheel(wheel), archive, debug)))
         self.gate.args.local_hij_browser = Path("/mock/playwright")
         commands = []
 
@@ -1497,6 +1539,7 @@ class QualificationTests(unittest.TestCase):
                 engine = argv[0].parents[1] / "site-packages/rflow/_bin/flow-local"
                 engine.parent.mkdir(parents=True)
                 engine.touch()
+                installed_ui(engine)
                 return SimpleNamespace(stdout=f"{engine}\n")
             if "--two-ordered-pass-correction-static" in argv or "--cross-run-sensor-static" in argv:
                 raise subprocess.CalledProcessError(3, argv)
@@ -1537,7 +1580,7 @@ class QualificationTests(unittest.TestCase):
         debug = built / qualify.build_local_preview.NATIVE_DEBUG
         debug.write_bytes(b"symbols")
         (lane / "SHA256SUMS").write_text(
-            "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive, debug)))
+            "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, ui_wheel(wheel), archive, debug)))
         self.gate.args.local_hij_browser = Path("/mock/playwright")
 
         def command(argv, log, *, capture=False, **kwargs):
@@ -1545,6 +1588,7 @@ class QualificationTests(unittest.TestCase):
                 engine = argv[0].parents[1] / "site-packages/rflow/_bin/flow-local"
                 engine.parent.mkdir(parents=True, exist_ok=True)
                 engine.touch()
+                installed_ui(engine)
                 return SimpleNamespace(stdout=f"{engine}\n")
 
         return lane, command

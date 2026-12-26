@@ -57,7 +57,7 @@ def install(root, wheel, env):
         "offline wheel install",
         [
             python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
-            "install", "--no-index", "--no-deps", wheel,
+            "install", "--no-index", "--find-links", Path(wheel).parent, f"{wheel}[all]",
         ],
         root,
         env,

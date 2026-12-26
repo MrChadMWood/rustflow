@@ -33,6 +33,9 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+
+An export's browser files come from the optional rflow-ui distribution (pip
+install "rflow[ui]"); without it an export writes its data only.
 ```
 
 ## rflow catalog upstream

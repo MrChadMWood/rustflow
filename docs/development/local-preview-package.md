@@ -115,7 +115,7 @@ run_dir=$(mktemp -d)
 cd "$run_dir"
 unset PYTHONPATH PYTHONHOME
 python3 -m venv env
-env/bin/python -m pip --isolated install --no-index --no-deps "$out"/*.whl
+env/bin/python -m pip --isolated install --no-index --find-links "$out" "$(ls "$out"/rflow-*.whl)[all]"
 env/bin/rflow --help
 env/bin/python -c 'import rflow.local; print(rflow.local.__file__)'
 ```
@@ -200,7 +200,9 @@ The adapter invokes `tools/build_local_preview.py` with `--offline --jobs 2`.
 Provision the pinned Rust toolchain and locked Cargo inputs locally first. The
 required, single absolute `preview-out-dir` retains the authoritative wheel and
 its exact source archive even if pip deletes its build scratch directory. Pip's
-wheelhouse receives only a byte-for-byte copy of the wheel. Keep the pair in
+wheelhouse receives only a byte-for-byte copy of the core wheel; the
+`rflow_ui` wheel of the same version stays in `$out` beside it, where
+`--find-links "$out"` finds it for `rflow[ui]` and `rflow[all]`. Keep the pair in
 `$out`, and use a fresh pair of output directories for each invocation. For more
 control over the build, use the direct builder above.
 

@@ -77,7 +77,7 @@ class Journey:
         subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True, env=env,
                        capture_output=True, timeout=300)
         subprocess.run([venv / "bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
-                        "install", "--no-index", self.wheel], check=True, env=env, capture_output=True,
+                        "install", "--no-index", "--find-links", Path(self.wheel).parent, f"{self.wheel}[all]"], check=True, env=env, capture_output=True,
                        timeout=600)
         self.python = venv / "bin/python"
         self.flow = venv / "bin/rflow"

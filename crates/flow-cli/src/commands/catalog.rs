@@ -5,8 +5,7 @@ use flow_store::{
     native_history::HistoryArchive,
     native_task::{
         CatalogAcceptedRun, CatalogAncestryScope, CatalogReceiptLineage, CatalogSuppliedInputs,
-        MAX_CATALOG_BATCHES, OrdinaryAncestry, SqliteTaskStore,
-        history_scope::{CatalogFrontend, UnregisteredGuard},
+        MAX_CATALOG_BATCHES, OrdinaryAncestry, SqliteTaskStore, history_scope::UnregisteredGuard,
     },
 };
 use serde_json::{Value, json};
@@ -30,31 +29,6 @@ fn has_ordinary_ancestry(args: &[OsString]) -> bool {
 
 const ARCHIVE_UNAVAILABLE: Error = Error("CATALOG_ARCHIVE_UNAVAILABLE");
 const PUBLICATION_UNKNOWN: Error = Error("CATALOG_PUBLICATION_UNKNOWN");
-const FRONTEND: CatalogFrontend = CatalogFrontend {
-    index_html: include_bytes!("../../../../web/catalog/index.html"),
-    catalog_js: include_bytes!("../../../../web/catalog/catalog.js"),
-    source_js: include_bytes!("../../../../web/catalog/source.js"),
-    catalog_css: include_bytes!("../../../../web/catalog/catalog.css"),
-};
-/// The `rustflow.read/2` web app: the committed, reproducible build of
-/// `web/app` (see `web/app/tools/check-dist.ts`). It is the whole frontend of
-/// a read-model (workspace) export. Single-run evidence exports keep the
-/// legacy reader above, which no longer reads the read model.
-const READ_APP: [(&str, &[u8]); 4] = [
-    (
-        "index.html",
-        include_bytes!("../../../../web/app/dist/index.html"),
-    ),
-    ("app.js", include_bytes!("../../../../web/app/dist/app.js")),
-    (
-        "app.css",
-        include_bytes!("../../../../web/app/dist/app.css"),
-    ),
-    (
-        "app-layout.js",
-        include_bytes!("../../../../web/app/dist/app-layout.js"),
-    ),
-];
 #[cfg(target_os = "linux")]
 pub(crate) mod capture_window;
 mod checked;
@@ -102,6 +76,7 @@ mod receipt_lineage;
 mod reconciled_sensor;
 #[cfg(target_os = "linux")]
 mod retained_ancestry;
+pub(crate) mod ui_files;
 #[cfg(target_os = "linux")]
 mod workspace;
 
@@ -1301,6 +1276,8 @@ fn prepare_root(
     manifests: &[(Vec<u8>, Value)],
     root: &Value,
 ) -> Result<PreparedRoot, Error> {
+    // The optional reader is verified before anything is written.
+    let reader = ui_files::installed()?.map(ui_files::UiFiles::reader);
     // Destination must be an existing trusted dedicated directory. No writers
     // outside the exporter may modify paths served by the static host.
     if !fs::symlink_metadata(destination).map_err(|_| IO)?.is_dir() {
@@ -1363,7 +1340,8 @@ fn prepare_root(
         }
         sync_dir(&directory)?;
     }
-    for (name, bytes) in FRONTEND.files() {
+    // Without rflow-ui the export holds its data only.
+    for (name, bytes) in reader.iter().flat_map(|reader| reader.files()) {
         let path = destination.join(name);
         if path.exists() {
             // Do not replace the deployed reader in an existing view.

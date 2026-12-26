@@ -455,6 +455,12 @@ _JOURNEY_GROUPS = (
         "first-coverage",
         (
             journey("ordinary_deadline"),
+            # The opt-in web UI: rflow alone writes catalog data only; the
+            # extras resolve offline from exactly the cut's two wheels and a
+            # mismatched rflow-ui is refused. Their sizes are reported only.
+            journey("ui_distribution", "--core-only", name="ui_core_only"),
+            journey("ui_distribution", "--metadata", name="ui_metadata"),
+            journey("ui_distribution", "--sizes", name="ui_sizes", tier=SCALE),
             journey("ordinary_yaml"),
             postgres("ordinary_yaml"),
             journey("ordinary_retry", "--extended", name="ordinary_retry_budget"),
@@ -1534,14 +1540,18 @@ class Gate:
                 if not ok:
                     self.outcomes.block(name, f"{lane.name}/native-consumers-install")
                 else:
-                    self.attempt(name, self.check, lane.name, spec, dict(environments[kind]))
+                    # A harness that runs the engine directly names the
+                    # installed rflow-ui files, as the console does.
+                    self.attempt(name, self.check, lane.name, spec,
+                                 {**environments[kind], UI_DIR: str(installed_ui(engine))})
 
     def install_wheel(self, interpreter, venv, wheel, log):
         python = venv / "bin/python"
         self.command((interpreter, "-I", "-m", "venv", venv), log)
         self.command(
             (python, "-I", "-m", "pip", "--isolated",
-             "--disable-pip-version-check", "install", "--no-index", wheel),
+             "--disable-pip-version-check", "install", "--no-index",
+             "--find-links", Path(wheel).parent, f"{wheel}[all]"),
             log,
         )
         return python
@@ -1624,7 +1634,9 @@ class Gate:
         release = self.release()
         wheel, archive = wheel_artifacts(wheel_directory(self.out), self.args.commit, release)
         with timed(f"{lane.name}/hash-before"):
-            expected = [(path, sha256(path)) for path in (wheel, archive, native_debug_artifact(wheel.parent))]
+            ui = ui_wheel_artifact(wheel)
+            expected = [(path, sha256(path))
+                        for path in (wheel, ui, archive, native_debug_artifact(wheel.parent))]
             with zipfile.ZipFile(wheel) as package:
                 (record,) = [
                     name
@@ -1650,9 +1662,11 @@ class Gate:
             require(
                 provenance["commit"] == self.args.commit
                 and provenance["source_archive"] == archive.name
-                and provenance["source_archive_sha256"] == expected[1][1],
+                and provenance["source_archive_sha256"] == expected[2][1],
                 "wheel/source provenance mismatch",
             )
+            # The pair's names, versions, Requires-Python and exact extra pins.
+            build_local_preview.check_pair(wheel, ui)
             (lane / "SHA256SUMS").write_text(
                 "".join(f"{digest}  {path.name}\n" for path, digest in expected)
             )
@@ -1716,6 +1730,7 @@ class Gate:
                 extra=stopped | {
                     "RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW": str(flow),
                     "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": str(engine),
+                    UI_DIR: str(installed_ui(engine)),
                 },
             )
 
@@ -2490,17 +2505,40 @@ def native_debug_artifact(directory):
     return debug
 
 
+# The engine reads the verified rflow-ui directory the console names here.
+UI_DIR = "RFLOW_UI_DIR"
+
+
+def installed_ui(engine):
+    """The ``rflow_ui`` package of the ``rflow[all]`` venv holding ``engine``."""
+    ui = Path(engine).parents[2] / "rflow_ui"
+    require((ui / "manifest.json").is_file(), f"expected rflow[all]: no rflow_ui beside {engine}")
+    return ui
+
+
+def ui_wheel_artifact(wheel):
+    """The ``rflow-ui`` wheel built with ``wheel``, of the same version, beside it."""
+    version = wheel.name.split("-")[1]
+    ui = wheel.parent / build_local_preview.ui_wheel_name(version)
+    require(ui.is_file() and not ui.is_symlink(), f"missing or non-regular rflow-ui wheel: {ui}")
+    return ui
+
+
 def verify_lane_hashes(wheel, archive, hashes):
-    paths = (wheel, archive, native_debug_artifact(wheel.parent))
+    paths = (wheel, ui_wheel_artifact(wheel), archive, native_debug_artifact(wheel.parent))
     observed = "".join(f"{sha256(path)}  {path.name}\n" for path in paths)
     require(observed == hashes, "wheel/source hash differs from the maintained lane")
 
 
 def wheel_artifacts(directory, cut, release=None, arch=build_local_preview.HOST_ARCH):
-    # A fresh directory cannot pick up a wheel left by another run.
-    wheels = list(directory.glob("*.whl"))
-    require(len(wheels) == 1, f"expected exactly one built wheel in {directory}")
-    wheel = wheels[0]
+    # A fresh directory cannot pick up a wheel left by another run. It holds
+    # the platform's core wheel and the rflow-ui wheel of the same version.
+    wheels = sorted(directory.glob("*.whl"))
+    cores = [path for path in wheels if path.name.startswith(f"{build_local_preview.DIST}-")]
+    require(len(wheels) == 2 and len(cores) == 1,
+            f"expected exactly one core and one rflow-ui wheel in {directory}")
+    wheel = cores[0]
+    ui_wheel_artifact(wheel)
     tag = build_local_preview.wheel_tag(arch)
     if release:
         source_version, version = release

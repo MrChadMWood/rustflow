@@ -152,12 +152,12 @@ def status(report, expected):
 
 
 def install(root, wheel, env):
-    """Install the wheel alone into a fresh venv, as the first tutorial does."""
+    """Install ``rflow[all]`` from the wheel's directory into a fresh venv, as the Install page does."""
     venv = root / "venv"
     subprocess.run([sys.executable, "-I", "-m", "venv", venv], env=env, check=True)
     subprocess.run(
         [venv / "bin/python", "-m", "pip", "--isolated", "--disable-pip-version-check",
-         "install", "--no-index", "--no-deps", wheel],
+         "install", "--no-index", "--find-links", wheel.parent, f"{wheel}[all]"],
         env=env, check=True, stdout=subprocess.DEVNULL,
     )
     env["PATH"] = os.pathsep.join((str(venv / "bin"), os.defpath))

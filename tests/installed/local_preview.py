@@ -453,7 +453,7 @@ def main():
                 "--isolated",
                 "--disable-pip-version-check",
             ]
-            command("install wheel", [*pip, "install", "--no-index", wheel], root, env)
+            command("install wheel", [*pip, "install", "--no-index", "--find-links", Path(wheel).parent, f"{wheel}[all]"], root, env)
             expected_version = f"RustFlow {wheel.name.split('-', 2)[1]}\n"
             for flag in ("--version", "version"):
                 require(

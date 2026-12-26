@@ -199,7 +199,7 @@ class Sqlite:
         command(
             "install wheel",
             [venv / "bin/python", "-I", "-m", "pip", "--isolated",
-             "--disable-pip-version-check", "install", "--no-index", wheel],
+             "--disable-pip-version-check", "install", "--no-index", "--find-links", Path(wheel).parent, f"{wheel}[all]"],
             root, self.env,
         )
         self.flow = venv / "bin/rflow"

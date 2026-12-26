@@ -279,6 +279,39 @@ is fails and names the apply to perform first; an opt-in flag on the run
 applies it as part of the run, with every check of an apply, and never prunes
 or takes ownership.
 
+## Distributions and the opt-in web UI (25 December 2026)
+
+User decision, adopting section 7 of
+`evidence/development/r32-packaging-research/REPORT.md` with the names below.
+
+The distribution, command and import package are all `rflow`: one
+`py3-none-<platform>` wheel per platform holds the SDK, the CLI and the one
+native engine, with OpenLineage, PostgreSQL, S3 and the worker. The catalog's
+web app and single-run reader are the separate pure-Python `rflow-ui`
+distribution (`py3-none-any`), with a SHA-256 manifest of its files and their
+third-party notices. `rflow` provides the extras `ui` and `all`, each pinning
+`rflow-ui` to its exact version; `rflow-ui` requires that exact `rflow`; both
+share one version and one `Requires-Python`. The console finds `rflow_ui` by
+module name (no entry points), refuses a catalog export when its version
+differs from the core (other commands, including workers, never read it),
+and names its directory to the engine, which embeds no web files and verifies
+every file against the manifest. Without `rflow-ui` a catalog export writes its
+data only and names `pip install "rflow[ui]"`. There are no other extras, no
+engine variants and no aliases; `rflow-live` and `rflow-openlineage` are
+reserved names only. A native capability gets its own distribution only under
+the rule in [choose what to install](../get-started/choose-what-to-install.md).
+
+Acceptance cases:
+
+- PK01-1 core only: `rflow` installed alone runs the first tutorial; a catalog
+  export writes data and no browser files, prints the documented message, and
+  `pip check` is clean.
+- PK01-2 exact extras: the extras resolve offline from exactly the cut's two
+  wheels at one version, and a `rflow-ui` of another version is refused by pip
+  and, when forced, by every catalog export at run time while other commands
+  run; a changed web file is
+  refused by the engine.
+
 ## Development control
 
 The maintained `contracts/work-items.json` and `contracts/acceptance.json` name

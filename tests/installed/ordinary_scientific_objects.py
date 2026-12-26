@@ -396,7 +396,7 @@ def provision_venv(wheel, wheelhouse, name, venv):
     env = {**os.environ, "PIP_CONFIG_FILE": os.devnull}
     pip = [python, "-I", "-B", "-m", "pip", "--isolated", "--disable-pip-version-check"]
     offline = ["install", "--quiet", "--no-index", "--no-cache-dir", "--only-binary=:all:"]
-    subprocess.run([*pip, *offline, "--no-deps", wheel], check=True, env=env)
+    subprocess.run([*pip, *offline, "--find-links", Path(wheel).parent, f"{wheel}[all]"], check=True, env=env)
     subprocess.run([*pip, *offline, "--find-links", wheelhouse, "--require-hashes",
                     "-r", requirements], check=True, env=env)
     subprocess.run([*pip, "check"], check=True, env=env)

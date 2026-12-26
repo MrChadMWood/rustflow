@@ -116,7 +116,7 @@ def stage_task(scratch, root, wheel=None):
         python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
     ], text=True).strip())
     if wheel:
-        subprocess.run([python, "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-deps", wheel],
+        subprocess.run([python, "-I", "-m", "pip", "--isolated", "install", "--no-index", "--find-links", Path(wheel).parent, f"{wheel}[all]"],
                        cwd="/", check=True)
     else:
         shutil.copytree(root / "python/rflow", packages / "rflow",

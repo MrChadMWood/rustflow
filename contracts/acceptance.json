@@ -6639,6 +6639,50 @@
         "limitations": "The installed journey uses the test-only --reap-idle-ms, --retention-interval-ms and --sweep-interval-ms options. A worker that declares its roles (--role maintenance, maintenance:KIND, a profile's roles) takes the kinds those roles hold whatever auto-maintenance says, as under maintenance.strict; rflow maintenance run itself is one such worker and drains, so its registration is reaped by a later run. The orphan sweep stays two-phase: one run condemns an object, a run at least the sweep interval (1h by default) later deletes it. retention.values is listed and rehearsed but the journey's flow has no value rule. A {profile: NAME} target shows auto-maintenance null and its workers take the default of the backend they open. The other retention classes stay unenforced.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
+    },
+    {
+      "acceptance_id": "R32-PK01-1",
+      "family": "WORKFLOW",
+      "source_case_id": "PK01-1",
+      "title": "Core-only installation",
+      "expected_result": "rflow installed alone runs the first tutorial; a catalog export writes data only, prints the documented message naming pip install \"rflow[ui]\", and pip check is clean",
+      "source": {
+        "path": "docs/architecture/initial-release.md",
+        "heading": "Distributions and the opt-in web UI (25 December 2026)",
+        "label": "PK01-1 core only"
+      },
+      "task_ids": [
+        "R32-M2-01"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -E -s -B tests/installed/ui_distribution.py \"$wheel\" --core-only",
+        "covers": "A fresh venv installs only the rflow wheel offline; rflow_ui is not importable; the first tutorial's documented commands run as shown (tutorial_examples.first_workflow); rflow catalog export-workspace on its store exits 0 with one source, writes a valid rustflow.read/2 export with none of the web app or reader files, and prints on stderr the message shown verbatim in docs/get-started/choose-what-to-install.md; pip check is clean.",
+        "limitations": "Linux x86-64 on the gate host only; the export checked is export-workspace (the other catalog exports share the same console notice and engine path but are not each exercised core-only).",
+        "inputs": "An exact source-built Linux preview wheel with the rflow_ui wheel of the same cut beside it, and a matching GIL-enabled CPython; no network."
+      }
+    },
+    {
+      "acceptance_id": "R32-PK01-2",
+      "family": "WORKFLOW",
+      "source_case_id": "PK01-2",
+      "title": "Exact extras and mismatch refusal",
+      "expected_result": "rflow[ui] and rflow[all] resolve offline from exactly the cut's two wheels at one version; a mismatched rflow-ui is refused by pip and at run time; a changed web file is refused",
+      "source": {
+        "path": "docs/architecture/initial-release.md",
+        "heading": "Distributions and the opt-in web UI (25 December 2026)",
+        "label": "PK01-2 exact extras"
+      },
+      "task_ids": [
+        "R32-M2-01"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -E -s -B tests/installed/ui_distribution.py \"$wheel\" --metadata",
+        "covers": "Both wheels' METADATA: names rflow and rflow-ui, one version, one Requires-Python >=3.11,<3.15, Provides-Extra ui and all each with Requires-Dist rflow-ui==VERSION, rflow-ui requiring rflow==VERSION, no rflow-ui entry points, and a manifest whose eight files match the wheel bytes. rflow[ui] and rflow[all] each install offline from a wheelhouse holding only the two files, with equal installed versions and pip check clean; an rflow[all] export-workspace writes the installed rflow_ui app files. A rebuilt rflow-ui of another version is refused by pip (its rflow pin is absent) and, forced in with --no-deps, makes export-workspace exit 2 naming both versions and writing nothing while inspect, which uses no browser files, still succeeds; with the matching version reinstalled, one changed rflow_ui/app/app.js makes the export refuse UI_FILES_INVALID and write nothing.",
+        "limitations": "Linux x86-64 on the gate host only; offline local wheelhouse, not a package index; the published-index resolution path is not exercised.",
+        "inputs": "An exact source-built Linux preview wheel with the rflow_ui wheel of the same cut beside it, and a matching GIL-enabled CPython; no network."
+      }
     }
   ]
 }

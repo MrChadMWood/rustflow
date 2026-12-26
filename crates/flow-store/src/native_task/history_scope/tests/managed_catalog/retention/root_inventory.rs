@@ -112,7 +112,7 @@ fn exercise_inventory(writer: bool, installed: Option<&Path>) {
     let publish_pack = |req: &CatalogRequest| {
         f.acquire(&scope)
             .unwrap()
-            .publish_packed_catalog(req, FRONTEND)
+            .publish_packed_catalog(req, Some(FRONTEND))
             .unwrap()
     };
     let pack = |acks: &[ObjectPin]| f.acquire(&scope).unwrap().pack_history(acks).unwrap();
