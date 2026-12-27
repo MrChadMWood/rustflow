@@ -35,15 +35,17 @@ installed ``rflow`` and ``rflow worker`` processes with separate roles:
    about twice.
 """
 
+import argparse
 import json
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
-from engine_backfill import Case, Worker, arguments, execute
-from local_preview import require
+from engine_backfill import Case, Worker, execute
+from local_preview import ROOT, require
 
 EVALUATOR = "fix.unlock"
 RUNS = ("r1", "r2", "r3", "r4", "r5", "r6")
@@ -333,7 +335,19 @@ def run(case_journey, postgres):
 
 
 def main():
-    return execute(arguments(__doc__), "recovery evaluators", run)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument("--postgres", action="store_true",
+                        help="use the socket-only PostgreSQL fixture")
+    parser.add_argument("--image", default="postgres:16.4",
+                        help="cached image for the PostgreSQL fixture")
+    args = parser.parse_args()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    args.wheel = args.wheel.resolve()
+    if args.wheel.suffix != ".whl" or not args.wheel.is_file() or args.wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    return execute(args, "recovery evaluators", run)
 
 
 if __name__ == "__main__":

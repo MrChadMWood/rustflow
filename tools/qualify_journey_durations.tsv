@@ -704,8 +704,8 @@ project_schedules	30.000
 postgres-project_schedules	35.000
 engine_sensor	60.000
 postgres-engine_sensor	75.000
-engine_recovery_evaluator	90.000
-postgres-engine_recovery_evaluator	110.000
+engine_recovery_evaluator	10.075
+postgres-engine_recovery_evaluator	11.762
 run_retention	60.000
 postgres-run_retention	60.000
 local_cleanup	60.000
