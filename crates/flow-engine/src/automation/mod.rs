@@ -5,8 +5,8 @@
 //!   automations, each in its own short transaction under its row lock: a
 //!   second evaluator waits for the lock, finds the cursor advanced and
 //!   writes nothing. One `match` on the kind is the only shared line;
-//!   each kind has its module (`schedule` and `condition` now; `sensor`
-//!   and `backfill` beside them).
+//!   each kind has its module (`schedule`, `condition` and `backfill`
+//!   now; `sensor` beside them).
 //! - [`Engine::dispatch_requests`] submits up to `limit` pending requests
 //!   as runs `AUTOMATION:KEY` of their flow and marks them `dispatched`.
 //!   The derived run id makes a repeated or concurrent dispatch a replay.
@@ -16,6 +16,7 @@
 //! See "Automation" in this crate's `ARCHITECTURE.md`.
 
 pub mod admit;
+pub mod backfill;
 pub mod condition;
 pub mod schedule;
 
@@ -64,7 +65,10 @@ impl AutomationWork {
 
 /// Kinds the evaluator implements.
 fn evaluated(kind: AutomationKind) -> bool {
-    matches!(kind, AutomationKind::Schedule | AutomationKind::Condition)
+    matches!(
+        kind,
+        AutomationKind::Schedule | AutomationKind::Condition | AutomationKind::Backfill
+    )
 }
 
 /// How far ahead the probe looks past automations of kinds not evaluated.
@@ -166,7 +170,8 @@ impl<S: Store> Engine<S> {
         let step = match row.kind {
             AutomationKind::Schedule => schedule::evaluate(&mut tx, &row, now_ms, items)?,
             AutomationKind::Condition => condition::evaluate(&mut tx, &row, now_ms, items)?,
-            AutomationKind::Sensor | AutomationKind::Backfill | AutomationKind::Recovery => {
+            AutomationKind::Backfill => backfill::evaluate(&mut tx, &row, now_ms, items)?,
+            AutomationKind::Sensor | AutomationKind::Recovery => {
                 return Ok(None);
             }
         };
@@ -187,12 +192,14 @@ impl<S: Store> Engine<S> {
         };
         let mut out = Dispatched::default();
         let mut keeps: BTreeMap<String, bool> = BTreeMap::new();
+        let mut pins: BTreeMap<String, Option<String>> = BTreeMap::new();
         for request in pending {
             if request.not_before_ms > now_ms {
                 // Ordered by `not_before_ms`: none after it is due either.
                 break;
             }
-            let submitted = self.submit_flow(&request.flow, &request_run(&request));
+            // A backfill's member runs the revision it pinned.
+            let submitted = self.submit_request(&request, &mut pins);
             let mark = match submitted {
                 Ok(submitted) => Mark::Dispatched(submitted),
                 Err(error) if undecided(&error) => {

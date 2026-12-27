@@ -19,7 +19,8 @@
 //!
 //! [`track`] is the other half: it records the outcome of an automation's
 //! dispatched requests whose run finished, in the transaction that admits,
-//! which is what frees room.
+//! which is what frees room. [`coverage`] counts what an automation's
+//! requests cover, by state and outcome (a backfill's coverage).
 
 use crate::*;
 
@@ -265,18 +266,28 @@ pub fn track<T: Tx>(
         && let Some(key) = previous
         && !open.iter().any(|request| request.key == key)
     {
-        standing.previous =
-            tx.load_request(automation, key)?
-                .and_then(|request| match request.state {
-                    RequestState::Skipped => Some(RunOutcome::Succeeded),
-                    _ => request.outcome,
-                });
+        standing.previous = tx.load_request(automation, key)?.and_then(|request| {
+            match (request.state, request.reason) {
+                // A member recorded behind a failure (`on-failure:
+                // fail`) passes that failure on; any other skip lets
+                // the next member go.
+                (RequestState::Skipped, Some(RequestReason::PredecessorFailed)) => {
+                    Some(RunOutcome::Failed)
+                }
+                (RequestState::Skipped, _) => Some(RunOutcome::Succeeded),
+                _ => request.outcome,
+            }
+        });
     }
     Ok((mutations, standing))
 }
 
 /// A run's outcome and the time it is recorded at, once it finished.
-fn run_outcome<T: Tx>(tx: &mut T, run: &str, now_ms: i64) -> Result<Option<(RunOutcome, i64)>> {
+pub(crate) fn run_outcome<T: Tx>(
+    tx: &mut T,
+    run: &str,
+    now_ms: i64,
+) -> Result<Option<(RunOutcome, i64)>> {
     if let Some(summary) = tx.load_run_summary(run)? {
         return Ok(RunOutcome::of(
             summary.run.sealed,
@@ -288,6 +299,112 @@ fn run_outcome<T: Tx>(tx: &mut T, run: &str, now_ms: i64) -> Result<Option<(RunO
     Ok(tx
         .load_tombstone(run)?
         .map(|tombstone| (tombstone.outcome, tombstone.finished_at_ms)))
+}
+
+/// What an automation's request rows cover (`rflow backfills show`):
+/// counts by state and outcome, from one read. A dispatched request whose
+/// run finished since its automation was last evaluated is counted by
+/// that run's outcome.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Coverage {
+    /// Request rows: members admitted or recorded skipped.
+    pub requests: u64,
+    /// Admitted and not yet submitted.
+    pub pending: u64,
+    /// Submitted, run not finished.
+    pub running: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    /// Recorded skipped, by reason.
+    pub skipped: BTreeMap<&'static str, u64>,
+    /// Succeeded members whose run recorded a materialization, and a
+    /// check result (when counted).
+    pub materialized: u64,
+    pub checked: u64,
+}
+
+impl Coverage {
+    /// Members that run or ran: every request not skipped.
+    pub fn admitted(&self) -> u64 {
+        self.pending + self.running + self.succeeded + self.failed + self.cancelled
+    }
+}
+
+/// The coverage of `automation`'s requests. With `assets`, the accepted
+/// successes of each succeeded member's run are read for materializations
+/// and check results. Locks nothing.
+pub fn coverage<T: Tx>(
+    tx: &mut T,
+    automation: &str,
+    now_ms: i64,
+    assets: bool,
+) -> Result<Coverage> {
+    let mut out = Coverage::default();
+    let mut after: Option<String> = None;
+    loop {
+        let page = tx.load_requests(automation, after.as_deref(), MAX_DISCOVERY_PAGE)?;
+        let full = page.len() == MAX_DISCOVERY_PAGE as usize;
+        after = page.last().map(|request| request.key.clone());
+        for request in page {
+            out.requests += 1;
+            let outcome = match (request.state, &request.run, request.outcome) {
+                (RequestState::Skipped, ..) => {
+                    let reason = request.reason.map_or("unknown", RequestReason::as_str);
+                    *out.skipped.entry(reason).or_default() += 1;
+                    continue;
+                }
+                (RequestState::Pending, ..) => {
+                    out.pending += 1;
+                    continue;
+                }
+                (_, _, Some(outcome)) => Some(outcome),
+                (_, Some(run), None) => run_outcome(tx, run, now_ms)?.map(|(o, _)| o),
+                (_, None, None) => None,
+            };
+            match outcome {
+                None => out.running += 1,
+                Some(RunOutcome::Failed) => out.failed += 1,
+                Some(RunOutcome::Cancelled) => out.cancelled += 1,
+                Some(RunOutcome::Succeeded) => {
+                    out.succeeded += 1;
+                    if let (true, Some(run)) = (assets, &request.run) {
+                        let (materialized, checked) = recorded(tx, run)?;
+                        out.materialized += u64::from(materialized);
+                        out.checked += u64::from(checked);
+                    }
+                }
+            }
+        }
+        if !full {
+            return Ok(out);
+        }
+    }
+}
+
+/// Whether `run`'s accepted successes recorded a materialization, and a
+/// check result.
+fn recorded<T: Tx>(tx: &mut T, run: &str) -> Result<(bool, bool)> {
+    let (mut materialized, mut checked) = (false, false);
+    let mut after: Option<String> = None;
+    loop {
+        let page = tx.load_run_page(run, after.as_deref(), MAX_DISCOVERY_PAGE)?;
+        let full = page.tasks.len() == MAX_DISCOVERY_PAGE as usize;
+        after = page.tasks.last().map(|(row, _)| row.id.task.clone());
+        for (row, attempt) in &page.tasks {
+            let commit = attempt
+                .as_ref()
+                .and_then(|attempt| attempt.commit.as_deref());
+            if let (InvocationState::Succeeded, Some(commit)) = (row.state, commit) {
+                let (materializations, checks) = tx.load_asset_records(commit)?;
+                materialized |= !materializations.is_empty();
+                checked |= !checks.is_empty();
+            }
+        }
+        if !full || (materialized && checked) {
+            return Ok((materialized, checked));
+        }
+    }
 }
 
 #[cfg(test)]

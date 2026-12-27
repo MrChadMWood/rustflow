@@ -14,6 +14,7 @@
 mod artifacts;
 mod assets;
 mod automation;
+mod backfills;
 mod catalog;
 mod checkpoints;
 mod conditions;
@@ -150,6 +151,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(context::cases::<B>());
     cases.extend(schedules::cases::<B>());
     cases.extend(conditions::cases::<B>());
+    cases.extend(backfills::cases::<B>());
     cases
 }
 

@@ -1,6 +1,6 @@
 """`rflow deploy`, `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`,
-`rflow domains`, `rflow maintenance`, `rflow schedules`, `rflow triggers` and
-`rflow run --target`: shared deployments.
+`rflow domains`, `rflow maintenance`, `rflow schedules`, `rflow triggers`,
+`rflow backfills` and `rflow run --target`: shared deployments.
 
 A backend profile names one deployment (a SQLite file, or one schema of a
 PostgreSQL database over a Unix socket or verified TLS). The native engine
@@ -85,6 +85,16 @@ _USAGE = """usage:
   rflow triggers pause NAME (--backend NAME | --profile FILE | --target T)
   rflow triggers resume NAME [--catch-up latest|all|none]
                        (--backend NAME | --profile FILE | --target T)
+  rflow backfills create FLOW (--schedule S | --every DURATION) --from A --to B
+                      [--reprocess missing|failed|all] [--order any|sequential]
+                      [--on-failure wait|skip|fail] [--max-active N] [--batch N]
+                      [--name NAME] (--backend NAME | --profile FILE | --target T)
+  rflow backfills create FLOW --keys FILE [same options]
+  rflow backfills list [--after NAME] [--limit N] (--backend NAME | --profile FILE | --target T)
+  rflow backfills show NAME [--after KEY] [--limit N] (--backend NAME | --profile FILE | --target T)
+  rflow backfills pause|resume NAME (--backend NAME | --profile FILE | --target T)
+  rflow backfills cancel NAME --reason TEXT [--runs] (--backend NAME | --profile FILE | --target T)
+  rflow backfills repair NAME KEY (--backend NAME | --profile FILE | --target T)
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -163,6 +173,23 @@ commands:
                         the pause counts: latest (default: only the newest
                         upstream run finished meanwhile, and asset updates
                         once), all, or none
+  backfills create      start a campaign that runs FLOW once per member: the
+                        ticks of schedule S or every DURATION in [A, B), or
+                        the keys of FILE (one per line); it pins the flow's
+                        current revision; --reprocess missing (default)
+                        skips members that succeeded and passes over failed
+                        or running ones, failed re-runs the failed ones, all
+                        runs every member; at most --max-active (default 4)
+                        run at once; repeating the same command replays
+  backfills list        list backfill campaigns: state, who started them
+                        (started_by), the pinned revision and progress
+  backfills show        one campaign: its definition, coverage counts, a page
+                        of its members by key and its latest evaluations
+  backfills pause       stop admitting members (running ones continue)
+  backfills resume      admit members again
+  backfills cancel      end the campaign: pending members are recorded
+                        cancelled; with --runs, running ones are cancelled
+  backfills repair      re-run a failed member as a linked rerun of its run
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)
