@@ -11,6 +11,8 @@ use flow_model::native_task::{Fence, InvocationId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+mod format217;
+
 type Key2 = (String, String);
 
 #[derive(Clone, Default)]
@@ -35,8 +37,8 @@ struct State {
     outputs: BTreeMap<Key2, OutputRow>,
     /// `(commit, asset, partition)`.
     materializations: BTreeMap<(String, String, String), MaterializationRow>,
-    /// `(commit, check)`.
-    check_results: BTreeMap<Key2, CheckResultRow>,
+    /// `(commit, check, partition)`.
+    check_results: BTreeMap<(String, String, String), CheckResultRow>,
     /// digest -> observed schema.
     observed_schemas: BTreeMap<String, ObservedSchemaRow>,
     /// `(commit, slot)`.
@@ -82,6 +84,8 @@ struct State {
     evaluations: BTreeMap<(String, i64), AutomationEvaluationRow>,
     /// `(automation, ordinal)`.
     members: BTreeMap<(String, i64), AutomationMemberRow>,
+    /// Partitions and ordering.
+    f217: format217::Format217,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -251,6 +255,25 @@ impl State {
                 .count(),
             // The memory store has no lineage emitter or history exporter.
             RunTable::LineageEvent | RunTable::HistoryRun => 0,
+            RunTable::RunPartition => self
+                .f217
+                .run_partitions
+                .keys()
+                .filter(|(r, _)| of(r))
+                .count(),
+            RunTable::AssetInput => self
+                .f217
+                .asset_inputs
+                .keys()
+                .filter(|(r, ..)| of(r))
+                .count(),
+            RunTable::OrderMember => self
+                .f217
+                .order_members
+                .keys()
+                .filter(|(r, ..)| of(r))
+                .count(),
+            RunTable::OrderDecision => self.f217.decisions.keys().filter(|(r, ..)| of(r)).count(),
             RunTable::EventOutbox => self.events.iter().filter(|e| of(&e.run)).count(),
             RunTable::Edge => self.edges.keys().filter(|(r, _, _, _)| of(r)).count(),
             RunTable::Reservation => self.reservations.keys().filter(|(r, ..)| of(r)).count(),
@@ -328,6 +351,18 @@ impl State {
                 take(&mut self.materializations, limit, |_, m| of(&m.run));
             }
             RunTable::LineageEvent | RunTable::HistoryRun => {}
+            RunTable::RunPartition => {
+                take(&mut self.f217.run_partitions, limit, |(r, _), _| of(r));
+            }
+            RunTable::AssetInput => {
+                take(&mut self.f217.asset_inputs, limit, |(r, ..), _| of(r));
+            }
+            RunTable::OrderMember => {
+                take(&mut self.f217.order_members, limit, |(r, ..), _| of(r));
+            }
+            RunTable::OrderDecision => {
+                take(&mut self.f217.decisions, limit, |(r, ..), _| of(r));
+            }
             RunTable::EventOutbox => {
                 let mut left = limit;
                 let mut kept = Vec::with_capacity(self.events.len());
@@ -1135,6 +1170,7 @@ impl Tx for MemoryTx<'_> {
                     once.state == OnceState::Admitted && runs.contains(once.run.as_str())
                 })
                 .count() as i64,
+            gate_waiting: state.gate_waiting(flow),
         })
     }
 
@@ -1271,6 +1307,8 @@ impl Tx for MemoryTx<'_> {
                         .automations
                         .values()
                         .any(|a| a.evaluation_run.as_deref() == Some(run)),
+                    current_records: state.current_records(run),
+                    pending_consumers: state.pending_consumers(run),
                 }
             })
             .collect())
@@ -1687,6 +1725,408 @@ impl Tx for MemoryTx<'_> {
             .cloned())
     }
 
+    // Partitions and ordering (format 217): `format217`.
+
+    fn load_partition_domain(
+        &mut self,
+        name: &str,
+    ) -> StoreResult<Option<crate::partitions::PartitionDomainRow>> {
+        Ok(self.state.f217.domains.get(name).cloned())
+    }
+
+    fn load_partition_domains(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::PartitionDomainRow>> {
+        Ok(self
+            .state
+            .f217
+            .domains
+            .values()
+            .filter(|row| after.is_none_or(|after| row.name.as_str() > after))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn load_partition_domain_revision(
+        &mut self,
+        domain: &str,
+        at_or_before: i64,
+    ) -> StoreResult<Option<crate::partitions::DomainRevisionRow>> {
+        Ok(self
+            .state
+            .f217
+            .domain_revisions
+            .range((domain.to_owned(), i64::MIN)..=(domain.to_owned(), at_or_before))
+            .next_back()
+            .map(|(_, row)| row.clone()))
+    }
+
+    fn load_partition_members(
+        &mut self,
+        domain: &str,
+        revision: i64,
+        after_ordinal: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::PartitionMemberRow>> {
+        let mut rows: Vec<_> = self
+            .state
+            .f217
+            .members
+            .values()
+            .filter(|row| {
+                row.domain == domain
+                    && row.member_at(revision)
+                    && after_ordinal.is_none_or(|after| row.ordinal > after)
+            })
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| (a.ordinal, &a.key).cmp(&(b.ordinal, &b.key)));
+        rows.truncate(limit as usize);
+        Ok(rows)
+    }
+
+    fn load_partition_member(
+        &mut self,
+        domain: &str,
+        key: &str,
+    ) -> StoreResult<Option<crate::partitions::PartitionMemberRow>> {
+        Ok(self
+            .state
+            .f217
+            .members
+            .range(
+                (domain.to_owned(), key.to_owned(), i64::MIN)
+                    ..=(domain.to_owned(), key.to_owned(), i64::MAX),
+            )
+            .next_back()
+            .map(|(_, row)| row.clone()))
+    }
+
+    fn load_partition_member_revision(&mut self, domain: &str) -> StoreResult<Option<i64>> {
+        Ok(self
+            .state
+            .f217
+            .members
+            .values()
+            .filter(|row| row.domain == domain)
+            .map(|row| row.retired_revision.unwrap_or(row.added_revision))
+            .max())
+    }
+
+    fn load_asset_partition(
+        &mut self,
+        asset: &str,
+    ) -> StoreResult<Option<crate::partitions::AssetPartitionRow>> {
+        Ok(self.state.f217.asset_partitions.get(asset).cloned())
+    }
+
+    fn load_asset_partitions(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::AssetPartitionRow>> {
+        Ok(self
+            .state
+            .f217
+            .asset_partitions
+            .values()
+            .filter(|row| after.is_none_or(|after| row.asset.as_str() > after))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn load_run_partitions(
+        &mut self,
+        run: &str,
+    ) -> StoreResult<Vec<crate::partitions::RunPartitionRow>> {
+        Ok(self
+            .state
+            .f217
+            .run_partitions
+            .values()
+            .filter(|row| row.run == run)
+            .cloned()
+            .collect())
+    }
+
+    fn load_open_run_partitions(
+        &mut self,
+        domain: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::RunPartitionRow>> {
+        let state = &*self.state;
+        Ok(state
+            .f217
+            .run_partitions
+            .values()
+            .filter(|row| {
+                row.domain == domain
+                    && after.is_none_or(|after| row.run.as_str() > after)
+                    && state.unfinished(&row.run)
+            })
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn load_asset_inputs(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<crate::partitions::AssetInputRow>> {
+        Ok(self
+            .state
+            .f217
+            .asset_inputs
+            .values()
+            .filter(|row| row.run == run && task.is_none_or(|task| row.task == task))
+            .cloned()
+            .collect())
+    }
+
+    fn load_slice_records(
+        &mut self,
+        asset: &str,
+        keys: &[String],
+    ) -> StoreResult<Vec<MaterializationRow>> {
+        let newest = self.state.newest_records(Some(asset));
+        let keys: BTreeSet<&String> = keys.iter().collect();
+        Ok(keys
+            .into_iter()
+            .filter_map(|key| newest.get(&(asset.to_owned(), key.clone())))
+            .map(|row| (*row).clone())
+            .collect())
+    }
+
+    fn load_slice_range(
+        &mut self,
+        asset: &str,
+        from_order: i64,
+        to_order: i64,
+        after: Option<(i64, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<MaterializationRow>> {
+        let mut rows: Vec<MaterializationRow> = self
+            .state
+            .newest_records(Some(asset))
+            .into_values()
+            .filter(|row| {
+                let key = row.partition.as_deref().unwrap_or("");
+                (from_order..to_order).contains(&row.order_key)
+                    && after.is_none_or(|after| (row.order_key, key) > after)
+            })
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| (a.order_key, &a.partition).cmp(&(b.order_key, &b.partition)));
+        rows.truncate(limit as usize);
+        Ok(rows)
+    }
+
+    fn load_unrequested_materializations(
+        &mut self,
+        automation: &str,
+        asset: &str,
+        from_ms: i64,
+        limit: u32,
+    ) -> StoreResult<Vec<MaterializationRow>> {
+        let state = &*self.state;
+        let mut rows: Vec<MaterializationRow> = state
+            .materializations
+            .values()
+            .filter(|row| {
+                row.asset == asset
+                    && row.accepted_at_ms >= from_ms
+                    && !state.requests.contains_key(&(
+                        automation.to_owned(),
+                        crate::partitions::record_key(&row.commit, row.partition.as_deref()),
+                    ))
+            })
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| {
+            (a.accepted_at_ms, &a.commit, &a.partition).cmp(&(
+                b.accepted_at_ms,
+                &b.commit,
+                &b.partition,
+            ))
+        });
+        rows.truncate(limit as usize);
+        Ok(rows)
+    }
+
+    fn load_slice_mismatches(&mut self, limit: u32) -> StoreResult<Vec<String>> {
+        let state = &*self.state;
+        let found: BTreeSet<String> = state
+            .materializations
+            .values()
+            .filter(|row| {
+                row.partition.is_some() != state.f217.asset_partitions.contains_key(&row.asset)
+            })
+            .map(|row| row.asset.clone())
+            .collect();
+        Ok(found.into_iter().take(limit as usize).collect())
+    }
+
+    fn load_evaluation_export(
+        &mut self,
+        automation: &str,
+    ) -> StoreResult<Option<crate::partitions::EvaluationExport>> {
+        let state = &*self.state;
+        Ok(state
+            .automations
+            .get(automation)
+            .map(|row| crate::partitions::EvaluationExport {
+                evaluation: row.evaluation,
+                exported_evaluation: state.f217.exported.get(automation).copied().unwrap_or(0),
+            }))
+    }
+
+    fn load_evaluation_batch(
+        &mut self,
+        batch: &str,
+    ) -> StoreResult<Option<crate::partitions::EvaluationBatchRow>> {
+        Ok(self.state.f217.evaluation_batches.get(batch).cloned())
+    }
+
+    fn load_open_evaluation_batches(
+        &mut self,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::EvaluationBatchRow>> {
+        Ok(self
+            .state
+            .f217
+            .evaluation_batches
+            .values()
+            .filter(|row| row.manifest_sha256.is_none())
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn load_gate(
+        &mut self,
+        query: &crate::orders::GateQuery,
+    ) -> StoreResult<crate::orders::GateContext> {
+        let state = &*self.state;
+        Ok(crate::orders::GateContext {
+            streams: query
+                .streams
+                .iter()
+                .map(|leaf| state.stream_standing(leaf))
+                .collect(),
+            assets: query
+                .assets
+                .iter()
+                .map(|leaf| state.asset_standing(leaf))
+                .collect(),
+        })
+    }
+
+    fn load_order_stream(
+        &mut self,
+        stream: &str,
+    ) -> StoreResult<Option<crate::orders::OrderStreamRow>> {
+        Ok(self.state.f217.streams.get(stream).cloned())
+    }
+
+    fn load_order_streams(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::orders::OrderStreamRow>> {
+        Ok(self
+            .state
+            .f217
+            .streams
+            .values()
+            .filter(|row| after.is_none_or(|after| row.stream.as_str() > after))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn load_order_stream_names(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<String>> {
+        let o = &self.state.f217;
+        let names: BTreeSet<&String> = o
+            .units
+            .keys()
+            .map(|(stream, _)| stream)
+            .chain(o.marks.keys().map(|(stream, ..)| stream))
+            .filter(|stream| after.is_none_or(|after| stream.as_str() > after))
+            .collect();
+        Ok(names.into_iter().take(limit as usize).cloned().collect())
+    }
+
+    fn load_order_units(
+        &mut self,
+        stream: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::orders::OrderUnitRow>> {
+        Ok(self
+            .state
+            .f217
+            .units
+            .range((stream.to_owned(), after.unwrap_or("").to_owned())..)
+            .take_while(|((owner, _), _)| owner == stream)
+            .filter(|((_, position), _)| after.is_none_or(|after| position.as_str() > after))
+            .take(limit as usize)
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn load_order_marks(&mut self, stream: &str) -> StoreResult<Vec<crate::orders::OrderMarkRow>> {
+        let mut rows: Vec<_> = self
+            .state
+            .f217
+            .marks
+            .iter()
+            .filter(|((owner, ..), _)| owner == stream)
+            .map(|(key, row)| (row.at_ms, key.clone(), row.clone()))
+            .collect();
+        rows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        Ok(rows.into_iter().map(|(_, _, row)| row).collect())
+    }
+
+    fn load_order_members(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<crate::orders::OrderMemberRow>> {
+        Ok(self
+            .state
+            .f217
+            .order_members
+            .values()
+            .filter(|row| row.run == run && task.is_none_or(|task| row.task == task))
+            .cloned()
+            .collect())
+    }
+
+    fn load_order_decisions(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<crate::orders::OrderDecisionRow>> {
+        Ok(self
+            .state
+            .f217
+            .decisions
+            .values()
+            .filter(|row| row.run == run && task.is_none_or(|task| row.task == task))
+            .cloned()
+            .collect())
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return conflict("apply in a read transaction");
@@ -1927,7 +2367,11 @@ impl Tx for MemoryTx<'_> {
                     }
                 }
                 Mutation::InsertMaterialization(row) => {
-                    if row.epoch <= 0 || row.size < 0 {
+                    let empty = row.slot.is_empty() && row.size == 0;
+                    if row.epoch <= 0
+                        || row.size < 0
+                        || (row.coverage == crate::partitions::Coverage::Empty && !empty)
+                    {
                         return conflict("materialization");
                     }
                     let position = (
@@ -1940,7 +2384,11 @@ impl Tx for MemoryTx<'_> {
                     }
                 }
                 Mutation::InsertCheckResult(row) => {
-                    let position = (row.commit.clone(), row.check.clone());
+                    let position = (
+                        row.commit.clone(),
+                        row.check.clone(),
+                        row.partition.clone().unwrap_or_default(),
+                    );
                     if state.check_results.insert(position, row).is_some() {
                         return conflict("check result exists");
                     }
@@ -2164,6 +2612,9 @@ impl Tx for MemoryTx<'_> {
                     row,
                 } => {
                     State::check_automation(&row)?;
+                    if state.f217.exported.get(&row.name).copied().unwrap_or(0) > row.evaluation {
+                        return conflict("automation: check rejected");
+                    }
                     match state.automations.get_mut(&row.name) {
                         Some(stored)
                             if stored.revision == expect_revision
@@ -2189,6 +2640,7 @@ impl Tx for MemoryTx<'_> {
                         return conflict("automation: referenced delete rejected");
                     }
                     state.automations.remove(&name);
+                    state.f217.exported.remove(&name);
                 }
                 Mutation::InsertRequest(row) => {
                     state.check_request(&row)?;
@@ -2266,6 +2718,8 @@ impl Tx for MemoryTx<'_> {
                     }
                     state.members.insert(position, row);
                 }
+                Mutation::Partitions(mutation) => state.apply_partition(mutation)?,
+                Mutation::Orders(mutation) => state.apply_order(mutation)?,
                 Mutation::DeleteMembers { automation, limit } => {
                     let doomed: Vec<_> = state
                         .members
@@ -2414,7 +2868,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 216"
+            "unsupported store format: found execution format 106, this build reads only execution format 217"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

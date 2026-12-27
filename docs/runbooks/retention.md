@@ -58,6 +58,8 @@ Whatever the policy says, a run stays while it has:
 | `unexported_history` | the run's history not yet archived, while a history destination is declared (below) |
 | `unemitted_lineage` | the run's last OpenLineage event not yet acknowledged, while run events are emitted to a lineage destination |
 | `automation_evaluator` | a sensor names it as its latest evaluation run |
+| `current_record` | it holds the newest record of an asset slice, so removing it would make the slice look missing |
+| `pending_consumer` | an unfinished run pinned an input slice to one of its records |
 
 A run kept by a policy rule shows `keep_for`, `keep_last` or
 `failed_keep_for`, and a run no set rule covers shows `no_rule`.

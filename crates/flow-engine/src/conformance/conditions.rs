@@ -203,6 +203,8 @@ fn materialize_part<B2: Backend>(
         size: 1,
         digest: blob_digest(b"1"),
         accepted_at_ms: at_ms,
+        coverage: flow_store_api::partitions::Coverage::Value,
+        order_key: 0,
     })])
     .unwrap();
     assert_eq!(tx.commit().unwrap(), CommitOutcome::Committed);

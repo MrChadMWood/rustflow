@@ -486,6 +486,208 @@ impl<T: Tx> Tx for ControlledTx<T> {
     ) -> StoreResult<Option<MaterializationRow>> {
         self.inner.load_latest_materialization(asset)
     }
+    // Partitions and ordering (format 217).
+
+    fn load_partition_domain(
+        &mut self,
+        name: &str,
+    ) -> StoreResult<Option<crate::partitions::PartitionDomainRow>> {
+        self.inner.load_partition_domain(name)
+    }
+
+    fn load_partition_domains(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::PartitionDomainRow>> {
+        self.inner.load_partition_domains(after, limit)
+    }
+
+    fn load_partition_domain_revision(
+        &mut self,
+        domain: &str,
+        at_or_before: i64,
+    ) -> StoreResult<Option<crate::partitions::DomainRevisionRow>> {
+        self.inner
+            .load_partition_domain_revision(domain, at_or_before)
+    }
+
+    fn load_partition_members(
+        &mut self,
+        domain: &str,
+        revision: i64,
+        after_ordinal: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::PartitionMemberRow>> {
+        self.inner
+            .load_partition_members(domain, revision, after_ordinal, limit)
+    }
+
+    fn load_partition_member(
+        &mut self,
+        domain: &str,
+        key: &str,
+    ) -> StoreResult<Option<crate::partitions::PartitionMemberRow>> {
+        self.inner.load_partition_member(domain, key)
+    }
+
+    fn load_partition_member_revision(&mut self, domain: &str) -> StoreResult<Option<i64>> {
+        self.inner.load_partition_member_revision(domain)
+    }
+
+    fn load_asset_partition(
+        &mut self,
+        asset: &str,
+    ) -> StoreResult<Option<crate::partitions::AssetPartitionRow>> {
+        self.inner.load_asset_partition(asset)
+    }
+
+    fn load_asset_partitions(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::AssetPartitionRow>> {
+        self.inner.load_asset_partitions(after, limit)
+    }
+
+    fn load_run_partitions(
+        &mut self,
+        run: &str,
+    ) -> StoreResult<Vec<crate::partitions::RunPartitionRow>> {
+        self.inner.load_run_partitions(run)
+    }
+
+    fn load_open_run_partitions(
+        &mut self,
+        domain: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::RunPartitionRow>> {
+        self.inner.load_open_run_partitions(domain, after, limit)
+    }
+
+    fn load_asset_inputs(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<crate::partitions::AssetInputRow>> {
+        self.inner.load_asset_inputs(run, task)
+    }
+
+    fn load_slice_records(
+        &mut self,
+        asset: &str,
+        keys: &[String],
+    ) -> StoreResult<Vec<MaterializationRow>> {
+        self.inner.load_slice_records(asset, keys)
+    }
+
+    fn load_slice_range(
+        &mut self,
+        asset: &str,
+        from_order: i64,
+        to_order: i64,
+        after: Option<(i64, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<MaterializationRow>> {
+        self.inner
+            .load_slice_range(asset, from_order, to_order, after, limit)
+    }
+
+    fn load_unrequested_materializations(
+        &mut self,
+        automation: &str,
+        asset: &str,
+        from_ms: i64,
+        limit: u32,
+    ) -> StoreResult<Vec<MaterializationRow>> {
+        self.inner
+            .load_unrequested_materializations(automation, asset, from_ms, limit)
+    }
+
+    fn load_slice_mismatches(&mut self, limit: u32) -> StoreResult<Vec<String>> {
+        self.inner.load_slice_mismatches(limit)
+    }
+
+    fn load_evaluation_export(
+        &mut self,
+        automation: &str,
+    ) -> StoreResult<Option<crate::partitions::EvaluationExport>> {
+        self.inner.load_evaluation_export(automation)
+    }
+
+    fn load_evaluation_batch(
+        &mut self,
+        batch: &str,
+    ) -> StoreResult<Option<crate::partitions::EvaluationBatchRow>> {
+        self.inner.load_evaluation_batch(batch)
+    }
+
+    fn load_open_evaluation_batches(
+        &mut self,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::EvaluationBatchRow>> {
+        self.inner.load_open_evaluation_batches(limit)
+    }
+
+    fn load_gate(
+        &mut self,
+        query: &crate::orders::GateQuery,
+    ) -> StoreResult<crate::orders::GateContext> {
+        self.inner.load_gate(query)
+    }
+
+    fn load_order_stream(
+        &mut self,
+        stream: &str,
+    ) -> StoreResult<Option<crate::orders::OrderStreamRow>> {
+        self.inner.load_order_stream(stream)
+    }
+
+    fn load_order_streams(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::orders::OrderStreamRow>> {
+        self.inner.load_order_streams(after, limit)
+    }
+
+    fn load_order_stream_names(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<String>> {
+        self.inner.load_order_stream_names(after, limit)
+    }
+
+    fn load_order_units(
+        &mut self,
+        stream: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::orders::OrderUnitRow>> {
+        self.inner.load_order_units(stream, after, limit)
+    }
+
+    fn load_order_marks(&mut self, stream: &str) -> StoreResult<Vec<crate::orders::OrderMarkRow>> {
+        self.inner.load_order_marks(stream)
+    }
+
+    fn load_order_members(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<crate::orders::OrderMemberRow>> {
+        self.inner.load_order_members(run, task)
+    }
+
+    fn load_order_decisions(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<crate::orders::OrderDecisionRow>> {
+        self.inner.load_order_decisions(run, task)
+    }
 
     fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
         self.inner.load_capability(revision)

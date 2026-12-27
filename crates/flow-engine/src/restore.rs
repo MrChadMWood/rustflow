@@ -25,6 +25,7 @@
 use crate::link::{Action, RerunDecision};
 use crate::*;
 use flow_model::native_task::OutcomeStatus;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What validation found, and for an activation what it did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -88,6 +89,7 @@ fn scan<T: Tx + ?Sized>(
                 None => None,
             };
             let mut after: Option<String> = None;
+            let mut gates = BTreeMap::new();
             loop {
                 let page = tx.load_run_page(&run.run, after.as_deref(), PAGE)?;
                 let Some(last) = page.tasks.last() else { break };
@@ -95,8 +97,10 @@ fn scan<T: Tx + ?Sized>(
                 for (row, attempt) in page.tasks {
                     report.invocations += 1;
                     check(tx, report, link.as_ref(), &row, attempt.as_ref(), artifacts)?;
+                    gates.insert(row.id.task.clone(), row.gate.clone());
                 }
             }
+            scan_run_217(tx, report, &run.run, &gates)?;
         }
     }
     let mut after_hold: Option<(String, String, i64)> = None;
@@ -106,7 +110,232 @@ fn scan<T: Tx + ?Sized>(
         after_hold = Some((last.run.clone(), last.task.clone(), last.epoch));
         report.open_holds += holds.len() as u64;
     }
-    scan_automation(tx, report)
+    scan_automation(tx, report)?;
+    scan_partitions(tx, report)?;
+    scan_orders(tx, report)
+}
+
+/// The streams a stored gate names: every string under a `stream` key.
+fn gate_streams(gate: &str) -> BTreeSet<String> {
+    fn walk(value: &serde_json::Value, out: &mut BTreeSet<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    match (key.as_str(), value) {
+                        ("stream", serde_json::Value::String(stream)) => {
+                            out.insert(stream.clone());
+                        }
+                        _ => walk(value, out),
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|item| walk(item, out)),
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(gate) {
+        walk(&value, &mut out);
+    }
+    out
+}
+
+/// A run's format 217 rows (partitions and ordering): each selection's
+/// revision exists in its domain; each pinned input, order member and
+/// decision names an invocation of the run; a bound input's commit exists
+/// or its run has a tombstone; a gate naming a stream has its member row.
+fn scan_run_217<T: Tx + ?Sized>(
+    tx: &mut T,
+    report: &mut RestoreReport,
+    run: &str,
+    gates: &BTreeMap<String, String>,
+) -> StoreResult<()> {
+    for selection in tx.load_run_partitions(run)? {
+        let revision_known = tx
+            .load_partition_domain(&selection.domain)?
+            .is_some_and(|domain| selection.revision <= domain.revision)
+            && tx
+                .load_partition_domain_revision(&selection.domain, selection.revision)?
+                .is_some();
+        if !revision_known {
+            report.problems.push(format!(
+                "run {run}: partition domain {} has no revision {}",
+                selection.domain, selection.revision
+            ));
+        }
+    }
+    for input in tx.load_asset_inputs(run, None)? {
+        if !gates.contains_key(&input.task) {
+            report.problems.push(format!(
+                "{run}/{}: asset input without its invocation",
+                input.task
+            ));
+        }
+        if input.state == flow_store_api::partitions::AssetInputState::Bound
+            && let (Some(commit), Some(source)) = (&input.commit, &input.source_run)
+            && tx.load_attempt_by_commit(commit)?.is_none()
+            && tx.load_tombstone(source)?.is_none()
+        {
+            report.problems.push(format!(
+                "{run}/{}: asset input {} bound to missing commit {commit}",
+                input.task, input.parameter
+            ));
+        }
+    }
+    let members = tx.load_order_members(run, None)?;
+    for member in &members {
+        if !gates.contains_key(&member.task) {
+            report.problems.push(format!(
+                "{run}/{}: order member without its invocation",
+                member.task
+            ));
+        }
+    }
+    for decision in tx.load_order_decisions(run, None)? {
+        if !gates.contains_key(&decision.task) {
+            report.problems.push(format!(
+                "{run}/{}: order decision without its invocation",
+                decision.task
+            ));
+        }
+    }
+    for (task, gate) in gates {
+        for stream in gate_streams(gate) {
+            if !members
+                .iter()
+                .any(|m| &m.task == task && m.stream == stream)
+            {
+                report.problems.push(format!(
+                    "{run}/{task}: gate names stream {stream} without an order member"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Partitions' references (format 217): members within their domain's
+/// revision, bindings to existing domains (and a multi domain's
+/// dimensions), records that agree with their asset's binding, and export
+/// watermarks within their automation's evaluations.
+fn scan_partitions<T: Tx + ?Sized>(tx: &mut T, report: &mut RestoreReport) -> StoreResult<()> {
+    let mut after: Option<String> = None;
+    loop {
+        let domains = tx.load_partition_domains(after.as_deref(), PAGE)?;
+        let Some(last) = domains.last() else { break };
+        after = Some(last.name.clone());
+        for domain in domains {
+            if tx
+                .load_partition_member_revision(&domain.name)?
+                .is_some_and(|revision| revision > domain.revision)
+            {
+                report.problems.push(format!(
+                    "partition domain {}: a member names a revision above {}",
+                    domain.name, domain.revision
+                ));
+            }
+            if domain.kind == flow_store_api::partitions::DomainKind::Multi {
+                let dimensions = serde_json::from_str::<serde_json::Value>(&domain.document)
+                    .ok()
+                    .and_then(|document| document.get("dimensions").cloned());
+                for dimension in dimensions
+                    .as_ref()
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                {
+                    if tx.load_partition_domain(dimension)?.is_none() {
+                        report.problems.push(format!(
+                            "partition domain {}: dimension {dimension} missing",
+                            domain.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let mut after: Option<String> = None;
+    loop {
+        let bindings = tx.load_asset_partitions(after.as_deref(), PAGE)?;
+        let Some(last) = bindings.last() else { break };
+        after = Some(last.asset.clone());
+        for binding in bindings {
+            if tx.load_partition_domain(&binding.domain)?.is_none() {
+                report.problems.push(format!(
+                    "asset {}: partition domain {} missing",
+                    binding.asset, binding.domain
+                ));
+            }
+        }
+    }
+    for asset in tx.load_slice_mismatches(PAGE)? {
+        report.problems.push(format!(
+            "asset {asset}: records disagree with its partition binding"
+        ));
+    }
+    let mut after: Option<String> = None;
+    loop {
+        let automations = tx.load_automations(after.as_deref(), PAGE)?;
+        let Some(last) = automations.last() else {
+            break;
+        };
+        after = Some(last.name.clone());
+        for automation in automations {
+            if tx
+                .load_evaluation_export(&automation.name)?
+                .is_some_and(|export| export.exported_evaluation > export.evaluation)
+            {
+                report.problems.push(format!(
+                    "automation {}: exported evaluation above its evaluation",
+                    automation.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Ordering's references (format 217): every unit and mark names an
+/// existing stream; a unit with facts names a commit that exists or whose
+/// run has a tombstone.
+fn scan_orders<T: Tx + ?Sized>(tx: &mut T, report: &mut RestoreReport) -> StoreResult<()> {
+    let mut after: Option<String> = None;
+    loop {
+        let names = tx.load_order_stream_names(after.as_deref(), PAGE)?;
+        let Some(last) = names.last() else { break };
+        after = Some(last.clone());
+        for stream in names {
+            if tx.load_order_stream(&stream)?.is_none() {
+                report.problems.push(format!(
+                    "order stream {stream}: missing for its units or marks"
+                ));
+            }
+            let mut after_position: Option<String> = None;
+            loop {
+                let units = tx.load_order_units(&stream, after_position.as_deref(), PAGE)?;
+                let Some(last) = units.last() else { break };
+                after_position = Some(last.position.clone());
+                for unit in units {
+                    let (Some(commit), Some(run)) = (&unit.commit, &unit.run) else {
+                        continue;
+                    };
+                    if unit.facts.is_empty() {
+                        continue;
+                    }
+                    if tx.load_attempt_by_commit(commit)?.is_none()
+                        && tx.load_tombstone(run)?.is_none()
+                    {
+                        report.problems.push(format!(
+                            "order unit {stream}/{}: commit {commit} missing",
+                            unit.position
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Automation's references (format 216): a `dispatched` request names a

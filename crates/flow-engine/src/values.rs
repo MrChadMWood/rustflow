@@ -226,6 +226,9 @@ pub enum ValueReason {
     UnfinishedRun,
     Pinned,
     LinkedRerun,
+    /// Format 217: an unfinished run pinned an input slice to one of the
+    /// run's records (PT-04a narrows this to the pinned values).
+    PendingConsumer,
     Asset,
     KeepFor,
     KeepLast,
@@ -238,6 +241,7 @@ impl ValueReason {
             Self::UnfinishedRun => "unfinished_run",
             Self::Pinned => "pinned",
             Self::LinkedRerun => "linked_rerun",
+            Self::PendingConsumer => "pending_consumer",
             Self::Asset => "asset",
             Self::KeepFor => "keep_for",
             Self::KeepLast => "keep_last",
@@ -254,9 +258,13 @@ fn run_guards(facts: &RetentionFacts, runs: &RunPolicy) -> Vec<ValueReason> {
         let mapped = match reason {
             Reason::Pinned => ValueReason::Pinned,
             Reason::LinkedRerun => ValueReason::LinkedRerun,
+            Reason::PendingConsumer => ValueReason::PendingConsumer,
             // History export and an automation hold the run's rows, not
-            // its values.
-            Reason::UnexportedHistory | Reason::AutomationEvaluator => continue,
+            // its values; a slice's current record keeps its value through
+            // the asset rule.
+            Reason::UnexportedHistory | Reason::AutomationEvaluator | Reason::CurrentRecord => {
+                continue;
+            }
             _ => ValueReason::UnfinishedRun,
         };
         if !found.contains(&mapped) {

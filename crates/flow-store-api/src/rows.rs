@@ -26,6 +26,9 @@ macro_rules! vocabulary {
     };
 }
 
+// The format 217 vocabularies of `crate::partitions` and `crate::orders`.
+pub(crate) use vocabulary;
+
 vocabulary! {
     /// Invocation lifecycle state. `Held` is the durable "unknown effects"
     /// state and is not terminal: dependants wait on it.
@@ -87,9 +90,13 @@ vocabulary! {
 }
 
 vocabulary! {
+    /// `Asset` (format 217, reserved for PT-04a): an edge the engine
+    /// derives from an asset input port; it orders, but does not count in
+    /// the trigger rule.
     EdgeKind {
         Data => "data",
         Control => "control",
+        Asset => "asset",
     }
 }
 
@@ -363,6 +370,11 @@ vocabulary! {
         Materialization => "materialization",
         LineageEvent => "lineage_event",
         HistoryRun => "history_run",
+        // Format 217: partitions and ordering.
+        RunPartition => "run_partition",
+        AssetInput => "asset_input",
+        OrderMember => "order_member",
+        OrderDecision => "order_decision",
         EventOutbox => "event_outbox",
         Edge => "edge",
         Reservation => "reservation",
@@ -467,6 +479,11 @@ vocabulary! {
         RunConflict => "run_conflict",
         RunExpired => "run_expired",
         RunLimit => "run_limit",
+        // Format 217, reserved for partitions (PT-08): a due tick whose
+        // selection another tick covers, and a slice whose current record
+        // already answers.
+        SamePartition => "same_partition",
+        SliceCurrent => "slice_current",
     }
 }
 
@@ -623,6 +640,10 @@ pub struct InvocationRow {
     /// output slot materializes which asset, and the checks over them.
     /// Fixed at submission; the completion records from it.
     pub assets: String,
+    /// Canonical gate of the task (format 217, `{}` when none): guard 9's
+    /// expression, relation, response, unit kind and resolved previous
+    /// position. Fixed at submission.
+    pub gate: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -711,6 +732,12 @@ pub struct MaterializationRow {
     pub size: i64,
     pub digest: String,
     pub accepted_at_ms: i64,
+    /// Format 217: a stored value, or accepted evidence that the slice is
+    /// intentionally empty (`slot` is `""` and `size` 0).
+    pub coverage: crate::partitions::Coverage,
+    /// Format 217: the slice's order in its domain (a time window's start
+    /// in seconds, a member's ordinal), 0 for the whole asset.
+    pub order_key: i64,
 }
 
 /// One check verdict over the materialization `(commit, asset,
@@ -1228,6 +1255,13 @@ pub struct RetentionFacts {
     /// An automation names the run as its latest evaluator run
     /// (`automation.evaluation_run`).
     pub automation_evaluator: bool,
+    /// Format 217: slices whose current record (the newest
+    /// `materialization` of `(asset, partition_key)` by `(accepted_at_ms,
+    /// commit_id)`) is one of the run's.
+    pub current_records: i64,
+    /// Format 217: `asset_input` rows of other unfinished runs bound to a
+    /// commit of this run (`source_run`).
+    pub pending_consumers: i64,
 }
 
 /// One applied project plan: append-only; the greatest generation is the

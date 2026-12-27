@@ -106,7 +106,7 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 188); // AU-11 adds 7 recovery evaluator cases to 169, AU-08 6 retention cases, AU-04b 6 schedule operator cases.
+    assert_eq!(all.len(), 195); // AU-11 adds 7 recovery evaluator cases to 169, AU-08 6 retention cases, AU-04b 6 schedule operator cases, format 217 7 partition and ordering row cases.
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -628,7 +628,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
         Err(error @ StoreError::Format { .. }) => {
             assert!(error.to_string().contains(&missing), "{error}");
             assert!(
-                error.to_string().contains("execution format 216"),
+                error.to_string().contains("execution format 217"),
                 "{error}"
             );
         }

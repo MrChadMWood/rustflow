@@ -130,7 +130,7 @@ pub(super) fn write<S: Store>(store: &mut S, mutations: Vec<Mutation>) -> StoreR
     Ok(())
 }
 
-fn refused<S: Store>(store: &mut S, mutation: Mutation, why: &str) {
+pub(super) fn refused<S: Store>(store: &mut S, mutation: Mutation, why: &str) {
     let result = write(store, vec![mutation]);
     assert!(
         matches!(result, Err(StoreError::Conflict(_))),
@@ -138,7 +138,10 @@ fn refused<S: Store>(store: &mut S, mutation: Mutation, why: &str) {
     );
 }
 
-fn read<S: Store, T>(store: &mut S, body: impl FnOnce(&mut S::Tx<'_>) -> StoreResult<T>) -> T {
+pub(super) fn read<S: Store, T>(
+    store: &mut S,
+    body: impl FnOnce(&mut S::Tx<'_>) -> StoreResult<T>,
+) -> T {
     let mut tx = store.begin(Intent::Read).unwrap();
     body(&mut tx).unwrap()
 }

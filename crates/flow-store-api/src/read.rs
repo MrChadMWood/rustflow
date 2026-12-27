@@ -804,6 +804,8 @@ pub fn materialization_row(row: Vec<Cell>) -> StoreResult<MaterializationRow> {
         size: c.int()?,
         digest: c.text()?,
         accepted_at_ms: c.int()?,
+        coverage: c.word(crate::partitions::Coverage::parse)?,
+        order_key: c.int()?,
     })
 }
 
@@ -893,6 +895,7 @@ fn invocation_row(row: Vec<Cell>) -> StoreResult<InvocationRow> {
         placement: c.text()?,
         checkpoint: c.opt_text()?,
         assets: c.text()?,
+        gate: c.text()?,
     })
 }
 

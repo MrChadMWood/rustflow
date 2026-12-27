@@ -531,6 +531,8 @@ pub fn insert_automation(session: &mut dyn Session, row: &AutomationRow) -> Stor
             int(row.last_evaluated_at_ms),
             word(row.last_result, EvaluationResult::as_str),
             Param::Int(row.changed_at_ms),
+            // `exported_evaluation` (format 217): nothing is exported yet.
+            Param::Int(0),
         ],
     )
 }

@@ -126,7 +126,8 @@ queries! {
     INVOCATION = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets,
+        i.gate
         FROM @invocation i WHERE i.run = $1 AND i.task = $2 AND i.revision = $3
         /*lock*/ FOR UPDATE";
     // Claim discovery on `invocation_claimable`, in claim order. `$1` is the
@@ -134,7 +135,8 @@ queries! {
     DISCOVER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets,
+        i.gate
         FROM @invocation i
         WHERE i.state IN ('ready', 'retry_wait', 'deferred')
           AND (cardinality($1::text[]) = 0 OR i.queue = ANY($1))
@@ -143,7 +145,8 @@ queries! {
     DISCOVER_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets,
+        i.gate
         FROM @invocation i
         WHERE i.state IN ('ready', 'retry_wait', 'deferred')
           AND (i.not_before_ms, i.run, i.task) > ($2, $3, $4)
@@ -194,7 +197,8 @@ queries! {
     WAITING = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets,
+        i.gate
         FROM @invocation i JOIN unnest($1::text[], $2::text[]) AS k(run, task)
           ON i.run = k.run AND i.task = k.task
         WHERE i.state = 'waiting' ORDER BY i.run, i.task /*lock*/ FOR UPDATE OF i";
@@ -207,12 +211,14 @@ queries! {
     RUN_PAGE = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets,
+        i.gate
         FROM @invocation i WHERE i.run = $1 ORDER BY i.task LIMIT $2 /*lock*/ FOR UPDATE";
     RUN_PAGE_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets,
+        i.gate
         FROM @invocation i WHERE i.run = $1 AND i.task > $3 ORDER BY i.task LIMIT $2
         /*lock*/ FOR UPDATE";
     RUN_PAGE_ATTEMPTS = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
@@ -235,10 +241,11 @@ queries! {
     OUTPUTS = "SELECT commit_id, slot, codec_contract, representation, store, bytes, size,
         digest, expired_at_ms FROM @output WHERE commit_id = $1 ORDER BY slot";
     MATERIALIZATIONS = "SELECT commit_id, asset, partition_key, run, task, epoch, attempt,
-        slot, size, digest, accepted_at_ms FROM @materialization WHERE commit_id = $1
-        ORDER BY asset, partition_key";
+        slot, size, digest, accepted_at_ms, coverage, order_key FROM @materialization
+        WHERE commit_id = $1 ORDER BY asset, partition_key";
     CHECK_RESULTS = "SELECT commit_id, check_name, asset, partition_key, run, task, severity,
-        verdict, accepted_at_ms FROM @check_result WHERE commit_id = $1 ORDER BY check_name";
+        verdict, accepted_at_ms FROM @check_result WHERE commit_id = $1
+        ORDER BY check_name, partition_key";
     OUTPUT_SCHEMAS = "SELECT o.commit_id, o.slot, o.run, o.task, o.schema_digest,
         o.row_count, o.shape, s.digest, s.format, s.body FROM @output_schema o
         JOIN @observed_schema s ON s.digest = o.schema_digest WHERE o.commit_id = $1
@@ -299,12 +306,12 @@ queries! {
     INSERT_INVOCATIONS = "INSERT INTO @invocation (run, revision, task, state, epoch,
         retries_used, not_before_ms, deadline_at_ms, attempt_timeout_ms, definition, inputs,
         output_contract, output_slots, loss_policy, queue, trigger_rule, retry, failure,
-        cancel_requested, writes, once, placement, checkpoint, assets)
+        cancel_requested, writes, once, placement, checkpoint, assets, gate)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[],
         $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::text[], $11::text[],
         $12::text[], $13::text[], $14::text[], $15::text[], $16::text[], $17::text[],
         $18::text[], $19::boolean[], $20::text[], $21::boolean[], $22::text[], $23::text[],
-        $24::text[])";
+        $24::text[], $25::text[])";
     INSERT_EDGES = "INSERT INTO @edge (run, task, predecessor, kind, slot, parameter, optional,
         binding)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
@@ -380,8 +387,8 @@ queries! {
     INSERT_OUTPUT = "INSERT INTO @output (commit_id, slot, codec_contract, representation,
         store, bytes, size, digest, expired_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
     INSERT_MATERIALIZATION = "INSERT INTO @materialization (commit_id, asset, partition_key,
-        run, task, epoch, attempt, slot, size, digest, accepted_at_ms)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
+        run, task, epoch, attempt, slot, size, digest, accepted_at_ms, coverage, order_key)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
     INSERT_CHECK_RESULT = "INSERT INTO @check_result (commit_id, check_name, asset,
         partition_key, run, task, severity, verdict, accepted_at_ms)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
@@ -484,7 +491,9 @@ queries! {
         (SELECT count(*) FROM @hold h JOIN @run r ON r.run = h.run
           WHERE r.flow = $1 AND h.state = 'open'),
         (SELECT count(*) FROM @once_admission o JOIN @run r ON r.run = o.run
-          WHERE r.flow = $1 AND o.state = 'admitted')";
+          WHERE r.flow = $1 AND o.state = 'admitted'),
+        (SELECT count(*) FROM @invocation i JOIN @run r ON r.run = i.run
+          WHERE r.flow = $1 AND i.state = 'ready' AND i.gate <> '{}')";
     // Active runs of flow $1 ahead of run $2 (created at $3), or every
     // active run when $2 is null.
     RUN_ADMISSION = "SELECT count(*) FROM @run r WHERE r.flow = $1
@@ -995,6 +1004,7 @@ fn invocation(row: &Row) -> StoreResult<InvocationRow> {
         placement: get(row, 21)?,
         checkpoint: get(row, 22)?,
         assets: get(row, 23)?,
+        gate: get(row, 24)?,
     })
 }
 
@@ -1818,6 +1828,8 @@ impl Tx for PostgresTx<'_> {
                     size: get(r, 8)?,
                     digest: get(r, 9)?,
                     accepted_at_ms: get(r, 10)?,
+                    coverage: word(r, 11, flow_store_api::partitions::Coverage::parse)?,
+                    order_key: get(r, 12)?,
                 })
             })
             .collect::<StoreResult<Vec<_>>>()?;
@@ -2020,6 +2032,7 @@ impl Tx for PostgresTx<'_> {
             unfinished_runs: get(&row, 0)?,
             open_holds: get(&row, 1)?,
             once_admissions: get(&row, 2)?,
+            gate_waiting: get(&row, 3)?,
         })
     }
 
@@ -2378,6 +2391,226 @@ impl Tx for PostgresTx<'_> {
     ) -> StoreResult<Option<MaterializationRow>> {
         self.retention(|session| automation::latest_materialization(session, asset))
     }
+    // Partitions and ordering (format 217).
+
+    fn load_partition_domain(
+        &mut self,
+        name: &str,
+    ) -> StoreResult<Option<flow_store_api::partitions::PartitionDomainRow>> {
+        let lock = self.intent == Intent::Write;
+        self.retention(|session| flow_store_api::partitions::domain(session, name, lock))
+    }
+
+    fn load_partition_domains(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::partitions::PartitionDomainRow>> {
+        self.retention(|session| flow_store_api::partitions::domains(session, after, limit))
+    }
+
+    fn load_partition_domain_revision(
+        &mut self,
+        domain: &str,
+        at_or_before: i64,
+    ) -> StoreResult<Option<flow_store_api::partitions::DomainRevisionRow>> {
+        self.retention(|session| {
+            flow_store_api::partitions::domain_revision(session, domain, at_or_before)
+        })
+    }
+
+    fn load_partition_members(
+        &mut self,
+        domain: &str,
+        revision: i64,
+        after_ordinal: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::partitions::PartitionMemberRow>> {
+        self.retention(|session| {
+            flow_store_api::partitions::members(session, domain, revision, after_ordinal, limit)
+        })
+    }
+
+    fn load_partition_member(
+        &mut self,
+        domain: &str,
+        key: &str,
+    ) -> StoreResult<Option<flow_store_api::partitions::PartitionMemberRow>> {
+        self.retention(|session| flow_store_api::partitions::member(session, domain, key))
+    }
+
+    fn load_partition_member_revision(&mut self, domain: &str) -> StoreResult<Option<i64>> {
+        self.retention(|session| flow_store_api::partitions::member_revision(session, domain))
+    }
+
+    fn load_asset_partition(
+        &mut self,
+        asset: &str,
+    ) -> StoreResult<Option<flow_store_api::partitions::AssetPartitionRow>> {
+        self.retention(|session| flow_store_api::partitions::asset_partition(session, asset))
+    }
+
+    fn load_asset_partitions(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::partitions::AssetPartitionRow>> {
+        self.retention(|session| {
+            flow_store_api::partitions::asset_partitions(session, after, limit)
+        })
+    }
+
+    fn load_run_partitions(
+        &mut self,
+        run: &str,
+    ) -> StoreResult<Vec<flow_store_api::partitions::RunPartitionRow>> {
+        self.retention(|session| flow_store_api::partitions::run_partitions(session, run))
+    }
+
+    fn load_open_run_partitions(
+        &mut self,
+        domain: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::partitions::RunPartitionRow>> {
+        self.retention(|session| {
+            flow_store_api::partitions::open_run_partitions(session, domain, after, limit)
+        })
+    }
+
+    fn load_asset_inputs(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<flow_store_api::partitions::AssetInputRow>> {
+        self.retention(|session| flow_store_api::partitions::asset_inputs(session, run, task))
+    }
+
+    fn load_slice_records(
+        &mut self,
+        asset: &str,
+        keys: &[String],
+    ) -> StoreResult<Vec<MaterializationRow>> {
+        self.retention(|session| flow_store_api::partitions::slice_records(session, asset, keys))
+    }
+
+    fn load_slice_range(
+        &mut self,
+        asset: &str,
+        from_order: i64,
+        to_order: i64,
+        after: Option<(i64, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<MaterializationRow>> {
+        self.retention(|session| {
+            flow_store_api::partitions::slice_range(
+                session, asset, from_order, to_order, after, limit,
+            )
+        })
+    }
+
+    fn load_unrequested_materializations(
+        &mut self,
+        automation: &str,
+        asset: &str,
+        from_ms: i64,
+        limit: u32,
+    ) -> StoreResult<Vec<MaterializationRow>> {
+        self.retention(|session| {
+            flow_store_api::partitions::unrequested_materializations(
+                session, automation, asset, from_ms, limit,
+            )
+        })
+    }
+
+    fn load_slice_mismatches(&mut self, limit: u32) -> StoreResult<Vec<String>> {
+        self.retention(|session| flow_store_api::partitions::slice_mismatches(session, limit))
+    }
+
+    fn load_evaluation_export(
+        &mut self,
+        automation: &str,
+    ) -> StoreResult<Option<flow_store_api::partitions::EvaluationExport>> {
+        self.retention(|session| flow_store_api::partitions::evaluation_export(session, automation))
+    }
+
+    fn load_evaluation_batch(
+        &mut self,
+        batch: &str,
+    ) -> StoreResult<Option<flow_store_api::partitions::EvaluationBatchRow>> {
+        self.retention(|session| flow_store_api::partitions::evaluation_batch(session, batch))
+    }
+
+    fn load_open_evaluation_batches(
+        &mut self,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::partitions::EvaluationBatchRow>> {
+        self.retention(|session| {
+            flow_store_api::partitions::open_evaluation_batches(session, limit)
+        })
+    }
+
+    fn load_gate(
+        &mut self,
+        query: &flow_store_api::orders::GateQuery,
+    ) -> StoreResult<flow_store_api::orders::GateContext> {
+        self.retention(|session| flow_store_api::orders::gate(session, query))
+    }
+
+    fn load_order_stream(
+        &mut self,
+        stream: &str,
+    ) -> StoreResult<Option<flow_store_api::orders::OrderStreamRow>> {
+        self.retention(|session| flow_store_api::orders::stream(session, stream))
+    }
+
+    fn load_order_streams(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::orders::OrderStreamRow>> {
+        self.retention(|session| flow_store_api::orders::streams(session, after, limit))
+    }
+
+    fn load_order_stream_names(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<String>> {
+        self.retention(|session| flow_store_api::orders::stream_names(session, after, limit))
+    }
+
+    fn load_order_units(
+        &mut self,
+        stream: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::orders::OrderUnitRow>> {
+        self.retention(|session| flow_store_api::orders::units(session, stream, after, limit))
+    }
+
+    fn load_order_marks(
+        &mut self,
+        stream: &str,
+    ) -> StoreResult<Vec<flow_store_api::orders::OrderMarkRow>> {
+        self.retention(|session| flow_store_api::orders::marks(session, stream))
+    }
+
+    fn load_order_members(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<flow_store_api::orders::OrderMemberRow>> {
+        self.retention(|session| flow_store_api::orders::members(session, run, task))
+    }
+
+    fn load_order_decisions(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<flow_store_api::orders::OrderDecisionRow>> {
+        self.retention(|session| flow_store_api::orders::decisions(session, run, task))
+    }
 
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
@@ -2506,6 +2739,7 @@ impl PostgresTx<'_> {
                 &text(|r| &r.placement),
                 &optional(|r| r.checkpoint.as_deref()),
                 &text(|r| &r.assets),
+                &text(|r| &r.gate),
             ],
         )
     }
@@ -2817,6 +3051,8 @@ impl PostgresTx<'_> {
                     &row.size,
                     &row.digest,
                     &row.accepted_at_ms,
+                    &row.coverage.as_str(),
+                    &row.order_key,
                 ],
             ),
             Mutation::InsertCheckResult(row) => self.one(
@@ -3169,6 +3405,12 @@ impl PostgresTx<'_> {
             }
             Mutation::DeleteMembers { automation, limit } => {
                 self.retention(|session| automation::delete_members(session, &automation, limit))
+            }
+            Mutation::Partitions(mutation) => {
+                self.retention(|session| flow_store_api::partitions::apply(session, &mutation))
+            }
+            Mutation::Orders(mutation) => {
+                self.retention(|session| flow_store_api::orders::apply(session, &mutation))
             }
         }
     }

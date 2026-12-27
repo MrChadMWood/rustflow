@@ -170,6 +170,9 @@ pub struct FlowUsage {
     /// Once-only admissions the flow's runs own that are neither completed
     /// nor void.
     pub once_admissions: i64,
+    /// Format 217: `ready` invocations of the flow's runs that carry a
+    /// gate (`invocation.gate` is not `{}`), which guard 9 may be parking.
+    pub gate_waiting: i64,
 }
 
 /// What [`Tx::load_run_admission`] counts.
@@ -658,6 +661,10 @@ pub enum Mutation {
         automation: String,
         limit: u32,
     },
+    /// Partitions and the evaluation export (format 217).
+    Partitions(crate::partitions::PartitionMutation),
+    /// Ordering (format 217).
+    Orders(crate::orders::OrderMutation),
 }
 
 /// One transaction. Loads observe this transaction's own applied mutations.
@@ -1087,6 +1094,207 @@ pub trait Tx {
         &mut self,
         asset: &str,
     ) -> StoreResult<Option<MaterializationRow>>;
+
+    // Partitions (format 217). Lock 10, last: `partition_domain` rows
+    // ascending by name, exclusive, taken only by a definition or
+    // membership change. Readers take no lock: a membership change writes
+    // its member rows and the raised revision in one commit.
+
+    /// One domain. Under `Intent::Write` it row-locks it (lock 10).
+    fn load_partition_domain(
+        &mut self,
+        name: &str,
+    ) -> StoreResult<Option<crate::partitions::PartitionDomainRow>>;
+
+    /// Up to `limit` domains with name greater than `after`, ascending.
+    /// Locks nothing.
+    fn load_partition_domains(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::PartitionDomainRow>>;
+
+    /// The newest definition of `domain` at or before `at_or_before`.
+    fn load_partition_domain_revision(
+        &mut self,
+        domain: &str,
+        at_or_before: i64,
+    ) -> StoreResult<Option<crate::partitions::DomainRevisionRow>>;
+
+    /// Up to `limit` members of `domain` at `revision` with ordinal greater
+    /// than `after_ordinal`, ascending by `(ordinal, key)`.
+    fn load_partition_members(
+        &mut self,
+        domain: &str,
+        revision: i64,
+        after_ordinal: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::PartitionMemberRow>>;
+
+    /// The newest membership row of `key` (by `added_revision`), live or
+    /// retired.
+    fn load_partition_member(
+        &mut self,
+        domain: &str,
+        key: &str,
+    ) -> StoreResult<Option<crate::partitions::PartitionMemberRow>>;
+
+    /// The highest revision a member row of `domain` names (its
+    /// `retired_revision`, else its `added_revision`), for restore.
+    fn load_partition_member_revision(&mut self, domain: &str) -> StoreResult<Option<i64>>;
+
+    fn load_asset_partition(
+        &mut self,
+        asset: &str,
+    ) -> StoreResult<Option<crate::partitions::AssetPartitionRow>>;
+
+    /// Up to `limit` asset bindings with asset greater than `after`.
+    fn load_asset_partitions(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::AssetPartitionRow>>;
+
+    /// Every selection of `run`, by domain.
+    fn load_run_partitions(
+        &mut self,
+        run: &str,
+    ) -> StoreResult<Vec<crate::partitions::RunPartitionRow>>;
+
+    /// Up to `limit` selections in `domain` of unfinished runs (unsealed,
+    /// or with an invocation not terminal; no tombstone) with run greater
+    /// than `after`, ascending by run.
+    fn load_open_run_partitions(
+        &mut self,
+        domain: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::RunPartitionRow>>;
+
+    /// The pinned input slices of `run` (of `task` only, when given), by
+    /// `(task, parameter, partition_key)`.
+    fn load_asset_inputs(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<crate::partitions::AssetInputRow>>;
+
+    /// The newest record (by `(accepted_at_ms, commit)`) of each slice of
+    /// `asset` among `keys` (`""` for the whole asset) that has one,
+    /// ascending by key.
+    fn load_slice_records(
+        &mut self,
+        asset: &str,
+        keys: &[String],
+    ) -> StoreResult<Vec<MaterializationRow>>;
+
+    /// Up to `limit` newest records, one per slice, of the slices of `asset`
+    /// with `from_order <= order_key < to_order` after `(order_key, key)`
+    /// `after`, ascending by `(order_key, key)`.
+    fn load_slice_range(
+        &mut self,
+        asset: &str,
+        from_order: i64,
+        to_order: i64,
+        after: Option<(i64, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<MaterializationRow>>;
+
+    /// Up to `limit` records of `asset` accepted at or after `from_ms`
+    /// that no request of `automation` has as its key
+    /// [`crate::partitions::record_key`], ascending by
+    /// `(accepted_at_ms, commit, partition)`. An anti-join: no watermark.
+    fn load_unrequested_materializations(
+        &mut self,
+        automation: &str,
+        asset: &str,
+        from_ms: i64,
+        limit: u32,
+    ) -> StoreResult<Vec<MaterializationRow>>;
+
+    /// Up to `limit` assets, ascending, whose records disagree with their
+    /// binding: a keyed record without an `asset_partition`, or a
+    /// whole-asset record with one. For restore.
+    fn load_slice_mismatches(&mut self, limit: u32) -> StoreResult<Vec<String>>;
+
+    /// An automation's evaluation number and export watermark.
+    fn load_evaluation_export(
+        &mut self,
+        automation: &str,
+    ) -> StoreResult<Option<crate::partitions::EvaluationExport>>;
+
+    fn load_evaluation_batch(
+        &mut self,
+        batch: &str,
+    ) -> StoreResult<Option<crate::partitions::EvaluationBatchRow>>;
+
+    /// Up to `limit` batches without a manifest, ascending.
+    fn load_open_evaluation_batches(
+        &mut self,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::EvaluationBatchRow>>;
+
+    // Ordering (format 217). Lock 9: `order_unit` rows a transaction
+    // writes, ascending by `(stream, position)`, then `order_stream`,
+    // exclusive. No ordering load locks; a claim only reads `load_gate`.
+
+    /// One standing per leaf, in query order: for a stream leaf the stream
+    /// row, the unit asked about and its occupancy per invocation state in
+    /// one statement; for an asset leaf the slice's newest record and an
+    /// active overlapping reservation in one statement, then that record's
+    /// checks. Locks nothing.
+    fn load_gate(
+        &mut self,
+        query: &crate::orders::GateQuery,
+    ) -> StoreResult<crate::orders::GateContext>;
+
+    fn load_order_stream(
+        &mut self,
+        stream: &str,
+    ) -> StoreResult<Option<crate::orders::OrderStreamRow>>;
+
+    /// Up to `limit` streams with name greater than `after`, ascending.
+    fn load_order_streams(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::orders::OrderStreamRow>>;
+
+    /// Up to `limit` distinct stream names greater than `after` that a unit
+    /// or mark row names, ascending, whether or not the stream row exists.
+    /// For restore.
+    fn load_order_stream_names(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<String>>;
+
+    /// Up to `limit` units of `stream` with position greater than `after`.
+    fn load_order_units(
+        &mut self,
+        stream: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::orders::OrderUnitRow>>;
+
+    /// Every mark of `stream`, by `(at_ms, position, action, digest)`.
+    fn load_order_marks(&mut self, stream: &str) -> StoreResult<Vec<crate::orders::OrderMarkRow>>;
+
+    /// The units `run` (`task`, when given) occupies, by
+    /// `(task, stream, position)`.
+    fn load_order_members(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<crate::orders::OrderMemberRow>>;
+
+    /// Guard 9's decisions of `run` (`task`, when given), by
+    /// `(task, epoch, kind)`.
+    fn load_order_decisions(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<crate::orders::OrderDecisionRow>>;
 
     /// Applies in order. Any failure poisons the transaction: drop it.
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()>;

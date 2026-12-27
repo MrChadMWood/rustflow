@@ -789,6 +789,9 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
                     edge.slot.as_ref().is_some_and(slot_known)
                         && edge.parameter.as_deref().is_some_and(valid_key)
                 }
+                // Derived by the engine from an asset input port (PT-04a),
+                // never declared.
+                EdgeKind::Asset => false,
             };
             if !well_formed {
                 found.push(diagnostic(
