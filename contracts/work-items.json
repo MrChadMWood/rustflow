@@ -714,6 +714,11 @@
         "Dynamic add/retire/reintroduction preserves pinned campaign history; sparse multidimensional iteration and range ordering avoid eager Cartesian expansion."
       ],
       "acceptance_ids": [
+        "R32-PT05-1",
+        "R32-PT05-2",
+        "R32-PT05-3",
+        "R32-PT05-4",
+        "R32-PT05-5",
         "R32-D",
         "R32-S09",
         "R32-S10",

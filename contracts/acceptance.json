@@ -7094,6 +7094,116 @@
       }
     },
     {
+      "acceptance_id": "R32-PT05-1",
+      "family": "PROJECT",
+      "source_case_id": "PT05-1",
+      "title": "Plan and apply partition domains",
+      "expected_result": "rflow project plan creates the dynamic domain customers and the static domain regions and rflow project apply applies them; rflow partitions list reports both active at revision 1, owned by the project; show regions lists its keys in order; an unknown domain is PARTITION_DOMAIN_UNKNOWN; planning again changes nothing",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PT05-1 plan and apply partition domains"
+      },
+      "task_ids": [
+        "R32-M4-01"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_partitions",
+        "covers": "Step 1 of the installed project_partitions journey on a SQLite and a socket-only PostgreSQL 16.4 deployment; the project_partitions conformance cases repeat it on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Time and multi domains are declared from code (PT-03/PT-06) and are not covered here; no run selects a partition yet.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PT05-2",
+      "family": "PROJECT",
+      "source_case_id": "PT05-2",
+      "title": "Dynamic membership revisions",
+      "expected_result": "rflow partitions add adds keys as one new revision and repeating it writes nothing; retire --reason retires a key and an earlier revision's listing shows the reason; add reintroduces it with a new row; list --revision N reads each revision as it was and --after KEY pages; membership never makes a plan change; a static domain's keys are PARTITION_MEMBERSHIP_FIXED, a never-added key PARTITION_KEY_UNKNOWN, retire without --reason a usage error",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PT05-2 dynamic membership revisions"
+      },
+      "task_ids": [
+        "R32-M4-01"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_partitions",
+        "covers": "Step 2 of the installed project_partitions journey on a SQLite and a socket-only PostgreSQL 16.4 deployment, and the conformance case a_retired_dynamic_key_reintroduced_leaves_pinned_revisions_as_they_were (the engine-level R32-S10 retire-and-reintroduce clause); the project_partitions conformance cases repeat it on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Time and multi domains are declared from code (PT-03/PT-06) and are not covered here; no run selects a partition yet.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PT05-3",
+      "family": "PROJECT",
+      "source_case_id": "PT05-3",
+      "title": "Static key change",
+      "expected_result": "A changed static key list makes rflow run --target T FLOW refuse with PROJECT_NOT_APPLIED naming update partition_domain; the plan lists the keys it adds and retires; the apply makes revision 2 and revision 1 still lists its keys",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PT05-3 static key change"
+      },
+      "task_ids": [
+        "R32-M4-01"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_partitions",
+        "covers": "Step 3 of the installed project_partitions journey on a SQLite and a socket-only PostgreSQL 16.4 deployment; the project_partitions conformance cases repeat it on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Time and multi domains are declared from code (PT-03/PT-06) and are not covered here; no run selects a partition yet.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PT05-4",
+      "family": "PROJECT",
+      "source_case_id": "PT05-4",
+      "title": "Removed domain",
+      "expected_result": "Removing a domain warns PARTITION_DOMAIN_MISSING; with partitions.on-missing: retire the plan retires it and the apply makes it retired with its members kept; add is then PARTITION_DOMAIN_RETIRED; declaring it again plans reactivate",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PT05-4 removed domain"
+      },
+      "task_ids": [
+        "R32-M4-01"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_partitions",
+        "covers": "Step 4 of the installed project_partitions journey on a SQLite and a socket-only PostgreSQL 16.4 deployment; the project_partitions conformance cases repeat it on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Time and multi domains are declared from code (PT-03/PT-06) and are not covered here; no run selects a partition yet.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PT05-5",
+      "family": "PROJECT",
+      "source_case_id": "PT05-5",
+      "title": "Domain refusals and ownership",
+      "expected_result": "kind: time in the file is PARTITION_DOMAIN_INVALID, a changed kind PARTITION_DOMAIN_CONFLICT, and a second project declaring an owned domain is refused with RESOURCE_OWNED_ELSEWHERE until --take-ownership plans adopt",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PT05-5 domain refusals and ownership"
+      },
+      "task_ids": [
+        "R32-M4-01"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_partitions",
+        "covers": "Step 5 of the installed project_partitions journey on a SQLite and a socket-only PostgreSQL 16.4 deployment; the project_partitions conformance cases repeat it on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Time and multi domains are declared from code (PT-03/PT-06) and are not covered here; no run selects a partition yet.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
       "acceptance_id": "R32-AU05-1",
       "family": "PROJECT",
       "source_case_id": "AU05-1",
