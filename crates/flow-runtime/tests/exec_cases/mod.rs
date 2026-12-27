@@ -1799,6 +1799,7 @@ fn schedule_pass<D: Deployment>(h: &Harness<D>) {
         take_ownership: false,
         automations: Vec::new(),
         automation_on_missing: flow_engine::project::OnMissing::Warn,
+        partitions: Default::default(),
     };
     let planned = engine.plan_project(&desired).unwrap();
     engine.apply_project(&planned.document, None, None).unwrap();
@@ -1934,6 +1935,7 @@ fn sensor_pass<D: Deployment>(h: &Harness<D>) {
             },
         }],
         automation_on_missing: OnMissing::Retire,
+        partitions: Default::default(),
     };
     let planned = engine.plan_project(&desired).unwrap();
     engine.apply_project(&planned.document, None, None).unwrap();

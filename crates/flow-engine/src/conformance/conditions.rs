@@ -102,6 +102,7 @@ fn desired(triggers: Vec<DesiredAutomation>, flows: &[&str]) -> Desired {
         take_ownership: false,
         automations: triggers,
         automation_on_missing: OnMissing::Retire,
+        partitions: Default::default(),
     }
 }
 

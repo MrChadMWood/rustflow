@@ -653,6 +653,7 @@ fn refusals<B: Backend>(h: &mut Harness<B>) {
         take_ownership: false,
         automations: Vec::new(),
         automation_on_missing: OnMissing::Warn,
+        partitions: Default::default(),
     };
     let planned = e.plan_project(&desired).unwrap();
     e.apply_project(&planned.document, None, None).unwrap();
@@ -767,6 +768,7 @@ fn applied<B: Backend>(h: &mut Harness<B>) {
             },
         }],
         automation_on_missing: OnMissing::Retire,
+        partitions: Default::default(),
     };
     let planned = e.plan_project(&desired).unwrap();
     e.apply_project(&planned.document, None, None).unwrap();

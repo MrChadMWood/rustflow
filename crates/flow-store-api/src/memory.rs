@@ -1816,6 +1816,17 @@ impl Tx for MemoryTx<'_> {
             .max())
     }
 
+    fn load_partition_max_ordinal(&mut self, domain: &str) -> StoreResult<Option<i64>> {
+        Ok(self
+            .state
+            .f217
+            .members
+            .values()
+            .filter(|row| row.domain == domain)
+            .map(|row| row.ordinal)
+            .max())
+    }
+
     fn load_asset_partition(
         &mut self,
         asset: &str,

@@ -1,6 +1,7 @@
 """`rflow deploy`, `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`,
 `rflow domains`, `rflow maintenance`, `rflow schedules`, `rflow triggers`,
-`rflow backfills`, `rflow sensors` and `rflow run --target`: shared deployments.
+`rflow backfills`, `rflow sensors`, `rflow partitions` and `rflow run --target`:
+shared deployments.
 
 A backend profile names one deployment (a SQLite file, or one schema of a
 PostgreSQL database over a Unix socket or verified TLS). The native engine
@@ -111,6 +112,15 @@ _USAGE = """usage:
   rflow sensors evaluate NAME --dry-run [--target T | --cursor JSON]
   rflow recovery evaluate NAME --dry-run (--target T --run RUN --task TASK
                     --epoch N | --context FILE)
+  rflow partitions list [--after NAME] [--limit N]
+                    (--backend NAME | --profile FILE | --target T)
+  rflow partitions list (--domain D | --asset K) [--revision N] [--after KEY]
+                    [--limit N] (--backend NAME | --profile FILE | --target T)
+  rflow partitions show DOMAIN [--revision N]
+                    (--backend NAME | --profile FILE | --target T)
+  rflow partitions add DOMAIN KEY... (--backend NAME | --profile FILE | --target T)
+  rflow partitions retire DOMAIN KEY... --reason TEXT
+                    (--backend NAME | --profile FILE | --target T)
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -248,6 +258,19 @@ commands:
                         FILE) and print its decision, whether the evaluator
                         selects the hold and whether `allow` grants the
                         action; writes nothing
+  partitions list       list the deployment's partition domains: kind,
+                        state, revision and owner; with --domain D (or
+                        --asset K, the domain K is bound to) a page of the
+                        domain's keys at its current revision or
+                        --revision N; a time domain lists its partitions
+                        closed now
+  partitions show       one domain at its current revision or --revision N:
+                        its definition and its first keys
+  partitions add        add keys to a dynamic domain, or bring back retired
+                        ones, as one new revision; keys already members are
+                        unchanged, so repeating the command writes nothing
+  partitions retire     retire keys of a dynamic domain at a new revision;
+                        runs pinned to an earlier revision still see them
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)

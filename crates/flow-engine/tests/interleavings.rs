@@ -362,6 +362,7 @@ mod schedules {
                 take_ownership: false,
                 automations: Vec::new(),
                 automation_on_missing: flow_engine::project::OnMissing::Warn,
+                partitions: Default::default(),
             };
             let planned = engine.plan_project(&desired).unwrap();
             engine.apply_project(&planned.document, None, None).unwrap();
@@ -673,6 +674,7 @@ mod sensors {
                     },
                 }],
                 automation_on_missing: OnMissing::Retire,
+                partitions: Default::default(),
             };
             let planned = engine.plan_project(&desired).unwrap();
             engine.apply_project(&planned.document, None, None).unwrap();

@@ -103,6 +103,7 @@ settings.
 | `targets-file` | path | `null` | a separate YAML file holding `targets:` |
 | `flows.on-missing` | `ignore`, `warn` or `retire` | `"warn"` | what a plan does with a flow no longer in the project |
 | `schedules.on-missing` | `warn` or `retire` | `"retire"` | what a plan does with a schedule no longer in the project |
+| `partitions.on-missing` | `warn` or `retire` | `"warn"` | what a plan does with a partition domain no longer in the project |
 | `generate.failure-text.store` | `message` or `class` | `"message"` | failure text kept in the store |
 | `generate.failure-text.export` | `message` or `class` | `"class"` | failure text in lineage and catalog exports |
 | `generate.attempt-report.resources` | true or false | `true` | times, CPU and peak memory per attempt |
@@ -665,6 +666,57 @@ Rules:
 - `rflow run --target T EVALUATOR_FLOW` is refused with
   `FLOW_IS_EVALUATOR`. `rflow recovery evaluate NAME --dry-run` runs the
   body once locally against a hold and records nothing.
+
+## Partition domains
+
+`partitions.NAME` declares a partition domain shared by name: the set of
+keys an asset is partitioned by. The name is a letter, then at most 62
+letters, digits, `_` or `-`. `partitions.on-missing` (above) is a setting,
+not a domain. Two kinds are declared here:
+
+| Field | Accepts | Meaning |
+| --- | --- | --- |
+| `kind` | `dynamic` or `static` | `dynamic`: keys are added and retired while it runs (`rflow partitions add|retire`); `static`: the keys below; required |
+| `keys` | list of keys | a static domain's keys, in order: 1 to 4096 distinct keys of 1 to 128 letters, digits, `_`, `.`, `:` or `-`; static only, required |
+
+```yaml
+partitions:
+  customers: {kind: dynamic}
+  regions:   {kind: static, keys: [us, eu, apac]}
+  on-missing: warn
+```
+
+Rules:
+
+- Time domains (hourly, daily, weekly, monthly in a timezone) and multi
+  domains are declared with their assets in code, not here; `kind: time`
+  or `kind: multi` is refused with `PARTITION_DOMAIN_INVALID`. A time
+  domain appears in the plan as a derived resource with its timezone
+  pinned as a schedule's is (the derived value `calendar`, below "Schedules"):
+  a zone data change that moves an offset in the pinned period is an
+  `update` of the domain and a new revision at apply.
+- A dynamic domain takes no `keys`: its membership is operational state,
+  like a schedule's position. No plan reads, compares or changes it, so
+  adding or retiring a key never shows as a change or as drift, and never
+  makes a plan stale.
+- A domain keeps its kind: declaring an applied domain with another kind is
+  refused with `PARTITION_DOMAIN_CONFLICT`; give the new domain another
+  name.
+- Changing a static domain's `keys` is an `update` that lists the keys it
+  adds and retires, and a new revision at apply. A run keeps reading the
+  revision it was submitted at, so a retired key stays a member of the
+  earlier revisions.
+- Removing a domain from the project warns with `PARTITION_DOMAIN_MISSING`
+  (the default) or, with `partitions.on-missing: retire`, retires it
+  (`retire` in the plan, with the number of open runs that select it). A
+  retired domain keeps its revisions and members; declaring it again
+  reactivates it. A domain another project applied is refused with
+  `RESOURCE_OWNED_ELSEWHERE` unless the plan is made with
+  `--take-ownership`; one registered without a project is adopted.
+
+`rflow partitions list|show --target T` read the applied domains, and
+`rflow partitions add|retire` change a dynamic domain's keys; see "Declare
+partition domains" in [Lay out a project](../runbooks/projects.md).
 
 ## Task values
 

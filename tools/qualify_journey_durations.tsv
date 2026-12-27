@@ -512,6 +512,7 @@ tools-tests/test_initialization_seal_phases.py	0.754
 tools-tests/test_acceptance_bindings.py	0.739
 tools-tests/test_local_deployment.py	0.726
 tools-tests/test_project_schedules.py	2.600
+tools-tests/test_project_partitions.py	2.000
 tools-tests/test_project_sensors.py	12.000
 tools-tests/test_project_recovery.py	12.000
 tools-tests/test_project_triggers.py	12.000
@@ -702,6 +703,8 @@ run_applied	30.000
 postgres-run_applied	35.000
 project_schedules	30.000
 postgres-project_schedules	35.000
+project_partitions	25.000
+postgres-project_partitions	30.000
 engine_sensor	60.000
 postgres-engine_sensor	75.000
 engine_recovery_evaluator	10.075

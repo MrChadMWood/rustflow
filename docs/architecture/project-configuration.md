@@ -1545,3 +1545,85 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | AU08-5 ended automations | Engine conformance on every store: a live backfill keeps every request and those of the earlier backfills it reads as reprocess sources (backfill_source); a cancelled or retired automation loses its requests, members and finally its row once its runs are gone |
 | AU08-6 guarded records | Engine conformance on every store: the step never attempts a delete the schema's guards refuse (pending request, request with a run, a live automation's latest evaluation or members), a rehearsal writes nothing, and explain gives each request's reason |
 | AU08-7 automation lineage installed | From the installed wheel on SQLite and PostgreSQL: a schedule's missed ticks run as AUTOMATION:KEY with their context read in the body; the DAG run's START and terminal lineage events carry nominalTime and rflow_trigger, valid against their pinned schemas, and task events neither; the catalog lists the automation and each run's schedule trigger; each history manifest carries its context; retention.automation removes exactly the requests of the runs retention.runs removed, and a spent tick is refused with RUN_EXPIRED, nothing written |
+
+## PT-05 partition domains as project resources (R32-M4-01)
+
+Design: `evidence/development/r32-partitions-design/REPORT.md` sections
+2.1, 3, 5.3 and 5.4. PT-05 makes partition domains project resources on
+the format 217 rows (no format change beyond one read,
+`Tx::load_partition_max_ordinal`): `rflow project plan` and `apply`
+create, update, retire, reactivate and adopt `partition_domain` rows,
+`Engine::change_membership` adds and retires a dynamic domain's keys, and
+`rflow partitions list|show|add|retire` read and change them. The fields
+and rules are in [the project-file
+reference](../formats/project-file.md#partition-domains).
+
+Desired state. `rflow._project` resolves `partitions.NAME` (`kind`
+`dynamic` or `static`, a static domain's `keys`) and
+`partitions.on-missing` (`warn` by default, `retire`; `--prune` makes it
+`retire`), and the frame of `flow-local project plan` carries
+`partitions: {on_missing, domains: [{name, values, calendar}]}`. Time and
+multi domains come from code with their assets; until the SDK declares
+them (PT-06) the engine accepts them in the desired state, so a time
+domain's `calendar` is the schedule calendar source (zone, TZif bytes,
+horizon).
+
+Definition. `flow_engine::partition_domains` keeps a domain's definition
+as the canonical JSON object of its effective values by path (`kind`;
+`keys`; `grain`, `timezone`, `offset_s`, `week-start`, `day` and the
+derived `calendar`; `dimensions`), in `partition_domain.document` and each
+`partition_domain_revision`, with the values digest as `digest`. Plan
+parses it into `flow_core::slices::Domain` to validate it
+(`PARTITION_DOMAIN_INVALID`); a time domain's `calendar` is pinned by the
+schedule code (`automation::pin_calendar`), so a zone data change that moves
+an offset in the horizon is an `update` and a new revision, and a host
+without the zone's data keeps the stored pin of the same zone and horizon
+(else `PARTITION_DOMAIN_TIMEZONE`).
+
+| Stored row | Desired | Action |
+| --- | --- | --- |
+| none | declared | `create` |
+| same digest, owned, `active` | declared | none |
+| digest differs | declared | `update`; a static domain's carries `keys: {added, retired}` |
+| owned by another project | declared | refused `RESOURCE_OWNED_ELSEWHERE`; `adopt` with `--take-ownership` |
+| `direct` | declared | `adopt` |
+| `retired` | declared | `reactivate` |
+| another kind | declared | refused `PARTITION_DOMAIN_CONFLICT` |
+| owned, `active` | missing, `on-missing: warn` | none, warning `PARTITION_DOMAIN_MISSING` |
+| owned, `active` | missing, `on-missing: retire` | `retire` with `open_runs` |
+
+There is no `drifted`: no operator command changes a definition, and
+membership is operational state like a cursor. The plan base covers each
+domain's name, kind, state, digest and owner but not its revision, so a
+membership change between plan and apply never stales a plan. Apply writes
+the domain rows last, in name order, after every other row, because the
+domain row is lock 10 (the leaf): `create` writes revision 1 and its
+revision row, and a static domain's keys as members of revision 1 (ordinal =
+position, source `project`); a definition change writes the next revision
+and its revision row, and for a static domain retires every live member
+whose key is gone or moved and adds every new or moved key; `retire` only
+sets `retired`.
+
+Membership. `Engine::change_membership(domain, add, retire, source)` takes
+the deployment row, then the domain row (lock 10), in one transaction, for
+a dynamic domain only (`PARTITION_MEMBERSHIP_FIXED` for static, time and
+multi; `PARTITION_DOMAIN_RETIRED`; `PARTITION_DOMAIN_UNKNOWN`). At most
+`MAX_MEMBERSHIP_KEYS` (1000) keys per change, each in the key charset and
+named once (`PARTITION_KEY_INVALID`). A key already as asked is unchanged;
+anything else is one new revision R+1 for the whole change: a new key gets
+the next ordinal, a retired one is reintroduced as a new member row with
+its first ordinal, and a live one retired gets `retired_revision` R+1; a
+never-added key retired is `PARTITION_KEY_UNKNOWN`. Members at revision R
+are the rows added at or before R and not retired by R, so a run pinned to
+R (`run_partition.revision`) keeps its keys (S10). The in-transaction
+`membership_mutations` is the shared step completions and sensors (PT-04b,
+PT-08c) call under the same lock.
+
+Commands. `rflow partitions list` (domains), `list --domain D | --asset K
+[--revision N] [--after KEY] [--limit N]` (keys at a revision, by ordinal;
+a time domain lists its partitions closed at the database time),
+`show DOMAIN [--revision N]` (row, definition at that revision, first keys),
+`add DOMAIN KEY...` and `retire DOMAIN KEY... --reason TEXT`, each with
+`--backend | --profile | --target` and JSON output (delegated to
+`flow-local partitions`). The retire reason is echoed in the answer; format
+217 has no column for it, so it is not stored.

@@ -1143,6 +1143,11 @@ pub trait Tx {
     /// `retired_revision`, else its `added_revision`), for restore.
     fn load_partition_member_revision(&mut self, domain: &str) -> StoreResult<Option<i64>>;
 
+    /// The highest ordinal any member row of `domain` has, live or retired:
+    /// a new key takes the next one. Under the domain lock (10) it is
+    /// stable for the transaction.
+    fn load_partition_max_ordinal(&mut self, domain: &str) -> StoreResult<Option<i64>>;
+
     fn load_asset_partition(
         &mut self,
         asset: &str,

@@ -67,6 +67,7 @@ fn desired(project: &str, flows: Vec<DesiredFlow>, policy: PolicySpec) -> Desire
         take_ownership: false,
         automations: Vec::new(),
         automation_on_missing: crate::project::OnMissing::Retire,
+        partitions: Default::default(),
     }
 }
 

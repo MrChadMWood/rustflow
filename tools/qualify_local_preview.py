@@ -735,6 +735,13 @@ _JOURNEY_GROUPS = (
             # and `rflow schedules list` and `show`.
             journey("project_schedules"),
             postgres("project_schedules"),
+            # Partition domains as project resources (PT-05) on SQLite and
+            # socket-only PostgreSQL: create, static key changes as new
+            # revisions, dynamic keys added, retired and reintroduced at
+            # pinned revisions, retire, reactivate, adopt and
+            # `rflow partitions list`, `show`, `add` and `retire`.
+            journey("project_partitions"),
+            postgres("project_partitions"),
             # Backfill campaigns (AU-07) on SQLite and socket-only
             # PostgreSQL: a pinned revision, a large range resumed after a
             # killed worker without member rows, pause, cancel, a sequential

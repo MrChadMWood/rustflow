@@ -483,6 +483,7 @@ fn desired(automations: Vec<DesiredAutomation>) -> Desired {
         take_ownership: false,
         automations,
         automation_on_missing: OnMissing::Retire,
+        partitions: Default::default(),
     }
 }
 

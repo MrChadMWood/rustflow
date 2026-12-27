@@ -100,6 +100,7 @@ fn apply_resources<S: Store>(
         take_ownership: false,
         automations: Vec::new(),
         automation_on_missing: crate::project::OnMissing::Retire,
+        partitions: Default::default(),
     };
     let plan = e.plan_project(&desired).unwrap();
     e.apply_project(&plan.document, Some("ci"), None).unwrap();

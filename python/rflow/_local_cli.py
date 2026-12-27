@@ -57,6 +57,8 @@ DELEGATED = (
      "create, list, show, pause, resume, cancel or repair backfill campaigns"),
     (("sensors",), "_local_deployment",
      "list, show, pause, resume, reset or dry-run the sensors a project applied"),
+    (("partitions",), "_local_deployment",
+     "list or show partition domains, or add and retire dynamic keys"),
     (("recovery",), "native",
      "inspect and resolve protected recovery holds, or dry-run a recovery evaluator"),
 )

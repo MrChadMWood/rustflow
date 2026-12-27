@@ -1,0 +1,310 @@
+"""Partition domains as project resources (PT-05), from an exact installed wheel.
+
+    python3 -B tests/installed/project_partitions.py WHEEL [--postgres]
+
+A fresh venv installs only the wheel. The journey writes a project with the
+flow ``orders`` and the ``partitions:`` domains ``customers`` (dynamic) and
+``regions`` (static ``us``, ``eu``), whose target ``shared`` is a SQLite
+deployment or (``--postgres``) a disposable socket-only PostgreSQL 16.4
+deployment. Through the installed ``rflow``:
+
+1. (PT05-1) ``rflow project plan`` creates both domains and ``rflow project
+   apply`` applies them: ``rflow partitions list`` reports both ``active`` at
+   revision 1, owned by the project, ``show regions`` lists its keys in
+   order, an unknown domain is ``PARTITION_DOMAIN_UNKNOWN``, and planning
+   again changes nothing;
+2. (PT05-2, S10) ``rflow partitions add customers`` adds keys as one new
+   revision and repeating it writes nothing; ``retire --reason`` retires a
+   key and ``add`` reintroduces it; ``list --domain customers --revision N``
+   reads each revision as it was, ``--after KEY`` pages; membership never
+   makes a plan change; a static domain's keys are
+   ``PARTITION_MEMBERSHIP_FIXED``, a never-added key ``PARTITION_KEY_UNKNOWN``
+   and ``retire`` without ``--reason`` a usage error;
+3. (PT05-3) a changed static key list makes ``rflow run --target shared
+   orders`` refuse with ``PROJECT_NOT_APPLIED`` naming ``update
+   partition_domain regions``; the plan lists the keys it adds and retires,
+   the apply makes revision 2, and revision 1 still lists its keys;
+4. (PT05-4) removing ``customers`` warns ``PARTITION_DOMAIN_MISSING``; with
+   ``partitions.on-missing: retire`` the plan retires it and the apply makes
+   it ``retired`` with its members kept, ``add`` is then
+   ``PARTITION_DOMAIN_RETIRED``, and declaring it again plans
+   ``reactivate``;
+5. (PT05-5) ``kind: time`` in the file is ``PARTITION_DOMAIN_INVALID``, a
+   changed kind ``PARTITION_DOMAIN_CONFLICT``, and a second project that
+   declares ``regions`` is refused with ``RESOURCE_OWNED_ELSEWHERE`` until
+   ``--take-ownership`` plans ``adopt``.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from contextlib import nullcontext
+from pathlib import Path
+from urllib.parse import quote
+
+from local_preview import ROOT, require
+from postgres_preview import Journey
+
+SCHEMA = "rf_partitions"
+DATABASE = "partitions"
+PROJECT = """\
+version: 1
+name: {name}
+default-target: shared
+targets:
+  shared:
+    backend: {backend}
+{extra}"""
+FLOW = """\
+from rflow.local import task
+
+
+@task
+def step():
+    return 1
+"""
+CUSTOMERS = "  customers: {kind: dynamic}\n"
+
+
+def regions(*keys):
+    return f"  regions: {{kind: static, keys: [{', '.join(keys)}]}}\n"
+
+
+class Case:
+    def __init__(self, journey, postgres):
+        self.journey, self.postgres = journey, postgres
+        self.root = journey.root / "partitions"
+        self.project = self.root / "project"
+        (self.project / "flows").mkdir(parents=True)
+        (self.project / "flows" / "orders.py").write_text(FLOW)
+        if postgres:
+            journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
+            url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{DATABASE}"
+            self.backend = f"{{postgres: {{url: {json.dumps(url)}, schema: {SCHEMA}}}}}"
+        else:
+            self.database = self.root / "deployment.db"
+            self.backend = f"{{sqlite: {json.dumps(str(self.database))}}}"
+
+    def write(self, domains, project=None, name="sales"):
+        body = f"partitions:\n{domains}" if domains else ""
+        (project or self.project).joinpath("rflow_project.yml").write_text(
+            PROJECT.format(name=name, backend=self.backend, extra=body))
+
+    def command(self, label, *args, code=0, error=None, cwd=None):
+        return self.journey.command(label, [self.journey.flow, *args],
+                                    cwd=cwd or self.project, code=code, error=error,
+                                    timeout=300)
+
+    def plan(self, label, *flags, code=0, error=None, cwd=None):
+        out = self.root / "plan.json"
+        out.unlink(missing_ok=True)
+        self.command(label, "project", "plan", "--out", out, "--json", *flags, code=code,
+                     error=error, cwd=cwd)
+        return json.loads(out.read_text()) if code == 0 else None
+
+    def apply(self, label, *flags, cwd=None):
+        plan = self.plan(f"{label}: plan", *flags, cwd=cwd)
+        self.command(f"{label}: apply", "project", "apply", self.root / "plan.json", "--json",
+                     cwd=cwd)
+        return plan
+
+    def partitions(self, *args, code=0, error=None):
+        stdout = self.command(f"partitions {' '.join(args)}", "partitions", *args, "--target",
+                              "shared", code=code, error=error)
+        return json.loads(stdout) if code == 0 else None
+
+    def keys(self, *args):
+        return [entry["key"] for entry in self.partitions("list", *args)["keys"]]
+
+    def refused(self, label, *args, error):
+        before = self.dump()
+        result = subprocess.run(
+            [self.journey.flow, "run", "--target", "shared", *args], cwd=self.project,
+            env=self.journey.env, capture_output=True, timeout=300, check=False)
+        stderr = result.stderr.decode("utf-8", errors="replace")
+        require(result.returncode == 2 and error in stderr,
+                f"{label}: expected exit 2 with {error}, got {result.returncode}: {stderr}")
+        require(self.dump() == before, f"{label}: a refused run wrote rows")
+        return stderr
+
+    def dump(self):
+        if self.postgres:
+            return self.journey.command("pg_dump", [
+                *self.journey.docker, "exec", self.journey.name, "pg_dump", "-h",
+                "/run/rustflow", "-U", "postgres", "-d", DATABASE, "--data-only", "--schema",
+                SCHEMA, "--no-owner"])
+        connection = sqlite3.connect(self.database)
+        try:
+            return "\n".join(connection.iterdump())
+        finally:
+            connection.close()
+
+
+def action(plan, name):
+    found = [a for a in plan["actions"]
+             if a["kind"] == "partition_domain" and a["name"] == name]
+    require(len(found) == 1, f"no single action for partition domain {name}: {plan['actions']}")
+    return found[0]
+
+
+def created(case):
+    # 1. Planned, applied, listed and shown.
+    case.write(CUSTOMERS + regions("us", "eu"))
+    case.command("deploy init", "deploy", "init", "--target", "shared")
+    plan = case.apply("first apply")
+    for name in ("customers", "regions"):
+        require(action(plan, name)["action"] == "create", f"{name}: {plan['actions']}")
+    listed = case.partitions("list")["domains"]
+    require([(d["name"], d["kind"], d["state"], d["revision"], d["managed_by"]) for d in listed]
+            == [("customers", "dynamic", "active", 1, "project:sales"),
+                ("regions", "static", "active", 1, "project:sales")], f"list: {listed}")
+    shown = case.partitions("show", "regions")
+    require([(k["key"], k["ordinal"], k["source"]) for k in shown["keys"]]
+            == [("us", 0, "project"), ("eu", 1, "project")], f"show: {shown}")
+    require(shown["definition"]["values"] == {"keys": ["us", "eu"], "kind": "static"},
+            f"definition: {shown['definition']}")
+    case.partitions("show", "absent", code=2, error="PARTITION_DOMAIN_UNKNOWN")
+    require(case.plan("plan again")["changes"] == 0, "a second plan changed something")
+
+
+def membership(case):
+    # 2. Add, replay, retire, reintroduce; pinned revisions read as they were.
+    added = case.partitions("add", "customers", "acme", "beta")
+    require(added["changed"] and added["added"] == ["acme", "beta"]
+            and added["domain"]["revision"] == 2, f"add: {added}")
+    again = case.partitions("add", "customers", "acme", "beta")
+    require(not again["changed"] and again["unchanged"] == ["acme", "beta"]
+            and again["domain"]["revision"] == 2, f"replay: {again}")
+    retired = case.partitions("retire", "customers", "beta", "--reason", "churned")
+    require(retired["retired"] == ["beta"] and retired["reason"] == "churned"
+            and retired["domain"]["revision"] == 3, f"retire: {retired}")
+    back = case.partitions("add", "customers", "beta", "gamma")
+    require(back["reintroduced"] == ["beta"] and back["added"] == ["gamma"]
+            and back["domain"]["revision"] == 4, f"reintroduce: {back}")
+    for revision, expected in ((2, ["acme", "beta"]), (3, ["acme"]),
+                               (4, ["acme", "beta", "gamma"])):
+        got = case.keys("--domain", "customers", "--revision", str(revision))
+        require(got == expected, f"revision {revision}: {got}")
+    page = case.partitions("list", "--domain", "customers", "--after", "acme", "--limit", "1")
+    require([k["key"] for k in page["keys"]] == ["beta"] and page["next_after"] == "beta",
+            f"page: {page}")
+    require(case.plan("plan after membership changes")["changes"] == 0,
+            "membership showed as a change")
+    case.partitions("add", "regions", "apac", code=2, error="PARTITION_MEMBERSHIP_FIXED")
+    case.partitions("retire", "customers", "never", "--reason", "x", code=2,
+                    error="PARTITION_KEY_UNKNOWN")
+    case.partitions("retire", "customers", "acme", code=2)
+    require(case.partitions("show", "customers")["domain"]["revision"] == 4,
+            "a refused change wrote a revision")
+
+
+def definition(case):
+    # 3. A static key change is an update; apply makes a new revision.
+    case.write(CUSTOMERS + regions("eu", "apac"))
+    stderr = case.refused("run after a key change", "orders", error="PROJECT_NOT_APPLIED")
+    require("update partition_domain regions" in stderr, f"key change: {stderr}")
+    plan = case.apply("key change")
+    entry = action(plan, "regions")
+    require(entry["action"] == "update"
+            and entry["keys"] == {"added": ["apac"], "retired": ["us"]}, f"update: {entry}")
+    shown = case.partitions("show", "regions")
+    require(shown["domain"]["revision"] == 2
+            and [k["key"] for k in shown["keys"]] == ["eu", "apac"], f"revision 2: {shown}")
+    require(case.keys("--domain", "regions", "--revision", "1") == ["us", "eu"],
+            "revision 1 lost its keys")
+
+
+def removal(case):
+    # 4. Warn by default; retire on request; declaring again reactivates.
+    case.write(regions("eu", "apac"))
+    plan = case.plan("plan without customers")
+    require([w["code"] for w in plan["warnings"]] == ["PARTITION_DOMAIN_MISSING"]
+            and plan["changes"] == 0, f"warn: {plan}")
+    case.write("  on-missing: retire\n" + regions("eu", "apac"))
+    plan = case.apply("retire customers")
+    entry = action(plan, "customers")
+    require(entry["action"] == "retire" and entry["open_runs"] == 0, f"retire: {entry}")
+    shown = case.partitions("show", "customers")
+    require(shown["domain"]["state"] == "retired"
+            and [k["key"] for k in shown["keys"]] == ["acme", "beta", "gamma"],
+            f"retired: {shown}")
+    case.partitions("add", "customers", "delta", code=2, error="PARTITION_DOMAIN_RETIRED")
+    case.write(CUSTOMERS + regions("eu", "apac"))
+    plan = case.apply("reactivate")
+    require(action(plan, "customers")["action"] == "reactivate", f"reactivate: {plan}")
+    require(case.partitions("show", "customers")["domain"]["state"] == "active",
+            "customers was not reactivated")
+
+
+def refusals(case):
+    # 5. Kinds are checked and owners kept.
+    case.write(CUSTOMERS + regions("eu", "apac") + "  hourly: {kind: time}\n")
+    case.plan("plan with a time domain", code=2, error="PARTITION_DOMAIN_INVALID")
+    case.write("  customers: {kind: static, keys: [a]}\n" + regions("eu", "apac"))
+    case.plan("plan changing a kind", code=2, error="PARTITION_DOMAIN_CONFLICT")
+    case.write(CUSTOMERS + regions("eu", "apac"))
+    other = case.root / "other"
+    (other / "flows").mkdir(parents=True)
+    (other / "flows" / "orders.py").write_text(FLOW)
+    case.write(regions("eu", "apac"), project=other, name="billing")
+    case.plan("plan of another project", code=2, error="RESOURCE_OWNED_ELSEWHERE", cwd=other)
+    plan = case.apply("adopt", "--take-ownership", cwd=other)
+    entry = action(plan, "regions")
+    require(entry["action"] == "adopt" and entry["managed_by"] == "project:sales",
+            f"adopt: {entry}")
+    shown = case.partitions("show", "regions")
+    require(shown["domain"]["managed_by"] == "project:billing"
+            and shown["domain"]["revision"] == 2, f"adopted: {shown}")
+
+
+def run(journey, postgres):
+    case = Case(journey, postgres)
+    created(case)
+    membership(case)
+    definition(case)
+    removal(case)
+    refusals(case)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument("--postgres", action="store_true",
+                        help="use the socket-only PostgreSQL fixture")
+    parser.add_argument("--image", default="postgres:16.4",
+                        help="cached image for the PostgreSQL fixture")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    backend = "PostgreSQL" if args.postgres else "SQLite"
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-partitions-") as temp:
+            root = Path(temp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            docker = shutil.which("docker") if args.postgres else None
+            if args.postgres:
+                require(docker is not None, "the PostgreSQL fixture needs Docker")
+                require(len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
+                        "set TMPDIR to a shorter path for Unix sockets")
+            journey = Journey(root, docker)
+            journey.install(wheel)
+            with journey.server(args.image) if args.postgres else nullcontext():
+                run(journey, args.postgres)
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
+            subprocess.TimeoutExpired) as error:
+        print(f"FAIL installed project partitions ({backend}): {error}", file=sys.stderr)
+        return 1
+    print(f"PASS installed project partitions ({backend}): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

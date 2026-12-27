@@ -43,10 +43,15 @@ use serde_json::{Map, Value as Json, json};
 use std::collections::BTreeMap;
 
 mod automation;
+mod partitions;
 pub use automation::{
     AUTOMATION_CONFLICT, AUTOMATION_CRON, AUTOMATION_PROTECTED, AUTOMATION_START,
     AUTOMATION_TARGET_MISSING, AUTOMATION_TIMEZONE, CalendarSource, DesiredAutomation, checked,
     pin_calendar, preview, start_ms,
+};
+pub use partitions::{
+    ACTION_KIND as PARTITION_DOMAIN_ACTION, DesiredDomain, DesiredPartitions,
+    PARTITION_DOMAIN_CONFLICT, PARTITION_DOMAIN_INVALID, PARTITION_DOMAIN_TIMEZONE,
 };
 
 /// The plan document schema.
@@ -146,6 +151,9 @@ pub struct Desired {
     /// Adopt flows and resources another project applied instead of
     /// refusing them (`--take-ownership`).
     pub take_ownership: bool,
+    /// Partition domains (PT-05): the `partitions:` section and the time
+    /// domains derived from code.
+    pub partitions: DesiredPartitions,
 }
 
 /// A computed plan.
@@ -477,6 +485,7 @@ fn state_digest(
     state: &ProjectState,
     policy: Option<&PolicyHead>,
     automations: &[AutomationRow],
+    domains: &[flow_store_api::partitions::PartitionDomainRow],
 ) -> String {
     let flows: Vec<Json> = state
         .flows
@@ -500,6 +509,7 @@ fn state_digest(
         "flows": flows,
         "resources": resources,
         "automations": automation::digest_entries(automations),
+        "partition_domains": partitions::digest_entries(domains),
         "policy": policy.map(|head| head.policy.revision.clone()),
         "project": state.head.as_ref().map(|head| head.generation),
     });
@@ -512,13 +522,14 @@ fn base(
     state: &ProjectState,
     policy: Option<&PolicyHead>,
     automations: &[AutomationRow],
+    domains: &[flow_store_api::partitions::PartitionDomainRow],
 ) -> (Json, Json) {
     (
         json!(deployment.incarnation),
         json!({
             "project_generation": state.head.as_ref().map_or(0, |head| head.generation),
             "policy_generation": policy.map_or(0, |head| head.policy.generation),
-            "state_digest": state_digest(state, policy, automations),
+            "state_digest": state_digest(state, policy, automations, domains),
         }),
     )
 }
@@ -572,8 +583,9 @@ impl<S: Store> Engine<S> {
         let state = tx.load_project()?;
         let policy = tx.load_policy()?;
         let automations = automation::load_all(&mut tx)?;
+        let domains = partitions::load_all(&mut tx)?;
         Ok(ProjectStatus {
-            state_digest: state_digest(&state, policy.as_ref(), &automations),
+            state_digest: state_digest(&state, policy.as_ref(), &automations, &domains),
             policy_generation: policy.map_or(0, |head| head.policy.generation),
             deployment,
             state,
@@ -595,6 +607,7 @@ impl<S: Store> Engine<S> {
         let state = tx.load_project()?;
         let policy_head = tx.load_policy()?;
         let automations = automation::load_all(&mut tx)?;
+        let domains = partitions::load_all(&mut tx)?;
         let mut planned = Vec::new();
         let mut documents = Map::new();
         let mut warnings = desired.warnings.clone();
@@ -820,6 +833,14 @@ impl<S: Store> Engine<S> {
             &mut planned,
             &mut warnings,
         )?;
+        partitions::plan(
+            &mut tx,
+            desired,
+            &owner,
+            &domains,
+            &mut planned,
+            &mut warnings,
+        )?;
         for row in &state.resources {
             if row.managed_by == owner
                 && !planned
@@ -846,7 +867,13 @@ impl<S: Store> Engine<S> {
             )
             .as_bytes(),
         );
-        let (incarnation, base) = base(&deployment, &state, policy_head.as_ref(), &automations);
+        let (incarnation, base) = base(
+            &deployment,
+            &state,
+            policy_head.as_ref(),
+            &automations,
+            &domains,
+        );
         let changes = planned
             .iter()
             .filter(|entry| entry.action() != "none")
@@ -910,7 +937,14 @@ impl<S: Store> Engine<S> {
         let state = tx.load_project()?;
         let policy_head = tx.load_policy()?;
         let automations = automation::load_all(&mut tx)?;
-        let (incarnation, base) = base(&deployment, &state, policy_head.as_ref(), &automations);
+        let domains = partitions::load_all(&mut tx)?;
+        let (incarnation, base) = base(
+            &deployment,
+            &state,
+            policy_head.as_ref(),
+            &automations,
+            &domains,
+        );
         if incarnation != parsed.incarnation || base != parsed.base {
             return Err(refusal(
                 "PROJECT_PLAN_STALE",
@@ -923,11 +957,17 @@ impl<S: Store> Engine<S> {
             .map_or(0, |head| head.policy.generation);
         let mut mutations = Vec::new();
         let mut changes = 0;
+        // Domain rows are lock 10: taken last, by name, after the loop.
+        let mut domain_actions = Vec::new();
         for action in &parsed.actions {
             if action.action == "none" {
                 continue;
             }
             changes += 1;
+            if action.kind == partitions::ACTION_KIND {
+                domain_actions.push(action);
+                continue;
+            }
             let digest = values_digest(&action.values);
             let document = values_document(&action.values);
             if action.kind == "flow" && action.action == "retire" {
@@ -961,7 +1001,7 @@ impl<S: Store> Engine<S> {
             if action.action == "retire" {
                 return Err(refusal(
                     "PROJECT_PLAN_DIGEST",
-                    "only a flow or an automation is retired",
+                    "only a flow, an automation or a partition domain is retired",
                 ));
             }
             if action.kind == "flow" {
@@ -1039,6 +1079,13 @@ impl<S: Store> Engine<S> {
                 },
             });
         }
+        mutations.extend(partitions::apply(
+            &mut tx,
+            &mut domain_actions,
+            &owner,
+            generation,
+            now_ms,
+        )?);
         mutations.push(Mutation::InsertProjectRevision(ProjectRevisionRow {
             generation,
             project: parsed.project.clone(),

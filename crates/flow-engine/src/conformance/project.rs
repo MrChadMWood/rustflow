@@ -66,6 +66,7 @@ fn desired(project: &str, keep_for: &str) -> Desired {
         take_ownership: false,
         automations: Vec::new(),
         automation_on_missing: crate::project::OnMissing::Retire,
+        partitions: Default::default(),
     }
 }
 

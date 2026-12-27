@@ -92,3 +92,4 @@ The `rflow` command is installed with the `rflow` package. Each command page sho
 | [`rflow triggers`](deploy.md) | list, show, pause or resume the triggers a project applied |
 | [`rflow backfills`](deploy.md) | create, list, show, pause, resume, cancel or repair backfill campaigns |
 | [`rflow sensors`](deploy.md) | list, show, pause, resume, reset or dry-run the sensors a project applied |
+| [`rflow partitions`](deploy.md) | list or show partition domains, or add and retire dynamic keys |
