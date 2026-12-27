@@ -902,7 +902,13 @@ def objects(codec):
             store.invoke("untrusted run", store.args("run", *cas, "--workers", "2"), expect=2)
         run = store.args("run", *cas, "--workers", "2", *trust)
         report = store.invoke("run", run, expect=0)
-        require(values(report) == {"summary": 6}, f"objects: {values(report)}")
+        # A small inline value of the built-in JSON codec is shown as itself;
+        # a pickle value is never decoded by a report.
+        expected = {"summary": 6}
+        if codec == "json":
+            expected.update(produce={"rows": [1, 2, 3], "label": "exact"},
+                            consume={"total": 6, "label": "exact"})
+        require(values(report) == expected, f"objects: {values(report)}")
         require(len({output_contract(report, name) for name in ("produce", "consume")}) == 1
                 and output_contract(report, "produce") != output_contract(report, "summary"),
                 "object codec")
