@@ -172,6 +172,8 @@ mod reconciliation;
 mod repeat;
 mod retention_gap;
 mod submission;
+#[cfg(all(test, target_os = "linux"))]
+mod test_clock;
 pub use retention_gap::{PendingCapturePage, RetentionDecision, RetentionGap};
 #[cfg(target_os = "linux")]
 pub mod mapped_admission;
