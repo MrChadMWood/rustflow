@@ -1,6 +1,6 @@
 """`rflow deploy`, `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`,
 `rflow domains`, `rflow maintenance`, `rflow schedules`, `rflow triggers`,
-`rflow backfills` and `rflow run --target`: shared deployments.
+`rflow backfills`, `rflow sensors` and `rflow run --target`: shared deployments.
 
 A backend profile names one deployment (a SQLite file, or one schema of a
 PostgreSQL database over a Unix socket or verified TLS). The native engine
@@ -95,6 +95,14 @@ _USAGE = """usage:
   rflow backfills pause|resume NAME (--backend NAME | --profile FILE | --target T)
   rflow backfills cancel NAME --reason TEXT [--runs] (--backend NAME | --profile FILE | --target T)
   rflow backfills repair NAME KEY (--backend NAME | --profile FILE | --target T)
+  rflow sensors list (--backend NAME | --profile FILE | --target T)
+                    [--after NAME] [--limit N]
+  rflow sensors show NAME (--backend NAME | --profile FILE | --target T)
+                    [--after KEY] [--limit N] [--evaluation N]
+  rflow sensors pause|resume NAME (--backend NAME | --profile FILE | --target T)
+  rflow sensors reset NAME (--cursor JSON | --clear)
+                    (--backend NAME | --profile FILE | --target T)
+  rflow sensors evaluate NAME --dry-run [--target T | --cursor JSON]
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -190,6 +198,20 @@ commands:
   backfills cancel      end the campaign: pending members are recorded
                         cancelled; with --runs, running ones are cancelled
   backfills repair      re-run a failed member as a linked rerun of its run
+  sensors list          list the sensors (@sensor functions) an applied
+                        project declared: state, cursor and its revision,
+                        the evaluation in flight, next due time and last
+                        result (JSON)
+  sensors show          one sensor: a page of the run requests it made by
+                        key and its latest evaluations; --evaluation N shows
+                        one recorded evaluation
+  sensors pause|resume  stop or restart evaluating the sensor; its requests
+                        already made still run
+  sensors reset         set the sensor's cursor (--cursor JSON) or clear it
+                        (--clear); an evaluation in flight is superseded
+  sensors evaluate      --dry-run: run the sensor body once here on the
+                        cursor stored on --target (or --cursor JSON, or no
+                        cursor) and print the evaluation; writes nothing
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)
@@ -719,6 +741,87 @@ def _maintenance_run(argv):
             return 2
 
 
+_DRY_RUN = """\
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from rflow import _engine_worker
+from rflow.local import Evaluation
+import importlib
+module = importlib.import_module(sys.argv[2])
+function = getattr(module, sys.argv[3])
+cursor = json.loads(sys.argv[4])
+reply = _engine_worker._evaluate(function, {"cursor": cursor})
+print(json.dumps(reply, sort_keys=True))
+"""
+
+
+def _sensor_dry_run(argv):
+    """``rflow sensors evaluate NAME --dry-run``: run the sensor body once in
+    a child interpreter on the stored (or given) cursor; nothing is written."""
+    parser = argparse.ArgumentParser(prog="rflow sensors evaluate", add_help=False)
+    parser.add_argument("name")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--target")
+    parser.add_argument("--project")
+    parser.add_argument("--cursor")
+    parser.add_argument("--json", action="store_true")
+    try:
+        options = parser.parse_args(argv)
+    except SystemExit:
+        print(_USAGE, file=sys.stderr, end="")
+        return 2
+    if not options.dry_run or (options.target is not None and options.cursor is not None):
+        print("flow: sensors evaluate needs --dry-run, and at most one of --target and --cursor",
+              file=sys.stderr)
+        return 2
+    try:
+        root = _project.find_root(options.project if options.project is not None else os.getcwd())
+        document = _project.load(root, target=options.target)
+    except _project.ProjectError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    flow = next((f for f in document["flows"] if f["name"] == options.name), None)
+    if flow is None or flow["kind"] != "sensor":
+        print(f"flow: SENSOR_NOT_FOUND: no sensor {options.name} in the project", file=sys.stderr)
+        return 2
+    cursor = None
+    if options.cursor is not None:
+        try:
+            cursor = json.loads(options.cursor)
+        except ValueError:
+            print("flow: --cursor must be JSON", file=sys.stderr)
+            return 2
+    elif options.target is not None:
+        target = document["settings"]["targets"][options.target]
+        with tempfile.TemporaryDirectory(prefix="rflow-target-") as temp:
+            try:
+                backend, _fresh = _target_profile(target, root, temp)
+                shown = local._native((["sensors", "show", options.name, *backend], None),
+                                      capture=True, diagnostic=True)
+            except (OSError, ValueError, local.LocalCommandError) as exc:
+                print(f"flow: target {options.target}: {exc}", file=sys.stderr)
+                return 2
+        if shown.returncode != 0:
+            sys.stderr.write(shown.stderr.decode("utf-8", errors="replace"))
+            return _status(shown.returncode)
+        stored = json.loads(shown.stdout)["sensor"]["cursor"]
+        cursor = None if stored is None else json.loads(stored)
+    path = root / flow["file"]
+    result = subprocess.run(
+        [sys.executable, "-c", _DRY_RUN, str(path.parent), local._code_module(path.name),
+         flow["function"], json.dumps(cursor)],
+        cwd=root, capture_output=True, check=False,
+    )
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr.decode("utf-8", errors="replace"))
+        return 1
+    evaluation = json.loads(result.stdout)["evaluation"]
+    print(json.dumps({"version": 1, "sensor": options.name, "dry_run": True,
+                      "cursor_before": cursor, "evaluation": evaluation},
+                     indent=2, sort_keys=True))
+    return 0
+
+
 def _publish_policy(argv):
     if not argv or argv[0].startswith("-"):
         print(_USAGE, file=sys.stderr, end="")
@@ -758,6 +861,8 @@ def main(argv):
         return _publish_policy(argv[2:])
     if argv[:2] == ["maintenance", "run"]:
         return _maintenance_run(argv[2:])
+    if argv[:2] == ["sensors", "evaluate"]:
+        return _sensor_dry_run(argv[2:])
     try:
         argv, target, project = _split_target(argv)
     except ValueError as exc:

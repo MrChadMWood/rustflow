@@ -106,7 +106,7 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 156);
+    assert_eq!(all.len(), 163);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -160,10 +160,13 @@ fn due_automations_skip_a_row_another_evaluator_holds() {
     let mut one = open(&schema);
     let mut two = open(&schema);
     let mut held = one.begin(Intent::Write).unwrap();
-    assert_eq!(names(held.load_due_automations(1).unwrap()), ["first"]);
+    assert_eq!(
+        names(held.load_due_automations(AutomationKind::ALL, 1).unwrap()),
+        ["first"]
+    );
     let mut other = two.begin(Intent::Write).unwrap();
     assert_eq!(
-        names(other.load_due_automations(10).unwrap()),
+        names(other.load_due_automations(AutomationKind::ALL, 10).unwrap()),
         ["second", "third"]
     );
     drop(other);
@@ -171,7 +174,11 @@ fn due_automations_skip_a_row_another_evaluator_holds() {
     let mut reader = open(&schema);
     let mut snapshot = reader.begin(Intent::Read).unwrap();
     assert_eq!(
-        names(snapshot.load_due_automations(10).unwrap()),
+        names(
+            snapshot
+                .load_due_automations(AutomationKind::ALL, 10)
+                .unwrap()
+        ),
         ["first", "second", "third"]
     );
     drop(snapshot);
@@ -180,7 +187,7 @@ fn due_automations_skip_a_row_another_evaluator_holds() {
     assert!(targeted.load_automation("second").unwrap().is_some());
     let mut other = two.begin(Intent::Write).unwrap();
     assert_eq!(
-        names(other.load_due_automations(10).unwrap()),
+        names(other.load_due_automations(AutomationKind::ALL, 10).unwrap()),
         ["first", "third"]
     );
 }
@@ -427,6 +434,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         outputs: vec![Output::inline("return", &blob_digest(b"codec"), *b"null")],
         report: Vec::new(),
         checks: Vec::new(),
+        evaluation: None,
     }
 }
 

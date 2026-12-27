@@ -5,8 +5,8 @@
 //!   automations, each in its own short transaction under its row lock: a
 //!   second evaluator waits for the lock, finds the cursor advanced and
 //!   writes nothing. One `match` on the kind is the only shared line;
-//!   each kind has its module (`schedule`, `condition` and `backfill`
-//!   now; `sensor` beside them).
+//!   each kind has its module (`schedule`, `condition`, `backfill` and
+//!   `sensor`).
 //! - [`Engine::dispatch_requests`] submits up to `limit` pending requests
 //!   as runs `AUTOMATION:KEY` of their flow and marks them `dispatched`.
 //!   The derived run id makes a repeated or concurrent dispatch a replay.
@@ -19,6 +19,7 @@ pub mod admit;
 pub mod backfill;
 pub mod condition;
 pub mod schedule;
+pub mod sensor;
 
 use crate::*;
 
@@ -63,16 +64,14 @@ impl AutomationWork {
     }
 }
 
-/// Kinds the evaluator implements.
-fn evaluated(kind: AutomationKind) -> bool {
-    matches!(
-        kind,
-        AutomationKind::Schedule | AutomationKind::Condition | AutomationKind::Backfill
-    )
-}
-
-/// How far ahead the probe looks past automations of kinds not evaluated.
-const PROBE_PAGE: u32 = 16;
+/// Kinds the evaluator implements. The due query reads only these, so an
+/// automation of another kind never takes the place of a due one.
+const EVALUATED: &[AutomationKind] = &[
+    AutomationKind::Schedule,
+    AutomationKind::Condition,
+    AutomationKind::Backfill,
+    AutomationKind::Sensor,
+];
 
 /// How long a request left `pending` by a refusal waits.
 pub const DISPATCH_RETRY_MS: i64 = 10_000;
@@ -102,9 +101,8 @@ impl<S: Store> Engine<S> {
         let mut tx = self.store.begin(Intent::Read)?;
         let (_, now_ms) = tx.load_deployment()?;
         let due = tx
-            .load_due_automations(PROBE_PAGE)?
+            .load_due_automations(EVALUATED, 1)?
             .into_iter()
-            .filter(|row| evaluated(row.kind) && row.state == AutomationState::Active)
             .find_map(|row| row.due_at_ms);
         let pending = tx
             .load_pending_requests(1)?
@@ -123,13 +121,9 @@ impl<S: Store> Engine<S> {
         let candidates = {
             let mut tx = self.store.begin(Intent::Read)?;
             let (_, now_ms) = tx.load_deployment()?;
-            tx.load_due_automations(limit)?
+            tx.load_due_automations(EVALUATED, limit)?
                 .into_iter()
-                .filter(|row| {
-                    evaluated(row.kind)
-                        && row.state == AutomationState::Active
-                        && row.due_at_ms.is_some_and(|due| due <= now_ms)
-                })
+                .filter(|row| row.due_at_ms.is_some_and(|due| due <= now_ms))
                 .map(|row| row.name)
                 .collect::<Vec<_>>()
         };
@@ -171,7 +165,8 @@ impl<S: Store> Engine<S> {
             AutomationKind::Schedule => schedule::evaluate(&mut tx, &row, now_ms, items)?,
             AutomationKind::Condition => condition::evaluate(&mut tx, &row, now_ms, items)?,
             AutomationKind::Backfill => backfill::evaluate(&mut tx, &row, now_ms, items)?,
-            AutomationKind::Sensor | AutomationKind::Recovery => {
+            AutomationKind::Sensor => sensor::evaluate(&mut tx, &row, now_ms, items)?,
+            AutomationKind::Recovery => {
                 return Ok(None);
             }
         };
@@ -223,9 +218,11 @@ impl<S: Store> Engine<S> {
                             Mark::Skip(RequestReason::RunLimit)
                         }
                     }
-                    Some(project::FLOW_RETIRED | "FLOW_NOT_REGISTERED") => {
-                        Mark::Skip(RequestReason::FlowRetired)
-                    }
+                    // A flow that admits no run of this automation: retired,
+                    // never registered, or another automation's evaluator.
+                    Some(
+                        project::FLOW_RETIRED | "FLOW_NOT_REGISTERED" | sensor::FLOW_IS_EVALUATOR,
+                    ) => Mark::Skip(RequestReason::FlowRetired),
                     Some("RUN_EXPIRED") => Mark::Skip(RequestReason::RunExpired),
                     _ => Mark::Later,
                 },

@@ -45,6 +45,12 @@ It returns an ``AssetResult``, a dict whose keys are exactly the declared
 asset keys, or (one declared key) the asset's value itself; each value is
 encoded by the slot's codec. A succeeded reply carries the reported
 verdicts as ``"checks": {NAME: "pass" | "fail" | "error"}``.
+An evaluator task (a sensor's body, ``"evaluator": "sensor"``) has no
+outputs: it is called with the cursor of the run context (``"cursor"``)
+when it takes an argument, and returns an ``Evaluation`` (or ``None``, an
+empty one keeping the cursor). Its succeeded reply carries
+``"evaluation": {"requests": [{"flow", "key", "params"}], "cursor": JSON,
+"more": bool}``; the cursor is the one read when the body kept it.
 The reply's status is ``"succeeded"`` (every output file written),
 ``"failed"``, ``"retryable"``, ``"unavailable"``, ``"input_codec"`` (an input
 could not be decoded; the body did not start), ``"output_codec"`` (the
@@ -66,7 +72,8 @@ import types
 from . import _structure, _values, local
 from ._local_worker import _HEX_DIGITS, _REPORTED_FAILURE, main
 from .local import (
-    AssetResult, RetryTask, RunContext, _Defer, _decode, _identifier, _version_one,
+    AssetResult, Evaluation, RetryTask, RunContext, _Defer, _KEEP_CURSOR, _decode, _identifier,
+    _version_one,
 )
 
 # Hex in both directions stays far inside the 64 MiB frame. The engine
@@ -286,10 +293,35 @@ def _asset_values(value, assets, declared_checks):
     return values, {name: _VERDICTS[verdicts[name]] for name in sorted(verdicts)}
 
 
+def _evaluate(function, context):
+    """Run a sensor body with the cursor it reads and reply its evaluation."""
+    cursor = context.get("cursor")
+    code = function.__code__
+    takes = code.co_argcount + code.co_kwonlyargcount > 0 or code.co_flags & 0x04
+    value = function(cursor) if takes else function()
+    if value is None:
+        value = Evaluation()
+    if type(value) is not Evaluation:
+        raise TypeError("a sensor returns an Evaluation (or None)")
+    return {
+        "version": 1, "status": "succeeded",
+        "evaluation": {
+            "requests": [
+                {"flow": request.flow, "key": request.key, "params": request.params}
+                for request in value.requests
+            ],
+            "cursor": cursor if value.cursor is _KEEP_CURSOR else value.cursor,
+            "more": value.more,
+        },
+    }
+
+
 def _decode_request(raw):
     message = _decode(raw)
     keys = {"version", "code", "task", "inputs", "outputs", "dir", "trusted", "retry"}
-    optional = {"checkpoint", "checkpoint_hex", "bound", "function", "assets", "checks", "run"}
+    optional = {
+        "checkpoint", "checkpoint_hex", "bound", "function", "assets", "checks", "run", "evaluator",
+    }
     if not _version_one(message) or not keys <= message.keys() <= keys | optional:
         raise ValueError("invalid engine worker request")
     code = _code(message["code"])
@@ -299,6 +331,12 @@ def _decode_request(raw):
     trusted = message["trusted"]
     retry = message["retry"]
     resumable = message.get("checkpoint", False)
+    evaluator = message.get("evaluator")
+    if evaluator is not None and (
+        evaluator != "sensor" or message["outputs"] or message["inputs"] or resumable
+        or "assets" in message or "bound" in message or type(message.get("run")) is not dict
+    ):
+        raise ValueError("invalid engine worker evaluator")
     if (
         not _identifier(name)
         or not _identifier(function_name)
@@ -306,7 +344,7 @@ def _decode_request(raw):
         or type(directory) is not str or not directory.startswith("/")
         or type(message["inputs"]) is not dict
         or not all(map(_identifier, message["inputs"]))
-        or type(message["outputs"]) is not dict or not message["outputs"]
+        or type(message["outputs"]) is not dict or not (message["outputs"] or evaluator)
         or not all(map(_identifier, message["outputs"]))
         or type(trusted) is not bool
         or type(retry) is not bool
@@ -384,6 +422,8 @@ def _decode_request(raw):
             inputs["checkpoint"] = checkpoint
         # Module initialization and import errors are task failures.
         function = _task(_import(code), function_name)
+        if evaluator is not None:
+            return _evaluate(function, message["run"])
         try:
             value = function(**inputs)
         except RetryTask as exc:

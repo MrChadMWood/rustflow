@@ -156,6 +156,7 @@ fn envelope(
         )?],
         report: Vec::new(),
         checks: Vec::new(),
+        evaluation: None,
     })
 }
 

@@ -174,6 +174,7 @@ LATEST_JOURNEYS = {
         "engine_backfill", "postgres-engine_backfill",
         "engine_backfill_hold", "postgres-engine_backfill_hold",
     ),
+    "sensors": ("engine_sensor", "postgres-engine_sensor"),
     "run retention": ("run_retention", "postgres-run_retention"),
     "value retention and orphan sweep": ("value_expiry", "postgres-value_expiry"),
     "local cleanup": ("local_cleanup", "postgres-local_cleanup"),

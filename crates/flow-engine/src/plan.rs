@@ -9,7 +9,7 @@ use crate::retry::RetryPolicy;
 pub use crate::structure::{AssetBinding, AssetStructure, Structure, UsesOrigin};
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{LossPolicy, valid_digest, valid_key};
-use flow_store_api::{EdgeKind, ScopeKey, ScopeKind, TriggerRule};
+use flow_store_api::{AutomationKind, EdgeKind, ScopeKey, ScopeKind, TriggerRule};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -228,7 +228,42 @@ pub struct PlanSpec {
     /// a plan without assets keeps its revision.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assets: BTreeMap<String, crate::assets::TaskAssets>,
+    /// The evaluator mark: this plan is the one-task evaluator flow of an
+    /// automation of that kind, whose success carries an
+    /// [`crate::Evaluation`] instead of outputs. Only that automation
+    /// submits its runs (`FLOW_IS_EVALUATOR`). Absent for every other plan,
+    /// so a plan without it keeps its revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluator: Option<Evaluator>,
 }
+
+/// The kinds of evaluator plan. A sensor's body reads its cursor and
+/// returns requests and a new cursor; AU-11's recovery evaluators reuse
+/// the same evaluation path with their own kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Evaluator {
+    Sensor,
+}
+
+impl Evaluator {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sensor => "sensor",
+        }
+    }
+
+    /// The automation kind whose evaluations this evaluator computes.
+    pub const fn automation(self) -> AutomationKind {
+        match self {
+            Self::Sensor => AutomationKind::Sensor,
+        }
+    }
+}
+
+/// A plan marked as an evaluator must be one task, with no edges and no
+/// output slots: its result is the evaluation.
+pub const INVALID_EVALUATOR_PLAN: &str = "INVALID_EVALUATOR_PLAN";
 
 impl PlanSpec {
     pub fn new(tasks: Vec<TaskSpec>) -> Self {
@@ -239,6 +274,7 @@ impl PlanSpec {
             structure: Structure::default(),
             codecs: BTreeMap::new(),
             assets: BTreeMap::new(),
+            evaluator: None,
         }
     }
 
@@ -469,6 +505,23 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             "EMPTY_PLAN",
             None,
             "a plan needs at least one task",
+        ));
+    }
+    if let Some(evaluator) = plan.evaluator
+        && (plan.tasks.len() != 1
+            || plan
+                .tasks
+                .iter()
+                .any(|task| !task.after.is_empty() || !task.outputs.is_empty())
+            || !plan.assets.is_empty())
+    {
+        found.push(diagnostic(
+            INVALID_EVALUATOR_PLAN,
+            None,
+            format!(
+                "a {} evaluator plan is one task without edges, outputs or assets",
+                evaluator.as_str()
+            ),
         ));
     }
     if plan.tasks.len() > limits.max_plan_tasks {

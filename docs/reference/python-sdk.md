@@ -12,6 +12,7 @@ Workflows import from `rflow.local`, for example `from rflow.local import task`.
 - [Operate deployments](#operate-deployments)
 - [Recover](#recover)
 - [Errors](#errors)
+- [Other exported names](#other-exported-names)
 - [Other public definitions](#other-public-definitions)
 
 ## Author tasks
@@ -1373,6 +1374,67 @@ A native AssetWorkflow authoring refusal for the supplied YAML bytes.
 
 `diagnostic` is the decoded native refusal; its `error` object holds
 the stable `code`, which is also the exception message.
+
+## Other exported names
+
+| Name | Summary |
+| --- | --- |
+| [`Evaluation`](#evaluation) | What one sensor evaluation decided: the runs it requests and its new cursor. |
+| [`RunRequest`](#runrequest) | One run a sensor asks for: a run of flow `flow` keyed `key`. |
+| [`sensor`](#sensor) | Declare a sensor: a function that looks for new work and returns an `Evaluation` of `RunRequest` objects and a new cursor. |
+
+### Evaluation
+
+```python
+class Evaluation
+Evaluation(requests=(), *, cursor=..., more=False)
+```
+
+What one sensor evaluation decided: the runs it requests and its new
+cursor.
+
+`requests` is a list of `RunRequest` (at most 256). `cursor` is
+any JSON value of at most 3072 bytes (`None` clears it); omitted, the
+cursor the evaluation read is kept. `more=True` evaluates again at
+once instead of after `every`. The requests and cursor are recorded
+together, or not at all: if the cursor changed since the evaluation
+read it, nothing is recorded and the next evaluation reads the new one.
+
+### RunRequest
+
+```python
+class RunRequest
+RunRequest(flow, *, key, params=None)
+```
+
+One run a sensor asks for: a run of flow `flow` keyed `key`.
+
+`key` names the work (a file name, an object version): the same key
+is requested once, so a sensor that sees the same file twice makes one
+run, and the same key with other `params` is refused as a conflict.
+`params` is a JSON object the run reads as `run_context().params`.
+A key is 1 to 64 letters, digits, `_`, `.`, `:` or `-`; keys
+`eval-N` are the sensor's own.
+
+### sensor
+
+```python
+def sensor(function=None, *, every=None)
+```
+
+Declare a sensor: a function that looks for new work and returns an
+`Evaluation` of `RunRequest` objects and a new cursor.
+
+The function takes the sensor's cursor (`None` at first) as its one
+argument, or none, and runs on a worker of the deployment about every
+`every` (a literal duration of at least a minute, such as `"1m"`,
+`"5m"` or `"1h"`; default `"1m"`). It is registered as flow `FILE_FLOW.FUNCTION` and sensor of
+the same name when the project is applied, with no project-file entry
+(`sensors.settings.NAME` may override `every` or set `paused`).
+A lost attempt is evaluated again: a sensor body only reads and
+returns, the engine records what it returned. Returning `None` is an
+empty evaluation that keeps the cursor. Calling the function still
+runs the plain body.
 
 ## Other public definitions
 

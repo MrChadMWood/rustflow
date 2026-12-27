@@ -447,6 +447,7 @@ pub fn owns(args: &[OsString]) -> bool {
                 | "schedules"
                 | "triggers"
                 | "backfills"
+                | "sensors"
         )
     )
 }
@@ -521,6 +522,10 @@ struct Options {
     limit: Option<u32>,
     /// `triggers resume --catch-up latest|all|none`.
     trigger_catch_up: Option<String>,
+    /// `sensors reset --cursor JSON | --clear`, `sensors show --evaluation N`.
+    cursor: Option<Value>,
+    clear: bool,
+    evaluation: Option<i64>,
     positional: Option<String>,
     task: Option<String>,
     owner: Option<String>,
@@ -618,6 +623,10 @@ fn parse(
             options.override_project = true;
             continue;
         }
+        if flag == "--clear" {
+            options.clear = true;
+            continue;
+        }
         let value = args
             .next()
             .transpose()?
@@ -632,6 +641,17 @@ fn parse(
                 options.profile = Some(path);
             }
             "--backend" => options.backend = Some(key(value)?),
+            "--cursor" => {
+                options.cursor = Some(serde_json::from_str(&value).map_err(|_| Error::Usage)?);
+            }
+            "--evaluation" => {
+                options.evaluation = Some(
+                    i64::try_from(number(value)?)
+                        .ok()
+                        .filter(|n| *n >= 1)
+                        .ok_or(Error::Usage)?,
+                );
+            }
             "--run" => options.run = Some(key(value)?),
             "--flow" => options.flow = Some(key(value)?),
             "--as-flow" => options.as_flow = Some(key(value)?),
@@ -1142,6 +1162,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
             }
         }
         Some("triggers") => triggers(args),
+        Some("sensors") => sensors(args),
         Some("retention") => {
             let operation = args.next().and_then(|verb| verb.into_string().ok());
             match operation.as_deref() {
@@ -1741,7 +1762,123 @@ fn project_status(profile: Profile) -> Result<u8> {
 }
 
 /// Lower one SDK plan frame as `rflow deploy submit` admits it.
+/// `flow-local sensors list | show NAME [--evaluation N] | pause NAME |
+/// resume NAME | reset NAME (--cursor JSON | --clear)` (AU-05).
+fn sensors(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
+    let operation = args.next().and_then(|verb| verb.into_string().ok());
+    let not_found = |name: &str| {
+        refused(
+            flow_engine::automation::sensor::SENSOR_NOT_FOUND,
+            format!("no sensor {name} in this deployment"),
+        )
+    };
+    match operation.as_deref() {
+        Some("list") => {
+            let mut options = parse(args, &with_flags(&["--json", "--after", "--limit"]), false)?;
+            let (after, limit) = (options.after.take(), options.limit.take());
+            let limit = limit.unwrap_or(MAX_DISCOVERY_PAGE);
+            let profile = options.profile()?;
+            let rows = with_profile!(profile, |engine| engine
+                .list_automations(AutomationKind::Sensor, after.as_deref(), limit)
+                .map_err(project_error))?;
+            write_response(&json!({
+                "version": 1,
+                "deployment": profile.describe(),
+                "sensors": rows.iter().map(project::automation_json).collect::<Vec<_>>(),
+                "next_after": (rows.len() == limit as usize)
+                    .then(|| rows.last().map(|row| row.name.clone())).flatten(),
+            }))?;
+            Ok(0)
+        }
+        Some("show") => {
+            let mut options = parse(
+                args,
+                &with_flags(&["--json", "--after", "--limit", "--evaluation"]),
+                true,
+            )?;
+            let name = options.positional.take().ok_or(Error::Usage)?;
+            let (after, limit) = (options.after.take(), options.limit.take());
+            let evaluation = options.evaluation.take();
+            let profile = options.profile()?;
+            let view = with_profile!(profile, |engine| engine
+                .show_automation(&name, after.as_deref(), limit.unwrap_or(20))
+                .map_err(project_error))?;
+            let Some(view) = view.filter(|view| view.row.kind == AutomationKind::Sensor) else {
+                return Err(not_found(&name));
+            };
+            let mut response = project::automation_view_json(&view);
+            if let Some(object) = response.as_object_mut()
+                && let Some(row) = object.remove("schedule")
+            {
+                object.insert("sensor".into(), row);
+            }
+            if let Some(n) = evaluation {
+                let found = with_profile!(profile, |engine| engine
+                    .sensor_evaluation(&name, n)
+                    .map_err(project_error))?;
+                let Some(found) = found else {
+                    return Err(refused(
+                        "SENSOR_EVALUATION_NOT_FOUND",
+                        format!("sensor {name} recorded no evaluation {n}"),
+                    ));
+                };
+                response["evaluation"] = project::evaluation_json(&found);
+            }
+            response["deployment"] = profile.describe();
+            write_response(&response)?;
+            Ok(0)
+        }
+        Some(verb @ ("pause" | "resume" | "reset")) => {
+            let flags: &[&str] = if verb == "reset" {
+                &["--json", "--cursor", "--clear"]
+            } else {
+                &["--json"]
+            };
+            let mut options = parse(args, &with_flags(flags), true)?;
+            let name = options.positional.take().ok_or(Error::Usage)?;
+            let cursor = options.cursor.take();
+            if verb == "reset" && cursor.is_some() == options.clear {
+                return Err(Error::Usage);
+            }
+            let profile = options.profile()?;
+            let row = with_profile!(profile, |engine| match verb {
+                "pause" => engine.pause_sensor(&name),
+                "resume" => engine.resume_sensor(&name),
+                _ => engine.reset_sensor_cursor(&name, cursor.as_ref()),
+            }
+            .map_err(project_error))?;
+            write_response(&json!({
+                "version": 1,
+                "deployment": profile.describe(),
+                "sensor": project::automation_json(&row),
+            }))?;
+            Ok(0)
+        }
+        _ => Err(Error::Usage),
+    }
+}
+
+/// The frame's evaluator mark (`"evaluator": "sensor"`, AU-05), removed
+/// from the frame the plan reader reads.
+fn split_evaluator(raw: Vec<u8>) -> Result<(Vec<u8>, Option<flow_engine::Evaluator>)> {
+    let Ok(Value::Object(mut document)) = serde_json::from_slice::<Value>(&raw) else {
+        return Ok((raw, None));
+    };
+    let Some(mark) = document.remove("evaluator") else {
+        return Ok((raw, None));
+    };
+    let evaluator = serde_json::from_value(mark).map_err(|_| {
+        refused(
+            "DEPLOY_PLAN_INVALID",
+            "the evaluator mark is not a known evaluator kind; nothing was written",
+        )
+    })?;
+    let rest = serde_json::to_vec(&Value::Object(document)).map_err(|_| Error::Contract)?;
+    Ok((rest, Some(evaluator)))
+}
+
 fn lower_submission(raw: Vec<u8>, postgres: bool, run: Option<&str>) -> Result<engine::Lowered> {
+    let (raw, evaluator) = split_evaluator(raw)?;
     let (raw, declared) = eligibility::split_declarations(raw)?;
     let mut facets = Vec::new();
     let routed = Plan::read_ordinary_routed(&raw[..], postgres, |plan| {
@@ -1774,7 +1911,14 @@ fn lower_submission(raw: Vec<u8>, postgres: bool, run: Option<&str>) -> Result<e
         if authored.is_some_and(|t| t.loss_policy.is_some()) {
             task.loss_policy = LossPolicy::RetrySafe;
         }
+        // An evaluator's result is its evaluation, not an output, and its
+        // body only reads: a lost attempt is run again.
+        if evaluator.is_some() {
+            task.outputs.clear();
+            task.loss_policy = LossPolicy::RetrySafe;
+        }
     }
+    lowered.plan.evaluator = evaluator;
     Ok(lowered)
 }
 

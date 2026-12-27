@@ -1,0 +1,356 @@
+"""Sensors (AU-05), from an exact installed wheel.
+
+    python3 -B tests/installed/engine_sensor.py WHEEL [--postgres]
+
+A fresh venv installs only the wheel. The journey writes a project with the
+flow ``load`` and the ``@sensor`` function ``inbox.watch`` (no project-file
+entry; ``sensors.settings`` only overrides its ``every``), whose body lists an
+inbox directory after its cursor and asks for one ``load`` run per new file.
+The target ``shared`` is a SQLite deployment or (``--postgres``) a
+disposable socket-only PostgreSQL 16.4 deployment. Separate processes play
+the evaluator and the worker through the installed ``rflow``:
+
+1. (AU05-1) ``rflow project apply`` creates sensor ``inbox.watch``;
+   ``rflow sensors list`` shows it active with no cursor. ``rflow sensors
+   evaluate --dry-run`` prints the requests the body would make and writes
+   nothing; ``rflow run --target shared inbox.watch`` is refused with
+   ``FLOW_IS_EVALUATOR``, writing nothing.
+2. (AU05-2, kill before acceptance) an automation-role process starts
+   evaluation 1; a tasks-role process starts the body and is SIGKILLed
+   inside it. Nothing is requested and the cursor stays. A second
+   tasks-role process runs the retry_safe evaluator again once its lease
+   expired, and the completion that accepts it requests both files and
+   moves the cursor in one transaction.
+3. (AU05-3, kill after acceptance and before dispatch) the tasks-role
+   process that accepted the evaluation dispatches nothing; it is SIGKILLed
+   after acceptance. Two automation-role processes dispatch at once: each
+   file is one run, ``inbox.watch:FILE``, with the file in its parameters,
+   and each runs once.
+4. (AU05-4) ``rflow sensors reset --clear`` and a new file: the next
+   evaluation returns all three files; the two already requested replay and
+   only the new one runs. ``sensors show --evaluation N`` prints the
+   replayed keys. ``pause`` stops evaluation and ``resume`` restarts it.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import nullcontext
+from pathlib import Path
+from urllib.parse import quote
+
+from local_preview import ROOT, require
+from postgres_preview import Journey
+
+SCHEMA = "rf_sensor"
+DATABASE = "sensor"
+SENSOR = "inbox.watch"
+PROJECT = """\
+version: 1
+name: sales
+default-target: shared
+targets:
+  shared:
+    backend: {backend}
+sensors:
+  settings:
+    inbox.watch:
+      every: 1m
+"""
+LOAD = """\
+from rflow.local import run_context, task
+
+
+@task
+def step():
+    with open({log!r}, "a") as log:
+        log.write(run_context().params["file"] + "\\n")
+    return 1
+"""
+INBOX = """\
+import os
+import time
+
+from rflow.local import Evaluation, RunRequest, sensor
+
+
+@sensor(every="5m")
+def watch(cursor):
+    with open({starts!r}, "a") as log:
+        log.write("start\\n")
+    while os.path.exists({gate!r}):
+        time.sleep(0.01)
+    names = sorted(n for n in os.listdir({inbox!r}) if cursor is None or n > cursor)
+    return Evaluation(
+        [RunRequest("load", key=n, params={{"file": n}}) for n in names],
+        cursor=names[-1] if names else cursor,
+    )
+"""
+
+
+class Case:
+    def __init__(self, journey, postgres):
+        self.journey, self.postgres = journey, postgres
+        self.root = journey.root / "sensor"
+        self.project = self.root / "project"
+        self.inbox = self.root / "inbox"
+        self.gate = self.root / "gate"
+        self.starts = self.root / "starts.log"
+        self.loads = self.root / "loads.log"
+        for path in (self.project / "flows", self.inbox):
+            path.mkdir(parents=True)
+        (self.project / "flows" / "load.py").write_text(LOAD.format(log=str(self.loads)))
+        (self.project / "flows" / "inbox.py").write_text(INBOX.format(
+            starts=str(self.starts), gate=str(self.gate), inbox=str(self.inbox)))
+        if postgres:
+            journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
+            url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{DATABASE}"
+            backend = f"{{postgres: {{url: {json.dumps(url)}, schema: {SCHEMA}}}}}"
+        else:
+            self.database = self.root / "deployment.db"
+            backend = f"{{sqlite: {json.dumps(str(self.database))}}}"
+        (self.project / "rflow_project.yml").write_text(PROJECT.format(backend=backend))
+
+    def command(self, label, *args, code=0, error=None):
+        return self.journey.command(label, [self.journey.flow, *args], cwd=self.project,
+                                    code=code, error=error, timeout=300)
+
+    def sensors(self, *args, code=0, error=None):
+        stdout = self.command(f"sensors {' '.join(args)}", "sensors", *args, "--target",
+                              "shared", code=code, error=error)
+        return json.loads(stdout) if code == 0 else None
+
+    def show(self):
+        return self.sensors("show", SENSOR)
+
+    def requested(self):
+        return sorted(r["key"] for r in self.show()["requests"] if not r["key"].startswith("eval-"))
+
+    def run(self, label, *args, code=0, error=None):
+        return self.command(label, "run", "--target", "shared", *args, code=code, error=error)
+
+    def background(self, *args):
+        return subprocess.Popen(
+            [self.journey.flow, "run", "--target", "shared", *args], cwd=self.project,
+            env=self.journey.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+
+    def kill(self, process):
+        """SIGKILL the background command and every process under it, as a
+        host that is lost. The native worker runs in its own session and its
+        task bodies in their own process groups, so the tree is followed by
+        parent: each process found is stopped first, so none forks or is
+        reparented away before the whole tree is killed."""
+        tree = {process.pid}
+        while True:
+            for pid in tree:
+                try:
+                    os.kill(pid, signal.SIGSTOP)
+                except ProcessLookupError:
+                    pass
+            found = set(tree)
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    stat = (entry / "stat").read_text()
+                except OSError:
+                    continue
+                if int(stat.rpartition(")")[2].split()[1]) in tree:
+                    found.add(int(entry.name))
+            if found == tree:
+                break
+            tree = found
+        for pid in tree:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        process.wait(timeout=60)
+
+    def lines(self, path):
+        return path.read_text().split() if path.exists() else []
+
+    def wait_for(self, label, ready, process):
+        """Poll a durable condition while a background process works; the
+        condition, not the interval, decides."""
+        while not ready():
+            require(process.poll() is None, f"{label}: the process exited first")
+            time.sleep(0.02)
+
+    def dump(self):
+        if self.postgres:
+            return self.journey.command("pg_dump", [
+                *self.journey.docker, "exec", self.journey.name, "pg_dump", "-h",
+                "/run/rustflow", "-U", "postgres", "-d", DATABASE, "--data-only", "--schema",
+                SCHEMA, "--no-owner"])
+        connection = sqlite3.connect(self.database)
+        try:
+            return "\n".join(connection.iterdump())
+        finally:
+            connection.close()
+
+
+def applied(case):
+    # 1. Applied from code alone; dry run and a hand-started run write nothing.
+    case.command("deploy init", "deploy", "init", "--target", "shared")
+    out = case.root / "plan.json"
+    case.command("plan", "project", "plan", "--out", out, "--json")
+    plan = json.loads(out.read_text())
+    action = next(a for a in plan["actions"] if a["kind"] == "sensor")
+    require((action["name"], action["action"]) == (SENSOR, "create"), f"plan: {action}")
+    every = next(v for v in action["values"] if v["path"] == "every")
+    require((every["value"], every["origin"]) == ("1m", "explicit"), f"every: {every}")
+    case.command("apply", "project", "apply", out, "--json")
+    listed = case.sensors("list")["sensors"]
+    require([(s["name"], s["state"], s["cursor"], s["flow"]) for s in listed]
+            == [(SENSOR, "active", None, SENSOR)], f"list: {listed}")
+    for name in ("a1", "a2"):
+        (case.inbox / name).write_text(name)
+    before = case.dump()
+    dry = json.loads(case.command("dry run", "sensors", "evaluate", SENSOR, "--dry-run",
+                                  "--target", "shared"))
+    require([r["key"] for r in dry["evaluation"]["requests"]] == ["a1", "a2"]
+            and dry["evaluation"]["cursor"] == "a2", f"dry run: {dry}")
+    case.run("by hand", SENSOR, code=2, error="FLOW_IS_EVALUATOR")
+    require(case.dump() == before, "a dry run or a refused run wrote rows")
+    case.starts.unlink()
+
+
+def before_acceptance(case):
+    # 2. The evaluator process starts evaluation 1; the worker dies inside
+    # the body; another worker runs it again after the lease.
+    case.run("evaluate", "--role", "automation")
+    shown = case.show()
+    require(shown["sensor"]["evaluation_run"] == f"{SENSOR}:eval-1", f"started: {shown}")
+    case.gate.write_text("")
+    worker = case.background("--role", "tasks", "--lease-ms", "1000")
+    case.wait_for("body started", lambda: case.lines(case.starts), worker)
+    case.kill(worker)
+    case.gate.unlink()
+    row = case.show()["sensor"]
+    require((row["cursor"], row["revision"]) == (None, 0) and case.requested() == [],
+            f"a killed body applied something: {row}")
+    # 3 (first half): the worker that accepts is SIGKILLed once the
+    # acceptance is durable, if it has not exited by then.
+    accepted = lambda: case.show()["sensor"]["revision"] == 1  # noqa: E731
+    while not accepted():
+        worker = case.background("--role", "tasks", "--lease-ms", "1000")
+        while worker.poll() is None and not accepted():
+            time.sleep(0.02)
+        if worker.poll() is None:
+            case.kill(worker)
+        else:
+            require(worker.returncode == 0, "a tasks worker failed")
+    row = case.show()["sensor"]
+    require((row["cursor"], row["revision"], row["last_result"]) == ('"a2"', 1, "requested"),
+            f"accepted: {row}")
+    require(case.lines(case.starts) == ["start", "start"], "the body ran other than twice")
+    require(case.requested() == ["a1", "a2"], f"requests: {case.requested()}")
+
+
+def before_dispatch(case):
+    # 3. Accepted and not dispatched: a tasks worker never dispatches, and
+    # the one killed after acceptance left the requests pending; two
+    # evaluator processes dispatch them once.
+    pending = [r for r in case.show()["requests"] if not r["key"].startswith("eval-")]
+    require(all(r["state"] == "pending" for r in pending), f"dispatched early: {pending}")
+    first, second = (case.background("--role", "automation") for _ in range(2))
+    for process in (first, second):
+        require(process.wait(timeout=300) == 0, "an evaluator process failed")
+    shown = case.show()["requests"]
+    runs = {r["key"]: r["run"] for r in shown if not r["key"].startswith("eval-")}
+    require(runs == {"a1": f"{SENSOR}:a1", "a2": f"{SENSOR}:a2"}, f"runs: {shown}")
+    inspected = json.loads(case.command("inspect", "deploy", "inspect", "--run-id",
+                                        f"{SENSOR}:a1", "--target", "shared"))
+    require(inspected["context"]["params"] == {"file": "a1"}, f"context: {inspected}")
+    case.run("load runs", "--role", "tasks")
+    require(sorted(case.lines(case.loads)) == ["a1", "a2"], "a file ran other than once")
+
+
+def reset_and_replay(case):
+    # 4. A cleared cursor: the old files replay and only the new one runs.
+    reset = case.sensors("reset", SENSOR, "--clear")["sensor"]
+    require((reset["cursor"], reset["revision"]) == (None, 2), f"reset: {reset}")
+    (case.inbox / "a3").write_text("a3")
+    # An evaluation started before the reset is superseded; the next one
+    # reads the cleared cursor. Evaluator and worker alternate until the new
+    # file ran (a bounded number of rounds, each deciding by stored state).
+    for _ in range(4):
+        case.run("evaluate after reset", "--role", "automation")
+        case.run("work after reset", "--role", "tasks")
+        if "a3" in case.lines(case.loads):
+            break
+    row = case.show()["sensor"]
+    require((row["cursor"], row["revision"]) == ('"a3"', 3), f"after reset: {row}")
+    require(case.requested() == ["a1", "a2", "a3"], f"requests: {case.requested()}")
+    require(sorted(case.lines(case.loads)) == ["a1", "a2", "a3"], "a replayed file ran again")
+    n = row["evaluation"]
+    if row["evaluation_run"] is None or row["last_result"] != "requested":
+        raise AssertionError(f"the last evaluation did not request a3: {row}")
+    explained = case.sensors("show", SENSOR, "--evaluation", str(n))["evaluation"]
+    require(explained["explanation"].get("replayed") == ["a1", "a2"]
+            and explained["explanation"]["requested"] == ["a3"], f"explained: {explained}")
+    paused = case.sensors("pause", SENSOR)["sensor"]
+    require((paused["state"], paused["due_at_ms"]) == ("paused", None), f"paused: {paused}")
+    case.run("paused", "--role", "automation")
+    require(case.show()["sensor"]["evaluation"] == n, "a paused sensor was evaluated")
+    resumed = case.sensors("resume", SENSOR)["sensor"]
+    require(resumed["state"] == "active", f"resumed: {resumed}")
+    case.run("resumed", "--role", "automation")
+    require(case.show()["sensor"]["evaluation"] == n + 1, "a resumed sensor was not evaluated")
+    case.sensors("show", "absent", code=2, error="SENSOR_NOT_FOUND")
+
+
+def run(journey, postgres):
+    case = Case(journey, postgres)
+    applied(case)
+    before_acceptance(case)
+    before_dispatch(case)
+    reset_and_replay(case)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument("--postgres", action="store_true",
+                        help="use the socket-only PostgreSQL fixture")
+    parser.add_argument("--image", default="postgres:16.4",
+                        help="cached image for the PostgreSQL fixture")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    backend = "PostgreSQL" if args.postgres else "SQLite"
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-sensor-") as temp:
+            root = Path(temp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            docker = shutil.which("docker") if args.postgres else None
+            if args.postgres:
+                require(docker is not None, "the PostgreSQL fixture needs Docker")
+                require(len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
+                        "set TMPDIR to a shorter path for Unix sockets")
+            journey = Journey(root, docker)
+            journey.install(wheel)
+            with journey.server(args.image) if args.postgres else nullcontext():
+                run(journey, args.postgres)
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
+            subprocess.TimeoutExpired) as error:
+        print(f"FAIL installed sensors ({backend}): {error}", file=sys.stderr)
+        return 1
+    print(f"PASS installed sensors ({backend}): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

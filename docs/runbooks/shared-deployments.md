@@ -218,7 +218,7 @@ capability document (`"roles": [...]`) and shown by `workers inspect`.
 | Role | Work |
 | --- | --- |
 | `tasks` | claim and run workflow tasks |
-| `automation` | evaluate due schedules and dispatch their runs, one step of the worker loop (sensors are not evaluated yet) |
+| `automation` | evaluate due schedules and sensors and dispatch their runs, one step of the worker loop |
 | `retention` | the `retention.runs` and `workers.reap` maintenance jobs |
 | `catalog` | the `catalog.export` maintenance job |
 | `lineage` | the `lineage.emit` maintenance job |
@@ -337,6 +337,64 @@ command: ["rflow", "run", "--target", "prod", "orders", "--max-wall", "14m", "--
 
 A maintenance-only job on a separate schedule:
 `rflow run --target prod --role maintenance --max-wall 5m --max-items 5000`.
+
+#### Sensors
+
+A sensor starts runs when it finds new work. It is a function in a flow
+file, applied with the project like a flow; it needs no project-file entry:
+
+```python
+from rflow.local import Evaluation, RunRequest, sensor
+
+@sensor(every="5m")
+def new_files(cursor):
+    seen = cursor or ""
+    names = sorted(name for name in list_inbox() if name > seen)
+    return Evaluation(
+        [RunRequest("load", key=name, params={"file": name}) for name in names],
+        cursor=names[-1] if names else seen,
+    )
+```
+
+In `flows/inbox.py` this is the sensor `inbox.new_files`. A worker holding
+`automation` evaluates it at most every `every` (default `1m`, at least
+`1m`; `sensors.settings.NAME.every` overrides it): it starts a run of the
+sensor's own evaluator flow, a worker holding `tasks` runs the body, and the
+transaction that accepts the body's result records its requests and the new
+cursor together. Each requested run is `inbox.new_files:KEY` of its flow,
+so a key returned again starts no second run; its body reads the params as
+`rflow.local.run_context().params`. A worker killed in the body applies
+nothing, and the body runs again after its lease (sensor bodies are always
+`retry_safe`: make them only read). A body that returns `more=True` is
+evaluated again at once.
+
+```sh
+rflow sensors list --target prod
+rflow sensors show --target prod inbox.new_files [--evaluation N]
+rflow sensors evaluate inbox.new_files --dry-run --target prod   # runs the body here, writes nothing
+rflow sensors pause --target prod inbox.new_files
+rflow sensors resume --target prod inbox.new_files
+rflow sensors reset --target prod inbox.new_files --clear        # or --cursor JSON
+```
+
+`show` lists the requests by key and the recent evaluations; `--evaluation N`
+adds which keys that evaluation requested, replayed or refused. A key
+returned with other params than before refuses the whole evaluation
+(`request_conflict`) and the cursor stays. `reset` supersedes an evaluation
+in flight; runs already requested are not run again. `rflow run --target T
+inbox.new_files` is refused with `FLOW_IS_EVALUATOR`.
+
+Run volume: every evaluation is a run of the evaluator flow, so a sensor
+every minute adds 1,440 runs a day to the deployment, beside the runs it
+requests. Keep their history short with a `keep-last` rule; it counts per
+flow, so it also bounds the evaluator flow, and the latest evaluation is
+always kept:
+
+```yaml
+retention:
+  runs:
+    keep-last: 50
+```
 
 ## Maintenance
 
@@ -754,8 +812,9 @@ authority over the whole deployment.
 - Maintenance settings: the idle age of `workers.reap` is fixed at one day,
   and `maintenance.strict` is a per-process test option; plain `rflow run`
   (without `--target`) takes no maintenance.
-- Synced worker profiles (`rflow worker --profile-name P`) and sensor
-  evaluation.
+- Synced worker profiles (`rflow worker --profile-name P`).
+- Sensors declared on YAML producers (`sensor:`); a sensor is a Python
+  `@sensor` function.
 - `requires` and `groups` with `--yaml` plans, and an operator command to
   change a running worker's capability (restart it with new flags instead).
 - `rflow run --backend` on a profile: use `rflow run --target T` on a project

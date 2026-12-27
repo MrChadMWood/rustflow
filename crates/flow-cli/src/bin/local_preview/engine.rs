@@ -382,6 +382,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             structure: structure(plan),
             codecs,
             assets,
+            evaluator: None,
         },
         request: RunRequest {
             run: run.map(str::to_owned),

@@ -992,12 +992,18 @@ pub trait Tx {
     /// `FOR UPDATE`; SQLite's writer lock).
     fn load_automation(&mut self, name: &str) -> StoreResult<Option<AutomationRow>>;
 
-    /// Up to `limit` automations with a due time, ascending by
-    /// `(due_at_ms, name)`, whatever that time is: the engine compares it
-    /// with `now_ms`. Under `Intent::Write` PostgreSQL locks each
+    /// Up to `limit` `active` automations of one of `kinds` with a due
+    /// time, ascending by `(due_at_ms, name)`, whatever that time is: the
+    /// engine compares it with `now_ms`. Rows of other kinds or states are
+    /// passed over in the query, so they never use up the limit (no kind
+    /// can hide another's due rows). Under `Intent::Write` PostgreSQL locks each
     /// `FOR UPDATE SKIP LOCKED`, so a row another transaction holds is
     /// passed over rather than waited for.
-    fn load_due_automations(&mut self, limit: u32) -> StoreResult<Vec<AutomationRow>>;
+    fn load_due_automations(
+        &mut self,
+        kinds: &[AutomationKind],
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRow>>;
 
     /// Up to `limit` automations with name greater than `after`, ascending.
     /// Locks nothing.

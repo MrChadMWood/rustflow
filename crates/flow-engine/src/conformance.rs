@@ -34,6 +34,7 @@ mod prune;
 mod retention;
 mod runs;
 mod schedules;
+mod sensors;
 mod values;
 
 use crate::*;
@@ -152,6 +153,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(schedules::cases::<B>());
     cases.extend(conditions::cases::<B>());
     cases.extend(backfills::cases::<B>());
+    cases.extend(sensors::cases::<B>());
     cases
 }
 
@@ -305,6 +307,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         outputs: vec![Output::inline("return", &codec(), *b"null")],
         report: Vec::new(),
         checks: Vec::new(),
+        evaluation: None,
     }
 }
 
@@ -319,6 +322,7 @@ fn fail(admission: &Admission, commit: &str, class: &str) -> Envelope {
         outputs: Vec::new(),
         report: Vec::new(),
         checks: Vec::new(),
+        evaluation: None,
     }
 }
 

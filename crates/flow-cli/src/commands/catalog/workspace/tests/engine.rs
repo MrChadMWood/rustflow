@@ -83,6 +83,7 @@ fn finish(engine: &mut Engine<SqliteStore>, worker: &str, id: &InvocationId, ok:
             },
             report: serde_json::to_vec(&report).unwrap(),
             checks: Vec::new(),
+            evaluation: None,
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}
@@ -794,6 +795,7 @@ fn complete(
             outputs,
             report: b"{}".to_vec(),
             checks: Vec::new(),
+            evaluation: None,
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}

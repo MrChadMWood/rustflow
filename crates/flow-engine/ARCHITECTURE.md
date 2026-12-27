@@ -28,8 +28,8 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
-| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns. Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases and `conformance/faults.rs` the fault corpus |
+| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome. Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/sensors.rs` the sensor cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -476,7 +476,10 @@ A worker following one run (`execute`, `resume`) does not.
   the automation row, and re-reads it. A second evaluator waits for the lock, sees the
   cursor and `due_at_ms` already moved and writes nothing. One `match` on the kind picks
   the evaluator: `schedule` (`automation::schedule`), `condition`
-  (`automation::condition`) and `backfill` (`automation::backfill`).
+  (`automation::condition`), `backfill` (`automation::backfill`) and `sensor`
+  (`automation::sensor`). The probe and the discovery query read only `active` rows of
+  those kinds (`load_due_automations(kinds, limit)`), so paused rows and rows of a kind
+  with no evaluator never hide a due one.
 - **One schedule step.** Outcomes of its open dispatched requests are recorded first
   (`admit::track`, from the run summary or the tombstone). Ticks in `(cursor, now]` are
   computed from the stored definition (`cron` five fields with the Vixie day-of-month OR
@@ -600,6 +603,43 @@ is the document's `started-by` value.
   a recorded outcome counts its live run outcome; succeeded members whose run recorded a
   materialization or a check are counted from the run page and its asset records.
 
+## Sensors
+
+A sensor (AU-05) is an automation row of kind `sensor` whose `flow` is its evaluator flow
+of the same name: a plan marked `evaluator: sensor` (`PlanSpec.evaluator`,
+`plan::Evaluator`, kept general for AU-11's recovery evaluators), one task, no edges,
+outputs or assets (`INVALID_EVALUATOR_PLAN`), loss policy `retry_safe`. `submit`,
+`submit_as` and `submit_flow` refuse it (`FLOW_IS_EVALUATOR`) except as the automation's
+own current evaluation run.
+
+- **Evaluate** (`sensor::evaluate`, under the automation row lock): record the latest
+  evaluation's run outcome; while it is outstanding only move `due_at_ms` to now +
+  `every`; a finished run without an accepted evaluation is a `failed` evaluation row; a
+  missing or retired evaluator flow is `target_missing` / `target_retired`, recorded once.
+  Otherwise evaluation N+1 is the request `eval-N+1` of the evaluator flow, run
+  `NAME:eval-N+1`, context `{automation, kind, key, cursor, cursor_revision}`, and
+  `evaluation_run` names it. The dispatcher submits it like any request.
+- **Accept** (`sensor::accept`, called by `Engine::complete` in the transaction that
+  accepts the evaluator task's result, after the fence check, so a stale attempt never
+  gets here): the body's `Envelope.evaluation` (`Evaluation{requests, cursor, more}`, at
+  most 256 requests and 3072 cursor bytes, checked in the envelope) is compared with the
+  locked row. A cursor revision other than the one the context carried is
+  `cursor_superseded` (nothing applied, due now). Bound problems are `failed`. A key
+  already requested with another payload, or one key twice with different payloads, is
+  `request_conflict` and applies nothing; the same payload is a replay. Otherwise new
+  request rows (`NAME:KEY`, context `{automation, kind, key, params}`) are inserted in key
+  order, the cursor moves (revision + 1 when it changed), `more` makes the row due now,
+  and the evaluation row records `requested` or `advanced` with the replayed and
+  conflicting keys (first 32) in its explanation. The task's own outcome is accepted as
+  succeeded either way; the decision is on the evaluation row. An envelope with no
+  evaluation keeps the cursor.
+- **Operator** (`sensor_evaluation`, `pause_sensor`, `resume_sensor`,
+  `reset_sensor_cursor`): reset bumps the revision, so an evaluation in flight is
+  superseded at acceptance; requests already made stay, so an old key replays.
+
+Lock order: invocation and attempt, then the automation row, then request rows in key
+order, the same as an evaluation pass's.
+
 ## Rules worth knowing before changing anything
 
 - **Completion needs a live lease.** An expired lease is stale even before recovery ran,
@@ -650,6 +690,17 @@ is the document's `started-by` value.
   its run, a finishing run and the clock moving by a tick, checking after each step that
   no tick has two requests or a run without its request, and that undisturbed passes
   then reach one dispatched run per due tick.
+- `tests/interleavings.rs` `sensors`: every sequence of two sensor evaluators, an
+  evaluation with a lost commit, a dispatcher, a worker answering evaluator runs (and one
+  whose completion commit or acknowledgement is lost), an operator reset and the clock,
+  checking after each step that no evaluator request is beyond the evaluation number,
+  the evaluation run is the latest one's, every run has its request and every request's
+  run exists, then that undisturbed passes dispatch every request and finish the latest
+  evaluation.
+- `conformance/sensors.rs`: sensors on every store (R32-AU05-2 to R32-AU05-5): requests
+  and cursor accepted with the outcome, two evaluators and a stale attempt, replay,
+  conflict and reset, lost completion commits and acknowledgements, failed and refused
+  evaluations, the by-hand refusals and pause, and the kind-aware probe.
 - `conformance/schedules.rs`: schedule ticks and dispatch on every store (R32-PC11-8 to
   R32-PC11-11): one run per tick across two evaluators and dispatchers, lost commits and
   acknowledgements at each commit of evaluation, run creation and marking, `catchup`,

@@ -1743,7 +1743,15 @@ impl<S: Store> Worker<'_, S> {
             )
         };
         let limits = self.engine.limits().clone();
+        let mut evaluation = None;
         let (status, outputs, report, checks) = match outcome {
+            Outcome::Evaluated {
+                evaluation: evaluated,
+                report,
+            } => {
+                evaluation = Some(evaluated);
+                (Status::Succeeded, Vec::new(), report, Vec::new())
+            }
             Outcome::Deferred {
                 delay_ms, report, ..
             } => return self.deferral(running, delay_ms, placed, report),
@@ -1832,6 +1840,7 @@ impl<S: Store> Worker<'_, S> {
             // leave the worker.
             report: encode_report(&running.generation.report(report), limits.report_bytes),
             checks,
+            evaluation,
         };
         if !envelope.satisfies(&running.outputs) {
             // A required slot is missing: a failure of the body, not a
@@ -1842,6 +1851,7 @@ impl<S: Store> Worker<'_, S> {
             };
             envelope.outputs.clear();
             envelope.checks.clear();
+            envelope.evaluation = None;
             envelope.report = encode_report(
                 &running
                     .generation
@@ -1849,8 +1859,14 @@ impl<S: Store> Worker<'_, S> {
                 limits.report_bytes,
             );
         }
+        // An accepted evaluation may have made requests: the next loop step
+        // runs an automation pass at once to dispatch them.
+        let evaluated = envelope.evaluation.is_some();
         if let Completed::Unknown = self.complete(&envelope)? {
             self.pending.push(envelope);
+        }
+        if evaluated {
+            self.automation_at = None;
         }
         Ok(())
     }
@@ -1966,6 +1982,7 @@ impl<S: Store> Worker<'_, S> {
             outputs: Vec::new(),
             report: encode_report(&worker_note(why), limits.report_bytes),
             checks: Vec::new(),
+            evaluation: None,
         };
         if let Completed::Unknown = self.complete(&envelope)? {
             self.pending.push(envelope);
@@ -1997,6 +2014,7 @@ impl<S: Store> Worker<'_, S> {
                         self.engine.limits().report_bytes,
                     ),
                     checks: Vec::new(),
+                    evaluation: None,
                 };
                 result = self.engine.complete(&failure);
                 break;

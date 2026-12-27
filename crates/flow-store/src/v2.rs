@@ -1875,8 +1875,12 @@ impl Tx for SqliteTx<'_> {
         automation::automation(&mut self.session(), name, false)
     }
 
-    fn load_due_automations(&mut self, limit: u32) -> StoreResult<Vec<AutomationRow>> {
-        automation::due(&mut self.session(), limit, false)
+    fn load_due_automations(
+        &mut self,
+        kinds: &[AutomationKind],
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRow>> {
+        automation::due(&mut self.session(), kinds, limit, false)
     }
 
     fn load_automations(

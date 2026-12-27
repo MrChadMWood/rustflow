@@ -444,12 +444,15 @@ fn ordering<B: Backend>(h: &mut Harness<B>) {
     let names = |rows: Vec<AutomationRow>| rows.into_iter().map(|r| r.name).collect::<Vec<_>>();
     let mut tx = store.begin(Intent::Write).unwrap();
     assert_eq!(
-        names(tx.load_due_automations(10).unwrap()),
+        names(tx.load_due_automations(AutomationKind::ALL, 10).unwrap()),
         ["d", "a", "c", "b"]
     );
     drop(tx);
     let mut tx = store.begin(Intent::Write).unwrap();
-    assert_eq!(names(tx.load_due_automations(2).unwrap()), ["d", "a"]);
+    assert_eq!(
+        names(tx.load_due_automations(AutomationKind::ALL, 2).unwrap()),
+        ["d", "a"]
+    );
     drop(tx);
     let at = |key: &str, not_before: i64, created: i64| {
         let mut row = pending("a", key);

@@ -251,6 +251,74 @@ pub struct Envelope {
     /// The check verdicts a success reports over its declared assets
     /// ([`crate::assets`]); empty for a failure. Recorded, never deciding.
     pub checks: Vec<ReportedCheck>,
+    /// What an evaluator task's success decided (a sensor's requests and
+    /// cursor); `None` for every other task and for a failure. Part of the
+    /// outcome digest, so a replay compares it; the completion transaction
+    /// that accepts the outcome applies it to its automation.
+    pub evaluation: Option<Evaluation>,
+}
+
+/// Most requests one evaluation returns.
+pub const EVALUATION_REQUESTS: usize = 256;
+/// Largest cursor document, in bytes: small enough that the cursor and its
+/// run context fit the run context bound ([`crate::CONTEXT_BYTES`]).
+pub const CURSOR_BYTES: usize = 3072;
+
+/// The result of one evaluation: requests by key, and the cursor the
+/// evaluation read becomes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Evaluation {
+    pub requests: Vec<EvaluationRequest>,
+    /// The new cursor, a canonical JSON document; `None` clears it.
+    pub cursor: Option<String>,
+    /// More is ready: evaluate again at once instead of after `every`.
+    pub more: bool,
+}
+
+/// One requested run: flow `flow` keyed `key` with `params`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EvaluationRequest {
+    pub flow: String,
+    pub key: String,
+    /// Canonical JSON object.
+    pub params: String,
+}
+
+impl Evaluation {
+    /// Bounded: at most [`EVALUATION_REQUESTS`] requests and a cursor of at
+    /// most [`CURSOR_BYTES`]. The engine checks the rest (keys, flows,
+    /// canonical documents) when it applies the evaluation.
+    pub fn is_well_formed(&self) -> bool {
+        self.requests.len() <= EVALUATION_REQUESTS
+            && self
+                .cursor
+                .as_ref()
+                .is_none_or(|cursor| cursor.len() <= CURSOR_BYTES)
+            && self.requests.iter().all(|request| {
+                request.flow.len() <= 256
+                    && request.key.len() <= 256
+                    && request.params.len() <= 4096
+            })
+    }
+
+    fn digest_text(&self, text: &mut String) {
+        text.push_str("\0evaluation");
+        let mut requests: Vec<&EvaluationRequest> = self.requests.iter().collect();
+        requests.sort();
+        for request in requests {
+            text.push_str(&format!(
+                "\0{}\0{}\0{}",
+                request.flow, request.key, request.params
+            ));
+        }
+        match &self.cursor {
+            Some(cursor) => text.push_str(&format!("\0cursor\0{cursor}")),
+            None => text.push_str("\0cursor-cleared"),
+        }
+        if self.more {
+            text.push_str("\0more");
+        }
+    }
 }
 
 impl Envelope {
@@ -310,6 +378,10 @@ impl Envelope {
                 text.push_str(&format!("\0{}\0{}", check.name, check.verdict.as_str()));
             }
         }
+        // Likewise an envelope without an evaluation.
+        if let Some(evaluation) = &self.evaluation {
+            evaluation.digest_text(&mut text);
+        }
         blob_digest(text.as_bytes())
     }
 
@@ -341,6 +413,11 @@ impl Envelope {
                 .iter()
                 .all(|output| output.is_well_formed(limits))
             && crate::assets::reported_well_formed(&self.checks)
+            && self.evaluation.as_ref().is_none_or(|evaluation| {
+                self.status == Status::Succeeded
+                    && self.outputs.is_empty()
+                    && evaluation.is_well_formed()
+            })
     }
 
     /// The contract check of the completion transaction: a failure publishes

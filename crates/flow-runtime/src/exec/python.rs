@@ -60,7 +60,7 @@
 
 use super::child::{ChildCommand, Exchange, exchange};
 use super::program::{Attempt, Outcome, Program, Programs, Stop, class, worker_note};
-use flow_engine::{BodyStarted, PlanSpec, ReportedCheck};
+use flow_engine::{BodyStarted, Evaluation, EvaluationRequest, Evaluator, PlanSpec, ReportedCheck};
 use flow_model::identity::blob_digest;
 use flow_model::native_lifecycle::{AttemptReport, redact_failure};
 use flow_store_api::EdgeKind;
@@ -83,6 +83,9 @@ const CHECKPOINT_REPLY_LIMIT: usize = 2 * CHECKPOINT_BYTES + 1024;
 const REPORT_ENV: &str = "FLOW_LOCAL_WORKER_REPORT";
 /// The child's own reply bound (reply plus report line).
 const REPLY_LIMIT: usize = 6144;
+/// An evaluator's reply: up to 256 requests whose run contexts are each at
+/// most 4096 bytes, and a cursor (as in the module).
+const EVALUATION_REPLY_LIMIT: usize = 2 << 20;
 /// Most files of one source bundle.
 pub const MAX_BUNDLE_FILES: usize = 4096;
 /// Largest value file the worker reads back from the child; the engine
@@ -581,6 +584,9 @@ impl PythonPrograms {
 struct TaskFacts {
     retry: bool,
     resumable: bool,
+    /// The plan is an evaluator of this kind: the child returns an
+    /// evaluation, not an output.
+    evaluator: Option<Evaluator>,
 }
 
 impl PythonPrograms {
@@ -650,6 +656,7 @@ impl Programs for PythonPrograms {
                     TaskFacts {
                         retry: task.retry.is_some(),
                         resumable: task.checkpoint.is_some(),
+                        evaluator: plan.evaluator,
                     },
                 )
             })
@@ -710,6 +717,49 @@ struct Reply {
     checkpoint_hex: Option<String>,
     #[serde(default)]
     checks: Option<BTreeMap<String, String>>,
+    /// An evaluator's result.
+    #[serde(default)]
+    evaluation: Option<WireEvaluation>,
+}
+
+/// An evaluator's reply: `{"requests": [{"flow", "key", "params"}],
+/// "cursor": JSON, "more": bool}`. The cursor is the evaluation's new
+/// cursor (`null` clears it).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireEvaluation {
+    requests: Vec<WireRequest>,
+    cursor: Value,
+    #[serde(default)]
+    more: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireRequest {
+    flow: String,
+    key: String,
+    params: Value,
+}
+
+impl WireEvaluation {
+    /// The engine's evaluation: documents in canonical JSON.
+    fn evaluation(self) -> Evaluation {
+        let canonical = flow_engine::project::canonical;
+        Evaluation {
+            requests: self
+                .requests
+                .into_iter()
+                .map(|request| EvaluationRequest {
+                    flow: request.flow,
+                    key: request.key,
+                    params: canonical(&request.params),
+                })
+                .collect(),
+            cursor: (!self.cursor.is_null()).then(|| canonical(&self.cursor)),
+            more: self.more,
+        }
+    }
 }
 
 /// The verdicts of a succeeded reply, or `None` when one names a check the
@@ -889,6 +939,9 @@ impl Program for PythonTasks {
         if resumable {
             request["checkpoint"] = Value::Bool(true);
         }
+        if let Some(evaluator) = facts.evaluator {
+            request["evaluator"] = Value::String(evaluator.as_str().to_owned());
+        }
         if let (true, Some(checkpoint)) = (resumable, &attempt.checkpoint) {
             if checkpoint.len() > CHECKPOINT_BYTES {
                 return Outcome::not_started(
@@ -901,6 +954,8 @@ impl Program for PythonTasks {
         let request = request.to_string();
         let limit = if resumable {
             CHECKPOINT_REPLY_LIMIT
+        } else if facts.evaluator.is_some() {
+            EVALUATION_REPLY_LIMIT
         } else {
             REPLY_LIMIT
         };
@@ -927,6 +982,7 @@ impl Program for PythonTasks {
                 delay_ms: Some(delay_ms),
                 checkpoint_hex: Some(checkpoint),
                 checks: None,
+                evaluation: None,
             }) if status == "deferred" && resumable => match from_hex(&checkpoint) {
                 Some(checkpoint) => Outcome::Deferred {
                     delay_ms,
@@ -940,8 +996,29 @@ impl Program for PythonTasks {
                 status,
                 delay_ms: None,
                 checkpoint_hex: None,
+                checks: None,
+                evaluation: Some(evaluation),
+            }) if status == "succeeded" && facts.evaluator.is_some() => {
+                let evaluation = evaluation.evaluation();
+                if !evaluation.is_well_formed() {
+                    return broken("the child replied with an evaluation outside its bounds");
+                }
+                Outcome::Evaluated {
+                    evaluation,
+                    report: report(line, false),
+                }
+            }
+            Ok(Reply {
+                version: 1,
+                status,
+                delay_ms: None,
+                checkpoint_hex: None,
                 checks,
+                evaluation: None,
             }) => match status.as_str() {
+                "succeeded" if facts.evaluator.is_some() => {
+                    broken("the evaluator child replied without an evaluation")
+                }
                 "succeeded" => {
                     let Some(checks) = reported_checks(declared, checks) else {
                         return broken("the child reported a check its task does not declare");

@@ -1478,12 +1478,20 @@ impl Tx for MemoryTx<'_> {
         Ok(self.state.automations.get(name).cloned())
     }
 
-    fn load_due_automations(&mut self, limit: u32) -> StoreResult<Vec<AutomationRow>> {
+    fn load_due_automations(
+        &mut self,
+        kinds: &[AutomationKind],
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRow>> {
         let mut due: Vec<&AutomationRow> = self
             .state
             .automations
             .values()
-            .filter(|a| a.due_at_ms.is_some())
+            .filter(|a| {
+                a.due_at_ms.is_some()
+                    && a.state == AutomationState::Active
+                    && kinds.contains(&a.kind)
+            })
             .collect();
         due.sort_by(|a, b| (a.due_at_ms, &a.name).cmp(&(b.due_at_ms, &b.name)));
         Ok(due.into_iter().take(limit as usize).cloned().collect())

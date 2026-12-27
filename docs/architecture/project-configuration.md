@@ -198,8 +198,8 @@ rows from the project file (PC-11 schedules as project resources).
 
 - `automation` (one per name, a valid key of at most 63 bytes): kind
   `schedule`, `sensor`, `condition`, `backfill` or `recovery` (a recovery
-  evaluator, AU-11); target flow (absent only
-  for a sensor); state `active`, `paused`, `retired`, `completed` or
+  evaluator, AU-11); target flow (a sensor's is its evaluator flow, of the
+  same name, AU-05); state `active`, `paused`, `retired`, `completed` or
   `cancelled`; definition digest and document with its owner; a backfill's
   pinned plan revision; cursor and cursor revision; evaluation number and a
   sensor's latest evaluator run; `due_at_ms` on the database clock (absent:
@@ -1037,6 +1037,82 @@ A held member is an open run: it fills a slot, the campaign does not pass
 it under `sequential`, and only `rflow recovery` resolves it; a held write
 scope blocks a member like any run (PC11-14).
 
+## PC-11 sensors (AU-05)
+
+Design: `evidence/development/r32-automation-design/REPORT.md` sections
+2.1, 2.4, 2.5 and 2.8. Store format 216 (no format change): a sensor is an
+`automation` row of kind `sensor` whose evaluations are runs of its
+evaluator flow.
+
+Authoring. `@sensor(every="5m")` on a function of a Python flow file
+(`rflow.local.sensor`, beside `RunRequest` and `Evaluation`) is read by the
+static planner: the function becomes the one task of an evaluator flow
+`FILE_FLOW.FUNCTION` (a plan with the mark `evaluator: sensor`, no output
+slots, loss policy `retry_safe`) and a sensor of the same name, with no
+project-file entry (`sensors.settings.NAME` overrides `every`, default
+`1m`, at least `1m`, and `paused`). The body takes the cursor (any JSON
+value, `None` at first) and returns `Evaluation(requests, cursor=...,
+more=False)`: at most 256 `RunRequest(flow, key=..., params=...)` (a key
+of at most 64 bytes, not `eval-N`; params a JSON object) and a cursor of
+at most 3072 bytes of canonical JSON. Returning `None`, or leaving out
+`cursor`, keeps the cursor. YAML producers do not carry `sensor:` yet.
+
+Apply. `rflow project apply` creates, updates, reactivates and adopts
+sensors like schedules (PC-11 schedules as project resources, above): a
+new sensor is due at once with no cursor; a removed `@sensor` is always
+retired (there is no `sensors.on-missing`); reactivation keeps the cursor.
+
+Evaluation. The automation pass (Schedule ticks and dispatch, above) has
+one arm per kind; the sensor's, `flow_engine::automation::sensor`:
+
+- When the sensor is due and its latest evaluation has finished, it
+  starts evaluation N as the request `eval-N` of the evaluator flow, run
+  `NAME:eval-N`, whose context is `{automation, kind: sensor, key, cursor,
+  cursor_revision}`, and makes the sensor due `every` later. At most one
+  evaluation is outstanding; a due sensor whose evaluation runs is only
+  looked at again. A failed, cancelled or skipped evaluator run is recorded
+  `failed` and the next evaluation reads the same cursor. A missing or
+  retired evaluator flow records `target_missing` or `target_retired` once.
+- The worker runs the body like any task (`Envelope.evaluation` carries
+  its result; an evaluator task has no output). The transaction that
+  accepts the outcome then locks the sensor row (after the invocation and
+  attempt; request rows after it, in key order) and compares the cursor
+  revision the evaluation read with the row's. Equal: its new requests,
+  the cursor (revision + 1 when it moved) and the evaluation row
+  (`requested`, or `advanced` when only the cursor moved) are written with
+  the outcome; `more: true` makes the sensor due at once. Different (an
+  operator reset in between): `cursor_superseded`, nothing applied, due at
+  once. A key the sensor requested before with the same flow and params is
+  a replay (no second run); another flow or params under a known key, or
+  one key twice with different content, refuses the whole evaluation
+  (`request_conflict`) and the cursor stays. A refused bound (a reserved or
+  long key, params that are not an object, an oversized context or
+  cursor) is `failed`. A stale attempt is rejected by its fence before any
+  of this, so two evaluators or a lost attempt apply each evaluation once.
+- A requested run is `NAME:KEY` of its flow with the context `{automation,
+  kind: sensor, key, params}`; the dispatcher creates it as a schedule's,
+  and `rflow.local.run_context().params` reads the params.
+- `rflow run --target T SENSOR_FLOW` and `deploy submit` of an evaluator
+  plan are refused with `FLOW_IS_EVALUATOR`.
+
+The due probe and the pass read only `active` rows of the kinds an arm
+exists for, in the query, so no paused row or row of another kind hides a
+due one (AU-02's probe, made kind-aware here).
+
+Commands (`flow-local sensors`, JSON): `rflow sensors list`, `show NAME
+[--evaluation N]` (the run requests by key, recent evaluations, one
+evaluation's explanation: requested, replayed and conflicting keys),
+`pause NAME`, `resume NAME` (due at once), `reset NAME (--cursor JSON |
+--clear)` (revision + 1; an evaluation in flight is superseded; requests
+already made stay, so an old key replays) and `evaluate NAME --dry-run`
+(runs the body locally on the stored cursor, or `--cursor`, and prints the
+evaluation; writes nothing). Each takes `--target`, `--backend` or
+`--profile`. Missing sensors are `SENSOR_NOT_FOUND`.
+
+Not yet: YAML `sensor:` on producers, `sensors.on-missing`, a dry run that
+also reports which keys would replay, recovery evaluators (AU-11 reuses
+`Evaluator` and this acceptance path).
+
 ## PC-15 a run refuses an unapplied project
 
 User decision of 25 December 2026: a run never applies the project file on
@@ -1186,6 +1262,11 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC11-13 resume without regeneration (R32-AU07-2) | A `--keys` campaign whose creation lost a commit or an acknowledgement continues from the missing page and seals once; a 100000-member range writes no member row; after a killed engine handle or worker and lost evaluation commits the campaign continues from its cursor, admitted keys in order, none twice, each kept with its run; `pause` and `cancel` keep every admitted member |
 | PC11-14 failure order and holds (R32-AU07-3, R32-AU07-4) | Inside one campaign `sequential` with `on-failure` `wait` holds later members back, `skip` goes on and `fail` records them `predecessor_failed`; `repair` reruns only the failed member and the members behind it then run; a held member is never passed or re-dispatched until `rflow recovery` resolves it, and a held scope blocks a member and a new run alike |
 | PC11-15 reprocess (R32-AU07-5) | Against a schedule's requests and an earlier backfill: `missing` skips succeeded keys `already_succeeded` and passes over failed and open ones, `failed` reruns only the failed key, `all` runs every member; coverage counts each |
+| AU05-1 sensor from code | An `@sensor` function is planned and applied as sensor and evaluator flow `FILE_FLOW.FUNCTION` with no project-file entry, `sensors.settings` overriding its `every`; `rflow sensors list` shows it active with no cursor; `rflow sensors evaluate --dry-run` prints its requests and writes nothing; `rflow run --target T SENSOR_FLOW` is refused with `FLOW_IS_EVALUATOR` and writes nothing |
+| AU05-2 acceptance with the outcome | Engine conformance on the memory, SQLite and PostgreSQL stores and the worker loop: one evaluation is outstanding at a time; the transaction that accepts the evaluator task writes its requests, cursor and evaluation row; requested runs are `NAME:KEY` with the params in their context; `more` makes the sensor due at once; a failed body or a refused bound records `failed` and keeps the cursor |
+| AU05-3 crash around acceptance | Installed on SQLite and PostgreSQL: a worker killed inside the body applies nothing and the retry_safe evaluator runs again after its lease; a worker killed after acceptance leaves the requests pending; two evaluator processes dispatch each once. Conformance and the memory interleavings of two evaluators, a lost evaluation commit, lost completion acknowledgements, a reset and the clock: a lost completion commit applies nothing, a lost acknowledgement applies once and replays its receipt, a stale attempt applies nothing |
+| AU05-4 reset, replay and conflict | `rflow sensors reset --clear` supersedes an outstanding evaluation (`cursor_superseded`, nothing applied); a key returned again with the same payload replays with no second run; a changed payload under a known key, or two payloads under one key, refuses the whole evaluation (`request_conflict`) and the cursor stays; `pause` stops evaluation and `resume` restarts it |
+| AU05-5 due probe by kind | Engine conformance on every store: a due sensor behind earlier-due paused rows and rows of a kind no evaluator runs is found by the probe and evaluated within a page of one |
 | PC08-1 unchanged store | Two exports of an unchanged store leave one generation: the second answers `unchanged: true` with the same generation |
 | PC08-2 keep generations | With `keep-generations` 2, a fourth export leaves two generations, and the root never names a removed one |
 | PC08-3 window coverage | A windowed export states its window and coverage, and a run outside the window is indexed as `outside_window`, not missing |
