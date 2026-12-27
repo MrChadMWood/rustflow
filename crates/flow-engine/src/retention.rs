@@ -792,7 +792,7 @@ mod tests {
         // included, so lineage keeps it only then.
         let mut evaluator = none.clone();
         evaluator.run.context =
-            Some(r#"{"automation":"s","cursor_revision":1,"key":"e1","kind":"sensor"}"#.into());
+            Some(r#"{"automation":"s","cursor_revision":1,"key":"eval-1","kind":"sensor"}"#.into());
         assert_eq!(guards(&evaluator, &emitting), vec![]);
         let including = RunPolicy {
             lineage_evaluations: true,
