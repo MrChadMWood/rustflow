@@ -37,8 +37,7 @@
               "type": "boolean"
             }
           },
-          "required": ["level", "automation", "kind"],
-          "additionalProperties": false
+          "required": ["level", "automation", "kind"]
         }
       ],
       "type": "object"

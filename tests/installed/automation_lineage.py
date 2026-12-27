@@ -2,7 +2,7 @@
 
     python3 -B tests/installed/automation_lineage.py WHEEL [--postgres]
 
-A fresh venv installs only the wheel. A project with flow ``sales.orders``
+A fresh venv installs only the wheel. A project with flow ``orders``
 and schedule ``hourly`` (``every: 1h``, ``catchup: {mode: all}``), with
 ``retention.runs.keep-last: 1`` and ``retention.automation`` rules, is
 planned and applied to a SQLite deployment or (``--postgres``) a disposable
@@ -71,7 +71,7 @@ retention:
     requests: {{keep-for: 30d}}
 schedules:
   hourly:
-    flow: sales.orders
+    flow: orders
     every: 1h
     catchup: {{mode: all}}
 """
@@ -154,7 +154,7 @@ class Case:
                 for table in ("run", "automation_request", "automation_evaluation")]
 
     def apply(self):
-        path = self.project / "flows" / "sales" / "orders.py"
+        path = self.project / "flows" / "orders.py"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(FLOW)
         (self.project / "rflow_project.yml").write_text(self.text)
@@ -296,7 +296,7 @@ def steps(case):
     # 6. A tick before the cursor with no request cannot run.
     before = case.dump()
     spent = f"hourly:{key_of(back - HOUR_MS)}"
-    case.command(f"submit {spent}", "deploy", "submit", "--flow", "sales.orders", "--run-id",
+    case.command(f"submit {spent}", "deploy", "submit", "--flow", "orders", "--run-id",
                  spent, "--profile", case.profile, code=2, error="RUN_EXPIRED")
     require(case.dump() == before, "a refused submit wrote rows")
 
