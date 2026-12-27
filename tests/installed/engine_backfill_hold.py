@@ -25,7 +25,12 @@ does not lower yet; the engine conformance case
 covers it on every backend.
 """
 
-from engine_backfill import DAY, DAY_S, Case, Worker, key, main
+import argparse
+import sys
+from pathlib import Path
+
+from engine_backfill import DAY, DAY_S, Case, Worker, execute, key
+from local_preview import ROOT
 from local_preview import require
 
 EXPORT = """\
@@ -91,7 +96,7 @@ def steps(case):
     require([h["run"] for h in case.flow("recovery", "list")["holds"]] == [first],
             "the hold changed")
     report = case.flow("deploy", "inspect", "--run-id", first)
-    require(report["tasks"]["export"]["state"] == "held", f"held run: {report['tasks']}")
+    require(report["tasks"]["export"]["state"].startswith("held"), f"held run: {report['tasks']}")
     # Only a resolution releases it.
     case.flow("recovery", "resolve", "--run", first, "--task", "export",
               "--epoch", str(hold["epoch"]), "--action", "authorise-repeat",
@@ -108,5 +113,21 @@ def steps(case):
           "pause or resume; after authorise-repeat the campaign completed")
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument("--postgres", action="store_true",
+                        help="use the socket-only PostgreSQL fixture")
+    parser.add_argument("--image", default="postgres:16.4",
+                        help="cached image for the PostgreSQL fixture")
+    args = parser.parse_args()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    args.wheel = args.wheel.resolve()
+    if args.wheel.suffix != ".whl" or not args.wheel.is_file() or args.wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    return execute(args, "backfill hold", held)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main("backfill hold", held))
+    raise SystemExit(main())

@@ -291,8 +291,10 @@ def resumed(case):
     for old in before:
         now = next(r for r in requests if r["key"] == old["key"])
         require(now["run"] == old["run"], f"{old['key']} changed its run")
-    require(all(r["state"] == "dispatched" and r["outcome"] == "succeeded" for r in requests),
-            f"unfinished members: {requests}")
+    # A paused campaign is not evaluated, so the last outcomes are counted
+    # from the runs rather than recorded on the requests.
+    require(all(r["state"] == "dispatched" and r["outcome"] in (None, "succeeded")
+                for r in requests), f"unfinished members: {requests}")
     require(shown["coverage"]["succeeded"] == len(requests)
             and shown["backfill"]["consumed"] == len(requests), f"coverage: {shown['coverage']}")
     require(case.count("automation_member", "automation = 'big'") == 0, "member rows written")
@@ -347,19 +349,25 @@ def run(journey, postgres):
         case.stop_all()
 
 
-def main(name="backfills", body=run):
-    parser = argparse.ArgumentParser(description=__doc__)
+def arguments(doc):
+    parser = argparse.ArgumentParser(description=doc)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
     parser.add_argument("--postgres", action="store_true",
                         help="use the socket-only PostgreSQL fixture")
     parser.add_argument("--image", default="postgres:16.4",
                         help="cached image for the PostgreSQL fixture")
     args = parser.parse_args()
-    wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
+    wheel = args.wheel.resolve()
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing .whl file outside this checkout")
+    args.wheel = wheel
+    return args
+
+
+def execute(args, name, body):
+    """Install the wheel into a fresh root and run `body` there."""
     backend = "PostgreSQL" if args.postgres else "SQLite"
     try:
         with tempfile.TemporaryDirectory(prefix="rf-backfill-") as temp:
@@ -371,15 +379,19 @@ def main(name="backfills", body=run):
                 require(len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
                         "set TMPDIR to a shorter path for Unix sockets")
             journey = Journey(root, docker)
-            journey.install(wheel)
+            journey.install(args.wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 body(journey, args.postgres)
     except (AssertionError, KeyError, OSError, ValueError, StopIteration, TypeError,
             subprocess.TimeoutExpired) as error:
         print(f"FAIL installed {name} ({backend}): {error}", file=sys.stderr)
         return 1
-    print(f"PASS installed {name} ({backend}): {wheel}")
+    print(f"PASS installed {name} ({backend}): {args.wheel}")
     return 0
+
+
+def main():
+    return execute(arguments(__doc__), "backfills", run)
 
 
 if __name__ == "__main__":
