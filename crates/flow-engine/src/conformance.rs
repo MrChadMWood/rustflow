@@ -32,6 +32,8 @@ mod project;
 mod project_schedules;
 mod protected;
 mod prune;
+// AU-11 recovery evaluators.
+mod recovery_evaluators;
 mod retention;
 mod runs;
 mod schedules;
@@ -156,6 +158,8 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(backfills::cases::<B>());
     cases.extend(sensors::cases::<B>());
     cases.extend(fill::cases::<B>());
+    // AU-11 recovery evaluators.
+    cases.extend(recovery_evaluators::cases::<B>());
     cases
 }
 

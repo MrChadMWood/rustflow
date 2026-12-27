@@ -42,6 +42,7 @@ __all__ = [
     "LocalRunIncomplete",
     "PlanRefused",
     "RetryTask",
+    "Recovery",
     "RunRequest",
     "approve_run",
     "approved_runs",
@@ -60,6 +61,7 @@ __all__ = [
     "plan",
     "preview_materialization",
     "provision_postgres",
+    "recovery",
     "recovery_activate",
     "recovery_copy",
     "recovery_deactivate",
@@ -570,6 +572,156 @@ def sensor(function=None, *, every=None):
         return body
 
     return mark if function is None else mark(function)
+
+
+# AU-11 recovery evaluators.
+_HOLD_REASONS = ("prior_dispatch_unresolved", "cancelled_after_admission", "accepted_failure")
+# The exact acknowledgement `Recovery.authorise_repeat` must carry.
+REPEAT_RISK = "possible_overlap_and_duplicate_effects"
+_RECOVERY_TEXT = 2048
+
+
+def recovery(function=None, *, flow=None, task=None, reason=None):
+    """Declare a recovery evaluator: a function that reads one held task and
+    returns a ``Recovery`` (an action, or ``Recovery.no_action``).
+
+    ``flow`` names the flow whose holds it evaluates; ``task`` narrows it to
+    one task and ``reason`` to hold reasons (``"prior_dispatch_unresolved"``,
+    ``"cancelled_after_admission"``, ``"accepted_failure"`` or a list of
+    them). All are literals. The function takes the hold as its one
+    argument (a ``Hold``) and runs on a worker of the deployment once per
+    matching hold. It is registered as flow ``FILE_FLOW.FUNCTION`` and
+    recovery evaluator of the same name when the project is applied; the
+    project file must grant it actions in ``recovery.settings.NAME.allow``.
+    Its action is recorded as actor ``evaluator:NAME`` and refused by the
+    same rules an operator's ``rflow recovery resolve`` is. Calling the
+    function still runs the plain body.
+    """
+    if function is not None and isinstance(function, FunctionType) and flow is None:
+        raise TypeError('@recovery needs flow=, such as @recovery(flow="orders", task="load")')
+    if flow is not None and (type(flow) is not str or not _FLOW_NAME.fullmatch(flow)):
+        raise ValueError("recovery flow must be a flow name")
+    if task is not None and (type(task) is not str or not _FLOW_NAME.fullmatch(task)):
+        raise ValueError("recovery task must be a task name")
+    reasons = [reason] if type(reason) is str else list(reason or ())
+    if any(item not in _HOLD_REASONS for item in reasons):
+        raise ValueError(f"recovery reason accepts {', '.join(_HOLD_REASONS)}")
+
+    def mark(body):
+        if not isinstance(body, FunctionType):
+            raise TypeError("@recovery marks a function")
+        if flow is None:
+            raise TypeError('@recovery needs flow=, such as @recovery(flow="orders", task="load")')
+        return body
+
+    return mark if function is None else mark(function)
+
+
+class Hold:
+    """The held task a recovery evaluator reads: ``run``, ``task``,
+    ``epoch``, ``reason``, ``flow``, ``opened_at_ms`` and ``commit`` of the
+    hold; ``loss_policy``, ``once``, ``scopes``, ``retries_used`` and
+    ``cancel_requested`` of the task; ``attempt`` and ``worker`` (dicts, or
+    ``None``) of the lost dispatch; ``resolutions`` already recorded on the
+    hold, ``automatic_actions`` already taken on the task, and the held
+    run's own ``run_context`` (a dict or ``None``). ``context`` is the whole
+    document."""
+
+    __slots__ = ("context",)
+
+    def __init__(self, context):
+        if type(context) is not dict or type(context.get("hold")) is not dict:
+            raise TypeError("a Hold reads a recovery evaluator's run context")
+        object.__setattr__(self, "context", context)
+
+    def __getattr__(self, name):
+        context = object.__getattribute__(self, "context")
+        hold, task = context["hold"], context.get("task") or {}
+        if name in ("run", "task", "epoch", "reason", "flow", "opened_at_ms", "commit"):
+            return hold.get(name)
+        if name in ("loss_policy", "once", "scopes", "retries_used", "cancel_requested"):
+            return task.get(name)
+        if name in ("attempt", "worker", "run_context"):
+            return context.get(name)
+        if name in ("resolutions",):
+            return list(context.get(name) or ())
+        if name == "automatic_actions":
+            return context.get(name, 0)
+        raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("a Hold is read-only")
+
+    def __repr__(self):
+        return f"Hold(run={self.run!r}, task={self.task!r}, epoch={self.epoch!r}, reason={self.reason!r})"
+
+
+class Recovery:
+    """What a recovery evaluator decided about one hold: one resolution
+    action, or none. Build it with ``Recovery.established_non_start``,
+    ``release_exclusion``, ``authorise_repeat``, ``abandon`` or
+    ``no_action``. ``reason`` is one line, the resolution's explanation.
+    ``evidence`` is text recorded by its digest (the evaluator's own record
+    of what it checked) and is required by ``established_non_start`` and
+    ``release_exclusion``. ``authorise_repeat`` needs ``risk`` to be
+    exactly ``REPEAT_RISK``. ``reconcile_completion`` is not offered: the
+    held attempt's result is something only an operator can supply."""
+
+    __slots__ = ("action", "reason", "evidence", "risk")
+
+    def __init__(self, action, reason, *, evidence=None, risk=None):
+        if action is not None and action not in ("established_non_start", "release_exclusion",
+                                                 "authorise_repeat", "abandon"):
+            raise ValueError("a Recovery action is established_non_start, release_exclusion, "
+                             "authorise_repeat, abandon or None")
+        if type(reason) is not str or not reason.strip() or "\n" in reason:
+            raise ValueError("a Recovery reason is a non-blank line of text")
+        for what, text in (("reason", reason), ("evidence", evidence), ("risk", risk)):
+            if text is not None and (type(text) is not str
+                                     or len(text.encode("utf-8")) > _RECOVERY_TEXT):
+                raise ValueError(f"a Recovery {what} is text of at most {_RECOVERY_TEXT} bytes")
+        object.__setattr__(self, "action", action)
+        object.__setattr__(self, "reason", reason)
+        object.__setattr__(self, "evidence", evidence)
+        object.__setattr__(self, "risk", risk)
+
+    @classmethod
+    def established_non_start(cls, reason, *, evidence):
+        """The lost dispatch never started its body: run the task again."""
+        return cls("established_non_start", reason, evidence=evidence)
+
+    @classmethod
+    def release_exclusion(cls, reason, *, evidence):
+        """Release the held write scopes; the task stays held."""
+        return cls("release_exclusion", reason, evidence=evidence)
+
+    @classmethod
+    def authorise_repeat(cls, reason, *, risk, evidence=None):
+        """Dispatch the task once more, accepting ``risk`` (``REPEAT_RISK``)."""
+        return cls("authorise_repeat", reason, evidence=evidence, risk=risk)
+
+    @classmethod
+    def abandon(cls, reason, *, evidence=None):
+        """Cancel the held task; its dependants settle."""
+        return cls("abandon", reason, evidence=evidence)
+
+    @classmethod
+    def no_action(cls, reason):
+        """Decide nothing: the hold stays for the operator."""
+        return cls(None, reason)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("a Recovery is read-only")
+
+    def __eq__(self, other):
+        return type(other) is Recovery and all(
+            getattr(self, name) == getattr(other, name) for name in self.__slots__)
+
+    __hash__ = None
+
+    def __repr__(self):
+        return f"Recovery({self.action!r}, {self.reason!r})"
+# End AU-11.
 
 
 def resource(factory):
@@ -1537,6 +1689,8 @@ def _resource_dependencies(node):
 _DECLARATION_IMPORTS = frozenset((
     "task", "resource", "RetryTask", "COMPLETED_EMPTY", "defer", "AssetResult",
     "asset", "AssetView", "Uses", "run_context", "sensor", "RunRequest", "Evaluation",
+    # AU-11.
+    "recovery", "Recovery",
 ))
 
 

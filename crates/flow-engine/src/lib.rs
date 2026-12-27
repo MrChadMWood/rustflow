@@ -41,7 +41,8 @@ pub use decide::{
     Settlement, Verdict, Wait, reachable_stores,
 };
 pub use envelope::{
-    BodyStarted, Deferral, Deferred, Envelope, Evaluation, EvaluationRequest, Output, Status, Value,
+    BodyStarted, Deferral, Deferred, Envelope, Evaluation, EvaluationRequest, Output,
+    RecoveryDecision, Status, Value,
 };
 pub use link::{Rerun, RerunDecision};
 pub use maintenance::{
@@ -927,6 +928,18 @@ impl<S: Store> Engine<S> {
                         envelope.evaluation.as_ref(),
                         ctx.now_ms,
                     )?);
+                    // AU-11 recovery evaluators: begin
+                    // A recovery evaluator's action goes through
+                    // `decide_resolve` here, after the evaluator's own
+                    // invocation, attempt and automation row are locked.
+                    mutations.extend(automation::recovery::accept(
+                        &mut tx,
+                        &self.deployment,
+                        run,
+                        envelope.evaluation.as_ref(),
+                        ctx.now_ms,
+                    )?);
+                    // AU-11 recovery evaluators: end
                 }
                 tx.apply(mutations)?;
                 committed(tx)?;
@@ -1206,6 +1219,9 @@ impl<S: Store> Engine<S> {
         if let Resolve::ReconcileCompletion(envelope) = &request.action {
             require(envelope.is_well_formed(&self.limits))?;
         }
+        // AU-11 recovery evaluators: begin
+        automation::recovery::refuse_evaluator_actor(&request.actor)?;
+        // AU-11 recovery evaluators: end
         let mut tx = self.store.begin(Intent::Write)?;
         let settle = tx.load_settle_context(&request.id)?;
         Self::active(&self.deployment, &settle.deployment)?;
@@ -1480,8 +1496,13 @@ pub(crate) fn refuse_evaluator(plan: &PlanSpec) -> Result<()> {
             automation::sensor::FLOW_IS_EVALUATOR,
             format!(
                 "a {} evaluator plan runs only as its automation's evaluation \
-                 (rflow sensors evaluate NAME --dry-run runs the body without recording anything)",
-                evaluator.as_str()
+                 (rflow {} evaluate NAME --dry-run runs the body without recording anything)",
+                evaluator.as_str(),
+                // AU-11.
+                match evaluator {
+                    Evaluator::Sensor => "sensors",
+                    Evaluator::Recovery => "recovery",
+                }
             ),
         )),
         None => Ok(()),

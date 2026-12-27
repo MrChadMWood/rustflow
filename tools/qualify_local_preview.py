@@ -752,6 +752,12 @@ _JOURNEY_GROUPS = (
             postgres("engine_sensor"),
             journey("engine_backfill_policy"),
             postgres("engine_backfill_policy"),
+            # Recovery evaluators (AU-11) on SQLite and socket-only
+            # PostgreSQL: one request per hold, resolve, decline, outside
+            # allow, the first writer in both orders and a killed evaluator
+            # taking one action.
+            journey("engine_recovery_evaluator"),
+            postgres("engine_recovery_evaluator"),
             # Run retention applied by a project on SQLite and socket-only
             # PostgreSQL: keep-last, guards, interrupted removal, tombstones,
             # RUN_EXPIRED and the schema's guarded deletes.

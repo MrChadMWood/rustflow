@@ -37,6 +37,13 @@
 //! no calendar and starts with no cursor. Apply never moves a sensor's
 //! cursor (only `rflow sensors reset` does), and a sensor no longer in the
 //! code is always retired, whatever `schedules.on-missing` says.
+//!
+//! A recovery evaluator (AU-11) is declared by its `@recovery` code with its
+//! `recovery.settings` entry (`allow` is required): its automation is named
+//! like its evaluator flow, targets that flow, has no calendar and no cursor
+//! at first, and its settings are checked against the desired flows at
+//! plan time (`RECOVERY_INVALID`). Like a sensor, it is retired when it
+//! leaves the code.
 
 use super::*;
 use crate::automation::{condition, fill};
@@ -59,6 +66,9 @@ const PROJECT_KINDS: &[AutomationKind] = &[
     AutomationKind::Schedule,
     AutomationKind::Condition,
     AutomationKind::Sensor,
+    // AU-11 recovery evaluators: begin
+    AutomationKind::Recovery,
+    // AU-11 recovery evaluators: end
 ];
 
 /// Most bytes of one zone's TZif data.
@@ -346,6 +356,11 @@ pub(super) fn plan<T: Tx>(
         } else if automation.kind == AutomationKind::Schedule {
             values.push(schedule_calendar(automation, stored.as_ref())?);
         }
+        // AU-11 recovery evaluators: begin
+        if automation.kind == AutomationKind::Recovery {
+            crate::automation::recovery::check(&automation.name, &values, &desired.flows)?;
+        }
+        // AU-11 recovery evaluators: end
         let values = sorted(values, &format!("{kind} {}", automation.name))?;
         if value(&values, "flow") != Some(&json!(automation.flow)) {
             return Err(refusal(
@@ -413,7 +428,10 @@ pub(super) fn plan<T: Tx>(
         // the project, or a sensor removed from the code, is always retired
         // (`protect: true` refuses that).
         let on_missing = match row.kind {
-            AutomationKind::Condition | AutomationKind::Sensor => OnMissing::Retire,
+            // AU-11 recovery evaluators: `| AutomationKind::Recovery`.
+            AutomationKind::Condition | AutomationKind::Sensor | AutomationKind::Recovery => {
+                OnMissing::Retire
+            }
             _ => desired.automation_on_missing,
         };
         match on_missing {
@@ -557,8 +575,9 @@ pub(super) fn apply<T: Tx>(
                 .filter(|flow| valid_key(flow))
                 .ok_or_else(|| refusal("PROJECT_PLAN_DIGEST", "an automation has no flow"))?;
             let cursor = match value(&action.values, "start").and_then(Json::as_str) {
-                // A sensor starts without a cursor: its body decides.
-                _ if kind == AutomationKind::Sensor => None,
+                // A sensor starts without a cursor: its body decides. A
+                // recovery evaluator's cursor is its scan position (AU-11).
+                _ if matches!(kind, AutomationKind::Sensor | AutomationKind::Recovery) => None,
                 Some(text) => Some(
                     start_ms(text)
                         .ok_or_else(|| refusal("PROJECT_PLAN_DIGEST", "an invalid start"))?
@@ -609,7 +628,10 @@ pub(super) fn apply<T: Tx>(
                     row.state = AutomationState::Retired;
                     row.due_at_ms = None;
                 }
-                "reactivate" if kind == AutomationKind::Sensor => {
+                // AU-11 recovery evaluators: `| AutomationKind::Recovery`.
+                "reactivate"
+                    if matches!(kind, AutomationKind::Sensor | AutomationKind::Recovery) =>
+                {
                     row.paused_at_ms = None;
                     schedule(state_of(paused, AutomationState::Active), &mut row);
                 }

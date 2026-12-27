@@ -213,6 +213,23 @@ SENSOR_FIELDS = (
     ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
 )
 _SENSOR_INTERVAL = re.compile(r"[1-9][0-9]{0,8}(?:s|m|h|d|w)")
+# AU-11: fields of a `recovery.settings.NAME` entry. A recovery evaluator is
+# declared by its `@recovery` code (which carries its selector); `allow` is
+# the grant of authority and is required.
+RECOVERY_FIELDS = (
+    ("allow", "actions", None, "the resolution actions the evaluator may take; required"),
+    ("max-actions", "int", 1, "automatic actions per task of a run, by every evaluator, before the operator decides"),
+    ("after", "interval", None, "the minimum age of a hold before it is evaluated"),
+    ("every", "interval", "30s", "how often the open holds are scanned, at least 1s apart"),
+    ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
+)
+# The actions an evaluator may be allowed: reconcile_completion needs the
+# held attempt's retained result, which only an operator can supply.
+_RECOVERY_ACTIONS = ("established_non_start", "release_exclusion", "authorise_repeat", "abandon")
+_HOLD_REASONS = ("prior_dispatch_unresolved", "cancelled_after_admission", "accepted_failure")
+_RECOVERY_MAX_ACTIONS = 100
+_TASK_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+# End AU-11.
 # The longest automation name the engine stores.
 _SENSOR_NAME_BYTES = 63
 _SCHEDULE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,62}")
@@ -268,6 +285,8 @@ _AUTO_DESTINATION = {
 _FRAGMENT_KEYS = (
     "targets", "destinations", "flows", "generate", "retention", "maintenance", "workers", "schedules",
     "triggers", "sensors",
+    # AU-11.
+    "recovery",
 )
 _PROJECT_KEYS = (
     "version", "name", "flow-paths", "config-paths", "default-target", "targets-file", *_FRAGMENT_KEYS,
@@ -586,7 +605,9 @@ def _check_shape(document):
     fixed = {}
     named = {"targets", "destinations", "flows.settings", "generate.overrides", "workers.profiles",
              "workers.groups", "workers.routes", "schedules", "triggers",
-             "sensors.settings"}
+             "sensors.settings",
+             # AU-11.
+             "recovery.settings"}
     for path in (*(row[0] for row in SETTINGS), *named):
         parts = path.split(".")
         for depth in range(len(parts)):
@@ -1015,6 +1036,145 @@ def _sensor_flow(shown, line, function):
     return {function: {"source": f"{shown}:{line}", **values}}
 
 
+# AU-11 recovery evaluators.
+def _recovery_decorator(node):
+    """The ``recovery(...)`` decorator of a function, if any."""
+    return isinstance(node, ast.Name) and node.id == "recovery" or (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "recovery"
+    )
+
+
+def _python_recoveries(root, relative, base):
+    """The ``@recovery`` functions of a Python flow file, ``{name: found}``:
+    each is the one task of an evaluator flow ``BASE.FUNCTION`` whose
+    selector (``flow``, ``task``, ``reason``) is on the decorator."""
+    shown = relative.as_posix()
+    try:
+        tree, _ = local._parse_source(local._read_source(root / relative))
+    except OSError:
+        raise ProjectError(f"{shown}: cannot read the flow") from None
+    except ValueError as exc:
+        raise ProjectError(f"{shown}: {exc}") from None
+    out = {}
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        marks = [d for d in node.decorator_list if _recovery_decorator(d)]
+        if not marks:
+            continue
+        where = f"{shown}:{node.lineno}"
+        if isinstance(node, ast.AsyncFunctionDef) or len(node.decorator_list) != 1:
+            raise ProjectError(f"{where}: a recovery evaluator is a synchronous function with "
+                               "only @recovery")
+        arguments = node.args
+        count = len(arguments.posonlyargs) + len(arguments.args)
+        if arguments.kwonlyargs or arguments.vararg or arguments.kwarg or count != 1:
+            raise ProjectError(f"{where}: a recovery evaluator takes the hold as its one argument")
+        name = f"{base}.{node.name}"
+        if len(name.encode("utf-8")) > _SENSOR_NAME_BYTES:
+            raise ProjectError(f"{where}: recovery evaluator {name} is longer than "
+                               f"{_SENSOR_NAME_BYTES} bytes; give the function or file a "
+                               "shorter name")
+        mark = marks[0]
+        keywords = mark.keywords if isinstance(mark, ast.Call) else []
+        if (not isinstance(mark, ast.Call) or mark.args
+                or any(keyword.arg not in ("flow", "task", "reason") for keyword in keywords)):
+            raise ProjectError(f'{where}: @recovery takes flow=, and optionally task= and '
+                               'reason=, such as @recovery(flow="orders", task="load")')
+        select = {}
+        for keyword in keywords:
+            value = keyword.value
+            at = f"{shown}:{value.lineno}"
+            if keyword.arg == "reason" and isinstance(value, (ast.List, ast.Tuple)):
+                items = value.elts
+            else:
+                items = [value]
+            texts = []
+            for item in items:
+                if not isinstance(item, ast.Constant) or type(item.value) is not str:
+                    raise ProjectError(f"{at}: @recovery {keyword.arg} must be a literal string"
+                                       + (" or a list of them" if keyword.arg == "reason" else ""))
+                texts.append(item.value)
+            if keyword.arg == "reason":
+                for text in texts:
+                    if text not in _HOLD_REASONS:
+                        raise ProjectError(f"{at}: @recovery reason accepts "
+                                           f"{', '.join(_HOLD_REASONS)}")
+                leaf = sorted(set(texts)) if isinstance(value, (ast.List, ast.Tuple)) else texts[0]
+            else:
+                leaf = texts[0]
+                pattern = local._FLOW_NAME if keyword.arg == "flow" else _TASK_NAME
+                if not pattern.fullmatch(leaf):
+                    raise ProjectError(f"{at}: @recovery {keyword.arg} must name a "
+                                       f"{keyword.arg}")
+            select[keyword.arg] = _leaf(leaf, "explicit", at)
+        if "flow" not in select:
+            raise ProjectError(f'{where}: @recovery needs flow=, the flow whose holds it '
+                               'evaluates')
+        out[name] = {"function": node.name, "select": select, "line": node.lineno}
+    return out
+
+
+def _recoveries(document, flows):
+    """Each recovery evaluator (a ``@recovery`` evaluator flow) with its
+    effective values: ``flow``, ``select.*`` from the decorator and the
+    ``recovery.settings.NAME`` fields, of which ``allow`` is required."""
+    node = _lookup(document, "recovery.settings")
+    declared = _map(node, "recovery.settings") if node is not None else {}
+    evaluators = {name: flow for name, flow in flows.items() if flow["kind"] == "recovery"}
+    for name, (entry, line) in declared.items():
+        if name not in evaluators:
+            raise ProjectError(f"{entry.file}:{line}: recovery.settings.{name} names no "
+                               "@recovery function; see `rflow project flows`")
+    out = {}
+    for name, flow in sorted(evaluators.items()):
+        path = f"recovery.settings.{name}"
+        if name not in declared:
+            raise ProjectError(f"{flow['where']}: recovery evaluator {name} needs "
+                               f"{path}.allow, the actions it may take (one or more of "
+                               f"{', '.join(_RECOVERY_ACTIONS)})")
+        given = _map(declared[name][0], path, [f for f, *_ in RECOVERY_FIELDS])
+        if "allow" not in given:
+            _fail(declared[name][0], f"{path}.allow is required: list the actions the "
+                                     f"evaluator may take ({', '.join(_RECOVERY_ACTIONS)})")
+        child = given["allow"][0]
+        if child.kind == "text":
+            allow = [child.value]
+        else:
+            allow = _names(child, f"{path}.allow", re.compile(r"[a-z_]{1,64}"))
+        if "reconcile_completion" in allow:
+            _fail(child, f"{path}.allow may not list reconcile_completion: the held attempt's "
+                         "result is retained by no store or host, so only an operator can "
+                         "supply it (rflow recovery resolve --result PATH)")
+        if not allow or any(action not in _RECOVERY_ACTIONS for action in allow):
+            _fail(child, f"{path}.allow accepts {', '.join(_RECOVERY_ACTIONS)}")
+        resolved = {"flow": _leaf(name, "derived", flow["where"]),
+                    "select": dict(flow["select"]),
+                    "allow": _leaf(allow, "explicit", child.where),
+                    "max-actions": _default(1), "after": _default(None),
+                    "every": _default("30s"), "paused": _default(None)}
+        for field in ("after", "every"):
+            if field in given:
+                child = given[field][0]
+                if child.kind != "text" or not _SENSOR_INTERVAL.fullmatch(child.value):
+                    _fail(child, f"{path}.{field} must be a duration such as 30s, 10m or 1h")
+                resolved[field] = _leaf(child.value, "explicit", child.where)
+        if "max-actions" in given:
+            child = given["max-actions"][0]
+            if child.kind != "int" or not 1 <= child.value <= _RECOVERY_MAX_ACTIONS:
+                _fail(child, f"{path}.max-actions must be a whole number from 1 to "
+                             f"{_RECOVERY_MAX_ACTIONS}")
+            resolved["max-actions"] = _leaf(child.value, "explicit", child.where)
+        if "paused" in given:
+            child = given["paused"][0]
+            resolved["paused"] = _leaf(_value(child, f"{path}.paused", "bool"), "explicit",
+                                       child.where)
+        out[name] = resolved
+    return out
+# End AU-11.
+
+
 def _yaml_flow(root, relative, document, flow_path):
     shown = relative.as_posix()
     producers = _map(document.value["producers"][0], "producers")
@@ -1093,6 +1253,21 @@ def _discover(root, flow_paths, explicit_paths):
                         "name": sensor, "kind": "sensor", "file": relative.as_posix(),
                         "where": where, "function": found["function"], "every": found["every"],
                         "tasks": _sensor_flow(relative.as_posix(), found["line"], found["function"]),
+                    }
+                # AU-11: a @recovery function is an evaluator flow too.
+                for evaluator, found in _python_recoveries(root, relative, base).items():
+                    where = f"{relative.as_posix()}:{found['line']}"
+                    if evaluator in flows:
+                        raise ProjectError(
+                            f"{where}: recovery evaluator {evaluator} is also the name of "
+                            f"{flows[evaluator]['where']}; flow names must be unique"
+                        )
+                    flows[evaluator] = {
+                        "name": evaluator, "kind": "recovery", "file": relative.as_posix(),
+                        "where": where, "function": found["function"],
+                        "select": found["select"],
+                        "tasks": _sensor_flow(relative.as_posix(), found["line"],
+                                              found["function"]),
                     }
                 tasks = _python_flow(root, relative)
                 if tasks is None:
@@ -1600,6 +1775,8 @@ def load(path=None, *, target=None):
     settings["schedules"].update(_schedules(merged, flows))
     settings["triggers"] = _triggers(merged, flows)
     settings["sensors"] = _sensors(merged, flows)
+    # AU-11.
+    settings["recovery"] = _recoveries(merged, flows)
     patterns = _overrides(merged, flows)
     _generation_warnings(settings["generate"], patterns, warnings)
     _history_warnings(settings, warnings)
@@ -1819,7 +1996,7 @@ def _entry(path, leaf):
 def _sdk_plan(root, flow):
     """The SDK plan frame of a flow, as ``rflow deploy submit`` compiles it."""
     try:
-        if flow["kind"] == "sensor":
+        if flow["kind"] in ("sensor", "recovery"):  # AU-11: recovery too.
             # The one task of the evaluator flow is the sensor body; the
             # worker imports the module as the engine imports a flow's.
             source = local._read_source(root / flow["file"])
@@ -1827,7 +2004,7 @@ def _sdk_plan(root, flow):
                 "version": 1, "source": source,
                 "tasks": [{"name": flow["function"], "inputs": {}}],
                 "code": {"module": local._code_module(flow["file"]), "open_scope": True},
-                "evaluator": "sensor",
+                "evaluator": flow["kind"],
             }
         elif flow["kind"] == "yaml":
             plan = local._execution_plan(
@@ -2041,6 +2218,12 @@ def _automations(settings):
     for name, subtree in sorted(settings.get("sensors", {}).items()):
         out.append({
             "kind": "sensor", "name": name, "flow": subtree["flow"]["value"],
+            "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)],
+        })
+    # AU-11: recovery evaluators are automations of kind `recovery`.
+    for name, subtree in sorted(settings.get("recovery", {}).items()):
+        out.append({
+            "kind": "recovery", "name": name, "flow": subtree["flow"]["value"],
             "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)],
         })
     return out

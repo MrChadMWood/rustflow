@@ -266,14 +266,61 @@ pub const CURSOR_BYTES: usize = 3072;
 
 /// The result of one evaluation: requests by key, and the cursor the
 /// evaluation read becomes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Evaluation {
     pub requests: Vec<EvaluationRequest>,
     /// The new cursor, a canonical JSON document; `None` clears it.
     pub cursor: Option<String>,
     /// More is ready: evaluate again at once instead of after `every`.
     pub more: bool,
+    // AU-11 recovery evaluators: begin
+    /// A recovery evaluator's decision on its one hold (AU-11); `None` for
+    /// a sensor, and for a recovery evaluator that returned nothing (no
+    /// action).
+    pub recovery: Option<RecoveryDecision>,
+    // AU-11 recovery evaluators: end
 }
+
+// AU-11 recovery evaluators: begin
+/// Longest reason or evidence text a recovery decision carries, in bytes.
+pub const RECOVERY_TEXT_BYTES: usize = 2048;
+
+/// What a recovery evaluator decided about its hold: one resolution action
+/// or none. The engine checks it exactly as an operator's
+/// `rflow recovery resolve` when it accepts the evaluator's result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryDecision {
+    /// `None`: no action, the hold stays for the operator.
+    pub action: Option<flow_store_api::ResolutionAction>,
+    /// The evaluator's reason: the resolution's explanation.
+    pub reason: String,
+    /// The digest of the evidence text the evaluator relied on.
+    pub evidence: Option<String>,
+    /// `authorise_repeat`'s acknowledgement, as an operator gives it.
+    pub risk: Option<String>,
+}
+
+impl RecoveryDecision {
+    fn is_well_formed(&self) -> bool {
+        self.reason.len() <= RECOVERY_TEXT_BYTES
+            && self.evidence.as_deref().is_none_or(valid_digest)
+            && self
+                .risk
+                .as_ref()
+                .is_none_or(|risk| risk.len() <= RECOVERY_TEXT_BYTES)
+    }
+
+    fn digest_text(&self, text: &mut String) {
+        text.push_str(&format!(
+            "\0recovery\0{}\0{}\0{}\0{}",
+            self.action.map_or("no_action", |action| action.as_str()),
+            self.reason,
+            self.evidence.as_deref().unwrap_or_default(),
+            self.risk.as_deref().unwrap_or_default(),
+        ));
+    }
+}
+// AU-11 recovery evaluators: end
 
 /// One requested run: flow `flow` keyed `key` with `params`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -299,6 +346,10 @@ impl Evaluation {
                     && request.key.len() <= 256
                     && request.params.len() <= 4096
             })
+            && self
+                .recovery
+                .as_ref()
+                .is_none_or(RecoveryDecision::is_well_formed)
     }
 
     fn digest_text(&self, text: &mut String) {
@@ -317,6 +368,10 @@ impl Evaluation {
         }
         if self.more {
             text.push_str("\0more");
+        }
+        // Likewise an evaluation without a recovery decision.
+        if let Some(recovery) = &self.recovery {
+            recovery.digest_text(text);
         }
     }
 }

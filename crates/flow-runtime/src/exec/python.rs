@@ -728,11 +728,57 @@ struct Reply {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireEvaluation {
+    // AU-11: a recovery evaluator's reply carries `recovery` and no
+    // requests or cursor, so both default.
+    #[serde(default)]
     requests: Vec<WireRequest>,
+    #[serde(default)]
     cursor: Value,
     #[serde(default)]
     more: bool,
+    #[serde(default)]
+    recovery: Option<WireRecovery>,
 }
+
+// AU-11 recovery evaluators: `{"action": NAME | null, "reason": TEXT,
+// "evidence": TEXT | null, "risk": TEXT | null}`. Evidence that is not
+// already a digest is recorded as the digest of its UTF-8 text, the form
+// every resolution's evidence takes; an unknown action name is passed on
+// as an invalid decision for the engine to refuse.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireRecovery {
+    action: Option<String>,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    evidence: Option<String>,
+    #[serde(default)]
+    risk: Option<String>,
+}
+
+impl WireRecovery {
+    fn decision(self) -> Option<flow_engine::RecoveryDecision> {
+        let action = match self.action.as_deref() {
+            None => None,
+            Some(name) => Some(flow_store_api::ResolutionAction::parse(name)?),
+        };
+        let evidence = self.evidence.map(|text| {
+            if flow_model::native_task::valid_digest(&text) {
+                text
+            } else {
+                flow_model::identity::blob_digest(text.as_bytes())
+            }
+        });
+        Some(flow_engine::RecoveryDecision {
+            action,
+            reason: self.reason,
+            evidence,
+            risk: self.risk,
+        })
+    }
+}
+// End AU-11.
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -743,10 +789,15 @@ struct WireRequest {
 }
 
 impl WireEvaluation {
-    /// The engine's evaluation: documents in canonical JSON.
-    fn evaluation(self) -> Evaluation {
+    /// The engine's evaluation: documents in canonical JSON. `None` when a
+    /// recovery decision names an action the engine does not know (AU-11).
+    fn evaluation(self) -> Option<Evaluation> {
         let canonical = flow_engine::project::canonical;
-        Evaluation {
+        let recovery = match self.recovery {
+            Some(wire) => Some(wire.decision()?),
+            None => None,
+        };
+        Some(Evaluation {
             requests: self
                 .requests
                 .into_iter()
@@ -758,7 +809,8 @@ impl WireEvaluation {
                 .collect(),
             cursor: (!self.cursor.is_null()).then(|| canonical(&self.cursor)),
             more: self.more,
-        }
+            recovery,
+        })
     }
 }
 
@@ -999,7 +1051,9 @@ impl Program for PythonTasks {
                 checks: None,
                 evaluation: Some(evaluation),
             }) if status == "succeeded" && facts.evaluator.is_some() => {
-                let evaluation = evaluation.evaluation();
+                let Some(evaluation) = evaluation.evaluation() else {
+                    return broken("the child replied with a recovery action that does not exist");
+                };
                 if !evaluation.is_well_formed() {
                     return broken("the child replied with an evaluation outside its bounds");
                 }

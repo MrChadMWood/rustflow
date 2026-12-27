@@ -167,6 +167,7 @@ fn evaluation(requests: Vec<EvaluationRequest>, cursor: Option<Json>) -> Evaluat
         requests,
         cursor: cursor.as_ref().map(canonical),
         more: false,
+        recovery: None,
     }
 }
 
@@ -295,6 +296,7 @@ fn requests_and_cursor<B: Backend>(h: &mut Harness<B>) {
         &worker,
         &second,
         Evaluation {
+            recovery: None,
             requests: Vec::new(),
             cursor: kept,
             more: true,
@@ -489,6 +491,7 @@ fn failed_evaluation<B: Backend>(h: &mut Harness<B>) {
     // A request the bounds refuse (a reserved key, params that are not an
     // object) fails the evaluation: nothing applies, the cursor stays.
     let refused = Evaluation {
+        recovery: None,
         requests: vec![
             ask("eval-9", json!({})),
             EvaluationRequest {

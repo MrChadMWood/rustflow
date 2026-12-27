@@ -20,6 +20,9 @@ pub mod admit;
 pub mod backfill;
 pub mod condition;
 pub mod fill;
+// AU-11 recovery evaluators: begin
+pub mod recovery;
+// AU-11 recovery evaluators: end
 pub mod schedule;
 pub mod sensor;
 
@@ -73,6 +76,9 @@ const EVALUATED: &[AutomationKind] = &[
     AutomationKind::Condition,
     AutomationKind::Backfill,
     AutomationKind::Sensor,
+    // AU-11 recovery evaluators: begin
+    AutomationKind::Recovery,
+    // AU-11 recovery evaluators: end
 ];
 
 /// How long a request left `pending` by a refusal waits.
@@ -172,9 +178,13 @@ impl<S: Store> Engine<S> {
             AutomationKind::Condition => condition::evaluate(&mut tx, &row, now_ms, items)?,
             AutomationKind::Backfill => backfill::evaluate(&mut tx, &row, now_ms, items)?,
             AutomationKind::Sensor => sensor::evaluate(&mut tx, &row, now_ms, items)?,
+            // AU-11 recovery evaluators: begin
+            // Its scan reads the holds in a transaction of its own first,
+            // so no automation transaction locks an invocation.
             AutomationKind::Recovery => {
-                return Ok(None);
-            }
+                drop(tx);
+                return self.evaluate_recovery(name, items);
+            } // AU-11 recovery evaluators: end
         };
         tx.apply(step.mutations)?;
         committed(tx)?;
@@ -230,6 +240,9 @@ impl<S: Store> Engine<S> {
                         project::FLOW_RETIRED | "FLOW_NOT_REGISTERED" | sensor::FLOW_IS_EVALUATOR,
                     ) => Mark::Skip(RequestReason::FlowRetired),
                     Some("RUN_EXPIRED") => Mark::Skip(RequestReason::RunExpired),
+                    // AU-11 recovery evaluators: begin
+                    Some(recovery::HOLD_CLOSED) => Mark::Skip(RequestReason::HoldClosed),
+                    // AU-11 recovery evaluators: end
                     _ => Mark::Later,
                 },
                 Err(error) => return Err(error),

@@ -373,7 +373,8 @@ mod backfills;
 mod eligibility;
 mod grants;
 mod maintenance_run;
-mod project;
+// `pub(super)` for `rflow recovery evaluators` (AU-11).
+pub(super) mod project;
 
 /// Work on a deployment's engine, whichever backend its profile names.
 pub(crate) trait EngineJob {

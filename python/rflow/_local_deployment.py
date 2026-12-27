@@ -103,6 +103,8 @@ _USAGE = """usage:
   rflow sensors reset NAME (--cursor JSON | --clear)
                     (--backend NAME | --profile FILE | --target T)
   rflow sensors evaluate NAME --dry-run [--target T | --cursor JSON]
+  rflow recovery evaluate NAME --dry-run (--target T --run RUN --task TASK
+                    --epoch N | --context FILE)
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -212,6 +214,12 @@ commands:
   sensors evaluate      --dry-run: run the sensor body once here on the
                         cursor stored on --target (or --cursor JSON, or no
                         cursor) and print the evaluation; writes nothing
+  recovery evaluate     --dry-run: run recovery evaluator NAME's body once
+                        here on the context it would read for the hold on
+                        --target (or the context document in --context
+                        FILE) and print its decision, whether the evaluator
+                        selects the hold and whether `allow` grants the
+                        action; writes nothing
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)
@@ -822,6 +830,127 @@ def _sensor_dry_run(argv):
     return 0
 
 
+# AU-11 recovery evaluators.
+_RECOVERY_DRY_RUN = """\
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from rflow import _engine_worker
+import importlib
+module = importlib.import_module(sys.argv[2])
+function = getattr(module, sys.argv[3])
+context = json.loads(sys.argv[4])
+reply = _engine_worker._recover(function, context)
+print(json.dumps(reply, sort_keys=True))
+"""
+
+
+def _recovery_dry_run(argv):
+    """``rflow recovery evaluate NAME --dry-run``: run a recovery evaluator's
+    body once in a child interpreter on the context it would read for one
+    hold; nothing is written and no resolution is recorded."""
+    parser = argparse.ArgumentParser(prog="rflow recovery evaluate", add_help=False)
+    parser.add_argument("name")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--target")
+    parser.add_argument("--project")
+    parser.add_argument("--run")
+    parser.add_argument("--task")
+    parser.add_argument("--epoch")
+    parser.add_argument("--context")
+    parser.add_argument("--json", action="store_true")
+    try:
+        options = parser.parse_args(argv)
+    except SystemExit:
+        print(_USAGE, file=sys.stderr, end="")
+        return 2
+    hold = (options.run, options.task, options.epoch)
+    live = options.target is not None and all(part is not None for part in hold)
+    offline = options.context is not None and options.target is None and all(
+        part is None for part in hold)
+    if not options.dry_run or not (live or offline):
+        print("flow: recovery evaluate needs --dry-run and either --target with --run, --task "
+              "and --epoch, or --context FILE", file=sys.stderr)
+        return 2
+    try:
+        root = _project.find_root(options.project if options.project is not None else os.getcwd())
+        document = _project.load(root, target=options.target)
+    except _project.ProjectError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    flow = next((f for f in document["flows"] if f["name"] == options.name), None)
+    if flow is None or flow["kind"] != "recovery":
+        print(f"flow: RECOVERY_NOT_FOUND: no recovery evaluator {options.name} in the project",
+              file=sys.stderr)
+        return 2
+    allow = document["settings"]["recovery"][options.name]["allow"]["value"]
+    found = {"selected": None, "requested": None, "applied": None}
+    if offline:
+        try:
+            with open(options.context, "rb") as file:
+                context = json.loads(file.read(64 * 1024))
+        except (OSError, ValueError) as exc:
+            print(f"flow: --context: {exc}", file=sys.stderr)
+            return 2
+        # A whole `rflow recovery context` reply, or its `context` document.
+        if type(context) is dict and type(context.get("context")) is dict:
+            context = context["context"]
+        if type(context) is not dict or type(context.get("hold")) is not dict:
+            print("flow: --context must be a recovery evaluator's run context", file=sys.stderr)
+            return 2
+    else:
+        target = document["settings"]["targets"][options.target]
+        with tempfile.TemporaryDirectory(prefix="rflow-target-") as temp:
+            try:
+                backend, _fresh = _target_profile(target, root, temp)
+                shown = local._native(
+                    (["recovery", "context", "--run", options.run, "--task", options.task,
+                      "--epoch", options.epoch, "--evaluator", options.name, *backend], None),
+                    capture=True, diagnostic=True)
+            except (OSError, ValueError, local.LocalCommandError) as exc:
+                print(f"flow: target {options.target}: {exc}", file=sys.stderr)
+                return 2
+        if shown.returncode not in (0, 1):
+            sys.stderr.write(shown.stderr.decode("utf-8", errors="replace"))
+            return _status(shown.returncode)
+        reply = json.loads(shown.stdout)
+        if not reply.get("found"):
+            print(f"flow: HOLD_NOT_FOUND: no hold {options.run}/{options.task} at epoch "
+                  f"{options.epoch} on target {options.target}", file=sys.stderr)
+            return 1
+        context = reply["context"]
+        found = {"selected": reply["selected"], "requested": reply["requested"],
+                 "applied": reply["applied"]}
+        if reply["allow"] is not None:
+            allow = reply["allow"]
+    path = root / flow["file"]
+    result = subprocess.run(
+        [sys.executable, "-c", _RECOVERY_DRY_RUN, str(path.parent),
+         local._code_module(path.name), flow["function"], json.dumps(context)],
+        cwd=root, capture_output=True, check=False,
+    )
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr.decode("utf-8", errors="replace"))
+        return 1
+    decision = json.loads(result.stdout)["evaluation"]["recovery"]
+    action = decision["action"]
+    # What the evaluator's own rules would say; the operator's rules
+    # (`decide_resolve`) are applied only when a real completion records it.
+    if action is None:
+        outcome = "no_action"
+    elif action not in allow:
+        outcome = "not_allowed"
+    elif found["selected"] is False:
+        outcome = "not_selected"
+    else:
+        outcome = "would_resolve"
+    print(json.dumps({"version": 1, "evaluator": options.name, "dry_run": True,
+                      "hold": context["hold"], "allow": allow, **found,
+                      "decision": decision, "outcome": outcome},
+                     indent=2, sort_keys=True))
+    return 0
+# End AU-11.
+
+
 def _publish_policy(argv):
     if not argv or argv[0].startswith("-"):
         print(_USAGE, file=sys.stderr, end="")
@@ -863,6 +992,8 @@ def main(argv):
         return _maintenance_run(argv[2:])
     if argv[:2] == ["sensors", "evaluate"]:
         return _sensor_dry_run(argv[2:])
+    if argv[:2] == ["recovery", "evaluate"]:  # AU-11.
+        return _recovery_dry_run(argv[2:])
     try:
         argv, target, project = _split_target(argv)
     except ValueError as exc:

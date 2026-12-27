@@ -56,11 +56,16 @@ DELEGATED = (
      "create, list, show, pause, resume, cancel or repair backfill campaigns"),
     (("sensors",), "_local_deployment",
      "list, show, pause, resume, reset or dry-run the sensors a project applied"),
-    (("recovery",), "native", "inspect and resolve protected recovery holds"),
+    (("recovery",), "native",
+     "inspect and resolve protected recovery holds, or dry-run a recovery evaluator"),
 )
 
 
 def _delegated_owner(argv):
+    # AU-11: `recovery evaluate --dry-run` runs a body here; every other
+    # recovery verb is native.
+    if argv[:2] == ["recovery", "evaluate"]:
+        return "_local_deployment"
     for words, owner, _summary in DELEGATED:
         if argv[:1] == [words[0]]:
             return owner
