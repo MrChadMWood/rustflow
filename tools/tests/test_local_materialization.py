@@ -268,7 +268,7 @@ class LocalMaterialization(unittest.TestCase):
                 run.assert_called_once_with(
                     [local._NATIVE, "inspect-materialization", key, *self.native_backend],
                     input=None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL, check=False,
+                    stderr=subprocess.PIPE, check=False,
                 )
                 with redirect_stdout(StringIO()) as stdout:
                     self.assertEqual(_local_cli.main(["inspect-materialization", key, *self.cli_backend]), 0)
@@ -395,7 +395,7 @@ class LocalMaterialization(unittest.TestCase):
                 run.assert_called_once_with(
                     [local._NATIVE, "inspect-materialization", _ASSET, *self.native_backend],
                     input=None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL, check=False,
+                    stderr=subprocess.PIPE, check=False,
                 )
                 sdk_call = run.call_args
                 with redirect_stdout(StringIO()) as stdout:
@@ -523,7 +523,7 @@ class LocalMaterialization(unittest.TestCase):
                 run.assert_called_once_with(
                     [local._NATIVE, "inspect-materialization", key, *self.native_backend],
                     input=None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL, check=False,
+                    stderr=subprocess.PIPE, check=False,
                 )
                 sdk_call = run.call_args
                 with redirect_stdout(StringIO()) as stdout:
@@ -1509,7 +1509,7 @@ class LocalMaterialization(unittest.TestCase):
                     run.assert_called_once_with(
                         [local._NATIVE, "inspect-materialization", _ASSET, *self.native_backend],
                         input=None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL, check=False,
+                        stderr=subprocess.PIPE, check=False,
                     )
                     sdk_call = run.call_args
                     with redirect_stdout(StringIO()) as stdout:

@@ -99,6 +99,31 @@ _OBSERVATION_COMMANDS = (
 _OBSERVATION_OPERANDS = {verb: operands for verb, _, operands in _OBSERVATION_COMMANDS}
 
 
+# `rflow --help`: the main journeys first; the command list above them also
+# holds owner commands for specialised deployments.
+_TOP_LEVEL_EPILOG = """\
+A project (rflow_project.yml; target T from its targets: section):
+  rflow project flows                    list the project's flows
+  rflow project show                     every setting in effect and where it comes from
+  rflow run --target T FLOW --apply      apply the project to T (creating a SQLite
+                                         target), run FLOW and exit; JSON lines on stdout
+  rflow project plan --target T --out plan.json
+  rflow project apply plan.json          review, then apply a change
+  rflow deploy inspect --run-id RUN --target T
+                                         one run: task states, values, asset checks
+  rflow schedules list --target T        schedules (also triggers, sensors, backfills)
+  rflow recovery list --target T         held tasks; resolve them with rflow recovery resolve
+  rflow worker --backend NAME | --profile FILE
+                                         a long-running worker for a shared deployment
+
+One Python file on a local SQLite database:
+  rflow run flow.py --db run.sqlite      run it, or continue its unfinished run
+  rflow inspect --db run.sqlite          the stored report
+
+More: 'rflow deploy --help' (shared deployments, workers, schedules and run
+--target), 'rflow recovery --help' (held tasks), 'rflow --version'."""
+
+
 class _ArgumentParser(argparse.ArgumentParser):
     def error(self, _message):
         # argparse can include rejected values (such as a misplaced DSN).
@@ -299,21 +324,23 @@ def build_parser():
     parser = _ArgumentParser(
         prog="rflow",
         description=(
-            "Plan, list tasks, explain a task, run, resume, rerun, or inspect a local DAG, "
-            "materialize a producer's assets, cancel one task, restore a missing artifact, "
-            "recover a local deployment, or operate a provisioned SQLite schedule or projection."
+            "Run Python task flows: one file on a local database, or the flows of a\n"
+            "project (rflow_project.yml) on a target deployment, with schedules,\n"
+            "triggers, sensors and workers. Every command has --help."
         ),
-        epilog="Use 'rflow recovery --help' for protected-hold commands, 'rflow deploy --help' for "
-        "shared deployments and workers, or 'rflow --version' for the package version.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=_TOP_LEVEL_EPILOG,
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     runs = commands.add_parser(
         "runs",
-        help="operator-approved runs in one local PostgreSQL database",
+        help="list a deployment's runs, or operate operator-approved PostgreSQL runs",
         description=(
-            "Submit, approve, revoke and work operator-approved runs. One deployment "
-            "operator owns approval for the database; claims require a current approval."
+            "List the execution engine's runs of a SQLite or PostgreSQL deployment "
+            "(runs list), or submit, approve, revoke and work operator-approved runs in one "
+            "local PostgreSQL database. One deployment operator owns approval for the "
+            "database; claims require a current approval."
         ),
         allow_abbrev=False,
     )
@@ -764,7 +791,13 @@ def build_parser():
         "--dry-run", action="store_true", help="preview impact without execution"
     )
     inspect_materialization = commands.add_parser(
-        "inspect-materialization", help="read one asset's stored report", allow_abbrev=False
+        "inspect-materialization", help="read one asset's stored report", allow_abbrev=False,
+        description=(
+            "Read one asset's stored report. On an execution-engine deployment (project "
+            "targets and engine runs) it is the asset's newest materialization: the run and "
+            "task that recorded it, its check verdicts and a small plain value; exit 1 with "
+            '"materialization": null when the asset has none.'
+        ),
     )
     inspect_materialization.add_argument(
         "asset", metavar="ASSET", help="exact declared asset key"
@@ -802,7 +835,10 @@ def build_parser():
             run = command
             run.epilog = (
                 "Runs with --postgres and --artifact-root support built-in JSON v1 task "
-                "objects."
+                "objects. The project form is rflow run --target T [FLOW] [--run-id RUN] "
+                "[--param KEY=VALUE]... [--project DIR] [--apply] [worker options such as "
+                "--idle-exit SECONDS, --max-wall DURATION, --max-items N and --role R]; "
+                "`rflow deploy --help` describes it."
             )
             backend.add_argument(
                 "--retained", metavar="NAME", action="append",
@@ -1004,7 +1040,8 @@ def build_parser():
     cancel.add_argument("task", metavar="TASK", nargs="?", help="exact task name")
     cancel.add_argument(
         "--run", action="store_true",
-        help="record a run-wide cancellation intent and report each task's winner",
+        help="record a run-wide cancellation intent and report each task's winner "
+        "(with --run-id, of that run)",
     )
     cancel.add_argument(
         "--run-id", metavar="RUN",
@@ -1445,6 +1482,14 @@ def main(argv=None):
         os.environ.pop(_ui.ENVIRONMENT, None)
         ui = False
     if owner == "native":
+        if argv[:1] == ["recovery"] and any(
+            arg == "--target" or arg.startswith("--target=") for arg in argv
+        ):
+            # `rflow recovery list|inspect|resolve --target T`: the project
+            # target's deployment, as for the other deployment commands.
+            from . import _local_deployment
+
+            return _local_deployment.on_target(argv)
         try:
             status = local._native((argv, None), capture=False).returncode
         except local.LocalCommandError as exc:
@@ -1483,8 +1528,12 @@ def main(argv=None):
         return _project.run(options)
     if options.command == "cancel" and options.run_id is None and (options.task is None) != options.run:
         parser.error("select exactly one of TASK or --run")
-    if options.command == "cancel" and options.run_id is not None and options.run:
-        parser.error("--run-id selects the run; omit --run")
+    if options.command == "cancel" and options.run_id is not None and options.run and (
+        options.task is not None
+    ):
+        print("flow: --run cancels the whole run; omit TASK, or omit --run to cancel only TASK",
+              file=sys.stderr)
+        return 2
     if options.command == "validate-asset-yaml":
         try:
             status = local._native(
@@ -1660,7 +1709,8 @@ def main(argv=None):
                 options.asset, options.db, postgres=options.postgres
             )
             print(json.dumps(report, separators=(",", ":")))
-            return 0
+            # An execution deployment without a materialization of the asset.
+            return 1 if report.get("route") == "engine" and report["materialization"] is None else 0
         if options.command in _RECOVERY_HELP:
             if options.command == "recovery-copy" and (
                 (options.target_db is not None) == options.postgres

@@ -50,13 +50,15 @@ class RecordedAssetDeclarations(unittest.TestCase):
             '@task(assets=["s:a"], record_assets=True, checks={"c": {"asset": "s:a", "severity": "info"}})':
                 "checks must map",
             '@task(assets=["s:a"], record_assets=False)': "record_assets must be literal True",
+            '@task(assets=[KEY], record_assets=True)': "not names, constants or expressions",
+            '@task(assets=["s:a"], record_assets=True, checks={"c": KEY})': "not names or constants",
         }
         for decorator, message in cases.items():
             source = f"from rflow.local import task\n\n{decorator}\ndef a():\n    return b''\n"
             with self.subTest(decorator), self.assertRaisesRegex(ValueError, message):
                 local._plan(source)
         consumer = _SOURCE + '\n@task(inputs={"value": "regions"})\ndef sink(value):\n    return 1\n'
-        with self.assertRaisesRegex(ValueError, "returns no value"):
+        with self.assertRaisesRegex(ValueError, "passes no value to other tasks"):
             local._plan(consumer)
         # A plain declaration (without record_assets) still cannot join objects.
         plain = _SOURCE.replace(', record_assets=True, subsettable=True', '')

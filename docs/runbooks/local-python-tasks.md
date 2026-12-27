@@ -123,9 +123,14 @@ not undo anything the task already did.
 
 ## Run from a scheduler
 
-RustFlow has no scheduler of its own. A scheduled job (cron, a CI schedule,
-a cloud scheduler starting a batch job) repeats one command and needs no
-record of what the previous job did:
+A scheduled job (cron, a CI schedule, a cloud scheduler starting a batch
+job) can repeat one `rflow run` command; it needs no record of what the
+previous job did. For schedules that RustFlow evaluates itself, declare them
+in a [project](projects.md) (`schedules:`, see the
+[project file](../formats/project-file.md)) and run them with
+`rflow run --target T` or a long-running `rflow worker`; see
+[The single scheduled-job command](shared-deployments.md#the-single-scheduled-job-command).
+For one file on a local database:
 
 ```text
 */30 * * * *  cd /srv/orders && rflow run orders.py --db orders.sqlite

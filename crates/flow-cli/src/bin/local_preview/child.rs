@@ -784,7 +784,9 @@ fn exchange_inner(
                 .args(["-I", "-m", module])
                 .args(socket_mode.then_some(STAGE_ARG))
                 .args(fixture_arg)
-                .env_clear()
+                // The task body inherits the caller's environment; only the
+                // report request below is RustFlow's own.
+                .env_remove(super::wire::WORKER_REPORT_ENV)
                 .stderr(Stdio::null());
             if module == WORKER_MODULE {
                 // Ask the plain worker for its optional report line.

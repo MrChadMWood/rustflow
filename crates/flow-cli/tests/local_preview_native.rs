@@ -41,8 +41,11 @@ impl Fixture {
         fixture.python(
             r#"import json, os, sys, time
 assert sys.argv[1:] == ["-I", "-m", "rflow._local_worker"]
-assert "PYTHONPATH" not in os.environ and "LOCAL_TEST_SECRET" not in os.environ
-assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
+# The task inherits the worker's environment; isolated mode (-I) still
+# keeps PYTHONPATH off its import path.
+assert os.environ["LOCAL_TEST_SECRET"] == "inherited" and os.environ["PYTHONPATH"] == "inherited"
+assert os.environ["RUSTFLOW_POSTGRES_DSN"] == "ignored by SQLite, inherited by the task"
+assert "inherited" not in sys.path
 request = json.load(sys.stdin)
 assert set(request) == {"version", "source", "task", "inputs"}
 assert request["version"] == 1 and request["source"] == "source in private frame"
@@ -190,11 +193,11 @@ if sys.argv[1:] == ["-I", "-m", "rflow._engine_worker"]:
             .arg("--workers")
             .arg(workers)
             .args(extra)
-            .env("PYTHONPATH", "do not inherit")
-            .env("LOCAL_TEST_SECRET", "do not inherit")
+            .env("PYTHONPATH", "inherited")
+            .env("LOCAL_TEST_SECRET", "inherited")
             .env(
                 "RUSTFLOW_POSTGRES_DSN",
-                "ignored by SQLite, not inherited by Python",
+                "ignored by SQLite, inherited by the task",
             )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

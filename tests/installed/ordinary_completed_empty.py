@@ -54,7 +54,6 @@ def producer():
 POSTGRES_SOURCE = (
     SOURCE[: SOURCE.index('    if Path("check-live-scope")')]
     + """\
-    assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
     if Path("check-live-scope").exists():
         from time import sleep
 

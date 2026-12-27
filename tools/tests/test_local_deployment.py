@@ -300,6 +300,76 @@ class SqliteProfile(unittest.TestCase):
         self.assertEqual((code, lines), (2, []))
         self.assertIn("the plan retires flow daily", err)
 
+    def test_a_fresh_target_runs_values_assets_and_retry_safe_tasks(self):
+        project = self.directory / "fresh"
+        (project / "flows").mkdir(parents=True)
+        (project / "rflow_project.yml").write_text(
+            "version: 1\nname: team\ntargets:\n  lite:\n"
+            "    backend: {sqlite: .rflow/lite.db}\n")
+        (project / "flows" / "sales.py").write_text("""\
+import os
+from rflow.local import AssetResult, task
+@task(output_codec="json")
+def load(): return {"rows": int(os.environ["RFLOW_TRIAL_PROBE"])}
+@task(inputs={"table": "load"}, assets=["sales:totals"], record_assets=True,
+      checks={"nonempty": "sales:totals"})
+def publish(table):
+    return AssetResult({"sales:totals": b"3"}, checks={"nonempty": table["rows"] > 0})
+@task(inputs={"table": "load"}, loss_policy="retry_safe")
+def summary(table): return table["rows"]
+""", encoding="utf-8")
+        database = project / ".rflow" / "lite.db"
+        # A plan against a target that does not exist says how to create it.
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, _ = self.flow("project", "plan", "--target", "lite", "--project",
+                                str(project), "--out", str(self.directory / "plan.json"))
+        self.assertNotEqual(code, 0)
+        self.assertIn("DEPLOY_NOT_FOUND", err.getvalue())
+        self.assertIn("rflow deploy init", err.getvalue())
+        # --apply creates the directory, and the tasks see the worker's environment.
+        with patch.dict(os.environ, {"RFLOW_TRIAL_PROBE": "3"}):
+            code, lines, err = self.run_target(project, "sales", "--apply", "--run-id", "r1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(database.parent.stat().st_mode & 0o777, 0o700)
+        code, shown = self.flow("deploy", "inspect", "--run-id", "r1", "--target", "lite",
+                                "--project", str(project))
+        self.assertEqual((code, shown["state"]), (0, "succeeded"), shown)
+        tasks = shown["tasks"]
+        self.assertEqual(tasks["load"]["value"], {"rows": 3})
+        self.assertEqual(tasks["summary"]["value"], 3)
+        self.assertEqual(tasks["publish"]["materializations"]["sales:totals"]["checks"],
+                         {"nonempty": {"severity": "error", "verdict": "pass"}})
+        code, found = self.flow("inspect-materialization", "sales:totals", "--db", str(database))
+        self.assertEqual(code, 0)
+        self.assertEqual(found["route"], "engine")
+        self.assertEqual((found["materialization"]["run"], found["materialization"]["task"]),
+                         ("r1", "publish"))
+        self.assertEqual(found["materialization"]["checks"]["nonempty"]["verdict"], "pass")
+        code, missing = self.flow("inspect-materialization", "sales:other", "--db", str(database))
+        self.assertEqual((code, missing["materialization"]), (1, None))
+        # With nothing to do the job exits at once; --idle-exit keeps it waiting.
+        code, lines, err = self.run_target(project)
+        self.assertEqual((code, [line.get("exit") for line in lines]), (0, ["no_work"]), err)
+        code, lines, err = self.run_target(project, "--idle-exit", "1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([line["event"] for line in lines], ["registered", "exited"])
+        # Recovery takes the project target; without a deployment it says which flags.
+        code, holds = self.flow("recovery", "list", "--target", "lite", "--project", str(project))
+        self.assertEqual(code, 0, holds)
+        stderr = self.directory / "stderr"
+        with stderr.open("w+") as err:
+            saved = os.dup(2)
+            os.dup2(err.fileno(), 2)
+            try:
+                code = self.flow("recovery", "list")[0]
+            finally:
+                os.dup2(saved, 2)
+                os.close(saved)
+        self.assertEqual(code, 2)
+        self.assertIn("ENGINE_RECOVERY_USAGE", stderr.read_text())
+        self.assertIn("--target T", stderr.read_text())
+
     def test_policy_explain_inspect_and_domains(self):
         self.assertEqual(self.flow("deploy", "init", "--backend", "team")[0], 0)
         source = self.directory / "eligible.py"

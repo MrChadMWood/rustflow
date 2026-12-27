@@ -17,7 +17,7 @@ The `rflow` command is installed with the `rflow` package. Each command page sho
 | [`rflow rerun --parent`](rerun.md#rflow-rerun-parent) | rerun selected tasks of an execution-engine run as a new linked run |
 | [`rflow cancel`](cancel.md) | request cancellation of one stored task or the whole run |
 | [`rflow resume-linked`](resume-linked.md) | continue eligible work in an existing linked rerun target |
-| [`rflow runs`](runs.md) | operator-approved runs in one local PostgreSQL database |
+| [`rflow runs`](runs.md) | list a deployment's runs, or operate operator-approved PostgreSQL runs |
 
 ## Check and explain
 

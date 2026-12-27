@@ -852,7 +852,9 @@ def task(
     if all succeeded and a failure hook runs if any failed. The other hook
     reports ``not_applicable``. A failed hook does not change any parent receipt.
 
-    For assets, use a literal list of keys of the form namespace:path[/part...]. Each
+    For assets, use a literal list of keys of the form namespace:path[/part...],
+    each written as a string in the decorator: declarations are read without
+    running the module, so a name or constant holding a key is refused. Each
     segment is an ASCII identifier of at most 64 characters and a key is at
     most 128 characters. Declare at most 16 keys per task and 64 per plan,
     each with exactly one producer. A declaration is not materialization
@@ -1288,7 +1290,8 @@ def _task_checks(node):
     """Literal named checks: name -> "ns:key" or {"asset": key, "severity": "warn"|"error"}."""
     error = (
         'checks must map one to sixteen distinct identifiers to a literal asset key or '
-        '{"asset": key, "severity": "error" or "warn"}'
+        '{"asset": key, "severity": "error" or "warn"}, written as string literals (not '
+        'names or constants: declarations are read without running the module)'
     )
     if not isinstance(node, ast.Dict) or not 1 <= len(node.keys) <= _CHECK_LIMIT:
         raise _declaration_error(node, error)
@@ -1380,7 +1383,14 @@ def _task_assets(value):
         raise _declaration_error(value, "at most 16 assets per task are supported")
     keys = set()
     for item in value.elts:
-        if not isinstance(item, ast.Constant) or not _asset_key(item.value):
+        if not isinstance(item, ast.Constant):
+            raise _declaration_error(
+                item,
+                'assets entries must be string literals such as "ns:name", not names, '
+                "constants or expressions; write each key in the decorator (declarations "
+                "are read without running the module)",
+            )
+        if not _asset_key(item.value):
             raise _declaration_error(item, "assets entries must be literal asset keys")
         if item.value in keys:
             raise _declaration_error(item, "duplicate asset key in task")
@@ -2367,7 +2377,10 @@ def _plan(
                         },
                         **json.loads(json.dumps(described.get(binding["asset"], {}))),
                     }
-    if any("loss_policy" in options for options in tasks.values()) and (
+    # The execution engine (``open_scope_out``: project, deployment and
+    # engine runs) applies loss_policy per task, with any other task options
+    # in the plan; only the older scalar route needs a plain plan.
+    if open_scope_out is None and any("loss_policy" in options for options in tasks.values()) and (
         has_asset_declaration or any(
             not options.keys().isdisjoint(
                 ("semantic_yield", "trigger_rule", "subsettable")
@@ -2402,7 +2415,11 @@ def _plan(
         or not recorded.isdisjoint(options.get("input_slots", {}).values())
         for options in tasks.values()
     ):
-        raise ValueError("a record_assets task returns no value; use after for ordering")
+        raise ValueError(
+            "a record_assets task passes no value to other tasks (what it returns is "
+            "recorded as its assets); order them with after=, and have a separate task "
+            "return the value they need"
+        )
     if _has_objects(tasks.values()) and (plain_asset_declaration or any(
         "subsettable" in options and "record_assets" not in options for options in tasks.values()
     )):
@@ -3967,9 +3984,12 @@ def _engine_report(result, *, running):
                 or not {"state", "attempts", "retries_used", "trigger_rule"} <= task.keys() <= {
                     "state", "attempts", "retries_used", "trigger_rule", "failure",
                     "failure_class", "failure_message", "cancel_requested", "value",
-                    "eligible_at_ms", "outputs", "input_unavailable",
+                    "eligible_at_ms", "outputs", "input_unavailable", "materializations",
                 }
                 or ("outputs" in task) is not (task["state"] == "succeeded")
+                or ("materializations" in task and (
+                    "outputs" not in task or type(task["materializations"]) is not dict
+                ))
                 or ("input_unavailable" in task and not (
                     task["state"] == "ready" and _engine_unavailable(task["input_unavailable"])
                 ))
@@ -5793,8 +5813,26 @@ def inspect_materialization(asset, db=None, *, postgres=False):
     if not _asset_key(asset):
         raise ValueError("asset must be a valid declared asset key")
     args = ["inspect-materialization", asset, *_backend_args(db, postgres)]
+    result = _native((args, None), capture=True, diagnostic=True)
+    if _engine_reply(result):
+        # An execution deployment (project, deployment and engine runs):
+        # the asset's newest materialization, or null when it has none.
+        if result.returncode not in (0, 1):
+            raise _engine_failure(result, "materialization report")
+        try:
+            report = _decode(result.stdout)
+            if (
+                type(report) is not dict
+                or report.keys() != {"version", "route", "asset", "materialization"}
+                or report["asset"] != asset
+                or (report["materialization"] is None) is not (result.returncode == 1)
+            ):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise LocalCommandError("local engine returned an invalid materialization report") from None
+        return report
     return _materialization_report(
-        _native((args, None), capture=True), asset, inspect_subset=True,
+        result, asset, inspect_subset=True,
         inspect_completed_empty=True, inspect_mixed=True, inspect_staging=not postgres,
     )
 

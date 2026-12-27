@@ -331,8 +331,66 @@ fn store_error(error: StoreError) -> Error {
         ),
         StoreError::Transient(message) => refused("DEPLOY_UNREACHABLE", message),
         StoreError::Denied(message) => grants::permission(&message),
+        StoreError::Backend(source) => refused(
+            "DEPLOY_STORE",
+            format!("store backend operation failed: {source}"),
+        ),
         other => refused("DEPLOY_STORE", other),
     }
+}
+
+/// A schedule's `flow_runs` (the unfinished runs and open recovery holds of
+/// its flow) and, when they explain why it starts nothing, an `attention`
+/// line that says what to do. `skipping`: whether its newest request was
+/// skipped at the flow's active-run limit (`rflow schedules show`); unknown
+/// in a list, where open holds alone are named.
+fn flow_runs(
+    schedule: &mut Value,
+    flow: &str,
+    usage: &flow_store_api::FlowUsage,
+    skipping: Option<bool>,
+) {
+    schedule["flow_runs"] = json!({
+        "unfinished": usage.unfinished_runs,
+        "open_holds": usage.open_holds,
+    });
+    let holds = usage.open_holds;
+    let attention = match skipping {
+        Some(true) if holds > 0 => Some(format!(
+            "ticks are skipped: flow {flow} is at its max-active-runs (on-limit: skip), and \
+             {holds} open recovery hold(s) keep its unfinished runs active until you resolve \
+             them; see `rflow recovery list` and `rflow recovery resolve`"
+        )),
+        Some(true) => Some(format!(
+            "ticks are skipped: flow {flow} is at its max-active-runs (on-limit: skip) while \
+             {} of its runs are unfinished; see `rflow runs list`",
+            usage.unfinished_runs
+        )),
+        _ if holds > 0 => Some(format!(
+            "{holds} open recovery hold(s) keep runs of flow {flow} active; at its \
+             max-active-runs new ticks wait or are skipped until you resolve them; see \
+             `rflow recovery list` and `rflow recovery resolve`"
+        )),
+        _ => None,
+    };
+    schedule["attention"] = attention.map_or(Value::Null, Value::from);
+}
+
+/// Open the SQLite deployment at `path`; a missing file is named, with the
+/// command that creates it.
+pub(crate) fn open_sqlite_deployment(path: &Path) -> Result<flow_store::v2::SqliteStore> {
+    if !path.exists() {
+        return Err(refused(
+            "DEPLOY_NOT_FOUND",
+            format!(
+                "no deployment at {}; create it with `rflow deploy init` and the same \
+                 --target, --backend or --profile (or apply and run a project flow with \
+                 `rflow run --target T FLOW --apply`)",
+                path.display()
+            ),
+        ));
+    }
+    flow_store::v2::SqliteStore::open(path).map_err(store_error)
 }
 
 fn engine_error(error: flow_engine::Error) -> Error {
@@ -352,7 +410,7 @@ macro_rules! with_profile {
     ($profile:expr, |$engine:ident| $body:expr) => {
         match &$profile.backend {
             Backend::Sqlite(path) => (|| -> Result<_> {
-                let store = flow_store::v2::SqliteStore::open(path).map_err(store_error)?;
+                let store = crate::runner::deployment::open_sqlite_deployment(path)?;
                 let mut opened = Engine::open(store).map_err(engine_error)?;
                 let $engine = &mut opened;
                 $body
@@ -1132,17 +1190,40 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                         parse(args, &with_flags(&["--json", "--after", "--limit"]), false)?;
                     let (after, limit) = (options.after.take(), options.limit.take());
                     let profile = options.profile()?;
-                    let rows = with_profile!(profile, |engine| engine
-                        .list_automations(
-                            AutomationKind::Schedule,
-                            after.as_deref(),
-                            limit.unwrap_or(MAX_DISCOVERY_PAGE)
-                        )
-                        .map_err(project_error))?;
+                    let (rows, usage) = with_profile!(profile, |engine| {
+                        let rows = engine
+                            .list_automations(
+                                AutomationKind::Schedule,
+                                after.as_deref(),
+                                limit.unwrap_or(MAX_DISCOVERY_PAGE),
+                            )
+                            .map_err(project_error)?;
+                        let usage = rows
+                            .iter()
+                            .map(|row| match &row.flow {
+                                Some(flow) => {
+                                    engine.flow_usage(flow).map(Some).map_err(engine_error)
+                                }
+                                None => Ok(None),
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        Ok::<_, Error>((rows, usage))
+                    })?;
+                    let schedules = rows
+                        .iter()
+                        .zip(&usage)
+                        .map(|(row, usage)| {
+                            let mut schedule = project::automation_json(row);
+                            if let (Some(flow), Some(usage)) = (&row.flow, usage) {
+                                flow_runs(&mut schedule, flow, usage, None);
+                            }
+                            schedule
+                        })
+                        .collect::<Vec<_>>();
                     write_response(&json!({
                         "version": 1,
                         "deployment": profile.describe(),
-                        "schedules": rows.iter().map(project::automation_json).collect::<Vec<_>>(),
+                        "schedules": schedules,
                         "next_after": (rows.len() == limit.unwrap_or(MAX_DISCOVERY_PAGE) as usize)
                             .then(|| rows.last().map(|row| row.name.clone())).flatten(),
                     }))?;
@@ -1164,8 +1245,16 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                             .show_automation(&policy, None, 5)
                             .map_err(project_error)?
                             .filter(|view| fill::is_policy(&view.row));
-                        Ok::<_, Error>((view, backfill))
+                        let usage = match view.as_ref().and_then(|view| view.row.flow.as_ref()) {
+                            Some(flow) => Some(engine.flow_usage(flow).map_err(engine_error)?),
+                            None => None,
+                        };
+                        Ok::<_, Error>((view.map(|view| (view, usage)), backfill))
                     })?;
+                    let (view, usage) = match view {
+                        Some((view, usage)) => (Some(view), usage),
+                        None => (None, None),
+                    };
                     let Some(view) = view.filter(|view| view.row.kind == AutomationKind::Schedule)
                     else {
                         return Err(refused(
@@ -1175,6 +1264,18 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                     };
                     let mut response = project::automation_view_json(&view);
                     response["deployment"] = profile.describe();
+                    if let (Some(usage), Some(flow)) = (&usage, &view.row.flow) {
+                        // The newest request first: is the schedule skipping
+                        // ticks at the flow's active-run limit right now?
+                        let skipping = view
+                            .requests
+                            .iter()
+                            .max_by_key(|request| (request.created_at_ms, request.key.clone()))
+                            .is_some_and(|request| {
+                                request.reason == Some(flow_store_api::RequestReason::RunLimit)
+                            });
+                        flow_runs(&mut response["schedule"], flow, usage, Some(skipping));
+                    }
                     // The policy, where it has considered through, the
                     // backfill it last started, and its latest evaluations.
                     response["backfill"] = backfill.map_or(Value::Null, |policy| {
@@ -1407,6 +1508,23 @@ fn init(profile: Profile) -> Result<u8> {
                     "DEPLOY_EXISTS",
                     "a file is already at the profile's path; nothing was written",
                 ));
+            }
+            // The deployment's directory is created (private) when missing.
+            if let Some(directory) = path.parent().filter(|dir| !dir.exists()) {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(directory)
+                    .map_err(|error| {
+                        refused(
+                            "DEPLOY_STORE",
+                            format!(
+                                "cannot create the directory {}: {error}",
+                                directory.display()
+                            ),
+                        )
+                    })?;
             }
             flow_store::v2::SqliteStore::initialize(path, &profile.namespace)
                 .map_err(store_error)
@@ -2499,7 +2617,10 @@ fn serve_worker(mut options: Options, mode: &Mode) -> Result<Served> {
     let replace = options.replace.take();
     let serve = Serve {
         replace: replace.as_deref(),
-        once: options.once,
+        // An explicit `--idle-exit` with `--once` (`rflow run --target T
+        // --idle-exit S`) waits up to that long for work, such as a
+        // schedule's next tick, even when none is available now.
+        once: options.once && options.idle_exit.is_none(),
         settings: (!options.no_maintenance).then_some(settings),
         kinds: &kinds,
         quiet: matches!(mode, Mode::MaintenanceRun(_)),

@@ -1007,6 +1007,11 @@ pub fn owns(args: &[OsString]) -> Result<bool> {
         Some("run") => !rest.iter().any(|arg| arg == "--retained"),
         Some("inspect" | "explain" | "cancel") if rest.iter().any(|arg| arg == "--run") => true,
         Some("inspect" | "inspect-attempts" | "cancel-run") => holds_runs(rest)?,
+        // An asset's latest materialization in an execution deployment.
+        Some("inspect-materialization") => match rest.split_first() {
+            Some((_, flags)) => holds_runs(flags)?,
+            None => false,
+        },
         Some("cancel") => match rest.split_first() {
             Some((task, flags)) if task.to_str().is_some_and(wire::identifier) => {
                 holds_runs(flags)?
@@ -1754,6 +1759,17 @@ pub fn dispatch(
             };
             Ok(Outcome::Reply(report(&target, &run)?.json, 0))
         }
+        Some("inspect-materialization") => {
+            let asset = args
+                .next()
+                .and_then(|asset| asset.into_string().ok())
+                .ok_or(Error::Usage)?;
+            let options = parse_options(args, &["--db", "--postgres"], None)?;
+            let target = Target::from_backend(options.sqlite, options.postgres)?;
+            let reply = with_reader!(&target, |engine| materialization_json(engine, &asset)?)?;
+            let found = !reply["materialization"].is_null();
+            Ok(Outcome::Reply(reply, if found { 0 } else { 1 }))
+        }
         Some("cancel-run") => {
             let options = parse_options(args, &["--db", "--postgres"], None)?;
             let target = Target::from_backend(options.sqlite, options.postgres)?;
@@ -2088,6 +2104,7 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     let mut all_succeeded = true;
     let unavailable = unavailable_inputs(engine, run)?;
     let mut ready_blocked = 0;
+    let mut json_codecs = JsonCodecs::default();
     loop {
         let page = engine
             .run_page(run, after.as_deref(), MAX_DISCOVERY_PAGE)
@@ -2105,7 +2122,7 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
         for (invocation, attempt) in &page.tasks {
             *counts.entry(invocation.state.as_str()).or_default() += 1;
             all_succeeded &= invocation.state == InvocationState::Succeeded;
-            let mut task = task_json(engine, invocation, attempt.as_ref())?;
+            let mut task = task_json(engine, invocation, attempt.as_ref(), &mut json_codecs)?;
             if invocation.state == InvocationState::Ready
                 && let Some(inputs) = unavailable.get(&invocation.id.task)
             {
@@ -2269,10 +2286,124 @@ fn run_state(counts: &BTreeMap<&'static str, u64>, cancel_requested: bool) -> &'
     }
 }
 
+/// `inspect-materialization ASSET` on an execution deployment: the asset's
+/// newest materialization, the run and task that recorded it, its check
+/// verdicts and, for a small plain value, the value itself.
+fn materialization_json<S: Store>(engine: &mut Engine<S>, asset: &str) -> Result<Value> {
+    if !flow_engine::structure::valid_asset_key(asset) {
+        return Err(Error::Engine(format!(
+            "ENGINE_ASSET_INVALID: {asset:?} is not an asset key; name one as `namespace:name`"
+        )));
+    }
+    let found = engine.latest_materialization(asset).map_err(engine_error)?;
+    let Some((row, checks)) = found else {
+        return Ok(
+            json!({"version": 1, "route": "engine", "asset": asset, "materialization": null}),
+        );
+    };
+    let mut materialization = json!({
+        "run": row.run,
+        "task": row.task,
+        "commit": row.commit,
+        "partition": row.partition,
+        "slot": row.slot,
+        "size": row.size,
+        "digest": row.digest,
+        "accepted_at_ms": row.accepted_at_ms,
+        "checks": checks.iter().map(|check| (check.check.clone(), json!({
+            "verdict": check.verdict.as_str(),
+            "severity": check.severity.as_str(),
+        }))).collect::<serde_json::Map<_, _>>(),
+    });
+    let default = default_codec_contract();
+    if let Some(output) = engine
+        .outputs(&row.commit)
+        .map_err(engine_error)?
+        .into_iter()
+        .find(|output| output.slot == row.slot)
+        && output.codec_contract == default
+        && output.representation == flow_store_api::Representation::Inline
+        && output.bytes.first() != Some(&0)
+        && let Ok(value) = serde_json::from_slice::<Value>(&output.bytes)
+        && !tagged(&value)
+    {
+        materialization["value"] = value;
+    }
+    Ok(json!({"version": 1, "route": "engine", "asset": asset, "materialization": materialization}))
+}
+
+/// The codec contracts of each plan revision whose descriptor is the plain
+/// built-in JSON codec (`output_codec="json"`): their bytes are JSON text.
+#[derive(Default)]
+struct JsonCodecs(BTreeMap<String, std::collections::BTreeSet<String>>);
+
+impl JsonCodecs {
+    fn contains<S: Store>(
+        &mut self,
+        engine: &mut Engine<S>,
+        revision: &str,
+        contract: &str,
+    ) -> Result<bool> {
+        if !self.0.contains_key(revision) {
+            let plain = engine
+                .plan_document(revision)
+                .map_err(engine_error)?
+                .and_then(|document| PlanSpec::parse(&document))
+                .map(|plan| {
+                    plan.codecs
+                        .into_iter()
+                        .filter(|(_, text)| {
+                            serde_json::from_str::<Value>(text)
+                                .is_ok_and(|descriptor| descriptor["id"] == "json")
+                        })
+                        .map(|(contract, _)| contract)
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.0.insert(revision.to_owned(), plain);
+        }
+        Ok(self.0[revision].contains(contract))
+    }
+}
+
+/// The asset materializations and check verdicts an accepted success
+/// recorded, by asset key; `None` when it recorded none.
+fn materializations_json<S: Store>(engine: &mut Engine<S>, commit: &str) -> Result<Option<Value>> {
+    let (materializations, checks) = engine.asset_records(commit).map_err(engine_error)?;
+    if materializations.is_empty() && checks.is_empty() {
+        return Ok(None);
+    }
+    let mut assets = serde_json::Map::new();
+    for row in &materializations {
+        assets.insert(
+            row.asset.clone(),
+            json!({
+                "slot": row.slot,
+                "partition": row.partition,
+                "size": row.size,
+                "digest": row.digest,
+                "accepted_at_ms": row.accepted_at_ms,
+                "checks": {},
+            }),
+        );
+    }
+    for check in &checks {
+        let entry = assets
+            .entry(check.asset.clone())
+            .or_insert_with(|| json!({"checks": {}}));
+        entry["checks"][&check.check] = json!({
+            "verdict": check.verdict.as_str(),
+            "severity": check.severity.as_str(),
+        });
+    }
+    Ok(Some(Value::Object(assets)))
+}
+
 fn task_json<S: Store>(
     engine: &mut Engine<S>,
     invocation: &InvocationRow,
     attempt: Option<&AttemptRow>,
+    json_codecs: &mut JsonCodecs,
 ) -> Result<Value> {
     let mut task = json!({
         "state": invocation.state.as_str(),
@@ -2314,18 +2445,34 @@ fn task_json<S: Store>(
             .or(bound.as_ref())
     {
         let outputs = engine.outputs(commit).map_err(engine_error)?;
-        // A plain value of the default registry, inline, is shown as itself;
-        // every slot's metadata is shown as stored (passive: no codec runs).
+        // A plain value of the default registry, or a value of the built-in
+        // JSON codec, inline, is shown as itself; every slot's metadata is
+        // shown as stored (passive: no codec runs).
         let default = default_codec_contract();
         if let Some(output) = outputs.iter().find(|output| {
             output.slot == RETURN_SLOT
-                && output.codec_contract == default
                 && output.representation == flow_store_api::Representation::Inline
-                && output.bytes.first() != Some(&0)
-        }) && let Ok(value) = serde_json::from_slice::<Value>(&output.bytes)
-            && !tagged(&value)
-        {
-            task["value"] = value;
+        }) {
+            let value = if output.codec_contract == default {
+                (output.bytes.first() != Some(&0))
+                    .then(|| serde_json::from_slice::<Value>(&output.bytes).ok())
+                    .flatten()
+                    .filter(|value| !tagged(value))
+            } else if json_codecs.contains(
+                engine,
+                &invocation.id.revision,
+                &output.codec_contract,
+            )? {
+                serde_json::from_slice::<Value>(&output.bytes).ok()
+            } else {
+                None
+            };
+            if let Some(value) = value {
+                task["value"] = value;
+            }
+        }
+        if let Some(assets) = materializations_json(engine, commit)? {
+            task["materializations"] = assets;
         }
         task["outputs"] = outputs
             .iter()
@@ -2483,14 +2630,18 @@ pub(super) fn cancel<S: Store>(
     if let Some(task) = task {
         let id = invocation(engine, run, task)?;
         let outcome = persistent(false, || engine.cancel(&id)).map_err(engine_error)?;
-        return Ok(json!({
+        let mut reply = json!({
             "version": 1,
             "route": "engine",
             "run": run,
             "task": task,
             "found": outcome != Cancellation::NotFound,
             "outcome": cancellation_name(&outcome),
-        }));
+        });
+        if outcome == Cancellation::HeldForRecovery {
+            reply["next"] = held_after_cancel(run, 1).into();
+        }
+        return Ok(reply);
     }
     // Repeating a run cancellation finishes its sweep and reports the same
     // per-task results, so a lost commit answer is decided by repeating it.
@@ -2501,7 +2652,12 @@ pub(super) fn cancel<S: Store>(
         RunCancellationOutcome::PartiallyCompleted => "partially_completed",
         RunCancellationOutcome::AlreadyCompleted => "already_completed",
     };
-    Ok(json!({
+    let held = cancellation
+        .tasks
+        .values()
+        .filter(|outcome| **outcome == Cancellation::HeldForRecovery)
+        .count();
+    let mut reply = json!({
         "version": 1,
         "route": "engine",
         "run": run,
@@ -2512,7 +2668,23 @@ pub(super) fn cancel<S: Store>(
             .iter()
             .map(|(task, outcome)| (task.clone(), Value::from(cancellation_name(outcome))))
             .collect::<serde_json::Map<_, _>>(),
-    }))
+    });
+    if held > 0 {
+        reply["next"] = held_after_cancel(run, held).into();
+    }
+    Ok(reply)
+}
+
+/// What to do about tasks a cancellation found dispatched: each is held,
+/// because its body may have had effects, and the run stays active.
+fn held_after_cancel(run: &str, held: usize) -> String {
+    format!(
+        "{held} dispatched task(s) of run {run} are held for recovery, not settled: their \
+         bodies may already have had effects. The run stays blocked, and counts against its \
+         flow's max-active-runs, until you record a decision for each hold with `rflow \
+         recovery resolve` (see `rflow recovery list`); `--action abandon` settles a task \
+         that should not run again"
+    )
 }
 
 /// `flow-local plan route --json [--postgres] [--artifact-root X] [--object-store X]`:

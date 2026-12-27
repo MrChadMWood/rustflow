@@ -257,7 +257,9 @@ worker options:
                         queues, capabilities, allow and exclude lists, slots
                         and idle exit; flags may only narrow it
   --once                do the work available now and exit; with none, exit
-                        without registering (what `rflow run --target` runs)
+                        without registering (what `rflow run --target` runs);
+                        with --idle-exit, wait up to that long for work, such
+                        as a schedule's next tick, before exiting
   Options followed by ... repeat. Roles and bounds are stored in the
   worker's capability; flags may only narrow the worker's profile, never
   widen it. Roles route work; they are not isolation.
@@ -270,6 +272,14 @@ nothing written. --param KEY=VALUE (with FLOW) gives the new run parameters,
 as for deploy submit. Without FLOW, repeated on a deployment with nothing left
 to do, it writes nothing. Schedule it as one job, for example:
   */15 * * * *  cd /srv/project && rflow run --target prod orders --max-wall 14m
+
+Its output is JSON lines on stdout: with FLOW, first the new run's report (its
+"run" is the run id; --run-id RUN names it in advance), then the worker's
+"registered" and "exited" events; with nothing to do, one "exited" event.
+What --apply applied, warnings and refusals go to stderr. The exit status is
+0 when the worker exited normally, whatever the state of the run: read it
+with `rflow deploy inspect --run-id RUN --target T` ("state"). To keep it
+waiting for the next due tick, pass --idle-exit SECONDS.
 
 A flow may limit its active runs in the project file
 (flows.settings.FLOW.max-active-runs: N, applied with `rflow project apply`).
@@ -521,6 +531,17 @@ def _split_target(argv):
     if found["--project"] is not None and found["--target"] is None:
         raise ValueError("--project requires --target")
     return rest, found["--target"], found["--project"]
+
+
+def on_target(argv):
+    """A command line with ``--target T`` (and optionally ``--project DIR``)
+    on that project target's deployment: ``rflow recovery``."""
+    try:
+        argv, target, project = _split_target(argv)
+    except ValueError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    return _on_target(argv, target, project)
 
 
 def _on_target(argv, target_name, project):

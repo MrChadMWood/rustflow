@@ -143,8 +143,10 @@ class EngineRequests(unittest.TestCase):
         with patch.object(local, "_native") as native:
             native.return_value.returncode = 0
             native.return_value.stdout = b""
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                _local_cli.main(["cancel", "--run", "--run-id", "r", "--db", str(self.db)])
+            # `cancel --run --run-id` names the run; TASK with --run is refused.
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(_local_cli.main(
+                    ["cancel", "c", "--run", "--run-id", "r", "--db", str(self.db)]), 2)
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 _local_cli.main(["explain", "--run-id", "r", "--db", str(self.db)])
             for argv in (
@@ -215,6 +217,31 @@ class EngineVerbs(unittest.TestCase):
         self.assertEqual(_local_cli.main(
             ["run", str(self.source), "--db", str(self.db), "--slots", "0", "--new-run"]), 0)
         self.assertEqual(len(local.runs(self.db)["runs"]), 3)
+
+    def test_a_task_inherits_the_worker_environment(self):
+        self.source.write_text(
+            "import os\nfrom rflow.local import task\n"
+            "@task()\ndef probe(): return int(os.environ.get('RFLOW_TRIAL_PROBE', '-1'))\n",
+            encoding="utf-8",
+        )
+        with patch.dict(os.environ, {"RFLOW_TRIAL_PROBE": "41"}):
+            report = local.run(self.source, self.db)
+        self.assertEqual(report["tasks"]["probe"]["value"], 41)
+
+    def test_cancel_run_names_a_run_by_id(self):
+        local.submit(self.source, self.db, run_id="r1")
+        local.submit(self.source, self.db, run_id="r2")
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = _local_cli.main(["cancel", "--run", "--run-id", "r1", "--db", str(self.db)])
+        self.assertEqual((code, json.loads(stdout.getvalue())["outcome"]), (0, "cancelled"))
+        self.assertEqual(local.inspect_run("r1", self.db)["state"], "cancelled")
+        self.assertEqual(local.inspect_run("r2", self.db)["state"], "active")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = _local_cli.main(["cancel", "c", "--run", "--run-id", "r2", "--db", str(self.db)])
+        self.assertEqual(code, 2)
+        self.assertIn("omit TASK", stderr.getvalue())
 
     def test_required_input_after_a_tolerated_failure_is_refused(self):
         self.source.write_text(

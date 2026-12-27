@@ -39,6 +39,15 @@ declares `@task` functions is a flow, named by its path with dots
 [Author a DAG in YAML](yaml-dag.md). Python files without tasks, such as
 `tasks.py` above, are helpers and are skipped.
 
+A task does not run from the project directory. It runs in a separate Python
+process from the flow file's stored copy, in isolated mode (`python -I`), so
+neither the flow's directory, the current directory nor `PYTHONPATH` is on
+its import path. To import your own helper modules from a task, make them
+installable and install them into the Python the worker runs (for example
+`pip install -e .` from a `pyproject.toml` at the project root), or keep the
+code in the flow file. The task's process inherits the worker's environment
+variables otherwise unchanged; RustFlow does not filter them.
+
 Write `flows/etl/orders.py`:
 
 ```python

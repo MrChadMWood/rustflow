@@ -28,7 +28,8 @@ rflow cancel transform --db run.sqlite
 On PostgreSQL, use `--postgres` in place of `--db run.sqlite`. From Python,
 call `rflow.local.cancel("transform", db="run.sqlite")`; it returns the
 same answer as a dictionary. When the database holds several runs, add
-`--run-id RUN` (`run_id=` in Python) to name one.
+`--run-id RUN` (`run_id=` in Python) to name one; `rflow cancel --run
+--run-id RUN` cancels that whole run.
 
 ## Read the answer
 

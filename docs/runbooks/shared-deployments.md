@@ -265,9 +265,20 @@ within its bounds, then exits:
    left, or when a bound is reached.
 
 Worker options (`--role`, `--max-wall`, `--max-items`, `--slots`, …) pass
-through. A SQLite target that does not exist yet is refused like any
-target that never applied the project; `--apply` initializes it, applies
-and runs. Without `FLOW`, run again with nothing left to do, it registers no worker and
+through. With nothing to do, the worker exits at once; with `--idle-exit
+SECONDS` it waits up to that long for work, such as a schedule's next tick.
+A SQLite target that does not exist yet is refused like any
+target that never applied the project (`rflow project plan` names
+`DEPLOY_NOT_FOUND`); `--apply` initializes it, creating its directory,
+applies and runs.
+
+The output is JSON lines on standard output: with `FLOW`, first the new
+run's submission reply (its `run` is the run id), then the worker's
+`registered` and `exited` events; with nothing to do, one `exited` event.
+What `--apply` applied, warnings and refusals go to standard error. Exit `0`
+means the worker exited normally, whatever the state of the run; read the
+run with `rflow deploy inspect --run-id RUN --target T` (`state`, task
+states, values and asset checks). Without `FLOW`, run again with nothing left to do, it registers no worker and
 writes nothing. It uses the same worker loop as `rflow worker`; there is no
 second scheduler.
 

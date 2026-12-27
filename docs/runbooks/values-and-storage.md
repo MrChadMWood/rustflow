@@ -180,5 +180,6 @@ shows.
 
 `rflow inspect` lists each task's `outputs`. For each output it shows the codec
 contract, `inline` or `external`, the size, the digest and, for an external
-value, the store. A small plain-JSON return value is also shown as `value`.
-Other values are not decoded by `inspect`.
+value, the store. A small plain-JSON return value, of the default codec or of
+`output_codec="json"`, is also shown as `value`. Other values are not decoded
+by `inspect`.

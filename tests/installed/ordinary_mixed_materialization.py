@@ -17,7 +17,6 @@ from ordinary_materialization import check_postgres_restart
 from ordinary_multi_materialization import content_id, slots
 from ordinary_rerun import check_effects
 from ordinary_scalar_materialization import run_installed
-from postgres_preview import DSN
 
 A, B = KEYS = ("ns:a", "ns:b")
 DECLARATION = f"@task(assets={list(KEYS)!r})"
@@ -37,7 +36,6 @@ from rflow.local import COMPLETED_EMPTY, task
 {DECLARATION}
 def producer():
     if Path("observe-postgres").exists():
-        assert {DSN!r} not in os.environ
         Path("producer-entered").touch()
         # Held until the test has checked, never for a fixed time;
         # os.getcwd() raises once the test removed its directory.

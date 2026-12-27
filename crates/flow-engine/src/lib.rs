@@ -1111,6 +1111,33 @@ impl<S: Store> Engine<S> {
         Ok(self.store.begin(Intent::Read)?.load_asset_records(commit)?)
     }
 
+    /// The unfinished runs, open recovery holds and unresolved once-only
+    /// admissions of the runs of `flow`: what an operator reads to see why
+    /// a flow at its active-run limit starts nothing. Never a decision input.
+    pub fn flow_usage(&mut self, flow: &str) -> Result<flow_store_api::FlowUsage> {
+        Ok(self.store.begin(Intent::Read)?.load_flow_usage(flow)?)
+    }
+
+    /// The newest materialization of `asset` (of any partition) and the
+    /// check verdicts its acceptance recorded over that asset, or `None`
+    /// when the asset has none. Rows are immutable; a passive read.
+    pub fn latest_materialization(
+        &mut self,
+        asset: &str,
+    ) -> Result<Option<(MaterializationRow, Vec<CheckResultRow>)>> {
+        require(structure::valid_asset_key(asset))?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let Some(row) = tx.load_latest_materialization(asset)? else {
+            return Ok(None);
+        };
+        let (_, checks) = tx.load_asset_records(&row.commit)?;
+        let checks = checks
+            .into_iter()
+            .filter(|check| check.asset == row.asset && check.partition == row.partition)
+            .collect();
+        Ok(Some((row, checks)))
+    }
+
     /// The observed schemas an acceptance recorded for its outputs, each
     /// with its schema row, ascending by slot ([`observed`]).
     pub fn output_schemas(
