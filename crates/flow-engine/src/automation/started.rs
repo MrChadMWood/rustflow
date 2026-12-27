@@ -10,10 +10,8 @@
 //! field a kind does not write is absent. A context without `automation`
 //! (a manual run's `--param` context) started no automation.
 //!
-//! Extension point (AU-05): an evaluator run is recognised by
-//! `cursor_revision` in its context, the field design 2.2 gives it; if the
-//! sensor work marks evaluator runs otherwise, [`StartedBy::evaluation`] is
-//! the one place to change.
+//! An evaluator run is recognised as the sensor work recognises it: kind
+//! `sensor` and an `eval-N` key ([`super::sensor::is_evaluator_key`]).
 
 use serde_json::{Value as Json, json};
 
@@ -62,7 +60,10 @@ impl StartedBy {
 
     /// Whether a parsed context is an evaluator run's.
     fn evaluation(context: &Json) -> bool {
-        context.get("cursor_revision").is_some()
+        context["kind"] == "sensor"
+            && context["key"]
+                .as_str()
+                .is_some_and(super::sensor::is_evaluator_key)
     }
 
     /// The nominal interval of a tick: `(start, end)`, where `start` falls
@@ -131,10 +132,20 @@ mod tests {
         assert_eq!(StartedBy::of(None), None);
         assert_eq!(StartedBy::of(Some(r#"{"params":{"a":"1"}}"#)), None);
         assert_eq!(StartedBy::of(Some("not json")), None);
-        let eval = r#"{"automation":"files","cursor":"x","cursor_revision":3,"key":"eval-4","kind":"sensor"}"#;
-        let started = StartedBy::of(Some(eval)).unwrap();
+        let eval = super::super::sensor::evaluator_context("files", 4, Some(r#"{"at":1}"#), 3);
+        let started = StartedBy::of(Some(&eval)).unwrap();
         assert!(started.evaluation);
+        assert_eq!(started.key.as_deref(), Some("eval-4"));
         assert_eq!(started.nominal(), None);
+        // The work a sensor requested is not an evaluation.
+        let requested =
+            super::super::sensor::request_context("files", "f-1", &json!({"path": "a"})).unwrap();
+        let started = StartedBy::of(Some(&requested)).unwrap();
+        assert!(!started.evaluation);
+        assert_eq!(
+            (started.kind.as_str(), started.key.as_deref()),
+            ("sensor", Some("f-1"))
+        );
         let condition = r#"{"automation":"load","key":"extract:1","kind":"condition","upstream":{"flow":"extract","outcome":"succeeded","run":"extract-1"}}"#;
         let started = StartedBy::of(Some(condition)).unwrap();
         assert_eq!(started.upstream_run.as_deref(), Some("extract-1"));
