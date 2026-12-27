@@ -5,9 +5,9 @@
 //!   automations, each in its own short transaction under its row lock: a
 //!   second evaluator waits for the lock, finds the cursor advanced and
 //!   writes nothing. One `match` on the kind is the only shared line;
-//!   each kind has its module (`schedule`, `condition`, `backfill` and
-//!   `sensor`; `fill` for the automatic backfill policies kept as
-//!   conditions).
+//!   each kind has its module (`schedule`, `condition`, `backfill`,
+//!   `sensor` and `recovery`; `fill` for the automatic backfill policies
+//!   kept as conditions).
 //! - [`Engine::dispatch_requests`] submits up to `limit` pending requests
 //!   as runs `AUTOMATION:KEY` of their flow and marks them `dispatched`.
 //!   The derived run id makes a repeated or concurrent dispatch a replay.

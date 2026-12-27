@@ -149,6 +149,14 @@ consumers continue. In YAML, write `loss_policy: retry_safe` under the task.
 A task that declares `loss_policy` cannot also declare `retry` or
 `deadline_at_ms`.
 
+## Let code decide some holds
+
+A recovery evaluator (`@recovery` in a flow file) takes these same
+decisions for holds that code can judge, as the actor `evaluator:NAME`, and
+is refused for the same reasons you would be; whatever it does not resolve
+stays for you. See "Recovery evaluators" in
+[Run workers on a shared deployment](shared-deployments.md).
+
 ## Protect a write that must happen once
 
 Declare the asset, and optionally the partition, that the task's effect

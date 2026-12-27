@@ -7085,7 +7085,7 @@
       "family": "PROJECT",
       "source_case_id": "AU05-5",
       "title": "Due probe by kind",
-      "expected_result": "Engine conformance on every store: a due sensor behind earlier-due paused rows and rows of a kind no evaluator runs is found by the probe and evaluated within a page of one",
+      "expected_result": "Engine conformance on every store: a due sensor behind earlier-due paused and retired rows is found by the probe and evaluated within a page of one",
       "source": {
         "path": "docs/architecture/project-configuration.md",
         "heading": "Acceptance cases",
@@ -7099,6 +7099,138 @@
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
         "covers": "The conformance case the_due_probe_finds_a_sensor_behind_paused_and_unevaluated_rows on every store; load_due_automations filters kind and state in its query.",
         "limitations": "None beyond conformance's frozen clock.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU11-1",
+      "family": "PROJECT",
+      "source_case_id": "AU11-1",
+      "title": "Recovery evaluator from code",
+      "expected_result": "An @recovery function with recovery.settings.NAME.allow is planned and applied as evaluator and evaluator flow FILE_FLOW.FUNCTION; a missing allow, an unknown action, reconcile_completion or settings for no evaluator are refused with file and line; rflow recovery evaluators lists it; rflow recovery evaluate --dry-run prints the decision and writes nothing; rflow run --target T EVALUATOR_FLOW is refused with FLOW_IS_EVALUATOR",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU11-1 evaluator from code"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_recovery",
+        "covers": "The installed journey's held phase (dry run, FLOW_IS_EVALUATOR, rflow recovery evaluators) on SQLite and PostgreSQL and tools/tests/test_project_recovery.py: SDK value bounds, discovery with recovery.settings and refusals with file and line (missing allow, unknown action, reconcile_completion, settings for no evaluator), apply, list, dry run and the by-hand refusal.",
+        "limitations": "YAML producers cannot declare a recovery evaluator. reconcile_completion is not offered: no store or host retains the held attempt's result.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU11-2",
+      "family": "PROJECT",
+      "source_case_id": "AU11-2",
+      "title": "One action through the operator's rules",
+      "expected_result": "Engine conformance on the memory, SQLite and PostgreSQL stores: each matching hold is offered once with its bounded context; a returned action is recorded once as evaluator:NAME with its reason and evidence digest; no_action and an action outside allow record nothing; every decide_resolve refusal an operator gets is the evaluator's (resolution_refused with the same word); an operator actor evaluator: is refused",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU11-2 one action through the operator's rules"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-engine --features conformance --test conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "flow-engine conformance recovery_evaluators on the memory, SQLite and PostgreSQL stores: one request per hold with its bounded context, resolution as evaluator:NAME with reason and evidence digest, no_action, not_allowed, every decide_resolve refusal with the operator's word, and the reserved evaluator: actor.",
+        "limitations": "The PostgreSQL step needs a disposable database.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU11-3",
+      "family": "PROJECT",
+      "source_case_id": "AU11-3",
+      "title": "First writer wins",
+      "expected_result": "Engine conformance on every store: an operator resolution before the evaluator's acceptance makes it superseded; an evaluator resolution before the operator's makes the operator's Stale; a hold closed before dispatch is skipped: hold_closed and never evaluated",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU11-3 first writer wins"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-engine --features conformance --test conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "Conformance first_writer_wins (operator first: superseded; evaluator first: operator Stale; hold_closed skip) and the installed decided phase (an operator abandon before acceptance, a later operator resolve refused Stale).",
+        "limitations": "None beyond the inputs.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU11-4",
+      "family": "PROJECT",
+      "source_case_id": "AU11-4",
+      "title": "Lost and failed evaluators",
+      "expected_result": "Engine conformance and the installed journey: a failed body, a lost completion commit or a killed worker leaves the hold and takes no second automatic action; a lost acknowledgement replays one resolution; max-actions stops a further automatic action on a later hold of the task",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU11-4 lost and failed evaluators"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-engine --features conformance --test conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "Conformance lost_failed_and_max_actions (failed body, lost commit, lost acknowledgement, max-actions) and the installed killed phase (a worker SIGKILLed in two evaluator bodies; the next worker resolves once; no load runs twice).",
+        "limitations": "None beyond the inputs.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU11-5",
+      "family": "PROJECT",
+      "source_case_id": "AU11-5",
+      "title": "Only through resolve",
+      "expected_result": "Engine conformance on every store: a held task leaves held only through a resolution (W15); an evaluator's own hold is never evaluated; a paused evaluator applies nothing; a sensor-shaped reply is refused",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU11-5 only through resolve"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-engine --features conformance --test conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Conformance only_through_resolve: W15, FLOW_IS_EVALUATOR, a sensor-shaped reply refused, a paused evaluator applies nothing, an evaluator's own hold is never evaluated; plan_checks.",
+        "limitations": "None beyond the inputs.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU11-6",
+      "family": "PROJECT",
+      "source_case_id": "AU11-6",
+      "title": "Installed recovery evaluator",
+      "expected_result": "From the installed wheel on SQLite and PostgreSQL under CPython 3.14 and 3.11: holds of a killed worker are offered to the evaluator; one is resolved established_non_start and runs again, one declines, one is not_allowed, an operator abandon before acceptance supersedes the evaluator, the evaluator's resolution makes a later operator resolve Stale, a worker killed in an evaluator body leaves the hold and the next worker resolves it once; no load runs twice",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU11-6 installed recovery evaluator"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "tests/installed/engine_recovery_evaluator.py on SQLite and PostgreSQL under the lane's CPython (qualify lanes recovery evaluators on 3.14 and 3.11).",
+        "limitations": "Local preview wheel only.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
       }
     },

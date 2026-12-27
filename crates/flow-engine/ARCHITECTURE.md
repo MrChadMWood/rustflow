@@ -28,8 +28,8 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
-| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome. Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/sensors.rs` the sensor cases and `conformance/faults.rs` the fault corpus |
+| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`. Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -488,8 +488,8 @@ A worker following one run (`execute`, `resume`) does not.
   the automation row, and re-reads it. A second evaluator waits for the lock, sees the
   cursor and `due_at_ms` already moved and writes nothing. One `match` on the kind picks
   the evaluator: `schedule` (`automation::schedule`), `condition`
-  (`automation::condition`), `backfill` (`automation::backfill`) and `sensor`
-  (`automation::sensor`). The probe and the discovery query read only `active` rows of
+  (`automation::condition`), `backfill` (`automation::backfill`), `sensor`
+  (`automation::sensor`) and `recovery` (`automation::recovery`). The probe and the discovery query read only `active` rows of
   those kinds (`load_due_automations(kinds, limit)`), so paused rows and rows of a kind
   with no evaluator never hide a due one.
 - **One schedule step.** Outcomes of its open dispatched requests are recorded first
@@ -693,6 +693,68 @@ own current evaluation run.
 Lock order: invocation and attempt, then the automation row, then request rows in key
 order, the same as an evaluation pass's.
 
+## Recovery evaluators
+
+A recovery evaluator (AU-11) is an automation row of kind `recovery` whose `flow` is its
+evaluator flow of the same name, a plan marked `evaluator: recovery` with the same shape
+rules as a sensor's (one `retry_safe` task, no outputs; `FLOW_IS_EVALUATOR` by hand). Its
+values: `select.flow` (required; a declared flow that is not an evaluator), `select.task`
+and `select.reason` (a word or a list) from the `@recovery` decorator; `allow` (required,
+at least one of `established_non_start`, `release_exclusion`, `authorise_repeat`,
+`abandon`); `max-actions` (default 1, at most 100); `after` (minimum hold age, default 0);
+`every` (scan interval, default 30s, at least 1s); `paused`. `recovery::check` refuses bad
+settings at plan time (`RECOVERY_INVALID`). There is no daemon: the scan is the kind's arm
+of the automation pass, so only workers holding `automation` scan, and only workers holding
+`tasks` run bodies.
+
+- **Scan** (`Engine::evaluate_recovery`): open holds are paged after the row's cursor
+  `{"after": [run, task, epoch]}` in a separate read transaction (no automation load locks
+  an invocation or attempt). A hold matches the selector, is older than `after`, is not a
+  hold of an evaluator flow's run, and has no request yet. The write transaction then locks
+  the deployment and the automation row, requires the row unchanged since the scan, records
+  the outcomes of earlier evaluator runs (`admit::track`; a run that ended without an
+  accepted decision is one `failed` evaluation row and its hold is never asked about
+  again), and admits one request per new hold, keyed `hold-` + 32 hex of the digest of
+  `(run, task, epoch)` (`recovery::hold_key`), run `NAME:KEY`. The request context
+  (`recovery::context`, at most `CONTEXT_BYTES`, dropping `run_context`, then
+  `resolutions`, then `scopes` to fit) carries the hold, the task's loss policy, `once`,
+  scopes, retries and cancellation, the latest attempt, its worker, the resolutions
+  already recorded and their count, the automatic actions already taken on the task and
+  the held run's own context. A full page is due again at once; otherwise at the next
+  `every` or the earliest hold not yet old enough.
+- **Dispatch**: `submit_flow` admits the evaluator run only for a request whose hold is
+  still open (`recovery::requested`); a hold closed before dispatch is `skipped:
+  hold_closed` and is never evaluated.
+- **Accept** (`recovery::accept`, called by `Engine::complete` in the transaction that
+  accepts the evaluator task, after the fence check): the body's
+  `Envelope.evaluation.recovery` (`RecoveryDecision{action, reason, evidence, risk}`;
+  texts at most `RECOVERY_TEXT_BYTES`, evidence a digest) is decided under the automation
+  row and request locks, then the held invocation, hold and scopes as `resolve` loads them.
+  No decision (or no evaluation) is `no_action`. The evaluator's own rules, narrower than
+  an operator's, are `resolution_refused` with the rule in the explanation: a sensor-shaped
+  reply (`invalid`), a paused or retired evaluator, invalid settings, an action outside
+  `allow` (`not_allowed`), a blank or multi-line reason (`invalid`), a missing hold
+  (`stale`), any resolution recorded on the hold after the context was read
+  (`superseded`), `max-actions` automatic actions already on this task over all its epochs
+  by any evaluator (`max_actions`) and `reconcile_completion` (`not_offered`). Otherwise
+  the action is a `ResolveRequest` with actor `evaluator:NAME`, the reason as explanation
+  and the evidence digest, decided by the unchanged `protect::decide_resolve`: a record is
+  written with its mutations and the evaluation is `resolved`; a rejection is
+  `resolution_refused` with the operator's word (`stale`, `conflict`, `invalid`). Every
+  outcome writes one evaluation row (with the run) and moves the row's evaluation number.
+- **Operator**: `resolve` refuses an actor starting `evaluator:`
+  (`RESOLUTION_ACTOR_RESERVED`). An operator is never blocked by a pending evaluator: both
+  record under the hold's lock and the second writer is refused.
+- **`reconcile_completion` is not offered.** The engine route retains no success envelope
+  in any store or on any host: a worker keeps an undecided envelope only in its own
+  memory, and `rflow recovery resolve --action reconcile-completion --result PATH` reads a
+  document the operator supplies. The plan refuses it in `allow`, and acceptance refuses
+  it as `not_offered`.
+
+Lock order: evaluator invocation and attempt, the automation row, the request row, then
+the held invocation, its hold and its scopes. No transaction takes the held group first
+and an evaluator group second.
+
 ## Rules worth knowing before changing anything
 
 - **Completion needs a live lease.** An expired lease is stale even before recovery ran,
@@ -754,6 +816,13 @@ order, the same as an evaluation pass's.
   and cursor accepted with the outcome, two evaluators and a stale attempt, replay,
   conflict and reset, lost completion commits and acknowledgements, failed and refused
   evaluations, the by-hand refusals and pause, and the kind-aware probe.
+- `conformance/recovery_evaluators.rs`: recovery evaluators on every store (R32-AU11-1 to
+  R32-AU11-6): one request per hold and the context it carries, resolve as
+  `evaluator:NAME`, decline, outside `allow`, every `decide_resolve` refusal with the
+  operator's word, the first writer in both orders, `hold_closed`, a failed evaluator, a
+  lost completion commit and acknowledgement, `max-actions` on a later hold of the task,
+  W15 (only `resolve` leaves `held`), pause, evaluator holds never evaluated and the plan
+  refusals.
 - `conformance/schedules.rs`: schedule ticks and dispatch on every store (R32-PC11-8 to
   R32-PC11-11): one run per tick across two evaluators and dispatchers, lost commits and
   acknowledgements at each commit of evaluation, run creation and marking, `catchup`,

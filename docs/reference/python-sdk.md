@@ -1380,7 +1380,11 @@ the stable `code`, which is also the exception message.
 | Name | Summary |
 | --- | --- |
 | [`Evaluation`](#evaluation) | What one sensor evaluation decided: the runs it requests and its new cursor. |
+| [`Hold`](#hold) | The held task a recovery evaluator reads: `run`, `task`, `epoch`, `reason`, `flow`, `opened_at_ms` and `commit` of the hold; `loss_policy`, `once`, `scopes`, `retries_used` and `cancel_requested` of the task; `attempt` and `worker` (dicts, or `None`) of the lost dispatch; `resolutions` already recorded on the hold, `automatic_actions` already taken on the task, and the held run's own `run_context` (a dict or `None`). `context` is the whole document. |
+| [`REPEAT_RISK`](#repeat_risk) | The exact acknowledgement `Recovery.authorise_repeat(..., risk=...)` must carry: running the held task again may overlap its lost attempt and repeat its effects. |
+| [`Recovery`](#recovery) | What a recovery evaluator decided about one hold: one resolution action, or none. Build it with `Recovery.established_non_start`, `release_exclusion`, `authorise_repeat`, `abandon` or `no_action`. `reason` is one line, the resolution's explanation. `evidence` is text recorded by its digest (the evaluator's own record of what it checked) and is required by `established_non_start` and `release_exclusion`. `authorise_repeat` needs `risk` to be exactly `REPEAT_RISK`. `reconcile_completion` is not offered: the held attempt's result is something only an operator can supply. |
 | [`RunRequest`](#runrequest) | One run a sensor asks for: a run of flow `flow` keyed `key`. |
+| [`recovery`](#recovery) | Declare a recovery evaluator: a function that reads one held task and returns a `Recovery` (an action, or `Recovery.no_action`). |
 | [`sensor`](#sensor) | Declare a sensor: a function that looks for new work and returns an `Evaluation` of `RunRequest` objects and a new cursor. |
 
 ### Evaluation
@@ -1400,6 +1404,89 @@ once instead of after `every`. The requests and cursor are recorded
 together, or not at all: if the cursor changed since the evaluation
 read it, nothing is recorded and the next evaluation reads the new one.
 
+### Hold
+
+```python
+class Hold
+Hold(context)
+```
+
+The held task a recovery evaluator reads: `run`, `task`,
+`epoch`, `reason`, `flow`, `opened_at_ms` and `commit` of the
+hold; `loss_policy`, `once`, `scopes`, `retries_used` and
+`cancel_requested` of the task; `attempt` and `worker` (dicts, or
+`None`) of the lost dispatch; `resolutions` already recorded on the
+hold, `automatic_actions` already taken on the task, and the held
+run's own `run_context` (a dict or `None`). `context` is the whole
+document.
+
+### REPEAT_RISK
+
+```python
+REPEAT_RISK = 'possible_overlap_and_duplicate_effects'
+```
+
+The exact acknowledgement `Recovery.authorise_repeat(..., risk=...)` must
+carry: running the held task again may overlap its lost attempt and repeat
+its effects.
+
+### Recovery
+
+```python
+class Recovery
+Recovery(action, reason, *, evidence=None, risk=None)
+```
+
+What a recovery evaluator decided about one hold: one resolution
+action, or none. Build it with `Recovery.established_non_start`,
+`release_exclusion`, `authorise_repeat`, `abandon` or
+`no_action`. `reason` is one line, the resolution's explanation.
+`evidence` is text recorded by its digest (the evaluator's own record
+of what it checked) and is required by `established_non_start` and
+`release_exclusion`. `authorise_repeat` needs `risk` to be
+exactly `REPEAT_RISK`. `reconcile_completion` is not offered: the
+held attempt's result is something only an operator can supply.
+
+#### Recovery.established_non_start
+
+```python
+def established_non_start(cls, reason, *, evidence)
+```
+
+The lost dispatch never started its body: run the task again.
+
+#### Recovery.release_exclusion
+
+```python
+def release_exclusion(cls, reason, *, evidence)
+```
+
+Release the held write scopes; the task stays held.
+
+#### Recovery.authorise_repeat
+
+```python
+def authorise_repeat(cls, reason, *, risk, evidence=None)
+```
+
+Dispatch the task once more, accepting `risk` (`REPEAT_RISK`).
+
+#### Recovery.abandon
+
+```python
+def abandon(cls, reason, *, evidence=None)
+```
+
+Cancel the held task; its dependants settle.
+
+#### Recovery.no_action
+
+```python
+def no_action(cls, reason)
+```
+
+Decide nothing: the hold stays for the operator.
+
 ### RunRequest
 
 ```python
@@ -1415,6 +1502,27 @@ run, and the same key with other `params` is refused as a conflict.
 `params` is a JSON object the run reads as `run_context().params`.
 A key is 1 to 64 letters, digits, `_`, `.`, `:` or `-`; keys
 `eval-N` are the sensor's own.
+
+### recovery
+
+```python
+def recovery(function=None, *, flow=None, task=None, reason=None)
+```
+
+Declare a recovery evaluator: a function that reads one held task and
+returns a `Recovery` (an action, or `Recovery.no_action`).
+
+`flow` names the flow whose holds it evaluates; `task` narrows it to
+one task and `reason` to hold reasons (`"prior_dispatch_unresolved"`,
+`"cancelled_after_admission"`, `"accepted_failure"` or a list of
+them). All are literals. The function takes the hold as its one
+argument (a `Hold`) and runs on a worker of the deployment once per
+matching hold. It is registered as flow `FILE_FLOW.FUNCTION` and
+recovery evaluator of the same name when the project is applied; the
+project file must grant it actions in `recovery.settings.NAME.allow`.
+Its action is recorded as actor `evaluator:NAME` and refused by the
+same rules an operator's `rflow recovery resolve` is. Calling the
+function still runs the plain body.
 
 ### sensor
 

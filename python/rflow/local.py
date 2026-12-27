@@ -38,9 +38,11 @@ __all__ = [
     "AssetYamlError",
     "COMPLETED_EMPTY",
     "Evaluation",
+    "Hold",
     "LocalCommandError",
     "LocalRunIncomplete",
     "PlanRefused",
+    "REPEAT_RISK",
     "RetryTask",
     "Recovery",
     "RunRequest",
@@ -576,8 +578,10 @@ def sensor(function=None, *, every=None):
 
 # AU-11 recovery evaluators.
 _HOLD_REASONS = ("prior_dispatch_unresolved", "cancelled_after_admission", "accepted_failure")
-# The exact acknowledgement `Recovery.authorise_repeat` must carry.
 REPEAT_RISK = "possible_overlap_and_duplicate_effects"
+"""The exact acknowledgement ``Recovery.authorise_repeat(..., risk=...)`` must
+carry: running the held task again may overlap its lost attempt and repeat
+its effects."""
 _RECOVERY_TEXT = 2048
 
 

@@ -61,7 +61,7 @@ The `rflow` command is installed with the `rflow` package. Each command page sho
 
 | Command | Summary |
 | --- | --- |
-| [`rflow recovery`](recovery.md) | inspect and resolve protected recovery holds |
+| [`rflow recovery`](recovery.md) | inspect and resolve protected recovery holds, or dry-run a recovery evaluator |
 | [`rflow restore`](restore.md) | check, deactivate, copy, validate or activate an execution-engine deployment |
 | [`rflow recovery-status`](recovery-status.md) | read the deployment namespace, incarnation and active state |
 | [`rflow recovery-deactivate`](recovery-deactivate.md) | deactivate the expected deployment |

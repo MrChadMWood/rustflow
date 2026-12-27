@@ -217,10 +217,10 @@ _SENSOR_INTERVAL = re.compile(r"[1-9][0-9]{0,8}(?:s|m|h|d|w)")
 # declared by its `@recovery` code (which carries its selector); `allow` is
 # the grant of authority and is required.
 RECOVERY_FIELDS = (
-    ("allow", "actions", None, "the resolution actions the evaluator may take; required"),
-    ("max-actions", "int", 1, "automatic actions per task of a run, by every evaluator, before the operator decides"),
-    ("after", "interval", None, "the minimum age of a hold before it is evaluated"),
-    ("every", "interval", "30s", "how often the open holds are scanned, at least 1s apart"),
+    ("allow", "recovery actions", None, "the resolution actions the evaluator may take; required"),
+    ("max-actions", "int", 1, "automatic actions per task of a run, by every evaluator, before the operator decides (at most 100)"),
+    ("after", "recovery age", None, "the minimum age of a hold before it is evaluated; unset, at once"),
+    ("every", "recovery age", "30s", "how often the open holds are scanned, at most, and at least 1s apart"),
     ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
 )
 # The actions an evaluator may be allowed: reconcile_completion needs the
@@ -1838,6 +1838,9 @@ _ACCEPTS = {
     "rule": "trigger rule",
     "cron": "cron expression",
     "interval": "an interval such as `15m` (at least `60s`)",
+    # AU-11 recovery evaluators
+    "recovery actions": "list of `established_non_start`, `release_exclusion`, `authorise_repeat`, `abandon`",
+    "recovery age": "a duration such as `30s`, `10m` or `1h`",
     "timezone": "IANA timezone name",
     "deadline": "an age such as `6h`",
     "instant": "UTC instant",

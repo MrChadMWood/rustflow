@@ -78,6 +78,8 @@ usage:
   rflow sensors reset NAME (--cursor JSON | --clear)
                     (--backend NAME | --profile FILE | --target T)
   rflow sensors evaluate NAME --dry-run [--target T | --cursor JSON]
+  rflow recovery evaluate NAME --dry-run (--target T --run RUN --task TASK
+                    --epoch N | --context FILE)
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -187,6 +189,12 @@ commands:
   sensors evaluate      --dry-run: run the sensor body once here on the
                         cursor stored on --target (or --cursor JSON, or no
                         cursor) and print the evaluation; writes nothing
+  recovery evaluate     --dry-run: run recovery evaluator NAME's body once
+                        here on the context it would read for the hold on
+                        --target (or the context document in --context
+                        FILE) and print its decision, whether the evaluator
+                        selects the hold and whether `allow` grants the
+                        action; writes nothing
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)

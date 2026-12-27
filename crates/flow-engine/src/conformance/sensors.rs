@@ -578,15 +578,16 @@ fn code<T: std::fmt::Debug>(result: Result<T>) -> &'static str {
 fn probe_by_kind<B: Backend>(h: &mut Harness<B>) {
     let (mut e, _) = start(h);
     let due = row_of(&mut e).due_at_ms.unwrap();
-    // Rows that sort first by due time but are paused, or of a kind no
-    // evaluator runs yet, must not hide the due sensor.
+    // Rows that sort first by due time but are paused or retired must not
+    // hide the due sensor. (AU-11: every kind is evaluated now, so the
+    // retired recovery row stands in for the former unevaluated kind.)
     let mut tx = e.store_mut().begin(Intent::Write).unwrap();
     let mut rows = Vec::new();
     for (name, kind, state) in [
         (
             "a-recovery",
             AutomationKind::Recovery,
-            AutomationState::Active,
+            AutomationState::Retired,
         ),
         (
             "b-paused",

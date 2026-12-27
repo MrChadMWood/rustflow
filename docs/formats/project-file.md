@@ -609,6 +609,50 @@ flows:
   and its latest evaluations with their explanation. It is not a trigger:
   `rflow triggers` does not list it.
 
+## Recovery evaluators
+
+A recovery evaluator is declared in code: each `@recovery` function of a
+Python flow file (`from rflow.local import recovery`) is an evaluator named
+`FILE_FLOW.FUNCTION` that is offered the matching open holds and may take
+one resolution action on each, or none; see "Recovery evaluators" in
+[Run workers on a shared deployment](../runbooks/shared-deployments.md).
+The decorator says which holds it is offered (`flow` is required; `task`
+narrows it to one task and `reason` to a hold reason or a list of them). `recovery.settings.NAME` says
+what it may do, and must exist with `allow`:
+
+| Field | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `allow` | list of `established_non_start`, `release_exclusion`, `authorise_repeat`, `abandon` | `null` | the resolution actions the evaluator may take; required |
+| `max-actions` | positive integer | `1` | automatic actions per task of a run, by every evaluator, before the operator decides (at most 100) |
+| `after` | a duration such as `30s`, `10m` or `1h` | `null` | the minimum age of a hold before it is evaluated; unset, at once |
+| `every` | a duration such as `30s`, `10m` or `1h` | `"30s"` | how often the open holds are scanned, at most, and at least 1s apart |
+| `paused` | true or false | `null` | `true` pauses and `false` resumes; unset, pausing is the operator's |
+
+```yaml
+recovery:
+  settings:
+    orders.unlock:
+      allow: [established_non_start, abandon]
+      after: 10m
+```
+
+Rules:
+
+- `@recovery(flow="orders", task="load", reason="prior_dispatch_unresolved")`
+  takes literal names; `reason` is one of `prior_dispatch_unresolved`,
+  `cancelled_after_admission` or `accepted_failure`. The function is
+  synchronous and takes the hold (`rflow.local.Hold`) as its one argument.
+- An evaluator without `recovery.settings.NAME.allow`, or a
+  `recovery.settings.NAME` that no `@recovery` function declares, is refused
+  with its file and line. `allow` may not list `reconcile_completion`: no
+  store or host keeps the held attempt's result, so only an operator can
+  supply it with `rflow recovery resolve --result PATH`.
+- Removing a `@recovery` function retires its evaluator at the next apply;
+  declaring it again reactivates it.
+- `rflow run --target T EVALUATOR_FLOW` is refused with
+  `FLOW_IS_EVALUATOR`. `rflow recovery evaluate NAME --dry-run` runs the
+  body once locally against a hold and records nothing.
+
 ## Task values
 
 Every task of every flow shows these values. An explicit value's source is
