@@ -79,19 +79,24 @@ def first():
 def second(x):
     return x + 1
 """
+# Only an attempt that starts while STALL exists stalls; the journey removes
+# it once the holder is killed.
 STUCK = """\
 import time
 from pathlib import Path
 
 from rflow.local import task
 
-STARTED = {started!r}
+STALL = Path({stall!r})
+STARTED = Path({started!r})
 
 
 @task
 def body():
-    Path(STARTED).write_text("started")
-    time.sleep(600)
+    if STALL.exists():
+        STARTED.write_text("started")
+        while STALL.exists():
+            time.sleep(1)
     return 1
 """
 # Retention steps only: these workers claim no task and no other job.
@@ -136,7 +141,10 @@ class Worker:
         return events[0]
 
     def kill(self):
-        os.killpg(self.process.pid, signal.SIGKILL)
+        try:
+            os.killpg(self.process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # the whole group has already exited
         self.process.wait()
 
 
@@ -166,9 +174,10 @@ class Case:
         self.profile.write_text(json.dumps({"version": 1, "namespace": "keep", **fields}))
         self.profile.chmod(0o600)
         self.started_marker = self.root / "stuck.started"
+        self.stall = self.root / "stuck.stall"
         (self.project / "flows" / "daily.py").write_text(DAILY)
         (self.project / "flows" / "stuck.py").write_text(
-            STUCK.format(started=str(self.started_marker)))
+            STUCK.format(stall=str(self.stall), started=str(self.started_marker)))
         self.plans = 0
 
     def apply(self, keep_last):
@@ -274,14 +283,22 @@ def steps(case, journey, postgres):
 
     # 2. A killed worker's task is held with an open hold.
     case.flow("deploy", "submit", "--flow", "stuck", "--run-id", "held")
+    case.stall.write_text("")
     holder = Worker(case, "holder", "--no-maintenance", "--lease-ms", "1000")
-    case.wait("the stuck body", case.started_marker.exists, holder)
+
+    def holds():
+        return [h for h in case.flow("recovery", "list")["holds"] if h["run"] == "held"]
+
+    # Under load the short lease may lapse before the body starts; the
+    # attempt is then held just as if it had been killed inside its body.
+    case.wait("the stuck body", lambda: case.started_marker.exists() or holds(), holder)
     holder.kill()
+    case.stall.unlink()
     recovered = []
 
     def held():
         # A live worker finds the expired lease and holds the task.
-        if case.flow("recovery", "list")["holds"]:
+        if holds():
             return True
         recovered.append(Worker(case, f"recover{len(recovered)}", "--no-maintenance"))
         recovered[-1].exited()
@@ -324,11 +341,17 @@ def steps(case, journey, postgres):
     case.forbidden_delete("attempt", "r2")
     case.forbidden_delete("invocation", "r4")
 
-    # 4. Killed mid-removal: mark (claim 1), one bounded delete (claim 2),
-    # then stopped before its third step completes.
+    # 4. Killed mid-removal: a worker bounded to two items marks (claim 1)
+    # and takes one bounded delete (claim 2) on the default lease; then a
+    # worker is stopped before the third step completes. Only that held
+    # claim has the short lease: a step that outlives its lease under load
+    # is refused, and the removal would not be under way.
+    begun = [(s["kind"], s["refused"]) for s in Worker(case, "begin", *RETAIN, "--max-items",
+                                                        "2").exited()["maintenance"]]
+    require(begun == [("retention.runs", False)] * 2, f"the first two steps: {begun}")
     hold = case.root / "hold-kill"
     killed = Worker(case, "killed", *RETAIN, "--lease-ms", "1000",
-                    "--maintenance-hold-file", hold, "--maintenance-hold-step", "3")
+                    "--maintenance-hold-file", hold)
     case.wait("the third claim", lambda: Path(f"{hold}.claimed").exists(), killed)
     killed.kill()
     # A mark step examines one page of `max-items` runs, so r2 (the first
