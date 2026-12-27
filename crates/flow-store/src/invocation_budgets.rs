@@ -168,13 +168,7 @@ pub(crate) mod frozen_clock {
                 .as_mut()
                 .and_then(Option::as_mut)
                 .expect("advance needs a frozen clock that has observed");
-            let mut raw = held.observation().clone();
-            for bound in ["lower_bound_ms", "upper_bound_ms"] {
-                let moved =
-                    flow_model::worker::unsigned(raw[bound].as_str().unwrap()).unwrap() + ms;
-                raw[bound] = moved.to_string().into();
-            }
-            *held = ClockObservation::parse(&raw, p).unwrap();
+            *held = super::advanced(held, ms, p).unwrap();
         });
     }
 
@@ -187,7 +181,91 @@ pub(crate) mod frozen_clock {
     }
 }
 
+/// The observation moved forward by `ms`, as real boottime would pass.
+#[cfg(any(test, feature = "invocation-clock-fixture"))]
+fn advanced(
+    held: &ClockObservation,
+    ms: u64,
+    p: &OperationalProfile,
+) -> Result<ClockObservation, Error> {
+    let mut raw = held.observation().clone();
+    for bound in ["lower_bound_ms", "upper_bound_ms"] {
+        let moved = flow_model::worker::unsigned(
+            raw[bound]
+                .as_str()
+                .ok_or(Error("INVALID_INVOCATION_CLOCK"))?,
+        )?
+        .checked_add(ms)
+        .ok_or(Error("RESOURCE_LIMIT"))?;
+        raw[bound] = moved.to_string().into();
+    }
+    ClockObservation::parse(&raw, p)
+}
+
+/// Fixture-only external advance of the bound invocation clock.
+///
+/// A process-level proof whose subject is an invocation segment expiring while
+/// a builder or task child runs cannot hold real boottime, and racing a short
+/// real segment against child start-up fails on a loaded host before the child
+/// is in its I/O. A fixture driver that names a file with [`advance_from`]
+/// has every later observation in its process moved forward by the decimal
+/// milliseconds that file holds (zero while it is absent), so the test expires
+/// the segment by writing the file once it has observed the child in its I/O.
+/// Only builds that enable `invocation-clock-fixture` (flow-runtime's
+/// examples, through its dev-dependency) contain this, and it is inert until a
+/// fixture driver calls [`advance_from`]; no product command calls it.
+#[cfg(feature = "invocation-clock-fixture")]
+pub mod invocation_clock_fixture {
+    use super::{ClockObservation, Error, OperationalProfile};
+    use std::{io::Read, path::PathBuf, sync::OnceLock};
+
+    static ADVANCE: OnceLock<PathBuf> = OnceLock::new();
+
+    /// Take this process's clock advance from `path` from now on.
+    pub fn advance_from(path: PathBuf) -> Result<(), Error> {
+        ADVANCE
+            .set(path)
+            .map_err(|_| Error("INVALID_INVOCATION_CLOCK"))
+    }
+
+    pub(super) fn apply(
+        observed: ClockObservation,
+        p: &OperationalProfile,
+    ) -> Result<ClockObservation, Error> {
+        let Some(path) = ADVANCE.get() else {
+            return Ok(observed);
+        };
+        let mut text = String::new();
+        match std::fs::File::open(path) {
+            Ok(file) => {
+                file.take(32)
+                    .read_to_string(&mut text)
+                    .map_err(|_| Error("INVOCATION_CLOCK_UNAVAILABLE"))?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(observed),
+            Err(_) => return Err(Error("INVOCATION_CLOCK_UNAVAILABLE")),
+        }
+        let ms: u64 = text
+            .trim()
+            .parse()
+            .map_err(|_| Error("INVALID_INVOCATION_CLOCK"))?;
+        // The bound clock has centisecond resolution.
+        if !ms.is_multiple_of(10) {
+            return Err(Error("INVALID_INVOCATION_CLOCK"));
+        }
+        super::advanced(&observed, ms, p)
+    }
+}
+
 fn observe_native(p: &OperationalProfile) -> Result<ClockObservation, Error> {
+    let observed = observe_proc(p)?;
+    #[cfg(feature = "invocation-clock-fixture")]
+    return invocation_clock_fixture::apply(observed, p);
+    #[cfg(not(feature = "invocation-clock-fixture"))]
+    Ok(observed)
+}
+
+fn observe_proc(p: &OperationalProfile) -> Result<ClockObservation, Error> {
     if !cfg!(target_os = "linux") {
         return Err(Error("UNSUPPORTED_INVOCATION_CLOCK"));
     }

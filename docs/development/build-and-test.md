@@ -221,6 +221,14 @@ the boundary in the kernel instead of racing it: `test_parallel_workflow`
 freezes a task gate while it waits for its release frame, and the sealed-JSON
 handoff race releases its SQLite write gate once both handoffs wait in the
 busy handler for the claim's write lock.
+A process-level proof whose subject is an invocation segment expiring while a
+child runs does not race a short real segment against the child's start-up:
+the `source_finalization` example driver, given
+`SOURCE_FINALIZATION_CLOCK_ADVANCE=FILE`, moves its invocation clock forward
+by the milliseconds that file holds (flow-store's `invocation-clock-fixture`
+feature, enabled only through flow-runtime's dev-dependency). The test keeps
+the real segment beyond its own run and writes the file once the builder's
+renamed-into-place marker shows it is in its I/O.
 
 Installed journeys (`tests/installed`) have no wall-clock deadline on a wait
 for a state that a process must reach, such as a barrier marker, a lock

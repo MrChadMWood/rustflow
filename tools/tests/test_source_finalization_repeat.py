@@ -866,20 +866,44 @@ class SourceFinalizationRepeat(unittest.TestCase):
         self.addCleanup(preserve_failure)
         self.enable_source_recovery(invocation=True)
         entered = self.root / 'builder-entered'
-        # The builder stays in its I/O until the segment stops it, however late
-        # it starts; the segment is the subject and only has to outlast startup.
-        self.source.write_text("from pathlib import Path\nPath(" + repr(str(entered)) + ").write_text('entered')\nimport time\nwhile True: time.sleep(0.05)\n" + self.source.read_text())
+        advance = self.root / 'clock-advance'
+        # The builder stays in its I/O until the segment stops it. The segment is
+        # the subject, so the test expires it on the driver's invocation clock
+        # once the builder is observed in that I/O, however late it starts: the
+        # real segment lies beyond the test and host load cannot spend it first.
+        # The marker is renamed into place, so its existence means its content.
+        self.source.write_text("import os, time\nfrom pathlib import Path\nPath(" + repr(str(entered) + '.tmp') + ").write_text('entered')\n"
+                               "os.replace(" + repr(str(entered) + '.tmp') + ", " + repr(str(entered)) + ")\nwhile True: time.sleep(0.05)\n" + self.source.read_text())
         with database(self.workspace / 'metadata.sqlite') as connection:
             workspace, incarnation, profile = connection.execute('SELECT workspace_id,incarnation,profile_id FROM workspace_header').fetchone()
+        segment_ms = '300000'
         command = dict(schema_version=1, command_id='command:r128:' + 'b' * 32, workspace=workspace,
             operation='run_source', profile_id=profile, trust_grants=[], expected_incarnation=incarnation,
             arguments=dict(source=str(self.source),interpreter=sys.executable,cwd=str(self.root),trust_project=True,
                 invocation_policy=dict(version=2,clock_kind='LINUX_BOOTTIME_TIME_NAMESPACE_CS:2',recovery='QUIESCENT_NEVER_ADMITTED:1',
-                    maximum_segments='3',overall_deadline_ms='30000',segment_deadline_ms='10000')))
+                    maximum_segments='3',overall_deadline_ms='600000',segment_deadline_ms=segment_ms)))
         request = self.root / 'request.json'
         request.write_text(json.dumps(command))
-        executed = subprocess.run([str(self.driver),str(self.workspace),str(self.profile),str(request)],input='execute\nclose\n',
-                                  capture_output=True,text=True)
+        stdout_path, stderr_path = self.root / 'driver.stdout', self.root / 'driver.stderr'
+        with stdout_path.open('w') as stdout, stderr_path.open('w') as stderr:
+            process = subprocess.Popen([str(self.driver),str(self.workspace),str(self.profile),str(request)],
+                                       stdin=subprocess.PIPE,stdout=stdout,stderr=stderr,text=True,
+                                       env=dict(os.environ,SOURCE_FINALIZATION_CLOCK_ADVANCE=str(advance)))
+            try:
+                process.stdin.write('execute\nclose\n')
+                process.stdin.close()
+                # Readiness is the builder's own marker or the driver's exit, not time.
+                while not entered.exists() and process.poll() is None:
+                    time.sleep(0.01)
+                staged = self.root / 'clock-advance.tmp'
+                staged.write_text(segment_ms)
+                staged.replace(advance)
+                process.wait()
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+        executed = subprocess.CompletedProcess(process.args, process.returncode, stdout_path.read_text(), stderr_path.read_text())
         (self.root / 'execution.json').write_text(json.dumps(dict(stdout=executed.stdout,stderr=executed.stderr,returncode=executed.returncode)))
         self.assertEqual(executed.returncode,0,executed.stdout + executed.stderr)
         response = [json.loads(line) for line in executed.stdout.splitlines()]
