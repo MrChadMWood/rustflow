@@ -38,6 +38,9 @@ sqlite-sensor-held-reader-fixture = []
 sqlite-sensor-settled-reader-fixture = []
 # Only the separate Linux provisioner consumes this typed caller-file boundary.
 operator-scheduled-batch = []
+# Fixture drivers only (flow-runtime examples): an explicitly named file moves
+# the bound invocation clock forward, so a budget-expiry proof needs no race.
+invocation-clock-fixture = []
 
 [lints]
 workspace = true

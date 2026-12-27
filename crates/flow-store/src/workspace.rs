@@ -182,6 +182,8 @@ mod effects;
 mod file_outputs;
 #[path = "invocation_budgets.rs"]
 mod invocation_budgets;
+#[cfg(feature = "invocation-clock-fixture")]
+pub use invocation_budgets::invocation_clock_fixture;
 #[path = "invocation_segments.rs"]
 mod invocation_segments;
 #[path = "mapped_invocation_authority.rs"]

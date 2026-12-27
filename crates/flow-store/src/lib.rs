@@ -38,6 +38,8 @@ pub mod v2;
 pub mod worker_checkpoint;
 #[cfg(target_os = "linux")]
 mod workspace;
+#[cfg(all(target_os = "linux", feature = "invocation-clock-fixture"))]
+pub use workspace::invocation_clock_fixture;
 #[cfg(target_os = "linux")]
 pub use workspace::{
     AdmissionSpec, AdmittedTask, ArchivePayloadReader, ArchiveWorkflow, ArtifactStage,

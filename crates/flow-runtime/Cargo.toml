@@ -48,5 +48,8 @@ workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true
+# Examples only: the source_finalization driver's explicit invocation-clock
+# advance. Inert unless a fixture driver names its file.
+flow-store = { path = "../flow-store", features = ["invocation-clock-fixture"] }
 flow-store-postgres = { path = "../flow-store-postgres" }
 postgres = "=0.19.14"

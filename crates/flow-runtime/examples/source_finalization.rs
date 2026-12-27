@@ -88,6 +88,11 @@ fn run(args: &[String]) -> Result<(), Error> {
     {
         return Err(Error("ARGUMENTS"));
     }
+    // A budget-expiry proof names a file holding how far its invocation clock
+    // has been moved forward, instead of racing a short real segment.
+    if let Some(path) = std::env::var_os("SOURCE_FINALIZATION_CLOCK_ADVANCE") {
+        flow_store::invocation_clock_fixture::advance_from(path.into())?;
+    }
     let profile = profile::parse(&read(&args[2], 65536)?, true)?;
     let deadline = Instant::now()
         .checked_add(Duration::from_millis(
