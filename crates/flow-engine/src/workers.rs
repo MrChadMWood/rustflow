@@ -565,5 +565,6 @@ fn probe_invocation(task: &str) -> InvocationRow {
         placement: "{}".to_owned(),
         checkpoint: None,
         assets: "{}".to_owned(),
+        gate: "{}".to_owned(),
     }
 }

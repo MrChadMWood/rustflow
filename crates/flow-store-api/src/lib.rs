@@ -9,6 +9,8 @@ pub mod automation;
 pub mod history;
 pub mod lineage;
 pub mod memory;
+pub mod orders;
+pub mod partitions;
 pub mod read;
 pub mod retention;
 pub mod rows;

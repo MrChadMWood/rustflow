@@ -674,6 +674,8 @@ impl<S: Store> Engine<S> {
                     placement: plan.placement_text(&task.task),
                     checkpoint: task.checkpoint.clone(),
                     assets: plan.assets_text(&task.task),
+                    // Guard 9's gate: none until OR-03 plans one.
+                    gate: "{}".to_owned(),
                 }));
                 mutations.extend(task.after.iter().map(|edge| {
                     Mutation::InsertEdge(EdgeRow {

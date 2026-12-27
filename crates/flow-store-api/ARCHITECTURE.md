@@ -25,6 +25,8 @@ missing mutation, and belongs in this crate.
 | `src/read.rs` | The one reader: dialect-rendered statements over a backend `Session`, bounded snapshots for export and inspection, history reservations over `event_outbox`, and the deployment's `VersionKey` (redacted `Debug`, never serialized) that keys the published value and outcome IDs |
 | `src/history.rs` | History run manifests over the same `Session` (format 214): `reserve_runs` resumes the one open `history_run_batch` or reserves the manifests of finished runs whose every outcome is in an acknowledged outcome batch, under the lock `rustflow/history-runs`; `batch_manifests` renders them from the members' rows, checked against the reserved digests; `acknowledge_runs` pins the batch's file once; `runs_pin` answers for a removed run's tombstone |
 | `src/automation.rs` | Automation's loads and writes over the same `Session` (format 216): the `automation`, `automation_request`, `automation_evaluation` and `automation_member` rows, due and pending discovery, and `finished_runs`, the run condition's anti-join over `run_flow` (finished runs of a flow without a request of the automation keyed by the run) |
+| `src/partitions.rs`, `src/partitions/rows.rs` | Partitions' rows, vocabularies and `PartitionMutation` (format 217), with their loads and writes over the same `Session`: domains, definitions and members, an asset's binding, a run's pinned selection, an invocation's pinned input slices (`asset_input`), slice records (`load_slice_records`, the newest record per key; `load_slice_range`, by `order_key`; `load_unrequested_materializations`, the record feed of an automation, keyed by `record_key`), history evaluation batches and the export watermark |
+| `src/orders.rs`, `src/orders/rows.rs` | Ordering's rows, vocabularies and `OrderMutation` (format 217), with their loads and writes over the same `Session`: streams, units (facts, never verdicts), operator marks, order members and guard 9's decisions; `load_gate`, the bounded read of one gate's standings; `WakeGated`, the blind wake of gated invocations |
 | `src/lineage.rs` | Lineage reservations over the same `Session`: `reserve_lineage` resumes the one open `lineage_batch` or reserves the next offered event identities under the lock `rustflow/lineage-emit`; `acknowledge_lineage` pins the batch's manifest once |
 
 Readers (catalog export, history, OpenLineage, inspect) do not go through `Store`: a
@@ -59,7 +61,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (216). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (217). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -79,6 +81,8 @@ runs at READ COMMITTED and takes row locks, always in this order, never upgradin
 | 6 | dependants: `waiting` direct successors, ascending by task | exclusive |
 | 7 | `propagation` row | exclusive |
 | 8 | scope anchors: one per `(kind, name)` of the keys given to `load_scopes`, ascending | exclusive, held to the end of the transaction |
+| 9 | format 217: the `order_unit` rows a transaction writes, ascending by `(stream, position)`, then their `order_stream` rows | exclusive; no ordering load locks, and a claim only reads `load_gate` |
+| 10 | format 217: `partition_domain` rows, ascending by name (`load_partition_domain` under `Intent::Write`) | exclusive, taken last and only by a definition or membership change; readers take no lock, because a membership change writes its members and the raised revision in one commit |
 
 A maintenance command takes its own short order: the `deployment` row (exclusive in
 `complete_maintenance`, through `lock_deployment`; share in a claim or renewal), then every
@@ -101,7 +105,7 @@ requests. No automation transaction takes 4 or 5, so the order cannot invert. Pe
 requests are found without a lock (`load_pending_requests`); a dispatch marks a request
 with an `UpdateRequest` that expects it still `pending`, and the run key lock of
 `load_submit_context` (2) orders two dispatches of one request. Run removal never
-touches these tables: a request outlives its run (its tombstone answers for it), and the
+touches these tables (format 217's `exported_evaluation` watermark included): a request outlives its run (its tombstone answers for it), and the
 retention facts report a run that an automation names as its latest evaluator run.
 
 A claim or renewal may also update its own `worker` row (`TouchWorker`, at most once per
@@ -270,10 +274,10 @@ queries read a fresh READ COMMITTED snapshot.
 | `acceptance` | `commit_id`; unique `(run, task)` | the one outcome dependants bind to |
 | `output` | `(commit_id, slot)` | codec contract, size, digest and `representation`: `inline` with the value bytes, or `external` with the identity of the artifact `store` and no bytes; `expired_at_ms` once value retention let the value go (an expired inline output has no bytes; `RestoreOutput` puts them back). Indexed on `(store, digest)` for the orphan sweep |
 | `checkpoint` | `(run, task, epoch)`; unique `commit_id` | the checkpoint a deferred attempt committed: codec contract, size, digest, `representation` as for `output`, delay, wake time and commit time. Immutable, never deleted |
-| `materialization` | `(commit_id, asset, partition_key)`; `(asset, partition_key, accepted_at_ms, commit_id)` | one asset materialization of an accepted success, inserted with the acceptance: run, task, epoch, attempt, the slot holding the value, its size and content digest (kept so the history outlives value retention), acceptance time. Immutable; deleted with its run |
+| `materialization` | `(commit_id, asset, partition_key)`; `(asset, partition_key, accepted_at_ms, commit_id)`; `materialization_feed (asset, accepted_at_ms, commit_id, partition_key)`, `materialization_order (asset, order_key, partition_key)` | one asset materialization of an accepted success, inserted with the acceptance: run, task, epoch, attempt, the slot holding the value, its size and content digest (kept so the history outlives value retention), acceptance time; format 217: `coverage` `value` or `empty` (accepted evidence that the slice is empty: slot `''`, size 0) and the slice's `order_key` in its domain (0 for the whole asset). Immutable; deleted with its run |
 | `observed_schema` | `digest` | one observed schema (G-05): format `arrow/1` or `npy/1` and its canonical body (field names, types and nullability, or dtype), inserted with the first acceptance that observed it; an equal body is inserted once, a different body under the same digest is refused. Never deleted |
 | `output_schema` | `(commit_id, slot)`; `(run, task)`, `(schema_digest)` | the observed schema of one accepted output: run, task, schema digest, row count (Arrow) or shape (npy), inserted with the acceptance. Immutable; deleted with its run |
-| `check_result` | `(commit_id, check_name)` | one verdict (`pass`, `fail`, `error`, `not_run`) of a declared check over a materialization of the same commit, with its asset, severity (`error` or `warn`) and time. Immutable; deleted with its run |
+| `check_result` | `(commit_id, check_name, partition_key)` (format 217: one verdict per slice) | one verdict (`pass`, `fail`, `error`, `not_run`) of a declared check over a materialization of the same commit, with its asset, severity (`error` or `warn`) and time. Immutable; deleted with its run |
 | `input_unavailable` | `(commit_id, slot)` | an output whose bytes a worker found missing or corrupt, or that value retention expired: state `open` or `cleared`, fault (`missing`, `corrupt` or `expired`), the reporting run, task and epoch, report count and times, and for `expired` exactly the `policy_generation` |
 | `artifact_condemned` | `(store, digest)` | the orphan sweep's decision about one object: size, state `condemned`, `deleting` or `deleted`, condemned and changed times. A completion naming a row's object is refused until the row is removed (`DeleteCondemned`) |
 | `worker` | `incarnation` | registrations: logical id, host, capability revision, drain request, `last_seen_at_ms` (raised by claims and renewals). Deleted only by `workers.reap`, and only while unreferenced |
@@ -299,9 +303,22 @@ queries read a fresh READ COMMITTED snapshot.
 | `automation_request` | `(automation, key)`; `request_pending (not_before_ms, created_at_ms, automation, key)` where `pending`; unique `request_run (run)` where present; `request_open (automation, state)` where no outcome | one request of an automation: flow, run context and its digest, producing evaluation, backfill member ordinal, creation time; state `pending`, `dispatched` (exactly when `run` is present, with its revision and dispatch time) or `skipped` (with a reason; `hold_closed` is reserved for AU-11), `not_before_ms`, and the run's outcome and finish time once recorded. Outlives its run |
 | `automation_evaluation` | `(automation, evaluation)` | one evaluation that decided something: time, result (`resolved`, `no_action` and `resolution_refused` are reserved for AU-11), cursor revision before and after, request count, the cut it read, its bounded explanation and a sensor's evaluator run. Immutable |
 | `automation_member` | `(automation, ordinal)`; unique `(automation, key)` | one key of a backfill's listed membership. Immutable |
+| `partition_domain` | `name` | format 217: a partition domain, kind `static`, `dynamic`, `time` or `multi` (immutable), state `active` or `retired`, current `revision` (raised by every definition or membership change), digest and document of its definition, owner and changing generation. Never deleted |
+| `partition_domain_revision` | `(domain, revision)` | one definition of a domain: digest, document, creation time. Immutable, never deleted |
+| `partition_member` | `(domain, key, added_revision)`; unique `partition_member_live (domain, key)` where not retired; `(domain, ordinal)` | one membership of a key: ordinal, source, added time, and once retired the retiring revision and time (both or neither, after the addition). A reintroduced key is a new row. Never deleted |
+| `asset_partition` | `asset`; `(domain, asset)` | an asset's binding to one domain (immutable) with the digest and document of its extent, owner and changing generation. Never deleted |
+| `run_partition` | `(run, domain)`; `(domain, run)` | a run's selection in one domain pinned at submission: domain revision, canonical selection, key count. Immutable; deleted with its run |
+| `asset_input` | `(run, task, parameter, partition_key)`; `asset_input_source (asset, partition_key, commit_id)`, `(source_run)` where present | one input slice of an invocation pinned at its first admission: state `bound` (commit, slot and source run), `empty` (commit and source run), `missing` or `out_of_range`, epoch and time. Immutable; deleted with its run |
+| `history_evaluation_batch` | `batch`; open index where no manifest; `(automation, last_evaluation)` | a reserved history export batch of evaluations `(first_evaluation, last_evaluation]` of one automation: incarnation, reservation time and, once acknowledged, the manifest's SHA-256 and size (both or neither). Never deleted. `automation.exported_evaluation` is the watermark (at most `evaluation`), read by `load_evaluation_export` and moved by `SetExportedEvaluation` |
+| `order_stream` | `stream` | format 217: a named chain of units: its `start` boundary (`NULL` admits nothing), revision, times. Never deleted |
+| `order_unit` | `(stream, position)` | one position: label, revision, the sorted facts (`["checked","materialized",…]`) and `grouped` flag of the latest accepted success owning it, with its commit, run, task and acceptance time (all or none). Inserted without facts; updated at its revision. Never deleted |
+| `order_mark` | `(stream, position, action, record_digest)` | one operator mark: `start` (position `''`, with its `value`) or `pass` of one unit, actor, explanation, time. Never deleted |
+| `order_member` | `(run, task, stream, position)`; `order_occupant (stream, position, run, task)` | one unit an invocation occupies, resolved at submission. Immutable; deleted with its run |
+| `order_decision` | `(run, task, epoch, kind)` | guard 9's retained decision for one dispatch: `admitted`, `failed` or `skipped`, the bounded gate evidence (2 to 4096 bytes), cut and decision times. Immutable; deleted with its run |
 
-The invocation row also carries its declared `writes` (canonical JSON, `[]` when none) and
-`once`, both immutable.
+The invocation row also carries its declared `writes` (canonical JSON, `[]` when none),
+`once` and (format 217) its ordering `gate` (canonical JSON, `{}` when none), all
+immutable.
 
 Indexes that carry the hot paths: `invocation_claimable (not_before_ms, run, task) WHERE
 state IN ('ready','retry_wait','deferred')`, `invocation_waiting`, `invocation_running`,

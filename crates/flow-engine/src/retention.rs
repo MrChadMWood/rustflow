@@ -57,6 +57,10 @@ pub struct RunPolicy {
     /// Evaluator runs are emitted too (`lineage.include-evaluations`);
     /// otherwise the emitter leaves them out, so lineage never keeps one.
     pub lineage_evaluations: bool,
+    /// Format 217 (partitions Q4): an explicit `keep-current: false` lets
+    /// a run that holds the current record of a slice go by the rules;
+    /// by default such a run is kept.
+    pub release_current: bool,
 }
 
 impl RunPolicy {
@@ -97,6 +101,7 @@ pub(crate) fn policy<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<RunPolicy> {
                 "keep-for" => policy.keep_for_ms = duration(),
                 "failed.keep-for" => policy.failed_keep_for_ms = duration(),
                 "keep-last" => policy.keep_last = value.value.as_i64().filter(|n| *n >= 0),
+                "keep-current" => policy.release_current = value.value.as_bool() == Some(false),
                 _ => {}
             }
         }
@@ -121,6 +126,8 @@ pub enum Reason {
     UnexportedHistory,
     UnemittedLineage,
     AutomationEvaluator,
+    CurrentRecord,
+    PendingConsumer,
     KeepFor,
     KeepLast,
     FailedKeepFor,
@@ -140,6 +147,8 @@ impl Reason {
             Self::UnexportedHistory => "unexported_history",
             Self::UnemittedLineage => "unemitted_lineage",
             Self::AutomationEvaluator => "automation_evaluator",
+            Self::CurrentRecord => "current_record",
+            Self::PendingConsumer => "pending_consumer",
             Self::KeepFor => "keep_for",
             Self::KeepLast => "keep_last",
             Self::FailedKeepFor => "failed_keep_for",
@@ -313,6 +322,15 @@ fn guards(facts: &RetentionFacts, policy: &RunPolicy) -> Vec<Reason> {
     // restore checks that the run exists.
     if facts.automation_evaluator {
         found.push(Reason::AutomationEvaluator);
+    }
+    // Format 217: removing the run would make a slice look missing (Q4 of
+    // the partitions design), unless the policy opts out.
+    if facts.current_records > 0 && !policy.release_current {
+        found.push(Reason::CurrentRecord);
+    }
+    // An unfinished run pinned an input slice to one of its records.
+    if facts.pending_consumers > 0 {
+        found.push(Reason::PendingConsumer);
     }
     found
 }
@@ -727,6 +745,8 @@ mod tests {
             archive_batch: None,
             lineage_emitted: false,
             automation_evaluator: false,
+            current_records: 0,
+            pending_consumers: 0,
         }
     }
 
@@ -807,6 +827,18 @@ mod tests {
         // A sensor's latest evaluator run is kept.
         none.automation_evaluator = true;
         assert_eq!(guards(&none, &emitting), vec![Reason::AutomationEvaluator]);
+        // The current record of a slice keeps its run unless the policy
+        // opts out; a pending consumer always does.
+        let mut current = facts(&[(S::Succeeded, 1)]);
+        current.current_records = 2;
+        assert_eq!(guards(&current, &policy), vec![Reason::CurrentRecord]);
+        let released = RunPolicy {
+            release_current: true,
+            ..RunPolicy::default()
+        };
+        assert_eq!(guards(&current, &released), vec![]);
+        current.pending_consumers = 1;
+        assert_eq!(guards(&current, &released), vec![Reason::PendingConsumer]);
         // A deferred run is not finished either.
         assert_eq!(outcome(&facts(&[(S::Deferred, 1)])), None);
     }

@@ -115,6 +115,12 @@ pub fn facts(
         }
         (None, None) => "",
     };
+    let terminal = InvocationState::ALL
+        .iter()
+        .filter(|state| state.is_terminal())
+        .map(|state| format!("'{}'", state.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
     let sql = format!(
         "SELECT {run_columns},
             COALESCE((SELECT max(e.\"at_ms\") FROM @event_outbox e WHERE e.\"run\" = r.\"run\"),
@@ -133,6 +139,18 @@ pub fn facts(
             (SELECT count(*) FROM @lineage_event l JOIN @lineage_batch b ON b.\"batch\" = l.\"batch\"
                 WHERE l.\"run\" = r.\"run\" AND l.\"last\" AND b.\"manifest_sha256\" IS NOT NULL),
             (SELECT count(*) FROM @automation u WHERE u.\"evaluation_run\" = r.\"run\"),
+            (SELECT count(*) FROM @materialization m WHERE m.\"run\" = r.\"run\"
+                AND NOT EXISTS (SELECT 1 FROM @materialization n
+                    WHERE n.\"asset\" = m.\"asset\" AND n.\"partition_key\" = m.\"partition_key\"
+                      AND (n.\"accepted_at_ms\" > m.\"accepted_at_ms\"
+                           OR (n.\"accepted_at_ms\" = m.\"accepted_at_ms\"
+                               AND n.\"commit_id\" > m.\"commit_id\")))),
+            (SELECT count(*) FROM @asset_input a WHERE a.\"source_run\" = r.\"run\"
+                AND a.\"run\" <> r.\"run\" AND a.\"state\" = 'bound'
+                AND NOT EXISTS (SELECT 1 FROM @run_tombstone t WHERE t.\"run\" = a.\"run\")
+                AND (EXISTS (SELECT 1 FROM @run c WHERE c.\"run\" = a.\"run\" AND NOT c.\"sealed\")
+                     OR EXISTS (SELECT 1 FROM @invocation i WHERE i.\"run\" = a.\"run\"
+                                AND i.\"state\" NOT IN ({terminal})))),
             p.\"reason\", p.\"pinned_at_ms\"
          FROM @run r LEFT JOIN @retention_pin p ON p.\"kind\" = 'run' AND p.\"name\" = r.\"run\"
          WHERE {NO_TOMBSTONE} {page}
@@ -146,6 +164,8 @@ pub fn facts(
         Type::Text,
         Type::Int,
         Type::Int,
+        Type::Int,
+        Type::Int,
         Type::Text,
         Type::Int,
     ]);
@@ -154,7 +174,7 @@ pub fn facts(
     let width = columns("run").1.len();
     let mut out = Vec::with_capacity(rows.len());
     for mut row in rows {
-        if row.len() != width + 9 {
+        if row.len() != width + 11 {
             return Err(StoreError::Corrupt("short retention row".into()));
         }
         let rest = row.split_off(width);
@@ -167,6 +187,8 @@ pub fn facts(
         let archive_batch = c.opt_text()?;
         let lineage_emitted = c.int()? > 0;
         let automation_evaluator = c.int()? > 0;
+        let current_records = c.int()?;
+        let pending_consumers = c.int()?;
         let reason = c.opt_text()?;
         let pin = c.opt_int()?.map(|pinned_at_ms| RetentionPinRow {
             kind: PinKind::Run,
@@ -186,6 +208,8 @@ pub fn facts(
             archive_batch,
             lineage_emitted,
             automation_evaluator,
+            current_records,
+            pending_consumers,
         });
     }
     Ok(out)
@@ -255,10 +279,14 @@ fn shape(table: RunTable) -> (&'static [&'static str], &'static str) {
         RunTable::Binding => (&["run", "task"], RUN),
         RunTable::RunLink => (&["run"], RUN),
         RunTable::OutputSchema => (&["commit_id", "slot"], RUN),
-        RunTable::CheckResult => (&["commit_id", "check_name"], RUN),
+        RunTable::CheckResult => (&["commit_id", "check_name", "partition_key"], RUN),
         RunTable::Materialization => (&["commit_id", "asset", "partition_key"], RUN),
         RunTable::LineageEvent => (&["event"], RUN),
         RunTable::HistoryRun => (&["run"], RUN),
+        RunTable::RunPartition => (&["run", "domain"], RUN),
+        RunTable::AssetInput => (&["run", "task", "parameter", "partition_key"], RUN),
+        RunTable::OrderMember => (&["run", "task", "stream", "position"], RUN),
+        RunTable::OrderDecision => (&["run", "task", "epoch", "kind"], RUN),
         RunTable::EventOutbox => (&["seq"], RUN),
         RunTable::Edge => (&["run", "task", "predecessor", "binding"], RUN),
         RunTable::Reservation => (&["run", "task", "epoch", "kind", "name", "slice"], RUN),

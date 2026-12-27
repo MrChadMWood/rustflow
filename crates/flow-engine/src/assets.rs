@@ -172,6 +172,8 @@ pub fn records(
             size: output.size(),
             digest: output.digest(),
             accepted_at_ms: acceptance.accepted_at_ms,
+            coverage: flow_store_api::partitions::Coverage::Value,
+            order_key: 0,
         }));
     }
     let mut seen: Vec<&str> = Vec::new();

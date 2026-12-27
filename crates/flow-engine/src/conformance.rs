@@ -23,6 +23,7 @@ mod context;
 mod eligibility;
 pub mod faults;
 mod fill;
+mod format217;
 mod generation;
 mod history;
 mod lineage;
@@ -164,6 +165,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     // AU-11 recovery evaluators.
     cases.extend(recovery_evaluators::cases::<B>());
     cases.extend(automation_retention::cases::<B>());
+    cases.extend(format217::cases::<B>());
     cases
 }
 

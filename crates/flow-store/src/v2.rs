@@ -335,7 +335,7 @@ pub struct SqliteTx<'a> {
 const INVOCATION: &str = "i.run, i.revision, i.task, i.state, i.epoch, i.retries_used, i.not_before_ms,
     i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs, i.output_contract, i.output_slots,
     i.loss_policy, i.queue, i.trigger_rule, i.retry, i.failure, i.cancel_requested, i.writes, i.once,
-    i.placement, i.checkpoint, i.assets";
+    i.placement, i.checkpoint, i.assets, i.gate";
 const WORKER: &str = "incarnation, deployment_incarnation, logical_id, host, registered_at_ms,
     capability_revision, drain_requested_at_ms, last_seen_at_ms";
 
@@ -455,6 +455,7 @@ fn invocation(row: &Row<'_>) -> rusqlite::Result<InvocationRow> {
         placement: row.get(21)?,
         checkpoint: row.get(22)?,
         assets: row.get(23)?,
+        gate: row.get(24)?,
     })
 }
 
@@ -1238,7 +1239,7 @@ impl Tx for SqliteTx<'_> {
             .tx
             .prepare(
                 "SELECT commit_id, asset, partition_key, run, task, epoch, attempt, slot, size,
-                        digest, accepted_at_ms
+                        digest, accepted_at_ms, coverage, order_key
                  FROM materialization WHERE commit_id = ?1 ORDER BY asset, partition_key",
             )
             .and_then(|mut query| {
@@ -1256,6 +1257,8 @@ impl Tx for SqliteTx<'_> {
                             size: r.get(8)?,
                             digest: r.get(9)?,
                             accepted_at_ms: r.get(10)?,
+                            coverage: word(r, 11, flow_store_api::partitions::Coverage::parse)?,
+                            order_key: r.get(12)?,
                         })
                     })
                     .and_then(Iterator::collect)
@@ -1266,7 +1269,7 @@ impl Tx for SqliteTx<'_> {
             .prepare(
                 "SELECT commit_id, check_name, asset, partition_key, run, task, severity, verdict,
                         accepted_at_ms
-                 FROM check_result WHERE commit_id = ?1 ORDER BY check_name",
+                 FROM check_result WHERE commit_id = ?1 ORDER BY check_name, partition_key",
             )
             .and_then(|mut query| {
                 query
@@ -1732,13 +1735,16 @@ impl Tx for SqliteTx<'_> {
                    (SELECT count(*) FROM hold h JOIN run r ON r.run = h.run
                      WHERE r.flow = ?1 AND h.state = 'open'),
                    (SELECT count(*) FROM once_admission o JOIN run r ON r.run = o.run
-                     WHERE r.flow = ?1 AND o.state = 'admitted')",
+                     WHERE r.flow = ?1 AND o.state = 'admitted'),
+                   (SELECT count(*) FROM invocation i JOIN run r ON r.run = i.run
+                     WHERE r.flow = ?1 AND i.state = 'ready' AND i.gate <> '{}')",
                 [flow],
                 |r| {
                     Ok(FlowUsage {
                         unfinished_runs: r.get(0)?,
                         open_holds: r.get(1)?,
                         once_admissions: r.get(2)?,
+                        gate_waiting: r.get(3)?,
                     })
                 },
             )
@@ -1964,6 +1970,226 @@ impl Tx for SqliteTx<'_> {
     ) -> StoreResult<Option<MaterializationRow>> {
         automation::latest_materialization(&mut self.session(), asset)
     }
+    // Partitions and ordering (format 217).
+
+    fn load_partition_domain(
+        &mut self,
+        name: &str,
+    ) -> StoreResult<Option<flow_store_api::partitions::PartitionDomainRow>> {
+        flow_store_api::partitions::domain(&mut self.session(), name, false)
+    }
+
+    fn load_partition_domains(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::partitions::PartitionDomainRow>> {
+        flow_store_api::partitions::domains(&mut self.session(), after, limit)
+    }
+
+    fn load_partition_domain_revision(
+        &mut self,
+        domain: &str,
+        at_or_before: i64,
+    ) -> StoreResult<Option<flow_store_api::partitions::DomainRevisionRow>> {
+        flow_store_api::partitions::domain_revision(&mut self.session(), domain, at_or_before)
+    }
+
+    fn load_partition_members(
+        &mut self,
+        domain: &str,
+        revision: i64,
+        after_ordinal: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::partitions::PartitionMemberRow>> {
+        flow_store_api::partitions::members(
+            &mut self.session(),
+            domain,
+            revision,
+            after_ordinal,
+            limit,
+        )
+    }
+
+    fn load_partition_member(
+        &mut self,
+        domain: &str,
+        key: &str,
+    ) -> StoreResult<Option<flow_store_api::partitions::PartitionMemberRow>> {
+        flow_store_api::partitions::member(&mut self.session(), domain, key)
+    }
+
+    fn load_partition_member_revision(&mut self, domain: &str) -> StoreResult<Option<i64>> {
+        flow_store_api::partitions::member_revision(&mut self.session(), domain)
+    }
+
+    fn load_asset_partition(
+        &mut self,
+        asset: &str,
+    ) -> StoreResult<Option<flow_store_api::partitions::AssetPartitionRow>> {
+        flow_store_api::partitions::asset_partition(&mut self.session(), asset)
+    }
+
+    fn load_asset_partitions(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::partitions::AssetPartitionRow>> {
+        flow_store_api::partitions::asset_partitions(&mut self.session(), after, limit)
+    }
+
+    fn load_run_partitions(
+        &mut self,
+        run: &str,
+    ) -> StoreResult<Vec<flow_store_api::partitions::RunPartitionRow>> {
+        flow_store_api::partitions::run_partitions(&mut self.session(), run)
+    }
+
+    fn load_open_run_partitions(
+        &mut self,
+        domain: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::partitions::RunPartitionRow>> {
+        flow_store_api::partitions::open_run_partitions(&mut self.session(), domain, after, limit)
+    }
+
+    fn load_asset_inputs(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<flow_store_api::partitions::AssetInputRow>> {
+        flow_store_api::partitions::asset_inputs(&mut self.session(), run, task)
+    }
+
+    fn load_slice_records(
+        &mut self,
+        asset: &str,
+        keys: &[String],
+    ) -> StoreResult<Vec<MaterializationRow>> {
+        flow_store_api::partitions::slice_records(&mut self.session(), asset, keys)
+    }
+
+    fn load_slice_range(
+        &mut self,
+        asset: &str,
+        from_order: i64,
+        to_order: i64,
+        after: Option<(i64, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<MaterializationRow>> {
+        flow_store_api::partitions::slice_range(
+            &mut self.session(),
+            asset,
+            from_order,
+            to_order,
+            after,
+            limit,
+        )
+    }
+
+    fn load_unrequested_materializations(
+        &mut self,
+        automation: &str,
+        asset: &str,
+        from_ms: i64,
+        limit: u32,
+    ) -> StoreResult<Vec<MaterializationRow>> {
+        flow_store_api::partitions::unrequested_materializations(
+            &mut self.session(),
+            automation,
+            asset,
+            from_ms,
+            limit,
+        )
+    }
+
+    fn load_slice_mismatches(&mut self, limit: u32) -> StoreResult<Vec<String>> {
+        flow_store_api::partitions::slice_mismatches(&mut self.session(), limit)
+    }
+
+    fn load_evaluation_export(
+        &mut self,
+        automation: &str,
+    ) -> StoreResult<Option<flow_store_api::partitions::EvaluationExport>> {
+        flow_store_api::partitions::evaluation_export(&mut self.session(), automation)
+    }
+
+    fn load_evaluation_batch(
+        &mut self,
+        batch: &str,
+    ) -> StoreResult<Option<flow_store_api::partitions::EvaluationBatchRow>> {
+        flow_store_api::partitions::evaluation_batch(&mut self.session(), batch)
+    }
+
+    fn load_open_evaluation_batches(
+        &mut self,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::partitions::EvaluationBatchRow>> {
+        flow_store_api::partitions::open_evaluation_batches(&mut self.session(), limit)
+    }
+
+    fn load_gate(
+        &mut self,
+        query: &flow_store_api::orders::GateQuery,
+    ) -> StoreResult<flow_store_api::orders::GateContext> {
+        flow_store_api::orders::gate(&mut self.session(), query)
+    }
+
+    fn load_order_stream(
+        &mut self,
+        stream: &str,
+    ) -> StoreResult<Option<flow_store_api::orders::OrderStreamRow>> {
+        flow_store_api::orders::stream(&mut self.session(), stream)
+    }
+
+    fn load_order_streams(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::orders::OrderStreamRow>> {
+        flow_store_api::orders::streams(&mut self.session(), after, limit)
+    }
+
+    fn load_order_stream_names(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<String>> {
+        flow_store_api::orders::stream_names(&mut self.session(), after, limit)
+    }
+
+    fn load_order_units(
+        &mut self,
+        stream: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::orders::OrderUnitRow>> {
+        flow_store_api::orders::units(&mut self.session(), stream, after, limit)
+    }
+
+    fn load_order_marks(
+        &mut self,
+        stream: &str,
+    ) -> StoreResult<Vec<flow_store_api::orders::OrderMarkRow>> {
+        flow_store_api::orders::marks(&mut self.session(), stream)
+    }
+
+    fn load_order_members(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<flow_store_api::orders::OrderMemberRow>> {
+        flow_store_api::orders::members(&mut self.session(), run, task)
+    }
+
+    fn load_order_decisions(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<flow_store_api::orders::OrderDecisionRow>> {
+        flow_store_api::orders::decisions(&mut self.session(), run, task)
+    }
 
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
@@ -2065,9 +2291,9 @@ impl SqliteTx<'_> {
                 "INSERT INTO invocation (run, revision, task, state, epoch, retries_used, not_before_ms,
                     deadline_at_ms, attempt_timeout_ms, definition, inputs, output_contract, output_slots,
                     loss_policy, queue, trigger_rule, retry, failure, cancel_requested, writes, once,
-                    placement, checkpoint, assets)
+                    placement, checkpoint, assets, gate)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-                    ?20, ?21, ?22, ?23, ?24)",
+                    ?20, ?21, ?22, ?23, ?24, ?25)",
                 params![
                     row.id.run,
                     row.id.revision,
@@ -2092,7 +2318,8 @@ impl SqliteTx<'_> {
                     row.once,
                     row.placement,
                     row.checkpoint,
-                    row.assets
+                    row.assets,
+                    row.gate
                 ],
             ),
             Mutation::InsertEdge(row) => self.one(
@@ -2343,8 +2570,8 @@ impl SqliteTx<'_> {
                 "materialization",
                 "INSERT INTO materialization
                    (commit_id, asset, partition_key, run, task, epoch, attempt, slot, size, digest,
-                    accepted_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    accepted_at_ms, coverage, order_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     row.commit,
                     row.asset,
@@ -2356,7 +2583,9 @@ impl SqliteTx<'_> {
                     row.slot,
                     row.size,
                     row.digest,
-                    row.accepted_at_ms
+                    row.accepted_at_ms,
+                    row.coverage.as_str(),
+                    row.order_key
                 ],
             ),
             Mutation::InsertCheckResult(row) => self.one(
@@ -2734,6 +2963,12 @@ impl SqliteTx<'_> {
             Mutation::InsertMember(row) => automation::insert_member(&mut self.session(), &row),
             Mutation::DeleteMembers { automation, limit } => {
                 automation::delete_members(&mut self.session(), &automation, limit)
+            }
+            Mutation::Partitions(mutation) => {
+                flow_store_api::partitions::apply(&mut self.session(), &mutation)
+            }
+            Mutation::Orders(mutation) => {
+                flow_store_api::orders::apply(&mut self.session(), &mutation)
             }
         }
     }

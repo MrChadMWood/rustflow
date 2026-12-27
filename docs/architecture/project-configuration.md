@@ -538,7 +538,9 @@ manifest; PC-07), and, while run
 events are emitted to a lineage destination, `unemitted_lineage` (the run's
 terminal event is in no acknowledged lineage batch; PC-10), and
 `automation_evaluator` (an automation names the run as its latest evaluator
-run, format 216; PC-11). The rules give
+run, format 216; PC-11), and from format 217 `current_record` (the run holds
+the newest record of an asset slice) and `pending_consumer` (an unfinished
+run pinned an input slice to one of the run's records). The rules give
 `keep_for`, `keep_last`, `failed_keep_for` or `no_rule`.
 
 Removal is the maintenance job `retention.runs` (role family `retention`),

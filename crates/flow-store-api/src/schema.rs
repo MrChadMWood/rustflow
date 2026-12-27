@@ -5,11 +5,13 @@
 //! (types, schema qualification, trigger syntax), which is what the two
 //! renderers here are. Constraints state invariants; none encodes a route.
 
+use crate::orders::{OrderDecisionKind, OrderMarkAction};
+use crate::partitions::{AssetInputState, Coverage, DomainKind, DomainState};
 use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 216;
+pub const FORMAT: i64 = 217;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -284,6 +286,8 @@ pub const TABLES: &[Table] = &[
             col("checkpoint", Text).null(),
             // Asset declarations (format 212): slot per asset, checks.
             col("assets", Text),
+            // Guard 9's gate (format 217): canonical JSON, `{}` when none.
+            col("gate", Text),
         ],
         primary_key: &["run", "task"],
         indexes: &[
@@ -422,6 +426,11 @@ pub const TABLES: &[Table] = &[
             col("size", Int),
             col("digest", Text),
             col("accepted_at_ms", Int),
+            // Format 217: a stored value, or evidence that the slice is
+            // intentionally empty (no slot, size 0).
+            col("coverage", Text).one_of(Coverage::NAMES),
+            // Format 217: the slice's order in its domain, 0 unpartitioned.
+            col("order_key", Int),
         ],
         primary_key: &["commit_id", "asset", "partition_key"],
         indexes: &[
@@ -433,8 +442,22 @@ pub const TABLES: &[Table] = &[
             ),
             index("materialization_run", &["run", "task"]),
             index("materialization_output", &["commit_id", "slot"]),
+            // Format 217: records of an asset in acceptance order (the
+            // unrequested-materialization feed), and in slice order.
+            index(
+                "materialization_feed",
+                &["asset", "accepted_at_ms", "commit_id", "partition_key"],
+            ),
+            index(
+                "materialization_order",
+                &["asset", "order_key", "accepted_at_ms"],
+            ),
         ],
-        checks: &["epoch > 0", "size >= 0"],
+        checks: &[
+            "epoch > 0",
+            "size >= 0",
+            "coverage = 'value' OR (slot = '' AND size = 0)",
+        ],
         deletable: OF_RUN,
     },
     // One check verdict over a materialization of the same commit (format
@@ -452,7 +475,8 @@ pub const TABLES: &[Table] = &[
             col("verdict", Text).one_of(CheckVerdict::NAMES),
             col("accepted_at_ms", Int),
         ],
-        primary_key: &["commit_id", "check_name"],
+        // Format 217: one verdict per check and slice.
+        primary_key: &["commit_id", "check_name", "partition_key"],
         indexes: &[
             index(
                 "check_result_asset",
@@ -1074,6 +1098,9 @@ pub const TABLES: &[Table] = &[
                 .mutable()
                 .one_of(EvaluationResult::NAMES),
             col("changed_at_ms", Int).mutable(),
+            // Format 217: evaluations at or below it are exported to the
+            // history destination (`history_evaluation_batch`).
+            col("exported_evaluation", Int).mutable(),
         ],
         primary_key: &["name"],
         indexes: &[
@@ -1088,6 +1115,7 @@ pub const TABLES: &[Table] = &[
             "changed_generation >= 0",
             "revision >= 0",
             "evaluation >= 0",
+            "exported_evaluation >= 0 AND exported_evaluation <= evaluation",
             "(kind = 'backfill') = (pinned_revision IS NOT NULL)",
             "kind = 'sensor' OR flow IS NOT NULL",
         ],
@@ -1195,6 +1223,278 @@ pub const TABLES: &[Table] = &[
         deletable: Deletion::Unreferenced(&[
             names("automation", "name", "automation").where_in("state", AutomationState::LIVE)
         ]),
+    },
+    // Partitions (format 217): domains, their definitions and members, an
+    // asset's binding, a run's pinned selection and an invocation's pinned
+    // input slices. Domains and members are history: never deleted.
+    Table {
+        name: "partition_domain",
+        columns: &[
+            col("name", Text),
+            col("kind", Text).one_of(DomainKind::NAMES),
+            col("state", Text).mutable().one_of(DomainState::NAMES),
+            col("revision", Int).mutable(),
+            col("digest", Text).mutable(),
+            col("document", Text).mutable(),
+            col("managed_by", Text).mutable(),
+            col("changed_generation", Int).mutable(),
+            col("changed_at_ms", Int).mutable(),
+        ],
+        primary_key: &["name"],
+        indexes: &[],
+        checks: &[
+            "length(name) BETWEEN 1 AND 63",
+            "revision > 0",
+            "changed_generation >= 0",
+        ],
+        deletable: Deletion::Never,
+    },
+    // One definition of a domain. A membership change only raises
+    // `partition_domain.revision`. Immutable.
+    Table {
+        name: "partition_domain_revision",
+        columns: &[
+            col("domain", Text),
+            col("revision", Int),
+            col("digest", Text),
+            col("document", Text),
+            col("created_at_ms", Int),
+        ],
+        primary_key: &["domain", "revision"],
+        indexes: &[],
+        checks: &["revision > 0"],
+        deletable: Deletion::Never,
+    },
+    // One membership of a key; reintroduction is a new row.
+    Table {
+        name: "partition_member",
+        columns: &[
+            col("domain", Text),
+            col("key", Text),
+            col("added_revision", Int),
+            col("ordinal", Int),
+            col("added_at_ms", Int),
+            col("source", Text),
+            col("retired_revision", Int).null().mutable(),
+            col("retired_at_ms", Int).null().mutable(),
+        ],
+        primary_key: &["domain", "key", "added_revision"],
+        indexes: &[
+            // At most one live row per key.
+            index("partition_member_live", &["domain", "key"])
+                .unique()
+                .where_absent("retired_revision"),
+            index("partition_member_ordinal", &["domain", "ordinal"]),
+        ],
+        checks: &[
+            "added_revision > 0",
+            "length(key) >= 1",
+            "(retired_revision IS NULL) = (retired_at_ms IS NULL)",
+            "retired_revision IS NULL OR retired_revision > added_revision",
+        ],
+        deletable: Deletion::Never,
+    },
+    // An asset's binding to one domain and its extent. `domain` is
+    // immutable.
+    Table {
+        name: "asset_partition",
+        columns: &[
+            col("asset", Text),
+            col("domain", Text),
+            col("digest", Text).mutable(),
+            col("document", Text).mutable(),
+            col("managed_by", Text).mutable(),
+            col("changed_generation", Int).mutable(),
+        ],
+        primary_key: &["asset"],
+        indexes: &[index("asset_partition_domain", &["domain", "asset"])],
+        checks: &["changed_generation >= 0"],
+        deletable: Deletion::Never,
+    },
+    // A run's selection in one domain, pinned at submission. Immutable;
+    // removed with its run.
+    Table {
+        name: "run_partition",
+        columns: &[
+            col("run", Text),
+            col("domain", Text),
+            col("revision", Int),
+            col("selection", Text),
+            col("count", Int),
+        ],
+        primary_key: &["run", "domain"],
+        indexes: &[index("run_partition_domain", &["domain", "run"])],
+        checks: &["revision > 0", "count >= 0"],
+        deletable: OF_RUN,
+    },
+    // One input slice of an invocation, pinned at its first admission.
+    // Immutable; removed with its run.
+    Table {
+        name: "asset_input",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("parameter", Text),
+            // '' for the whole asset.
+            col("partition_key", Text),
+            col("asset", Text),
+            col("state", Text).one_of(AssetInputState::NAMES),
+            col("commit_id", Text).null(),
+            col("slot", Text).null(),
+            col("source_run", Text).null(),
+            col("epoch", Int),
+            col("resolved_at_ms", Int),
+        ],
+        primary_key: &["run", "task", "parameter", "partition_key"],
+        indexes: &[
+            // Value retention's and run retention's pending consumers.
+            index(
+                "asset_input_source",
+                &["asset", "partition_key", "commit_id"],
+            ),
+            index("asset_input_source_run", &["source_run"]).where_present("source_run"),
+        ],
+        checks: &[
+            "epoch > 0",
+            "(state IN ('bound', 'empty')) = (commit_id IS NOT NULL)",
+            "(state IN ('bound', 'empty')) = (source_run IS NOT NULL)",
+            "(state = 'bound') = (slot IS NOT NULL)",
+        ],
+        deletable: OF_RUN,
+    },
+    // One reserved history export batch of an automation's evaluations
+    // `(first_evaluation, last_evaluation]`; the manifest pin is written
+    // once, at acknowledgement. As `history_run_batch`: never deleted.
+    Table {
+        name: "history_evaluation_batch",
+        columns: &[
+            col("batch", Text),
+            col("automation", Text),
+            col("first_evaluation", Int),
+            col("last_evaluation", Int),
+            col("incarnation", Text),
+            col("reserved_at_ms", Int),
+            col("manifest_sha256", Text).null().mutable(),
+            col("manifest_size", Int).null().mutable(),
+        ],
+        primary_key: &["batch"],
+        indexes: &[
+            index("history_evaluation_batch_open", &["batch"]).where_absent("manifest_sha256"),
+            index(
+                "history_evaluation_batch_automation",
+                &["automation", "last_evaluation"],
+            ),
+        ],
+        checks: &[
+            "first_evaluation >= 0",
+            "last_evaluation > first_evaluation",
+            "(manifest_sha256 IS NULL) = (manifest_size IS NULL)",
+            "manifest_size IS NULL OR manifest_size >= 0",
+        ],
+        deletable: Deletion::Never,
+    },
+    // Ordering (format 217): streams, their units and operator marks are
+    // history and never deleted; which units an invocation occupies and
+    // guard 9's decisions go with their run.
+    Table {
+        name: "order_stream",
+        columns: &[
+            col("stream", Text),
+            col("start", Text).null().mutable(),
+            col("revision", Int).mutable(),
+            col("created_at_ms", Int),
+            col("changed_at_ms", Int).mutable(),
+        ],
+        primary_key: &["stream"],
+        indexes: &[],
+        checks: &["length(stream) >= 1", "revision >= 0"],
+        deletable: Deletion::Never,
+    },
+    // One position of a stream and the facts of the latest accepted
+    // success owning it. The primary key serves the point read, the
+    // nearest-earlier read and the wake.
+    Table {
+        name: "order_unit",
+        columns: &[
+            col("stream", Text),
+            col("position", Text),
+            col("label", Text),
+            col("revision", Int).mutable(),
+            col("facts", Text).mutable(),
+            col("grouped", Bool).mutable(),
+            col("commit_id", Text).null().mutable(),
+            col("run", Text).null().mutable(),
+            col("task", Text).null().mutable(),
+            col("accepted_at_ms", Int).null().mutable(),
+            col("changed_at_ms", Int).mutable(),
+        ],
+        primary_key: &["stream", "position"],
+        indexes: &[],
+        checks: &[
+            "length(position) >= 1",
+            "revision >= 0",
+            "(commit_id IS NULL) = (run IS NULL)",
+            "(commit_id IS NULL) = (task IS NULL)",
+            "(commit_id IS NULL) = (accepted_at_ms IS NULL)",
+        ],
+        deletable: Deletion::Never,
+    },
+    // One operator mark: a stream's start (`position` '') or one pass.
+    Table {
+        name: "order_mark",
+        columns: &[
+            col("stream", Text),
+            col("position", Text),
+            col("action", Text).one_of(OrderMarkAction::NAMES),
+            col("value", Text).null(),
+            col("actor", Text),
+            col("explanation", Text),
+            col("record_digest", Text),
+            col("at_ms", Int),
+        ],
+        primary_key: &["stream", "position", "action", "record_digest"],
+        indexes: &[],
+        checks: &[
+            "(action = 'start') = (position = '')",
+            "(action = 'start') = (value IS NOT NULL)",
+        ],
+        deletable: Deletion::Never,
+    },
+    // One unit an invocation occupies, resolved at submission. Immutable;
+    // removed with its run.
+    Table {
+        name: "order_member",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("stream", Text),
+            col("position", Text),
+        ],
+        primary_key: &["run", "task", "stream", "position"],
+        indexes: &[index(
+            "order_occupant",
+            &["stream", "position", "run", "task"],
+        )],
+        checks: &[],
+        deletable: OF_RUN,
+    },
+    // Guard 9's retained decision for one dispatch. Immutable; removed
+    // with its run.
+    Table {
+        name: "order_decision",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("epoch", Int),
+            col("kind", Text).one_of(OrderDecisionKind::NAMES),
+            col("gates", Text),
+            col("cut_ms", Int),
+            col("decided_at_ms", Int),
+        ],
+        primary_key: &["run", "task", "epoch", "kind"],
+        indexes: &[],
+        checks: &["epoch >= 0", "length(gates) BETWEEN 2 AND 4096"],
+        deletable: OF_RUN,
     },
 ];
 
@@ -1703,6 +2003,13 @@ mod tests {
             RequestState::NAMES,
             RequestReason::NAMES,
             EvaluationResult::NAMES,
+            DomainKind::NAMES,
+            DomainState::NAMES,
+            Coverage::NAMES,
+            AssetInputState::NAMES,
+            EdgeKind::NAMES,
+            OrderMarkAction::NAMES,
+            OrderDecisionKind::NAMES,
         ] {
             for word in vocabulary {
                 assert!(sqlite.contains(&format!("'{word}'")), "{word}");

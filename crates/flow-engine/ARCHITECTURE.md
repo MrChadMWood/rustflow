@@ -341,7 +341,14 @@ the link decision) with complete outputs that are intact by the same check as bi
 attempt; each `deferred` invocation has its deferred attempt and the checkpoint that
 attempt committed, with the same wake time, and the latest checkpoint of every unsettled
 checkpoint task is intact (inline by its bytes, external in its store); each linked
-run's parent exists. It reports unsettled invocations with an
+run's parent exists. Format 217's rows are checked too: a run's partition selection
+names an existing domain revision, its pinned input slices, order members and decisions
+name invocations of the run, a bound input's commit exists or its run has a tombstone, a
+gate naming a stream has its order member; a domain has no member above its revision, a
+multi domain's dimensions and every asset binding's domain exist, no record disagrees with
+its asset's binding, an export watermark is at most its automation's evaluation, and
+every order unit or mark names an existing stream, with a unit's commit existing or its
+run tombstoned. It reports unsettled invocations with an
 absolute deadline as cutoffs. `activate_restored` repeats the scan in its write
 transaction and refuses on any problem (`RESTORE_REFERENCE`) or cutoff
 (`RESTORE_ABSOLUTE_CUTOFF`: a restore never renews a deadline on another clock), then
@@ -415,7 +422,11 @@ bounded step and completes it. Nothing runs while no worker runs.
   (`InsertTombstone`). Guards (unfinished, held or deferred task, open hold, active
   reservation, pin, retained linked rerun, no acknowledged history run batch holding the
   run's manifest while a history destination is applied, a terminal lineage event in no
-  acknowledged batch while run events are emitted) keep a run, and the tombstone records
+  acknowledged batch while run events are emitted, a sensor's latest evaluator run, and
+  format 217's `current_record` (the run holds the newest record of a slice; an explicit
+  `keep-current: false` policy value opts out; project configuration does not expose it
+  yet) and `pending_consumer` (an unfinished run pinned an
+  input slice to one of its records)) keep a run, and the tombstone records
   the run's history batch (`archive_batch`); otherwise the explicit rules `keep-for`, `keep-last` and
   `failed.keep-for` are a union, and a run no explicit rule covers is kept. Its interval
   is `MaintenanceSettings::retention_interval_ms` (15 minutes). `explain_retention`,
@@ -446,7 +457,8 @@ bounded step and completes it. Nothing runs while no worker runs.
   exclusive lock (`ExpireOutput` plus an open `expired` guard-8 record carrying the policy
   generation); `values::asset_kept` keeps the value of an asset's current
   materialization (reason `asset`), lets a superseded one follow the value rules, and
-  (`asset_bound`) keeps every value of a task with a write scope that records none. The sweep is external: the worker lists its publication store and
+  (`asset_bound`) keeps every value of a task with a write scope that records none; a
+  run kept for a `pending_consumer` keeps its values (reason `pending_consumer`). The sweep is external: the worker lists its publication store and
   calls `sweep_page` per page and `sweep_deleted` after deleting; `complete` and `defer`
   answer `Error::StoreAgain` when a value names a swept object, and `stored_again`
   removes an unchanged, not-`deleting` row once the worker confirmed the object.
@@ -863,6 +875,10 @@ and an evaluator group second.
   acknowledgements at each commit of evaluation, run creation and marking, `catchup`,
   `start-deadline`, `max-backlog`, the civil gap and fold, the refusal table and the
   probe that writes nothing.
+- `conformance/format217.rs`: partitions' and ordering's raw rows (format 217) on every
+  store: round trips, keys and checks, compare-and-set updates, slice records, the gate
+  read, the run retention guards and removal of the run tables, and restore's checks. No
+  engine command writes these rows yet.
 - Unit tests in `trigger.rs` and `retry.rs` for the rule and timing tables.
 - `tests/fault_corpus.rs`: `conformance::faults::scenarios()` enumerates every crash point
   between admission, dispatch, completion and resolution, every truthful order of
