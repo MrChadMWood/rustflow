@@ -1,4 +1,4 @@
-//! Ordering's loads and writes (format 217), written once for both SQL
+//! Ordering's loads and writes, written once for both SQL
 //! backends, as [`crate::automation`] is: streams, units, marks, which
 //! units an invocation occupies, guard 9's decisions, the gate context and
 //! the wake.

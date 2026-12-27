@@ -1,4 +1,4 @@
-//! The execution-engine surface of `flow-local` (migration stage 2, part b).
+//! The execution-engine surface of `flow-local`.
 //!
 //! One dispatcher decides per plan whether the old routes or the execution
 //! engine take a `run`/`resume`: [`legacy_facets`] names every facet that

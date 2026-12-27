@@ -26,7 +26,7 @@ macro_rules! vocabulary {
     };
 }
 
-// The format 217 vocabularies of `crate::partitions` and `crate::orders`.
+// The vocabularies of `crate::partitions` and `crate::orders`.
 pub(crate) use vocabulary;
 
 vocabulary! {
@@ -90,7 +90,7 @@ vocabulary! {
 }
 
 vocabulary! {
-    /// `Asset` (format 217, reserved for PT-04a): an edge the engine
+    /// `Asset` (reserved for PT-04a): an edge the engine
     /// derives from an asset input port; it orders, but does not count in
     /// the trigger rule.
     EdgeKind {
@@ -370,7 +370,7 @@ vocabulary! {
         Materialization => "materialization",
         LineageEvent => "lineage_event",
         HistoryRun => "history_run",
-        // Format 217: partitions and ordering.
+        // Partitions and ordering.
         RunPartition => "run_partition",
         AssetInput => "asset_input",
         OrderMember => "order_member",
@@ -419,7 +419,7 @@ vocabulary! {
 }
 
 vocabulary! {
-    /// How an automation's evaluations are computed (format 216).
+    /// How an automation's evaluations are computed.
     /// `Recovery` (a recovery evaluator over held tasks) is reserved for
     /// AU-11: checked by the schema, not yet written.
     AutomationKind {
@@ -479,7 +479,7 @@ vocabulary! {
         RunConflict => "run_conflict",
         RunExpired => "run_expired",
         RunLimit => "run_limit",
-        // Format 217, reserved for partitions (PT-08): a due tick whose
+        // Reserved for partitions (PT-08): a due tick whose
         // selection another tick covers, and a slice whose current record
         // already answers.
         SamePartition => "same_partition",
@@ -595,7 +595,7 @@ pub struct RunRow {
     /// --flow`), or `None` for a run of a plan submitted directly. The
     /// stable rflow identity: the name a project derives for the flow.
     pub flow: Option<String>,
-    /// Why the run started (format 216): canonical JSON, immutable, `None`
+    /// Why the run started: canonical JSON, immutable, `None`
     /// for a run without one. `parameters` is its digest when present.
     pub context: Option<String>,
 }
@@ -640,7 +640,7 @@ pub struct InvocationRow {
     /// output slot materializes which asset, and the checks over them.
     /// Fixed at submission; the completion records from it.
     pub assets: String,
-    /// Canonical gate of the task (format 217, `{}` when none): guard 9's
+    /// Canonical gate of the task (`{}` when none): guard 9's
     /// expression, relation, response, unit kind and resolved previous
     /// position. Fixed at submission.
     pub gate: String,
@@ -732,10 +732,10 @@ pub struct MaterializationRow {
     pub size: i64,
     pub digest: String,
     pub accepted_at_ms: i64,
-    /// Format 217: a stored value, or accepted evidence that the slice is
+    /// A stored value, or accepted evidence that the slice is
     /// intentionally empty (`slot` is `""` and `size` 0).
     pub coverage: crate::partitions::Coverage,
-    /// Format 217: the slice's order in its domain (a time window's start
+    /// The slice's order in its domain (a time window's start
     /// in seconds, a member's ordinal), 0 for the whole asset.
     pub order_key: i64,
 }
@@ -756,7 +756,7 @@ pub struct CheckResultRow {
     pub accepted_at_ms: i64,
 }
 
-/// One observed schema (format 215): the field names and types an encoded
+/// One observed schema: the field names and types an encoded
 /// `arrow/1` value states in its IPC schema message, or the dtype of an
 /// `npy/1` value, as canonical JSON `body`. Stored once per `digest` (the
 /// digest of the body) and shared by every output that has it; immutable.
@@ -769,7 +769,7 @@ pub struct ObservedSchemaRow {
     pub body: String,
 }
 
-/// The observed schema of one accepted output (format 215), written in its
+/// The observed schema of one accepted output, written in its
 /// acceptance's transaction: which schema, and the counts the encoded
 /// value's metadata states (an Arrow value's rows, an npy value's shape).
 /// Immutable; deleted with its run.
@@ -1255,11 +1255,11 @@ pub struct RetentionFacts {
     /// An automation names the run as its latest evaluator run
     /// (`automation.evaluation_run`).
     pub automation_evaluator: bool,
-    /// Format 217: slices whose current record (the newest
+    /// Slices whose current record (the newest
     /// `materialization` of `(asset, partition_key)` by `(accepted_at_ms,
     /// commit_id)`) is one of the run's.
     pub current_records: i64,
-    /// Format 217: `asset_input` rows of other unfinished runs bound to a
+    /// `asset_input` rows of other unfinished runs bound to a
     /// commit of this run (`source_run`).
     pub pending_consumers: i64,
 }
@@ -1309,7 +1309,7 @@ pub struct ResourceRow {
     pub changed_generation: i64,
 }
 
-/// A named automation (format 216): its definition and operational state.
+/// A named automation: its definition and operational state.
 /// `name`, `kind`, `flow` and `pinned_revision` never change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutomationRow {

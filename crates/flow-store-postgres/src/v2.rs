@@ -2391,7 +2391,7 @@ impl Tx for PostgresTx<'_> {
     ) -> StoreResult<Option<MaterializationRow>> {
         self.retention(|session| automation::latest_materialization(session, asset))
     }
-    // Partitions and ordering (format 217).
+    // Partitions and ordering.
 
     fn load_partition_domain(
         &mut self,

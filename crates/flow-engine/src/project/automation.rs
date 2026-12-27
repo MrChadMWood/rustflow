@@ -20,7 +20,7 @@
 //! touches the cursor of an existing automation except to move it forward on
 //! `reactivate`; cursors, revisions and due times are never compared.
 //!
-//! The operational columns apply writes (store format 216):
+//! The operational columns apply writes:
 //!
 //! | Action | `state` | `cursor` | `due_at_ms` |
 //! | --- | --- | --- | --- |

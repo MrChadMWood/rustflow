@@ -1340,7 +1340,7 @@ fn project_into(
                 .or_default()
                 .extend(evaluations);
         }
-        // Engine automations (store format 216): definition, state, next
+        // Engine automations: definition, state, next
         // due, the newest evaluations with their explanations, the newest
         // requests linked to their runs, and the request counts (a
         // backfill's coverage).

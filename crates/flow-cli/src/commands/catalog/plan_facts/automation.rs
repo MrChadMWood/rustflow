@@ -1,4 +1,4 @@
-//! The automation facts of one reader snapshot (store format 216): each
+//! The automation facts of one reader snapshot: each
 //! automation's stored definition and state, its newest evaluations and
 //! requests and its request counts, and what started each run, read from
 //! the run's stored context through the one reading the engine gives

@@ -1,4 +1,4 @@
-//! The memory store's partitions and ordering (format 217): the same
+//! The memory store's partitions and ordering: the same
 //! contract as `crate::partitions` and `crate::orders` implement in SQL,
 //! with the schema's checks, keys and guards applied directly.
 
@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 /// `(run, task, parameter, partition_key)`.
 pub(super) type InputKey = (String, String, String, String);
 
-/// The format 217 tables of the memory store.
+/// The partition and ordering tables of the memory store.
 #[derive(Clone, Default)]
-pub(super) struct Format217 {
+pub(super) struct PartitionsOrders {
     pub(super) domains: BTreeMap<String, PartitionDomainRow>,
     /// `(domain, revision)`.
     pub(super) domain_revisions: BTreeMap<(String, i64), DomainRevisionRow>,
@@ -96,7 +96,7 @@ impl State {
 
     /// `RetentionFacts::pending_consumers` of `run`.
     pub(super) fn pending_consumers(&self, run: &str) -> i64 {
-        self.f217
+        self.partitions_orders
             .asset_inputs
             .values()
             .filter(|input| {
@@ -124,7 +124,7 @@ impl State {
     }
 
     pub(super) fn apply_partition(&mut self, mutation: PartitionMutation) -> StoreResult<()> {
-        let p = &mut self.f217;
+        let p = &mut self.partitions_orders;
         match mutation {
             PartitionMutation::PutDomain {
                 expect_revision,
@@ -283,14 +283,14 @@ impl State {
                          {exported} outside it"
                     ));
                 }
-                self.f217.exported.insert(automation, exported);
+                self.partitions_orders.exported.insert(automation, exported);
             }
         }
         Ok(())
     }
 
     pub(super) fn apply_order(&mut self, mutation: OrderMutation) -> StoreResult<()> {
-        let o = &mut self.f217;
+        let o = &mut self.partitions_orders;
         match mutation {
             OrderMutation::PutOrderStream {
                 expect_revision,
@@ -411,7 +411,7 @@ impl State {
     }
 
     pub(super) fn stream_standing(&self, leaf: &StreamLeaf) -> StreamStanding {
-        let o = &self.f217;
+        let o = &self.partitions_orders;
         let unit = match &leaf.unit {
             UnitLookup::At(at) => o.units.get(&(leaf.stream.clone(), at.clone())),
             UnitLookup::Before(at) => o

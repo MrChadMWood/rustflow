@@ -226,7 +226,7 @@ pub enum ValueReason {
     UnfinishedRun,
     Pinned,
     LinkedRerun,
-    /// Format 217: an unfinished run pinned an input slice to one of the
+    /// An unfinished run pinned an input slice to one of the
     /// run's records (PT-04a narrows this to the pinned values).
     PendingConsumer,
     Asset,

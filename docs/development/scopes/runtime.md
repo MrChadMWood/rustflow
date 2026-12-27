@@ -2,7 +2,9 @@
 
 Read [scope](../../architecture/initial-release.md) and [workflow](../WORKFLOW.md).
 
-Implementation entry points: `crates/flow-runtime`.
+Implementation entry points: `crates/flow-runtime/src/exec` (the worker loop) and
+`crates/flow-artifacts`; the rest of `flow-runtime` is frozen.
+New work goes on the execution-engine path; see [where new work goes](../../../AGENTS.md#where-new-work-goes).
 
 Runtime executes compatible work after committed admission. Support ordinary
 interpreters/environments and actual platform facilities rather than exact

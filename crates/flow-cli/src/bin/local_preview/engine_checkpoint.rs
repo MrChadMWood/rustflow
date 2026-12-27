@@ -1,5 +1,4 @@
-//! Lowering of `deferral="checkpoint_v1"` to the engine's checkpoint facet
-//! (migration stage 5, part b).
+//! Lowering of `deferral="checkpoint_v1"` to the engine's checkpoint facet.
 //!
 //! This is the whole translation and nothing calls it yet: `engine::lower`
 //! keeps `deferral` and `loss_policy` among the legacy facets until the

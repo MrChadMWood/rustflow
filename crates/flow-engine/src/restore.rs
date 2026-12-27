@@ -140,7 +140,7 @@ fn gate_streams(gate: &str) -> BTreeSet<String> {
     out
 }
 
-/// A run's format 217 rows (partitions and ordering): each selection's
+/// A run's partition and ordering rows: each selection's
 /// revision exists in its domain; each pinned input, order member and
 /// decision names an invocation of the run; a bound input's commit exists
 /// or its run has a tombstone; a gate naming a stream has its member row.
@@ -214,7 +214,7 @@ fn scan_run_217<T: Tx + ?Sized>(
     Ok(())
 }
 
-/// Partitions' references (format 217): members within their domain's
+/// Partitions' references: members within their domain's
 /// revision, bindings to existing domains (and a multi domain's
 /// dimensions), records that agree with their asset's binding, and export
 /// watermarks within their automation's evaluations.
@@ -296,7 +296,7 @@ fn scan_partitions<T: Tx + ?Sized>(tx: &mut T, report: &mut RestoreReport) -> St
     Ok(())
 }
 
-/// Ordering's references (format 217): every unit and mark names an
+/// Ordering's references: every unit and mark names an
 /// existing stream; a unit with facts names a commit that exists or whose
 /// run has a tombstone.
 fn scan_orders<T: Tx + ?Sized>(tx: &mut T, report: &mut RestoreReport) -> StoreResult<()> {
@@ -338,7 +338,7 @@ fn scan_orders<T: Tx + ?Sized>(tx: &mut T, report: &mut RestoreReport) -> StoreR
     Ok(())
 }
 
-/// Automation's references (format 216): a `dispatched` request names a
+/// Automation's references: a `dispatched` request names a
 /// run that exists or its tombstone; a sensor's latest evaluator run exists.
 fn scan_automation<T: Tx + ?Sized>(tx: &mut T, report: &mut RestoreReport) -> StoreResult<()> {
     let mut after: Option<String> = None;

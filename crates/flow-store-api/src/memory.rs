@@ -11,7 +11,7 @@ use flow_model::native_task::{Fence, InvocationId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-mod format217;
+mod partitions_orders;
 
 type Key2 = (String, String);
 
@@ -85,7 +85,7 @@ struct State {
     /// `(automation, ordinal)`.
     members: BTreeMap<(String, i64), AutomationMemberRow>,
     /// Partitions and ordering.
-    f217: format217::Format217,
+    partitions_orders: partitions_orders::PartitionsOrders,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -256,24 +256,29 @@ impl State {
             // The memory store has no lineage emitter or history exporter.
             RunTable::LineageEvent | RunTable::HistoryRun => 0,
             RunTable::RunPartition => self
-                .f217
+                .partitions_orders
                 .run_partitions
                 .keys()
                 .filter(|(r, _)| of(r))
                 .count(),
             RunTable::AssetInput => self
-                .f217
+                .partitions_orders
                 .asset_inputs
                 .keys()
                 .filter(|(r, ..)| of(r))
                 .count(),
             RunTable::OrderMember => self
-                .f217
+                .partitions_orders
                 .order_members
                 .keys()
                 .filter(|(r, ..)| of(r))
                 .count(),
-            RunTable::OrderDecision => self.f217.decisions.keys().filter(|(r, ..)| of(r)).count(),
+            RunTable::OrderDecision => self
+                .partitions_orders
+                .decisions
+                .keys()
+                .filter(|(r, ..)| of(r))
+                .count(),
             RunTable::EventOutbox => self.events.iter().filter(|e| of(&e.run)).count(),
             RunTable::Edge => self.edges.keys().filter(|(r, _, _, _)| of(r)).count(),
             RunTable::Reservation => self.reservations.keys().filter(|(r, ..)| of(r)).count(),
@@ -352,16 +357,32 @@ impl State {
             }
             RunTable::LineageEvent | RunTable::HistoryRun => {}
             RunTable::RunPartition => {
-                take(&mut self.f217.run_partitions, limit, |(r, _), _| of(r));
+                take(
+                    &mut self.partitions_orders.run_partitions,
+                    limit,
+                    |(r, _), _| of(r),
+                );
             }
             RunTable::AssetInput => {
-                take(&mut self.f217.asset_inputs, limit, |(r, ..), _| of(r));
+                take(
+                    &mut self.partitions_orders.asset_inputs,
+                    limit,
+                    |(r, ..), _| of(r),
+                );
             }
             RunTable::OrderMember => {
-                take(&mut self.f217.order_members, limit, |(r, ..), _| of(r));
+                take(
+                    &mut self.partitions_orders.order_members,
+                    limit,
+                    |(r, ..), _| of(r),
+                );
             }
             RunTable::OrderDecision => {
-                take(&mut self.f217.decisions, limit, |(r, ..), _| of(r));
+                take(
+                    &mut self.partitions_orders.decisions,
+                    limit,
+                    |(r, ..), _| of(r),
+                );
             }
             RunTable::EventOutbox => {
                 let mut left = limit;
@@ -1725,13 +1746,13 @@ impl Tx for MemoryTx<'_> {
             .cloned())
     }
 
-    // Partitions and ordering (format 217): `format217`.
+    // Partitions and ordering: `partitions_orders`.
 
     fn load_partition_domain(
         &mut self,
         name: &str,
     ) -> StoreResult<Option<crate::partitions::PartitionDomainRow>> {
-        Ok(self.state.f217.domains.get(name).cloned())
+        Ok(self.state.partitions_orders.domains.get(name).cloned())
     }
 
     fn load_partition_domains(
@@ -1741,7 +1762,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Vec<crate::partitions::PartitionDomainRow>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .domains
             .values()
             .filter(|row| after.is_none_or(|after| row.name.as_str() > after))
@@ -1757,7 +1778,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Option<crate::partitions::DomainRevisionRow>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .domain_revisions
             .range((domain.to_owned(), i64::MIN)..=(domain.to_owned(), at_or_before))
             .next_back()
@@ -1773,7 +1794,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Vec<crate::partitions::PartitionMemberRow>> {
         let mut rows: Vec<_> = self
             .state
-            .f217
+            .partitions_orders
             .members
             .values()
             .filter(|row| {
@@ -1795,7 +1816,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Option<crate::partitions::PartitionMemberRow>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .members
             .range(
                 (domain.to_owned(), key.to_owned(), i64::MIN)
@@ -1808,7 +1829,7 @@ impl Tx for MemoryTx<'_> {
     fn load_partition_member_revision(&mut self, domain: &str) -> StoreResult<Option<i64>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .members
             .values()
             .filter(|row| row.domain == domain)
@@ -1819,7 +1840,7 @@ impl Tx for MemoryTx<'_> {
     fn load_partition_max_ordinal(&mut self, domain: &str) -> StoreResult<Option<i64>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .members
             .values()
             .filter(|row| row.domain == domain)
@@ -1831,7 +1852,12 @@ impl Tx for MemoryTx<'_> {
         &mut self,
         asset: &str,
     ) -> StoreResult<Option<crate::partitions::AssetPartitionRow>> {
-        Ok(self.state.f217.asset_partitions.get(asset).cloned())
+        Ok(self
+            .state
+            .partitions_orders
+            .asset_partitions
+            .get(asset)
+            .cloned())
     }
 
     fn load_asset_partitions(
@@ -1841,7 +1867,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Vec<crate::partitions::AssetPartitionRow>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .asset_partitions
             .values()
             .filter(|row| after.is_none_or(|after| row.asset.as_str() > after))
@@ -1856,7 +1882,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Vec<crate::partitions::RunPartitionRow>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .run_partitions
             .values()
             .filter(|row| row.run == run)
@@ -1872,7 +1898,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Vec<crate::partitions::RunPartitionRow>> {
         let state = &*self.state;
         Ok(state
-            .f217
+            .partitions_orders
             .run_partitions
             .values()
             .filter(|row| {
@@ -1892,7 +1918,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Vec<crate::partitions::AssetInputRow>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .asset_inputs
             .values()
             .filter(|row| row.run == run && task.is_none_or(|task| row.task == task))
@@ -1976,7 +2002,11 @@ impl Tx for MemoryTx<'_> {
             .materializations
             .values()
             .filter(|row| {
-                row.partition.is_some() != state.f217.asset_partitions.contains_key(&row.asset)
+                row.partition.is_some()
+                    != state
+                        .partitions_orders
+                        .asset_partitions
+                        .contains_key(&row.asset)
             })
             .map(|row| row.asset.clone())
             .collect();
@@ -1993,7 +2023,12 @@ impl Tx for MemoryTx<'_> {
             .get(automation)
             .map(|row| crate::partitions::EvaluationExport {
                 evaluation: row.evaluation,
-                exported_evaluation: state.f217.exported.get(automation).copied().unwrap_or(0),
+                exported_evaluation: state
+                    .partitions_orders
+                    .exported
+                    .get(automation)
+                    .copied()
+                    .unwrap_or(0),
             }))
     }
 
@@ -2001,7 +2036,12 @@ impl Tx for MemoryTx<'_> {
         &mut self,
         batch: &str,
     ) -> StoreResult<Option<crate::partitions::EvaluationBatchRow>> {
-        Ok(self.state.f217.evaluation_batches.get(batch).cloned())
+        Ok(self
+            .state
+            .partitions_orders
+            .evaluation_batches
+            .get(batch)
+            .cloned())
     }
 
     fn load_open_evaluation_batches(
@@ -2010,7 +2050,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Vec<crate::partitions::EvaluationBatchRow>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .evaluation_batches
             .values()
             .filter(|row| row.manifest_sha256.is_none())
@@ -2042,7 +2082,7 @@ impl Tx for MemoryTx<'_> {
         &mut self,
         stream: &str,
     ) -> StoreResult<Option<crate::orders::OrderStreamRow>> {
-        Ok(self.state.f217.streams.get(stream).cloned())
+        Ok(self.state.partitions_orders.streams.get(stream).cloned())
     }
 
     fn load_order_streams(
@@ -2052,7 +2092,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Vec<crate::orders::OrderStreamRow>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .streams
             .values()
             .filter(|row| after.is_none_or(|after| row.stream.as_str() > after))
@@ -2066,7 +2106,7 @@ impl Tx for MemoryTx<'_> {
         after: Option<&str>,
         limit: u32,
     ) -> StoreResult<Vec<String>> {
-        let o = &self.state.f217;
+        let o = &self.state.partitions_orders;
         let names: BTreeSet<&String> = o
             .units
             .keys()
@@ -2085,7 +2125,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Vec<crate::orders::OrderUnitRow>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .units
             .range((stream.to_owned(), after.unwrap_or("").to_owned())..)
             .take_while(|((owner, _), _)| owner == stream)
@@ -2098,7 +2138,7 @@ impl Tx for MemoryTx<'_> {
     fn load_order_marks(&mut self, stream: &str) -> StoreResult<Vec<crate::orders::OrderMarkRow>> {
         let mut rows: Vec<_> = self
             .state
-            .f217
+            .partitions_orders
             .marks
             .iter()
             .filter(|((owner, ..), _)| owner == stream)
@@ -2115,7 +2155,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Vec<crate::orders::OrderMemberRow>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .order_members
             .values()
             .filter(|row| row.run == run && task.is_none_or(|task| row.task == task))
@@ -2130,7 +2170,7 @@ impl Tx for MemoryTx<'_> {
     ) -> StoreResult<Vec<crate::orders::OrderDecisionRow>> {
         Ok(self
             .state
-            .f217
+            .partitions_orders
             .decisions
             .values()
             .filter(|row| row.run == run && task.is_none_or(|task| row.task == task))
@@ -2623,7 +2663,14 @@ impl Tx for MemoryTx<'_> {
                     row,
                 } => {
                     State::check_automation(&row)?;
-                    if state.f217.exported.get(&row.name).copied().unwrap_or(0) > row.evaluation {
+                    if state
+                        .partitions_orders
+                        .exported
+                        .get(&row.name)
+                        .copied()
+                        .unwrap_or(0)
+                        > row.evaluation
+                    {
                         return conflict("automation: check rejected");
                     }
                     match state.automations.get_mut(&row.name) {
@@ -2651,7 +2698,7 @@ impl Tx for MemoryTx<'_> {
                         return conflict("automation: referenced delete rejected");
                     }
                     state.automations.remove(&name);
-                    state.f217.exported.remove(&name);
+                    state.partitions_orders.exported.remove(&name);
                 }
                 Mutation::InsertRequest(row) => {
                     state.check_request(&row)?;

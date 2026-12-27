@@ -1,5 +1,5 @@
-//! Worker eligibility, task groups and owned domains of a shared deployment
-//! (migration stage 4, part b). Every answer here comes from the engine's
+//! Worker eligibility, task groups and owned domains of a shared deployment.
+//! Every answer here comes from the engine's
 //! claim guards 5 and 6; nothing is re-derived for display.
 //!
 //! - `workers inspect INCARNATION [--run RUN]`: the worker's accepted

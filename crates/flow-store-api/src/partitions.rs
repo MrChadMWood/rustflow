@@ -1,4 +1,4 @@
-//! Partitions' loads and writes (format 217), written once for both SQL
+//! Partitions' loads and writes, written once for both SQL
 //! backends, as [`crate::automation`] is: domains, members, asset bindings,
 //! a run's selection, pinned asset inputs, slice records and the evaluation
 //! export watermark.

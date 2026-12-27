@@ -18,13 +18,10 @@ for adopted exits.
 
 Acceptance status uses strict PASS, defined in the
 [contract overview](contracts/work-items-and-acceptance.md#meaning-of-pass-and-of-a-subset-result).
-21 of the 118 cases are PASS. Each of those 21 is met in full by an installed-only
-binding that the maintained gate passed at 6bf66f18. The remaining 97 are `NOT_RUN`.
-For 96 of them, an installed subset passed; each records that result separately as
-`subset_result`, which lists its unmet clauses. R32-A has no binding that has passed.
-
-`python3 -B tools/project.py check-contracts` reports these counts. All eleven
-project journeys (A–K) remain `NOT_RUN`. The open work includes:
+Each case's status, and any separate `subset_result` with its unmet clauses, is
+recorded in [contracts/acceptance.json](contracts/acceptance.json);
+`python3 -B tools/project.py check-contracts` prints the current counts. This page
+does not restate them. The open work includes:
 
 - independent-host and shared PostgreSQL operation;
 - replacing native, sidecar and source-built binding steps with installed product

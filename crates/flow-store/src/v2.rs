@@ -3,8 +3,7 @@
 //! Loads and typed writes only: every lifecycle rule is in `flow-engine`.
 //! A write transaction is `BEGIN IMMEDIATE`, so SQLite's single writer is the
 //! whole lock order. The schema is rendered from the shared description and
-//! the file carries format marker 200; anything else is refused on open.
-//! Not reachable from a shipped command yet.
+//! the file carries format marker [`FORMAT`]; anything else is refused on open.
 
 use flow_model::native_task::{Fence, InvocationId, valid_key};
 use flow_store_api::schema::{FORMAT, SQLITE_APPLICATION_ID, render_sqlite};
@@ -1970,7 +1969,7 @@ impl Tx for SqliteTx<'_> {
     ) -> StoreResult<Option<MaterializationRow>> {
         automation::latest_materialization(&mut self.session(), asset)
     }
-    // Partitions and ordering (format 217).
+    // Partitions and ordering.
 
     fn load_partition_domain(
         &mut self,

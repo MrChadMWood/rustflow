@@ -170,7 +170,7 @@ pub struct FlowUsage {
     /// Once-only admissions the flow's runs own that are neither completed
     /// nor void.
     pub once_admissions: i64,
-    /// Format 217: `ready` invocations of the flow's runs that carry a
+    /// `ready` invocations of the flow's runs that carry a
     /// gate (`invocation.gate` is not `{}`), which guard 9 may be parking.
     pub gate_waiting: i64,
 }
@@ -614,7 +614,7 @@ pub enum Mutation {
     DeletePlan {
         revision: String,
     },
-    /// A new automation (format 216). Fails on an existing name.
+    /// A new automation. Fails on an existing name.
     InsertAutomation(AutomationRow),
     /// Replaces every mutable column of the automation `row.name`,
     /// expecting its stored `revision` and `evaluation`.
@@ -661,9 +661,9 @@ pub enum Mutation {
         automation: String,
         limit: u32,
     },
-    /// Partitions and the evaluation export (format 217).
+    /// Partitions and the evaluation export.
     Partitions(crate::partitions::PartitionMutation),
-    /// Ordering (format 217).
+    /// Ordering.
     Orders(crate::orders::OrderMutation),
 }
 
@@ -991,7 +991,7 @@ pub trait Tx {
     /// first. Locks nothing.
     fn load_flow_revisions(&mut self, flow: &str, limit: u32) -> StoreResult<Vec<String>>;
 
-    // Automation (format 216). Lock order after the deployment row (share):
+    // Automation. Lock order after the deployment row (share):
     // the `automation` row, then its `automation_request` rows in key
     // order. No automation load locks an invocation or attempt.
 
@@ -1095,7 +1095,7 @@ pub trait Tx {
         asset: &str,
     ) -> StoreResult<Option<MaterializationRow>>;
 
-    // Partitions (format 217). Lock 10, last: `partition_domain` rows
+    // Partitions. Lock 10, last: `partition_domain` rows
     // ascending by name, exclusive, taken only by a definition or
     // membership change. Readers take no lock: a membership change writes
     // its member rows and the raised revision in one commit.
@@ -1239,7 +1239,7 @@ pub trait Tx {
         limit: u32,
     ) -> StoreResult<Vec<crate::partitions::EvaluationBatchRow>>;
 
-    // Ordering (format 217). Lock 9: `order_unit` rows a transaction
+    // Ordering. Lock 9: `order_unit` rows a transaction
     // writes, ascending by `(stream, position)`, then `order_stream`,
     // exclusive. No ordering load locks; a claim only reads `load_gate`.
 

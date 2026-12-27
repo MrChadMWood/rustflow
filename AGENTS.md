@@ -26,6 +26,30 @@ No backward compatibility, old-reader qualification or migration documentation i
 required for this initial release. Change superseded formats/APIs and their tests
 together when the current target needs it; do not silently reinterpret stored data.
 
+## Where new work goes
+
+New behavior goes on the execution-engine path:
+
+- `crates/flow-engine`: the one task lifecycle (submit, claim, complete, settle,
+  recovery, automation, partitions), with no SQL;
+- `crates/flow-store-api`: row types, `Store`/`Tx`, read `Session`s and the schema;
+  its backends are `flow-store/src/v2` (SQLite) and `flow-store-postgres/src/v2`;
+- `crates/flow-artifacts`: content-addressed values and source bundles;
+- `crates/flow-runtime/src/exec`: the worker loop;
+- `crates/flow-cli/src/bin/local_preview/engine.rs` (dispatch, lowering, run
+  commands), `deployment.rs` and the other `engine_*` modules: the shipped commands;
+- `crates/flow-core`: pure planning, ticks and slices shared with the engine.
+
+The older route is frozen and pending deletion: `PreviewStore`
+(`local_preview/store.rs`) and the commands built on it, routes that consume only
+`wire::Plan`, the `flow-store`/`flow-store-postgres` modules outside `v2`, and the
+route-based half of `flow-runtime`. Do not extend it. A plan still takes it only
+when `engine::legacy_facets` names one of its facets; at this revision those are
+budgets, deferral, once, loss_policy, repair_source, keyed_child, monthly_window,
+all_mapping, assets (without `record_assets`), asset_yield, asset_selection,
+empty_asset, resources, hook_trigger_rule and plan_size. Read that function for the
+live list. Moving a facet means lowering it onto the kernel and deleting its entry.
+
 | Change | Read first |
 | --- | --- |
 | Model and records | [Model](docs/development/scopes/model.md) |

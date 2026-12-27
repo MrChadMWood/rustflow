@@ -10,7 +10,7 @@
 //! DATA inputs and accepted output slots are the value datasets
 //! `DAG/TASK/SLOT`, with the value's keyed version ID as their `version`.
 //! An accepted output slot that materializes an asset (a recorded
-//! `materialization`, format 212) is instead the asset's dataset, named by
+//! `materialization`) is instead the asset's dataset, named by
 //! its asset key in the assets namespace (the job namespace), with the
 //! same keyed `version`, `outputStatistics` (the stored value's size) and
 //! `rflow_materialization` (`accepted`: the commit, slot and every
@@ -19,8 +19,8 @@
 //! check that was not evaluated, `error` or `not_run`, has no assertion).
 //! An asset a task only binds (structural columns) is never an output.
 //!
-//! An output whose value the worker observed when it encoded it (store
-//! format 215, [`flow_engine::observed`]) also carries what was observed:
+//! An output whose value the worker observed when it encoded it
+//! ([`flow_engine::observed`]) also carries what was observed:
 //! an `arrow/1` value the standard `schema` facet (field names and types)
 //! and `outputStatistics.rowCount`, and every observed value the RustFlow
 //! facet `rflow_schema` (`observed`: the format, the schema digest, each

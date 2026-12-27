@@ -1,4 +1,4 @@
-//! Partition rows and vocabularies (format 217): domains, their revisions
+//! Partition rows and vocabularies: domains, their revisions
 //! and members, asset bindings, a run's pinned selection, an invocation's
 //! pinned asset inputs, and the evaluation export watermark.
 //!
@@ -181,7 +181,7 @@ pub struct EvaluationExport {
     pub exported_evaluation: i64,
 }
 
-/// The writes of partitions and of the evaluation export (format 217), one
+/// The writes of partitions and of the evaluation export, one
 /// variant of [`crate::Mutation`]. Lock 10 (`partition_domain` rows,
 /// ascending by name) covers the domain and member writes.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -11,9 +11,9 @@ assignments and the current integration outcome.
 
 Acceptance uses strict PASS, defined in the
 [contract overview](../../contracts/work-items-and-acceptance.md#meaning-of-pass-and-of-a-subset-result).
-21 of the 118 cases are PASS. 96 are `NOT_RUN` with a separately recorded installed
-subset result, and R32-A is `NOT_RUN` without one. No project journey from A to K
-passes in full.
+Each case's status and any `subset_result` are recorded in
+[the acceptance catalog](../../contracts/acceptance.json);
+`python3 -B tools/project.py check-contracts` prints the current counts.
 
 R32-J (the [incremental extract/load journey](../architecture/r3.2/WORKFLOW-CASE-STUDY.md))
 has an installed subset. The full case still depends on:

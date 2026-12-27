@@ -486,7 +486,7 @@ impl<T: Tx> Tx for ControlledTx<T> {
     ) -> StoreResult<Option<MaterializationRow>> {
         self.inner.load_latest_materialization(asset)
     }
-    // Partitions and ordering (format 217).
+    // Partitions and ordering.
 
     fn load_partition_domain(
         &mut self,

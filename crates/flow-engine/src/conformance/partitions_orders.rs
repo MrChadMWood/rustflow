@@ -1,4 +1,4 @@
-//! Partitions' and ordering's rows (format 217) on every backend: raw rows
+//! Partitions' and ordering's rows on every backend: raw rows
 //! round trip through the row interface, keys are unique and the schema
 //! checks its rows, compare-and-set updates refuse a stale expectation,
 //! the gate reads one stream's and one slice's standing, run retention

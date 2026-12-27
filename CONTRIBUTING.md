@@ -6,6 +6,13 @@ Read [the adopted scope](docs/architecture/initial-release.md),
 replaces the old development requirements. Follow current R32 tasks; do not
 resume LF tasks solely because an old ledger or retained branch names them.
 
+New behavior goes on the execution-engine path (`flow-engine`, `flow-store-api`
+with the `v2` backends, `flow-artifacts`, `flow-runtime` `exec` and the `engine*`
+and `deployment` modules of `flow-cli`'s `local_preview`). The older route
+(`PreviewStore`, the other `flow-store` modules, plans held there by
+`legacy_facets`) is frozen and pending deletion. [AGENTS.md](AGENTS.md#where-new-work-goes)
+lists both.
+
 From the product root:
 
 ```sh

@@ -2,7 +2,10 @@
 
 Read [scope](../../architecture/initial-release.md) and [workflow](../WORKFLOW.md).
 
-Implementation entry points: `crates/flow-store`.
+Implementation entry points: `crates/flow-store-api` (rows, `Store`/`Tx`, schema)
+with its backends `crates/flow-store/src/v2` and `crates/flow-store-postgres/src/v2`.
+The other `flow-store`/`flow-store-postgres` modules are frozen and pending deletion.
+New work goes on the execution-engine path; see [where new work goes](../../../AGENTS.md#where-new-work-goes).
 
 Replace whole-workspace execution ownership with short SQLite/PostgreSQL atomic
 commands and independent task claims. Common native rules validate capabilities,

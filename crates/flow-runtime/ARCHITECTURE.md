@@ -102,8 +102,8 @@ other runs in the same deployment, and two `rflow run`/`rflow resume` processes 
 deployment help each other. When the followed run settles, `execute` stops claiming and
 waits for the bodies it already started before it returns.
 
-For that to work a worker must be able to obtain the code of any run it claims from. Until
-code references and bundles exist (stage 3), the code travels in the stored plan:
+For that to work a worker must be able to obtain the code of any run it claims from. The
+code reference travels in the stored plan:
 
 - `PlanSpec.code: Option<String>` is an opaque program description, part of the plan
   document and so of the revision digest. The kernel never reads it.
@@ -297,8 +297,8 @@ imports `python/rflow` in isolated mode. `exec_sqlite` also holds the ignored
   notice the closed pipes. Their attempt can no longer complete (the fence is stale once
   recovered), so this costs compute, not correctness.
 - A resumed run waits for a dead worker's lease to end (up to `lease_ms`) before the loss
-  policy settles its attempts. Nothing releases a `held` task yet; that is an operator
-  command of a later stage.
+  policy settles its attempts. A `held` task stays held until an operator resolves it
+  (`rflow recovery resolve`, `flow-cli/src/bin/local_preview/engine_recovery.rs`).
 - On SQLite the single writer lock is not fair: a second worker can wait behind a worker
   whose bodies are shorter than a commit.
 - The Python request carries no attempt number or run parameters (protocol version 1).

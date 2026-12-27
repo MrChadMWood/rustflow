@@ -2,7 +2,9 @@
 
 Read [scope](../../architecture/initial-release.md) and [workflow](../WORKFLOW.md).
 
-Implementation entry points: `crates/flow-core`.
+Implementation entry points: `crates/flow-core` (pure planning, ticks, slices) and
+`crates/flow-engine` (lifecycle decisions, guards, readiness, automation).
+New work goes on the execution-engine path; see [where new work goes](../../../AGENTS.md#where-new-work-goes).
 
 Core owns deterministic planning, task readiness, selections, evidence predicates,
 per-port partition mappings and explanations. Backend commits enforce decisions

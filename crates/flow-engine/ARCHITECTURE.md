@@ -2,8 +2,12 @@
 
 `flow-engine` is the task lifecycle, written once. It has no SQL and names no backend; it
 runs over the row interface of `flow-store-api`, whose `ARCHITECTURE.md` states what a
-backend must provide. Nothing shipped calls this crate yet: the route-based stores stay
-as they are until a plan's facets have all moved here.
+backend must provide. This is the product's execution path: `flow-runtime::exec` drives it
+from a worker, and the shipped `flow-local` binary reaches it through
+`flow-cli/src/bin/local_preview/engine.rs` (`run`, `resume`, `runs`, `inspect`/`explain`/
+`cancel --run`), `deployment.rs` (`deploy`, `worker`, `workers`, `maintenance`) and the
+other `engine_*` modules beside them. A plan still goes to the frozen route-based stores
+only while `engine::legacy_facets` names one of its facets.
 
 ```
 submit ──► claim ──► (renew)* ──► complete ──► settle
@@ -342,7 +346,7 @@ the link decision) with complete outputs that are intact by the same check as bi
 attempt; each `deferred` invocation has its deferred attempt and the checkpoint that
 attempt committed, with the same wake time, and the latest checkpoint of every unsettled
 checkpoint task is intact (inline by its bytes, external in its store); each linked
-run's parent exists. Format 217's rows are checked too: a run's partition selection
+run's parent exists. Partition and ordering rows are checked too: a run's partition selection
 names an existing domain revision, its pinned input slices, order members and decisions
 name invocations of the run, a bound input's commit exists or its run has a tombstone, a
 gate naming a stream has its order member; a domain has no member above its revision, a
@@ -424,7 +428,7 @@ bounded step and completes it. Nothing runs while no worker runs.
   reservation, pin, retained linked rerun, no acknowledged history run batch holding the
   run's manifest while a history destination is applied, a terminal lineage event in no
   acknowledged batch while run events are emitted, a sensor's latest evaluator run, and
-  format 217's `current_record` (the run holds the newest record of a slice; an explicit
+  `current_record` (the run holds the newest record of a slice; an explicit
   `keep-current: false` policy value opts out; project configuration does not expose it
   yet) and `pending_consumer` (an unfinished run pinned an
   input slice to one of its records)) keep a run, and the tombstone records
@@ -887,7 +891,7 @@ and an evaluator group second.
   acknowledgements at each commit of evaluation, run creation and marking, `catchup`,
   `start-deadline`, `max-backlog`, the civil gap and fold, the refusal table and the
   probe that writes nothing.
-- `conformance/format217.rs`: partitions' and ordering's raw rows (format 217) on every
+- `conformance/partitions_orders.rs`: partitions' and ordering's raw rows on every
   store: round trips, keys and checks, compare-and-set updates, slice records, the gate
   read, the run retention guards and removal of the run tables, and restore's checks.
 - `conformance/project_partitions.rs`: partition domains as project resources and their

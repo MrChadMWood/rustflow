@@ -205,7 +205,7 @@ pub const TABLES: &[Table] = &[
         checks: &[],
         deletable: Deletion::Never,
     },
-    // The deployment's secret version key (format 211): 32 random bytes,
+    // The deployment's secret version key: 32 random bytes,
     // hex, made at init. It keys the version IDs exports publish instead of
     // a value's content digest ([`crate::read::VersionKey`]); it is copied
     // by a restore and never leaves the store.
@@ -245,7 +245,7 @@ pub const TABLES: &[Table] = &[
             col("sealed", Bool).mutable(),
             col("cancel_requested_at_ms", Int).null().mutable(),
             col("flow", Text).null(),
-            // Why the run started (format 216): canonical JSON.
+            // Why the run started: canonical JSON.
             col("context", Text).null(),
         ],
         primary_key: &["run"],
@@ -284,9 +284,9 @@ pub const TABLES: &[Table] = &[
             col("once", Bool),
             col("placement", Text),
             col("checkpoint", Text).null(),
-            // Asset declarations (format 212): slot per asset, checks.
+            // Asset declarations: slot per asset, checks.
             col("assets", Text),
-            // Guard 9's gate (format 217): canonical JSON, `{}` when none.
+            // Guard 9's gate: canonical JSON, `{}` when none.
             col("gate", Text),
         ],
         primary_key: &["run", "task"],
@@ -408,7 +408,7 @@ pub const TABLES: &[Table] = &[
         ],
         deletable: OF_COMMIT,
     },
-    // One asset materialization (format 212): the value an accepted
+    // One asset materialization: the value an accepted
     // success stored in the slot its plan declares for the asset, written
     // with the acceptance. Immutable; removed with its run.
     Table {
@@ -426,10 +426,10 @@ pub const TABLES: &[Table] = &[
             col("size", Int),
             col("digest", Text),
             col("accepted_at_ms", Int),
-            // Format 217: a stored value, or evidence that the slice is
+            // A stored value, or evidence that the slice is
             // intentionally empty (no slot, size 0).
             col("coverage", Text).one_of(Coverage::NAMES),
-            // Format 217: the slice's order in its domain, 0 unpartitioned.
+            // The slice's order in its domain, 0 unpartitioned.
             col("order_key", Int),
         ],
         primary_key: &["commit_id", "asset", "partition_key"],
@@ -442,7 +442,7 @@ pub const TABLES: &[Table] = &[
             ),
             index("materialization_run", &["run", "task"]),
             index("materialization_output", &["commit_id", "slot"]),
-            // Format 217: records of an asset in acceptance order (the
+            // Records of an asset in acceptance order (the
             // unrequested-materialization feed), and in slice order.
             index(
                 "materialization_feed",
@@ -475,7 +475,7 @@ pub const TABLES: &[Table] = &[
             col("verdict", Text).one_of(CheckVerdict::NAMES),
             col("accepted_at_ms", Int),
         ],
-        // Format 217: one verdict per check and slice.
+        // One verdict per check and slice.
         primary_key: &["commit_id", "check_name", "partition_key"],
         indexes: &[
             index(
@@ -487,7 +487,7 @@ pub const TABLES: &[Table] = &[
         checks: &[],
         deletable: OF_RUN,
     },
-    // One observed schema (format 215): the canonical field names and types
+    // One observed schema: the canonical field names and types
     // of an `arrow/1` value, or the dtype of an `npy/1` value, stored once
     // per digest and shared by every output that has it. Names and types
     // only, never a value. Immutable and kept: it outlives the runs whose
@@ -504,7 +504,7 @@ pub const TABLES: &[Table] = &[
         checks: &[],
         deletable: Deletion::Never,
     },
-    // The observed schema of one accepted output (format 215), written with
+    // The observed schema of one accepted output, written with
     // the acceptance: the schema's digest and the counts the value's own
     // metadata states. Immutable; removed with its run.
     Table {
@@ -701,7 +701,7 @@ pub const TABLES: &[Table] = &[
     },
     Table {
         // One history run-manifest reservation (`history.export`,
-        // `crate::history`, format 214): its members are the `history_run`
+        // `crate::history`): its members are the `history_run`
         // rows naming it. The manifest pin is recorded once, at
         // acknowledgement. A removed run's tombstone names its batch.
         name: "history_run_batch",
@@ -718,10 +718,10 @@ pub const TABLES: &[Table] = &[
         deletable: Deletion::Never,
     },
     Table {
-        // One finished run's manifest reserved by a history run batch
-        // (format 214): `digest` is the SHA-256 of the run's entry in the
-        // batch, rendered from the run's rows. Immutable; removed with its
-        // run, whose tombstone keeps the batch.
+        // One finished run's manifest reserved by a history run batch:
+        // `digest` is the SHA-256 of the run's entry in the batch,
+        // rendered from the run's rows. Immutable; removed with its run,
+        // whose tombstone keeps the batch.
         name: "history_run",
         columns: &[col("run", Text), col("batch", Text), col("digest", Text)],
         primary_key: &["run"],
@@ -1070,7 +1070,7 @@ pub const TABLES: &[Table] = &[
         checks: &["size >= 0"],
         deletable: Deletion::Always,
     },
-    // Automation (format 216): schedules, sensors, conditions and
+    // Automation: schedules, sensors, conditions and
     // backfills. An automation is kept while it is active or paused (it
     // names itself), and while any record of it is left; its records go
     // first, by `retention.automation`.
@@ -1098,7 +1098,7 @@ pub const TABLES: &[Table] = &[
                 .mutable()
                 .one_of(EvaluationResult::NAMES),
             col("changed_at_ms", Int).mutable(),
-            // Format 217: evaluations at or below it are exported to the
+            // Evaluations at or below it are exported to the
             // history destination (`history_evaluation_batch`).
             col("exported_evaluation", Int).mutable(),
         ],
@@ -1224,7 +1224,7 @@ pub const TABLES: &[Table] = &[
             names("automation", "name", "automation").where_in("state", AutomationState::LIVE)
         ]),
     },
-    // Partitions (format 217): domains, their definitions and members, an
+    // Partitions: domains, their definitions and members, an
     // asset's binding, a run's pinned selection and an invocation's pinned
     // input slices. Domains and members are history: never deleted.
     Table {
@@ -1397,7 +1397,7 @@ pub const TABLES: &[Table] = &[
         ],
         deletable: Deletion::Never,
     },
-    // Ordering (format 217): streams, their units and operator marks are
+    // Ordering: streams, their units and operator marks are
     // history and never deleted; which units an invocation occupies and
     // guard 9's decisions go with their run.
     Table {

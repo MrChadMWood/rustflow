@@ -2,7 +2,9 @@
 
 Read [scope](../../architecture/initial-release.md) and [workflow](../WORKFLOW.md).
 
-Implementation entry points: `tools/; tests/; crate integration tests`.
+Implementation entry points: `tools/; tests/; crate integration tests`; every
+backend runs the engine conformance cases in `crates/flow-engine/src/conformance`
+(feature `conformance`).
 
 Verify concrete user behavior and failure boundaries at the source being integrated.
 Current catalogs are static requirements; the supplied workspace ledger is progress.

@@ -1,4 +1,4 @@
-//! Automation's rows (format 216) on every backend: raw rows round trip
+//! Automation's rows on every backend: raw rows round trip
 //! through the row interface, keys are unique, due automations and pending
 //! requests come in their order, the schema refuses every forbidden delete,
 //! the run condition's anti-join, retention keeps the tables consistent and

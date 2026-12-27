@@ -369,7 +369,7 @@ pub struct CatalogWorkspaceFacts {
     pub tasks: Vec<CatalogWorkspaceTask>,
     /// Native run ID to its job: the registered flow, else the plan's module.
     pub run_jobs: BTreeMap<String, String>,
-    /// Engine automations (store format 216), by name. Absent from the
+    /// Engine automations, by name. Absent from the
     /// evidence cut when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub automations: Vec<CatalogWorkspaceAutomation>,
@@ -492,8 +492,8 @@ pub struct CatalogWorkspaceValue {
     /// `value/1`); `None` when its bytes were not read (external) or a
     /// declared codec names it.
     pub format: Option<String>,
-    /// The schema the worker observed when it encoded the value (store
-    /// format 215), when it observed one.
+    /// The schema the worker observed when it encoded the value, when it
+    /// observed one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema: Option<CatalogWorkspaceSchema>,
 }

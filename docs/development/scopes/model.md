@@ -2,7 +2,9 @@
 
 Read [scope](../../architecture/initial-release.md) and [workflow](../WORKFLOW.md).
 
-Implementation entry points: `crates/flow-model; schemas/`.
+Implementation entry points: `crates/flow-model; schemas/`; the engine's row
+vocabulary is `crates/flow-store-api/src/rows.rs`.
+New work goes on the execution-engine path; see [where new work goes](../../../AGENTS.md#where-new-work-goes).
 
 Model owns native identities, definitions, semantic result types and validation.
 Keep invocation/attempt/revision identities separate from asset/materialization,

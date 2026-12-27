@@ -1,4 +1,4 @@
-//! Shared deployments of the execution engine (migration stage 4, part a).
+//! Shared deployments of the execution engine.
 //!
 //! A *backend profile* names one deployment: a SQLite file, or one schema of
 //! one PostgreSQL database reached over a Unix socket or TCP with verified
@@ -17,8 +17,8 @@
 //! - `worker` registers this node with its measured capability and serves
 //!   every run of the deployment until it is drained, stopped or idle;
 //! - `workers list` and `workers drain INCARNATION` operate the registry;
-//! - `workers inspect`, `tasks explain`, `policy …` and `domains …` (stage 4,
-//!   part b, in [`eligibility`]) answer and change which workers may run
+//! - `workers inspect`, `tasks explain`, `policy …` and `domains …` (in
+//!   [`eligibility`]) answer and change which workers may run
 //!   which tasks;
 //! - `maintenance status` reports the deployment's maintenance jobs, which
 //!   `worker` claims when it is idle unless started with `--no-maintenance`.

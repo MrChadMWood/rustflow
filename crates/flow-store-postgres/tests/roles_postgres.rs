@@ -200,7 +200,7 @@ fn every_conformance_case_passes_as_a_runtime_member() {
         .unwrap();
     let runtime = member(&names.runtime);
     let all = cases::<AsRuntime>();
-    assert_eq!(all.len(), 203); // AU-11 adds 7 recovery evaluator cases to 169, AU-08 6 retention cases, AU-04b 6 schedule operator cases, format 217 7 partition and ordering row cases, PT-05 7 partition domain cases, PT-10b 1 evaluation export retention case.
+    assert_eq!(all.len(), 203); // Every case of `flow_engine::conformance::cases`; update with the suite.
     let mut passed = 0;
     for (name, case) in all {
         eprintln!("conformance case as runtime: {name}");

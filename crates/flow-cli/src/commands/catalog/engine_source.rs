@@ -13,7 +13,7 @@
 //! receipt of its own; `rflow catalog upstream` names the run it is bound
 //! from. CONTROL edges stay predecessors only. Declared asset roles
 //! (structural columns) are read from each run's stored plan document.
-//! Recorded asset materializations (`materialization`, format 212) are the
+//! Recorded asset materializations (`materialization`) are the
 //! materialized outputs, with the keyed version ID of their value and its
 //! size, and recorded check results (`check_result`) the checks, with
 //! their declared names and severities. The v2 store has no recovery holds

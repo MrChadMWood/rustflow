@@ -2,7 +2,9 @@
 
 Read [scope](../../architecture/initial-release.md) and [workflow](../WORKFLOW.md).
 
-Implementation entry points: `python/rflow; crates/flow-frontends; crates/flow-cli`.
+Implementation entry points: `python/rflow; crates/flow-frontends; crates/flow-cli`
+(engine dispatch and lowering: `crates/flow-cli/src/bin/local_preview/engine.rs`).
+New work goes on the execution-engine path; see [where new work goes](../../../AGENTS.md#where-new-work-goes).
 
 For the opt-in local OpenLineage CLI and producer helper, see
 [standard observation ingest and inspection](../openlineage-observation.md).

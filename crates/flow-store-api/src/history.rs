@@ -1,5 +1,5 @@
 //! History run manifests over `history_run_batch` and `history_run`
-//! (`history.export`, format 214), written once for both SQL backends like
+//! (`history.export`), written once for both SQL backends like
 //! [`crate::read`].
 //!
 //! History export writes a deployment's accepted outcomes as Parquet batches

@@ -1,4 +1,4 @@
-//! One reader over the v2 schema for both SQL backends (migration stage 8).
+//! One reader over the v2 schema for both SQL backends.
 //!
 //! Catalog export, `inspect`, history export and the OpenLineage emitter all
 //! read through this module. The statements are written once, over the table
@@ -347,7 +347,7 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// The deployment's version key (format 211).
+/// The deployment's version key.
 pub fn version_key(session: &mut dyn Session) -> StoreResult<VersionKey> {
     let statement = select(&session.dialect(), "version_key", "WHERE \"singleton\" = 1");
     let row = session
@@ -399,7 +399,7 @@ pub struct Snapshot {
     pub materializations: Vec<MaterializationRow>,
     /// Check results, ascending by `(run, task, check)`.
     pub check_results: Vec<CheckResultRow>,
-    /// Observed schemas of accepted outputs (format 215), ascending by
+    /// Observed schemas of accepted outputs, ascending by
     /// `(commit, slot)`.
     pub output_schemas: Vec<OutputSchemaRow>,
     /// The observed schemas `output_schemas` name, by digest.
@@ -411,7 +411,7 @@ pub struct Snapshot {
     /// with a tombstone has no row in any other field, also while its rows
     /// are being deleted (`expiring`), so a reader never sees part of it.
     pub tombstones: Vec<RunTombstoneRow>,
-    /// Automations (format 216), by name. A run scope holds only the
+    /// Automations, by name. A run scope holds only the
     /// automation that started the run.
     pub automations: Vec<AutomationRow>,
     /// Automation requests, by `(automation, key)`; a run scope holds only
@@ -582,7 +582,7 @@ pub fn snapshot(
         .into_iter()
         .map(event_row)
         .collect::<StoreResult<Vec<_>>>()?;
-    // Automation records (format 216): the whole deployment's, or a run's
+    // Automation records: the whole deployment's, or a run's
     // own request (its automation is read below).
     let automation_requests = load!("automation_request", "\"automation\", \"key\"")
         .into_iter()

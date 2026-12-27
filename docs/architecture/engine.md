@@ -8,10 +8,13 @@ boundaries. “One authority” does not mean one process or a lock held for a r
 | --- | --- |
 | `flow-model` | Typed identities, definitions, semantic results and validated records |
 | `flow-frontends` and Python SDK | Lower Python/declarative authoring to the common model |
-| `flow-core` | Planning, selection, evidence predicates, mappings and readiness |
-| `flow-runtime` | Execute compatible work, manage resources/processes and obtain outcomes |
-| `flow-store` | Atomic claims, immutable accepted outcomes, retries, holds, trigger progress and read indexes |
-| `flow-inspect`, `flow-cli`, `web` | Explain plans/state and provide live/passive/static inspection |
+| `flow-core` | Pure planning, ticks, partition slices, mappings and evidence predicates |
+| `flow-engine` | The one task lifecycle: submission, claims, guards, completion, retries, holds, recovery, automation and partitions, with no SQL |
+| `flow-store-api` | Row types, the transactional row interface, read sessions and the schema both SQL backends render |
+| `flow-store` `v2`, `flow-store-postgres` `v2` | The SQLite and PostgreSQL backends of that interface |
+| `flow-artifacts` | Content-addressed output values and source bundles on a local directory or S3 |
+| `flow-runtime` `exec` | The worker loop: execute claimed work, renew leases, obtain outcomes |
+| `flow-cli` (`local_preview`), `flow-inspect`, `web` | Commands over the engine, and live/passive/static inspection |
 
 ## Completion and effects
 
@@ -43,6 +46,7 @@ analytical history uses suitable batched Parquet with exact publication manifest
 Static exports pin a coherent database/archive cut. Source annotations, imports,
 caches and read models cannot authorize execution or accepted publication.
 
-The current implementation (`docs/reference/current-implementation.md`) still has
-older mechanisms. Their replacement is scheduled in the current task catalog;
-this architectural page describes the adopted destination.
+The other modules of `flow-store`, `flow-store-postgres` and `flow-runtime` are
+an earlier, route-based implementation. It is frozen: a plan reaches it only
+while it uses a feature the engine does not run yet, and it is removed as each
+feature moves onto the engine. New work goes on the engine.

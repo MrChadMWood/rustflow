@@ -1,4 +1,4 @@
-//! Ordering rows and vocabularies (format 217): streams, their units and
+//! Ordering rows and vocabularies: streams, their units and
 //! operator marks, which units an invocation occupies, and guard 9's
 //! retained decisions.
 //!
@@ -204,7 +204,7 @@ pub struct GateContext {
     pub assets: Vec<AssetStanding>,
 }
 
-/// The writes of ordering (format 217), one variant of
+/// The writes of ordering, one variant of
 /// [`crate::Mutation`]. Lock 9 (`order_unit` rows ascending by
 /// `(stream, position)`, then `order_stream`) covers the unit and stream
 /// writes.

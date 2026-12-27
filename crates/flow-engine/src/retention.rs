@@ -57,7 +57,7 @@ pub struct RunPolicy {
     /// Evaluator runs are emitted too (`lineage.include-evaluations`);
     /// otherwise the emitter leaves them out, so lineage never keeps one.
     pub lineage_evaluations: bool,
-    /// Format 217 (partitions Q4): an explicit `keep-current: false` lets
+    /// Partitions Q4: an explicit `keep-current: false` lets
     /// a run that holds the current record of a slice go by the rules;
     /// by default such a run is kept.
     pub release_current: bool,
@@ -323,7 +323,7 @@ fn guards(facts: &RetentionFacts, policy: &RunPolicy) -> Vec<Reason> {
     if facts.automation_evaluator {
         found.push(Reason::AutomationEvaluator);
     }
-    // Format 217: removing the run would make a slice look missing (Q4 of
+    // Removing the run would make a slice look missing (Q4 of
     // the partitions design), unless the policy opts out.
     if facts.current_records > 0 && !policy.release_current {
         found.push(Reason::CurrentRecord);
