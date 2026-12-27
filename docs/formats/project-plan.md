@@ -83,7 +83,7 @@ writes the same bytes.
 | `update` | The values differ from the applied ones; `before` and `after` are the digests of the two. |
 | `none` | The values equal the applied ones. Listed so the plan is complete. |
 | `adopt` | No project applied it (`managed_by: "direct"`, such as a routing policy published by hand), or, with `--take-ownership`, another project did (`managed_by` names it). Apply writes the values and takes ownership. |
-| `drifted` | The routing policy was published over this project's (`rflow policy publish --override-project`): the current revision is `before`, the project's `after`. Apply publishes the project's again. |
+| `drifted` | The routing policy was published over this project's (`rflow policy publish --override-project`): the current revision is `before`, the project's `after`. Apply publishes the project's again. A schedule whose `paused` the project sets and an operator changed (`rflow schedules pause` or `resume`): `drift.state` has the current state `before` and the project's `after`; apply restores it. It is not pending for `rflow run --target`. |
 | `retire` | A flow this project applied and no longer declares, with `--prune` or `flows.on-missing: retire`. Its values are the applied ones; `unfinished_runs`, `open_holds` and `once_admissions` count what its runs still have, and `automations` lists the live automations that target it (`name`, `kind`, `state`, `open_requests`). A schedule this project applied and no longer declares, unless `schedules.on-missing: warn`; `open_requests` counts its requests not yet dispatched or skipped. |
 | `reactivate` | A retired flow, or a retired, completed or cancelled schedule, the project declares again. Changed values show `before` and `after`. |
 
@@ -122,12 +122,14 @@ A flow or resource that another project applied is refused with
 `RESOURCE_OWNED_ELSEWHERE`, unless the plan takes ownership. A plan that
 would retire a flow whose applied `protect` is true fails with
 `FLOW_PROTECTED`. A schedule action also carries the applied `state`
-(`active`, `paused`, ...); with `paused` set, a state that differs is an
-`update`. A plan that would retire a schedule whose applied `protect` is
+(`active`, `paused`, ...); with `paused` set, a state an operator changed
+is `drifted`. A plan that would retire a schedule whose applied `protect` is
 true fails with `AUTOMATION_PROTECTED`; a schedule that names an undeclared
 flow fails with `AUTOMATION_TARGET_MISSING`, one whose flow or kind differs
-from the applied row with `AUTOMATION_CONFLICT`, and a timezone the host
-cannot pin with `AUTOMATION_TIMEZONE`.
+from the applied row with `AUTOMATION_CONFLICT`, a timezone the host
+cannot pin with `AUTOMATION_TIMEZONE`, a cron the engine cannot evaluate
+with `AUTOMATION_CRON`, and a `start` after the pinned period with
+`AUTOMATION_START`.
 
 A retired flow keeps its revision and values. Its unfinished runs continue
 on their own revision under its `max-active-runs` and `on-limit`; nothing is

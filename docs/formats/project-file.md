@@ -392,8 +392,12 @@ Rules:
   retire it (remove it, apply) and declare a new name instead.
 - Exactly one of `cron` and `every`. `cron` has five numeric fields with
   `*`, `,`, `-` and `/` (day of week 0-7, both 0 and 7 Sunday); names and
-  `@` macros are refused with `AUTOMATION_CRON`. `every` is at least `60s`
-  and takes no `timezone`.
+  `@` macros are refused with `AUTOMATION_CRON`, which names the field. The
+  expression is checked by the engine's own parser, the one the workers
+  evaluate it with, so a day that never occurs (`0 0 30 2 *`) is refused
+  too. `every` is at least `60s` and takes no `timezone`.
+- `start` must lie inside the pinned period (below); a later one is refused
+  with `AUTOMATION_START`.
 - `catchup` is `latest`, `all` or `none`, or a mapping
   `{mode, order, on-failure, batch}`. `order` and `batch` need mode `all`;
   `on-failure` needs order `sequential`.
@@ -421,10 +425,16 @@ flow the plan retires lists the schedules that target it. A schedule owned
 by another project is refused with `RESOURCE_OWNED_ELSEWHERE` unless the
 plan is made with `--take-ownership` (`adopt`); its position is kept.
 
-`rflow schedules list --target T` and `rflow schedules show --target T NAME`
-read the applied schedules: state, position, next due time, recent requests
-and evaluations. An unapplied change to a schedule makes `rflow run --target
-T` refuse with `PROJECT_NOT_APPLIED`, as for flows.
+`rflow project show --next N` lists each schedule's next ticks in UTC and
+its timezone, marking a tick in a gap or a fold. `rflow schedules list
+--target T` and `rflow schedules show --target T NAME` read the applied
+schedules: state, position, next due time and next ticks, recent requests
+and evaluations. `rflow schedules pause`, `resume` and `skip` are the
+operator's actions; with `paused` set in the file, an operator's pause or
+resume is shown as `drifted` by the next plan and restored by its apply.
+An unapplied change to a schedule makes `rflow run --target T` refuse with
+`PROJECT_NOT_APPLIED`, as for flows. See
+[Run flows on a schedule](../runbooks/schedules.md).
 
 ## Triggers
 

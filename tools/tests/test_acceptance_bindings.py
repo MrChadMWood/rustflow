@@ -102,16 +102,22 @@ class PublicScheduleBinding(unittest.TestCase):
         target = ROOT / 'crates/flow-cli/tests/schedule_operator.rs'
         source = target.read_text()
         manual = 'wheel_installed_public_manual_schedule_handoff'
-        timer = 'wheel_installed_schedule_timer_restart'
         installed_flow = 'RF_M405_INSTALLED_FLOW="${FLOW:?set FLOW to the exact wheel-installed console script}" '
         mapped_ordered_load = (
             'unshare --user --map-root-user --map-auto --mount --propagation private '
             '--pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles '
             '"$fixture" "$installed_merge"'
         )
+        # R32-S16 is the installed engine_schedules journey (AU-04).
+        with self.subTest(acceptance_id='R32-S16'):
+            journey = 'TMPDIR=/tmp/opencode python3 -B tests/installed/engine_schedules.py "$wheel"'
+            self.assertEqual(
+                registered['R32-S16']['command'],
+                f'{journey} && {journey} --postgres --image postgres:16.4',
+            )
+            self.assertTrue((ROOT / 'tests/installed/engine_schedules.py').is_file())
         for acceptance_id, case, setup, jobs in (
             ('R32-E', manual, installed_flow, 2),
-            ('R32-S16', timer, installed_flow, 1),
         ):
             with self.subTest(acceptance_id=acceptance_id):
                 binding = registered[acceptance_id]
@@ -199,22 +205,6 @@ class PublicScheduleBinding(unittest.TestCase):
                     )
                     for journey in ('automation_independent_hosts', 'daily_backfill_large_resume'):
                         self.assertTrue((ROOT / 'tests/installed' / f'{journey}.py').is_file())
-                if acceptance_id == 'R32-S16':
-                    catchup = 'wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds'
-                    missed_policy = 'wheel_installed_missed_tick_policy_across_fall_fold'
-                    lost_reply = 'wheel_installed_timer_launches_original_daily_root_once'
-                    catchup_source = target.with_suffix('') / 'ordinary_catchup.rs'
-                    self.assertRegex(catchup_source.read_text(), rf'#\[ignore = "[^"]+"\]\s+fn {catchup}\(\)')
-                    self.assertRegex(catchup_source.read_text(), rf'#\[ignore = "[^"]+"\]\s+fn {missed_policy}\(\)')
-                    self.assertRegex(source, rf'#\[ignore = "[^"]+"\]\s+fn {lost_reply}\(\)')
-                    expected += (
-                        ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 1 '
-                        f'-p flow-cli --test schedule_operator {lost_reply} -- --ignored --exact'
-                        ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 1 '
-                        f'-p flow-cli --test schedule_operator ordinary_catchup::{catchup} -- --ignored --exact'
-                        ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 1 '
-                        f'-p flow-cli --test schedule_operator ordinary_catchup::{missed_policy} -- --ignored --exact'
-                    )
                 self.assertEqual(binding['command'], expected)
                 self.assertIn('verified exact-source Linux release wheel', binding['inputs'])
 

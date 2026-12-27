@@ -11,7 +11,7 @@
 //! row's `changed_at_ms`.
 
 use super::admit::{self, Member, OnFailure, Order, Policy, Stop};
-use crate::project::{canonical, duration_ms, stored_values};
+use crate::project::{canonical, duration_ms, refusal, stored_values};
 use crate::*;
 use flow_core::tick::{self, CivilRule, Cron, Offsets, Schedule, Spec, Tick, TickError};
 use serde_json::{Value as Json, json};
@@ -520,4 +520,245 @@ pub(crate) fn evaluate<T: Tx>(
         Some((explanation, count)),
         requested,
     ))
+}
+
+/// A tick for display: the instant in UTC, its key, the civil time and
+/// offset in the schedule's timezone, and the civil rule; for a tick in a
+/// gap also the civil time the schedule named, which does not exist.
+pub fn tick_json(tick: &Tick) -> Json {
+    let mut out = json!({
+        "at": tick::rfc3339(tick.at_s),
+        "key": tick::key(tick.at_s),
+        "rule": tick.rule.as_str(),
+    });
+    if let Some(offset) = tick.offset_s {
+        let sign = if offset < 0 { '-' } else { '+' };
+        let minutes = offset.unsigned_abs() / 60;
+        out["local"] = json!(format!(
+            "{}{sign}{:02}:{:02}",
+            tick::civil_label(tick.at_s + i64::from(offset)),
+            minutes / 60,
+            minutes % 60
+        ));
+        out["offset_s"] = json!(offset);
+    }
+    if tick.rule == CivilRule::Gap
+        && let Some(named) = tick.local_s
+    {
+        out["named"] = json!(tick::civil_label(named));
+    }
+    out
+}
+
+/// The first `count` ticks of `schedule` strictly after UTC millisecond
+/// `after_ms`; fewer when the expression never matches again or the
+/// pinned calendar ends (`Err` only when not even the first is
+/// computable).
+pub fn next_ticks(
+    schedule: &Schedule,
+    after_ms: i64,
+    count: u32,
+) -> std::result::Result<Vec<Tick>, TickError> {
+    let mut out = Vec::new();
+    let mut after = after_ms.div_euclid(1000);
+    while out.len() < count as usize {
+        match schedule.next_after(after) {
+            Ok(Some(tick)) => {
+                after = tick.at_s;
+                out.push(tick);
+            }
+            Ok(None) => break,
+            Err(error) if out.is_empty() => return Err(error),
+            Err(_) => break,
+        }
+    }
+    Ok(out)
+}
+
+/// The most ticks [`upcoming`], `rflow schedules show --next` and `rflow
+/// project show --next` list.
+pub const MAX_NEXT_TICKS: u32 = 100;
+
+/// The longest operator reason of a skipped tick, in bytes.
+pub const MAX_SKIP_REASON: usize = 1024;
+
+/// `at` is not a tick of the schedule (or cannot be computed).
+pub const SCHEDULE_NOT_A_TICK: &str = "SCHEDULE_NOT_A_TICK";
+/// The tick's run was already dispatched: skipping it would not stop it.
+pub const SCHEDULE_TICK_DISPATCHED: &str = "SCHEDULE_TICK_DISPATCHED";
+/// The tick's request is pending dispatch.
+pub const SCHEDULE_TICK_REQUESTED: &str = "SCHEDULE_TICK_REQUESTED";
+/// The tick was evaluated without a run (coalesced, missed or skipped for
+/// another reason), or the cursor is past it: it never runs.
+pub const SCHEDULE_TICK_PASSED: &str = "SCHEDULE_TICK_PASSED";
+
+/// What [`Engine::skip_tick`] recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedTick {
+    pub request: AutomationRequestRow,
+    /// The tick was already skipped by an operator: nothing was written.
+    pub replayed: bool,
+}
+
+impl<S: Store> Engine<S> {
+    /// Record tick `at_s` (Unix seconds) of schedule `name` as skipped by an
+    /// operator before it is evaluated: its request row, state `skipped`,
+    /// reason `operator`, with `reason` in its context under `skip`. The
+    /// evaluator keeps a row it finds (`recorded`), so the tick never runs.
+    /// `None` when there is no schedule of that name.
+    ///
+    /// Refused: an ended schedule ([`super::operator::AUTOMATION_ENDED`]);
+    /// an instant that is not one of its ticks ([`SCHEDULE_NOT_A_TICK`]); a
+    /// tick whose run was dispatched ([`SCHEDULE_TICK_DISPATCHED`]: cancel
+    /// the run instead), whose request is pending
+    /// ([`SCHEDULE_TICK_REQUESTED`]), or that was evaluated without a run
+    /// ([`SCHEDULE_TICK_PASSED`]). Skipping an operator-skipped tick again
+    /// replays.
+    pub fn skip_tick(
+        &mut self,
+        name: &str,
+        at_s: i64,
+        reason: &str,
+    ) -> Result<Option<SkippedTick>> {
+        require(
+            valid_key(name)
+                && !reason.trim().is_empty()
+                && reason.len() <= MAX_SKIP_REASON
+                && !reason.chars().any(char::is_control),
+        )?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (deployment, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &deployment)?;
+        let Some(row) = tx
+            .load_automation(name)?
+            .filter(|row| row.kind == AutomationKind::Schedule)
+        else {
+            return Ok(None);
+        };
+        if row.state.ended() {
+            return Err(super::operator::ended(&row));
+        }
+        let at = tick::rfc3339(at_s);
+        let not_a_tick = |why: String| refusal(SCHEDULE_NOT_A_TICK, why);
+        let definition = definition(&row.document)
+            .map_err(|why| not_a_tick(format!("schedule {name} cannot be evaluated: {why}")))?;
+        let schedule = &definition.schedule;
+        let tick = match schedule.next_after(at_s - 1) {
+            Ok(Some(tick)) if tick.at_s == at_s => tick,
+            Ok(next) => {
+                return Err(not_a_tick(format!(
+                    "{at} is not a tick of schedule {name}; the next tick after it is {}",
+                    next.map_or_else(|| "none".to_owned(), |tick| tick::rfc3339(tick.at_s))
+                )));
+            }
+            Err(error) => return Err(not_a_tick(format!("{at}: {error}"))),
+        };
+        let key = tick::key(at_s);
+        if let Some(request) = tx.load_request(name, &key)? {
+            return match (request.state, request.reason) {
+                (RequestState::Skipped, Some(RequestReason::Operator)) => Ok(Some(SkippedTick {
+                    request,
+                    replayed: true,
+                })),
+                (RequestState::Dispatched, _) => Err(refusal(
+                    SCHEDULE_TICK_DISPATCHED,
+                    format!(
+                        "tick {at} of schedule {name} already dispatched run {}; cancel the run \
+                         instead",
+                        request.run.as_deref().unwrap_or_default()
+                    ),
+                )),
+                (RequestState::Pending, _) => Err(refusal(
+                    SCHEDULE_TICK_REQUESTED,
+                    format!(
+                        "tick {at} of schedule {name} is requested and about to be dispatched; \
+                         cancel its run once it exists, or pause the schedule"
+                    ),
+                )),
+                (RequestState::Skipped, reason) => Err(refusal(
+                    SCHEDULE_TICK_PASSED,
+                    format!(
+                        "tick {at} of schedule {name} is already skipped ({})",
+                        reason.map_or("unknown", RequestReason::as_str)
+                    ),
+                )),
+            };
+        }
+        let cursor_ms = evaluated_through_ms(&row);
+        if at_s * 1000 <= cursor_ms {
+            return Err(refusal(
+                SCHEDULE_TICK_PASSED,
+                format!(
+                    "schedule {name} is evaluated through {}, so tick {at} was already decided \
+                     (coalesced, missed or passed over) and never runs",
+                    tick::rfc3339(cursor_ms.div_euclid(1000))
+                ),
+            ));
+        }
+        let previous = schedule.before(at_s).ok().flatten();
+        let mut document: Json = serde_json::from_str(&context(name, &tick, previous.as_ref()))
+            .map_err(|_| StoreError::Corrupt("a tick context".to_owned()))?;
+        document["skip"] = json!({"by": "operator", "reason": reason, "at_ms": now_ms});
+        let context = crate::context_document(&document).map_err(|found| {
+            refusal(
+                found.code,
+                "the skip reason makes the tick's record too large",
+            )
+        })?;
+        let request = AutomationRequestRow {
+            automation: name.to_owned(),
+            key,
+            flow: row.flow.clone().unwrap_or_default(),
+            payload_digest: crate::context_digest(&context),
+            context,
+            evaluation: 0,
+            member: None,
+            created_at_ms: now_ms,
+            state: RequestState::Skipped,
+            reason: Some(RequestReason::Operator),
+            not_before_ms: at_s * 1000,
+            run: None,
+            revision: None,
+            dispatched_at_ms: None,
+            outcome: None,
+            finished_at_ms: None,
+        };
+        tx.apply(vec![Mutation::InsertRequest(request.clone())])?;
+        committed(tx)?;
+        Ok(Some(SkippedTick {
+            request,
+            replayed: false,
+        }))
+    }
+}
+
+/// The next `count` (at most [`MAX_NEXT_TICKS`]) ticks of schedule `row`
+/// after database time `now_ms`, from its stored definition (`rflow
+/// schedules show`).
+pub fn upcoming(
+    row: &AutomationRow,
+    now_ms: i64,
+    count: u32,
+) -> std::result::Result<Vec<Tick>, String> {
+    let definition = definition(&row.document)?;
+    next_ticks(&definition.schedule, now_ms, count.min(MAX_NEXT_TICKS))
+        .map_err(|error| error.to_string())
+}
+
+/// Where a schedule is evaluated through: its cursor, or when it has none
+/// the time it last changed.
+fn evaluated_through_ms(row: &AutomationRow) -> i64 {
+    row.cursor
+        .as_deref()
+        .and_then(|cursor| cursor.parse::<i64>().ok())
+        .unwrap_or(row.changed_at_ms)
+}
+
+/// Whether `request` is an operator skip of a tick the schedule has not yet
+/// evaluated: retention keeps it, or the tick would run after all.
+pub(crate) fn skip_ahead(row: &AutomationRow, request: &AutomationRequestRow) -> bool {
+    !row.state.ended()
+        && request.state == RequestState::Skipped
+        && request.reason == Some(RequestReason::Operator)
+        && tick::parse_key(&request.key).is_some_and(|at_s| at_s * 1000 > evaluated_through_ms(row))
 }

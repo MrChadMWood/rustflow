@@ -110,6 +110,13 @@ fn refused(code: &str, message: impl std::fmt::Display) -> Error {
     Error::Engine(format!("{code}: {message}"))
 }
 
+fn schedule_not_found(name: &str) -> Error {
+    refused(
+        "SCHEDULE_NOT_FOUND",
+        format!("no schedule {name} in this deployment"),
+    )
+}
+
 fn private_file(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
     if !path.is_absolute() {
         return Err(refused(
@@ -170,6 +177,10 @@ impl Profile {
                     })?;
                 Ok(dir.join(format!("{name}.json")))
             }
+            (None, None) => Err(refused(
+                "DEPLOYMENT_REQUIRED",
+                "name the deployment with one of --target T, --backend NAME and --profile FILE",
+            )),
             _ => Err(Error::Usage),
         }
     }
@@ -586,6 +597,10 @@ struct Options {
     cursor: Option<Value>,
     clear: bool,
     evaluation: Option<i64>,
+    /// `schedules skip --at`: the tick, Unix seconds.
+    at: Option<i64>,
+    /// `schedules show --next N`: how many next ticks to list.
+    next: Option<u32>,
     positional: Option<String>,
     task: Option<String>,
     owner: Option<String>,
@@ -907,6 +922,31 @@ fn parse(
             }
             "--after" => options.after = Some(key(value)?),
             "--catch-up" => options.trigger_catch_up = Some(value),
+            // `schedules skip --at`: a tick, `YYYY-MM-DDTHH:MM:SSZ` or its
+            // request key `YYYYMMDDTHHMMSSZ`.
+            "--at" => {
+                options.at = Some(
+                    flow_core::tick::parse_rfc3339(&value)
+                        .or_else(|| flow_core::tick::parse_key(&value))
+                        .ok_or_else(|| {
+                            refused(
+                                "SCHEDULE_NOT_A_TICK",
+                                format!(
+                                    "--at {value:?} is not a UTC instant YYYY-MM-DDTHH:MM:SSZ \
+                                     or a tick key YYYYMMDDTHHMMSSZ"
+                                ),
+                            )
+                        })?,
+                );
+            }
+            "--next" => {
+                options.next = Some(
+                    u32::try_from(number(value)?)
+                        .ok()
+                        .filter(|n| *n <= flow_engine::automation::schedule::MAX_NEXT_TICKS)
+                        .ok_or(Error::Usage)?,
+                );
+            }
             "--limit" => {
                 options.limit = Some(
                     u32::try_from(number(value)?)
@@ -1230,15 +1270,19 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                     Ok(0)
                 }
                 Some("show") => {
-                    let mut options =
-                        parse(args, &with_flags(&["--json", "--after", "--limit"]), true)?;
+                    let mut options = parse(
+                        args,
+                        &with_flags(&["--json", "--after", "--limit", "--next"]),
+                        true,
+                    )?;
                     let name = options.positional.take().ok_or(Error::Usage)?;
                     let (after, limit) = (options.after.take(), options.limit.take());
+                    let next = options.next.take().unwrap_or(5);
                     let profile = options.profile()?;
                     let policy = fill::name(&name);
                     let (view, backfill) = with_profile!(profile, |engine| {
                         let view = engine
-                            .show_automation(&name, after.as_deref(), limit.unwrap_or(20))
+                            .show_schedule(&name, after.as_deref(), limit.unwrap_or(20), next)
                             .map_err(project_error)?;
                         // Its automatic backfill policy (AU-10), if any.
                         let backfill = engine
@@ -1257,10 +1301,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                     };
                     let Some(view) = view.filter(|view| view.row.kind == AutomationKind::Schedule)
                     else {
-                        return Err(refused(
-                            "SCHEDULE_NOT_FOUND",
-                            format!("no schedule {name} in this deployment"),
-                        ));
+                        return Err(schedule_not_found(&name));
                     };
                     let mut response = project::automation_view_json(&view);
                     response["deployment"] = profile.describe();
@@ -1290,6 +1331,52 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                         })
                     });
                     write_response(&response)?;
+                    Ok(0)
+                }
+                Some(verb @ ("pause" | "resume")) => {
+                    let mut options = parse(args, &with_flags(&["--json"]), true)?;
+                    let name = options.positional.take().ok_or(Error::Usage)?;
+                    let profile = options.profile()?;
+                    let operated = with_profile!(profile, |engine| (if verb == "pause" {
+                        engine.pause_automation(AutomationKind::Schedule, &name)
+                    } else {
+                        engine.resume_automation(AutomationKind::Schedule, &name)
+                    })
+                    .map_err(project_error))?
+                    .ok_or_else(|| schedule_not_found(&name))?;
+                    write_response(&json!({
+                        "version": 1,
+                        "deployment": profile.describe(),
+                        "schedule": project::automation_json(&operated.row),
+                        "changed": operated.changed,
+                    }))?;
+                    Ok(0)
+                }
+                Some("skip") => {
+                    let mut options =
+                        parse(args, &with_flags(&["--json", "--at", "--reason"]), true)?;
+                    let name = options.positional.take().ok_or(Error::Usage)?;
+                    let at = options.at.take().ok_or_else(|| {
+                        refused("SCHEDULE_SKIP", "name the tick to skip with --at INSTANT")
+                    })?;
+                    let reason = options.reason.take().ok_or_else(|| {
+                        refused(
+                            "SCHEDULE_SKIP",
+                            "say why the tick is skipped with --reason TEXT",
+                        )
+                    })?;
+                    let profile = options.profile()?;
+                    let skipped = with_profile!(profile, |engine| engine
+                        .skip_tick(&name, at, &reason)
+                        .map_err(project_error))?
+                    .ok_or_else(|| schedule_not_found(&name))?;
+                    write_response(&json!({
+                        "version": 1,
+                        "deployment": profile.describe(),
+                        "schedule": name,
+                        "request": project::request_json(&skipped.request),
+                        "replayed": skipped.replayed,
+                    }))?;
                     Ok(0)
                 }
                 _ => Err(Error::Usage),

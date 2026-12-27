@@ -801,10 +801,11 @@ catalog's removable list) and writes nothing.
 ## PC-11 schedules as project resources (AU-04)
 
 Design: `evidence/development/r32-automation-design/REPORT.md` sections 6,
-7 and 9. AU-04's first half makes `schedules.NAME` a project resource in
-store format 216 (no format change): `rflow project plan` and `apply`
-create, update, retire, reactivate and adopt `automation` rows of kind
-`schedule`, and `rflow schedules list` and `show` read them. Evaluating
+7 and 9. AU-04 makes `schedules.NAME` a project resource in store format
+216 (no format change): `rflow project plan` and `apply` create, update,
+retire, reactivate and adopt `automation` rows of kind `schedule`, `rflow
+schedules list` and `show` read them, and `pause`, `resume` and `skip` are
+the operator's actions on them (Operations, below). Evaluating
 the rows (ticks, requests, dispatch) is AU-02's (Schedule ticks and
 dispatch, above). The fields, defaults and rules are in
 [the project-file reference](../formats/project-file.md#schedules).
@@ -812,7 +813,11 @@ dispatch, above). The fields, defaults and rules are in
 Desired state. `rflow._project` resolves each schedule's fields with
 origin and source (`SCHEDULE_FIELDS`) and validates them: `flow` names a
 discovered flow (`AUTOMATION_TARGET_MISSING`), exactly one of five-field
-numeric `cron` (`AUTOMATION_CRON`) and `every` (at least 60 s, no
+numeric `cron` (`AUTOMATION_CRON`: the SDK only pre-checks five fields of
+digits, `*`, `,`, `-` and `/` so a typo names its line, then confirms every
+expression with the engine's parser `flow_core::tick::Cron`, the one the
+evaluator uses, through the offline `flow-local schedule-check`; the plan
+parses it again) and `every` (at least 60 s, no
 `timezone`), `catchup` as a mode or `{mode, order, on-failure, batch}`, and
 an IANA `timezone` name (`AUTOMATION_TIMEZONE`). Conditions are
 `triggers:` (AU-06); automatic backfill is a flow's
@@ -842,7 +847,8 @@ of the same zone and horizon, else the plan is refused with
 | --- | --- | --- |
 | none | declared | `create` |
 | live, same values and managed state | declared | none |
-| live, values differ, or `paused` set and the state differs | declared | `update` |
+| live, values differ | declared | `update` |
+| live, same values, `paused` set and an operator left the state different | declared | `drifted` with `drift: {state: {before, after}}`; apply restores the project's state |
 | owned by another project or `direct` | declared | refused `RESOURCE_OWNED_ELSEWHERE`; `adopt` with `--take-ownership` |
 | `retired`, `completed` or `cancelled` | declared | `reactivate` |
 | live | missing, `on-missing: retire` | `retire` with `open_requests`; refused `AUTOMATION_PROTECTED` when `protect: true` |
@@ -884,11 +890,46 @@ requests, open request count and recent evaluations
 schedule action like a flow's (PC-15), and `--apply` applies schedule
 creates and updates but refuses a schedule `retire`.
 
-Not yet (AU-04's second half): `pause`, `resume` and `skip` verbs, next
-ticks in `rflow project show`, the cron parser shared with AU-02's
-evaluator (the SDK validates cron itself), the schedules runbook and the
-S16 installed journey (missed ticks across a DST change and downtime,
-which needs AU-02).
+A `drifted` schedule is not a pending action for PC-15: `rflow run
+--target` runs with an operator's pause in place, as with a drifted
+policy. A `start` at or after the end of the pinned calendar is refused at
+plan with `AUTOMATION_START` rather than stretching the horizon: no tick of
+it could be computed, and a longer pin would grow every stored document. A
+start within about ten years of the plan always fits.
+
+### Operations (AU-04)
+
+Operator actions, `flow_engine::automation::operator` (pause, resume) and
+`automation::schedule` (skip), each one write transaction at the database
+clock that checks the row's revision and evaluation, so it never races an
+evaluator:
+
+| Command | Effect | Refused |
+| --- | --- | --- |
+| `rflow schedules pause NAME` | `paused`, no due time, `paused_at_ms` now; cursor and revision kept; pending requests still dispatch | `AUTOMATION_ENDED` (retired, completed, cancelled) |
+| `rflow schedules resume NAME` | `active`, due now; the next evaluation catches up from the cursor under the schedule's `catchup` | as pause |
+| `rflow schedules skip NAME --at INSTANT --reason TEXT` | a request row for `tick::key(at)`: `skipped`, reason `operator`, evaluation 0, the tick's context with `skip: {by, reason, at_ms}`; the evaluator finds it and keeps it (`recorded` in its explanation), so the tick never runs | `SCHEDULE_NOT_A_TICK` (names the next tick), `SCHEDULE_TICK_DISPATCHED` (names the run: cancel it instead), `SCHEDULE_TICK_REQUESTED` (pending), `SCHEDULE_TICK_PASSED` (already skipped for another reason, or at or behind the cursor: coalesced, missed or passed over) |
+
+Pausing a paused schedule, resuming an active one or skipping an
+operator-skipped tick again writes nothing (`changed: false`, `replayed:
+true`). `--at` is `YYYY-MM-DDTHH:MM:SSZ` or the tick key; `--reason` is
+1 to 1024 bytes without control characters. An unknown name is
+`SCHEDULE_NOT_FOUND`, and a schedules or retention command without
+`--target`, `--backend` or `--profile` is `DEPLOYMENT_REQUIRED`.
+
+Display. `rflow schedules show NAME --next N` (default 5, at most 100)
+adds `next_ticks` after the later of now and the cursor from the stored
+definition, each `{at, key, rule, local, offset_s}` with `named` (the
+civil time that does not exist) for `civil_gap` and `skipped` when an
+operator skipped it ahead; `skipped_ahead` (requests after the cursor);
+and `recent_requests` (the requests the latest evaluations decided or
+recorded, newest first). `rflow project show --next N` (default 3) lists
+each schedule's next ticks offline, from the host's zone data pinned as
+the plan pins it (`flow-local schedule-ticks`, `project::preview`), in UTC
+and the schedule's timezone with gap and fold marks; JSON adds
+`next_ticks`.
+
+The schedules runbook is [`docs/runbooks/schedules.md`](../runbooks/schedules.md).
 
 ## PC-11 triggers: conditions over runs and assets (AU-06)
 
@@ -1021,7 +1062,8 @@ the history export (`local_preview/history_export.rs`).
   as reprocess sources, a schedule's request whose tick its live automatic
   backfill policy (`SCHEDULE.fill`, AU-10) has not yet considered
   (`fill_pending`: a tick without a request is a gap to it), and whatever a kind rule keeps
-  (`kind_keeps`, AU-05..07 extension point). An ended automation's requests,
+  (`kind_keeps`, AU-05..07 extension point; for a schedule, an operator
+  skip of a tick it has not yet evaluated, `kind_rule`). An ended automation's requests,
   members and row go once its runs are gone. It never attempts a delete the
   schema guards refuse. `rflow retention explain-automation NAME` lists
   each request as kept (with its reason) or due. Once a schedule's request
@@ -1410,6 +1452,11 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC11-8 one run per tick | Engine conformance on the memory, SQLite and PostgreSQL stores: two evaluators and two dispatchers on one due tick write one request and one run `SCHEDULE:KEY` with the tick's context; the run's outcome is recorded on its request; a pass with nothing due writes nothing, and a cursor ahead of the clock recomputes no tick |
 | PC11-9 crash and lost commits | Engine conformance on every store, and the memory interleavings of two evaluators, a dispatcher and one that dies after creating its run: a lost evaluation commit is recomputed from the same cursor, a lost acknowledgement leaves its requests, requests committed before dispatch stops are dispatched by a later pass on another handle, and a run created before its request is marked (or whose commit or acknowledgement is lost) is found by its stable id; no tick is lost and none has two runs |
 | PC11-10 catch-up, deadline and backlog | Engine conformance on every store: after downtime `latest` runs the latest tick once and coalesces the rest, `all` pages ticks oldest first within `catchup.batch` and `max-backlog` and resumes as runs finish, `none` runs no missed tick and the next one on time; `start-deadline` skips a late `latest` tick as `missed_deadline` and runs only the `all` ticks within it; a daily `cron` over a pinned calendar fires once per civil day across a gap (`civil_gap`) and a fold (`civil_fold`), a tick beyond the calendar is `failed`, and a schedule applied through project plan and apply is evaluated from its stored pinned calendar |
+| PC11-12 pause and resume | Engine conformance on every store: `pause` leaves a schedule `paused` with no due time and its cursor, writes nothing when repeated, and no evaluation runs while paused, but its pending request still dispatches; `resume` makes it due now and the missed ticks follow `catchup` from the cursor; both are refused with `AUTOMATION_ENDED` on a retired schedule |
+| PC11-13 operator skip | Engine conformance on every store and the installed `engine_schedules` journey: `rflow schedules skip NAME --at INSTANT --reason TEXT` writes a `skipped` request with reason `operator` and the reason in its context, a repeat replays, the evaluator keeps it as `recorded` and the tick never becomes a run; a non-tick is `SCHEDULE_NOT_A_TICK`, a dispatched tick `SCHEDULE_TICK_DISPATCHED` naming the run, a pending one `SCHEDULE_TICK_REQUESTED`, and a coalesced tick or one behind the cursor `SCHEDULE_TICK_PASSED` |
+| PC11-14 drift of a managed pause | With `paused` set in the project, an operator pause or resume plans `drifted` with the state's `before` and `after`, does not block `rflow run --target`, and the apply restores the project's state; with `paused` unset it is not drift |
+| PC11-15 next ticks | `rflow schedules show --next N` and `rflow project show --next N` list the next ticks in UTC and the schedule's timezone; a daily 02:30 across a spring change is `civil_gap` at the gap's end with the named civil time, across an autumn change `civil_fold` at the first occurrence, and a tick skipped ahead is marked |
+| PC11-16 shared cron parser and start horizon | A cron the SDK pre-check passes but the engine refuses (`0 0 30 2 *`) fails `rflow project show` with `AUTOMATION_CRON` and its line, and the plan refuses an invalid cron naming the schedule and field; a `start` at or after the pinned calendar's end is refused with `AUTOMATION_START` |
 | PC11-11 dispatch refusals | Engine conformance on every store: at the run limit with `on-limit: skip` a `latest` tick is `skipped: run_limit` and an `all` tick stays pending and runs once the limit frees; a run of the tick's id with other content is `run_conflict`; a retired flow is `flow_retired`, and its schedule passes later ticks over as `target_retired`, recorded once; the worker pass runs only on workers holding `automation` |
 | AU06-1 one run per upstream run | Engine conformance on the memory, SQLite and PostgreSQL stores: a trigger `{run: A, is: succeeded}` applied through project plan and apply requests B once per succeeded run of A created after the apply, none for a failed one; two evaluators and two dispatchers write one request and one run `NAME:KEY` with the upstream context; a 128-byte upstream run id is keyed by its 64-character digest; a lost evaluation commit or acknowledgement requests nothing twice |
 | AU06-2 reasons and suppression | Engine conformance on every store: an unregistered watched flow and a partitioned asset are `unknown` (`flow_not_registered`, `partitioned`), no finished run and no materialization are `false` with their reasons in the stored tree, nothing is requested, and re-evaluating an unchanged state stores no second evaluation; an asset update requests once per version across two evaluators of the same cut, a newer update while that run is outstanding is `suppressed: in_flight`, and an update by the trigger's own run is absorbed |

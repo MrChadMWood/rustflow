@@ -758,6 +758,12 @@ _JOURNEY_GROUPS = (
             # taking one action.
             journey("engine_recovery_evaluator"),
             postgres("engine_recovery_evaluator"),
+            # Missed schedule ticks (S16) on SQLite and socket-only
+            # PostgreSQL: catch-up latest, all and none, start-deadline,
+            # max-backlog paging, the civil gap and fold, and `rflow
+            # schedules pause`, `resume`, `skip` and `show --next`.
+            journey("engine_schedules"),
+            postgres("engine_schedules"),
             # Run retention applied by a project on SQLite and socket-only
             # PostgreSQL: keep-last, guards, interrupted removal, tombstones,
             # RUN_EXPIRED and the schema's guarded deletes.

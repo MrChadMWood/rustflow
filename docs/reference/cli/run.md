@@ -45,11 +45,14 @@ options:
                         reads with rflow.local.run_context(); exit 3 with
                         RUN_LIMIT_REACHED when its max-active-runs with on-
                         limit skip refuses it), then work on every unfinished
-                        run and do due maintenance within the worker options
-                        --role, --max-wall and --max-items, and exit;
-                        maintenance that deletes runs only where the target's
-                        auto-maintenance is on (off for SQLite; see `rflow
-                        deploy --help` and `rflow maintenance run`)
+                        run, evaluate the target's due schedules and run the
+                        ticks they request (the automation role; without FLOW
+                        it starts no run of its own), and do due maintenance
+                        within the worker options --role, --max-wall and
+                        --max-items, and exit; maintenance that deletes runs
+                        only where the target's auto-maintenance is on (off
+                        for SQLite; see `rflow deploy --help` and `rflow
+                        maintenance run`)
   --new-run             start a new run even when an unfinished run of this
                         plan exists (without it, run continues that run and
                         starts one only when there is none)

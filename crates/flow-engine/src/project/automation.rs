@@ -46,7 +46,9 @@
 //! leaves the code.
 
 use super::*;
+use crate::automation::schedule;
 use crate::automation::{condition, fill};
+use flow_core::tick::{self, Cron};
 use flow_model::Limits;
 use flow_model::calendar::PinnedCalendar;
 
@@ -60,6 +62,10 @@ pub const AUTOMATION_PROTECTED: &str = "AUTOMATION_PROTECTED";
 /// An automation's name is taken by an automation of another kind, or its
 /// target flow would change (`automation.flow` never changes).
 pub const AUTOMATION_CONFLICT: &str = "AUTOMATION_CONFLICT";
+/// A cron expression the engine's parser (`flow_core::tick::Cron`) refuses.
+pub const AUTOMATION_CRON: &str = "AUTOMATION_CRON";
+/// A schedule's `start` at or after the end of its pinned calendar.
+pub const AUTOMATION_START: &str = "AUTOMATION_START";
 
 /// The kinds a project declares. Backfills are operator commands.
 const PROJECT_KINDS: &[AutomationKind] = &[
@@ -362,6 +368,9 @@ pub(super) fn plan<T: Tx>(
         }
         // AU-11 recovery evaluators: end
         let values = sorted(values, &format!("{kind} {}", automation.name))?;
+        if automation.kind == AutomationKind::Schedule {
+            checked(&automation.name, &values)?;
+        }
         if value(&values, "flow") != Some(&json!(automation.flow)) {
             return Err(refusal(
                 "PROJECT_INVALID",
@@ -408,8 +417,18 @@ pub(super) fn plan<T: Tx>(
                         AutomationState::Active
                     }
                 });
-                if want.is_some_and(|want| want != row.state) && entry.forced.is_none() {
-                    entry.forced = Some("update");
+                // The project sets `paused` and an operator's pause or resume
+                // disagrees with it: drift (PC-12), shown with the state it
+                // restores. A changed value is an `update` anyway.
+                if let Some(want) = want.filter(|want| *want != row.state)
+                    && entry.forced.is_none()
+                    && entry.action() == "none"
+                {
+                    entry.forced = Some("drifted");
+                    entry.extra.insert(
+                        "drift".into(),
+                        json!({"state": {"before": row.state.as_str(), "after": want.as_str()}}),
+                    );
                 }
             }
         }
@@ -471,6 +490,90 @@ pub(super) fn plan<T: Tx>(
         }
     }
     Ok(())
+}
+
+/// Check a schedule's effective values, its `calendar` included, as the
+/// evaluator will read them: the cron expression with the engine's parser
+/// ([`AUTOMATION_CRON`]), a `start` within the pinned calendar
+/// ([`AUTOMATION_START`]: the horizon reaches at least ten years ahead and
+/// back to an earlier `start`, so a later one is refused rather than
+/// pinned) and the whole definition.
+pub fn checked(name: &str, values: &[Value]) -> Result<schedule::Definition> {
+    if let Some(cron) = value(values, "cron").and_then(Json::as_str) {
+        Cron::parse(cron).map_err(|why| {
+            refusal(
+                AUTOMATION_CRON,
+                format!("schedule {name}: cron {cron:?}: {why}"),
+            )
+        })?;
+    }
+    if let Some(start) = value(values, "start").and_then(Json::as_str) {
+        let at_ms = start_ms(start).ok_or_else(|| {
+            refusal(
+                "PROJECT_INVALID",
+                format!("schedule {name}: start {start:?} is not a UTC instant"),
+            )
+        })?;
+        let end_s = value(values, "calendar").and_then(|calendar| calendar["end_utc"].as_i64());
+        if let Some(end_s) = end_s
+            && at_ms >= end_s * 1000
+        {
+            return Err(refusal(
+                AUTOMATION_START,
+                format!(
+                    "schedule {name}: start {start} is at or after the end of its pinned \
+                     calendar ({}); give a start within about ten years from now",
+                    tick::rfc3339(end_s)
+                ),
+            ));
+        }
+    }
+    schedule::definition(&values_document(values))
+        .map_err(|why| refusal("PROJECT_INVALID", format!("schedule {name}: {why}")))
+}
+
+/// The next `count` ticks of a desired schedule after `after_ms`, or after
+/// its `start` when that is later, from the planning host's zone data
+/// pinned as `rflow project plan` pins it (`rflow project show`). The same
+/// refusals as a plan: [`AUTOMATION_TIMEZONE`], [`AUTOMATION_CRON`],
+/// [`AUTOMATION_START`].
+pub fn preview(
+    automation: &DesiredAutomation,
+    after_ms: i64,
+    count: u32,
+) -> Result<Vec<flow_core::tick::Tick>> {
+    let (calendar, source) = pin_calendar(&automation.calendar)?.ok_or_else(|| {
+        timezone_refusal(
+            &automation.calendar.zone,
+            "this host has no data for it (no TZif file under zoneinfo.TZPATH and no tzdata \
+             package)",
+        )
+    })?;
+    let mut values = automation.values.clone();
+    values.retain(|value| value.path != "calendar");
+    values.push(Value {
+        path: "calendar".to_owned(),
+        value: calendar,
+        origin: "derived".to_owned(),
+        source,
+    });
+    let values = sorted(values, &format!("schedule {}", automation.name))?;
+    let definition = checked(&automation.name, &values)?;
+    let after_ms = value(&values, "start")
+        .and_then(Json::as_str)
+        .and_then(start_ms)
+        .map_or(after_ms, |start| after_ms.max(start - 1));
+    schedule::next_ticks(
+        &definition.schedule,
+        after_ms,
+        count.min(schedule::MAX_NEXT_TICKS),
+    )
+    .map_err(|error| {
+        refusal(
+            AUTOMATION_START,
+            format!("schedule {}: {error}", automation.name),
+        )
+    })
 }
 
 /// The `start` of a schedule in Unix milliseconds (`YYYY-MM-DDTHH:MM:SSZ`).
@@ -608,7 +711,7 @@ pub(super) fn apply<T: Tx>(
             schedule(state_of(paused, AutomationState::Active), &mut row);
             Ok(vec![Mutation::InsertAutomation(row)])
         }
-        (verb @ ("update" | "adopt" | "reactivate" | "retire"), Some(stored)) => {
+        (verb @ ("update" | "adopt" | "drifted" | "reactivate" | "retire"), Some(stored)) => {
             if stored.kind != kind {
                 return Err(stale());
             }
