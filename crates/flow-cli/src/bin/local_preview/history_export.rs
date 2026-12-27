@@ -12,8 +12,8 @@
 //!
 //! The `automation_evaluations` dataset (AU-08): each automation's
 //! evaluation rows in chunks of [`EVALUATION_CHUNK`] by evaluation number,
-//! chunk `k` holding evaluations `k * EVALUATION_CHUNK + 1` through `(k +
-//! 1) * EVALUATION_CHUNK`. A chunk is written once full, so its bytes never
+//! chunk `k` holding evaluations `k * EVALUATION_CHUNK + 1` through
+//! `(k + 1) * EVALUATION_CHUNK`. A chunk is written once full, so its bytes never
 //! change (evaluation rows are append-only); a partial chunk waits. The
 //! store records no per-evaluation export, so while a history destination
 //! is declared `retention.automation` removes no evaluation, and every
