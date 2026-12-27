@@ -22,6 +22,7 @@ pub mod lineage;
 pub mod link;
 pub mod maintenance;
 pub mod observed;
+pub mod order;
 pub mod partition_domains;
 pub mod plan;
 pub mod project;
@@ -196,6 +197,9 @@ pub struct Explanation {
     /// Each guard's answer for the asking worker, in guard order.
     pub guards: Vec<(&'static str, Verdict)>,
     pub predecessors: Vec<(String, InvocationState)>,
+    /// Guard 9's evaluated gate tree at this cut: every node's value, each
+    /// leaf's reason and evidence. `None` for a task without a gate.
+    pub gate: Option<evidence::Node>,
 }
 
 impl Explanation {
@@ -675,8 +679,7 @@ impl<S: Store> Engine<S> {
                     placement: plan.placement_text(&task.task),
                     checkpoint: task.checkpoint.clone(),
                     assets: plan.assets_text(&task.task),
-                    // Guard 9's gate: none until OR-03 plans one.
-                    gate: "{}".to_owned(),
+                    gate: plan.gate_text(&task.task),
                 }));
                 mutations.extend(task.after.iter().map(|edge| {
                     Mutation::InsertEdge(EdgeRow {
@@ -759,6 +762,7 @@ impl<S: Store> Engine<S> {
                 ));
             }
             Self::load_inputs(&mut tx, &mut ctx)?;
+            Self::load_gate(&mut tx, &mut ctx)?;
             Self::load_scopes(&mut tx, &mut ctx)?;
             limits.fill(&mut tx, &mut ctx)?;
             // The accepted placement rows are read once, under the
@@ -775,7 +779,7 @@ impl<S: Store> Engine<S> {
             };
             let settings = generation::applied(&mut tx, &deployment, ctx.run.flow.as_deref())?;
             generation = Some(deployment);
-            match decide::decide_claim(&ctx, lease_ms, &settings)? {
+            match decide::decide_claim(&ctx, lease_ms, &settings, self.limits.gate_recheck_ms)? {
                 // Nothing written: a draining worker simply finds no work.
                 ClaimDecision::Refuse(Refusal::WorkerDraining) => return Ok(None),
                 // Not for this worker; the task stays ready for an eligible one.
@@ -801,6 +805,23 @@ impl<S: Store> Engine<S> {
                 ClaimDecision::Settle(mutations) => {
                     tx.apply(mutations)?;
                     wrote = true;
+                }
+                // A parked gate wait moves out of the way: it counts with
+                // the per-task skips, not toward `claim_scan`, so waiting
+                // candidates never fill the scan.
+                ClaimDecision::Park(_, mutations) => {
+                    tx.apply(mutations)?;
+                    wrote = true;
+                    if selector.only.is_some() {
+                        break;
+                    }
+                    skipped += 1;
+                    selector.after = Some(ClaimCursor {
+                        not_before_ms: ctx.invocation.not_before_ms,
+                        run: ctx.invocation.id.run,
+                        task: ctx.invocation.id.task,
+                    });
+                    continue;
                 }
                 // Candidates come in eligibility order: nothing later is due either.
                 ClaimDecision::Wait(Wait::NotBefore(_)) => break,
@@ -866,6 +887,24 @@ impl<S: Store> Engine<S> {
         let row = &ctx.invocation;
         if row.checkpoint.is_some() && row.epoch > 0 {
             ctx.checkpoint = tx.load_checkpoint(&row.id.run, &row.id.task, None)?;
+        }
+        Ok(())
+    }
+
+    /// Fill what guard 9 reads: for an invocation with a gate, the
+    /// standing of its asset subjects (one `load_gate` statement) and the
+    /// records its task subjects' accepted commits wrote.
+    fn load_gate(tx: &mut S::Tx<'_>, ctx: &mut ClaimContext) -> Result<()> {
+        let Some(gate) = order::stored(ctx)? else {
+            return Ok(());
+        };
+        let query = order::query(&gate);
+        if !query.assets.is_empty() {
+            ctx.gate.context = tx.load_gate(&query)?;
+        }
+        for commit in order::commits(&gate, ctx) {
+            let records = tx.load_asset_records(&commit)?;
+            ctx.gate.records.insert(commit, records);
         }
         Ok(())
     }
@@ -1425,11 +1464,17 @@ impl<S: Store> Engine<S> {
         })?;
         if let Some(ctx) = &mut ctx {
             Self::load_inputs(&mut tx, ctx)?;
+            Self::load_gate(&mut tx, ctx)?;
             Self::load_scopes(&mut tx, ctx)?;
             runs::ClaimLimits::default().fill(&mut tx, ctx)?;
             ctx.placement = Self::load_placement(&mut tx, ctx.worker.as_ref())?;
         }
+        let gate = match &ctx {
+            Some(ctx) => order::evaluate(ctx)?.map(|(_, node)| node),
+            None => None,
+        };
         Ok(ctx.map(|ctx| Explanation {
+            gate,
             guards: decide::verdicts(&ctx),
             predecessors: ctx
                 .predecessors

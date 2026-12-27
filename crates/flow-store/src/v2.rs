@@ -866,6 +866,7 @@ impl Tx for SqliteTx<'_> {
             placement: PlacementContext::default(),
             checkpoint: None,
             run_limit: None,
+            gate: Default::default(),
         }))
     }
 

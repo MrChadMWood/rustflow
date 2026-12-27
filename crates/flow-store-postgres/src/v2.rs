@@ -1447,6 +1447,7 @@ impl Tx for PostgresTx<'_> {
             placement: PlacementContext::default(),
             checkpoint: None,
             run_limit: None,
+            gate: Default::default(),
         }))
     }
 

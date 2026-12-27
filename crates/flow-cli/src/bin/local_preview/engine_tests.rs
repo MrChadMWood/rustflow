@@ -256,6 +256,41 @@ fn lowering_maps_edges_rules_retry_and_deadline_and_the_engine_admits_it() {
     );
 }
 
+/// A task's canonical gate (`rflow._order.gate`) lowers to the engine
+/// plan's `requires`, which guard 9 reads; admission still refuses a gated
+/// plan with `ORDER_NOT_ADMITTED`, so only the lowering is exercised here.
+#[test]
+fn a_wire_gate_lowers_to_the_gate_guard_9_reads() {
+    let gate = json!({"all": [
+        {"task": "a", "is": "materialized", "otherwise": "skip"},
+        {"not": {"asset": "sales:fx", "is": "checked", "otherwise": "wait"}},
+    ]});
+    let raw = frame(&[
+        r#"{"name":"a","inputs":{}}"#,
+        &format!(r#"{{"name":"b","inputs":{{}},"after":["a"],"gate":{gate}}}"#),
+    ]);
+    let lowered = lower(&parse(&raw), None).unwrap();
+    assert_eq!(
+        lowered.plan.requires,
+        BTreeMap::from([("b".to_owned(), gate.clone())])
+    );
+    assert_eq!(
+        lowered.plan.gate_text("b"),
+        serde_json::to_string(&json!({"requires": gate})).unwrap()
+    );
+    assert_eq!(lowered.plan.gate_text("a"), "{}");
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    engine.submit(&lowered.plan, &lowered.request).unwrap();
+    // An ungated plan keeps its revision: `requires` is absent when empty.
+    let plain = lower(&parse(&frame(&[r#"{"name":"a","inputs":{}}"#])), None).unwrap();
+    assert!(plain.plan.requires.is_empty());
+    assert!(
+        !String::from_utf8(plain.plan.document())
+            .unwrap()
+            .contains("requires")
+    );
+}
+
 /// A worker loop stand-in: claims serially and runs a fixed program. A task
 /// named `fail*` fails, `flaky*` asks for one retry; every other task returns
 /// 1 + the sum of its integer inputs + 100 for each input it received as None.

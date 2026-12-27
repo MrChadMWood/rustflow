@@ -23,6 +23,7 @@ mod context;
 mod eligibility;
 pub mod faults;
 mod fill;
+mod gates;
 mod generation;
 mod history;
 mod lineage;
@@ -224,6 +225,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(recovery_evaluators::cases::<B>());
     cases.extend(automation_retention::cases::<B>());
     cases.extend(partitions_orders::cases::<B>());
+    cases.extend(gates::cases::<B>());
     cases
 }
 

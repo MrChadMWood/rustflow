@@ -235,6 +235,14 @@ pub struct PlanSpec {
     /// so a plan without it keeps its revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluator: Option<Evaluator>,
+    /// Guard 9's gates by task (R32-M4-04): what the task's predecessors'
+    /// facts or an asset's current evidence must show before it runs, and
+    /// what it does when they definitively do not
+    /// ([`crate::evidence::Gate`], validated by [`crate::order::problem`]).
+    /// A task without an entry has no gate. Absent when no task declares
+    /// one, so a plan without gates keeps its revision.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub requires: BTreeMap<String, serde_json::Value>,
 }
 
 /// The kinds of evaluator plan. A sensor's body reads its cursor and
@@ -278,7 +286,13 @@ impl PlanSpec {
             codecs: BTreeMap::new(),
             assets: BTreeMap::new(),
             evaluator: None,
+            requires: BTreeMap::new(),
         }
+    }
+
+    /// The stored `invocation.gate` of a task: `{}` when it declares none.
+    pub fn gate_text(&self, task: &str) -> String {
+        crate::order::GateSpec::of(self, task).text()
     }
 
     /// The stored `invocation.assets` of a task: `{}` when it declares none.
@@ -461,6 +475,11 @@ pub struct Limits {
     pub cancel_page: u32,
     /// Longest delay one deferral may ask for.
     pub defer_ms: u32,
+    /// How long a claim parks a `ready` invocation whose gate (guard 9)
+    /// waits: its `not_before_ms` moves this far ahead, so waiting
+    /// candidates do not fill every claim scan. The recheck is what
+    /// guarantees progress.
+    pub gate_recheck_ms: u32,
 }
 
 impl Default for Limits {
@@ -480,6 +499,7 @@ impl Default for Limits {
             propagation_batch: 256,
             cancel_page: 256,
             defer_ms: 30 * 24 * 60 * 60 * 1000,
+            gate_recheck_ms: 10_000,
         }
     }
 }
@@ -539,13 +559,14 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
                 .tasks
                 .iter()
                 .any(|task| !task.after.is_empty() || !task.outputs.is_empty())
-            || !plan.assets.is_empty())
+            || !plan.assets.is_empty()
+            || !plan.requires.is_empty())
     {
         found.push(diagnostic(
             INVALID_EVALUATOR_PLAN,
             None,
             format!(
-                "a {} evaluator plan is one task without edges, outputs or assets",
+                "a {} evaluator plan is one task without edges, outputs, assets or gates",
                 evaluator.as_str()
             ),
         ));
@@ -831,6 +852,17 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
         if let Some(message) = problem {
             found.push(diagnostic("INVALID_TASK_ASSETS", Some(task), message));
         }
+    }
+    for (task, declared) in &plan.requires {
+        let problem = match index.get(task.as_str()) {
+            None => Some(diagnostic(
+                crate::order::GATE_UNKNOWN_TASK,
+                Some(task),
+                "a gate is declared for a task that is not in this plan",
+            )),
+            Some(at) => crate::order::problem(plan, &plan.tasks[*at], declared),
+        };
+        found.extend(problem);
     }
     for refusal in crate::structure::validate(
         &plan.structure,

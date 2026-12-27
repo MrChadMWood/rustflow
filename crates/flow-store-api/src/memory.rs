@@ -667,6 +667,7 @@ impl Tx for MemoryTx<'_> {
             checkpoint: None,
             placement: PlacementContext::default(),
             run_limit: None,
+            gate: Default::default(),
         }))
     }
 

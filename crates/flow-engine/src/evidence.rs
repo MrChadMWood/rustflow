@@ -24,6 +24,12 @@
 //!   the caller judges it through [`Deltas`]. Without one ([`NoDeltas`]) an
 //!   `updated` leaf is unknown. `run` and `updated` are trigger leaves; a
 //!   gate reads stored facts only.
+//! - **Gates** ([`Gate`]) are what claim guard 9 evaluates: leaves
+//!   `{task: T, is: REQUIREMENT, otherwise: RESPONSE}` over a predecessor's
+//!   accepted facts and `{asset: K, is: REQUIREMENT, otherwise: RESPONSE}`
+//!   over an asset's current materialization, under the same Kleene
+//!   operators. A pending subject is unknown; the response of a
+//!   definitively false gate is its decisive leaf's ([`Gate::decisive`]).
 //! - **Explanation.** [`evaluate`] returns a [`Node`] tree whose every node
 //!   carries its `value`, and every leaf its `reason` and the evidence it
 //!   read (`version`, `candidate`, `check`).
@@ -633,7 +639,7 @@ impl Deltas for NoDeltas {
 }
 
 /// One node of an evaluated tree.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     pub value: Truth,
     pub json: Json,
@@ -737,6 +743,351 @@ fn asset(key: &str, is: AssetIs, subjects: &Subjects, deltas: &dyn Deltas) -> No
         json["check"] = json!(name);
     }
     node(value, json)
+}
+
+// Gates: the expression a task's guard 9 evaluates.
+
+/// A malformed gate.
+pub const GATE_INVALID: &str = "GATE_INVALID";
+
+/// What a gate leaf reads at the claim's cut.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Subject {
+    /// A task of the same run, which is a predecessor of the gated task:
+    /// its state and the facts of its accepted (or bound) success.
+    Task(String),
+    /// An asset: its newest whole-asset materialization and that commit's
+    /// own check results.
+    Asset(String),
+}
+
+impl Subject {
+    /// `task:NAME` or `asset:KEY`, as a wait names it.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Task(task) => format!("task:{task}"),
+            Self::Asset(key) => format!("asset:{key}"),
+        }
+    }
+}
+
+/// What a definitively false gate does: wait for a repair (the default),
+/// settle the task `skipped`, or settle it `upstream_failed`. User code
+/// never runs for a skip or a failure.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Response {
+    #[default]
+    Wait,
+    Skip,
+    Fail,
+}
+
+impl Response {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "wait" => Some(Self::Wait),
+            "skip" => Some(Self::Skip),
+            "fail" => Some(Self::Fail),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wait => "wait",
+            Self::Skip => "skip",
+            Self::Fail => "fail",
+        }
+    }
+}
+
+/// One leaf of a gate: a subject, what its facts must show and the
+/// response when they definitively do not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leaf {
+    pub subject: Subject,
+    pub is: Requirement,
+    pub otherwise: Response,
+}
+
+impl Leaf {
+    fn canonical(&self) -> Json {
+        let (key, name) = match &self.subject {
+            Subject::Task(task) => ("task", task),
+            Subject::Asset(asset) => ("asset", asset),
+        };
+        json!({key: name, "is": self.is.canonical(), "otherwise": self.otherwise.as_str()})
+    }
+}
+
+/// A gate: leaves `{task: T, is: REQUIREMENT, otherwise: RESPONSE}` and
+/// `{asset: K, is: REQUIREMENT, otherwise: RESPONSE}` combined by `all`,
+/// `any` and `not` (at most [`MAX_NODES`] nodes, [`MAX_DEPTH`] deep).
+/// `otherwise` defaults to `wait`. A gate reads stored facts only: no
+/// `run` predicate, no `missing` or `updated`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gate {
+    Leaf(Leaf),
+    All(Vec<Gate>),
+    Any(Vec<Gate>),
+    Not(Box<Gate>),
+}
+
+fn gate_invalid(message: impl Into<String>) -> Refused {
+    Refused {
+        code: GATE_INVALID,
+        message: message.into(),
+    }
+}
+
+impl Gate {
+    pub fn parse(value: &Json) -> std::result::Result<Self, Refused> {
+        let mut nodes = 0;
+        Self::node(value, 0, &mut nodes)
+    }
+
+    fn node(value: &Json, depth: usize, nodes: &mut usize) -> std::result::Result<Self, Refused> {
+        *nodes += 1;
+        if *nodes > MAX_NODES {
+            return Err(gate_invalid(format!(
+                "a gate has at most {MAX_NODES} nodes"
+            )));
+        }
+        if depth >= MAX_DEPTH {
+            return Err(gate_invalid(format!(
+                "a gate nests at most {MAX_DEPTH} levels"
+            )));
+        }
+        let Some(object) = value.as_object() else {
+            return Err(gate_invalid(format!("{value} is not a gate mapping")));
+        };
+        if let Some(key) = PARTITION_KEYS.iter().find(|key| object.contains_key(**key)) {
+            return Err(gate_invalid(format!(
+                "{key}: a gate over partitions (mapped slices) is not available yet; \
+                 an asset subject reads the whole asset"
+            )));
+        }
+        let mut list = |key: &str| -> std::result::Result<Vec<Self>, Refused> {
+            let items = object[key]
+                .as_array()
+                .filter(|items| !items.is_empty())
+                .ok_or_else(|| gate_invalid(format!("{key} takes a non-empty list")))?;
+            items
+                .iter()
+                .map(|item| Self::node(item, depth + 1, nodes))
+                .collect()
+        };
+        let keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        match keys.as_slice() {
+            ["all"] => return Ok(Self::All(list("all")?)),
+            ["any"] => return Ok(Self::Any(list("any")?)),
+            ["not"] => {
+                return Ok(Self::Not(Box::new(Self::node(
+                    &object["not"],
+                    depth + 1,
+                    nodes,
+                )?)));
+            }
+            _ => {}
+        }
+        let known = |key: &str| matches!(key, "task" | "asset" | "is" | "otherwise");
+        let subject = match (object.get("task"), object.get("asset")) {
+            (Some(task), None) => Subject::Task(
+                task.as_str()
+                    .filter(|task| valid_key(task))
+                    .ok_or_else(|| gate_invalid("task names a task of the run"))?
+                    .to_owned(),
+            ),
+            (None, Some(asset)) => Subject::Asset(
+                asset
+                    .as_str()
+                    .filter(|key| valid_key(key))
+                    .ok_or_else(|| gate_invalid("asset names an asset key"))?
+                    .to_owned(),
+            ),
+            _ => {
+                return Err(gate_invalid(format!(
+                    "a gate is one of {{task, is, otherwise}}, {{asset, is, otherwise}}, \
+                     {{all}}, {{any}} and {{not}}; found keys {keys:?}"
+                )));
+            }
+        };
+        if let Some(key) = keys.iter().find(|key| !known(key)) {
+            return Err(gate_invalid(format!(
+                "{key} is not a gate key: a leaf takes task or asset, is and otherwise"
+            )));
+        }
+        let is = Requirement::parse(
+            object
+                .get("is")
+                .ok_or_else(|| gate_invalid("a gate leaf names what its subject is"))?,
+        )
+        .map_err(gate_invalid)?;
+        if matches!(subject, Subject::Asset(_)) && is.facts().contains(&Fact::Succeeded) {
+            return Err(gate_invalid(
+                "an asset does not succeed: an asset subject is materialized or checked",
+            ));
+        }
+        let otherwise = match object.get("otherwise") {
+            None => Response::Wait,
+            Some(value) => value
+                .as_str()
+                .and_then(Response::parse)
+                .ok_or_else(|| gate_invalid("otherwise is wait, skip or fail"))?,
+        };
+        Ok(Self::Leaf(Leaf {
+            subject,
+            is,
+            otherwise,
+        }))
+    }
+
+    /// The gate as the JSON it parses from, every default spelled out.
+    pub fn canonical(&self) -> Json {
+        match self {
+            Self::Leaf(leaf) => leaf.canonical(),
+            Self::All(items) => {
+                json!({"all": items.iter().map(Self::canonical).collect::<Vec<_>>()})
+            }
+            Self::Any(items) => {
+                json!({"any": items.iter().map(Self::canonical).collect::<Vec<_>>()})
+            }
+            Self::Not(inner) => json!({"not": inner.canonical()}),
+        }
+    }
+
+    /// Every subject the gate reads, sorted and distinct.
+    pub fn subjects(&self) -> Vec<Subject> {
+        fn walk(gate: &Gate, out: &mut BTreeSet<Subject>) {
+            match gate {
+                Gate::Leaf(leaf) => {
+                    out.insert(leaf.subject.clone());
+                }
+                Gate::All(items) | Gate::Any(items) => {
+                    items.iter().for_each(|item| walk(item, out))
+                }
+                Gate::Not(inner) => walk(inner, out),
+            }
+        }
+        let mut out = BTreeSet::new();
+        walk(self, &mut out);
+        out.into_iter().collect()
+    }
+
+    /// The leaf that decided `node` (this gate's evaluation): for a false
+    /// `all` its first false part, for a true `any` its first true part,
+    /// for an unknown node its first unknown part, under `not` the part
+    /// that decided the inner value; otherwise the first part. Its
+    /// `otherwise` is the response of a definitively false gate.
+    pub fn decisive<'a>(&'a self, node: &'a Json) -> (&'a Leaf, &'a Json) {
+        let value = node["value"].as_str().unwrap_or_default();
+        match self {
+            Self::Leaf(leaf) => (leaf, node),
+            Self::All(items) | Self::Any(items) => {
+                let key = if matches!(self, Self::All(_)) {
+                    "all"
+                } else {
+                    "any"
+                };
+                let children = node[key].as_array().map(Vec::as_slice).unwrap_or_default();
+                let at = children
+                    .iter()
+                    .position(|child| child["value"] == value)
+                    .unwrap_or(0);
+                items[at].decisive(children.get(at).unwrap_or(&Json::Null))
+            }
+            Self::Not(inner) => inner.decisive(&node["not"]),
+        }
+    }
+}
+
+impl Requirement {
+    /// The facts the requirement names.
+    pub fn facts(&self) -> Vec<Fact> {
+        match self {
+            Self::Fact(fact) => vec![*fact],
+            Self::Any(facts) | Self::All(facts) => facts.clone(),
+        }
+    }
+}
+
+/// What one claim's cut says of one gate subject.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Standing {
+    /// Its outcome is still to come: the leaf is unknown.
+    pub pending: bool,
+    /// Pending because a recovery hold retains it.
+    pub held: bool,
+    /// The facts its accepted evidence established (empty when none).
+    pub facts: BTreeSet<Fact>,
+    /// The identity of what was read (state, commit, version, check),
+    /// merged into the leaf of the explanation.
+    pub evidence: serde_json::Map<String, Json>,
+}
+
+/// The standing of every subject a gate reads. A subject without one reads
+/// as unknown (`not_read`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GateSubjects {
+    pub standings: BTreeMap<Subject, Standing>,
+}
+
+/// Evaluate a gate: Kleene over its leaves. A pending subject is unknown;
+/// facts that satisfy the requirement are true, and otherwise false. Each
+/// leaf carries `value`, `reason` (`satisfied`, `unsatisfied` with the
+/// `lacking` fact, `pending`, `not_read`), its `facts` and the evidence
+/// read.
+pub fn evaluate_gate(gate: &Gate, subjects: &GateSubjects) -> Node {
+    match gate {
+        Gate::Leaf(leaf) => {
+            let mut json = leaf.canonical();
+            let Some(standing) = subjects.standings.get(&leaf.subject) else {
+                return node(Truth::Unknown, with(json, "reason", "not_read"));
+            };
+            for (key, value) in &standing.evidence {
+                json[key] = value.clone();
+            }
+            // Sorted by name, as a unit row spells its facts.
+            let mut facts: Vec<&str> = standing.facts.iter().map(|fact| fact.as_str()).collect();
+            facts.sort_unstable();
+            json["facts"] = json!(facts);
+            if standing.pending {
+                if standing.held {
+                    json["held"] = json!(true);
+                }
+                return node(Truth::Unknown, with(json, "reason", "pending"));
+            }
+            match leaf.is.lacking(&standing.facts) {
+                None => node(Truth::True, with(json, "reason", "satisfied")),
+                Some(fact) => {
+                    json["lacking"] = json!(fact.as_str());
+                    node(Truth::False, with(json, "reason", "unsatisfied"))
+                }
+            }
+        }
+        Gate::All(items) | Gate::Any(items) => {
+            let all = matches!(gate, Gate::All(_));
+            let children: Vec<Node> = items
+                .iter()
+                .map(|item| evaluate_gate(item, subjects))
+                .collect();
+            let values = children.iter().map(|child| child.value);
+            let value = if all {
+                Truth::all(values)
+            } else {
+                Truth::any(values)
+            };
+            let op = if all { "all" } else { "any" };
+            node(
+                value,
+                json!({op: children.into_iter().map(|child| child.json).collect::<Vec<_>>()}),
+            )
+        }
+        Gate::Not(inner) => {
+            let child = evaluate_gate(inner, subjects);
+            node(!child.value, json!({"not": child.json}))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1064,5 +1415,128 @@ mod tests {
         assert_eq!(at.json["all"][0]["value"], "true");
         assert_eq!(at.json["all"][1]["reason"], "check_not_run");
         assert_eq!(at.json["all"][1]["version"], json!([2, "c2"]));
+    }
+
+    #[test]
+    fn gates_parse_canonically_and_refuse_what_a_gate_cannot_read() {
+        let declared = json!({"any": [
+            {"task": "extract", "is": {"any": ["covered", "materialized"]}},
+            {"not": {"asset": "sales:fx", "is": "checked", "otherwise": "fail"}},
+        ]});
+        let gate = Gate::parse(&declared).unwrap();
+        assert_eq!(
+            gate.canonical(),
+            json!({"any": [
+                {"task": "extract", "is": {"any": ["materialized", "covered"]}, "otherwise": "wait"},
+                {"not": {"asset": "sales:fx", "is": "checked", "otherwise": "fail"}},
+            ]})
+        );
+        assert_eq!(Gate::parse(&gate.canonical()).unwrap(), gate);
+        assert_eq!(
+            gate.subjects(),
+            [
+                Subject::Task("extract".into()),
+                Subject::Asset("sales:fx".into())
+            ]
+        );
+        for bad in [
+            json!({"run": "flow", "is": "succeeded"}),
+            json!({"asset": "a", "is": "missing"}),
+            json!({"asset": "a", "is": "succeeded"}),
+            json!({"asset": "a", "is": {"all": ["materialized", "succeeded"]}}),
+            json!({"task": "t", "asset": "a", "is": "succeeded"}),
+            json!({"task": "t", "is": "passed"}),
+            json!({"task": "t"}),
+            json!({"task": "t", "is": "succeeded", "otherwise": "retry"}),
+            json!({"task": "t", "is": "succeeded", "when": "now"}),
+            json!({"asset": "a", "is": "checked", "partition": "p"}),
+            json!({"all": []}),
+            json!("t"),
+        ] {
+            assert_eq!(Gate::parse(&bad).unwrap_err().code, GATE_INVALID, "{bad}");
+        }
+        let mut deep = json!({"task": "t", "is": "succeeded"});
+        for _ in 0..MAX_DEPTH {
+            deep = json!({"not": deep});
+        }
+        assert_eq!(Gate::parse(&deep).unwrap_err().code, GATE_INVALID);
+    }
+
+    #[test]
+    fn gate_leaves_give_value_reason_facts_and_evidence() {
+        let leaf = |is: &str| Gate::parse(&json!({"task": "t", "is": is})).unwrap();
+        let standing = |pending, held, facts: &[Fact]| Standing {
+            pending,
+            held,
+            facts: facts.iter().copied().collect(),
+            evidence: [("commit".to_owned(), json!("c1"))].into_iter().collect(),
+        };
+        let at = |gate: &Gate, standing: Option<Standing>| {
+            let mut subjects = GateSubjects::default();
+            if let Some(standing) = standing {
+                subjects
+                    .standings
+                    .insert(Subject::Task("t".into()), standing);
+            }
+            evaluate_gate(gate, &subjects)
+        };
+        let node = at(
+            &leaf("materialized"),
+            Some(standing(false, false, &[Fact::Succeeded])),
+        );
+        assert_eq!(node.value, Truth::False);
+        assert_eq!(node.json["reason"], "unsatisfied");
+        assert_eq!(node.json["lacking"], "materialized");
+        assert_eq!(node.json["facts"], json!(["succeeded"]));
+        assert_eq!(node.json["commit"], "c1");
+        let node = at(
+            &leaf("succeeded"),
+            Some(standing(false, false, &[Fact::Succeeded])),
+        );
+        assert_eq!(
+            (node.value, node.json["reason"].as_str()),
+            (Truth::True, Some("satisfied"))
+        );
+        let node = at(&leaf("succeeded"), Some(standing(true, true, &[])));
+        assert_eq!(
+            (node.value, node.json["reason"].as_str()),
+            (Truth::Unknown, Some("pending"))
+        );
+        assert_eq!(node.json["held"], true);
+        let node = at(&leaf("succeeded"), None);
+        assert_eq!(
+            (node.value, node.json["reason"].as_str()),
+            (Truth::Unknown, Some("not_read"))
+        );
+        // Kleene over leaves, and the decisive leaf of each value.
+        let gate = Gate::parse(&json!({"all": [
+            {"task": "t", "is": "succeeded", "otherwise": "skip"},
+            {"task": "t", "is": "checked", "otherwise": "fail"},
+        ]}))
+        .unwrap();
+        let node = at(
+            &gate,
+            Some(standing(
+                false,
+                false,
+                &[Fact::Succeeded, Fact::Materialized],
+            )),
+        );
+        assert_eq!(node.value, Truth::False);
+        assert_eq!(gate.decisive(&node.json).0.otherwise, Response::Fail);
+        let node = at(&gate, Some(standing(true, false, &[])));
+        assert_eq!(node.value, Truth::Unknown);
+        assert_eq!(gate.decisive(&node.json).1["reason"], "pending");
+        let either = Gate::parse(&json!({"any": [
+            {"task": "t", "is": "checked", "otherwise": "fail"},
+            {"task": "t", "is": "succeeded", "otherwise": "skip"},
+        ]}))
+        .unwrap();
+        let node = at(&either, Some(standing(false, false, &[])));
+        assert_eq!(node.value, Truth::False);
+        assert_eq!(either.decisive(&node.json).0.otherwise, Response::Fail);
+        let node = at(&either, Some(standing(false, false, &[Fact::Succeeded])));
+        assert_eq!(node.value, Truth::True);
+        assert_eq!(either.decisive(&node.json).0.otherwise, Response::Skip);
     }
 }

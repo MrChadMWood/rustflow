@@ -1551,6 +1551,88 @@ fn overlapping_scope_claims_have_one_winner_and_never_wait_on_the_scope() {
     ));
 }
 
+/// Guard 9 against a concurrent completion: the writer of
+/// `wh:orders` is paused inside the commit that releases its scope and
+/// records v1 with a passing check. A consumer gated on `{asset:
+/// wh:orders, is: checked, otherwise: skip}` claims meanwhile from one
+/// `load_gate` statement: it sees the reservation, so the asset is pending
+/// and the consumer is parked, never skipped. After the commit its
+/// recheck admits it on v1's own pass.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn a_gate_never_skips_on_a_completion_paused_in_its_commit() {
+    let schema = fresh_schema("gates");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let mut writes = writer("load", vec![WriteScope::asset("wh:orders", None)], false);
+    writes.outputs = vec![SlotContract {
+        slot: "asset.0".into(),
+        codec_contract: blob_digest(b"codec"),
+        required: true,
+    }];
+    let mut producer = plan(vec![writes]);
+    producer.assets.insert(
+        "load".into(),
+        flow_engine::TaskAssets {
+            outputs: [("wh:orders".to_owned(), "asset.0".to_owned())].into(),
+            checks: [(
+                "positive".to_owned(),
+                flow_engine::CheckSpec {
+                    asset: "wh:orders".into(),
+                    severity: flow_store_api::CheckSeverity::Error,
+                },
+            )]
+            .into(),
+        },
+    );
+    let mut consumer = plan(vec![task("report")]);
+    consumer.requires.insert(
+        "report".into(),
+        serde_json::json!({"asset": "wh:orders", "is": "checked", "otherwise": "skip"}),
+    );
+    let produced = a.submit(&producer, &request("v1")).unwrap();
+    let reads = a.submit(&consumer, &request("reads")).unwrap();
+    let report = id(&reads, "report");
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+    let loading = admit(&mut a, &wa, &id(&produced, "load"));
+    let mut envelope = succeed(&loading, "v1");
+    envelope.outputs = vec![Output::inline("asset.0", &blob_digest(b"codec"), *b"[1]")];
+    envelope.checks = vec![flow_engine::ReportedCheck {
+        name: "positive".into(),
+        verdict: flow_store_api::CheckVerdict::Pass,
+    }];
+    let (done, claimed) = race(
+        &mut a,
+        |e| e.complete(&envelope),
+        &mut b,
+        |e| e.claim(&wb, &Selector::only(&report), LEASE),
+        Meets::Passes,
+    );
+    done.unwrap();
+    assert!(
+        claimed.unwrap().is_none(),
+        "pending evidence admits nothing"
+    );
+    assert_eq!(state(&mut b, &report), InvocationState::Ready);
+    clock.advance(i64::from(Limits::default().gate_recheck_ms) + 1);
+    let admitted = admit(&mut b, &wb, &report);
+    assert_eq!(admitted.fence.epoch, 1);
+    let mut tx = flow_store_api::Store::begin(b.store_mut(), flow_store_api::Intent::Read).unwrap();
+    let kept =
+        flow_store_api::Tx::load_order_decisions(&mut tx, &reads.run, Some("report")).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        kept[0].kind,
+        flow_store_api::orders::OrderDecisionKind::Admitted
+    );
+    let tree: serde_json::Value = serde_json::from_str(&kept[0].gates).unwrap();
+    assert_eq!(tree["version"][1], "v1");
+}
+
 /// A resolution in its commit holds the scope lock: a rival claim admits
 /// nothing early, and of two contradictory resolutions the second waits and
 /// then finds the hold already decided.

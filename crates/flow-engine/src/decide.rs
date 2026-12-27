@@ -4,6 +4,7 @@
 
 use crate::eligibility::{self, Ineligibility};
 use crate::envelope::{BodyStarted, Deferral, Deferred, Envelope, Status};
+use crate::evidence::{Response, Truth};
 use crate::generation::GenerationSettings;
 use crate::plan::SlotContract;
 use crate::protect;
@@ -14,6 +15,7 @@ use flow_model::native_task::{
     Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
     OutcomeStatus, PredecessorEvidence, Receipt, Recovery, Rejection,
 };
+use flow_store_api::orders::OrderDecisionKind;
 use flow_store_api::*;
 
 /// Why a claimable-looking invocation is not admitted now. Nothing is written.
@@ -63,6 +65,17 @@ pub enum Wait {
         slot: String,
         commit: String,
         fault: InputFault,
+    },
+    /// Guard 9: the task's gate is not true. `subject` is the decisive
+    /// leaf's (`task:NAME`, `asset:KEY`); `reason` is `pending` (its
+    /// outcome is still to come, `held` when a recovery hold retains it)
+    /// or `unsatisfied` (definitively false under `otherwise: wait`, so it
+    /// waits for a repair). A `ready` invocation is parked
+    /// ([`ClaimDecision::Park`]).
+    Gate {
+        subject: String,
+        reason: &'static str,
+        held: bool,
     },
 }
 
@@ -117,6 +130,12 @@ pub enum Settlement {
     DeadlinePassed,
     Skipped,
     UpstreamFailed,
+    /// Guard 9: the gate is definitively false under `otherwise: skip`.
+    /// `skipped` with `failure = "gate_unsatisfied"` and a decision row.
+    GateSkipped,
+    /// Guard 9: the gate is definitively false under `otherwise: fail`.
+    /// `upstream_failed` with `failure = "gate_failed"` and a decision row.
+    GateFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,9 +148,11 @@ pub enum Verdict {
 
 pub type Guard = fn(&ClaimContext) -> Verdict;
 
-/// The fixed guard order. Guards are numbered as in the design; 9 and 11
-/// belong to facets that have not moved to this engine yet. The once
-/// admission is last, so an earlier refusal never consumes it.
+/// The fixed guard order. Guards are numbered as in the design; 11
+/// belongs to a facet that has not moved to this engine yet. Guard 9 (the
+/// gate) runs before the write scopes and the once admission, so a gate
+/// that waits or settles reserves no scope and consumes no admission. The
+/// once admission is last, so an earlier refusal never consumes it.
 pub const GUARDS: &[(&str, Guard)] = &[
     ("1 deployment and worker", guard_deployment),
     ("2 run and invocation state", guard_state),
@@ -141,6 +162,7 @@ pub const GUARDS: &[(&str, Guard)] = &[
     ("6 owned domain", guard_domain),
     ("7 budgets", guard_budget),
     ("8 input availability", guard_inputs),
+    ("9 evidence and order", guard_gate),
     ("10 write scopes", guard_reservation),
     ("12 once admission", guard_once),
 ];
@@ -367,6 +389,41 @@ fn guard_inputs(ctx: &ClaimContext) -> Verdict {
     }
 }
 
+/// Guard 9: the task's gate over its predecessors' facts and assets'
+/// current evidence ([`crate::order`]). True admits; unknown waits; a
+/// definitively false gate follows its decisive leaf's `otherwise`. A
+/// stored gate that does not parse waits here; the claim refuses it as
+/// corrupt.
+fn guard_gate(ctx: &ClaimContext) -> Verdict {
+    let Ok(Some((gate, node))) = crate::order::evaluate(ctx) else {
+        return match crate::order::stored(ctx) {
+            Ok(None) => Verdict::Admit,
+            _ => Verdict::Wait(Wait::Gate {
+                subject: String::new(),
+                reason: "unreadable",
+                held: false,
+            }),
+        };
+    };
+    let (leaf, json) = gate.decisive(&node.json);
+    let wait = |reason| {
+        Verdict::Wait(Wait::Gate {
+            subject: leaf.subject.label(),
+            reason,
+            held: json["held"] == true,
+        })
+    };
+    match node.value {
+        Truth::True => Verdict::Admit,
+        Truth::Unknown => wait("pending"),
+        Truth::False => match leaf.otherwise {
+            Response::Wait => wait("unsatisfied"),
+            Response::Skip => Verdict::Settle(Settlement::GateSkipped),
+            Response::Fail => Verdict::Settle(Settlement::GateFailed),
+        },
+    }
+}
+
 fn guard_reservation(ctx: &ClaimContext) -> Verdict {
     if ctx.scopes.contended {
         return Verdict::Wait(Wait::ScopeBusy);
@@ -452,6 +509,10 @@ pub enum ClaimDecision {
     Admit(Box<Admission>, Vec<Mutation>),
     Settle(Vec<Mutation>),
     Wait(Wait),
+    /// A gate wait (guard 9) of a `ready` invocation: the one wait that
+    /// writes. Its `not_before_ms` moves `Limits::gate_recheck_ms` ahead,
+    /// so the claim scan passes it until then.
+    Park(Wait, Vec<Mutation>),
     Refuse(Refusal),
 }
 
@@ -545,18 +606,33 @@ fn settle(
 
 /// `generation` is the applied settings the attempt runs under
 /// ([`crate::generation::applied`]); the attempt's record keeps them.
+/// `gate_recheck_ms` is how far a gate wait parks a `ready` invocation.
 pub fn decide_claim(
     ctx: &ClaimContext,
     lease_ms: u32,
     generation: &GenerationSettings,
+    gate_recheck_ms: u32,
 ) -> Result<ClaimDecision, StoreError> {
     let row = &ctx.invocation;
+    // A stored gate that does not parse is corrupt, never a wait.
+    let gated = crate::order::evaluate(ctx)?;
     let verdict = GUARDS
         .iter()
         .map(|(_, guard)| guard(ctx))
         .find(|verdict| *verdict != Verdict::Admit)
         .unwrap_or(Verdict::Admit);
+    let decided = |kind, epoch| {
+        gated
+            .as_ref()
+            .map(|(gate, node)| crate::order::decision(ctx, kind, epoch, gate, node))
+    };
     Ok(match verdict {
+        Verdict::Wait(wait @ Wait::Gate { .. }) if row.state == InvocationState::Ready => {
+            let parked = update(row, |set| {
+                set.not_before_ms = ctx.now_ms.saturating_add(i64::from(gate_recheck_ms));
+            });
+            ClaimDecision::Park(wait, vec![parked])
+        }
         Verdict::Wait(wait) => ClaimDecision::Wait(wait),
         Verdict::Refuse(refusal) => ClaimDecision::Refuse(refusal),
         Verdict::Settle(settlement) => ClaimDecision::Settle(match settlement {
@@ -577,6 +653,29 @@ pub fn decide_claim(
             Settlement::Skipped => settle(row, InvocationState::Skipped, None, ctx.now_ms),
             Settlement::UpstreamFailed => {
                 settle(row, InvocationState::UpstreamFailed, None, ctx.now_ms)
+            }
+            Settlement::GateSkipped | Settlement::GateFailed => {
+                let (state, failure, kind) = if settlement == Settlement::GateSkipped {
+                    (
+                        InvocationState::Skipped,
+                        crate::order::FAILURE_GATE_UNSATISFIED,
+                        OrderDecisionKind::Skipped,
+                    )
+                } else {
+                    (
+                        InvocationState::UpstreamFailed,
+                        crate::order::FAILURE_GATE_FAILED,
+                        OrderDecisionKind::Failed,
+                    )
+                };
+                let mut mutations = settle(row, state, Some(failure), ctx.now_ms);
+                mutations.extend(decided(kind, row.epoch));
+                if row.state == InvocationState::Deferred {
+                    // A waiting deferral kept its scopes for a re-entry
+                    // that will now never run.
+                    mutations.extend(protect::release_lost(row));
+                }
+                mutations
             }
         }),
         Verdict::Admit => {
@@ -671,6 +770,7 @@ pub fn decide_claim(
                 }),
             ];
             mutations.extend(protect::admit(ctx, epoch)?);
+            mutations.extend(decided(OrderDecisionKind::Admitted, epoch));
             let admission = Admission {
                 fence,
                 invocation: Invocation {

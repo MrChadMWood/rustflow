@@ -145,6 +145,10 @@ pub struct ClaimContext {
     /// backend returns `None`; the engine fills it from
     /// [`Tx::load_run_admission`] for a run of a flow that has a limit.
     pub run_limit: Option<RunLimitContext>,
+    /// What guard 9 reads. A backend returns it empty; the engine fills it
+    /// from [`Tx::load_gate`] and [`Tx::load_asset_records`] for an
+    /// invocation whose `gate` is not `{}`.
+    pub gate: crate::orders::GateEvidence,
 }
 
 /// The active-run limit of a run's flow and the run's place under it.

@@ -204,6 +204,18 @@ pub struct GateContext {
     pub assets: Vec<AssetStanding>,
 }
 
+/// What guard 9 reads for one claim ([`crate::ClaimContext::gate`]): the
+/// answer of [`crate::Tx::load_gate`] for the gate's stream and asset
+/// leaves, and, per accepted commit of a task subject, the
+/// materializations and check results that acceptance recorded
+/// ([`crate::Tx::load_asset_records`]). Every row read is immutable once
+/// visible except the standings, which `load_gate` reads in one statement.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GateEvidence {
+    pub context: GateContext,
+    pub records: std::collections::BTreeMap<String, (Vec<MaterializationRow>, Vec<CheckResultRow>)>,
+}
+
 /// The writes of ordering, one variant of
 /// [`crate::Mutation`]. Lock 9 (`order_unit` rows ascending by
 /// `(stream, position)`, then `order_stream`) covers the unit and stream
