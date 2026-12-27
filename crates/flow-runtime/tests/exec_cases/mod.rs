@@ -97,6 +97,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
             "a_worker_holding_automation_evaluates_a_due_schedule_and_runs_its_tick",
             schedule_pass,
         ),
+        (
+            "a_worker_holding_automation_runs_a_sensor_evaluation_and_the_run_it_requests",
+            sensor_pass,
+        ),
     ]
 }
 
@@ -1849,4 +1853,113 @@ fn schedule_pass<D: Deployment>(h: &Harness<D>) {
         RunState::Succeeded
     );
     assert!(!engine.automation_work().unwrap().due());
+}
+
+fn sensor_pass<D: Deployment>(h: &Harness<D>) {
+    use flow_engine::eligibility::PolicySpec;
+    use flow_engine::project::{
+        Desired, DesiredAutomation, DesiredFlow, OnMissing, Value, canonical,
+    };
+    use flow_engine::{Evaluation, EvaluationRequest, Evaluator};
+    use flow_store_api::{AutomationKind, Intent, Tx};
+    use serde_json::{Value as Json, json};
+
+    let (flow, sensor) = ("etl.orders", "files.watch");
+    let value = |path: &str, value: Json| Value {
+        path: path.into(),
+        value,
+        origin: "explicit".into(),
+        source: "rflow_project.yml:9".into(),
+    };
+    let mut watch = task("watch");
+    watch.outputs.clear();
+    watch.loss_policy = flow_model::native_task::LossPolicy::RetrySafe;
+    let mut evaluator = plan(vec![watch]);
+    evaluator.evaluator = Some(Evaluator::Sensor);
+    let mut engine = h.engine();
+    let desired = Desired {
+        project: "sales".into(),
+        target: "prod".into(),
+        namespace: "deployment".into(),
+        flows: vec![
+            DesiredFlow {
+                name: flow.into(),
+                plan: plan(vec![task("a")]),
+                values: vec![value("file", json!("flows/etl/orders.py"))],
+            },
+            DesiredFlow {
+                name: sensor.into(),
+                plan: evaluator,
+                values: vec![value("file", json!("flows/files.py"))],
+            },
+        ],
+        policy: PolicySpec::parse(b"{}").unwrap(),
+        policy_values: Vec::new(),
+        resources: Vec::new(),
+        warnings: Vec::new(),
+        on_missing: Default::default(),
+        take_ownership: false,
+        automations: vec![DesiredAutomation {
+            kind: AutomationKind::Sensor,
+            name: sensor.into(),
+            flow: sensor.into(),
+            values: vec![
+                value("every", json!("1h")),
+                value("flow", json!(sensor)),
+                value("paused", Json::Null),
+            ],
+            calendar: flow_engine::project::CalendarSource {
+                zone: "UTC".into(),
+                tzif: None,
+                start_utc: 0,
+                end_utc: 1,
+            },
+        }],
+        automation_on_missing: OnMissing::Retire,
+    };
+    let planned = engine.plan_project(&desired).unwrap();
+    engine.apply_project(&planned.document, None, None).unwrap();
+    // The evaluator body reads its cursor from the run context and asks
+    // for one run; the requested run returns a value.
+    let body = program(|attempt, _| {
+        if attempt.task() != "watch" {
+            return Outcome::value(b"1".to_vec());
+        }
+        let context: Json = serde_json::from_str(attempt.context.as_deref().unwrap()).unwrap();
+        assert_eq!(context["cursor"], Json::Null);
+        Outcome::Evaluated {
+            evaluation: Evaluation {
+                requests: vec![EvaluationRequest {
+                    flow: "etl.orders".into(),
+                    key: "file-1".into(),
+                    params: canonical(&json!({"file": "a.csv"})),
+                }],
+                cursor: Some(canonical(&json!("a.csv"))),
+                more: false,
+            },
+            report: Default::default(),
+        }
+    });
+    let options = ExecOptions {
+        idle_exit: Some(Duration::from_millis(300)),
+        ..options(1)
+    };
+    let (exit, report) = serve_with_exit(&mut engine, &body, &options).unwrap();
+    assert_eq!(exit, Exit::Idle);
+    // One evaluator run, then the run it requested, by the same worker.
+    assert_eq!(report.succeeded, 2, "{report:?}");
+    assert_eq!(
+        run_status(&mut engine, &format!("{sensor}:file-1"))
+            .unwrap()
+            .unwrap()
+            .state,
+        RunState::Succeeded
+    );
+    let mut tx = engine.store_mut().begin(Intent::Read).unwrap();
+    let row = tx.load_automation(sensor).unwrap().unwrap();
+    assert_eq!(
+        (row.cursor.as_deref(), row.revision),
+        (Some(r#""a.csv""#), 1)
+    );
+    assert_eq!(row.evaluation, 1);
 }

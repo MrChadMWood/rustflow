@@ -40,16 +40,18 @@ pub use decide::{
     Admission, CAPABILITY_ARTIFACT_STORES, FAILURE_INPUT_UNAVAILABLE, Input, InputReport, Refusal,
     Settlement, Verdict, Wait, reachable_stores,
 };
-pub use envelope::{BodyStarted, Deferral, Deferred, Envelope, Output, Status, Value};
+pub use envelope::{
+    BodyStarted, Deferral, Deferred, Envelope, Evaluation, EvaluationRequest, Output, Status, Value,
+};
 pub use link::{Rerun, RerunDecision};
 pub use maintenance::{
     MaintenanceClaim, MaintenanceFence, MaintenanceRefusal, MaintenanceSettings, MaintenanceStatus,
     MaintenanceStep,
 };
 pub use plan::{
-    CONTEXT_BYTES, Diagnostic, EdgeSpec, INVALID_RUN_CONTEXT, Limits, PlanSpec,
-    RUN_CONTEXT_TOO_LARGE, RunRequest, SlotContract, TaskSpec, WriteScope, context_digest,
-    context_document,
+    CONTEXT_BYTES, Diagnostic, EdgeSpec, Evaluator, INVALID_EVALUATOR_PLAN, INVALID_RUN_CONTEXT,
+    Limits, PlanSpec, RUN_CONTEXT_TOO_LARGE, RunRequest, SlotContract, TaskSpec, WriteScope,
+    context_digest, context_document,
 };
 pub use protect::{
     MAX_ACTOR_BYTES, MAX_EXPLANATION_BYTES, REPEAT_RISK, Resolve, ResolveRequest, Resolved,
@@ -410,6 +412,7 @@ impl<S: Store> Engine<S> {
     /// claimable only once its last page has committed, and a repeated call
     /// continues an interrupted submission.
     pub fn submit(&mut self, plan: &PlanSpec, request: &RunRequest) -> Result<Submitted> {
+        refuse_evaluator(plan)?;
         self.submit_linked(plan, request, None, None)
             .map(|(submitted, _)| submitted)
     }
@@ -889,10 +892,22 @@ impl<S: Store> Engine<S> {
         Self::active(&self.deployment, &ctx.deployment)?;
         match decide::decide_complete(&ctx, &self.deployment, envelope)? {
             CompleteDecision::Replay(receipt) => Ok(receipt),
-            CompleteDecision::Accept(receipt, mutations) => {
+            CompleteDecision::Accept(receipt, mut mutations) => {
                 let condemned = values::condemned_objects(&mut tx, &mutations)?;
                 if !condemned.is_empty() {
                     return Err(Error::StoreAgain(condemned));
+                }
+                // An evaluator's success applies its evaluation in the same
+                // transaction (AU-05); every other outcome adds nothing.
+                if envelope.status == Status::Succeeded
+                    && let Some(run) = &ctx.run
+                {
+                    mutations.extend(automation::sensor::accept(
+                        &mut tx,
+                        run,
+                        envelope.evaluation.as_ref(),
+                        ctx.now_ms,
+                    )?);
                 }
                 tx.apply(mutations)?;
                 committed(tx)?;
@@ -1434,5 +1449,22 @@ impl<S: Store> Engine<S> {
         committed(tx)?;
         self.deployment.incarnation = incarnation;
         Ok(())
+    }
+}
+
+/// A plan with an evaluator mark is never submitted by hand: only its
+/// automation starts its runs ([`Engine::submit_flow`] of the automation's
+/// current evaluation).
+pub(crate) fn refuse_evaluator(plan: &PlanSpec) -> Result<()> {
+    match plan.evaluator {
+        Some(evaluator) => Err(project::refusal(
+            automation::sensor::FLOW_IS_EVALUATOR,
+            format!(
+                "a {} evaluator plan runs only as its automation's evaluation \
+                 (rflow sensors evaluate NAME --dry-run runs the body without recording anything)",
+                evaluator.as_str()
+            ),
+        )),
+        None => Ok(()),
     }
 }

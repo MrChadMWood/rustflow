@@ -2284,9 +2284,13 @@ impl Tx for PostgresTx<'_> {
         self.retention(|session| automation::automation(session, name, lock))
     }
 
-    fn load_due_automations(&mut self, limit: u32) -> StoreResult<Vec<AutomationRow>> {
+    fn load_due_automations(
+        &mut self,
+        kinds: &[AutomationKind],
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRow>> {
         let lock = self.intent == Intent::Write;
-        self.retention(|session| automation::due(session, limit, lock))
+        self.retention(|session| automation::due(session, kinds, limit, lock))
     }
 
     fn load_automations(

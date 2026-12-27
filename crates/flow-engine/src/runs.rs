@@ -180,6 +180,7 @@ impl<S: Store> Engine<S> {
         flow: &str,
     ) -> Result<Submitted> {
         require(valid_key(flow))?;
+        crate::refuse_evaluator(plan)?;
         self.submit_linked(plan, request, None, Some(flow))
             .map(|(submitted, _)| submitted)
     }

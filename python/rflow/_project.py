@@ -191,6 +191,15 @@ _PARTITION_KEYS = ("partition", "partitions", "mapping", "slice", "slices")
 _CONDITION_NODES = 32
 _ASSET_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _CONDITION_DEPTH = 8
+# Fields of a `sensors.settings.NAME` entry (AU-05). A sensor is declared by
+# its `@sensor` code; these only override it.
+SENSOR_FIELDS = (
+    ("every", "interval", "1m", "how often the sensor is evaluated, at most, and at least 1m apart; overrides `@sensor(every=...)`"),
+    ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
+)
+_SENSOR_INTERVAL = re.compile(r"[1-9][0-9]{0,8}(?:s|m|h|d|w)")
+# The longest automation name the engine stores.
+_SENSOR_NAME_BYTES = 63
 _SCHEDULE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,62}")
 _INTERVAL = re.compile(r"[1-9][0-9]{0,8}(?:s|m|h|d|w)")
 _DEADLINE = re.compile(r"[1-9][0-9]{0,8}(?:s|m|h|d|w|y)")
@@ -243,7 +252,7 @@ _AUTO_DESTINATION = {
 }
 _FRAGMENT_KEYS = (
     "targets", "destinations", "flows", "generate", "retention", "maintenance", "workers", "schedules",
-    "triggers",
+    "triggers", "sensors",
 )
 _PROJECT_KEYS = (
     "version", "name", "flow-paths", "config-paths", "default-target", "targets-file", *_FRAGMENT_KEYS,
@@ -561,7 +570,8 @@ def _check_shape(document):
     """Refuse every key the settings tables do not name."""
     fixed = {}
     named = {"targets", "destinations", "flows.settings", "generate.overrides", "workers.profiles",
-             "workers.groups", "workers.routes", "schedules", "triggers"}
+             "workers.groups", "workers.routes", "schedules", "triggers",
+             "sensors.settings"}
     for path in (*(row[0] for row in SETTINGS), *named):
         parts = path.split(".")
         for depth in range(len(parts)):
@@ -926,6 +936,70 @@ def _python_flow(root, relative):
     return out
 
 
+def _sensor_every(text):
+    """Whether ``text`` is a sensor interval: a duration of at least 60s."""
+    return bool(_SENSOR_INTERVAL.fullmatch(text)) and int(text[:-1]) * _UNITS[text[-1]] >= 60
+
+
+def _sensor_decorator(node):
+    """The ``sensor`` or ``sensor(...)`` decorator of a function, if any."""
+    return isinstance(node, ast.Name) and node.id == "sensor" or (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "sensor"
+    )
+
+
+def _python_sensors(root, relative, base):
+    """The ``@sensor`` functions of a Python flow file, ``{name: sensor}``:
+    each is the one task of an evaluator flow ``BASE.FUNCTION`` (AU-05)."""
+    shown = relative.as_posix()
+    try:
+        tree, _ = local._parse_source(local._read_source(root / relative))
+    except OSError:
+        raise ProjectError(f"{shown}: cannot read the flow") from None
+    except ValueError as exc:
+        raise ProjectError(f"{shown}: {exc}") from None
+    out = {}
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        marks = [d for d in node.decorator_list if _sensor_decorator(d)]
+        if not marks:
+            continue
+        where = f"{shown}:{node.lineno}"
+        if isinstance(node, ast.AsyncFunctionDef) or len(node.decorator_list) != 1:
+            raise ProjectError(f"{where}: a sensor is a synchronous function with only @sensor")
+        arguments = node.args
+        count = len(arguments.posonlyargs) + len(arguments.args)
+        if arguments.kwonlyargs or arguments.vararg or arguments.kwarg or count > 1:
+            raise ProjectError(f"{where}: a sensor takes its cursor as its one argument, or none")
+        name = f"{base}.{node.name}"
+        if len(name.encode("utf-8")) > _SENSOR_NAME_BYTES:
+            raise ProjectError(f"{where}: sensor {name} is longer than {_SENSOR_NAME_BYTES} "
+                               "bytes; give the function or file a shorter name")
+        every = _default("1m")
+        mark = marks[0]
+        if isinstance(mark, ast.Call):
+            if mark.args or any(keyword.arg != "every" for keyword in mark.keywords):
+                raise ProjectError(f"{where}: @sensor takes only every=")
+            for keyword in mark.keywords:
+                value = keyword.value
+                if (not isinstance(value, ast.Constant) or type(value.value) is not str
+                        or not _sensor_every(value.value)):
+                    raise ProjectError(f"{shown}:{value.lineno}: @sensor every must be a literal "
+                                       'duration of at least 1m, such as "5m" or "1h"')
+                every = _leaf(value.value, "explicit", f"{shown}:{value.lineno}")
+        out[name] = {"function": node.name, "every": every, "line": node.lineno}
+    return out
+
+
+def _sensor_flow(shown, line, function):
+    """The tasks of a sensor's evaluator flow: its body, retry_safe."""
+    values = _task_values({"loss_policy": "retry_safe"}, {}, shown)
+    values["loss_policy"] = _leaf("retry_safe", "derived", f"{shown}:{line}")
+    return {function: {"source": f"{shown}:{line}", **values}}
+
+
 def _yaml_flow(root, relative, document, flow_path):
     shown = relative.as_posix()
     producers = _map(document.value["producers"][0], "producers")
@@ -992,10 +1066,23 @@ def _discover(root, flow_paths, explicit_paths):
                 inner = relative.relative_to(flow_path).with_suffix("")
                 if not all(_FLOW_PART.fullmatch(part) for part in inner.parts):
                     continue
+                base = ".".join(inner.parts)
+                for sensor, found in _python_sensors(root, relative, base).items():
+                    where = f"{relative.as_posix()}:{found['line']}"
+                    if sensor in flows:
+                        raise ProjectError(
+                            f"{where}: sensor {sensor} is also the name of {flows[sensor]['where']}; "
+                            "flow names must be unique"
+                        )
+                    flows[sensor] = {
+                        "name": sensor, "kind": "sensor", "file": relative.as_posix(),
+                        "where": where, "function": found["function"], "every": found["every"],
+                        "tasks": _sensor_flow(relative.as_posix(), found["line"], found["function"]),
+                    }
                 tasks = _python_flow(root, relative)
                 if tasks is None:
                     continue
-                name, kind, implementation, line = ".".join(inner.parts), "python", None, None
+                name, kind, implementation, line = base, "python", None, None
             else:
                 document = _read_yaml(root, relative)
                 if not {"dag_id", "producers"} <= document.value.keys():
@@ -1220,6 +1307,36 @@ def _triggers(document, flows):
     return out
 
 
+def _sensors(document, flows):
+    """Each sensor (a ``@sensor`` evaluator flow) with its effective values:
+    ``flow`` (its evaluator flow, of the same name), ``every`` and ``paused``,
+    which ``sensors.settings.NAME`` may override (AU-05)."""
+    node = _lookup(document, "sensors.settings")
+    declared = _map(node, "sensors.settings") if node is not None else {}
+    sensors = {name: flow for name, flow in flows.items() if flow["kind"] == "sensor"}
+    for name, (entry, line) in declared.items():
+        if name not in sensors:
+            raise ProjectError(f"{entry.file}:{line}: sensors.settings.{name} names no @sensor "
+                               "function; see `rflow project flows`")
+    out = {}
+    for name, flow in sorted(sensors.items()):
+        path = f"sensors.settings.{name}"
+        given = _map(declared[name][0], path, [f for f, *_ in SENSOR_FIELDS]) if name in declared else {}
+        resolved = {"flow": _leaf(name, "derived", flow["where"]), "every": flow["every"],
+                    "paused": _default(None)}
+        if "every" in given:
+            child = given["every"][0]
+            if child.kind != "text" or not _sensor_every(child.value):
+                _fail(child, f"{path}.every must be a duration of at least 1m, such as 5m or 1h")
+            resolved["every"] = _leaf(child.value, "explicit", child.where)
+        if "paused" in given:
+            child = given["paused"][0]
+            resolved["paused"] = _leaf(_value(child, f"{path}.paused", "bool"), "explicit",
+                                       child.where)
+        out[name] = resolved
+    return out
+
+
 def _watched(when):
     """The flow of the run predicate of a checked ``when``, if any."""
     if "run" in when:
@@ -1408,6 +1525,7 @@ def load(path=None, *, target=None):
     _flow_settings(merged, flows, config_paths, root)
     settings["schedules"].update(_schedules(merged, flows))
     settings["triggers"] = _triggers(merged, flows)
+    settings["sensors"] = _sensors(merged, flows)
     patterns = _overrides(merged, flows)
     _generation_warnings(settings["generate"], patterns, warnings)
     _history_warnings(settings, warnings)
@@ -1427,6 +1545,7 @@ def load(path=None, *, target=None):
         selected = settings["default-target"]
     for flow in flows.values():
         del flow["where"]
+        flow.pop("every", None)
         for field, *_ in FLOW_FIELDS:
             del flow[field]
     return {
@@ -1622,7 +1741,17 @@ def _entry(path, leaf):
 def _sdk_plan(root, flow):
     """The SDK plan frame of a flow, as ``rflow deploy submit`` compiles it."""
     try:
-        if flow["kind"] == "yaml":
+        if flow["kind"] == "sensor":
+            # The one task of the evaluator flow is the sensor body; the
+            # worker imports the module as the engine imports a flow's.
+            source = local._read_source(root / flow["file"])
+            plan = {
+                "version": 1, "source": source,
+                "tasks": [{"name": flow["function"], "inputs": {}}],
+                "code": {"module": local._code_module(flow["file"]), "open_scope": True},
+                "evaluator": "sensor",
+            }
+        elif flow["kind"] == "yaml":
             plan = local._execution_plan(
                 str(root / flow["implementation"]), yaml=str(root / flow["file"]), code=True,
             )
@@ -1798,6 +1927,12 @@ def _automations(settings):
     for name, subtree in sorted(settings.get("triggers", {}).items()):
         out.append({
             "kind": "condition", "name": name, "flow": subtree["flow"]["value"],
+            "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)],
+        })
+    # Sensors (AU-05) are automations of kind `sensor`, without a calendar.
+    for name, subtree in sorted(settings.get("sensors", {}).items()):
+        out.append({
+            "kind": "sensor", "name": name, "flow": subtree["flow"]["value"],
             "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)],
         })
     return out

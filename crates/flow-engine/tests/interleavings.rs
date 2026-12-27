@@ -161,6 +161,7 @@ impl World {
             outputs: Vec::new(),
             report: Vec::new(),
             checks: Vec::new(),
+            evaluation: None,
         };
         let task = admission.invocation.id.task.clone();
         match engine.complete(&envelope) {
@@ -467,6 +468,7 @@ mod schedules {
                             outputs: Vec::new(),
                             report: Vec::new(),
                             checks: Vec::new(),
+                            evaluation: None,
                         };
                         engine.complete(&envelope).unwrap();
                     }
@@ -566,6 +568,332 @@ mod schedules {
 
     #[test]
     fn every_short_interleaving_of_evaluation_and_dispatch_makes_one_run_per_tick() {
+        let mut visited = 0;
+        explore(&World::new(), 4, &mut visited);
+        assert_eq!(visited, 8 + 64 + 512 + 4096);
+    }
+}
+
+/// Sensor evaluation (AU-05): two evaluators, a lost evaluation commit, a
+/// dispatcher, a worker that completes the evaluator body (its commit kept
+/// or its acknowledgement lost), an operator cursor reset and the clock
+/// moving by the sensor's `every`, in every order up to a fixed depth. The
+/// body requests `k<cursor>` and moves the cursor by one. After every step
+/// at most one evaluation is outstanding, every evaluator request is
+/// `eval-1..=N`, every run has its request and no request names a missing
+/// run; from every state undisturbed passes leave nothing pending and the
+/// sensor with no evaluation in flight.
+mod sensors {
+    use flow_engine::eligibility::PolicySpec;
+    use flow_engine::project::{
+        Desired, DesiredAutomation, DesiredFlow, OnMissing, Value, canonical,
+    };
+    use flow_engine::*;
+    use flow_model::identity::blob_digest;
+    use flow_model::native_task::LossPolicy;
+    use flow_store_api::memory::MemoryStore;
+    use flow_store_api::testkit::{CommitFault, Controlled, Controls};
+    use flow_store_api::*;
+    use serde_json::{Value as Json, json};
+
+    const MINUTE: i64 = 60_000;
+    const OPS: usize = 8;
+    const FLOW: &str = "etl.orders";
+    const SENSOR: &str = "files.watch";
+
+    struct World {
+        store: MemoryStore,
+        clock_ms: i64,
+    }
+
+    fn spec(name: &str) -> PlanSpec {
+        PlanSpec::new(vec![TaskSpec {
+            task: name.into(),
+            definition: blob_digest(name.as_bytes()),
+            inputs: blob_digest(b"inputs"),
+            outputs: Vec::new(),
+            loss_policy: LossPolicy::RetrySafe,
+            queue: "default".into(),
+            trigger_rule: TriggerRule::AllSuccess,
+            retry: None,
+            deadline_at_ms: None,
+            attempt_timeout_ms: None,
+            after: Vec::new(),
+            writes: Vec::new(),
+            once: false,
+            checkpoint: None,
+        }])
+    }
+
+    fn value(path: &str, value: Json) -> Value {
+        Value {
+            path: path.into(),
+            value,
+            origin: "explicit".into(),
+            source: "rflow_project.yml:9".into(),
+        }
+    }
+
+    impl World {
+        fn new() -> Self {
+            let store = MemoryStore::initialize("deployment");
+            let mut engine = Engine::open(store.clone()).unwrap();
+            let mut evaluator = spec("watch");
+            evaluator.evaluator = Some(Evaluator::Sensor);
+            let flow = |name: &str, plan| DesiredFlow {
+                name: name.into(),
+                plan,
+                values: vec![value("file", json!(format!("flows/{name}.py")))],
+            };
+            let desired = Desired {
+                project: "sales".into(),
+                target: "prod".into(),
+                namespace: "deployment".into(),
+                flows: vec![flow(FLOW, spec("a")), flow(SENSOR, evaluator)],
+                policy: PolicySpec::parse(b"{}").unwrap(),
+                policy_values: Vec::new(),
+                resources: Vec::new(),
+                warnings: Vec::new(),
+                on_missing: Default::default(),
+                take_ownership: false,
+                automations: vec![DesiredAutomation {
+                    kind: AutomationKind::Sensor,
+                    name: SENSOR.into(),
+                    flow: SENSOR.into(),
+                    values: vec![
+                        value("every", json!("1m")),
+                        value("flow", json!(SENSOR)),
+                        value("paused", Json::Null),
+                    ],
+                    calendar: flow_engine::project::CalendarSource {
+                        zone: "UTC".into(),
+                        tzif: None,
+                        start_utc: 0,
+                        end_utc: 1,
+                    },
+                }],
+                automation_on_missing: OnMissing::Retire,
+            };
+            let planned = engine.plan_project(&desired).unwrap();
+            engine.apply_project(&planned.document, None, None).unwrap();
+            let clock_ms = engine.now_ms().unwrap() + MINUTE;
+            Self { store, clock_ms }
+        }
+
+        fn fork(&self) -> Self {
+            Self {
+                store: self.store.fork(),
+                ..*self
+            }
+        }
+
+        fn engine(&self, fault: Option<CommitFault>) -> Engine<Controlled<MemoryStore>> {
+            let controls = Controls::default();
+            controls.freeze_clock(self.clock_ms);
+            if let Some(fault) = fault {
+                controls.fail_next_commit(fault);
+            }
+            Engine::open(Controlled {
+                inner: self.store.clone(),
+                controls,
+            })
+            .unwrap()
+        }
+
+        /// Claim one task and complete it: an evaluator body requests
+        /// `k<cursor>` and moves the cursor by one.
+        fn work(engine: &mut Engine<Controlled<MemoryStore>>, fault: Option<CommitFault>) {
+            let worker = engine.register_worker("w", "host").unwrap();
+            let Some(admission) = engine.claim(&worker, &Selector::default(), 60_000).unwrap()
+            else {
+                return;
+            };
+            let run = admission.invocation.id.run.clone();
+            let context: Json = engine
+                .run_summary(&run)
+                .unwrap()
+                .unwrap()
+                .run
+                .context
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or(Json::Null);
+            let evaluation = (context["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("eval-")))
+            .then(|| {
+                let n = context["cursor"].as_i64().unwrap_or(0);
+                Evaluation {
+                    requests: vec![EvaluationRequest {
+                        flow: FLOW.into(),
+                        key: format!("k{n}"),
+                        params: canonical(&json!({})),
+                    }],
+                    cursor: Some(canonical(&json!(n + 1))),
+                    more: false,
+                }
+            });
+            let envelope = Envelope {
+                fence: admission.fence.clone(),
+                commit: format!("{run}-c"),
+                status: Status::Succeeded,
+                outputs: Vec::new(),
+                report: Vec::new(),
+                checks: Vec::new(),
+                evaluation,
+            };
+            if let Some(fault) = fault {
+                engine.store_mut().controls.fail_next_commit(fault);
+            }
+            // A lost acknowledgement: the retry replays the stored receipt.
+            if engine.complete(&envelope).is_err() {
+                engine.complete(&envelope).unwrap();
+            }
+            while engine.propagate(16).unwrap() {}
+        }
+
+        fn step(&mut self, op: usize) {
+            match op {
+                0 | 1 => {
+                    self.engine(None).evaluate_automations(16).unwrap();
+                }
+                2 => {
+                    self.engine(Some(CommitFault::CommitLost))
+                        .evaluate_automations(16)
+                        .unwrap();
+                }
+                3 => {
+                    self.engine(None).dispatch_requests(16).unwrap();
+                }
+                4 => Self::work(&mut self.engine(None), None),
+                5 => Self::work(
+                    &mut self.engine(None),
+                    Some(CommitFault::AcknowledgementLost),
+                ),
+                6 => {
+                    self.engine(None).reset_sensor_cursor(SENSOR, None).unwrap();
+                }
+                _ => self.clock_ms += MINUTE,
+            }
+        }
+
+        fn row(&self) -> AutomationRow {
+            let mut store = self.store.clone();
+            let mut tx = store.begin(Intent::Read).unwrap();
+            tx.load_automation(SENSOR).unwrap().unwrap()
+        }
+
+        fn requests(&self) -> Vec<AutomationRequestRow> {
+            let mut store = self.store.clone();
+            store
+                .begin(Intent::Read)
+                .unwrap()
+                .load_requests(SENSOR, None, 256)
+                .unwrap()
+        }
+
+        fn runs(&self) -> Vec<RunRow> {
+            let mut store = self.store.clone();
+            store
+                .begin(Intent::Read)
+                .unwrap()
+                .load_runs(None, 256)
+                .unwrap()
+        }
+
+        fn check(&self) {
+            let row = self.row();
+            let requests = self.requests();
+            let evaluators: Vec<&AutomationRequestRow> = requests
+                .iter()
+                .filter(|request| request.key.starts_with("eval-"))
+                .collect();
+            for request in &evaluators {
+                let n: i64 = request.key["eval-".len()..].parse().unwrap();
+                assert!(
+                    (1..=row.evaluation).contains(&n),
+                    "an evaluator request beyond N"
+                );
+                assert_eq!(request.flow, SENSOR);
+            }
+            if let Some(run) = &row.evaluation_run {
+                assert_eq!(*run, format!("{SENSOR}:eval-{}", row.evaluation));
+            }
+            for request in requests
+                .iter()
+                .filter(|request| !request.key.starts_with("eval-"))
+            {
+                assert_eq!(request.flow, FLOW);
+            }
+            let runs = self.runs();
+            for run in &runs {
+                let key = run
+                    .run
+                    .strip_prefix("files.watch:")
+                    .expect("only sensor runs");
+                assert!(
+                    requests.iter().any(|row| row.key == key),
+                    "a run without its request"
+                );
+            }
+            for request in &requests {
+                if let Some(run) = &request.run {
+                    assert!(
+                        runs.iter().any(|row| &row.run == run),
+                        "a request names a missing run"
+                    );
+                }
+            }
+        }
+
+        /// Undisturbed passes until nothing changes.
+        fn settle(&self) {
+            let settled = self.fork();
+            let mut engine = settled.engine(None);
+            for _ in 0..6 {
+                engine.evaluate_automations(16).unwrap();
+                engine.dispatch_requests(16).unwrap();
+                for _ in 0..4 {
+                    Self::work(&mut engine, None);
+                }
+            }
+            settled.check();
+            let requests = settled.requests();
+            assert!(
+                requests
+                    .iter()
+                    .all(|row| row.state == RequestState::Dispatched),
+                "a request left pending"
+            );
+            let row = settled.row();
+            if let Some(run) = &row.evaluation_run {
+                let summary = engine.run_summary(run).unwrap().expect("its run");
+                assert!(
+                    summary
+                        .states
+                        .iter()
+                        .all(|(state, _)| *state == InvocationState::Succeeded),
+                    "an evaluation still in flight: {summary:?}"
+                );
+            }
+            assert!(row.evaluation >= 1, "no evaluation started");
+        }
+    }
+
+    fn explore(world: &World, depth: u32, visited: &mut u64) {
+        for op in 0..OPS {
+            let mut next = world.fork();
+            next.step(op);
+            next.check();
+            next.settle();
+            *visited += 1;
+            if depth > 1 {
+                explore(&next, depth - 1, visited);
+            }
+        }
+    }
+
+    #[test]
+    fn every_short_interleaving_of_two_evaluators_applies_each_evaluation_once() {
         let mut visited = 0;
         explore(&World::new(), 4, &mut visited);
         assert_eq!(visited, 8 + 64 + 512 + 4096);

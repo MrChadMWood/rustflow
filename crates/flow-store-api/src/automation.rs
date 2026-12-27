@@ -163,9 +163,24 @@ pub fn automation(
 }
 
 /// `Tx::load_due_automations`.
-pub fn due(session: &mut dyn Session, limit: u32, lock: bool) -> StoreResult<Vec<AutomationRow>> {
+pub fn due(
+    session: &mut dyn Session,
+    kinds: &[AutomationKind],
+    limit: u32,
+    lock: bool,
+) -> StoreResult<Vec<AutomationRow>> {
+    if kinds.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The kinds are checked vocabulary words, never user text.
+    let kinds = kinds
+        .iter()
+        .map(|kind| format!("'{}'", kind.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
     let tail = format!(
-        "WHERE \"due_at_ms\" IS NOT NULL ORDER BY \"due_at_ms\", \"name\" LIMIT ?1{}",
+        "WHERE \"due_at_ms\" IS NOT NULL AND \"state\" = 'active' AND \"kind\" IN ({kinds})
+         ORDER BY \"due_at_ms\", \"name\" LIMIT ?1{}",
         suffix(session, lock, true)
     );
     let query = select(&session.dialect(), "automation", &tail);

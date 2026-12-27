@@ -4,7 +4,7 @@
 
 Initialize, inspect or submit runs to a shared deployment.
 
-This page also covers `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`, `rflow domains`, `rflow maintenance`, `rflow retention`, `rflow schedules`, `rflow triggers` and `rflow backfills`, which print the same help.
+This page also covers `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`, `rflow domains`, `rflow maintenance`, `rflow retention`, `rflow schedules`, `rflow triggers`, `rflow backfills` and `rflow sensors`, which print the same help.
 
 ```text
 usage:
@@ -70,6 +70,14 @@ usage:
   rflow backfills pause|resume NAME (--backend NAME | --profile FILE | --target T)
   rflow backfills cancel NAME --reason TEXT [--runs] (--backend NAME | --profile FILE | --target T)
   rflow backfills repair NAME KEY (--backend NAME | --profile FILE | --target T)
+  rflow sensors list (--backend NAME | --profile FILE | --target T)
+                    [--after NAME] [--limit N]
+  rflow sensors show NAME (--backend NAME | --profile FILE | --target T)
+                    [--after KEY] [--limit N] [--evaluation N]
+  rflow sensors pause|resume NAME (--backend NAME | --profile FILE | --target T)
+  rflow sensors reset NAME (--cursor JSON | --clear)
+                    (--backend NAME | --profile FILE | --target T)
+  rflow sensors evaluate NAME --dry-run [--target T | --cursor JSON]
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -165,6 +173,20 @@ commands:
   backfills cancel      end the campaign: pending members are recorded
                         cancelled; with --runs, running ones are cancelled
   backfills repair      re-run a failed member as a linked rerun of its run
+  sensors list          list the sensors (@sensor functions) an applied
+                        project declared: state, cursor and its revision,
+                        the evaluation in flight, next due time and last
+                        result (JSON)
+  sensors show          one sensor: a page of the run requests it made by
+                        key and its latest evaluations; --evaluation N shows
+                        one recorded evaluation
+  sensors pause|resume  stop or restart evaluating the sensor; its requests
+                        already made still run
+  sensors reset         set the sensor's cursor (--cursor JSON) or clear it
+                        (--clear); an evaluation in flight is superseded
+  sensors evaluate      --dry-run: run the sensor body once here on the
+                        cursor stored on --target (or --cursor JSON, or no
+                        cursor) and print the evaluation; writes nothing
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)

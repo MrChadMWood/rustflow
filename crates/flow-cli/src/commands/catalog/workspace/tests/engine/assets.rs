@@ -103,6 +103,7 @@ fn assets_run(db: &Path, runs: usize) {
                         verdict: balanced,
                     },
                 ],
+                evaluation: None,
             })
             .unwrap();
         while engine.propagate(16).unwrap() {}

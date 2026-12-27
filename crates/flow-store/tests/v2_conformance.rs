@@ -192,6 +192,7 @@ fn plan(tasks: &[&str]) -> PlanSpec {
         structure: Default::default(),
         codecs: Default::default(),
         assets: Default::default(),
+        evaluator: None,
     }
 }
 
@@ -539,6 +540,7 @@ fn measure_submit_claim_and_complete_on_a_large_ready_queue() {
             outputs: Vec::new(),
             report: Vec::new(),
             checks: Vec::new(),
+            evaluation: None,
         };
         let started = Instant::now();
         engine.complete(&envelope).unwrap();

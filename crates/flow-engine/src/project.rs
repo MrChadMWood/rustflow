@@ -1070,6 +1070,7 @@ impl<S: Store> Engine<S> {
             Some(run) if valid_key(run) => tx.load_submit_context(run)?.run,
             _ => None,
         };
+        let replay = existing.is_some();
         let revision = match existing {
             Some(row) if row.flow.as_deref() == Some(flow) => row.revision,
             Some(_) => return Err(Rejection::Conflict.into()),
@@ -1087,10 +1088,32 @@ impl<S: Store> Engine<S> {
         let document = tx
             .load_plan(&revision)?
             .ok_or_else(|| StoreError::Corrupt(format!("plan {revision} of flow {flow}")))?;
-        drop(tx);
         let plan = PlanSpec::parse(&document)
             .filter(|plan| plan.revision() == revision)
             .ok_or_else(|| StoreError::Corrupt(format!("plan {revision} of flow {flow}")))?;
+        // An evaluator flow runs only as its automation's current
+        // evaluation: the automation of the flow's name names the run.
+        if let Some(evaluator) = plan.evaluator
+            && !replay
+        {
+            let current = tx.load_automation(flow)?.is_some_and(|row| {
+                row.kind == evaluator.automation()
+                    && row.evaluation_run.is_some()
+                    && row.evaluation_run == request.run
+            });
+            if !current {
+                return Err(refusal(
+                    crate::automation::sensor::FLOW_IS_EVALUATOR,
+                    format!(
+                        "flow {flow} is the evaluator of {} {flow}: only its evaluations \
+                         run it (rflow sensors evaluate {flow} --dry-run runs the body \
+                         without recording anything)",
+                        evaluator.as_str()
+                    ),
+                ));
+            }
+        }
+        drop(tx);
         self.submit_linked(&plan, request, None, Some(flow))
             .map(|(submitted, _)| submitted)
     }

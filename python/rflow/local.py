@@ -37,10 +37,12 @@ __all__ = [
     "AssetView",
     "AssetYamlError",
     "COMPLETED_EMPTY",
+    "Evaluation",
     "LocalCommandError",
     "LocalRunIncomplete",
     "PlanRefused",
     "RetryTask",
+    "RunRequest",
     "approve_run",
     "approved_runs",
     "asset",
@@ -64,6 +66,7 @@ __all__ = [
     "recovery_status",
     "run_context",
     "runs",
+    "sensor",
     "submit",
     "recovery_validate",
     "rerun",
@@ -440,6 +443,133 @@ def run_context():
     submission's context holds only ``params``, each value a string.
     """
     return _RUN_CONTEXT
+
+
+# Bounds of one evaluation, as the engine checks them (AU-05).
+_EVALUATION_REQUESTS = 256
+_CURSOR_BYTES = 3072
+_REQUEST_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+_EVALUATOR_KEY = re.compile(r"eval-[0-9]+")
+_FLOW_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+_SENSOR_EVERY = re.compile(r"[1-9][0-9]{0,8}(?:s|m|h|d|w)")
+
+
+def _canonical_json(value, what):
+    """Canonical JSON text of a JSON value (sorted keys, no spaces)."""
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                          allow_nan=False)
+    except (TypeError, ValueError):
+        raise TypeError(f"{what} must be JSON: null, booleans, numbers, strings, lists and "
+                        "objects with string keys") from None
+
+
+class RunRequest:
+    """One run a sensor asks for: a run of flow ``flow`` keyed ``key``.
+
+    ``key`` names the work (a file name, an object version): the same key
+    is requested once, so a sensor that sees the same file twice makes one
+    run, and the same key with other ``params`` is refused as a conflict.
+    ``params`` is a JSON object the run reads as ``run_context().params``.
+    A key is 1 to 64 letters, digits, ``_``, ``.``, ``:`` or ``-``; keys
+    ``eval-N`` are the sensor's own.
+    """
+
+    __slots__ = ("flow", "key", "params")
+
+    def __init__(self, flow, *, key, params=None):
+        if type(flow) is not str or not _FLOW_NAME.fullmatch(flow):
+            raise ValueError("RunRequest flow must be a flow name")
+        if type(key) is not str or not _REQUEST_KEY.fullmatch(key) or _EVALUATOR_KEY.fullmatch(key):
+            raise ValueError("RunRequest key must be 1 to 64 letters, digits, _ . : or -, "
+                             "and not eval-N")
+        params = {} if params is None else params
+        if type(params) is not dict:
+            raise TypeError("RunRequest params must be a dict")
+        _canonical_json(params, "RunRequest params")
+        object.__setattr__(self, "flow", flow)
+        object.__setattr__(self, "key", key)
+        object.__setattr__(self, "params", params)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("a RunRequest is read-only")
+
+    def __eq__(self, other):
+        return (type(other) is RunRequest
+                and (self.flow, self.key, self.params) == (other.flow, other.key, other.params))
+
+    __hash__ = None
+
+    def __repr__(self):
+        return f"RunRequest({self.flow!r}, key={self.key!r}, params={self.params!r})"
+
+
+_KEEP_CURSOR = object()
+
+
+class Evaluation:
+    """What one sensor evaluation decided: the runs it requests and its new
+    cursor.
+
+    ``requests`` is a list of ``RunRequest`` (at most 256). ``cursor`` is
+    any JSON value of at most 3072 bytes (``None`` clears it); omitted, the
+    cursor the evaluation read is kept. ``more=True`` evaluates again at
+    once instead of after ``every``. The requests and cursor are recorded
+    together, or not at all: if the cursor changed since the evaluation
+    read it, nothing is recorded and the next evaluation reads the new one.
+    """
+
+    __slots__ = ("requests", "cursor", "more")
+
+    def __init__(self, requests=(), *, cursor=_KEEP_CURSOR, more=False):
+        requests = list(requests)
+        if len(requests) > _EVALUATION_REQUESTS:
+            raise ValueError(f"an Evaluation has at most {_EVALUATION_REQUESTS} requests")
+        if not all(type(request) is RunRequest for request in requests):
+            raise TypeError("Evaluation requests must be RunRequest objects")
+        if cursor is not _KEEP_CURSOR:
+            text = _canonical_json(cursor, "an Evaluation cursor")
+            if len(text.encode("utf-8")) > _CURSOR_BYTES:
+                raise ValueError(f"an Evaluation cursor is at most {_CURSOR_BYTES} bytes of JSON")
+        if type(more) is not bool:
+            raise TypeError("Evaluation more must be True or False")
+        object.__setattr__(self, "requests", tuple(requests))
+        object.__setattr__(self, "cursor", cursor)
+        object.__setattr__(self, "more", more)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("an Evaluation is read-only")
+
+    def __repr__(self):
+        cursor = "" if self.cursor is _KEEP_CURSOR else f", cursor={self.cursor!r}"
+        return f"Evaluation({list(self.requests)!r}{cursor}, more={self.more!r})"
+
+
+def sensor(function=None, *, every=None):
+    """Declare a sensor: a function that looks for new work and returns an
+    ``Evaluation`` of ``RunRequest`` objects and a new cursor.
+
+    The function takes the sensor's cursor (``None`` at first) as its one
+    argument, or none, and runs on a worker of the deployment about every
+    ``every`` (a literal duration of at least a minute, such as ``"1m"``,
+    ``"5m"`` or ``"1h"``; default ``"1m"``). It is registered as flow ``FILE_FLOW.FUNCTION`` and sensor of
+    the same name when the project is applied, with no project-file entry
+    (``sensors.settings.NAME`` may override ``every`` or set ``paused``).
+    A lost attempt is evaluated again: a sensor body only reads and
+    returns, the engine records what it returned. Returning ``None`` is an
+    empty evaluation that keeps the cursor. Calling the function still
+    runs the plain body.
+    """
+    if every is not None and (type(every) is not str or not _SENSOR_EVERY.fullmatch(every)
+                              or every.endswith("s") and int(every[:-1]) < 60):
+        raise ValueError('sensor every must be a duration of at least 1m, such as "5m" or "1h"')
+
+    def mark(body):
+        if not isinstance(body, FunctionType):
+            raise TypeError("@sensor marks a function")
+        return body
+
+    return mark if function is None else mark(function)
 
 
 def resource(factory):
@@ -1406,7 +1536,7 @@ def _resource_dependencies(node):
 # The rflow.local names a task module imports to declare its plan.
 _DECLARATION_IMPORTS = frozenset((
     "task", "resource", "RetryTask", "COMPLETED_EMPTY", "defer", "AssetResult",
-    "asset", "AssetView", "Uses", "run_context",
+    "asset", "AssetView", "Uses", "run_context", "sensor", "RunRequest", "Evaluation",
 ))
 
 

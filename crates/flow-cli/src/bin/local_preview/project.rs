@@ -117,11 +117,11 @@ pub fn desired(raw: &[u8], mut lower: impl FnMut(&[u8]) -> Result<PlanSpec>) -> 
         .flatten()
     {
         let kind = text(automation, "kind")?;
-        // A trigger (kind `condition`) has no calendar: it reads as UTC,
-        // which its plan ignores.
+        // A trigger (kind `condition`) and a sensor have no calendar: they
+        // read as UTC, which their plan ignores.
         let utc = json!({"zone": "UTC", "start_utc": 0, "end_utc": 1});
         let calendar = match automation.get("calendar") {
-            None if kind == "condition" => &utc,
+            None | Some(Json::Null) if kind == "condition" || kind == "sensor" => &utc,
             found => found.ok_or_else(|| invalid("an automation has no calendar"))?,
         };
         let seconds = |key: &str| {
@@ -236,6 +236,7 @@ pub fn automation_json(row: &flow_store_api::AutomationRow) -> Json {
         "cursor": row.cursor,
         "revision": row.revision,
         "evaluation": row.evaluation,
+        "evaluation_run": row.evaluation_run,
         "due_at_ms": row.due_at_ms,
         "paused_at_ms": row.paused_at_ms,
         "last_evaluated_at_ms": row.last_evaluated_at_ms,
@@ -251,11 +252,12 @@ pub fn automation_view_json(view: &flow_engine::project::AutomationView) -> Json
     json!({
         "version": 1,
         "now_ms": view.now_ms,
-        // `rflow triggers show` names its row `trigger`.
-        (if view.row.kind == flow_store_api::AutomationKind::Condition {
-            "trigger"
-        } else {
-            "schedule"
+        // `rflow triggers show` names its row `trigger`, `rflow sensors
+        // show` `sensor`.
+        (match view.row.kind {
+            flow_store_api::AutomationKind::Condition => "trigger",
+            flow_store_api::AutomationKind::Sensor => "sensor",
+            _ => "schedule",
         }): automation_json(&view.row),
         "open_requests": view.open_requests,
         "requests": view.requests.iter().map(|request| json!({
@@ -272,15 +274,21 @@ pub fn automation_view_json(view: &flow_engine::project::AutomationView) -> Json
             "finished_at_ms": request.finished_at_ms,
             "context": serde_json::from_str::<Json>(&request.context).unwrap_or(Json::Null),
         })).collect::<Vec<_>>(),
-        "evaluations": view.evaluations.iter().map(|evaluation| json!({
-            "evaluation": evaluation.evaluation,
-            "at_ms": evaluation.at_ms,
-            "result": evaluation.result.as_str(),
-            "revision_before": evaluation.revision_before,
-            "revision_after": evaluation.revision_after,
-            "requests": evaluation.requests,
-            "cut": evaluation.cut.as_deref().and_then(|cut| serde_json::from_str::<Json>(cut).ok()),
-            "explanation": serde_json::from_str::<Json>(&evaluation.explanation).unwrap_or(Json::Null),
-        })).collect::<Vec<_>>(),
+        "evaluations": view.evaluations.iter().map(evaluation_json).collect::<Vec<_>>(),
+    })
+}
+
+/// One recorded evaluation of an automation.
+pub fn evaluation_json(evaluation: &flow_store_api::AutomationEvaluationRow) -> Json {
+    json!({
+        "evaluation": evaluation.evaluation,
+        "at_ms": evaluation.at_ms,
+        "result": evaluation.result.as_str(),
+        "revision_before": evaluation.revision_before,
+        "revision_after": evaluation.revision_after,
+        "requests": evaluation.requests,
+        "explanation": serde_json::from_str::<Json>(&evaluation.explanation).unwrap_or(Json::Null),
+        "cut": evaluation.cut.as_deref().and_then(|cut| serde_json::from_str::<Json>(cut).ok()),
+        "run": evaluation.run,
     })
 }

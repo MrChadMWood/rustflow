@@ -1056,6 +1056,7 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         )],
         report: Vec::new(),
         checks: Vec::new(),
+        evaluation: None,
     };
     let accepted = engine.complete(&success).unwrap();
     let late = Envelope {
@@ -1068,6 +1069,7 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         outputs: Vec::new(),
         report: Vec::new(),
         checks: Vec::new(),
+        evaluation: None,
     };
     let stop = Instant::now() + Duration::from_secs(2);
     while engine.expired(1).unwrap().is_empty() {

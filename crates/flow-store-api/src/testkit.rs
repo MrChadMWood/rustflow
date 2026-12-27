@@ -404,8 +404,12 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_automation(name)
     }
 
-    fn load_due_automations(&mut self, limit: u32) -> StoreResult<Vec<AutomationRow>> {
-        self.inner.load_due_automations(limit)
+    fn load_due_automations(
+        &mut self,
+        kinds: &[AutomationKind],
+        limit: u32,
+    ) -> StoreResult<Vec<AutomationRow>> {
+        self.inner.load_due_automations(kinds, limit)
     }
 
     fn load_automations(

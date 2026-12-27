@@ -1,6 +1,6 @@
 //! Automations as project resources (PC-11, AU-04): `schedules:` entries
 //! and `triggers:` entries (automations of kind `condition`, AU-06)
-//! planned and applied beside flows.
+//! and sensors (AU-05) planned and applied beside flows.
 //!
 //! A trigger takes the same actions and operational columns as a schedule
 //! below, without a calendar: its `when` is checked at plan time
@@ -31,6 +31,12 @@
 //!
 //! A cursor is decimal Unix milliseconds, "evaluated through": ticks in
 //! `(cursor, now]` are due. "now" is the apply transaction's database time.
+//!
+//! A sensor (AU-05) is declared by its `@sensor` code, not a project entry:
+//! its automation is named like its evaluator flow, targets that flow, has
+//! no calendar and starts with no cursor. Apply never moves a sensor's
+//! cursor (only `rflow sensors reset` does), and a sensor no longer in the
+//! code is always retired, whatever `schedules.on-missing` says.
 
 use super::*;
 use crate::automation::condition;
@@ -49,7 +55,11 @@ pub const AUTOMATION_PROTECTED: &str = "AUTOMATION_PROTECTED";
 pub const AUTOMATION_CONFLICT: &str = "AUTOMATION_CONFLICT";
 
 /// The kinds a project declares. Backfills are operator commands.
-const PROJECT_KINDS: &[AutomationKind] = &[AutomationKind::Schedule, AutomationKind::Condition];
+const PROJECT_KINDS: &[AutomationKind] = &[
+    AutomationKind::Schedule,
+    AutomationKind::Condition,
+    AutomationKind::Sensor,
+];
 
 /// Most bytes of one zone's TZif data.
 const TZIF_LIMITS: Limits = Limits {
@@ -83,7 +93,8 @@ pub struct DesiredAutomation {
     pub flow: String,
     /// Effective values; the plan adds a schedule's `calendar`.
     pub values: Vec<Value>,
-    /// A schedule's timezone; ignored for a condition (`triggers:`).
+    /// A schedule's timezone; ignored for a condition (`triggers:`) and a
+    /// sensor.
     pub calendar: CalendarSource,
 }
 
@@ -305,7 +316,7 @@ pub(super) fn plan<T: Tx>(
                     format!("trigger {}: {}", automation.name, refused.message),
                 ));
             }
-        } else {
+        } else if automation.kind == AutomationKind::Schedule {
             values.push(schedule_calendar(automation, stored.as_ref())?);
         }
         let values = sorted(values, &format!("{kind} {}", automation.name))?;
@@ -372,9 +383,10 @@ pub(super) fn plan<T: Tx>(
         }
         let kind = row.kind.as_str();
         // `schedules.on-missing` governs schedules; a trigger removed from
-        // the project is always retired (`protect: true` refuses that).
+        // the project, or a sensor removed from the code, is always retired
+        // (`protect: true` refuses that).
         let on_missing = match row.kind {
-            AutomationKind::Condition => OnMissing::Retire,
+            AutomationKind::Condition | AutomationKind::Sensor => OnMissing::Retire,
             _ => desired.automation_on_missing,
         };
         match on_missing {
@@ -518,12 +530,14 @@ pub(super) fn apply<T: Tx>(
                 .filter(|flow| valid_key(flow))
                 .ok_or_else(|| refusal("PROJECT_PLAN_DIGEST", "an automation has no flow"))?;
             let cursor = match value(&action.values, "start").and_then(Json::as_str) {
-                Some(text) => {
+                // A sensor starts without a cursor: its body decides.
+                _ if kind == AutomationKind::Sensor => None,
+                Some(text) => Some(
                     start_ms(text)
                         .ok_or_else(|| refusal("PROJECT_PLAN_DIGEST", "an invalid start"))?
-                        - 1
-                }
-                None => now_ms,
+                        - 1,
+                ),
+                None => Some(now_ms),
             };
             let mut row = AutomationRow {
                 name: action.name.clone(),
@@ -535,7 +549,7 @@ pub(super) fn apply<T: Tx>(
                 managed_by: owner.to_owned(),
                 changed_generation: generation,
                 pinned_revision: None,
-                cursor: Some(cursor.to_string()),
+                cursor: cursor.map(|cursor| cursor.to_string()),
                 revision: 0,
                 evaluation: 0,
                 evaluation_run: None,
@@ -567,6 +581,10 @@ pub(super) fn apply<T: Tx>(
                     }
                     row.state = AutomationState::Retired;
                     row.due_at_ms = None;
+                }
+                "reactivate" if kind == AutomationKind::Sensor => {
+                    row.paused_at_ms = None;
+                    schedule(state_of(paused, AutomationState::Active), &mut row);
                 }
                 "reactivate" => {
                     let cursor = row

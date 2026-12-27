@@ -506,6 +506,43 @@ On resume, `latest` (default) considers only the newest upstream run
 finished while paused, `all` every one, and `none` none, and `none` also
 treats every asset as seen.
 
+## Sensors
+
+A sensor is declared in code, not in the project file: each `@sensor`
+function of a Python flow file (`from rflow.local import sensor`) is a
+sensor named `FILE_FLOW.FUNCTION`, registered when the project is applied,
+like a flow. Its body looks for new work and returns an `Evaluation` of
+`RunRequest`s and a new cursor; see "Sensors" in
+[Run workers on a shared deployment](../runbooks/shared-deployments.md).
+`sensors.settings.NAME` only overrides what the code says:
+
+| Field | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `every` | an interval such as `5m` (at least `1m`) | `"1m"` | how often the sensor is evaluated, at most; overrides `@sensor(every=...)` |
+| `paused` | true or false | `null` | `true` pauses and `false` resumes; unset, pausing is the operator's |
+
+```yaml
+sensors:
+  settings:
+    inbox.new_files:
+      every: 15m
+```
+
+Rules:
+
+- `@sensor(every="5m")` takes a literal duration of at least `1m`; the
+  function is synchronous and takes the cursor as its one argument, or
+  none. A sensor name longer than 63 bytes is refused; give the file or the
+  function a shorter name.
+- `sensors.settings.NAME` for a name no `@sensor` function declares is
+  refused with its file and line.
+- Removing a `@sensor` function retires its sensor at the next apply; the
+  runs it requested keep running. Declaring it again reactivates it with its
+  cursor.
+- `rflow run --target T SENSOR_FLOW` is refused with `FLOW_IS_EVALUATOR`:
+  only the sensor runs its body. `rflow sensors evaluate NAME --dry-run`
+  runs it once locally and records nothing.
+
 ## Task values
 
 Every task of every flow shows these values. An explicit value's source is

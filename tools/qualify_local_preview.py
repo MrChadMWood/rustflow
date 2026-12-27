@@ -744,6 +744,12 @@ _JOURNEY_GROUPS = (
             postgres("engine_backfill"),
             journey("engine_backfill_hold"),
             postgres("engine_backfill_hold"),
+            # Sensors (AU-05) on SQLite and socket-only PostgreSQL: an
+            # @sensor applied from code, dry run, FLOW_IS_EVALUATOR, a body
+            # killed before acceptance, a worker killed after acceptance and
+            # before dispatch, two evaluator processes, reset and replay.
+            journey("engine_sensor"),
+            postgres("engine_sensor"),
             # Run retention applied by a project on SQLite and socket-only
             # PostgreSQL: keep-last, guards, interrupted removal, tombstones,
             # RUN_EXPIRED and the schema's guarded deletes.
