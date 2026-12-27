@@ -368,6 +368,7 @@ macro_rules! with_profile {
 }
 
 // After `with_profile!`, which it uses.
+mod backfills;
 mod eligibility;
 mod grants;
 mod maintenance_run;
@@ -445,6 +446,7 @@ pub fn owns(args: &[OsString]) -> bool {
                 | "retention"
                 | "schedules"
                 | "triggers"
+                | "backfills"
         )
     )
 }
@@ -1090,6 +1092,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 _ => Err(Error::Usage),
             }
         }
+        Some("backfills") => backfills::command(args.collect()),
         Some("schedules") => {
             let operation = args.next().and_then(|verb| verb.into_string().ok());
             match operation.as_deref() {

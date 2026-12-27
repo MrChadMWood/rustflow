@@ -7079,6 +7079,116 @@
         "limitations": "Linux, one host, socket-only PostgreSQL; unpartitioned subjects only.",
         "inputs": "An exact source-built Linux preview wheel and a matching CPython; Docker with a cached postgres:16.4 image for --postgres."
       }
+    },
+    {
+      "acceptance_id": "R32-AU07-1",
+      "family": "PROJECT",
+      "source_case_id": "PC11-12",
+      "title": "Pinned, lazy campaign",
+      "expected_result": "rflow backfills create FLOW --every 1h --from A --to B pins the flow's revision; a repeat replays, another spec under the name is BACKFILL_CONFLICT; list shows started_by: operator; after a later apply the members still run the pinned revision, at most max-active and batch at a time, and the campaign completes with every member succeeded",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-12 pinned, lazy campaign (R32-AU07-1)"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_backfills",
+        "covers": "engine_backfill step 1 on SQLite and socket-only PostgreSQL: create, replay, BACKFILL_CONFLICT, FLOW_NOT_REGISTERED, list with started_by operator, a re-apply that keeps the pinned revision and a worker that completes six members of the pinned revision. Conformance a_backfill_pins_its_revision_and_admits_a_range_lazily_within_max_active_and_batch on the memory, SQLite and PostgreSQL stores: max-active, batch, the run context, completion, coverage and a policy origin recorded in the document. test_backfills drives the CLI on SQLite.",
+        "limitations": "started_by is operator only until AU-10 adds policies.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU07-2",
+      "family": "PROJECT",
+      "source_case_id": "PC11-13",
+      "title": "Resume without regeneration",
+      "expected_result": "A --keys campaign whose creation lost a commit or an acknowledgement continues from the missing page and seals once; a 100000-member range writes no member row; after a killed engine handle or worker and lost evaluation commits the campaign continues from its cursor, admitted keys in order, none twice, each kept with its run; pause and cancel keep every admitted member",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-13 resume without regeneration (R32-AU07-2)"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The backfill half of R32-E. engine_backfill step 2: a 100000-member minute range with no member rows, a worker SIGKILLed inside a member's body, a second worker that re-dispatches only the lost retry_safe attempt and continues from the cursor, pause and cancel keeping every admitted member. Conformance a_large_range_resumes_after_a_kill_and_lost_commits_without_regenerating_members (a lost evaluation commit and acknowledgement, a dropped engine handle) and a_listed_backfill_is_written_in_sealed_pages_and_a_repeated_create_continues_it (lost commits during paged creation, sealing once).",
+        "limitations": "A range of 10^6 members is a performance-tier measurement, not exercised here. The installed journey stops the 100000-member campaign after the first rounds.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU07-3",
+      "family": "PROJECT",
+      "source_case_id": "PC11-14",
+      "title": "Failure order inside one campaign",
+      "expected_result": "Inside one campaign sequential with on-failure wait holds later members back, skip goes on and fail records them predecessor_failed; repair reruns only the failed member and the members behind it then run; a held member is never passed or re-dispatched until rflow recovery resolves it, and a held scope blocks a member and a new run alike",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-14 failure order and holds (R32-AU07-3, R32-AU07-4)"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "R32-W21 and R32-W24 inside one campaign. engine_backfill step 3: sequential with on-failure wait, BACKFILL_NOT_REPAIRABLE for a succeeded member, rflow backfills repair rerunning only the failed member as listed:bad.r1 (a repeat replays), the members behind it then running and the failed run kept. Conformance a_failed_member_makes_later_members_wait_skip_or_fail_and_a_repair_reopens_only_it covers wait, skip and fail.",
+        "limitations": "Automatic policies never reprocess failed members; that rule is AU-10's.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU07-4",
+      "family": "PROJECT",
+      "source_case_id": "PC11-14",
+      "title": "A held member is never passed",
+      "expected_result": "Inside one campaign sequential with on-failure wait holds later members back, skip goes on and fail records them predecessor_failed; repair reruns only the failed member and the members behind it then run; a held member is never passed or re-dispatched until rflow recovery resolves it, and a held scope blocks a member and a new run alike",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-14 failure order and holds (R32-AU07-3, R32-AU07-4)"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_hold.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_hold.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "R32-W15 for backfills. engine_backfill_hold: a member whose worker was killed is held, idle workers, pause and resume admit nothing past it and never re-dispatch it, and only rflow recovery resolve authorise-repeat releases it, after which the campaign completes. Conformance a_backfill_run_and_a_new_run_wait_on_a_held_scope_until_it_is_resolved: a held write scope blocks two backfill members and a new run of the flow alike until the hold is resolved.",
+        "limitations": "The shared-deployment route does not lower once scopes yet, so the cross-run scope half is engine conformance only.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU07-5",
+      "family": "PROJECT",
+      "source_case_id": "PC11-15",
+      "title": "Reprocess rules",
+      "expected_result": "Against a schedule's requests and an earlier backfill: missing skips succeeded keys already_succeeded and passes over failed and open ones, failed reruns only the failed key, all runs every member; coverage counts each",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-15 reprocess (R32-AU07-5)"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Conformance reprocess_missing_failed_and_all_compare_keys_with_the_schedule_and_earlier_backfills and create_refuses_unknown_targets_and_a_retired_flow_stops_admission on the memory, SQLite and PostgreSQL stores: missing, failed and all against a schedule's requests and an earlier backfill, the passed-over keys in the evaluation, coverage, and the refusals.",
+        "limitations": "Passed-over keys have no request row (no format change); they are counted in the cursor and listed in the evaluation.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
     }
   ]
 }

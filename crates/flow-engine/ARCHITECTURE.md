@@ -28,7 +28,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
-| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, `admit.rs` the bounded admission every paged automation shares. Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
+| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns. Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
 | `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
@@ -63,6 +63,7 @@ with `Rejection::Inactive`.
 | `claim_maintenance(worker, kinds, lease)`, `renew_maintenance(fence, lease)`, `complete_maintenance(fence)`, `maintenance()` | `Option<MaintenanceClaim>`; new lease end; `MaintenanceStep`; `MaintenanceStatus` | Engine maintenance: see "Maintenance jobs". |
 | `plan_project(desired)`, `apply_project(document, actor, source_ref)`, `project_status()`, `submit_flow(name, request)`, `applied_maintenance()`, `applied_worker_profile(name)` | `ProjectPlan`; `Applied`; `ProjectStatus`; `Submitted`; `MaintenanceSettings`; a capability document | Project desired state: see "Project plan and apply". |
 | `automation_work()`, `evaluate_automations(limit)`, `dispatch_requests(limit)`, `automation_pass(limit)` | `AutomationWork`; `Evaluated`; `Dispatched`; `AutomationPass` | Automation: see "Automation". |
+| `create_backfill(spec)`, `pause_backfill(name)`, `resume_backfill(name)`, `cancel_backfill(name, runs, reason)`, `repair_backfill(name, key)`, `show_backfill(name, after, limit)`, `submit_flow_revision(flow, revision, request)` | `Created`; the row; the row; `Cancelled`; `Repaired`; `BackfillView` with coverage; `Submitted` | Backfill campaigns: see "Backfills". |
 | `deactivate`, `activate` | | Activation assigns a fresh incarnation. |
 | `validate_restore()`, `activate_restored()`, `deployment_active()` | `RestoreReport` | Restore of an inactive copy: see "Restore". |
 
@@ -474,8 +475,8 @@ A worker following one run (`execute`, `resume`) does not.
   each is evaluated in its own write transaction that locks the deployment row and then
   the automation row, and re-reads it. A second evaluator waits for the lock, sees the
   cursor and `due_at_ms` already moved and writes nothing. One `match` on the kind picks
-  the evaluator: `schedule` (`automation::schedule`) and `condition`
-  (`automation::condition`).
+  the evaluator: `schedule` (`automation::schedule`), `condition`
+  (`automation::condition`) and `backfill` (`automation::backfill`).
 - **One schedule step.** Outcomes of its open dispatched requests are recorded first
   (`admit::track`, from the run summary or the tombstone). Ticks in `(cursor, now]` are
   computed from the stored definition (`cron` five fields with the Vixie day-of-month OR
@@ -536,7 +537,8 @@ A worker following one run (`execute`, `resume`) does not.
   `skip` admits. A member is consumed only when admitted or recorded.
 - **Dispatch** (`dispatch_requests(limit)`): pending requests in
   `(not_before_ms, created_at_ms, automation, key)` order, stopping at the first not yet
-  due. Each is submitted with `submit_flow` as run `AUTOMATION:KEY`
+  due. Each is submitted (`submit_request`: a backfill member with `submit_flow_revision` of
+  the pinned revision, any other with `submit_flow`) as run `AUTOMATION:KEY`
   (`automation::request_run`), so a dispatcher that died after creating the run, or two
   dispatchers at once, replay the same run; then the request is marked `dispatched` with
   the run and revision in a second transaction that re-checks it is still pending.
@@ -550,6 +552,53 @@ Every step is a short transaction and every write is keyed, so a crash or a lost
 any point leaves state the next pass completes: a lost evaluation is recomputed from the
 same cursor, a committed evaluation's requests stay pending until dispatched, and a run
 created before its request was marked is found by its id.
+
+### Backfills
+
+A backfill (`automation::backfill`) is an `automation` row of kind `backfill` created by
+`create_backfill`, never by a project apply (`managed_by` is `direct`). It is a clean
+engine call that an automatic policy (AU-10) makes with `StartedBy::Policy`; the origin
+is the document's `started-by` value.
+
+- **Creation.** The spec is checked before the store is touched. The flow must be active;
+  its revision is pinned in `pinned_revision` and every member is submitted with
+  `submit_flow_revision`, which refuses a run of that id with another flow or revision
+  as a conflict. A range (`Membership::Schedule` with the schedule's document pinned, or
+  `Every`) is stored as values only and sealed at once (cursor set, due now). A key list
+  is written as `automation_member` rows in pages of `MEMBER_PAGE`, one transaction each,
+  starting at the first page whose first ordinal is missing, with the row unsealed
+  (cursor `None`, never due) until a last transaction sets the cursor and bumps the
+  revision. The same name and spec digest continue or replay; another digest is
+  `BACKFILL_CONFLICT`. A sealed campaign is never regenerated.
+- **One backfill step.** `admit::track` records finished outcomes (`max-active` as the
+  limit, `cursor.last` as the previous key for `sequential`). A retired or missing flow
+  records `target_retired`/`target_missing` once and retries each minute without moving
+  the cursor. Otherwise a lazy `Source` pages ticks after `cursor.after` (or members after
+  that ordinal), classifies each key against its sources (the schedule's requests and the
+  `prior` backfills' requests) under `reprocess`, yields members to `admit::admit`, and
+  passes over at most `SCAN` keys a step. The cursor (`after`, `consumed`, `last`,
+  `cancel`) moves past every member admitted, recorded or passed over before the first
+  one not taken. A campaign whose membership is exhausted with nothing outstanding is
+  `completed`; otherwise it is due now (a full batch, or more to scan) or ten seconds on.
+  An evaluation row is written when the cursor moved, the campaign completed or the
+  result changed.
+- **Operator commands.** `pause`/`resume` change state and due time (refused
+  `BACKFILL_UNSEALED` before sealing, `BACKFILL_ENDED` after the end; a repeat is a
+  replay). `cancel` records pending requests `skipped: cancelled`, stores the reason in
+  the cursor and, with `runs`, calls `cancel_run` on each open run after the commit.
+  `repair` submits a linked rerun (`Engine::rerun`, seeds = tasks not succeeded,
+  downstream and upstream) of the member's failed or cancelled run as `NAME:KEY.rN` with
+  the same context, then repoints the request at it in a transaction that re-checks the
+  request still names the failed run; a repeat while the repair is open replays.
+- **Lock order.** The backfill's automation row (`load_automation` under a write
+  intent; the evaluator holds the deployment lock first, as for every kind), then its
+  request rows, then reads of the request rows of its sources. A source is a schedule or
+  an earlier backfill, never a later one, so no cycle exists. Creation inserts the new
+  row; each member page and the seal lock only that row. `cancel_run` and the repair's
+  rerun run in their own transactions after the backfill's commit.
+- **Coverage** (`admit::coverage`): every request paged once; a dispatched request without
+  a recorded outcome counts its live run outcome; succeeded members whose run recorded a
+  materialization or a check are counted from the run page and its asset records.
 
 ## Rules worth knowing before changing anything
 

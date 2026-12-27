@@ -52,6 +52,8 @@ DELEGATED = (
     (("schedules",), "_local_deployment", "list or show the schedules a project applied"),
     (("triggers",), "_local_deployment",
      "list, show, pause or resume the triggers a project applied"),
+    (("backfills",), "_local_deployment",
+     "create, list, show, pause, resume, cancel or repair backfill campaigns"),
     (("recovery",), "native", "inspect and resolve protected recovery holds"),
 )
 

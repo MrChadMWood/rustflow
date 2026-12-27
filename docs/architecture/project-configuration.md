@@ -974,6 +974,69 @@ user's decision for every automation kind.
 Not yet: part b (mapped partition slices, R32-M4-01), in-progress and
 dependency predicates, and the triggers runbook.
 
+## PC-11 backfills (AU-07)
+
+Design: the automation design report, sections 2.7 and 2.8. A backfill is
+an operator campaign, not a project resource: `rflow backfills create`
+writes one `automation` row of kind `backfill` (format 216; no format
+change) that the same worker pass evaluates (AU-02). Its definition is a
+value document (`flow`, `membership.*`, `reprocess`, `order`, `on-failure`,
+`max-active`, `batch`, `started-by`, `spec-digest`, `created-at`, `prior`)
+and its `pinned_revision` is the flow's revision at creation: every member
+runs that revision, whatever a later `project apply` registers.
+
+- **Membership.** `--schedule S --from A --to B` takes the ticks of schedule
+  S of the same flow in `[A, B)`, with S's definition and calendar pinned
+  into the document; `--every DURATION --from A --to B` takes UTC instants
+  aligned like `every`; A and B are `YYYY-MM-DD` or RFC 3339 UTC. A range is
+  a few values and is never expanded, however large (up to 1000000
+  members). `--keys FILE` (one key per line, `#` comments) writes the keys
+  as `automation_member` rows in pages of 256; until the last page is
+  written the campaign is unsealed: never due, refusing other commands with
+  `BACKFILL_UNSEALED`, and the same command continues it from the first
+  missing page. A sealed campaign is never regenerated.
+- **Identity.** `--name` (default `FLOW.bf-<digest of the spec>`) names the
+  campaign; the same spec under the same name replays, another one is
+  `BACKFILL_CONFLICT`. A member's request key is its tick key
+  (`YYYYMMDDTHHMMSSZ`) or listed key; its run is `NAME:KEY` with the
+  context `{"automation", "kind": "backfill", "key"}` and, for ticks,
+  `scheduled_at` and `interval`, and the schedule's name for a schedule
+  membership.
+- **Reprocess.** The default `missing` records a member whose key succeeded
+  under the schedule or an earlier backfill of the same flow (up to 16,
+  listed as `prior` at creation) as `skipped: already_succeeded`, and passes
+  over a key that failed or is still in progress there (counted in the
+  cursor and listed `passed_over` in the evaluation, no request row);
+  `failed` reruns failed keys and passes over open ones; `all` runs every
+  member. Only an operator chooses `failed`; an automatic policy (AU-10)
+  never does.
+- **Admission.** Each pass admits members lazily in order, at most `batch`
+  (default `max-active`) at a time and never more than `max-active`
+  (default 4, at most 256) open. `order: sequential` admits one at a time;
+  after a failed or cancelled member `on-failure` `wait` (default) stops,
+  `fail` records every later member `skipped: predecessor_failed` and ends
+  the campaign, `skip` goes on. The cursor stores the position, the count
+  of members consumed and the last key. When every member is consumed and
+  finished, the campaign is `completed`. A retired or missing flow passes
+  nothing over: the campaign waits (`target_retired`, `target_missing`).
+- **Operator commands.** `pause` stops admission (open runs continue) and
+  `resume` restarts it; `cancel --reason TEXT [--runs]` records pending
+  members `skipped: cancelled`, ends the campaign `cancelled` with the
+  reason in its cursor and, with `--runs`, requests cancellation of the
+  open runs (held work stays held). `repair NAME KEY` reruns a failed or
+  cancelled member as a linked rerun `NAME:KEY.rN` of its run (every task
+  that did not succeed and its dependants), repoints the member to it and
+  reopens a completed campaign; the failed run is kept.
+- **Coverage.** `rflow backfills show` counts the requests: pending,
+  running, succeeded, failed, cancelled, skipped by reason, and the
+  succeeded members whose run recorded a materialization or a check.
+  `rflow backfills list` shows `started_by` (`operator`; AU-10 adds
+  `policy NAME`).
+
+A held member is an open run: it fills a slot, the campaign does not pass
+it under `sequential`, and only `rflow recovery` resolves it; a held write
+scope blocks a member like any run (PC11-14).
+
 ## PC-15 a run refuses an unapplied project
 
 User decision of 25 December 2026: a run never applies the project file on
@@ -1119,6 +1182,10 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | AU06-2 reasons and suppression | Engine conformance on every store: an unregistered watched flow and a partitioned asset are `unknown` (`flow_not_registered`, `partitioned`), no finished run and no materialization are `false` with their reasons in the stored tree, nothing is requested, and re-evaluating an unchanged state stores no second evaluation; an asset update requests once per version across two evaluators of the same cut, a newer update while that run is outstanding is `suppressed: in_flight`, and an update by the trigger's own run is absorbed |
 | AU06-3 gates, pause and resume | Engine conformance on every store: a run-scoped candidate gated by an asset waits (`waiting`) until the asset is updated; paused, nothing is evaluated; `resume --catch-up none` never requests a run finished while paused, `latest` only the newest, `all` every one; partition keys are refused `CONDITION_PARTITIONED`, a run predicate on the trigger's own flow `CONDITION_INVALID`; a removed trigger is retired even with `schedules.on-missing: warn` |
 | AU06-4 installed run after run | From the installed wheel on SQLite and PostgreSQL: `triggers:` plans `create condition`, `rflow triggers list` shows it; `rflow run --target T A` runs A and starts B; the job is killed (SIGKILL) while B's body runs, and later jobs recover it: one request, one run of B, succeeded with the trigger's context; a failed A requests nothing; `pause` and `resume --catch-up none` skip a run of A finished while paused |
+| PC11-12 pinned, lazy campaign (R32-AU07-1) | `rflow backfills create FLOW --every 1h --from A --to B` pins the flow's revision; a repeat replays, another spec under the name is `BACKFILL_CONFLICT`; `list` shows `started_by: operator`; after a later apply the members still run the pinned revision, at most `max-active` and `batch` at a time, and the campaign completes with every member `succeeded` |
+| PC11-13 resume without regeneration (R32-AU07-2) | A `--keys` campaign whose creation lost a commit or an acknowledgement continues from the missing page and seals once; a 100000-member range writes no member row; after a killed engine handle or worker and lost evaluation commits the campaign continues from its cursor, admitted keys in order, none twice, each kept with its run; `pause` and `cancel` keep every admitted member |
+| PC11-14 failure order and holds (R32-AU07-3, R32-AU07-4) | Inside one campaign `sequential` with `on-failure` `wait` holds later members back, `skip` goes on and `fail` records them `predecessor_failed`; `repair` reruns only the failed member and the members behind it then run; a held member is never passed or re-dispatched until `rflow recovery` resolves it, and a held scope blocks a member and a new run alike |
+| PC11-15 reprocess (R32-AU07-5) | Against a schedule's requests and an earlier backfill: `missing` skips succeeded keys `already_succeeded` and passes over failed and open ones, `failed` reruns only the failed key, `all` runs every member; coverage counts each |
 | PC08-1 unchanged store | Two exports of an unchanged store leave one generation: the second answers `unchanged: true` with the same generation |
 | PC08-2 keep generations | With `keep-generations` 2, a fourth export leaves two generations, and the root never names a removed one |
 | PC08-3 window coverage | A windowed export states its window and coverage, and a run outside the window is indexed as `outside_window`, not missing |

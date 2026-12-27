@@ -735,6 +735,15 @@ _JOURNEY_GROUPS = (
             # and `rflow schedules list` and `show`.
             journey("project_schedules"),
             postgres("project_schedules"),
+            # Backfill campaigns (AU-07) on SQLite and socket-only
+            # PostgreSQL: a pinned revision, a large range resumed after a
+            # killed worker without member rows, pause, cancel, a sequential
+            # failure repaired; and a held member no worker passes until it
+            # is resolved.
+            journey("engine_backfill"),
+            postgres("engine_backfill"),
+            journey("engine_backfill_hold"),
+            postgres("engine_backfill_hold"),
             # Run retention applied by a project on SQLite and socket-only
             # PostgreSQL: keep-last, guards, interrupted removal, tombstones,
             # RUN_EXPIRED and the schema's guarded deletes.
