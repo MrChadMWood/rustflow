@@ -8,7 +8,10 @@
 //! automation goes with its members; and with every guarded record
 //! present the step never attempts a delete the schema forbids (every
 //! forbidden delete: a pending request, a request whose run exists, a live
-//! automation's latest evaluation, its members and its row).
+//! automation's latest evaluation, its members and its row). While a
+//! history destination is applied, an evaluation goes only once the
+//! history export moved its automation's `exported_evaluation` watermark to
+//! or past it (PT-10b); without one the watermark is not read.
 
 use super::automation::{automation, dispatched, evaluation, member, pending, write};
 use super::retention::{engine, finish, rule};
@@ -43,6 +46,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         (
             "R32-AU08-6_with_every_guarded_record_present_the_step_attempts_no_forbidden_delete",
             guarded_records,
+        ),
+        (
+            "R32-PT10b-1_with_a_history_destination_only_exported_evaluations_go_and_the_latest_stays",
+            exported_evaluations,
         ),
     ]
 }
@@ -241,8 +248,9 @@ fn keep_last<B: Backend>(h: &mut Harness<B>) {
     assert!(!exists(&mut store, "retired"));
     assert!(items.contains(&"evaluation:live:4".to_owned()));
     assert!(items.contains(&"automation:retired".to_owned()));
-    // With a history destination declared, no evaluation is removed: the
-    // automation_evaluations dataset records no per-row export.
+    // With a history destination applied, no unexported evaluation is
+    // removed: nothing of `more` is exported yet (PT-10b covers the
+    // watermark moving).
     let mut more = automation("more", AutomationKind::Schedule);
     more.evaluation = 3;
     let mut rows = vec![Mutation::InsertAutomation(more)];
@@ -289,6 +297,127 @@ fn keep_last<B: Backend>(h: &mut Harness<B>) {
     run_all(&mut e, &h.controls, &worker, AUTOMATION);
     assert_eq!(evaluations(&mut store, "more"), [2, 3]);
     assert_eq!(evaluations(&mut store, "live"), [5]);
+}
+
+/// Move `automation`'s export watermark from `expect` to `exported`, as an
+/// acknowledged history export batch does.
+fn export_through<S: Store>(store: &mut S, automation: &str, expect: i64, exported: i64) {
+    write(
+        store,
+        vec![Mutation::Partitions(
+            flow_store_api::partitions::PartitionMutation::SetExportedEvaluation {
+                automation: automation.into(),
+                expect,
+                exported,
+            },
+        )],
+    )
+    .unwrap();
+}
+
+fn exported_evaluations<B: Backend>(h: &mut Harness<B>) {
+    let mut e = engine(h, 2);
+    let worker = e.register_worker("worker", "host").unwrap();
+    let mut store = h.connect();
+    let mut live = automation("live", AutomationKind::Sensor);
+    live.evaluation = 6;
+    let mut retired = automation("retired", AutomationKind::Schedule);
+    retired.state = AutomationState::Retired;
+    retired.evaluation = 3;
+    let mut rows = vec![
+        Mutation::InsertAutomation(live),
+        Mutation::InsertAutomation(retired),
+    ];
+    rows.extend((1..=6).map(|n| Mutation::InsertEvaluation(evaluation("live", n))));
+    rows.extend((1..=3).map(|n| Mutation::InsertEvaluation(evaluation("retired", n))));
+    write(&mut store, rows).unwrap();
+    let with_history = |e: &mut E<B>, keep_last: i64| {
+        apply_resources(
+            e,
+            Vec::new(),
+            vec![
+                (
+                    ResourceKind::Generation,
+                    "default",
+                    super::history::with_destination(),
+                ),
+                (
+                    ResourceKind::RetentionPolicy,
+                    "automation",
+                    vec![rule("evaluations.keep-last", json!(keep_last))],
+                ),
+            ],
+        );
+    };
+    let explained = |e: &mut E<B>, name: &str| {
+        let report = e
+            .explain_automation_retention(name, None, 8)
+            .unwrap()
+            .unwrap();
+        (report.exported_evaluation, report.evaluations_through)
+    };
+    // keep-last 0 with a destination and nothing exported: nothing goes.
+    with_history(&mut e, 0);
+    assert_eq!(explained(&mut e, "live"), (Some(0), None));
+    assert!(run_all(&mut e, &h.controls, &worker, AUTOMATION).is_empty());
+    assert_eq!(evaluations(&mut store, "live"), [1, 2, 3, 4, 5, 6]);
+    // Exported through 3: exactly those go, in steps of the batch (2).
+    export_through(&mut store, "live", 0, 3);
+    assert_eq!(explained(&mut e, "live"), (Some(3), Some(3)));
+    let items = run_all(&mut e, &h.controls, &worker, AUTOMATION);
+    assert!(items.contains(&"evaluation:live:3".to_owned()));
+    assert!(!items.contains(&"evaluation:live:4".to_owned()));
+    assert_eq!(evaluations(&mut store, "live"), [4, 5, 6]);
+    // Exported through the latest: a live automation still keeps it.
+    export_through(&mut store, "live", 3, 6);
+    assert_eq!(explained(&mut e, "live"), (Some(6), Some(5)));
+    run_all(&mut e, &h.controls, &worker, AUTOMATION);
+    assert_eq!(evaluations(&mut store, "live"), [6]);
+    // keep-last bounds the watermark, not the reverse.
+    let mut wide = automation("wide", AutomationKind::Sensor);
+    wide.evaluation = 4;
+    let mut rows = vec![Mutation::InsertAutomation(wide)];
+    rows.extend((1..=4).map(|n| Mutation::InsertEvaluation(evaluation("wide", n))));
+    write(&mut store, rows).unwrap();
+    export_through(&mut store, "wide", 0, 4);
+    with_history(&mut e, 2);
+    assert_eq!(explained(&mut e, "wide"), (Some(4), Some(2)));
+    run_all(&mut e, &h.controls, &worker, AUTOMATION);
+    assert_eq!(evaluations(&mut store, "wide"), [3, 4]);
+    // An ended automation keeps its unexported evaluations, and therefore
+    // its row, until the export takes the rest.
+    with_history(&mut e, 0);
+    export_through(&mut store, "retired", 0, 2);
+    run_all(&mut e, &h.controls, &worker, AUTOMATION);
+    assert_eq!(evaluations(&mut store, "retired"), [3]);
+    assert!(exists(&mut store, "retired"));
+    export_through(&mut store, "retired", 2, 3);
+    run_all(&mut e, &h.controls, &worker, AUTOMATION);
+    assert!(evaluations(&mut store, "retired").is_empty());
+    run_all(&mut e, &h.controls, &worker, AUTOMATION);
+    assert!(!exists(&mut store, "retired"));
+    // Without a destination the watermark is not read: keep-last alone.
+    let mut fresh = automation("fresh", AutomationKind::Sensor);
+    fresh.evaluation = 3;
+    let mut rows = vec![Mutation::InsertAutomation(fresh)];
+    rows.extend((1..=3).map(|n| Mutation::InsertEvaluation(evaluation("fresh", n))));
+    write(&mut store, rows).unwrap();
+    apply_resources(
+        &mut e,
+        Vec::new(),
+        vec![(
+            ResourceKind::Generation,
+            "default",
+            super::history::without_destination(),
+        )],
+    );
+    apply(
+        &mut e,
+        vec![("automation", vec![rule("evaluations.keep-last", json!(1))])],
+    );
+    assert_eq!(explained(&mut e, "fresh"), (None, Some(2)));
+    run_all(&mut e, &h.controls, &worker, AUTOMATION);
+    assert_eq!(evaluations(&mut store, "fresh"), [3]);
 }
 
 fn schedule_requests<B: Backend>(h: &mut Harness<B>) {

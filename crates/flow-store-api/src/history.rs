@@ -25,6 +25,10 @@
 //! while a history destination is declared and no acknowledged batch holds
 //! its manifest (`unexported_history`), and the run's tombstone names that
 //! batch ([`crate::RunTombstoneRow::archive_batch`]).
+//!
+//! Automations' evaluations are exported the same way, one automation's
+//! range per batch, behind each automation's `exported_evaluation`
+//! watermark ([`reserve_evaluations`]).
 
 use crate::read::{Cells, Param, Session, Statement, deployment, render, select};
 use crate::rows::*;
@@ -32,6 +36,9 @@ use crate::schema::Type;
 use crate::{StoreError, StoreResult};
 use flow_model::identity::blob_digest;
 use flow_model::native_task::valid_digest;
+
+mod evaluations;
+pub use evaluations::*;
 
 /// Lock key that serialises run-manifest reservations of one deployment.
 const HISTORY_RUNS_LOCK: &str = "rustflow/history-runs";

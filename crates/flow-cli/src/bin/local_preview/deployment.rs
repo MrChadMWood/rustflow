@@ -3082,7 +3082,7 @@ impl flow_runtime::exec::HistoryExporter for HistoryJob {
                 super::history_export::export(store, backend, &archive, MAX_DISCOVERY_PAGE)
             })
             .map_err(|error| error.0.to_owned())?;
-        Ok(["batches", "run_batches"]
+        Ok(["batches", "run_batches", "automation_evaluations"]
             .iter()
             .flat_map(|series| reply[*series].as_array().cloned().unwrap_or_default())
             .filter_map(|batch| {

@@ -17,16 +17,13 @@ use flow_engine::partition_domains::{
     DomainKeys, DomainView, MAX_MEMBERSHIP_KEYS, MembershipChanged, PARTITION_DOMAIN_UNKNOWN,
 };
 use flow_model::native_task::MAX_DISCOVERY_PAGE;
-use flow_store_api::partitions::PartitionDomainRow;
+use flow_store_api::partitions::{MAX_RETIRED_REASON_BYTES, PartitionDomainRow};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 /// The keys `show` prints; `list --domain D --after KEY` pages the rest.
 const SHOW_KEYS: u32 = 20;
-
-/// The longest `--reason` kept in the answer.
-const MAX_REASON_BYTES: usize = 1024;
 
 struct Args {
     positional: Vec<String>,
@@ -120,13 +117,20 @@ fn view_json(view: &DomainView, deployment: Json) -> Result<Json> {
         DomainKeys::Members(members) => members
             .iter()
             .map(|member| {
-                json!({
+                let mut out = json!({
                     "key": member.key,
                     "ordinal": member.ordinal,
                     "added_revision": member.added_revision,
                     "added_at_ms": member.added_at_ms,
                     "source": member.source,
-                })
+                });
+                // A key read at a revision before it was retired.
+                if let Some(retired) = member.retired_revision {
+                    out["retired_revision"] = json!(retired);
+                    out["retired_at_ms"] = json!(member.retired_at_ms);
+                    out["retired_reason"] = json!(member.retired_reason);
+                }
+                out
             })
             .collect(),
         DomainKeys::Windows(windows) => windows
@@ -249,7 +253,7 @@ pub(super) fn command(args: Vec<OsString>) -> Result<u8> {
             let reason = args.values.remove("--reason");
             if verb == "retire" {
                 match &reason {
-                    Some(reason) if reason.len() <= MAX_REASON_BYTES => {}
+                    Some(reason) if reason.len() <= MAX_RETIRED_REASON_BYTES => {}
                     _ => return Err(Error::Usage),
                 }
             }
@@ -262,7 +266,7 @@ pub(super) fn command(args: Vec<OsString>) -> Result<u8> {
             };
             let profile = profile(chosen)?;
             let changed = with_profile!(profile, |engine| engine
-                .change_membership(&domain, &add, &retire, "operator")
+                .change_membership(&domain, &add, &retire, "operator", reason.as_deref())
                 .map_err(project_error))?;
             changed_json(&changed, profile.describe(), reason.as_deref())
         }

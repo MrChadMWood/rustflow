@@ -160,7 +160,7 @@ fn change<S: Store>(
     retire: &[&str],
 ) -> Result<MembershipChanged> {
     let owned = |list: &[&str]| list.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
-    e.change_membership(name, &owned(add), &owned(retire), "operator")
+    e.change_membership(name, &owned(add), &owned(retire), "operator", None)
 }
 
 fn create<B: Backend>(h: &mut Harness<B>) {
@@ -487,7 +487,15 @@ fn reintroduce<B: Backend>(h: &mut Harness<B>) {
     let added = change(&mut e, "customers", &["acme", "beta", "gamma"], &[]).unwrap();
     assert_eq!(added.added, ["acme", "beta", "gamma"]);
     assert_eq!(added.domain.revision, 2);
-    let retired = change(&mut e, "customers", &[], &["beta"]).unwrap();
+    let retired = e
+        .change_membership(
+            "customers",
+            &[],
+            &["beta".to_owned()],
+            "operator",
+            Some("contract ended"),
+        )
+        .unwrap();
     assert_eq!(
         (retired.retired.as_slice(), retired.domain.revision),
         (&["beta".to_owned()][..], 3)
@@ -527,11 +535,13 @@ fn reintroduce<B: Backend>(h: &mut Harness<B>) {
         (
             first[0].key.as_str(),
             first[0].added_revision,
-            first[0].retired_revision
+            first[0].retired_revision,
+            first[0].retired_reason.as_deref(),
         ),
-        ("beta", 2, Some(3)),
-        "the first row is kept"
+        ("beta", 2, Some(3), Some("contract ended")),
+        "the first row is kept with the operator's reason"
     );
+    assert_eq!(newest.retired_reason, None);
     // Paging after a key goes by ordinal.
     let page = e
         .show_partition_domain(Some("customers"), None, None, Some("beta"), 1)

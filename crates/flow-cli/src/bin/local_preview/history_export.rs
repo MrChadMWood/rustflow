@@ -7,17 +7,18 @@
 //! ```text
 //! DIR/batch-<hex>.json, DIR/outcomes-<hex>.parquet   outcome batches
 //! DIR/runs-<hex>.json                                rustflow.history-runs/1
-//! DIR/automation-evaluations-<name>-<chunk>.json      rustflow.history-automation-evaluations/1
+//! DIR/automation-evaluations-<hex>.json              rustflow.history-automation-evaluations/1
 //! ```
 //!
-//! The `automation_evaluations` dataset (AU-08): each automation's
-//! evaluation rows in chunks of [`EVALUATION_CHUNK`] by evaluation number,
-//! chunk `k` holding evaluations `k * EVALUATION_CHUNK + 1` through
-//! `(k + 1) * EVALUATION_CHUNK`. A chunk is written once full, so its bytes never
-//! change (evaluation rows are append-only); a partial chunk waits. The
-//! store records no per-evaluation export, so while a history destination
-//! is declared `retention.automation` removes no evaluation, and every
-//! export writes (or finds in place) every full chunk.
+//! The `automation_evaluations` dataset: batches of one automation's
+//! evaluations `(first, last]` above its `exported_evaluation` watermark
+//! ([`flow_store_api::history::reserve_evaluations`]), at most `limit`
+//! (the outcome batch limit) wide. A live automation's batch waits until it
+//! is full; an ended automation's remainder goes in one last batch. Each is
+//! reserved, written, and acknowledged, and the acknowledgement records the
+//! file's pin and moves the watermark to `last` in one transaction. While a
+//! history destination is applied, `retention.automation` removes only
+//! evaluations at or below the watermark.
 //!
 //! The archive is a directory or an S3 bucket and prefix
 //! ([`super::destination`]) holding the same names as keys. An object is
@@ -42,8 +43,9 @@ use flow_store::native_history::{
     EngineOutbox, ExportError, HistoryArchive, export_next_objects, is_diverged,
 };
 use flow_store_api::history::{
-    self, HistoryRunsPin, MAX_RUNS_BATCH, RunManifest, RunsBatch, runs_counts,
+    self, HistoryRunsPin, MAX_EVALUATION_BATCH, MAX_RUNS_BATCH, RunManifest, RunsBatch, runs_counts,
 };
+use flow_store_api::partitions::EvaluationBatchRow;
 use flow_store_api::read::{self, Sessions};
 use flow_store_api::{Intent, StoreError};
 use serde_json::{Value, json};
@@ -52,8 +54,6 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 
-/// Evaluations per `automation_evaluations` chunk.
-pub(crate) const EVALUATION_CHUNK: i64 = 1024;
 const EVALUATIONS_SCHEMA: &str = "rustflow.history-automation-evaluations/1";
 
 /// Test hook: `after-write` exits with status 86 once a run batch's file is
@@ -202,12 +202,14 @@ fn render(store: &mut dyn Sessions, batch: &RunsBatch) -> Result<Vec<u8>, Error>
     Ok(bytes)
 }
 
-/// Whether an export would write: an outcome batch or run batch is open,
-/// an outcome is not reserved, or a finished run's manifest is not.
-/// Reads only.
+/// Whether an export would write: an outcome, run or evaluation batch is
+/// open, an outcome is not reserved, a finished run's manifest is not, or
+/// an automation has an evaluation batch due. Reads only.
 pub(crate) fn pending(store: &mut dyn Sessions) -> Result<bool, Error> {
     read::session(store, Intent::Read, |session| {
-        Ok(history::pending_outcomes(session)? || history::pending_runs(session)?)
+        Ok(history::pending_outcomes(session)?
+            || history::pending_runs(session)?
+            || history::pending_evaluations(session, MAX_EVALUATION_BATCH)?)
     })
     .map_err(store_error)
 }
@@ -261,15 +263,7 @@ pub(crate) fn export(
         };
         let bytes = render(store, &batch)?;
         let name = RunsBatch::file_name(&batch.batch_id).ok_or(FAILED)?;
-        match archive {
-            Target::Directory(path) => place(&path.join(&name), &bytes)?,
-            Target::S3(bucket) => {
-                destination::put_once(bucket, &name, &bytes).map_err(|failure| match failure {
-                    Failure::Diverged => DIVERGED,
-                    Failure::Absent | Failure::Unavailable => ARCHIVE,
-                })?;
-            }
-        }
+        publish(archive, &name, &bytes)?;
         crash_point("after-write");
         let pin = HistoryRunsPin {
             sha256: blob_digest(&bytes),
@@ -287,7 +281,7 @@ pub(crate) fn export(
             "runs": batch.members.len(),
         }));
     }
-    let evaluations = export_evaluations(store, archive)?;
+    let evaluations = export_evaluations(store, archive, limit.min(MAX_EVALUATION_BATCH))?;
     let (pending, counts) = read::session(store, Intent::Read, |session| {
         Ok((read::pending_history(session)?, runs_counts(session)?))
     })
@@ -308,79 +302,101 @@ pub(crate) fn export(
     }))
 }
 
-/// Write every full `automation_evaluations` chunk of every automation
-/// (bytes rendered from the rows, so a chunk already in place holds the
-/// same bytes). Returns `{file, sha256, size, automation, evaluations}`
-/// per chunk, in automation and chunk order.
-fn export_evaluations(store: &mut dyn Sessions, archive: &Target) -> Result<Vec<Value>, Error> {
-    let (namespace, automations) = read::session(store, Intent::Read, |session| {
-        let namespace = read::deployment(session)?.namespace;
-        let mut all = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
-            let page = flow_store_api::automation::automations(session, after.as_deref(), 256)?;
-            let Some(last) = page.last() else { break };
-            after = Some(last.name.clone());
-            all.extend(page);
+/// Place `bytes` as `name` in `archive`, once.
+fn publish(archive: &Target, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    match archive {
+        Target::Directory(path) => place(&path.join(name), bytes),
+        Target::S3(bucket) => {
+            destination::put_once(bucket, name, bytes).map_err(|failure| match failure {
+                Failure::Diverged => DIVERGED,
+                Failure::Absent | Failure::Unavailable => ARCHIVE,
+            })
         }
-        Ok((namespace, all))
+    }
+}
+
+/// The bytes of evaluation batch `batch`'s file, rendered from its rows,
+/// and how many rows it holds. Keys sort, so the same rows always give the
+/// same bytes.
+fn render_evaluations(
+    store: &mut dyn Sessions,
+    batch: &EvaluationBatchRow,
+) -> Result<(Vec<u8>, usize), Error> {
+    let (namespace, kind, rows) = read::session(store, Intent::Read, |session| {
+        let namespace = read::deployment(session)?.namespace;
+        let kind = flow_store_api::automation::automation(session, &batch.automation, false)?
+            .map(|row| row.kind.as_str());
+        Ok((namespace, kind, history::batch_evaluations(session, batch)?))
     })
     .map_err(store_error)?;
+    let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+    let document = json!({
+        "schema": EVALUATIONS_SCHEMA,
+        "batch": batch.batch,
+        "namespace": namespace,
+        "incarnation": batch.incarnation,
+        "reserved_at_ms": batch.reserved_at_ms,
+        "automation": batch.automation,
+        "kind": kind,
+        "first_evaluation": batch.first_evaluation,
+        "last_evaluation": batch.last_evaluation,
+        "evaluations": rows.iter().map(|e| json!({
+            "evaluation": e.evaluation,
+            "at_ms": e.at_ms,
+            "result": e.result.as_str(),
+            "revision_before": e.revision_before,
+            "revision_after": e.revision_after,
+            "requests": e.requests,
+            "cut": e.cut.as_deref().map(parse),
+            "explanation": parse(&e.explanation),
+            "run": e.run,
+        })).collect::<Vec<_>>(),
+    });
+    let mut bytes = serde_json::to_vec(&document).map_err(|_| FAILED)?;
+    bytes.push(b'\n');
+    Ok((bytes, rows.len()))
+}
+
+/// Export every due `automation_evaluations` batch of at most `limit`
+/// evaluations: reserve, write, acknowledge, until none is due. Returns
+/// `{batch, file, sha256, size, automation, first_evaluation,
+/// last_evaluation, evaluations}` per batch, in export order.
+fn export_evaluations(
+    store: &mut dyn Sessions,
+    archive: &Target,
+    limit: u32,
+) -> Result<Vec<Value>, Error> {
     let mut written = Vec::new();
-    for automation in &automations {
-        for chunk in 0..automation.evaluation / EVALUATION_CHUNK {
-            let first = chunk * EVALUATION_CHUNK;
-            let rows = read::session(store, Intent::Read, |session| {
-                flow_store_api::automation::evaluations(
-                    session,
-                    &automation.name,
-                    Some(first),
-                    EVALUATION_CHUNK as u32,
-                )
-            })
-            .map_err(store_error)?;
-            // Retention may have removed rows before the destination was
-            // declared: a chunk that is no longer whole is not written.
-            if rows.len() as i64 != EVALUATION_CHUNK {
-                continue;
-            }
-            let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
-            let document = json!({
-                "schema": EVALUATIONS_SCHEMA,
-                "namespace": namespace,
-                "automation": automation.name,
-                "kind": automation.kind.as_str(),
-                "chunk": chunk,
-                "evaluations": rows.iter().map(|e| json!({
-                    "evaluation": e.evaluation,
-                    "at_ms": e.at_ms,
-                    "result": e.result.as_str(),
-                    "revision_before": e.revision_before,
-                    "revision_after": e.revision_after,
-                    "requests": e.requests,
-                    "cut": e.cut.as_deref().map(parse),
-                    "explanation": parse(&e.explanation),
-                    "run": e.run,
-                })).collect::<Vec<_>>(),
-            });
-            let mut bytes = serde_json::to_vec(&document).map_err(|_| FAILED)?;
-            bytes.push(b'\n');
-            let name = format!("automation-evaluations-{}-{chunk:08}.json", automation.name);
-            match archive {
-                Target::Directory(path) => place(&path.join(&name), &bytes)?,
-                Target::S3(bucket) => {
-                    destination::put_once(bucket, &name, &bytes).map_err(
-                        |failure| match failure {
-                            Failure::Diverged => DIVERGED,
-                            Failure::Absent | Failure::Unavailable => ARCHIVE,
-                        },
-                    )?;
-                }
-            }
-            written.push(json!({"file": name, "sha256": blob_digest(&bytes),
-                "size": bytes.len(), "automation": automation.name,
-                "evaluations": rows.len()}));
-        }
+    while written.len() < MAX_BATCHES {
+        let Some(batch) = read::session(store, Intent::Write, |session| {
+            history::reserve_evaluations(session, limit)
+        })
+        .map_err(store_error)?
+        else {
+            break;
+        };
+        let (bytes, count) = render_evaluations(store, &batch)?;
+        let name = history::evaluations_file_name(&batch.batch).ok_or(FAILED)?;
+        publish(archive, &name, &bytes)?;
+        crash_point("after-evaluations-write");
+        let pin = HistoryRunsPin {
+            sha256: blob_digest(&bytes),
+            size: bytes.len() as u64,
+        };
+        read::session(store, Intent::Write, |session| {
+            history::acknowledge_evaluations(session, &batch.batch, &pin)
+        })
+        .map_err(store_error)?;
+        written.push(json!({
+            "batch": batch.batch,
+            "file": name,
+            "sha256": pin.sha256,
+            "size": pin.size,
+            "automation": batch.automation,
+            "first_evaluation": batch.first_evaluation,
+            "last_evaluation": batch.last_evaluation,
+            "evaluations": count,
+        }));
     }
     Ok(written)
 }
@@ -427,4 +443,145 @@ pub(crate) fn archived_run(
         .and_then(|runs| runs.iter().find(|entry| entry["run"] == run))
         .ok_or(DIVERGED)?;
     Ok(json!({"file": name, "sha256": pin.sha256, "size": pin.size, "run": entry}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flow_store_api::{
+        AutomationEvaluationRow, AutomationKind, AutomationRow, AutomationState, EvaluationResult,
+        Mutation, Store, Tx,
+    };
+
+    fn automation(name: &str, state: AutomationState, evaluation: i64) -> AutomationRow {
+        AutomationRow {
+            name: name.into(),
+            kind: AutomationKind::Schedule,
+            flow: Some("etl".into()),
+            state,
+            digest: blob_digest(name.as_bytes()),
+            document: "{}".into(),
+            managed_by: "project:sales".into(),
+            changed_generation: 1,
+            pinned_revision: None,
+            cursor: None,
+            revision: 0,
+            evaluation,
+            evaluation_run: None,
+            due_at_ms: None,
+            paused_at_ms: None,
+            last_evaluated_at_ms: None,
+            last_result: None,
+            changed_at_ms: 1,
+        }
+    }
+
+    fn evaluation(automation: &str, number: i64) -> AutomationEvaluationRow {
+        AutomationEvaluationRow {
+            automation: automation.into(),
+            evaluation: number,
+            at_ms: 10 * number,
+            result: EvaluationResult::Requested,
+            revision_before: number - 1,
+            revision_after: number,
+            requests: 1,
+            cut: Some(format!("{{\"at_ms\":{}}}", 10 * number)),
+            explanation: "[]".into(),
+            run: None,
+        }
+    }
+
+    fn exported(store: &mut flow_store::v2::SqliteStore, name: &str) -> i64 {
+        let mut tx = store.begin(Intent::Read).unwrap();
+        tx.load_evaluation_export(name)
+            .unwrap()
+            .unwrap()
+            .exported_evaluation
+    }
+
+    /// The `automation_evaluations` dataset in batches of the export's
+    /// limit (2 here, standing in for the default 256): a live automation's
+    /// full batches only, an ended one's remainder, each file once, and a
+    /// second export finds nothing due and writes nothing.
+    #[test]
+    fn evaluation_batches_follow_the_limit_and_move_the_watermark_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "rf-history-evaluations-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let mut store =
+            flow_store::v2::SqliteStore::initialize(&dir.join("engine.sqlite3"), "deployment")
+                .unwrap();
+        let mut rows = vec![
+            Mutation::InsertAutomation(automation("live", AutomationState::Active, 5)),
+            Mutation::InsertAutomation(automation("retired", AutomationState::Retired, 3)),
+        ];
+        rows.extend((1..=5).map(|n| Mutation::InsertEvaluation(evaluation("live", n))));
+        rows.extend((1..=3).map(|n| Mutation::InsertEvaluation(evaluation("retired", n))));
+        let mut tx = store.begin(Intent::Write).unwrap();
+        tx.apply(rows).unwrap();
+        tx.commit().unwrap();
+        let archive = Target::Directory(dir.join("archive"));
+        // The ended automation is due whatever the limit.
+        assert!(pending(&mut store).unwrap());
+        let reply = export(&mut store, "sqlite", &archive, 2).unwrap();
+        let batches = reply["automation_evaluations"].as_array().unwrap();
+        let ranges: Vec<_> = batches
+            .iter()
+            .map(|b| {
+                (
+                    b["automation"].as_str().unwrap().to_owned(),
+                    b["first_evaluation"].as_i64().unwrap(),
+                    b["last_evaluation"].as_i64().unwrap(),
+                    b["evaluations"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            ranges,
+            [
+                ("live".to_owned(), 0, 2, 2),
+                ("live".to_owned(), 2, 4, 2),
+                ("retired".to_owned(), 0, 2, 2),
+                ("retired".to_owned(), 2, 3, 1),
+            ]
+        );
+        assert_eq!(exported(&mut store, "live"), 4);
+        assert_eq!(exported(&mut store, "retired"), 3);
+        for batch in batches {
+            let file = dir.join("archive").join(batch["file"].as_str().unwrap());
+            let bytes = fs::read(&file).unwrap();
+            assert_eq!(blob_digest(&bytes), batch["sha256"].as_str().unwrap());
+            let document: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(document["schema"], EVALUATIONS_SCHEMA);
+            assert_eq!(document["batch"], batch["batch"]);
+            assert_eq!(document["kind"], "schedule");
+            let numbers: Vec<i64> = document["evaluations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["evaluation"].as_i64().unwrap())
+                .collect();
+            let first = batch["first_evaluation"].as_i64().unwrap();
+            let last = batch["last_evaluation"].as_i64().unwrap();
+            assert_eq!(numbers, ((first + 1)..=last).collect::<Vec<_>>());
+        }
+        // The live automation's fifth evaluation waits for a full batch of
+        // the job's default limit; the job finds nothing due.
+        assert!(!pending(&mut store).unwrap());
+        let again = export(&mut store, "sqlite", &archive, 2).unwrap();
+        assert!(
+            again["automation_evaluations"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        // Under a limit of 1 it is a full batch.
+        let last = export(&mut store, "sqlite", &archive, 1).unwrap();
+        assert_eq!(last["automation_evaluations"].as_array().unwrap().len(), 1);
+        assert_eq!(exported(&mut store, "live"), 5);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

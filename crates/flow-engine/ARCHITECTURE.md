@@ -441,8 +441,9 @@ bounded step and completes it. Nothing runs while no worker runs.
   `retention_policy/automation` has an explicit rule (`evaluations.keep-last`,
   `requests.keep-for`). Each step, under the exclusive lock, pages automations by name
   (JSON cursor) and removes at most `batch` rows: evaluations beyond the newest
-  `keep-last` (never the latest, which the schema guards; none while a history
-  destination is applied, as no per-evaluation export watermark exists yet), and requests
+  `keep-last` (never the latest, which the schema guards; while a history destination
+  is applied, none above the automation's `exported_evaluation` watermark, which the
+  history export's acknowledgement moves; without one the watermark is not read), and requests
   older than `keep-for` whose run row is gone. A request is kept while pending
   (`Keep::Pending`), while its run row exists (`RunExists`) or an upstream run it names
   does (`UpstreamExists`), while its automation is a live backfill (`LiveBackfill`), or by

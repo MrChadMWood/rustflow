@@ -89,6 +89,7 @@ fn member(domain: &str, key: &str, revision: i64, ordinal: i64) -> PartitionMemb
         source: "declared".into(),
         retired_revision: None,
         retired_at_ms: None,
+        retired_reason: None,
     }
 }
 
@@ -286,6 +287,7 @@ fn partition_round_trip<B: Backend>(h: &mut Harness<B>) {
                 added_revision: 1,
                 retired_revision: 2,
                 retired_at_ms: 30,
+                reason: None,
             }),
             part(PartitionMutation::AcknowledgeEvaluationBatch {
                 batch: "b1".into(),
@@ -435,8 +437,17 @@ fn partition_checks<B: Backend>(h: &mut Harness<B>) {
             added_revision: 1,
             retired_revision: 1,
             retired_at_ms: 5,
+            reason: None,
         }),
         "a retirement not after its addition",
+    );
+    refused(
+        &mut store,
+        part(PartitionMutation::InsertMember(PartitionMemberRow {
+            retired_reason: Some("never retired".into()),
+            ..member("regions", "apac", 1, 7)
+        })),
+        "a retirement reason on a live member",
     );
     refused(
         &mut store,

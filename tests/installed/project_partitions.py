@@ -15,8 +15,9 @@ deployment. Through the installed ``rflow``:
    again changes nothing;
 2. (PT05-2, S10) ``rflow partitions add customers`` adds keys as one new
    revision and repeating it writes nothing; ``retire --reason`` retires a
-   key and ``add`` reintroduces it; ``list --domain customers --revision N``
-   reads each revision as it was, ``--after KEY`` pages; membership never
+   key, recording the reason an earlier revision's listing shows, and
+   ``add`` reintroduces it; ``list --domain customers --revision N`` reads
+   each revision as it was, ``--after KEY`` pages; membership never
    makes a plan change; a static domain's keys are
    ``PARTITION_MEMBERSHIP_FIXED``, a never-added key ``PARTITION_KEY_UNKNOWN``
    and ``retire`` without ``--reason`` a usage error;
@@ -190,6 +191,12 @@ def membership(case):
                                (4, ["acme", "beta", "gamma"])):
         got = case.keys("--domain", "customers", "--revision", str(revision))
         require(got == expected, f"revision {revision}: {got}")
+    # A key read at a revision before its retirement carries the reason.
+    earlier = {k["key"]: k for k in
+               case.partitions("list", "--domain", "customers", "--revision", "2")["keys"]}
+    require(earlier["beta"].get("retired_revision") == 3
+            and earlier["beta"].get("retired_reason") == "churned"
+            and "retired_reason" not in earlier["acme"], f"retired reason: {earlier}")
     page = case.partitions("list", "--domain", "customers", "--after", "acme", "--limit", "1")
     require([k["key"] for k in page["keys"]] == ["beta"] and page["next_after"] == "beta",
             f"page: {page}")

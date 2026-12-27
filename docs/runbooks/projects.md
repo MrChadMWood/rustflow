@@ -377,7 +377,10 @@ rflow partitions list --domain customers --revision 2 --target dev
 ```
 
 A run reads the revision it was submitted at, so a retired key stays in the
-earlier revisions; adding it again brings it back at a new revision. These
+earlier revisions; listing one of them shows the key with the revision that
+retired it, when, and the `--reason` given (`retired_revision`,
+`retired_at_ms`, `retired_reason`). Adding it again brings it back at a new
+revision. These
 keys are not project settings: no plan changes them or shows them as a
 change. A static domain's keys change only in the file: the plan shows
 `update partition_domain regions (keys added: ...; retired: ...)` and the

@@ -378,6 +378,7 @@ pub(super) fn apply<T: Tx>(
             source: "project".to_owned(),
             retired_revision: None,
             retired_at_ms: None,
+            retired_reason: None,
         };
         let revision_row = |revision: i64| DomainRevisionRow {
             domain: action.name.clone(),
@@ -498,6 +499,7 @@ fn static_changes<T: Tx>(
                 added_revision: member.added_revision,
                 retired_revision: revision,
                 retired_at_ms: now_ms,
+                reason: None,
             });
         }
     }
@@ -512,6 +514,7 @@ fn static_changes<T: Tx>(
                 source: "project".to_owned(),
                 retired_revision: None,
                 retired_at_ms: None,
+                retired_reason: None,
             }));
         }
     }

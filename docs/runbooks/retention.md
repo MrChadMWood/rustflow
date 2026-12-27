@@ -258,7 +258,13 @@ retention:
 The maintenance job `retention.automation` (the `retention` role) applies
 the rules. `evaluations.keep-last` keeps each automation's newest
 evaluations; the latest one always stays. While a history destination is
-applied no evaluation is removed, so the history export holds every one.
+applied, an evaluation is removed only once the history export has written
+it to the destination, so the history holds every one. The export writes
+each automation's evaluations in batches of 256 once that many are waiting
+(an automation removed from the project writes the rest at once), so up to
+that many more stay until the next batch. `rflow retention
+explain-automation NAME` shows how far the automation's evaluations are
+exported (`exported_evaluation`).
 `requests.keep-for` lets a request go once it is older than that **and**
 its run was removed. A request always stays while it is pending, while its
 run (or the upstream run a condition saw, or the held run a recovery

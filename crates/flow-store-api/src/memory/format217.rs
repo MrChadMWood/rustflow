@@ -179,6 +179,7 @@ impl State {
                 added_revision,
                 retired_revision,
                 retired_at_ms,
+                reason,
             } => match p
                 .members
                 .get_mut(&(domain.clone(), key.clone(), added_revision))
@@ -187,6 +188,7 @@ impl State {
                     let mut row = stored.clone();
                     row.retired_revision = Some(retired_revision);
                     row.retired_at_ms = Some(retired_at_ms);
+                    row.retired_reason = reason;
                     checked(check_member(&row))?;
                     *stored = row;
                 }
