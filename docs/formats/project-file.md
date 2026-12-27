@@ -432,7 +432,7 @@ or `-`) and is unique among the deployment's automations.
 | Field | Accepts | Default | Meaning |
 | --- | --- | --- | --- |
 | `flow` | name | `null` | the flow the trigger starts; required |
-| `when` | condition mapping | `null` | the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: missing}` or `{asset: KEY, is: updated}`, or `all`, `any` and `not` of them; required |
+| `when` | condition mapping | `null` | the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: STATE}` (`missing`, `updated`, `materialized` or `checked`), or `all`, `any` and `not` of them; required |
 | `every` | an interval such as `30s` (at least `1s`) | `"30s"` | how often the condition is evaluated (at least `1s`); a throttle, not a latency promise |
 | `max-backlog` | positive integer | `16` | most requests of the trigger outstanding at once; it waits beyond it |
 | `paused` | true or false | `null` | `true` pauses and `false` resumes; unset, pausing is the operator's |
@@ -468,6 +468,15 @@ The condition:
   the one the trigger last acted on (at first, one accepted after the
   trigger was applied). An update written by the trigger's own run is
   never a reason to run again.
+- `{asset: KEY, is: materialized}` is true while the asset has a
+  materialization, and `{asset: KEY, is: checked}` while the acceptance
+  that wrote its newest materialization recorded a `pass` for every
+  `error`-severity check declared on it (a warning does not count, and an asset with no
+  such check is checked once materialized). A check that did not run or
+  could not be evaluated is not a pass, and an earlier materialization's
+  pass never answers for a newer one. Both are states, not changes: on
+  their own they start one run for each new materialization while true;
+  use `updated` to react to changes, or gate a run predicate with them.
 - `all`, `any` and `not` combine at most 32 nodes, 8 deep. A part is
   `unknown` when the engine cannot judge it (the run predicate's flow is not
   registered, or the asset is materialized by partition); `unknown` never
@@ -486,6 +495,7 @@ above). Removing a trigger always retires it: `schedules.on-missing` does
 not apply to triggers. Each evaluation that changes the outcome or its
 explanation is stored with the value and reason of every part (for
 example `no_finished_run`, `no_materialization`, `not_updated`,
+`checks_passed`, `check_failed`, `check_not_run` with the check's name,
 `flow_not_registered`, `partitioned`); polling an unchanged state stores
 nothing.
 

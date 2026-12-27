@@ -3,8 +3,14 @@
 //! `when` is a small expression over stored evidence, evaluated without
 //! user code.
 //!
+//! - The grammar, the three-valued evaluation and the explanation are the
+//!   evidence kernel's ([`crate::evidence`]); this module keeps the
+//!   trigger's rules: where a run predicate stands, the cursor, the
+//!   candidates and admission.
 //! - Predicates: `{run: FLOW, is: succeeded | failed | finished}` and, for
-//!   unpartitioned assets, `{asset: KEY, is: missing | updated}`.
+//!   unpartitioned assets, `{asset: KEY, is: missing | updated |
+//!   materialized | checked}`. `checked` reads the check results of the
+//!   newest materialization's own commit.
 //!   Operators: `{all: [...]}`, `{any: [...]}`, `{not: E}`.
 //! - Three values: true, false and unknown, combined as Kleene logic. An
 //!   absent subject (a watched flow that is not registered) or one this
@@ -42,6 +48,11 @@
 //! read as `from_ms` with nothing seen.
 
 use super::admit::{self, Member, OnFailure, Order, Policy, Stop};
+use crate::evidence::{self, Delta, Deltas, Subjects, invalid};
+pub use crate::evidence::{
+    AssetEvidence, AssetIs, CONDITION_INVALID, CONDITION_PARTITIONED, Checks, Expr, MAX_DEPTH,
+    MAX_NODES, Node, Refused, RunIs, Truth, Version,
+};
 use crate::project::{canonical, duration_ms, stored_values};
 use crate::*;
 use flow_core::tick;
@@ -49,10 +60,6 @@ use flow_store_api::automation::{run_key, sha256_hex};
 use serde_json::{Map, Value as Json, json};
 use std::collections::BTreeMap;
 
-/// A `when` that is not a condition expression.
-pub const CONDITION_INVALID: &str = "CONDITION_INVALID";
-/// A `when` naming a partition: mapped slices are part b (R32-M4-01).
-pub const CONDITION_PARTITIONED: &str = "CONDITION_PARTITIONED";
 /// `rflow triggers` names no trigger.
 pub const TRIGGER_NOT_FOUND: &str = "TRIGGER_NOT_FOUND";
 /// `rflow triggers pause` or `resume` of a retired trigger.
@@ -70,286 +77,25 @@ pub const DEFAULT_MAX_BACKLOG: u32 = 16;
 pub const TARGET_RETRY_MS: i64 = 60_000;
 /// How long a trigger that cannot be evaluated waits.
 pub const FAILURE_RETRY_MS: i64 = 3_600_000;
-/// Most nodes and depth of an expression.
-pub const MAX_NODES: usize = 32;
-pub const MAX_DEPTH: usize = 8;
 
-/// What a run predicate asks of a finished run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunIs {
-    Succeeded,
-    Failed,
-    /// Any outcome, cancelled included.
-    Finished,
-}
+/// What one evaluation reads besides the cursor: the evidence kernel's
+/// subjects.
+pub type Cut = Subjects;
 
-impl RunIs {
-    fn parse(text: &str) -> Option<Self> {
-        match text {
-            "succeeded" => Some(Self::Succeeded),
-            "failed" => Some(Self::Failed),
-            "finished" => Some(Self::Finished),
-            _ => None,
-        }
+/// The trigger's `when`: the kernel's grammar, with at most one run
+/// predicate, at the root or directly under a root `all`.
+pub fn parse_when(value: &Json) -> std::result::Result<Expr, Refused> {
+    let expr = Expr::parse(value)?;
+    let runs = expr.runs();
+    if runs > 1 {
+        return Err(invalid("a condition has at most one run predicate"));
     }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
-            Self::Finished => "finished",
-        }
+    if runs == 1 && expr.run().is_none() {
+        return Err(invalid(
+            "a run predicate stands at the root of when, or directly in its all",
+        ));
     }
-
-    /// The outcomes a candidate run may have.
-    pub fn outcomes(self) -> &'static [RunOutcome] {
-        match self {
-            Self::Succeeded => &[RunOutcome::Succeeded],
-            Self::Failed => &[RunOutcome::Failed],
-            Self::Finished => &[
-                RunOutcome::Succeeded,
-                RunOutcome::Failed,
-                RunOutcome::Cancelled,
-            ],
-        }
-    }
-}
-
-/// What an asset predicate asks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AssetIs {
-    Missing,
-    Updated,
-}
-
-impl AssetIs {
-    fn parse(text: &str) -> Option<Self> {
-        match text {
-            "missing" => Some(Self::Missing),
-            "updated" => Some(Self::Updated),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Missing => "missing",
-            Self::Updated => "updated",
-        }
-    }
-}
-
-/// A condition expression.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Expr {
-    Run { flow: String, is: RunIs },
-    Asset { key: String, is: AssetIs },
-    All(Vec<Expr>),
-    Any(Vec<Expr>),
-    Not(Box<Expr>),
-}
-
-/// A refused expression: its code and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refused {
-    pub code: &'static str,
-    pub message: String,
-}
-
-fn invalid(message: impl Into<String>) -> Refused {
-    Refused {
-        code: CONDITION_INVALID,
-        message: message.into(),
-    }
-}
-
-/// Keys that name a partition or a mapping: part b.
-const PARTITION_KEYS: &[&str] = &["partition", "partitions", "mapping", "slice", "slices"];
-
-impl Expr {
-    /// Parse and check a `when` value: the grammar, the bounds, at most one
-    /// run predicate at the root or directly under a root `all`, and no
-    /// partition.
-    pub fn parse(value: &Json) -> std::result::Result<Self, Refused> {
-        let mut nodes = 0;
-        let expr = Self::node(value, 0, &mut nodes)?;
-        let runs = expr.runs();
-        if runs > 1 {
-            return Err(invalid("a condition has at most one run predicate"));
-        }
-        if runs == 1 && expr.run().is_none() {
-            return Err(invalid(
-                "a run predicate stands at the root of when, or directly in its all",
-            ));
-        }
-        Ok(expr)
-    }
-
-    fn node(value: &Json, depth: usize, nodes: &mut usize) -> std::result::Result<Self, Refused> {
-        *nodes += 1;
-        if *nodes > MAX_NODES {
-            return Err(invalid(format!(
-                "a condition has at most {MAX_NODES} nodes"
-            )));
-        }
-        if depth >= MAX_DEPTH {
-            return Err(invalid(format!(
-                "a condition nests at most {MAX_DEPTH} levels"
-            )));
-        }
-        let Some(object) = value.as_object() else {
-            return Err(invalid(format!("{value} is not a condition mapping")));
-        };
-        if let Some(key) = PARTITION_KEYS.iter().find(|key| object.contains_key(**key)) {
-            return Err(Refused {
-                code: CONDITION_PARTITIONED,
-                message: format!(
-                    "{key}: conditions over partitions (mapped slices) are not available yet; \
-                     a condition names unpartitioned assets and runs"
-                ),
-            });
-        }
-        let keys: Vec<&str> = object.keys().map(String::as_str).collect();
-        let text = |key: &str| object.get(key).and_then(Json::as_str);
-        let mut list = |key: &str| -> std::result::Result<Vec<Self>, Refused> {
-            let items = object[key]
-                .as_array()
-                .filter(|items| !items.is_empty())
-                .ok_or_else(|| invalid(format!("{key} takes a non-empty list")))?;
-            items
-                .iter()
-                .map(|item| Self::node(item, depth + 1, nodes))
-                .collect()
-        };
-        match keys.as_slice() {
-            ["all"] => Ok(Self::All(list("all")?)),
-            ["any"] => Ok(Self::Any(list("any")?)),
-            ["not"] => Ok(Self::Not(Box::new(Self::node(
-                &object["not"],
-                depth + 1,
-                nodes,
-            )?))),
-            ["is", "run"] => {
-                let flow = text("run")
-                    .filter(|flow| valid_key(flow))
-                    .ok_or_else(|| invalid("run names a flow"))?;
-                let is = text("is").and_then(RunIs::parse).ok_or_else(|| {
-                    invalid("a run predicate is one of succeeded, failed and finished")
-                })?;
-                Ok(Self::Run {
-                    flow: flow.to_owned(),
-                    is,
-                })
-            }
-            ["asset", "is"] => {
-                let key = text("asset")
-                    .filter(|key| valid_key(key))
-                    .ok_or_else(|| invalid("asset names an asset key"))?;
-                let is = text("is").and_then(AssetIs::parse).ok_or_else(|| {
-                    invalid("an asset predicate is missing or updated (in-progress is not available yet)")
-                })?;
-                Ok(Self::Asset {
-                    key: key.to_owned(),
-                    is,
-                })
-            }
-            _ => Err(invalid(format!(
-                "a condition is one of {{run, is}}, {{asset, is}}, {{all}}, {{any}} and {{not}}; \
-                 found keys {keys:?}"
-            ))),
-        }
-    }
-
-    fn runs(&self) -> usize {
-        match self {
-            Self::Run { .. } => 1,
-            Self::Asset { .. } => 0,
-            Self::All(items) | Self::Any(items) => items.iter().map(Self::runs).sum(),
-            Self::Not(inner) => inner.runs(),
-        }
-    }
-
-    /// The run predicate of a run-scoped condition.
-    pub fn run(&self) -> Option<(&str, RunIs)> {
-        fn of(expr: &Expr) -> Option<(&str, RunIs)> {
-            match expr {
-                Expr::Run { flow, is } => Some((flow.as_str(), *is)),
-                _ => None,
-            }
-        }
-        match self {
-            Self::All(items) => items.iter().find_map(of),
-            other => of(other),
-        }
-    }
-
-    /// The asset keys the expression reads, sorted.
-    pub fn assets(&self) -> Vec<String> {
-        fn walk(expr: &Expr, out: &mut std::collections::BTreeSet<String>) {
-            match expr {
-                Expr::Asset { key, .. } => {
-                    out.insert(key.clone());
-                }
-                Expr::Run { .. } => {}
-                Expr::All(items) | Expr::Any(items) => {
-                    items.iter().for_each(|item| walk(item, out));
-                }
-                Expr::Not(inner) => walk(inner, out),
-            }
-        }
-        let mut out = std::collections::BTreeSet::new();
-        walk(self, &mut out);
-        out.into_iter().collect()
-    }
-}
-
-/// A three-valued truth.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Truth {
-    True,
-    False,
-    Unknown,
-}
-
-impl Truth {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::True => "true",
-            Self::False => "false",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    fn not(self) -> Self {
-        match self {
-            Self::True => Self::False,
-            Self::False => Self::True,
-            Self::Unknown => Self::Unknown,
-        }
-    }
-}
-
-/// A materialization's identity: `(accepted_at_ms, commit)`, ordered.
-pub type Version = (i64, String);
-
-/// What the cut says of one asset.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AssetFact {
-    /// No materialization.
-    Missing,
-    /// Its newest whole-asset materialization, and the run that wrote it.
-    Materialized { version: Version, run: String },
-    /// Materialized by partition: part b.
-    Partitioned,
-}
-
-/// What the evaluation reads, besides the cursor.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Cut {
-    pub assets: BTreeMap<String, AssetFact>,
-    /// The run predicate's subject: `None` when the watched flow is not
-    /// registered (unknown), else the candidate run, if any.
-    pub candidate: Option<Option<String>>,
+    Ok(expr)
 }
 
 /// The trigger's cursor.
@@ -404,102 +150,29 @@ impl Cursor {
     }
 }
 
-/// One node of an evaluated tree.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Node {
-    pub value: Truth,
-    pub json: Json,
+/// The cursor of trigger `name`, as the kernel's [`Deltas`].
+struct Since<'a> {
+    cursor: &'a Cursor,
+    name: &'a str,
 }
 
-/// Evaluate `expr` over `cut` and `cursor` for trigger `name`: the pure,
-/// three-valued core. Each node of the explanation carries `value` and,
-/// for a predicate, `reason`.
-pub fn evaluate_expr(expr: &Expr, cut: &Cut, cursor: &Cursor, name: &str) -> Node {
-    let node = |value: Truth, mut json: Json| {
-        json["value"] = json!(value.as_str());
-        Node { value, json }
-    };
-    match expr {
-        Expr::Run { flow, is } => {
-            let base = json!({"run": flow, "is": is.as_str()});
-            match &cut.candidate {
-                None => node(Truth::Unknown, with(base, "reason", "flow_not_registered")),
-                Some(None) => node(Truth::False, with(base, "reason", "no_finished_run")),
-                Some(Some(run)) => {
-                    let mut json = with(base, "reason", is.as_str());
-                    json["candidate"] = json!(run);
-                    node(Truth::True, json)
-                }
-            }
-        }
-        Expr::Asset { key, is } => {
-            let base = json!({"asset": key, "is": is.as_str()});
-            let fact = cut.assets.get(key).unwrap_or(&AssetFact::Missing);
-            let (value, reason, version) = match (is, fact) {
-                (_, AssetFact::Partitioned) => (Truth::Unknown, "partitioned", None),
-                (AssetIs::Missing, AssetFact::Missing) => (Truth::True, "no_materialization", None),
-                (AssetIs::Missing, AssetFact::Materialized { version, .. }) => {
-                    (Truth::False, "materialized", Some(version))
-                }
-                (AssetIs::Updated, AssetFact::Missing) => {
-                    (Truth::False, "no_materialization", None)
-                }
-                (AssetIs::Updated, AssetFact::Materialized { version, run }) => {
-                    let reason = if own_run(name, run) {
-                        "own_run"
-                    } else if updated(cursor, key, version) {
-                        "updated"
-                    } else {
-                        "not_updated"
-                    };
-                    let value = if reason == "updated" {
-                        Truth::True
-                    } else {
-                        Truth::False
-                    };
-                    (value, reason, Some(version))
-                }
-            };
-            let mut json = with(base, "reason", reason);
-            if let Some((at, commit)) = version {
-                json["version"] = json!([at, commit]);
-            }
-            node(value, json)
-        }
-        Expr::All(items) | Expr::Any(items) => {
-            let all = matches!(expr, Expr::All(_));
-            let children: Vec<Node> = items
-                .iter()
-                .map(|item| evaluate_expr(item, cut, cursor, name))
-                .collect();
-            let (decisive, other) = if all {
-                (Truth::False, Truth::True)
-            } else {
-                (Truth::True, Truth::False)
-            };
-            let value = if children.iter().any(|child| child.value == decisive) {
-                decisive
-            } else if children.iter().any(|child| child.value == Truth::Unknown) {
-                Truth::Unknown
-            } else {
-                other
-            };
-            let op = if all { "all" } else { "any" };
-            node(
-                value,
-                json!({op: children.into_iter().map(|child| child.json).collect::<Vec<_>>()}),
-            )
-        }
-        Expr::Not(inner) => {
-            let child = evaluate_expr(inner, cut, cursor, name);
-            node(child.value.not(), json!({"not": child.json}))
-        }
+impl Deltas for Since<'_> {
+    fn updated(&self, asset: &str, version: &Version, run: &str) -> Option<Delta> {
+        Some(if own_run(self.name, run) {
+            Delta::OwnRun
+        } else if updated(self.cursor, asset, version) {
+            Delta::Updated
+        } else {
+            Delta::NotUpdated
+        })
     }
 }
 
-fn with(mut json: Json, key: &str, value: &str) -> Json {
-    json[key] = json!(value);
-    json
+/// Evaluate `expr` over `cut` and `cursor` for trigger `name` with the
+/// evidence kernel ([`crate::evidence::evaluate`]). Each node of the
+/// explanation carries `value` and, for a predicate, `reason`.
+pub fn evaluate_expr(expr: &Expr, cut: &Cut, cursor: &Cursor, name: &str) -> Node {
+    evidence::evaluate(expr, cut, &Since { cursor, name })
 }
 
 /// A run this trigger requested: `TRIGGER:KEY`.
@@ -521,7 +194,7 @@ fn updated(cursor: &Cursor, asset: &str, version: &Version) -> bool {
 /// on, and absorb updates the trigger's own runs wrote.
 fn consume(cursor: &mut Cursor, expr: &Expr, cut: &Cut, name: &str, acted: bool) {
     for key in expr.assets() {
-        if let Some(AssetFact::Materialized { version, run }) = cut.assets.get(&key)
+        if let Some(AssetEvidence::Materialized { version, run, .. }) = cut.assets.get(&key)
             && (acted || own_run(name, run))
             && cursor.seen.get(&key).is_none_or(|seen| version > seen)
             && (acted || version.0 >= cursor.from_ms || cursor.seen.contains_key(&key))
@@ -549,7 +222,7 @@ pub fn definition(document: &str) -> std::result::Result<Definition, String> {
             .map(|value| &value.value)
             .filter(|value| !value.is_null())
     };
-    let when = Expr::parse(get("when").ok_or("a trigger has a when")?)
+    let when = parse_when(get("when").ok_or("a trigger has a when")?)
         .map_err(|refused| refused.message)?;
     let every_ms = match get("every").and_then(Json::as_str) {
         None => DEFAULT_EVERY_MS,
@@ -577,7 +250,7 @@ pub fn definition(document: &str) -> std::result::Result<Definition, String> {
 /// predicate on its own target flow (a run of the target would request
 /// the next).
 pub fn check(when: &Json, target: &str) -> std::result::Result<Expr, Refused> {
-    let expr = Expr::parse(when)?;
+    let expr = parse_when(when)?;
     if expr.run().is_some_and(|(flow, _)| flow == target) {
         return Err(invalid(format!(
             "the trigger targets flow {target} and waits for a run of it; \
@@ -616,12 +289,12 @@ fn evidence(cut: &Cut) -> Json {
         .iter()
         .map(|(asset, fact)| {
             let value = match fact {
-                AssetFact::Missing => Json::Null,
-                AssetFact::Materialized {
+                AssetEvidence::Missing => Json::Null,
+                AssetEvidence::Materialized {
                     version: (at, commit),
                     ..
                 } => json!([at, commit]),
-                AssetFact::Partitioned => json!("partitioned"),
+                AssetEvidence::Partitioned => json!("partitioned"),
             };
             (asset.clone(), value)
         })
@@ -629,16 +302,28 @@ fn evidence(cut: &Cut) -> Json {
     Json::Object(assets)
 }
 
+/// Read each asset subject's newest materialization and, for a `checked`
+/// subject, the checks its own commit recorded.
 fn read_cut<T: Tx>(tx: &mut T, expr: &Expr) -> Result<Cut> {
     let mut cut = Cut::default();
+    let checked = expr.checked_assets();
     for asset in expr.assets() {
         let fact = match tx.load_latest_materialization(&asset)? {
-            None => AssetFact::Missing,
-            Some(row) if row.partition.is_some() => AssetFact::Partitioned,
-            Some(row) => AssetFact::Materialized {
-                version: (row.accepted_at_ms, row.commit),
-                run: row.run,
-            },
+            None => AssetEvidence::Missing,
+            Some(row) if row.partition.is_some() => AssetEvidence::Partitioned,
+            Some(row) => {
+                let checks = if checked.contains(&asset) {
+                    let (_, rows) = tx.load_asset_records(&row.commit)?;
+                    Some(Checks::of(&asset, None, &rows))
+                } else {
+                    None
+                };
+                AssetEvidence::Materialized {
+                    version: (row.accepted_at_ms, row.commit),
+                    run: row.run,
+                    checks,
+                }
+            }
         };
         cut.assets.insert(asset, fact);
     }
@@ -970,7 +655,7 @@ impl<S: Store> Engine<S> {
                         cursor.from_ms = cursor.from_ms.max(now_ms);
                         let cut = read_cut(tx, &definition.when)?;
                         for (asset, fact) in cut.assets {
-                            if let AssetFact::Materialized { version, .. } = fact {
+                            if let AssetEvidence::Materialized { version, .. } = fact {
                                 cursor.seen.insert(asset, version);
                             }
                         }
@@ -1072,25 +757,26 @@ mod tests {
     use super::*;
 
     fn parse(value: Json) -> Expr {
-        Expr::parse(&value).unwrap()
+        parse_when(&value).unwrap()
     }
 
     fn refused(value: Json) -> &'static str {
-        Expr::parse(&value).unwrap_err().code
+        parse_when(&value).unwrap_err().code
     }
 
     fn version(at: i64, commit: &str) -> Version {
         (at, commit.to_owned())
     }
 
-    fn materialized(at: i64, commit: &str, run: &str) -> AssetFact {
-        AssetFact::Materialized {
+    fn materialized(at: i64, commit: &str, run: &str) -> AssetEvidence {
+        AssetEvidence::Materialized {
             version: version(at, commit),
             run: run.to_owned(),
+            checks: None,
         }
     }
 
-    fn cut(candidate: Option<Option<&str>>, assets: &[(&str, AssetFact)]) -> Cut {
+    fn cut(candidate: Option<Option<&str>>, assets: &[(&str, AssetEvidence)]) -> Cut {
         Cut {
             assets: assets
                 .iter()
@@ -1188,9 +874,9 @@ mod tests {
         let c = cut(
             Some(None),
             &[
-                ("t", AssetFact::Missing),
+                ("t", AssetEvidence::Missing),
                 ("f", materialized(1, "c1", "r")),
-                ("u", AssetFact::Partitioned),
+                ("u", AssetEvidence::Partitioned),
             ],
         );
         let at = cursor(0, &[]);
@@ -1240,7 +926,7 @@ mod tests {
         let cases = [
             (
                 &updated,
-                AssetFact::Missing,
+                AssetEvidence::Missing,
                 &start,
                 (False, "no_materialization"),
             ),
@@ -1264,13 +950,13 @@ mod tests {
             ),
             (
                 &updated,
-                AssetFact::Partitioned,
+                AssetEvidence::Partitioned,
                 &start,
                 (Unknown, "partitioned"),
             ),
             (
                 &missing,
-                AssetFact::Missing,
+                AssetEvidence::Missing,
                 &start,
                 (True, "no_materialization"),
             ),
@@ -1282,7 +968,7 @@ mod tests {
             ),
             (
                 &missing,
-                AssetFact::Partitioned,
+                AssetEvidence::Partitioned,
                 &start,
                 (Unknown, "partitioned"),
             ),
