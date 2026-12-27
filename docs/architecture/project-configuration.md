@@ -1017,7 +1017,8 @@ the history export (`local_preview/history_export.rs`).
   step keeps the latest evaluation, every evaluation while a history
   destination is applied (no per-evaluation export watermark yet: a later
   format change), every pending request, a request whose run or upstream run
-  exists, every request of a live backfill and whatever a kind rule keeps
+  exists, every request of a live backfill and of the automations it reads
+  as reprocess sources, and whatever a kind rule keeps
   (`kind_keeps`, AU-05..07 extension point). An ended automation's requests,
   members and row go once its runs are gone. It never attempts a delete the
   schema guards refuse. `rflow retention explain-automation NAME` lists
@@ -1029,14 +1030,16 @@ the history export (`local_preview/history_export.rs`).
 Deviation from the design: a live backfill keeps all its requests (the
 design lets a backfill request go once its run is gone); removing them
 would let AU-07's `reprocess: missing` see the member as never requested.
-Removing a schedule's old requests likewise means a later
-`reprocess: missing` backfill over that range sees no request for those
-ticks.
+A request of an automation a live backfill reads as a reprocess source
+(its `schedule` or a `prior` backfill) is kept (`backfill_source`) until
+that backfill ends. A backfill created after such a request was removed
+sees no request for that tick and, under `reprocess: missing`, runs it
+again: the removed run is no longer a record that the tick ran.
 
 Cases R32-AU08-1..6 (`conformance/automation_retention.rs`): no rule
 keeps everything; `keep-last` and the history destination; schedule
 requests and cursor `RUN_EXPIRED`; sensor and condition requests and
-upstream runs; ended automations and live backfills; no guarded delete
+upstream runs; ended automations, live backfills and their sources; no guarded delete
 attempted and the explanation.
 
 ## PC-11 backfills (AU-07)
@@ -1488,6 +1491,6 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | AU08-2 evaluations keep-last | Engine conformance on every store: evaluations.keep-last removes each automation's older evaluations in bounded steps, never the latest, and none while a history destination is applied |
 | AU08-3 schedule requests | Engine conformance on every store: a schedule's request stays while pending or while its run exists and goes once its run is removed; a submit of AUTOMATION:KEY for a tick at or before the cursor with no request (a coalesced or removed tick) is refused with RUN_EXPIRED, while a pending tick still dispatches |
 | AU08-4 deduplication requests | Engine conformance on every store: a sensor's or condition's request is its deduplication record and stays for requests.keep-for after it finished, and while the upstream run it names exists |
-| AU08-5 ended automations | Engine conformance on every store: a live backfill keeps every request; a cancelled or retired automation loses its requests, members and finally its row once its runs are gone |
+| AU08-5 ended automations | Engine conformance on every store: a live backfill keeps every request and those of the earlier backfills it reads as reprocess sources (backfill_source); a cancelled or retired automation loses its requests, members and finally its row once its runs are gone |
 | AU08-6 guarded records | Engine conformance on every store: the step never attempts a delete the schema's guards refuse (pending request, request with a run, a live automation's latest evaluation or members), a rehearsal writes nothing, and explain gives each request's reason |
 | AU08-7 automation lineage installed | From the installed wheel on SQLite and PostgreSQL: a schedule's missed ticks run as AUTOMATION:KEY with their context read in the body; the DAG run's START and terminal lineage events carry nominalTime and rflow_trigger, valid against their pinned schemas, and task events neither; the catalog lists the automation and each run's schedule trigger; each history manifest carries its context; retention.automation removes exactly the requests of the runs retention.runs removed, and a spent tick is refused with RUN_EXPIRED, nothing written |

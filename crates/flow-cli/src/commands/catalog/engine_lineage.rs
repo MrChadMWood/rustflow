@@ -404,6 +404,9 @@ fn trigger_run(id: &str, started: Option<&StartedBy>) -> Value {
     if let Some(upstream) = &started.upstream_run {
         trigger["upstreamRun"] = json!(upstream);
     }
+    if let Some(schedule) = &started.schedule {
+        trigger["schedule"] = json!(schedule);
+    }
     if started.evaluation {
         trigger["evaluation"] = json!(true);
     }

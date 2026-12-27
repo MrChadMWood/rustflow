@@ -7657,7 +7657,7 @@
       "family": "PROJECT",
       "source_case_id": "AU08-5",
       "title": "Ended automations go with their records; a live backfill keeps its requests",
-      "expected_result": "Engine conformance on every store: a live backfill keeps every request; a cancelled or retired automation loses its requests, members and finally its row once its runs are gone",
+      "expected_result": "Engine conformance on every store: a live backfill keeps every request and those of the earlier backfills it reads as reprocess sources (backfill_source); a cancelled or retired automation loses its requests, members and finally its row once its runs are gone",
       "source": {
         "path": "docs/architecture/project-configuration.md",
         "heading": "Acceptance cases",
@@ -7669,7 +7669,7 @@
       "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "The engine conformance case R32-AU08-5_a_live_backfill_keeps_its_requests_and_an_ended_automation_goes_with_its_members (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
+        "covers": "The engine conformance case R32-AU08-5_a_live_backfill_keeps_its_requests_and_its_sources_and_an_ended_automation_goes_with_its_members (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
         "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }

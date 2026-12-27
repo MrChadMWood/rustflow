@@ -259,7 +259,10 @@ applied no evaluation is removed, so the history export holds every one.
 `requests.keep-for` lets a request go once it is older than that **and**
 its run was removed. A request always stays while it is pending, while its
 run (or the upstream run a sensor or condition saw) still exists, and while
-its backfill is still running. Once an automation is removed from the
+its backfill is still running. A request of a schedule or an earlier
+backfill also stays while a running backfill of the same flow compares its
+keys against it (`reprocess`), so that backfill does not rerun a tick that
+already ran. Once an automation is removed from the
 project and its runs are gone, its requests, its members and the automation
 itself go too. With no rule nothing goes.
 
@@ -274,7 +277,8 @@ rflow retention explain-automation nightly --profile team.json
 ```
 
 Each request is listed as `kept`, with a reason (`pending`, `run_exists`,
-`upstream_exists`, `live_backfill`, `keep_for`, `no_rule`), or `due`.
+`upstream_exists`, `live_backfill`, `backfill_source`, `keep_for`,
+`no_rule`), or `due`.
 
 ## Clean up a local deployment
 

@@ -16,7 +16,10 @@
 //! With any rule set, a schedule's or backfill's request goes once its run
 //! is gone (the cursor already guarantees the key is never produced again),
 //! except that a live backfill keeps every request (its admitted
-//! membership and coverage), and an ended (`retired`, `completed`,
+//! membership and coverage), a request of an automation a live backfill
+//! reads as a reprocess source (its `schedule` or a `prior` backfill) stays
+//! until that backfill ends (removing it would make an already run key look
+//! `missing`), and an ended (`retired`, `completed`,
 //! `cancelled`) automation with no request and no evaluation left goes,
 //! its listed members first.
 //!
@@ -118,6 +121,7 @@ pub enum Keep {
     RunExists,
     UpstreamExists,
     LiveBackfill,
+    BackfillSource,
     KindRule,
     KeepFor,
     NoRule,
@@ -130,6 +134,7 @@ impl Keep {
             Self::RunExists => "run_exists",
             Self::UpstreamExists => "upstream_exists",
             Self::LiveBackfill => "live_backfill",
+            Self::BackfillSource => "backfill_source",
             Self::KindRule => "kind_rule",
             Self::KeepFor => "keep_for",
             Self::NoRule => "no_rule",
@@ -150,6 +155,39 @@ fn run_exists<T: Tx + ?Sized>(tx: &mut T, run: &str) -> StoreResult<bool> {
 fn upstream(context: &str) -> Option<String> {
     let parsed: Json = serde_json::from_str(context).ok()?;
     parsed["upstream"]["run"].as_str().map(str::to_owned)
+}
+
+/// Whether a live (not ended) backfill reads `automation`'s requests as a
+/// reprocess source: its `schedule` or one of its `prior` backfills. Reads
+/// every automation once, a page at a time; a step asks once per requests
+/// page.
+pub(crate) fn feeds_live_backfill<T: Tx + ?Sized>(
+    tx: &mut T,
+    automation: &str,
+) -> StoreResult<bool> {
+    const PAGE: u32 = 256;
+    let mut after: Option<String> = None;
+    loop {
+        let page = tx.load_automations(after.as_deref(), PAGE)?;
+        for row in &page {
+            if row.kind != AutomationKind::Backfill || row.state.ended() {
+                continue;
+            }
+            // An unreadable definition reads nothing: it cannot be a source.
+            let Ok(definition) = super::backfill::definition(&row.document) else {
+                continue;
+            };
+            if definition.schedule.as_deref() == Some(automation)
+                || definition.prior.iter().any(|prior| prior == automation)
+            {
+                return Ok(true);
+            }
+        }
+        if page.len() < PAGE as usize {
+            return Ok(false);
+        }
+        after = page.last().map(|row| row.name.clone());
+    }
 }
 
 /// A kind's own request guard. Extension point: a kind that needs more
@@ -183,6 +221,7 @@ pub(crate) fn request_keeps<T: Tx + ?Sized>(
     policy: &AutomationPolicy,
     row: &AutomationRow,
     request: &AutomationRequestRow,
+    feeds_backfill: bool,
     now_ms: i64,
 ) -> StoreResult<Option<Keep>> {
     if request.state == RequestState::Pending {
@@ -200,6 +239,9 @@ pub(crate) fn request_keeps<T: Tx + ?Sized>(
     }
     if let Some(keep) = kind_keeps(row, request) {
         return Ok(Some(keep));
+    }
+    if feeds_backfill {
+        return Ok(Some(Keep::BackfillSource));
     }
     if !policy.active() {
         return Ok(Some(Keep::NoRule));
@@ -346,8 +388,9 @@ pub(crate) fn step<T: Tx + ?Sized>(
         }
         Phase::Requests => {
             let page = tx.load_requests(&name, key.as_deref(), batch)?;
+            let feeds = !page.is_empty() && feeds_live_backfill(tx, &name)?;
             for request in &page {
-                if request_keeps(tx, &policy, &row, request, now_ms)?.is_none() {
+                if request_keeps(tx, &policy, &row, request, feeds, now_ms)?.is_none() {
                     mutations.push(Mutation::DeleteRequest {
                         automation: name.clone(),
                         key: request.key.clone(),
@@ -461,8 +504,9 @@ impl<S: Store> Engine<S> {
         };
         let page = tx.load_requests(automation, after, limit)?;
         let mut requests = Vec::with_capacity(page.len());
+        let feeds = !page.is_empty() && feeds_live_backfill(&mut tx, automation)?;
         for request in &page {
-            let keep = request_keeps(&mut tx, &policy, &row, request, now_ms)?;
+            let keep = request_keeps(&mut tx, &policy, &row, request, feeds, now_ms)?;
             requests.push((request.key.clone(), keep));
         }
         let next = (page.len() >= limit as usize)

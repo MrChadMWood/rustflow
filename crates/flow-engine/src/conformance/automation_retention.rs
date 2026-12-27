@@ -3,8 +3,9 @@
 //! evaluation; a schedule's request goes once its run is gone and its id
 //! stays spent from the cursor (`RUN_EXPIRED` without a tombstone); a
 //! sensor's or condition's request stays until `requests.keep-for` and
-//! while its upstream run exists; a live backfill keeps its requests and an
-//! ended automation goes with its members; and with every guarded record
+//! while its upstream run exists; a live backfill keeps its requests and
+//! those of the backfills it reads as reprocess sources, and an ended
+//! automation goes with its members; and with every guarded record
 //! present the step never attempts a delete the schema forbids (every
 //! forbidden delete: a pending request, a request whose run exists, a live
 //! automation's latest evaluation, its members and its row).
@@ -12,8 +13,9 @@
 use super::automation::{automation, dispatched, evaluation, member, pending, write};
 use super::retention::{engine, finish, rule};
 use super::*;
+use crate::automation::backfill::{BackfillSpec, Membership};
 use crate::automation::retention::Keep;
-use crate::project::{Desired, DesiredResource, Value as Setting};
+use crate::project::{Desired, DesiredFlow, DesiredResource, Value as Setting};
 use serde_json::{Value as Json, json};
 
 pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
@@ -35,7 +37,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             dedup_requests,
         ),
         (
-            "R32-AU08-5_a_live_backfill_keeps_its_requests_and_an_ended_automation_goes_with_its_members",
+            "R32-AU08-5_a_live_backfill_keeps_its_requests_and_its_sources_and_an_ended_automation_goes_with_its_members",
             ended_automations,
         ),
         (
@@ -54,8 +56,18 @@ const PENDING: &str = "29990101T000000Z";
 
 /// Apply the retention policies `policies` (`(name, values)`).
 fn apply<S: Store>(e: &mut Engine<S>, policies: Vec<(&str, Vec<Setting>)>) {
+    apply_with(e, Vec::new(), policies);
+}
+
+/// Apply `flows` and the retention policies `policies`.
+fn apply_with<S: Store>(
+    e: &mut Engine<S>,
+    flows: Vec<DesiredFlow>,
+    policies: Vec<(&str, Vec<Setting>)>,
+) {
     apply_resources(
         e,
+        flows,
         policies
             .into_iter()
             .map(|(name, values)| (ResourceKind::RetentionPolicy, name, values))
@@ -65,13 +77,14 @@ fn apply<S: Store>(e: &mut Engine<S>, policies: Vec<(&str, Vec<Setting>)>) {
 
 fn apply_resources<S: Store>(
     e: &mut Engine<S>,
+    flows: Vec<DesiredFlow>,
     resources: Vec<(ResourceKind, &str, Vec<Setting>)>,
 ) {
     let desired = Desired {
         project: "retained".into(),
         target: "prod".into(),
         namespace: "deployment".into(),
-        flows: Vec::new(),
+        flows,
         policy: crate::eligibility::PolicySpec::parse(b"{}").unwrap(),
         policy_values: Vec::new(),
         resources: resources
@@ -236,6 +249,7 @@ fn keep_last<B: Backend>(h: &mut Harness<B>) {
     write(&mut store, rows).unwrap();
     apply_resources(
         &mut e,
+        Vec::new(),
         vec![
             (
                 ResourceKind::Generation,
@@ -259,6 +273,7 @@ fn keep_last<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(report.evaluations_through, None);
     apply_resources(
         &mut e,
+        Vec::new(),
         vec![(
             ResourceKind::Generation,
             "default",
@@ -443,6 +458,57 @@ fn ended_automations<B: Backend>(h: &mut Harness<B>) {
     assert!(!exists(&mut store, "fill"));
     let mut tx = store.begin(Intent::Read).unwrap();
     assert!(tx.load_members("fill", None, 8).unwrap().is_empty());
+    drop(tx);
+
+    // A live backfill reads the requests of the earlier backfills of its
+    // flow (its `prior`) under the reprocess rule: an ended source keeps
+    // them until the reader ends too, so no already run key looks missing.
+    let flow = DesiredFlow {
+        name: "etl.orders".into(),
+        plan: plan_of(vec![task("a")]),
+        values: vec![Setting {
+            path: "file".into(),
+            value: json!("flows/etl/orders.py"),
+            origin: "explicit".into(),
+            source: "rflow_project.yml:9".into(),
+        }],
+    };
+    apply_with(
+        &mut e,
+        vec![flow],
+        vec![("automation", vec![rule("evaluations.keep-last", json!(1))])],
+    );
+    let from = (e.now_ms().unwrap() / DAY + 2) * DAY;
+    let campaign = |name: &str| BackfillSpec {
+        name: Some(name.into()),
+        ..BackfillSpec::operator(
+            "etl.orders",
+            Membership::Every {
+                every_ms: HOUR,
+                from_ms: from,
+                to_ms: from + HOUR,
+            },
+        )
+    };
+    e.create_backfill(&campaign("first")).unwrap();
+    e.cancel_backfill("first", false, "superseded").unwrap();
+    write(
+        &mut store,
+        vec![Mutation::InsertRequest(skipped("first", "k0", 10))],
+    )
+    .unwrap();
+    e.create_backfill(&campaign("second")).unwrap();
+    assert_eq!(
+        reasons(&mut e, "first"),
+        [("k0".to_owned(), Some(Keep::BackfillSource))]
+    );
+    assert!(run_all(&mut e, &h.controls, &worker, AUTOMATION).is_empty());
+    e.cancel_backfill("second", false, "done").unwrap();
+    let items = run_all(&mut e, &h.controls, &worker, AUTOMATION);
+    assert_eq!(
+        items,
+        ["request:first:k0", "automation:first", "automation:second"]
+    );
 }
 
 fn guarded_records<B: Backend>(h: &mut Harness<B>) {

@@ -33,6 +33,8 @@ pub struct StartedBy {
     /// The upstream run of a run condition.
     pub upstream_run: Option<String>,
     pub upstream_flow: Option<String>,
+    /// The schedule a backfill member's tick follows.
+    pub schedule: Option<String>,
     /// The run is a sensor's evaluation, not work it requested.
     pub evaluation: bool,
 }
@@ -53,6 +55,7 @@ impl StartedBy {
             interval_end: text(&parsed["interval"]["end"]),
             upstream_run: text(&parsed["upstream"]["run"]),
             upstream_flow: text(&parsed["upstream"]["flow"]),
+            schedule: text(&parsed["schedule"]),
             evaluation: Self::evaluation(&parsed),
         })
     }
@@ -77,7 +80,8 @@ impl StartedBy {
     }
 
     /// The public summary: `{automation, kind, key, scheduled_at,
-    /// interval, upstream_run, evaluation}`, absent fields `null`.
+    /// interval, upstream_run, schedule, evaluation}`, absent fields
+    /// `null`.
     pub fn json(&self) -> Json {
         json!({
             "automation": self.automation,
@@ -89,6 +93,7 @@ impl StartedBy {
                 (start, end) => json!({"start": start, "end": end}),
             },
             "upstream_run": self.upstream_run,
+            "schedule": self.schedule,
             "evaluation": self.evaluation,
         })
     }
@@ -134,5 +139,34 @@ mod tests {
         let started = StartedBy::of(Some(condition)).unwrap();
         assert_eq!(started.upstream_run.as_deref(), Some("extract-1"));
         assert_eq!(started.json()["upstream_run"], "extract-1");
+    }
+
+    #[test]
+    fn a_backfill_member_names_its_campaign_and_schedule() {
+        use crate::automation::admit::{OnFailure, Order};
+        use crate::automation::backfill::{Definition, Pinned, Reprocess, context};
+        let definition = Definition {
+            flow: "orders".into(),
+            pinned: Pinned::Keys { count: 1 },
+            reprocess: Reprocess::Missing,
+            order: Order::Any,
+            on_failure: OnFailure::Skip,
+            max_active: 1,
+            batch: 1,
+            schedule: Some("hourly".into()),
+            prior: Vec::new(),
+            started_by: "operator".into(),
+            spec_digest: "d".into(),
+        };
+        let member = context("q4-fix", &definition, "20261225T020000Z", None);
+        let started = StartedBy::of(Some(&member)).unwrap();
+        assert_eq!(
+            (started.automation.as_str(), started.kind.as_str()),
+            ("q4-fix", "backfill")
+        );
+        assert_eq!(started.key.as_deref(), Some("20261225T020000Z"));
+        assert_eq!(started.json()["schedule"], "hourly");
+        // A keys member stands for no tick.
+        assert_eq!(started.nominal(), None);
     }
 }

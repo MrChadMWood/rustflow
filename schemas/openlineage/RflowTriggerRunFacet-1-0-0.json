@@ -32,6 +32,10 @@
               "description": "A run condition's upstream run ID.",
               "type": "string"
             },
+            "schedule": {
+              "description": "The schedule a backfill member's tick follows; the campaign itself is automation.",
+              "type": "string"
+            },
             "evaluation": {
               "description": "Present and true on a sensor's evaluator run, emitted only with generate.lineage.include-evaluations.",
               "type": "boolean"
