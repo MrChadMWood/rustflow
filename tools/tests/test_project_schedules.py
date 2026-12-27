@@ -19,6 +19,7 @@ import unittest
 from unittest.mock import patch
 
 from rflow import _local_cli, _project
+import local_plan_check
 from local_plan_check import use_engine
 
 _FLOW = "from rflow.local import task\n@task()\ndef a(): return 1\n"
@@ -194,6 +195,49 @@ class SqliteSchedules(unittest.TestCase):
         code, _, err = self.cli("project", "plan", *where, "--out", str(plan))
         self.assertEqual(code, 2)
         self.assertIn("AUTOMATION_PROTECTED", err)
+
+    def test_a_held_run_is_named_where_the_schedule_is_read(self):
+        project = _project_dir(self, "flows:\n  settings:\n    orders:\n"
+                                     "      max-active-runs: 1\n      on-limit: skip\n"
+                               "schedules:\n  nightly:\n    flow: orders\n"
+                               "    cron: '0 2 * * *'\n")
+        # The body cancels its own run while it runs: the cancel holds it.
+        (project / "flows" / "orders.py").write_text("""\
+import json, os
+from pathlib import Path
+from rflow import local
+from rflow.local import task
+@task()
+def a():
+    local._NATIVE = Path(os.environ["RFLOW_TEST_ENGINE"])
+    answer = local.cancel_run(os.environ["RFLOW_TEST_DB"], run_id="r1")
+    Path(os.environ["RFLOW_TEST_ANSWER"]).write_text(json.dumps(answer))
+    return 1
+""", encoding="utf-8")
+        where = ("--target", "lite", "--project", str(project))
+        answer = project / "answer.json"
+        with patch.dict(os.environ, {"RFLOW_TEST_ENGINE": str(local_plan_check.engine()),
+                                     "RFLOW_TEST_DB": str(project / "lite.db"),
+                                     "RFLOW_TEST_ANSWER": str(answer)}):
+            code, _, err = self.cli("run", *where, "orders", "--apply", "--run-id", "r1")
+        self.assertEqual(code, 0, err)
+        cancelled = json.loads(answer.read_text())
+        self.assertEqual(cancelled["outcome"], "unresolved")
+        self.assertIn("rflow recovery resolve", cancelled["next"])
+        self.assertIn("max-active-runs", cancelled["next"])
+        code, text, err = self.cli("schedules", "list", *where)
+        self.assertEqual(code, 0, err)
+        [listed] = json.loads(text)["schedules"]
+        self.assertEqual(listed["flow_runs"], {"unfinished": 1, "open_holds": 1})
+        self.assertIn("rflow recovery list", listed["attention"])
+        code, text, err = self.cli("schedules", "show", "nightly", *where)
+        self.assertEqual(code, 0, err)
+        shown = json.loads(text)["schedule"]
+        self.assertEqual(shown["flow_runs"], {"unfinished": 1, "open_holds": 1})
+        self.assertIn("rflow recovery resolve", shown["attention"])
+        code, text, err = self.cli("recovery", "list", *where)
+        self.assertEqual(code, 0, err)
+        self.assertIn("r1", text)
 
 
 if __name__ == "__main__":

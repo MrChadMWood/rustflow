@@ -54,7 +54,12 @@ rflow resume dag.py --db run.sqlite
 ```
 
 `report` needs the result of `load`, so it keeps `waiting`, and the run's
-`state` is `blocked`. Tasks that do not depend on the held task, such as
+`state` is `blocked`. A blocked run still counts as active toward its flow's
+`max-active-runs`; on a project target, `rflow schedules list` and
+`rflow schedules show` report the flow's `flow_runs` (`unfinished`,
+`open_holds`) and an `attention` line when a hold keeps the flow at its limit,
+and `rflow recovery list --target T` lists the holds. RustFlow never resolves
+a hold on its own. Tasks that do not depend on the held task, such as
 `independent`, still run. Resuming again does not change a hold, and
 [`rflow rerun`](rerun.md) refuses a run that still has one.
 

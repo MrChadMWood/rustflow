@@ -84,5 +84,8 @@ options:
                         yet)
 
 Runs with --postgres and --artifact-root support built-in JSON v1 task
-objects.
+objects. The project form is rflow run --target T [FLOW] [--run-id RUN]
+[--param KEY=VALUE]... [--project DIR] [--apply] [worker options such as
+--idle-exit SECONDS, --max-wall DURATION, --max-items N and --role R]; `rflow
+deploy --help` describes it.
 ```

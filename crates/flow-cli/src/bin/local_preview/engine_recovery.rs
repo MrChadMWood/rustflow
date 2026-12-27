@@ -25,12 +25,19 @@ const MAX_RESULT_BYTES: u64 = 1 << 20;
 
 /// Whether `recovery ...` names an engine deployment.
 pub fn owns(args: &[OsString]) -> bool {
+    // The older native forms name a database positionally (`list NATIVE_DB`)
+    // or with `--postgres-socket`; any other flag form is this module's, so
+    // a missing deployment is named here rather than refused bare.
     matches!(
         args.first().and_then(|verb| verb.to_str()),
         Some("list" | "inspect" | "resolve" | "context" | "evaluators")
-    ) && args[1..]
-        .iter()
-        .any(|arg| arg == "--db" || arg == "--postgres" || arg == "--backend" || arg == "--profile")
+    ) && (args[1..].iter().any(|arg| {
+        arg == "--db" || arg == "--postgres" || arg == "--backend" || arg == "--profile"
+    }) || args.get(1).is_none_or(|arg| {
+        arg.to_str().is_some_and(|arg| {
+            arg.starts_with("--") && !matches!(arg, "--postgres-socket" | "--help")
+        })
+    }))
 }
 
 #[derive(Default)]
@@ -638,8 +645,8 @@ pub fn dispatch(args: Vec<OsString>) -> Result<Outcome> {
     let options = parse(args.into_iter(), &allowed)?;
     if options.sqlite.is_some() == options.postgres {
         return Err(usage(
-            "name the deployment with exactly one of --db PATH, --postgres, --backend NAME \
-             and --profile FILE",
+            "name the deployment with exactly one of --target T, --db PATH, --postgres, \
+             --backend NAME and --profile FILE",
         ));
     }
     let target = Target::from_backend(options.sqlite.clone(), options.postgres)?;

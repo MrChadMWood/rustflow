@@ -14,7 +14,7 @@ positional arguments:
 options:
   -h, --help    show this help message and exit
   --run         record a run-wide cancellation intent and report each task's
-                winner
+                winner (with --run-id, of that run)
   --run-id RUN  cancel TASK, or with no TASK the whole run, of this execution-
                 engine run
   --db PATH     existing SQLite database

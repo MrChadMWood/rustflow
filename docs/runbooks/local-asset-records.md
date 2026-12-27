@@ -73,6 +73,22 @@ and the evaluated checks as data quality assertions. The current
 materialization of each asset keeps its value under value retention; an
 older one follows the value rules.
 
+`rflow inspect --run-id RUN` (and `rflow deploy inspect` on a project
+target) shows them under each recording task's `materializations`: per
+asset key its slot, size, digest, acceptance time and `checks`, each check
+with its `verdict` and `severity`. `rflow inspect-materialization ASSET
+--db PATH` reads the newest materialization of one asset in the deployment,
+whichever run recorded it: its `run`, `task`, `commit`, its `checks` and,
+for a small plain value, the `value` itself. It exits `1`, with
+`"materialization": null`, when the asset has none:
+
+```sh
+rflow inspect-materialization sales:daily/totals --db dag.sqlite
+```
+
+These reads are passive: they read the deployment's records and need no
+catalog export.
+
 Each recording task pins its own output contract at submission: every
 declared key is a declared write, and every key is required unless the task
 is `subsettable=True` (two or more keys), which accepts any nonempty subset and

@@ -87,7 +87,11 @@ does not repeat the acknowledgement, so read the winners again with a repeated
 nonzero unless every task had been accepted. Only the acknowledgement's
 `outcome` distinguishes a completed cancellation (`cancelled`) from one that
 some completions won (`partially_completed`). The run report's `state` is
-`blocked` while a held dispatch keeps the run open; once settled it is
+`blocked` while a held dispatch keeps the run open, and it still counts
+toward its flow's `max-active-runs`. When the cancel leaves a task held, the
+acknowledgement adds `next`, which names `rflow recovery list` and
+`rflow recovery resolve` (`--action abandon` settles a task you know did
+nothing). Once settled it is
 `cancelled` if the intent cancelled at least one task, and otherwise keeps
 the run's own outcome.
 Repeating `cancel --run`, or cancelling a single task afterwards, returns the

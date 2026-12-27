@@ -1584,7 +1584,11 @@ pub static RULES: &[Rule] = &[
         check: |i| {
             let plan = i.plan;
             let ordinary = i.read.ordinary;
-            if !plan.tasks.iter().any(|task| task.loss_policy.is_some())
+            // The execution engine (a shared deployment's submission) sets
+            // each task's loss policy on its own, whatever the plan's other
+            // tasks declare.
+            if i.read.engine
+                || !plan.tasks.iter().any(|task| task.loss_policy.is_some())
                 || plan.checkpoint_reentry(ordinary)
             {
                 return None;

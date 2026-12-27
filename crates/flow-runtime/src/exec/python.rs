@@ -669,7 +669,7 @@ impl Programs for PythonPrograms {
                 program: self.python.clone(),
                 // Isolated mode: no user site, no PYTHON* variables, no cwd on the path.
                 args: ["-I", "-m", WORKER_MODULE].map(OsString::from).to_vec(),
-                env: vec![(REPORT_ENV.into(), "1".into())],
+                env: task_environment(),
             },
             reference,
             kept,
@@ -683,6 +683,17 @@ impl Programs for PythonPrograms {
                 .collect(),
         }))
     }
+}
+
+/// A task body's environment: the worker's own, as it was when the plan was
+/// loaded (proxies, credentials, locale and anything else the user set), plus
+/// the report request. RustFlow does not filter it; Python's isolated mode
+/// still ignores `PYTHON*` variables.
+fn task_environment() -> Vec<(OsString, OsString)> {
+    std::env::vars_os()
+        .filter(|(key, _)| key != REPORT_ENV)
+        .chain([(REPORT_ENV.into(), "1".into())])
+        .collect()
 }
 
 /// The tasks of one plan revision; each is a function of the referenced code.

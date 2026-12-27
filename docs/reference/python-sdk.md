@@ -141,7 +141,9 @@ After every parent has accepted a definitive outcome, a success hook runs
 if all succeeded and a failure hook runs if any failed. The other hook
 reports `not_applicable`. A failed hook does not change any parent receipt.
 
-For assets, use a literal list of keys of the form namespace:path\[/part...\]. Each
+For assets, use a literal list of keys of the form namespace:path\[/part...\],
+each written as a string in the decorator: declarations are read without
+running the module, so a name or constant holding a key is refused. Each
 segment is an ASCII identifier of at most 64 characters and a key is at
 most 128 characters. Declare at most 16 keys per task and 64 per plan,
 each with exactly one producer. A declaration is not materialization

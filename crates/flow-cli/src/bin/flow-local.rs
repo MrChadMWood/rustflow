@@ -105,6 +105,31 @@ mod schedule_task;
 #[path = "../../tests/fixtures/executable.rs"]
 mod test_executable;
 
+/// Whether `recovery VERB ARGS` is an execution-engine form without a
+/// deployment flag: `list`, `inspect` or `resolve` followed by nothing or by
+/// a flag other than `--postgres-socket` and `--help`.
+#[cfg(all(target_os = "linux", not(test)))]
+fn engine_recovery_flags(mut args: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    let verb = args.next();
+    if !verb
+        .as_deref()
+        .and_then(|verb| verb.to_str())
+        .is_some_and(|verb| {
+            matches!(
+                verb,
+                "list" | "inspect" | "resolve" | "context" | "evaluators"
+            )
+        })
+    {
+        return false;
+    }
+    args.next().is_none_or(|arg| {
+        arg.to_str().is_some_and(|arg| {
+            arg.starts_with("--") && !matches!(arg, "--postgres-socket" | "--help")
+        })
+    })
+}
+
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
     use std::io::Write;
@@ -126,12 +151,15 @@ fn main() -> std::process::ExitCode {
     }
     // `recovery list|inspect|resolve` with `--db`, `--postgres`, `--backend`
     // or `--profile` names an execution-engine deployment and falls through
-    // to the runner.
+    // to the runner, as does any other flag form of those verbs (the older
+    // forms name a database positionally or with `--postgres-socket`), so
+    // the runner names a missing deployment.
     #[cfg(not(test))]
     if kind.as_deref().is_some_and(|verb| verb == "recovery")
         && !std::env::args_os().skip(2).any(|arg| {
             arg == "--db" || arg == "--postgres" || arg == "--backend" || arg == "--profile"
         })
+        && !engine_recovery_flags(std::env::args_os().skip(2))
     {
         return protected_resolution::installed(args, installed_inbox_recovery::execute);
     }

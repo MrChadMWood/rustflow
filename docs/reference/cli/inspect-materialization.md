@@ -7,6 +7,11 @@ Read one asset's stored report.
 ```text
 usage: rflow inspect-materialization [-h] (--db PATH | --postgres) ASSET
 
+Read one asset's stored report. On an execution-engine deployment (project
+targets and engine runs) it is the asset's newest materialization: the run and
+task that recorded it, its check verdicts and a small plain value; exit 1 with
+"materialization": null when the asset has none.
+
 positional arguments:
   ASSET       exact declared asset key
 
