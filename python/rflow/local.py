@@ -4079,8 +4079,10 @@ def inspect_run(run_id, db=None, *, postgres=False):
 def explain_run(run_id, task, db=None, *, postgres=False, worker=None):
     """Why one task of an execution-engine run is or is not running.
 
-    Return the claim guards' own verdicts in guard order and the decisive one.
-    Without ``worker`` (a registered worker incarnation) guard 1 is not evaluated.
+    Return the claim guards' own verdicts in guard order and the decisive one,
+    and for a task with partitions each port's slices at the run's pins
+    (``partitions``, ``None`` otherwise). Without ``worker`` (a registered
+    worker incarnation) guard 1 is not evaluated.
     """
     if not _identifier(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
@@ -4101,11 +4103,21 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None):
             not _version_one(report)
             or report.keys() != {
                 "version", "route", "run", "revision", "task", "state", "trigger_rule",
-                "predecessors", "guards", "decisive",
+                "predecessors", "guards", "decisive", "partitions",
             }
             or report["run"] != run_id or report["task"] != task
             or report["state"] not in _ENGINE_TASK_STATES
             or type(report["guards"]) is not list
+            or not (
+                report["partitions"] is None
+                or (
+                    type(report["partitions"]) is dict
+                    and report["partitions"].keys() == {"outputs", "inputs"}
+                    and all(
+                        type(ports) is list for ports in report["partitions"].values()
+                    )
+                )
+            )
         ):
             raise ValueError
     except (ValueError, RecursionError):

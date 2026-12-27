@@ -235,22 +235,21 @@ fn scan_partitions<T: Tx + ?Sized>(tx: &mut T, report: &mut RestoreReport) -> St
                 ));
             }
             if domain.kind == flow_store_api::partitions::DomainKind::Multi {
-                let dimensions = serde_json::from_str::<serde_json::Value>(&domain.document)
-                    .ok()
-                    .and_then(|document| document.get("dimensions").cloned());
-                for dimension in dimensions
-                    .as_ref()
-                    .and_then(serde_json::Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(serde_json::Value::as_str)
-                {
-                    if tx.load_partition_domain(dimension)?.is_none() {
-                        report.problems.push(format!(
-                            "partition domain {}: dimension {dimension} missing",
-                            domain.name
-                        ));
+                match crate::partition_domains::parse_definition(&domain.document) {
+                    Ok(flow_core::slices::Domain::Multi(multi)) => {
+                        for (_, dimension) in &multi.dimensions {
+                            if tx.load_partition_domain(dimension)?.is_none() {
+                                report.problems.push(format!(
+                                    "partition domain {}: dimension {dimension} missing",
+                                    domain.name
+                                ));
+                            }
+                        }
                     }
+                    _ => report.problems.push(format!(
+                        "partition domain {}: its multi definition does not parse",
+                        domain.name
+                    )),
                 }
             }
         }

@@ -69,6 +69,7 @@ with `Rejection::Inactive`.
 | `plan_project(desired)`, `apply_project(document, actor, source_ref)`, `project_status()`, `submit_flow(name, request)`, `applied_maintenance()`, `applied_worker_profile(name)` | `ProjectPlan`; `Applied`; `ProjectStatus`; `Submitted`; `MaintenanceSettings`; a capability document | Project desired state: see "Project plan and apply". |
 | `automation_work()`, `evaluate_automations(limit)`, `dispatch_requests(limit)`, `automation_pass(limit)` | `AutomationWork`; `Evaluated`; `Dispatched`; `AutomationPass` | Automation: see "Automation". |
 | `create_backfill(spec)`, `pause_backfill(name)`, `resume_backfill(name)`, `cancel_backfill(name, runs, reason)`, `repair_backfill(name, key)`, `show_backfill(name, after, limit)`, `submit_flow_revision(flow, revision, request)` | `Created`; the row; the row; `Cancelled`; `Repaired`; `BackfillView` with coverage; `Submitted` | Backfill campaigns: see "Backfills". |
+| `plan_slices(plan, request)` | each partitioned task's `TaskSlices` | Partitions dry run: see "Partitions". |
 | `deactivate`, `activate` | | Activation assigns a fresh incarnation. |
 | `validate_restore()`, `activate_restored()`, `deployment_active()` | `RestoreReport` | Restore of an inactive copy: see "Restore". |
 
@@ -315,7 +316,7 @@ its own; task-level fill comes with partitions, AU-12).
 `RunRequest.context` is an optional document stored as `run.context`, immutable: what a
 schedule, sensor or manual submission says about why the run exists (design: automation
 key, interval, upstream event, parameters, cursor). The engine never interprets its
-fields, except `exclude` (above). Rules (`plan::context_diagnostic`, checked by `validate` before anything is
+fields, except `exclude` (above) and `partitions` (the run's selection, see "Partitions"). Rules (`plan::context_diagnostic`, checked by `validate` before anything is
 written):
 
 - it is canonical JSON of an object (keys sorted, no whitespace, `crate::project::canonical`
@@ -333,6 +334,64 @@ written):
 included; the Python worker passes it to the child as `"run"`, where
 `rflow.local.run_context()` reads it. Task code that does not call it declares nothing.
 
+## Partitions
+
+`PlanSpec.partitions` (`partition::PlanPartitions`, absent when empty so an unpartitioned
+plan keeps its revision) names the domains the plan uses by key-space definition
+(`DomainSpec`: `time` (`TimeSpec`), `static {keys}`, `dynamic {}`, `multi {dimensions}`),
+binds each partitioned asset its tasks touch to one domain with an extent
+(`AssetPartitionSpec {domain, extent: ExtentSpec {start, end, exclude, include_open}}`, keys,
+not instants), and declares per task only what code cannot express (`TaskPorts`: input ports
+`{parameter, asset, mapping?, missing, from?}` and output ports `{mapping?, reported}`). The
+arithmetic is `flow_core::slices`; `partition::validate` (part of `plan::validate`) checks
+shape only: names, dimensions and bindings to declared domains, ports of plan tasks on
+outputs the task materializes (`INVALID_PARTITIONS`). An evaluator plan has none.
+
+A run's selection is `context.partitions` (`{DOMAIN: {"keys": [..]} | {"range": [F, L]} |
+"all"}`), part of the run's identity like the rest of the context. Submission, first page,
+before anything is written:
+
+1. reads each domain row and binding without a lock (`partition::Snapshot`, its own read
+   transaction; readers take no lock);
+2. `partition::pin`: a registered domain is pinned at its current revision (a linked run
+   copies its parent's revisions) and its definition at that revision must equal the plan's
+   (`PARTITION_DOMAIN_CONFLICT`), a registered binding must equal the plan's
+   (`ASSET_PARTITION_CONFLICT`), a retired domain is `PARTITION_DOMAIN_UNKNOWN`. A direct
+   submission (no flow) registers an absent dynamic, static or multi domain with owner
+   `direct` at revision 1 as a project apply creates one (the definition document of
+   `partition_domains`, its revision row, a static domain's keys as members of revision 1),
+   so a later apply adopts it, and an absent binding (the extent as its document). A time
+   domain needs its pinned calendar, so only a project apply registers it
+   (`PARTITION_DOMAIN_UNKNOWN` otherwise). A project flow needs its domains and bindings
+   registered by apply. The stored definition is compared by `DomainSpec::of_document`
+   (calendar aside); a dynamic domain's members come from `change_membership`. Selecting a domain the plan
+   does not use, or anything on an unpartitioned plan, is `PARTITION_SELECTION_INVALID`;
+   the library refuses unknown keys and bad ranges; a selection over
+   `Limits::port_slices` (4096) keys is `PARTITION_SELECTION_TOO_LARGE` (split with
+   backfills). One `run_partition` row per domain the plan uses: revision, selection
+   (`null` when unselected) and count;
+3. `partition::plan_tasks`: each task that materializes a bound asset or declares ports
+   gets its port slices (`ports::task_slices`, pure over the pins and membership at the
+   pinned revisions, read through `StoreMembership`). Output slices are the selection in
+   the asset's domain, or the one selected domain that maps onto it (declared or inferred
+   mapping), within the extent; a `reported` output has none. Input slices are the union
+   of the input mapping over the task's partitioned outputs (`from` names one), or, for a
+   task with none, the selection mapped by `whole`, `all` or `latest`. A missing
+   selection is `PARTITION_SELECTION_REQUIRED`; the cycle check over the plan's asset edges
+   runs here. Every diagnostic refuses the plan.
+
+Each partitioned invocation stores `TaskAssets.partitions` (`TaskPartitions`: its ports,
+the bindings they name and the port-slices digest) in `invocation.assets`, and one asset
+write scope per required output slice merged with the declared scopes
+(`ports::merge_scopes`: a whole-asset scope absorbs its slices; more than
+`MAX_WRITE_SCOPES` slices of one asset, or of the task, reserve whole assets). A
+continuation page, also in a new call after a lost commit, plans from the stored pins
+(`Pins::load`), so the requirements of every page are fixed at the first: membership
+added later is seen by a fresh run only. `explain` recomputes `Explanation.partitions`
+from the stored rows; `plan_slices` is the dry run (nothing written). A linked run
+re-executes a task whose port-slices digest differs from the one its parent invocation
+stored.
+
 ## Restore
 
 A restore is a copy of an inactive deployment (`SqliteStore::restore_copy` is `VACUUM
@@ -349,7 +408,7 @@ checkpoint task is intact (inline by its bytes, external in its store); each lin
 run's parent exists. Partition and ordering rows are checked too: a run's partition selection
 names an existing domain revision, its pinned input slices, order members and decisions
 name invocations of the run, a bound input's commit exists or its run has a tombstone, a
-gate naming a stream has its order member; a domain has no member above its revision, a
+gate naming a stream has its order member; a domain has no member above its revision, a multi domain's definition parses, a
 multi domain's dimensions and every asset binding's domain exist, no record disagrees with
 its asset's binding, an export watermark is at most its automation's evaluation, and
 every order unit or mark names an existing stream, with a unit's commit existing or its
@@ -900,6 +959,10 @@ and an evaluator group second.
   plan, warn, retire and reactivate, kind, owner, definition and timezone refusals,
   adoption of a direct domain, S10 retire and reintroduce at pinned revisions, the
   membership refusals and idempotence, and a calendar pin kept or renewed.
+- `conformance/partitions.rs`: partitioned submission (PT-03): pins kept through a
+  continuation after a lost commit while membership grows (S12 at the engine), a fresh
+  run at the new revision, replay with another selection conflicting, explanation and dry
+  run; direct registration once; refusals before anything is written; slice write scopes.
 - Unit tests in `trigger.rs` and `retry.rs` for the rule and timing tables.
 - `tests/fault_corpus.rs`: `conformance::faults::scenarios()` enumerates every crash point
   between admission, dispatch, completion and resolution, every truthful order of

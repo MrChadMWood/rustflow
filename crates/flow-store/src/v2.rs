@@ -2018,6 +2018,24 @@ impl Tx for SqliteTx<'_> {
         flow_store_api::partitions::member(&mut self.session(), domain, key)
     }
 
+    fn load_partition_member_at(
+        &mut self,
+        domain: &str,
+        key: &str,
+        revision: i64,
+    ) -> StoreResult<Option<flow_store_api::partitions::PartitionMemberRow>> {
+        flow_store_api::partitions::member_at(&mut self.session(), domain, key, revision)
+    }
+
+    fn load_partition_members_last(
+        &mut self,
+        domain: &str,
+        revision: i64,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::partitions::PartitionMemberRow>> {
+        flow_store_api::partitions::members_last(&mut self.session(), domain, revision, limit)
+    }
+
     fn load_partition_member_revision(&mut self, domain: &str) -> StoreResult<Option<i64>> {
         flow_store_api::partitions::member_revision(&mut self.session(), domain)
     }

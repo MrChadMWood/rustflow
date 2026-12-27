@@ -235,6 +235,15 @@ pub struct PlanSpec {
     /// so a plan without it keeps its revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluator: Option<Evaluator>,
+    /// The partition facet ([`crate::partition`]): the domains the plan
+    /// names, the bindings of its partitioned assets and the ports that
+    /// declare more than code expresses. Absent when empty, so an
+    /// unpartitioned plan keeps its revision.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::partition::PlanPartitions::is_empty"
+    )]
+    pub partitions: crate::partition::PlanPartitions,
 }
 
 /// The kinds of evaluator plan. A sensor's body reads its cursor and
@@ -278,6 +287,7 @@ impl PlanSpec {
             codecs: BTreeMap::new(),
             assets: BTreeMap::new(),
             evaluator: None,
+            partitions: crate::partition::PlanPartitions::default(),
         }
     }
 
@@ -461,6 +471,12 @@ pub struct Limits {
     pub cancel_page: u32,
     /// Longest delay one deferral may ask for.
     pub defer_ms: u32,
+    /// Most slices one port of one invocation requires or produces, and
+    /// most keys one run selects in one domain; more is
+    /// `PARTITION_SELECTION_TOO_LARGE`, split with backfills. It bounds the
+    /// work and the documents of one submission page, admission and
+    /// completion.
+    pub port_slices: usize,
 }
 
 impl Default for Limits {
@@ -480,6 +496,7 @@ impl Default for Limits {
             propagation_batch: 256,
             cancel_page: 256,
             defer_ms: 30 * 24 * 60 * 60 * 1000,
+            port_slices: flow_core::slices::PORT_SLICES,
         }
     }
 }
@@ -670,7 +687,8 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             && task.writes.iter().all(|scope| {
                 valid_key(&scope.name)
                     && (scope.slice.is_empty()
-                        || (scope.kind == ScopeKind::Asset && valid_key(&scope.slice)))
+                        || (scope.kind == ScopeKind::Asset
+                            && flow_core::slices::key::valid_slice(&scope.slice)))
             })
             && task.writes.iter().enumerate().all(|(position, scope)| {
                 task.writes[..position]
@@ -841,6 +859,14 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             task: refusal.task,
             message: refusal.message,
         });
+    }
+    found.extend(crate::partition::validate(plan));
+    if plan.evaluator.is_some() && !plan.partitions.is_empty() {
+        found.push(diagnostic(
+            INVALID_EVALUATOR_PLAN,
+            None,
+            "an evaluator plan has no partitions",
+        ));
     }
     if found.is_empty() && has_cycle(plan, &index) {
         found.push(diagnostic(

@@ -29,6 +29,7 @@ mod lineage;
 mod linked;
 mod maintenance;
 mod observed;
+mod partitions;
 mod partitions_orders;
 mod project;
 mod project_partitions;
@@ -224,6 +225,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(recovery_evaluators::cases::<B>());
     cases.extend(automation_retention::cases::<B>());
     cases.extend(partitions_orders::cases::<B>());
+    cases.extend(partitions::cases::<B>());
     cases
 }
 

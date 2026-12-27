@@ -35,11 +35,16 @@ pub struct TaskAssets {
     /// Check name to the asset it examines and its severity.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub checks: BTreeMap<String, CheckSpec>,
+    /// The invocation's partition document, written by submission only
+    /// ([`crate::partition::TaskPartitions`]): a plan declares partitions
+    /// in `PlanSpec.partitions`, never here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partitions: Option<crate::partition::TaskPartitions>,
 }
 
 impl TaskAssets {
     pub fn is_empty(&self) -> bool {
-        self.outputs.is_empty() && self.checks.is_empty()
+        self.outputs.is_empty() && self.checks.is_empty() && self.partitions.is_none()
     }
 
     /// The stored `invocation.assets` text: `{}` when none.
@@ -112,6 +117,9 @@ pub fn valid_check_name(name: &str) -> bool {
 
 /// Why a task's asset declaration is not admissible, or `None`.
 pub fn problem(assets: &TaskAssets, slots: &[&str]) -> Option<String> {
+    if assets.partitions.is_some() {
+        return Some("partitions are declared in the plan's partitions facet".to_owned());
+    }
     let mut used: Vec<&str> = Vec::new();
     for (asset, slot) in &assets.outputs {
         if !crate::structure::valid_asset_key(asset) {
@@ -277,6 +285,7 @@ mod tests {
                     },
                 ),
             ]),
+            partitions: None,
         };
         let text = assets.text();
         assert_eq!(

@@ -183,6 +183,7 @@ class EngineVerbs(unittest.TestCase):
         why = local.explain_run("r1", "c", self.db)
         self.assertEqual(why["guards"][0]["verdict"], "not_evaluated")
         self.assertEqual(why["decisive"]["verdict"], "wait")
+        self.assertIsNone(why["partitions"])
         self.assertEqual(
             local.cancel("c", self.db, run_id="r1")["outcome"], "cancelled_before_dispatch",
         )

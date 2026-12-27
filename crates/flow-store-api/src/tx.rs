@@ -1139,6 +1139,23 @@ pub trait Tx {
         key: &str,
     ) -> StoreResult<Option<crate::partitions::PartitionMemberRow>>;
 
+    /// The row of `key` that is a member of `domain` at `revision`, if any.
+    fn load_partition_member_at(
+        &mut self,
+        domain: &str,
+        key: &str,
+        revision: i64,
+    ) -> StoreResult<Option<crate::partitions::PartitionMemberRow>>;
+
+    /// The `limit` members of `domain` at `revision` with the greatest
+    /// ordinals, ascending by `(ordinal, key)`.
+    fn load_partition_members_last(
+        &mut self,
+        domain: &str,
+        revision: i64,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::PartitionMemberRow>>;
+
     /// The highest revision a member row of `domain` names (its
     /// `retired_revision`, else its `added_revision`), for restore.
     fn load_partition_member_revision(&mut self, domain: &str) -> StoreResult<Option<i64>>;

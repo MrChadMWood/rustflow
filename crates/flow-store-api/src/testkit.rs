@@ -539,6 +539,25 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_partition_max_ordinal(domain)
     }
 
+    fn load_partition_member_at(
+        &mut self,
+        domain: &str,
+        key: &str,
+        revision: i64,
+    ) -> StoreResult<Option<crate::partitions::PartitionMemberRow>> {
+        self.inner.load_partition_member_at(domain, key, revision)
+    }
+
+    fn load_partition_members_last(
+        &mut self,
+        domain: &str,
+        revision: i64,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::PartitionMemberRow>> {
+        self.inner
+            .load_partition_members_last(domain, revision, limit)
+    }
+
     fn load_asset_partition(
         &mut self,
         asset: &str,

@@ -123,15 +123,18 @@ pub struct AssetPartitionRow {
 }
 
 /// A run's selection in one domain, pinned at submission with the domain
-/// revision it was read at. Immutable; deleted with its run.
+/// revision it was read at: one row per domain the run's plan uses.
+/// Immutable; deleted with its run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunPartitionRow {
     pub run: String,
     pub domain: String,
     pub revision: i64,
-    /// Canonical JSON: `{"keys": [...]}`, `{"range": [FIRST, LAST]}` or `"all"`.
+    /// Canonical JSON: `{"keys": [...]}`, `{"range": [FIRST, LAST]}` or
+    /// `"all"`; `null` for a domain the plan uses but the run does not
+    /// select (its revision still pins the mappings that read it).
     pub selection: String,
-    /// Number of selected keys.
+    /// Number of selected keys; 0 for `null`.
     pub count: i64,
 }
 

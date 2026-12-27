@@ -108,6 +108,38 @@ impl TimeSpec {
             day: None,
         }
     }
+
+    /// The checks that need no offset table: a timezone, the offset in
+    /// whole minutes below one period of the grain below, `week-start`
+    /// exactly for weekly and `day` (1 to 31) only for monthly domains.
+    pub fn check(&self) -> Result<(), Diagnostic> {
+        if self.timezone.is_empty() {
+            return Err(invalid("a time domain needs a timezone"));
+        }
+        let limit = if self.grain == Grain::Hour {
+            3600
+        } else {
+            86_400
+        };
+        if !(0..limit).contains(&self.offset_s) || self.offset_s % 60 != 0 {
+            return Err(invalid(format!(
+                "offset must be whole minutes from 0 below {limit} seconds for a {} domain",
+                self.grain.as_str()
+            )));
+        }
+        match (self.grain, self.week_start) {
+            (Grain::Week, None) => return Err(invalid("a weekly domain needs week-start")),
+            (Grain::Week, Some(_)) | (_, None) => (),
+            (_, Some(_)) => return Err(invalid("week-start is for weekly domains only")),
+        }
+        match (self.grain, self.day) {
+            (Grain::Month, Some(day)) if !(1..=31).contains(&day) => {
+                Err(invalid("a month day is 1 to 31"))
+            }
+            (Grain::Month, _) | (_, None) => Ok(()),
+            (_, Some(_)) => Err(invalid("day is for monthly domains only")),
+        }
+    }
 }
 
 /// A half-open UTC interval in Unix seconds.
@@ -155,32 +187,7 @@ fn invalid(message: impl Into<String>) -> Diagnostic {
 impl TimeDomain {
     /// A checked time domain. `Offsets::Fixed` is accepted only for `UTC`.
     pub fn new(spec: TimeSpec, offsets: Offsets) -> Result<Self, Diagnostic> {
-        if spec.timezone.is_empty() {
-            return Err(invalid("a time domain needs a timezone"));
-        }
-        let limit = if spec.grain == Grain::Hour {
-            3600
-        } else {
-            86_400
-        };
-        if !(0..limit).contains(&spec.offset_s) || spec.offset_s % 60 != 0 {
-            return Err(invalid(format!(
-                "offset must be whole minutes from 0 below {limit} seconds for a {} domain",
-                spec.grain.as_str()
-            )));
-        }
-        match (spec.grain, spec.week_start) {
-            (Grain::Week, None) => return Err(invalid("a weekly domain needs week-start")),
-            (Grain::Week, Some(_)) | (_, None) => (),
-            (_, Some(_)) => return Err(invalid("week-start is for weekly domains only")),
-        }
-        match (spec.grain, spec.day) {
-            (Grain::Month, Some(day)) if !(1..=31).contains(&day) => {
-                return Err(invalid("a month day is 1 to 31"));
-            }
-            (Grain::Month, _) | (_, None) => (),
-            (_, Some(_)) => return Err(invalid("day is for monthly domains only")),
-        }
+        spec.check()?;
         let offsets = match offsets {
             Offsets::Fixed if spec.timezone != "UTC" => {
                 return Err(invalid(format!(

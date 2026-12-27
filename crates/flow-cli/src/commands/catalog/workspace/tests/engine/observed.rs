@@ -36,6 +36,7 @@ fn observed_run(db: &Path) {
         TaskAssets {
             outputs: BTreeMap::from([(ORDERS.into(), "return".into())]),
             checks: BTreeMap::new(),
+            partitions: None,
         },
     );
     let worker = engine

@@ -9,6 +9,8 @@ pub enum Code {
     DomainInvalid,
     /// A domain name is not registered.
     DomainUnknown,
+    /// A registered domain's definition differs from the one a plan names.
+    DomainConflict,
     /// A key is not a key of its domain (charset, shape, a skipped day).
     KeyInvalid,
     /// A key or window lies past the pinned offset table; never guessed.
@@ -25,6 +27,8 @@ pub enum Code {
     AssetPartitionConflict,
     /// More slices than [`super::PORT_SLICES`] on one port.
     SelectionTooLarge,
+    /// A partitioned port needs a selection the run does not make.
+    SelectionRequired,
     /// `context.partitions` is malformed.
     SelectionInvalid,
     /// A range over keys with no order, or with its ends reversed.
@@ -38,6 +42,7 @@ impl Code {
         match self {
             Self::DomainInvalid => "PARTITION_DOMAIN_INVALID",
             Self::DomainUnknown => "PARTITION_DOMAIN_UNKNOWN",
+            Self::DomainConflict => "PARTITION_DOMAIN_CONFLICT",
             Self::KeyInvalid => "PARTITION_KEY_INVALID",
             Self::Horizon => "PARTITION_HORIZON",
             Self::MappingUnresolved => "PARTITION_MAPPING_UNRESOLVED",
@@ -46,6 +51,7 @@ impl Code {
             Self::Cycle => "PARTITION_CYCLE",
             Self::AssetPartitionConflict => "ASSET_PARTITION_CONFLICT",
             Self::SelectionTooLarge => "PARTITION_SELECTION_TOO_LARGE",
+            Self::SelectionRequired => "PARTITION_SELECTION_REQUIRED",
             Self::SelectionInvalid => "PARTITION_SELECTION_INVALID",
             Self::RangeUnordered => "PARTITION_RANGE_UNORDERED",
             Self::SelectionUnbounded => "PARTITION_SELECTION_UNBOUNDED",

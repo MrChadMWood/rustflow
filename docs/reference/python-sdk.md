@@ -723,8 +723,10 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None)
 
 Why one task of an execution-engine run is or is not running.
 
-Return the claim guards' own verdicts in guard order and the decisive one.
-Without `worker` (a registered worker incarnation) guard 1 is not evaluated.
+Return the claim guards' own verdicts in guard order and the decisive one,
+and for a task with partitions each port's slices at the run's pins
+(`partitions`, `None` otherwise). Without `worker` (a registered
+worker incarnation) guard 1 is not evaluated.
 
 ### rerun
 
