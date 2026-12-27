@@ -276,7 +276,7 @@ to do, it writes nothing. Schedule it as one job, for example:
 Its output is JSON lines on stdout: with FLOW, first the new run's report (its
 "run" is the run id; --run-id RUN names it in advance), then the worker's
 "registered" and "exited" events; with nothing to do, one "exited" event.
-What --apply applied, warnings and refusals go to stderr. The exit status is
+What --apply created and applied, warnings and refusals go to stderr. The exit status is
 0 when the worker exited normally, whatever the state of the run: read it
 with `rflow deploy inspect --run-id RUN --target T` ("state"). To keep it
 waiting for the next due tick, pass --idle-exit SECONDS.
@@ -701,10 +701,17 @@ def _run_target(argv):
                     f"{options.target}` creates it) and has never applied this project",
                     run_args))
             if fresh:
-                code = _status(local._native((["deploy", "init", *backend], None),
-                                             capture=False).returncode)
+                # Like what --apply applies, the creation is said on stderr:
+                # stdout carries only the run and the worker's events.
+                created = local._native((["deploy", "init", *backend], None),
+                                        capture=True, diagnostic=True)
+                sys.stderr.write(created.stderr.decode(errors="replace"))
+                code = _status(created.returncode)
                 if code != 0:
+                    sys.stderr.write(created.stdout.decode(errors="replace"))
                     return code
+                print(f"flow: created the deployment of target {options.target}",
+                      file=sys.stderr)
             _check_applied(options.target, frame, backend, options.apply, run_args)
             if plan is not None:
                 args = ["deploy", "submit", *backend, "--as-flow", options.flow, *params]

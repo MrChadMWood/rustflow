@@ -251,7 +251,7 @@ to do, it writes nothing. Schedule it as one job, for example:
 Its output is JSON lines on stdout: with FLOW, first the new run's report (its
 "run" is the run id; --run-id RUN names it in advance), then the worker's
 "registered" and "exited" events; with nothing to do, one "exited" event.
-What --apply applied, warnings and refusals go to stderr. The exit status is
+What --apply created and applied, warnings and refusals go to stderr. The exit status is
 0 when the worker exited normally, whatever the state of the run: read it
 with `rflow deploy inspect --run-id RUN --target T` ("state"). To keep it
 waiting for the next due tick, pass --idle-exit SECONDS.

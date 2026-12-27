@@ -331,6 +331,10 @@ def summary(table): return table["rows"]
         with patch.dict(os.environ, {"RFLOW_TRIAL_PROBE": "3"}):
             code, lines, err = self.run_target(project, "sales", "--apply", "--run-id", "r1")
         self.assertEqual(code, 0, err)
+        self.assertIn("created the deployment of target lite", err)
+        # One run report, then the worker's events: no other document on stdout.
+        self.assertEqual(lines[0]["run"], "r1")
+        self.assertEqual([line.get("event") for line in lines], [None, "registered", "exited"])
         self.assertEqual(database.parent.stat().st_mode & 0o777, 0o700)
         code, shown = self.flow("deploy", "inspect", "--run-id", "r1", "--target", "lite",
                                 "--project", str(project))

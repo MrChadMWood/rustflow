@@ -275,7 +275,8 @@ applies and runs.
 The output is JSON lines on standard output: with `FLOW`, first the new
 run's submission reply (its `run` is the run id), then the worker's
 `registered` and `exited` events; with nothing to do, one `exited` event.
-What `--apply` applied, warnings and refusals go to standard error. Exit `0`
+What `--apply` created and applied, warnings and refusals go to standard
+error. Exit `0`
 means the worker exited normally, whatever the state of the run; read the
 run with `rflow deploy inspect --run-id RUN --target T` (`state`, task
 states, values and asset checks). Without `FLOW`, run again with nothing left to do, it registers no worker and
