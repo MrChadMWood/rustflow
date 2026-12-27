@@ -167,7 +167,7 @@ class Journey:
                     f"-c listen_addresses={'127.0.0.1' if namespace_loopback else ''} "
                     f"{permissions}-c unix_socket_directories=/run/rustflow",
                 ],
-                timeout=45,
+                timeout=None,
             )
             self.wait_for_server()
             version = self.sql("postgres", "SHOW server_version_num").strip()
@@ -184,7 +184,7 @@ class Journey:
                 logs = self.command(
                     "disposable PostgreSQL logs",
                     [*self.docker, "logs", cid.read_text().strip()],
-                    timeout=10,
+                    timeout=None,
                 )
                 raise AssertionError(f"{error}\nPostgreSQL startup: {logs}") from None
             raise
@@ -195,7 +195,7 @@ class Journey:
                 self.command(
                     "remove disposable cluster",
                     [*self.docker, "rm", "-fv", cid.read_text().strip()],
-                    timeout=30,
+                    timeout=None,
                 )
 
     def wait_for_server(self):
@@ -209,7 +209,7 @@ class Journey:
                 "-ec",
                 "until pg_isready -q -h /run/rustflow -U postgres; do sleep .1; done",
             ],
-            timeout=45,
+            timeout=None,
         )
 
     def crash_and_reopen(self):
@@ -217,6 +217,11 @@ class Journey:
         self.command("reopen persistent PostgreSQL", [*self.docker, "start", self.name])
         self.wait_for_server()
 
+    # Fixture lifecycle and administration commands wait for completion: a
+    # disposable cluster's psql, pg_dump, start, readiness, logs and removal
+    # are not product deadlines, and a loaded host can spend any fixed number
+    # of seconds on a `docker exec` before its oracle. A dead container ends
+    # each of them with an error instead.
     def admin(self, db, executable, *args):
         return self.command(
             f"{executable} ({db})",
@@ -233,7 +238,7 @@ class Journey:
                 db,
                 *args,
             ],
-            timeout=10,
+            timeout=None,
         )
 
     def sql(self, db, statement):

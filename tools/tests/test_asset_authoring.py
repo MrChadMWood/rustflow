@@ -12,6 +12,7 @@ from test_environment_store import content_id
 import source_journey as fixture
 import test_native_checks as check_fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
 class AssetAuthoring(unittest.TestCase):
@@ -396,6 +397,9 @@ def build_definition(context):
                 0,
             )
 
+    # Proves binding/provenance identity across several runs, not elapsed
+    # time: its workspaces bind the raised wall-clock lifetimes.
+    @wall_clock_incidental
     def test_prepared_same_named_producers_bind_the_intended_object_in_either_alias_order(
         self,
     ):
@@ -1149,6 +1153,9 @@ def node():
                 0,
             )
 
+    # Proves binding/provenance identity across several runs, not elapsed
+    # time: its workspaces bind the raised wall-clock lifetimes.
+    @wall_clock_incidental
     def test_producer_rename_preserves_logical_key_but_not_code_or_execution_provenance(
         self,
     ):

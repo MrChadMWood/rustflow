@@ -9,8 +9,13 @@ import unittest
 
 import test_asset_authoring as fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# Oracles are binding resolution, refusal and replay, not elapsed time; the
+# borrowed AssetAuthoring setUp binds the raised wall-clock lifetimes when the
+# class carries its own mark (wall_clock_profile.py).
+@wall_clock_incidental
 class VirtualResolution(unittest.TestCase):
     setUpClass = classmethod(fixture.AssetAuthoring.setUpClass.__func__)
     setUp = fixture.AssetAuthoring.setUp
@@ -83,7 +88,7 @@ class VirtualResolution(unittest.TestCase):
             "--workspace",
             str(self.workspace),
             "--profile",
-            str(fixture.fixture.PROFILE),
+            str(getattr(self, "profile", fixture.fixture.PROFILE)),
             "--candidate-profile",
             "--json",
         ]

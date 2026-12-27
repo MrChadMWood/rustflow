@@ -14,6 +14,7 @@ import unittest
 import test_asset_authoring as fixture
 from process_waits import accept_while_alive
 from store_fixtures import database
+from wall_clock_profile import is_wall_clock_incidental, raise_wall_clock_limits, wall_clock_incidental
 
 CYCLE_MODULE = """import time
 time.sleep(0.2)
@@ -51,6 +52,10 @@ with DAG('corrected') as workflow:
 """
 
 
+# Oracles are durable rejection, replay and recovery, not elapsed time; the
+# borrowed AssetAuthoring setUp binds the raised wall-clock lifetimes when the
+# class carries its own mark (wall_clock_profile.py).
+@wall_clock_incidental
 class BuilderRejectionRecovery(unittest.TestCase):
     setUpClass = classmethod(fixture.AssetAuthoring.setUpClass.__func__)
     setUp = fixture.AssetAuthoring.setUp
@@ -315,6 +320,8 @@ factory()
         selected.pop("profile_id")
         selected["limits"]["live_descriptors"] = "1"
         selected["profile_id"] = content_id("profile", selected)
+        if is_wall_clock_incidental(self):
+            selected = raise_wall_clock_limits(selected)
         self.profile = self.root / "inline-profile.json"
         self.profile.write_text(json.dumps(selected))
         self.workspace = self.root / "inline-workspace"

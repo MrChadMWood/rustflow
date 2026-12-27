@@ -4,10 +4,15 @@ import os
 from pathlib import Path
 import unittest
 import test_authoring_diagnostics as existing
+from wall_clock_profile import wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
+# Oracles are native cycle witnesses, not elapsed time. A class that borrows
+# AuthoringDiagnostics.setUp needs its own mark (compile approvals expire on
+# the owner invocation deadline; wall_clock_profile.py).
+@wall_clock_incidental
 class GraphDiagnostics(unittest.TestCase):
     builder_source=existing.AuthoringDiagnostics.builder_source
     compile_error=existing.AuthoringDiagnostics.compile_error

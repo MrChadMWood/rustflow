@@ -88,11 +88,17 @@ fn start(
     output
 }
 
-fn run_process(
+fn run_process(command: Command, bytes: Option<&[u8]>, read_stdout: bool) -> std::process::Output {
+    spawn_process(command, bytes, read_stdout)
+        .wait_with_output()
+        .unwrap()
+}
+
+fn spawn_process(
     mut command: Command,
     bytes: Option<&[u8]>,
     read_stdout: bool,
-) -> std::process::Output {
+) -> std::process::Child {
     let mut child = command
         .stdin(if bytes.is_some() {
             Stdio::piped()
@@ -110,7 +116,51 @@ fn run_process(
     if let Some(bytes) = bytes {
         child.stdin.take().unwrap().write_all(bytes).unwrap();
     }
-    child.wait_with_output().unwrap()
+    child
+}
+
+/// Wait until the live child `pid`, or a process it started (the console's
+/// engine), has a thread sleeping in SQLite's busy handler
+/// (`hrtimer_nanosleep`): it has done its unlocked reads and now waits for the
+/// write lock another session holds. A child that has exited (a zombie until
+/// its waiter reaps it) is not waited for. The handoff does not otherwise
+/// sleep before its claim, so no elapsed time ends this wait.
+fn wait_for_write_lock(pid: u32) {
+    let state = |pid: u32| {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat[stat.rfind(')')? + 2..].chars().next()
+    };
+    let threads = |pid: u32| {
+        fs::read_dir(format!("/proc/{pid}/task"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|task| task.path())
+            .collect::<Vec<_>>()
+    };
+    loop {
+        if state(pid).is_none_or(|state| matches!(state, 'Z' | 'X')) {
+            return;
+        }
+        let mut pending = vec![pid];
+        let mut sleeping = false;
+        while let Some(member) = pending.pop() {
+            for task in threads(member) {
+                sleeping |= fs::read_to_string(task.join("wchan"))
+                    .is_ok_and(|wchan| wchan == "hrtimer_nanosleep");
+                pending.extend(
+                    fs::read_to_string(task.join("children"))
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .filter_map(|child| child.parse::<u32>().ok()),
+                );
+            }
+        }
+        if sleeping {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 fn run(command: Command, bytes: Option<&[u8]>, code: i32) -> Value {
@@ -586,8 +636,10 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
             // receipt once accepted, or the definite HANDOFF_ALREADY_CLAIMED
             // conflict while the winner is unsettled, never "not confirmed".
             // In the first rounds a separate session holds the SQLite write
-            // lock until both handoffs have read the unissued occurrence, so
-            // both reach the claim and exactly one loses it.
+            // lock until both handoffs have read the unissued occurrence and
+            // wait in SQLite's busy handler for the claim's write lock (or
+            // have exited), so both reach the claim and exactly one loses it.
+            // That observed state, not a sleep, releases the lock.
             let mut outcomes = std::collections::BTreeSet::new();
             for round in 0..6 {
                 let source = format!("sealed-json:{coverage}-same-race-{round}");
@@ -596,19 +648,25 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
                 private(&snapshot, rows);
                 let gate = (round < 3).then(|| WriteGate::hold(&db));
                 let barrier = std::sync::Barrier::new(2);
+                let (started, pids) = std::sync::mpsc::channel();
                 let results = std::thread::scope(|scope| {
                     let handoffs: Vec<_> = (0..2)
                         .map(|_| {
                             let (cmd, input) = scheduled_command(&plan, &evaluation, true);
                             let barrier = &barrier;
+                            let started = started.clone();
                             scope.spawn(move || {
                                 barrier.wait();
-                                run_process(cmd, input, true)
+                                let child = spawn_process(cmd, input, true);
+                                started.send(child.id()).unwrap();
+                                child.wait_with_output().unwrap()
                             })
                         })
                         .collect();
                     if let Some(gate) = gate {
-                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                        for pid in [pids.recv().unwrap(), pids.recv().unwrap()] {
+                            wait_for_write_lock(pid);
+                        }
                         gate.release();
                     }
                     handoffs
