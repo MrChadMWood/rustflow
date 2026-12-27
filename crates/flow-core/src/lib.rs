@@ -17,6 +17,7 @@ pub mod output_schema_check;
 pub mod partition;
 pub mod reuse;
 pub mod schedule;
+pub mod slices;
 pub mod task_config;
 pub mod tick;
 pub mod worker_policy;
