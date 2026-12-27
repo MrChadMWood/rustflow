@@ -23,19 +23,22 @@ Write every pending OpenLineage batch as one immutable segment and manifest.
 ```text
 usage: rflow lineage emit [-h] --to DEST [--object-store FILE] (--db PATH |
                           --postgres) [--events FAMILIES] [--limit N]
-                          [--failure-messages]
+                          [--failure-messages] [--include-evaluations]
 
 options:
-  -h, --help           show this help message and exit
-  --to DEST            local destination directory (created owner-private; its
-                       parent must exist) or s3://BUCKET[/PREFIX]
-  --object-store FILE  owner-private S3 store configuration (endpoint and
-                       keys) for an s3:// destination
-  --db PATH            existing execution-engine SQLite database
-  --postgres           PostgreSQL via RUSTFLOW_POSTGRES_DSN
-  --events FAMILIES    comma-separated event families to reserve: run, job,
-                       dataset (default all)
-  --limit N            most events per batch (default and most 1024)
-  --failure-messages   also publish each failed attempt's redacted failure
-                       message (by default only its failure class)
+  -h, --help            show this help message and exit
+  --to DEST             local destination directory (created owner-private;
+                        its parent must exist) or s3://BUCKET[/PREFIX]
+  --object-store FILE   owner-private S3 store configuration (endpoint and
+                        keys) for an s3:// destination
+  --db PATH             existing execution-engine SQLite database
+  --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --events FAMILIES     comma-separated event families to reserve: run, job,
+                        dataset (default all)
+  --limit N             most events per batch (default and most 1024)
+  --failure-messages    also publish each failed attempt's redacted failure
+                        message (by default only its failure class)
+  --include-evaluations
+                        also publish sensor and recovery evaluator runs (by
+                        default they are left out)
 ```

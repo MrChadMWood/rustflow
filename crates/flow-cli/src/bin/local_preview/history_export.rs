@@ -7,7 +7,17 @@
 //! ```text
 //! DIR/batch-<hex>.json, DIR/outcomes-<hex>.parquet   outcome batches
 //! DIR/runs-<hex>.json                                rustflow.history-runs/1
+//! DIR/automation-evaluations-<name>-<chunk>.json      rustflow.history-automation-evaluations/1
 //! ```
+//!
+//! The `automation_evaluations` dataset (AU-08): each automation's
+//! evaluation rows in chunks of [`EVALUATION_CHUNK`] by evaluation number,
+//! chunk `k` holding evaluations `k * EVALUATION_CHUNK + 1` through
+//! `(k + 1) * EVALUATION_CHUNK`. A chunk is written once full, so its bytes never
+//! change (evaluation rows are append-only); a partial chunk waits. The
+//! store records no per-evaluation export, so while a history destination
+//! is declared `retention.automation` removes no evaluation, and every
+//! export writes (or finds in place) every full chunk.
 //!
 //! The archive is a directory or an S3 bucket and prefix
 //! ([`super::destination`]) holding the same names as keys. An object is
@@ -41,6 +51,10 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
+
+/// Evaluations per `automation_evaluations` chunk.
+pub(crate) const EVALUATION_CHUNK: i64 = 1024;
+const EVALUATIONS_SCHEMA: &str = "rustflow.history-automation-evaluations/1";
 
 /// Test hook: `after-write` exits with status 86 once a run batch's file is
 /// in place, before its acknowledgement.
@@ -143,6 +157,12 @@ fn run_entry(manifest: &RunManifest) -> Value {
         "finished_at_ms": manifest.finished_at_ms,
         "tasks": manifest.tasks,
         "digest": manifest.digest(),
+        // What started the run (`run.context`), parsed; `null` for a run
+        // submitted without one.
+        "context": manifest
+            .context
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok()),
         "invocations": manifest.invocations.iter().map(|i| json!({
             "task": i.task,
             "state": i.state.as_str(),
@@ -267,6 +287,7 @@ pub(crate) fn export(
             "runs": batch.members.len(),
         }));
     }
+    let evaluations = export_evaluations(store, archive)?;
     let (pending, counts) = read::session(store, Intent::Read, |session| {
         Ok((read::pending_history(session)?, runs_counts(session)?))
     })
@@ -283,7 +304,85 @@ pub(crate) fn export(
             "runs": counts.archived_runs,
         },
         "open_run_batch": counts.open_batch,
+        "automation_evaluations": evaluations,
     }))
+}
+
+/// Write every full `automation_evaluations` chunk of every automation
+/// (bytes rendered from the rows, so a chunk already in place holds the
+/// same bytes). Returns `{file, sha256, size, automation, evaluations}`
+/// per chunk, in automation and chunk order.
+fn export_evaluations(store: &mut dyn Sessions, archive: &Target) -> Result<Vec<Value>, Error> {
+    let (namespace, automations) = read::session(store, Intent::Read, |session| {
+        let namespace = read::deployment(session)?.namespace;
+        let mut all = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let page = flow_store_api::automation::automations(session, after.as_deref(), 256)?;
+            let Some(last) = page.last() else { break };
+            after = Some(last.name.clone());
+            all.extend(page);
+        }
+        Ok((namespace, all))
+    })
+    .map_err(store_error)?;
+    let mut written = Vec::new();
+    for automation in &automations {
+        for chunk in 0..automation.evaluation / EVALUATION_CHUNK {
+            let first = chunk * EVALUATION_CHUNK;
+            let rows = read::session(store, Intent::Read, |session| {
+                flow_store_api::automation::evaluations(
+                    session,
+                    &automation.name,
+                    Some(first),
+                    EVALUATION_CHUNK as u32,
+                )
+            })
+            .map_err(store_error)?;
+            // Retention may have removed rows before the destination was
+            // declared: a chunk that is no longer whole is not written.
+            if rows.len() as i64 != EVALUATION_CHUNK {
+                continue;
+            }
+            let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+            let document = json!({
+                "schema": EVALUATIONS_SCHEMA,
+                "namespace": namespace,
+                "automation": automation.name,
+                "kind": automation.kind.as_str(),
+                "chunk": chunk,
+                "evaluations": rows.iter().map(|e| json!({
+                    "evaluation": e.evaluation,
+                    "at_ms": e.at_ms,
+                    "result": e.result.as_str(),
+                    "revision_before": e.revision_before,
+                    "revision_after": e.revision_after,
+                    "requests": e.requests,
+                    "cut": e.cut.as_deref().map(parse),
+                    "explanation": parse(&e.explanation),
+                    "run": e.run,
+                })).collect::<Vec<_>>(),
+            });
+            let mut bytes = serde_json::to_vec(&document).map_err(|_| FAILED)?;
+            bytes.push(b'\n');
+            let name = format!("automation-evaluations-{}-{chunk:08}.json", automation.name);
+            match archive {
+                Target::Directory(path) => place(&path.join(&name), &bytes)?,
+                Target::S3(bucket) => {
+                    destination::put_once(bucket, &name, &bytes).map_err(
+                        |failure| match failure {
+                            Failure::Diverged => DIVERGED,
+                            Failure::Absent | Failure::Unavailable => ARCHIVE,
+                        },
+                    )?;
+                }
+            }
+            written.push(json!({"file": name, "sha256": blob_digest(&bytes),
+                "size": bytes.len(), "automation": automation.name,
+                "evaluations": rows.len()}));
+        }
+    }
+    Ok(written)
 }
 
 /// The manifest of removed run `run` from the one file or object of its

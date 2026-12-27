@@ -1327,6 +1327,30 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                     write_response(&json)?;
                     Ok(0)
                 }
+                Some("explain-automation") => {
+                    let mut options =
+                        parse(args, &with_flags(&["--json", "--after", "--limit"]), true)?;
+                    let name = options.positional.take().ok_or(Error::Usage)?;
+                    let (after, limit) = (options.after.take(), options.limit.take());
+                    let profile = options.profile()?;
+                    let report = with_profile!(profile, |engine| engine
+                        .explain_automation_retention(
+                            &name,
+                            after.as_deref(),
+                            limit.unwrap_or(MAX_DISCOVERY_PAGE)
+                        )
+                        .map_err(project_error))?;
+                    let Some(report) = report else {
+                        return Err(refused(
+                            "AUTOMATION_NOT_FOUND",
+                            format!("no automation {name} in this deployment"),
+                        ));
+                    };
+                    let mut json = report.json();
+                    json["deployment"] = profile.describe();
+                    write_response(&json)?;
+                    Ok(0)
+                }
                 Some(verb @ ("pin" | "unpin")) => {
                     let allowed = if verb == "pin" {
                         with_flags(&["--json", "--reason"])

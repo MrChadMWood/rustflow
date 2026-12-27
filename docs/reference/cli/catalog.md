@@ -228,14 +228,18 @@ Write execution-engine plans and runs as replayable OpenLineage events.
 ```text
 usage: rflow catalog openlineage-engine [-h] (--db PATH | --postgres)
                                         [--run-id RUN] [--failure-messages]
+                                        [--include-evaluations]
 
 options:
-  -h, --help          show this help message and exit
-  --db PATH           existing execution-engine SQLite database
-  --postgres          PostgreSQL via RUSTFLOW_POSTGRES_DSN
-  --run-id RUN        one execution-engine run
-  --failure-messages  also publish each failed attempt's redacted failure
-                      message (by default only its failure class)
+  -h, --help            show this help message and exit
+  --db PATH             existing execution-engine SQLite database
+  --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --run-id RUN          one execution-engine run
+  --failure-messages    also publish each failed attempt's redacted failure
+                        message (by default only its failure class)
+  --include-evaluations
+                        also publish sensor and recovery evaluator runs (by
+                        default they are left out)
 ```
 
 ## rflow catalog check-sqlite

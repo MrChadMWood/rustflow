@@ -376,6 +376,7 @@ fn s3_destinations<B: Backend>(h: &mut Harness<B>) {
         }],
         events: vec!["run".into(), "job".into(), "dataset".into()],
         failure_messages: false,
+        include_evaluations: false,
         generation: 1,
     };
     let status = e.maintenance().unwrap();

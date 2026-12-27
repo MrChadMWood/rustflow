@@ -172,7 +172,10 @@ export interface Invocation extends Resource {
 export interface Run extends Resource {
   type: "run"; id: string; deployment: Ref;
   job?: string | null;
-  trigger?: { kind?: string; source?: Ref | null; actor?: string | null } | null;
+  trigger?: {
+    kind?: string; source?: Ref | null; actor?: string | null;
+    key?: string | null; scheduled_at?: Instant | null; upstream?: Ref | null; evaluation?: boolean | null;
+  } | null;
   partition_key?: string | null;
   status?: string | null; coverage?: string | null;
   created_at?: Instant | null; started_at?: Instant | null; finished_at?: Instant | null; duration_ms?: number | null;
@@ -240,13 +243,22 @@ export interface RecoveryHold extends Resource {
   history?: { resolution: string; actor?: string | null; reason?: string | null; at: Instant }[] | null;
 }
 
+export interface AutomationRequest {
+  key: string; state: string; reason?: string | null; run?: Ref | null; created_at?: Instant | null;
+  outcome?: string | null; finished_at?: Instant | null;
+}
 export interface Automation extends Resource {
-  type: "automation"; id: string; kind: "schedule" | "sensor"; target?: Ref | null; spec?: string | null;
+  /** Known kinds: schedule, sensor, condition, backfill, recovery (open). */
+  type: "automation"; id: string; kind: string; target?: Ref | null; spec?: string | null;
   enabled?: boolean | null; last_evaluated_at?: Instant | null; next_due_at?: Instant | null; description?: string | null;
+  flow?: string | null; state?: string | null; definition?: Record<string, unknown> | null; managed_by?: string | null;
+  last_result?: string | null; explanation?: unknown; evaluations?: number | null;
+  requests?: AutomationRequest[] | null; request_counts?: Record<string, number> | null;
 }
 export interface AutomationEvaluation extends Resource {
   type: "automation_evaluation"; id: string; automation: Ref; evaluated_at?: Instant | null;
   result: string; skip_reason?: string | null; requests?: Ref[] | null;
+  requested?: number | null; explanation?: unknown; run?: Ref | null;
 }
 export interface Backfill extends Resource {
   type: "backfill"; id: string; target?: Ref | null;

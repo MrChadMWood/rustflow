@@ -1340,6 +1340,13 @@ fn project_into(
                 .or_default()
                 .extend(evaluations);
         }
+        // Engine automations (store format 216): definition, state, next
+        // due, the newest evaluations with their explanations, the newest
+        // requests linked to their runs, and the request counts (a
+        // backfill's coverage).
+        for auto in &s.facts.automations {
+            automation_rows(&mut files, &mut add_index, &mut rows, inc, auto)?;
+        }
         // Deployment.
         let dref = deployment_ref(inc);
         let run_refs: Vec<Value> = runs
@@ -1948,6 +1955,94 @@ fn invocation_json(src: &Src<'_>, n: usize, links: Option<&Value>) -> Result<Val
     Ok(data)
 }
 
+/// An RFC 3339 tick (`...:SSZ`) as a read-model instant (`...:SS.000Z`).
+fn millis(at: &str) -> String {
+    match at.strip_suffix('Z') {
+        Some(head) if !head.contains('.') => format!("{head}.000Z"),
+        _ => at.to_owned(),
+    }
+}
+
+/// One engine automation's resource, its evaluations relation and rows.
+fn automation_rows(
+    files: &mut files::Files,
+    add_index: &mut impl FnMut(&'static str, &Value, BodyId),
+    rows: &mut BTreeMap<&'static str, Vec<Value>>,
+    inc: &str,
+    auto: &flow_store::native_task::CatalogWorkspaceAutomation,
+) -> Result<(), Error> {
+    let aref = json!({"type":"automation","id":auto.name,"deployment":inc});
+    let explanation = |text: &str| serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+    let evaluations: Vec<Value> = auto
+        .evaluations
+        .iter()
+        .rev()
+        .map(|e| {
+            let runs: Vec<Value> = auto
+                .requests
+                .iter()
+                .filter(|r| r.evaluation == e.evaluation)
+                .filter_map(|r| r.run.as_deref().map(|run| run_ref(inc, run)))
+                .collect();
+            let skipped = e.result != "requested" && e.result != "advanced";
+            Ok(json!({"type":"automation_evaluation",
+                "id":format!("{}:{}", auto.name, e.evaluation),
+                "deployment":deployment_ref(inc),"automation":aref,"revision":e.evaluation,
+                "evaluated_at":at(Some(e.at_ms))?,"result":e.result,
+                "skip_reason":skipped.then_some(&e.result),"requests":runs,
+                "requested":e.requests,"explanation":explanation(&e.explanation),
+                "run":e.run.as_deref().map(|run| run_ref(inc, run))}))
+        })
+        .collect::<Result<_, Error>>()?;
+    let evaluations_first = files.relation(&aref, "evaluations", &evaluations)?;
+    let requests: Vec<Value> = auto
+        .requests
+        .iter()
+        .map(|r| {
+            Ok(json!({"key":r.key,"state":r.state,"reason":r.reason,
+                "run":r.run.as_deref().map(|run| run_ref(inc, run)),
+                "created_at":at(Some(r.created_at_ms))?,"outcome":r.outcome,
+                "finished_at":at(r.finished_at_ms)?}))
+        })
+        .collect::<Result<_, Error>>()?;
+    let definition: serde_json::Map<String, Value> = auto
+        .definition
+        .iter()
+        .map(|(path, value)| {
+            (
+                path.clone(),
+                serde_json::from_str(value).unwrap_or(Value::Null),
+            )
+        })
+        .collect();
+    let spec = ["cron", "every", "calendar", "watch", "when"]
+        .iter()
+        .find_map(|key| definition.get(*key))
+        .map(|value| match value {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        });
+    let latest = auto.evaluations.last();
+    let data = json!({"type":"automation","id":auto.name,"deployment":deployment_ref(inc),
+        "kind":auto.kind,"target":null,"flow":auto.flow,"state":auto.state,
+        "spec":spec,"definition":definition,"managed_by":auto.managed_by,
+        "enabled":auto.state == "active",
+        "last_evaluated_at":at(auto.last_evaluated_at_ms)?,
+        "next_due_at":at(auto.next_due_at_ms)?,
+        "last_result":auto.last_result,
+        "explanation":latest.map(|e| explanation(&e.explanation)),
+        "evaluations":auto.evaluation_count,
+        "requests":requests,"request_counts":auto.request_counts,
+        "description":null,"links":{"evaluations":cursor(evaluations_first)}});
+    let body = files.resource(&data)?;
+    add_index("automations", &aref, body);
+    rows.entry("automations").or_default().push(data);
+    rows.entry("automation_evaluations")
+        .or_default()
+        .extend(evaluations);
+    Ok(())
+}
+
 fn run_json(src: &Src<'_>, ri: usize, links: Option<&Value>) -> Result<Value, Error> {
     let s = src.s;
     let run = &src.runs[ri];
@@ -1967,19 +2062,28 @@ fn run_json(src: &Src<'_>, ri: usize, links: Option<&Value>) -> Result<Value, Er
     for status in &statuses {
         *by_status.entry(status).or_default() += 1;
     }
-    let trigger = s.trigger_runs.get(run.name).map(|key| {
-        let kind = s
-            .triggers
-            .iter()
-            .find(|t| &t.key == key)
-            .and_then(|t| t.kind);
-        // Only automations of a recorded kind are exported; otherwise the
-        // run is known to be triggered, by an automation that is not.
-        match kind {
-            Some(kind) => json!({"kind":kind,
+    let started = s.facts.run_started.get(run.name).map(|by| {
+        json!({"kind":by.kind,
+            "source":{"type":"automation","id":by.automation,"deployment":src.inc},
+            "actor":null,"key":by.key,"scheduled_at":by.scheduled_at.as_deref().map(millis),
+            "upstream":by.upstream_run.as_deref().map(|r| run_ref(src.inc, r)),
+            "evaluation":by.evaluation})
+    });
+    let trigger = started.or_else(|| {
+        s.trigger_runs.get(run.name).map(|key| {
+            let kind = s
+                .triggers
+                .iter()
+                .find(|t| &t.key == key)
+                .and_then(|t| t.kind);
+            // Only automations of a recorded kind are exported; otherwise the
+            // run is known to be triggered, by an automation that is not.
+            match kind {
+                Some(kind) => json!({"kind":kind,
                 "source":{"type":"automation","id":key,"deployment":src.inc},"actor":null}),
-            None => json!({"source":null,"actor":null}),
-        }
+                None => json!({"source":null,"actor":null}),
+            }
+        })
     });
     // Recorded plan budgets of this run's plan revision; null when the
     // store recorded none for it.

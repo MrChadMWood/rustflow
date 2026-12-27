@@ -505,6 +505,17 @@ impl<S: Store> Engine<S> {
         let mut decision: Option<RerunDecision> = fresh.clone();
         let revision = plan.revision();
         let mut run = request.run.clone();
+        // A schedule's spent tick id is refused from its cursor alone, so
+        // it needs no tombstone (`automation::retention::spent`).
+        if let Some(name) = run.as_deref().filter(|name| name.contains(':')) {
+            let mut tx = self.store.begin(Intent::Read)?;
+            if tx.load_submit_context(name)?.run.is_none()
+                && tx.load_tombstone(name)?.is_none()
+                && automation::retention::spent(&mut tx, name)?
+            {
+                return Err(retention::expired(name));
+            }
+        }
         let mut wrote = false;
         loop {
             let mut tx = self.store.begin(Intent::Write)?;

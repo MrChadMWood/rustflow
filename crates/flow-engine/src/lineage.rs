@@ -62,6 +62,9 @@ pub struct LineageEmit {
     pub events: Vec<String>,
     /// `generate.failure-text.export` is `message`.
     pub failure_messages: bool,
+    /// `generate.lineage.include-evaluations`: a sensor's evaluator runs
+    /// are emitted too (by default they are not).
+    pub include_evaluations: bool,
     /// The project generation that last changed the `generation` resource.
     pub generation: i64,
 }
@@ -78,6 +81,9 @@ impl LineageEmit {
         let mut options = vec!["--events".to_owned(), self.events.join(",")];
         if self.failure_messages {
             options.push("--failure-messages".to_owned());
+        }
+        if self.include_evaluations {
+            options.push("--include-evaluations".to_owned());
         }
         options
     }
@@ -150,6 +156,9 @@ pub(crate) fn applied<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<Option<LineageE
         events,
         failure_messages: get("failure-text.export").and_then(|value| value.value.as_str())
             == Some("message"),
+        include_evaluations: get("lineage.include-evaluations")
+            .and_then(|value| value.value.as_bool())
+            .unwrap_or(false),
         generation: row.changed_generation,
     }))
 }

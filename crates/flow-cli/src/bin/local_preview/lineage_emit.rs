@@ -74,12 +74,14 @@ pub(crate) struct Options {
     /// these.
     pub events: Vec<String>,
     pub failure_messages: bool,
+    /// `--include-evaluations`: sensor and recovery evaluator runs are emitted.
+    pub include_evaluations: bool,
     pub limit: u32,
 }
 
 impl Options {
-    /// Parse `--events run,job,dataset`, `--failure-messages` and
-    /// `--limit N`.
+    /// Parse `--events run,job,dataset`, `--failure-messages`,
+    /// `--include-evaluations` and `--limit N`.
     pub(crate) fn parse(args: &[std::ffi::OsString]) -> Result<Self, Error> {
         let usage = Error("INVALID_ARGUMENTS");
         let mut out = Self {
@@ -88,6 +90,7 @@ impl Options {
                 .map(|f| (*f).to_owned())
                 .collect(),
             failure_messages: false,
+            include_evaluations: false,
             limit: DEFAULT_LIMIT,
         };
         let mut rest = args.iter();
@@ -95,6 +98,7 @@ impl Options {
             let mut value = || rest.next().and_then(|v| v.to_str()).ok_or(usage);
             match arg.to_str() {
                 Some("--failure-messages") => out.failure_messages = true,
+                Some("--include-evaluations") => out.include_evaluations = true,
                 Some("--events") => {
                     let listed: Vec<String> = value()?.split(',').map(str::to_owned).collect();
                     if listed.is_empty()
@@ -153,7 +157,11 @@ fn emission(
     options: &Options,
 ) -> Result<Emission, Error> {
     let snapshot = deployment_snapshot(store, exporters.max_rows)?;
-    (exporters.emission)(&snapshot, options.failure_messages)
+    (exporters.emission)(
+        &snapshot,
+        options.failure_messages,
+        options.include_evaluations,
+    )
 }
 
 /// Whether [`emit`] would write a batch: one is open or an event of the

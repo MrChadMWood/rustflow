@@ -14,6 +14,7 @@
 mod artifacts;
 mod assets;
 mod automation;
+mod automation_retention;
 mod backfills;
 mod catalog;
 mod checkpoints;
@@ -160,6 +161,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(fill::cases::<B>());
     // AU-11 recovery evaluators.
     cases.extend(recovery_evaluators::cases::<B>());
+    cases.extend(automation_retention::cases::<B>());
     cases
 }
 

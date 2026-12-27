@@ -54,6 +54,9 @@ pub struct RunPolicy {
     /// Run events are emitted to a lineage destination: a run whose
     /// terminal event is not acknowledged stays.
     pub lineage_emit: bool,
+    /// Evaluator runs are emitted too (`lineage.include-evaluations`);
+    /// otherwise the emitter leaves them out, so lineage never keeps one.
+    pub lineage_evaluations: bool,
 }
 
 impl RunPolicy {
@@ -75,6 +78,7 @@ impl RunPolicy {
             "generation": self.generation,
             "history_export": self.history_export,
             "lineage_emit": self.lineage_emit,
+            "lineage_evaluations": self.lineage_evaluations,
             "active": self.active(),
         })
     }
@@ -98,7 +102,9 @@ pub(crate) fn policy<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<RunPolicy> {
         }
     }
     policy.history_export = crate::history::applied(tx)?.is_some();
-    policy.lineage_emit = crate::lineage::applied(tx)?.is_some_and(|emit| emit.runs());
+    let emit = crate::lineage::applied(tx)?.filter(|emit| emit.runs());
+    policy.lineage_emit = emit.is_some();
+    policy.lineage_evaluations = emit.is_some_and(|emit| emit.include_evaluations);
     Ok(policy)
 }
 
@@ -296,7 +302,11 @@ fn guards(facts: &RetentionFacts, policy: &RunPolicy) -> Vec<Reason> {
         found.push(Reason::UnexportedHistory);
     }
     // Likewise the emitter's: it records a run's terminal event last.
-    if policy.lineage_emit && !facts.lineage_emitted {
+    // An evaluator run the emitter leaves out has no event to wait for.
+    let emitted = policy.lineage_evaluations
+        || !crate::automation::started::StartedBy::of(facts.run.context.as_deref())
+            .is_some_and(|started| started.evaluation);
+    if policy.lineage_emit && emitted && !facts.lineage_emitted {
         found.push(Reason::UnemittedLineage);
     }
     // A sensor's latest evaluator run: its automation names it, and a
@@ -778,6 +788,20 @@ mod tests {
             ..RunPolicy::default()
         };
         assert_eq!(guards(&none, &emitting), vec![Reason::UnemittedLineage]);
+        // An evaluator run is left out of lineage unless evaluations are
+        // included, so lineage keeps it only then.
+        let mut evaluator = none.clone();
+        evaluator.run.context =
+            Some(r#"{"automation":"s","cursor_revision":1,"key":"eval-1","kind":"sensor"}"#.into());
+        assert_eq!(guards(&evaluator, &emitting), vec![]);
+        let including = RunPolicy {
+            lineage_evaluations: true,
+            ..emitting.clone()
+        };
+        assert_eq!(
+            guards(&evaluator, &including),
+            vec![Reason::UnemittedLineage]
+        );
         none.lineage_emitted = true;
         assert_eq!(guards(&none, &emitting), vec![]);
         // A sensor's latest evaluator run is kept.

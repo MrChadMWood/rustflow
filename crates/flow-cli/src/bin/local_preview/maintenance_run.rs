@@ -5,7 +5,8 @@
 //! target, `auto-maintenance: false`) never removes anything on its own:
 //! its workers take only the kinds that delete nothing. This command takes
 //! the kinds that delete, `workers.reap`, `retention.runs`,
-//! `retention.values` and `artifacts.sweep`, and the pruning of catalog
+//! `retention.values`, `retention.automation` and `artifacts.sweep`, and
+//! the pruning of catalog
 //! generations beyond `retention.catalog.keep-generations`, on any backend
 //! and whatever the setting:
 //!

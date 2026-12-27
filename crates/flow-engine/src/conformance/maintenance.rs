@@ -66,11 +66,11 @@ fn unimplemented_never_claimed<B: Backend>(h: &mut Harness<B>) {
         .copied()
         .filter(|kind| !kind.implemented())
         .collect();
-    assert_eq!(unimplemented.len(), 3);
+    assert_eq!(unimplemented.len(), 2);
     for job in &status.jobs {
         // Due from init, but never claimable without a step;
-        // `retention.runs` and `retention.values` have no work without a
-        // policy, `artifacts.sweep` none while `orphans.sweep` is off, nor
+        // `retention.runs`, `retention.values` and `retention.automation`
+        // have no work without a policy, `artifacts.sweep` none while `orphans.sweep` is off, nor
         // `catalog.export`, `lineage.emit` or `history.export` without a
         // destination of its kind.
         assert!(job.due_at_ms <= status.now_ms);

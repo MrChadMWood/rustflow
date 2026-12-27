@@ -411,6 +411,15 @@ pub struct Snapshot {
     /// with a tombstone has no row in any other field, also while its rows
     /// are being deleted (`expiring`), so a reader never sees part of it.
     pub tombstones: Vec<RunTombstoneRow>,
+    /// Automations (format 216), by name. A run scope holds only the
+    /// automation that started the run.
+    pub automations: Vec<AutomationRow>,
+    /// Automation requests, by `(automation, key)`; a run scope holds only
+    /// the run's own.
+    pub automation_requests: Vec<AutomationRequestRow>,
+    /// Automation evaluations, by `(automation, evaluation)`; none in a
+    /// run scope.
+    pub automation_evaluations: Vec<AutomationEvaluationRow>,
 }
 
 impl Snapshot {
@@ -573,6 +582,25 @@ pub fn snapshot(
         .into_iter()
         .map(event_row)
         .collect::<StoreResult<Vec<_>>>()?;
+    // Automation records (format 216): the whole deployment's, or a run's
+    // own request (its automation is read below).
+    let automation_requests = load!("automation_request", "\"automation\", \"key\"")
+        .into_iter()
+        .map(crate::automation::request_row)
+        .collect::<StoreResult<Vec<_>>>()?;
+    let (mut automations, automation_evaluations) = if run.is_none() {
+        let automations = load!("automation", "\"name\"")
+            .into_iter()
+            .map(crate::automation::automation_row)
+            .collect::<StoreResult<Vec<_>>>()?;
+        let evaluations = load!("automation_evaluation", "\"automation\", \"evaluation\"")
+            .into_iter()
+            .map(crate::automation::evaluation_row)
+            .collect::<StoreResult<Vec<_>>>()?;
+        (automations, evaluations)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     // Outputs and workers are keyed by commit and incarnation; scope them
     // through the rows already read.
     let output_statement = Statement {
@@ -684,6 +712,23 @@ pub fn snapshot(
             });
         }
     }
+    // A run scope's automation: the one that started the run.
+    if run.is_some() {
+        let named = select(&dialect, "automation", "WHERE \"name\" = ?1");
+        for request in &automation_requests {
+            if automations.iter().any(|a| a.name == request.automation) {
+                continue;
+            }
+            if let Some(row) = session
+                .query(&named, &[Param::Text(&request.automation)])?
+                .into_iter()
+                .next()
+            {
+                automations.push(crate::automation::automation_row(row)?);
+            }
+        }
+        automations.sort_by(|a, b| a.name.cmp(&b.name));
+    }
     // Plans are immutable rows keyed by revision; one per revision in scope.
     let plan_statement = select(&dialect, "plan", "WHERE \"revision\" = ?1");
     let mut plans = BTreeMap::new();
@@ -734,6 +779,9 @@ pub fn snapshot(
         events,
         plans,
         tombstones,
+        automations,
+        automation_requests,
+        automation_evaluations,
     }))
 }
 

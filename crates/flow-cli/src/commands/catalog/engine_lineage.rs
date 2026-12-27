@@ -59,6 +59,7 @@
 //! static JobEvents and DatasetEvents ([`Export::declared`]).
 use super::plan_facts;
 use super::workspace::instant;
+use flow_engine::automation::started::StartedBy;
 use flow_model::identity;
 use flow_model::native_lifecycle::{bound_failure, failure_class};
 use flow_model::native_task::OutcomeStatus;
@@ -92,6 +93,12 @@ pub(crate) const RFLOW_SCHEMA: &str =
 /// `schemas/openlineage/RflowAttemptRunFacet-1-0-0.json`.
 pub(crate) const RFLOW_ATTEMPT: &str =
     "urn:rustflow:openlineage:facet:rflow_attempt:1-0-0#/$defs/RflowAttemptRunFacet";
+/// The standard facet of a run that stands for a schedule tick.
+const NOMINAL_TIME: &str =
+    "https://openlineage.io/spec/facets/1-0-1/NominalTimeRunFacet.json#/$defs/NominalTimeRunFacet";
+/// The RustFlow run facet naming the automation that started a run.
+const RFLOW_TRIGGER: &str =
+    "urn:rustflow:openlineage:facet:rflow_trigger:1-0-0#/$defs/RflowTriggerRunFacet";
 /// `schemas/openlineage/RflowTaskJobFacet-1-0-0.json`.
 pub(crate) const RFLOW_TASK: &str =
     "urn:rustflow:openlineage:facet:rflow_task:1-0-0#/$defs/RflowTaskJobFacet";
@@ -110,6 +117,9 @@ pub(crate) struct Options {
     /// Carry the worker's redacted failure message in `errorMessage`
     /// instead of the failure class alone.
     pub failure_messages: bool,
+    /// Export sensor and recovery evaluator runs too (`generate.lineage.
+    /// include-evaluations`); by default they are left out.
+    pub include_evaluations: bool,
 }
 
 /// The exported events, and the events left out with the reason.
@@ -280,8 +290,13 @@ pub(crate) fn export(
     snapshot: &Snapshot,
     run: Option<&str>,
     failure_messages: bool,
+    include_evaluations: bool,
 ) -> Result<Exported, flow_model::Error> {
-    let export = events(snapshot, run, Options { failure_messages })?;
+    let options = Options {
+        failure_messages,
+        include_evaluations,
+    };
+    let export = events(snapshot, run, options)?;
     Ok((
         export.namespace.jobs(),
         export.declared,
@@ -310,8 +325,13 @@ type Emitted = (
 pub(crate) fn emission(
     snapshot: &Snapshot,
     failure_messages: bool,
+    include_evaluations: bool,
 ) -> Result<(String, Vec<Emitted>), flow_model::Error> {
-    let export = events(snapshot, None, Options { failure_messages })?;
+    let options = Options {
+        failure_messages,
+        include_evaluations,
+    };
+    let export = events(snapshot, None, options)?;
     let entries = terminal_last(&export.entries)
         .into_iter()
         .map(|entry| {
@@ -368,6 +388,37 @@ fn error_message(text: Option<&str>, messages: bool) -> String {
         Some(text) => failure_class(text).to_owned(),
         None => "failed".into(),
     }
+}
+
+/// A RustFlow run's `run` object: its id and, for a run an automation
+/// started, the `rflow_trigger` facet and, for a tick, `nominalTime`.
+fn trigger_run(id: &str, started: Option<&StartedBy>) -> Value {
+    let Some(started) = started else {
+        return json!({"runId":id});
+    };
+    let mut trigger = json!({"level":"observed","automation":started.automation,
+        "kind":started.kind});
+    if let Some(key) = &started.key {
+        trigger["key"] = json!(key);
+    }
+    if let Some(upstream) = &started.upstream_run {
+        trigger["upstreamRun"] = json!(upstream);
+    }
+    if let Some(schedule) = &started.schedule {
+        trigger["schedule"] = json!(schedule);
+    }
+    if started.evaluation {
+        trigger["evaluation"] = json!(true);
+    }
+    let mut facets = json!({"rflow_trigger":standard(RFLOW_TRIGGER, trigger)});
+    if let Some((start, end)) = started.nominal() {
+        let mut nominal = json!({"nominalStartTime":start});
+        if let Some(end) = end {
+            nominal["nominalEndTime"] = json!(end);
+        }
+        facets["nominalTime"] = standard(NOMINAL_TIME, nominal);
+    }
+    json!({"runId":id,"facets":facets})
 }
 
 /// A standard facet with its producer and schema.
@@ -593,13 +644,18 @@ pub(crate) fn events(
     let namespace = ns.jobs();
     let datasets = ns.values();
     let mut out: Vec<Pending> = Vec::new();
-    for r in snapshot
+    for (r, started) in snapshot
         .runs
         .iter()
         .filter(|r| run.is_none_or(|run| r.run == run))
+        .map(|r| (r, StartedBy::of(r.context.as_deref())))
+        .filter(|(_, started)| {
+            options.include_evaluations || !started.as_ref().is_some_and(|s| s.evaluation)
+        })
     {
         let dag = dag(&facts, r);
         let parent_id = run_id(&[&ns.id, &r.run]);
+        let parent_run = trigger_run(&parent_id, started.as_ref());
         let parent_job = json!({"namespace":namespace,"name":dag.0});
         let invocations: Vec<_> = snapshot
             .invocations
@@ -631,7 +687,7 @@ pub(crate) fn events(
             event(
                 "START",
                 r.created_at_ms,
-                json!({"runId":parent_id}),
+                parent_run.clone(),
                 dag_job.clone(),
                 none(),
             )?,
@@ -663,13 +719,7 @@ pub(crate) fn events(
             out.push((
                 ended,
                 format!("{}\u{10ffff}", r.run),
-                event(
-                    kind,
-                    ended,
-                    json!({"runId":parent_id}),
-                    dag_job.clone(),
-                    none(),
-                )?,
+                event(kind, ended, parent_run.clone(), dag_job.clone(), none())?,
                 Skip::Run([json!(r.run), Value::Null, Value::Null]),
             ));
         }

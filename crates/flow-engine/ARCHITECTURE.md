@@ -28,7 +28,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
-| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`. Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
+| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
 | `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
@@ -424,6 +424,22 @@ bounded step and completes it. Nothing runs while no worker runs.
   `preview_rerun` refuse a tombstoned run id or parent with `RUN_EXPIRED`. While
   `retention_policy/plans` has an explicit rule, the job continues after its run pages
   with a plan phase (cursor `plans/…`) that deletes revisions only removed runs used.
+- **`retention.automation`** (`src/automation/retention.rs`, operator guide
+  `docs/runbooks/retention.md`) is claimable only while the applied
+  `retention_policy/automation` has an explicit rule (`evaluations.keep-last`,
+  `requests.keep-for`). Each step, under the exclusive lock, pages automations by name
+  (JSON cursor) and removes at most `batch` rows: evaluations beyond the newest
+  `keep-last` (never the latest, which the schema guards; none while a history
+  destination is applied, as no per-evaluation export watermark exists yet), and requests
+  older than `keep-for` whose run row is gone. A request is kept while pending
+  (`Keep::Pending`), while its run row exists (`RunExists`) or an upstream run it names
+  does (`UpstreamExists`), while its automation is a live backfill (`LiveBackfill`), or by
+  a kind rule (`kind_keeps`, the AU-05..07 extension point). An ended automation (retired,
+  cancelled or completed) loses its requests, members and finally its row. Nothing the
+  schema's delete guards refuse is attempted. `explain_automation_retention` serves
+  `rflow retention explain-automation`. Once a schedule's requests are gone, a
+  resubmit of run `AUTOMATION:KEY` for a tick at or before the cursor is refused with
+  `RUN_EXPIRED` (`spent`, checked in `submit_linked`), so a removed tick cannot run again.
 - **`retention.values`, `artifacts.sweep`** (`src/values.rs`, operator guide
   `docs/runbooks/retention.md`). Value retention expires values of finished runs under the
   exclusive lock (`ExpireOutput` plus an open `expired` guard-8 record carrying the policy

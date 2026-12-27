@@ -17,11 +17,11 @@ export function AutomationView({ params }: { params: URLSearchParams }) {
   const a = useAsync(() => load(app), []);
   return (
     <>
-      <Head crumbs={[[app.root.namespace, href.overview()], ["Automation"]]} title="Automation" sub="Schedules, sensors and backfills. Read-only: evaluations are recorded by RustFlow, never triggered from here." />
+      <Head crumbs={[[app.root.namespace, href.overview()], ["Automation"]]} title="Automation" sub="Schedules, sensors, run conditions and backfills. Read-only: evaluations are recorded by RustFlow, never triggered from here." />
       <Show a={a} what="Reading automation">{d => (
         <>
           <Tabs current={tab} tabs={[
-            { id: "automations", label: "Schedules & sensors", href: href.automation(), n: d.autos?.total ?? null },
+            { id: "automations", label: "Automations", href: href.automation(), n: d.autos?.total ?? null },
             { id: "backfills", label: "Backfills", href: href.automation({ tab: "backfills" }), n: d.bfs?.total ?? null },
           ]} />
           {tab === "backfills" ? <Backfills bfs={d.bfs} /> : <Automations autos={d.autos} sel={sel} />}
@@ -33,21 +33,21 @@ export function AutomationView({ params }: { params: URLSearchParams }) {
 
 function Automations({ autos, sel }: { autos: Awaited<ReturnType<typeof load>>["autos"]; sel: string | null }) {
   const { cut } = useApp();
-  if (!autos) return <p>Schedules and sensors are <NR kind="not exported" /> in this export.</p>;
-  if (!autos.rows.length) return <Empty>No schedules or sensors are recorded.</Empty>;
+  if (!autos) return <p>Automations are <NR kind="not exported" /> in this export.</p>;
+  if (!autos.rows.length) return <Empty>No automations are recorded.</Empty>;
   const current = sel ? autos.rows.find(a => a.id === sel) ?? null : null;
   return (
     <div class="grid g-main">
-      <Card title="Schedules and sensors" flush>
+      <Card title="Automations" flush>
         <table>
-          <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Target</th><th scope="col">Spec</th><th scope="col">Enabled</th><th scope="col">Last evaluated</th><th scope="col">Next due</th></tr></thead>
+          <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Target</th><th scope="col">Spec</th><th scope="col">State</th><th scope="col">Last evaluated</th><th scope="col">Next due</th></tr></thead>
           <tbody>{autos.rows.map(a => (
             <tr key={a.id} class={current?.id === a.id ? "sel" : ""}>
               <td><a class="link mono" href={href.automation({ a: a.id })} aria-current={current?.id === a.id ? "true" : undefined}>{a.id}</a></td>
               <td>{humanize(a.kind)}</td>
-              <td>{a.target ? <RefLink r={a.target} /> : <NR />}</td>
+              <td>{a.target ? <RefLink r={a.target} /> : a.flow ? <a class="link" href={href.runs({ job: a.flow })}>{a.flow}</a> : <NR />}</td>
               <td class="mono">{a.spec ?? <NR />}</td>
-              <td>{a.enabled == null ? <NR /> : a.enabled ? "yes" : <span class="warn-ink">paused</span>}</td>
+              <td>{a.state ? (a.state === "active" ? humanize(a.state) : <span class="warn-ink">{humanize(a.state)}</span>) : a.enabled == null ? <NR /> : a.enabled ? "yes" : <span class="warn-ink">paused</span>}</td>
               <td class="num muted">{a.last_evaluated_at ? ago(a.last_evaluated_at, cut) : <NR />}</td>
               <td class="num muted">{a.next_due_at ? dateTime(a.next_due_at) : <NR />}</td>
             </tr>
@@ -55,9 +55,55 @@ function Automations({ autos, sel }: { autos: Awaited<ReturnType<typeof load>>["
         </table>
       </Card>
       <Card title={current ? <span class="mono">{current.id}</span> : "Evaluations"}>
-        {current ? <Evaluations a={current} /> : <p class="muted">Select a schedule or sensor to see its recent evaluations.</p>}
+        {current ? <Detail a={current} /> : <p class="muted">Select an automation to see its definition, recent evaluations and requests.</p>}
       </Card>
     </div>
+  );
+}
+
+/** Pretty JSON of a stored explanation or definition value. */
+function Json({ v }: { v: unknown }) {
+  return <pre class="code">{JSON.stringify(v, null, 2)}</pre>;
+}
+
+function Detail({ a }: { a: Automation }) {
+  const counts = a.request_counts ? Object.entries(a.request_counts) : [];
+  return (
+    <>
+      {(a.state || a.definition) && <KV rows={[
+        ["State", a.state ? humanize(a.state) : <NR />],
+        ["Last result", a.last_result ? <St code={a.last_result} /> : <NR />],
+        ["Managed by", a.managed_by ?? <NR />],
+        ["Evaluations", a.evaluations != null ? count(a.evaluations) : <NR />],
+      ]} />}
+      {a.definition && Object.keys(a.definition).length > 0 && <>
+        <h3>Definition</h3>
+        <KV rows={Object.entries(a.definition).map(([k, v]) => [k, <span class="mono">{typeof v === "string" ? v : JSON.stringify(v)}</span>])} />
+      </>}
+      {a.explanation != null && <><h3>Latest explanation</h3><Json v={a.explanation} /></>}
+      {counts.length > 0 && <>
+        <h3>Coverage</h3>
+        <p class="muted coverage">{counts.map(([k, v]) => `${humanize(k.replace(":", " "))} ${count(v)}`).join(" · ")}</p>
+      </>}
+      {a.requests && <>
+        <h3>Recent requests</h3>
+        {!a.requests.length ? <p class="muted">No requests recorded.</p> : (
+          <table class="requests">
+            <thead><tr><th scope="col">Key</th><th scope="col">State</th><th scope="col">Run</th><th scope="col">Outcome</th></tr></thead>
+            <tbody>{a.requests.map(r => (
+              <tr key={r.key}>
+                <td class="mono">{r.key}</td>
+                <td>{humanize(r.state)}{r.reason ? <span class="faint"> · {humanize(r.reason)}</span> : null}</td>
+                <td>{r.run ? <RefLink r={r.run} label={r.run.id ?? undefined} /> : <span class="faint">not dispatched</span>}</td>
+                <td>{r.outcome ? <St code={r.outcome} /> : <NR />}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        )}
+      </>}
+      <h3>Evaluations</h3>
+      <Evaluations a={a} />
+    </>
   );
 }
 

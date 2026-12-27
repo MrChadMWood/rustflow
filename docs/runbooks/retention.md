@@ -238,6 +238,52 @@ it again: its worker confirms the object is in the store, records it, and the
 completion goes through. If the object was already being deleted, the attempt
 fails with `artifact_store` and its retry policy decides.
 
+## Let old automation records go
+
+Every evaluation of a schedule, sensor, condition, backfill or recovery
+evaluator and every request it made stays in the deployment until a rule
+lets it go:
+
+```yaml title="rflow_project.yml"
+retention:
+  automation:
+    evaluations:
+      keep-last: 500
+    requests:
+      keep-for: 30d
+```
+
+The maintenance job `retention.automation` (the `retention` role) applies
+the rules. `evaluations.keep-last` keeps each automation's newest
+evaluations; the latest one always stays. While a history destination is
+applied no evaluation is removed, so the history export holds every one.
+`requests.keep-for` lets a request go once it is older than that **and**
+its run was removed. A request always stays while it is pending, while its
+run (or the upstream run a condition saw, or the held run a recovery
+evaluator judged) still exists, and while
+its backfill is still running. A request of a schedule or an earlier
+backfill also stays while a running backfill of the same flow compares its
+keys against it (`reprocess`), so that backfill does not rerun a tick that
+already ran, and a schedule's request stays until the schedule's automatic
+backfill policy has looked at its tick, so the policy never takes a tick
+that ran for a gap. Once an automation is removed from the
+project and its runs are gone, its requests, its members and the automation
+itself go too. With no rule nothing goes.
+
+A removed request does not let its tick run again: a submit of a
+schedule's run `NAME:TICK` for a tick the schedule has already evaluated is
+refused with `RUN_EXPIRED`.
+
+See why an automation's requests stay:
+
+```sh
+rflow retention explain-automation nightly --profile team.json
+```
+
+Each request is listed as `kept`, with a reason (`pending`, `run_exists`,
+`upstream_exists`, `live_backfill`, `backfill_source`, `fill_pending`,
+`keep_for`, `no_rule`), or `due`.
+
 ## Clean up a local deployment
 
 Maintenance that deletes runs on its own only where the target's
@@ -268,6 +314,7 @@ it removed per job:
 | `workers.reap` | worker registrations unseen for `retention.workers.idle` (default `1d`) that never ran an attempt |
 | `retention.runs` | finished runs `retention.runs` no longer keeps, and with `retention.plans` the plan revisions only they used |
 | `retention.values` | value bytes `retention.values` lets go (the head and its record stay) |
+| `retention.automation` | automation evaluations and requests `retention.automation` lets go, and removed automations whose runs are gone |
 | `artifacts.sweep` | with `retention.orphans.sweep: true`, unreferenced objects of the target's artifact store older than `retention.orphans.grace`: one run condemns them, a run an hour or more later deletes them |
 | `catalog.export` | catalog generations beyond `retention.catalog.keep-generations` (default 2) in each catalog destination |
 

@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:openlineage:facet:rflow_trigger:1-0-0",
+  "$defs": {
+    "RflowTriggerRunFacet": {
+      "description": "The RustFlow automation that started a run, as the run's stored context records it. A run condition's upstream run is named here, not as a parent: it did not spawn the run.",
+      "allOf": [
+        {
+          "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunFacet"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "description": "Evidence level: the deployment recorded the context when it created the run.",
+              "type": "string",
+              "const": "observed"
+            },
+            "automation": {
+              "description": "The automation's name.",
+              "type": "string"
+            },
+            "kind": {
+              "description": "The automation's kind: schedule, sensor, condition, backfill or recovery (open: a later kind adds a value).",
+              "type": "string"
+            },
+            "key": {
+              "description": "The request key that named the run: a schedule's UTC tick, a sensor's run key, a condition's upstream run or a backfill member.",
+              "type": "string"
+            },
+            "upstreamRun": {
+              "description": "A run condition's upstream run ID.",
+              "type": "string"
+            },
+            "schedule": {
+              "description": "The schedule a backfill member's tick follows; the campaign itself is automation.",
+              "type": "string"
+            },
+            "evaluation": {
+              "description": "Present and true on a sensor's or recovery evaluator's evaluator run, emitted only with generate.lineage.include-evaluations.",
+              "type": "boolean"
+            }
+          },
+          "required": ["level", "automation", "kind"]
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "rflow_trigger": {
+      "$ref": "#/$defs/RflowTriggerRunFacet"
+    }
+  }
+}
