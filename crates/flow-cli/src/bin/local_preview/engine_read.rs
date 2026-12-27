@@ -58,10 +58,11 @@ pub(crate) struct Exporters {
     pub prune: Prune,
     /// OpenLineage events of one run, or of every run, with or without
     /// redacted failure messages: `(namespace, declared, events, skipped)`.
-    pub lineage: fn(&Snapshot, Option<&str>, bool) -> Result<Lineage, Error>,
+    /// The last flag includes a sensor's evaluator runs.
+    pub lineage: fn(&Snapshot, Option<&str>, bool, bool) -> Result<Lineage, Error>,
     /// Every event of a deployment snapshot, exported or skipped, with its
     /// identity, for durable emission ([`lineage_emit`]).
-    pub emission: fn(&Snapshot, bool) -> Result<lineage_emit::Emission, Error>,
+    pub emission: fn(&Snapshot, bool, bool) -> Result<lineage_emit::Emission, Error>,
     /// Rows per table one snapshot may hold.
     pub max_rows: usize,
 }
@@ -160,6 +161,8 @@ struct Args {
     run: Option<String>,
     limit: Option<u32>,
     failure_messages: bool,
+    /// `openlineage`: also export a sensor's evaluator runs.
+    include_evaluations: bool,
     /// Catalog export options, passed to the publisher as given.
     export: Vec<OsString>,
     /// `history`'s S3 store configuration for an `s3://` archive.
@@ -193,6 +196,9 @@ fn parse(args: &[OsString]) -> Result<Args, Error> {
                 out.object_store = Some(PathBuf::from(text(rest.next())?));
             }
             Some("--failure-messages") if !out.failure_messages => out.failure_messages = true,
+            Some("--include-evaluations") if !out.include_evaluations => {
+                out.include_evaluations = true;
+            }
             Some(flag @ ("--runs-per-flow" | "--days" | "--keep-generations")) => {
                 out.export.push(flag.into());
                 out.export.push(rest.next().ok_or(USAGE)?.clone());
@@ -228,6 +234,9 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
         [one] => Ok(one),
         _ => Err(USAGE),
     };
+    if args.include_evaluations && verb != "openlineage" {
+        return Err(USAGE);
+    }
     match (verb.to_str(), args.operands.as_slice()) {
         (Some("export-workspace"), [destination]) => {
             if args.run.is_some() || args.limit.is_some() || args.sources.len() > 8 {
@@ -270,8 +279,12 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
             if args.run.is_some() && snapshot.runs.is_empty() {
                 return Err(NOT_FOUND);
             }
-            let (namespace, declared, events, skipped) =
-                (exporters.lineage)(&snapshot, args.run.as_deref(), args.failure_messages)?;
+            let (namespace, declared, events, skipped) = (exporters.lineage)(
+                &snapshot,
+                args.run.as_deref(),
+                args.failure_messages,
+                args.include_evaluations,
+            )?;
             Ok(json!({"schema":"rustflow.openlineage-export/1",
                 "deployment":snapshot.deployment.incarnation,"namespace":namespace,
                 "declared":declared,"events":events,"skipped":skipped}))
@@ -303,6 +316,7 @@ pub(crate) fn inspect_run(source: &[OsString], run: &str) -> Result<Value, Error
     if args.run.is_some()
         || args.limit.is_some()
         || args.failure_messages
+        || args.include_evaluations
         || !args.export.is_empty()
         || !args.operands.is_empty()
     {

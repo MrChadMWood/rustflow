@@ -533,7 +533,7 @@
         "id": {"$ref": "#/$defs/native_id"},
         "deployment": {"$ref": "#/$defs/ref"},
         "job": {"description": "since 2.3: the registered flow the run was submitted as, else the module of its plan's code; null when neither is recorded.", "type": ["string", "null"]},
-        "trigger": {"type": ["object", "null"], "properties": {"kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["schedule", "sensor", "manual", "backfill"]}, "source": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]}, "actor": {"type": ["string", "null"]}}},
+        "trigger": {"type": ["object", "null"], "properties": {"kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["schedule", "sensor", "manual", "backfill", "condition", "recovery"]}, "source": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]}, "actor": {"type": ["string", "null"]}, "key": {"type": ["string", "null"], "description": "Engine source: the request key that named the run."}, "scheduled_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}], "description": "Engine source: the tick the run stands for."}, "upstream": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}], "description": "Engine source: a run condition's upstream run."}, "evaluation": {"type": ["boolean", "null"], "description": "Engine source: a sensor's evaluator run."}}},
         "partition_key": {"type": ["string", "null"]},
         "status": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/lifecycle_status"}]},
         "coverage": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/coverage_code"}]},
@@ -734,13 +734,38 @@
       "type": "object",
       "required": ["type", "id", "kind"],
       "properties": {
-        "kind": {"type": "string", "enum": ["schedule", "sensor"]},
+        "kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["schedule", "sensor", "condition", "backfill", "recovery"]},
         "target": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "spec": {"type": ["string", "null"]},
         "enabled": {"type": ["boolean", "null"]},
         "last_evaluated_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "next_due_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "description": {"type": ["string", "null"]},
+        "flow": {"type": ["string", "null"], "description": "Engine source: the target flow (a sensor has none)."},
+        "state": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["active", "paused", "retired", "completed", "cancelled"], "description": "Engine source: the automation's state."},
+        "definition": {"type": ["object", "null"], "description": "Engine source: the applied definition, value by project-file path."},
+        "managed_by": {"type": ["string", "null"]},
+        "last_result": {"type": ["string", "null"], "description": "Engine source: the latest evaluation's result code."},
+        "explanation": {"description": "Engine source: the latest evaluation's stored explanation, as recorded."},
+        "evaluations": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/count"}], "description": "Engine source: evaluations recorded in all (retention may have removed older ones)."},
+        "requests": {
+          "type": ["array", "null"],
+          "description": "Engine source: the newest requests, newest first, each linked to its run once dispatched.",
+          "items": {
+            "type": "object",
+            "required": ["key", "state"],
+            "properties": {
+              "key": {"type": "string"},
+              "state": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["pending", "dispatched", "skipped"]},
+              "reason": {"type": ["string", "null"]},
+              "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+              "created_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+              "outcome": {"type": ["string", "null"]},
+              "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]}
+            }
+          }
+        },
+        "request_counts": {"type": ["object", "null"], "description": "Engine source: requests the store holds by state, or state:outcome once finished (a backfill's coverage).", "additionalProperties": {"$ref": "#/$defs/count"}},
         "links": {"$ref": "#/$defs/links"}
       }
     },
@@ -752,7 +777,10 @@
         "evaluated_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "result": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["requested", "skipped", "failed"]},
         "skip_reason": {"type": ["string", "null"]},
-        "requests": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}}
+        "requests": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
+        "requested": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/count"}], "description": "Engine source: requests the evaluation wrote."},
+        "explanation": {"description": "Engine source: the evaluation's stored explanation, as recorded."},
+        "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}], "description": "Engine source: a sensor's evaluator run."}
       }
     },
     "backfill": {

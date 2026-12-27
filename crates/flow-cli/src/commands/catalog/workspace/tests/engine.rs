@@ -429,6 +429,7 @@ fn an_engine_run_replays_as_identical_standard_openlineage_events() {
         Some("etl"),
         Options {
             failure_messages: true,
+            ..Options::default()
         },
     )
     .unwrap()
@@ -480,6 +481,98 @@ fn lineage_of(db: &Path) -> crate::commands::catalog::engine_lineage::Export {
     events(&snapshot, None, Options::default()).unwrap()
 }
 
+/// AU-08: a run a schedule started carries `rflow_trigger` and the
+/// standard `nominalTime` on its own events (never on its attempts, whose
+/// parent stays the run); a sensor's evaluator run is left out unless
+/// evaluations are included, and a manual run has neither facet.
+#[test]
+fn automation_runs_carry_their_trigger_and_evaluator_runs_are_opt_in() {
+    use crate::commands::catalog::engine_lineage::{Options, events};
+    let dir = scratch("engine-lineage-trigger");
+    let db = dir.0.join("runs.db");
+    facts_runs(
+        &db,
+        "workspace:scratch",
+        &["orders-1", "orders-2", "orders-3"],
+    );
+    let mut store = SqliteStore::open(&db).unwrap();
+    let mut snapshot = read::session(&mut store, Intent::Read, |s| {
+        read::snapshot(s, Scope::Deployment, engine_source::MAX_ROWS)
+    })
+    .unwrap()
+    .unwrap();
+    for r in &mut snapshot.runs {
+        r.context = match r.run.as_str() {
+            "orders-1" => Some(
+                r#"{"automation":"nightly","interval":{"end":"2026-12-25T02:00:00Z","start":"2026-12-24T02:00:00Z"},"key":"20261225T020000Z","kind":"schedule","scheduled_at":"2026-12-25T02:00:00Z"}"#
+                    .into(),
+            ),
+            "orders-2" => Some(
+                r#"{"automation":"files","cursor":"c","cursor_revision":2,"key":"eval-2","kind":"sensor"}"#
+                    .into(),
+            ),
+            _ => None,
+        };
+    }
+    let runs_of = |export: &crate::commands::catalog::engine_lineage::Export| {
+        export
+            .events
+            .iter()
+            .filter(|e| e["job"]["facets"]["jobType"]["jobType"] == "DAG")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let default = events(&snapshot, None, Options::default()).unwrap();
+    let own = runs_of(&default);
+    let ids: BTreeSet<_> = own
+        .iter()
+        .map(|e| e["run"]["runId"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids.len(), 2, "the evaluator run is left out");
+    let ticked: Vec<_> = own
+        .iter()
+        .filter(|e| !e["run"]["facets"]["rflow_trigger"].is_null())
+        .collect();
+    assert!(!ticked.is_empty());
+    for e in &ticked {
+        let trigger = &e["run"]["facets"]["rflow_trigger"];
+        assert_eq!(trigger["automation"], "nightly");
+        assert_eq!(trigger["kind"], "schedule");
+        assert_eq!(trigger["key"], "20261225T020000Z");
+        assert_eq!(trigger["level"], "observed");
+        assert!(
+            trigger["_schemaURL"]
+                .as_str()
+                .unwrap()
+                .starts_with("urn:rustflow:openlineage:facet:rflow_trigger:1-0-0")
+        );
+        let nominal = &e["run"]["facets"]["nominalTime"];
+        assert_eq!(nominal["nominalStartTime"], "2026-12-24T02:00:00Z");
+        assert_eq!(nominal["nominalEndTime"], "2026-12-25T02:00:00Z");
+    }
+    // A manual run has neither facet, and no attempt carries them.
+    assert!(own.iter().any(|e| e["run"].get("facets").is_none()));
+    assert!(default.events.iter().all(|e| {
+        e["job"]["facets"]["jobType"]["jobType"] == "DAG"
+            || e["run"]["facets"].get("rflow_trigger").is_none()
+    }));
+    let included = events(
+        &snapshot,
+        None,
+        Options {
+            include_evaluations: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let evaluator: Vec<_> = runs_of(&included)
+        .into_iter()
+        .filter(|e| e["run"]["facets"]["rflow_trigger"]["evaluation"] == true)
+        .collect();
+    assert!(!evaluator.is_empty());
+    assert!(evaluator[0]["run"]["facets"].get("nominalTime").is_none());
+}
+
 /// R32-G06: durable emission holds every declared and run event once, the
 /// declared ones first, and names a declared event by its plan revision,
 /// not its `eventTime`: an export without the revision's first run (as
@@ -499,7 +592,7 @@ fn emission_names_declared_events_by_plan_revision_not_event_time() {
     .unwrap();
     let full = events(&snapshot, None, Options::default()).unwrap();
     assert!(!full.declared.is_empty() && !full.events.is_empty());
-    let (_, emitted) = emission(&snapshot, false).unwrap();
+    let (_, emitted) = emission(&snapshot, false, false).unwrap();
     assert_eq!(emitted.len(), full.declared.len() + full.events.len());
     let identities: std::collections::BTreeSet<_> = emitted.iter().map(|e| &e.0).collect();
     assert_eq!(identities.len(), emitted.len(), "an identity repeats");
@@ -1027,4 +1120,119 @@ fn stored_digests(db: &Path) -> Vec<String> {
 
 fn version_text(value: &Value) -> &str {
     value.as_str().expect("a version ID")
+}
+
+/// AU-08: an engine automation projects into the Automations collection
+/// with its state, definition, next due, evaluations (with explanation) and
+/// requests linked to their runs, and the run it started says so.
+#[test]
+fn an_engine_automation_and_the_run_it_started_project_into_the_read_model() {
+    use flow_store_api::{
+        AutomationEvaluationRow, AutomationKind, AutomationRequestRow, AutomationRow,
+        AutomationState, CommitOutcome, EvaluationResult, Mutation, RequestState, Store, Tx,
+    };
+    let dir = scratch("engine-automation");
+    let db = dir.0.join("engine.db");
+    engine_run(&db);
+    let document = r#"[{"origin":"explicit","path":"every","source":"rflow_project.yml:3","value":"1h"},{"origin":"explicit","path":"flow","source":"rflow_project.yml:2","value":"etl"}]"#;
+    let context = r#"{"automation":"hourly","interval":{"end":"2026-12-25T02:00:00Z","start":"2026-12-25T01:00:00Z"},"key":"20261225T020000Z","kind":"schedule","scheduled_at":"2026-12-25T02:00:00Z"}"#;
+    let mut store = SqliteStore::open(&db).unwrap();
+    let mut tx = store.begin(Intent::Write).unwrap();
+    tx.apply(vec![
+        Mutation::InsertAutomation(AutomationRow {
+            name: "hourly".into(),
+            kind: AutomationKind::Schedule,
+            flow: Some("etl".into()),
+            state: AutomationState::Active,
+            digest: identity::blob_digest(document.as_bytes()),
+            document: document.into(),
+            managed_by: "project:sales".into(),
+            changed_generation: 1,
+            pinned_revision: None,
+            cursor: Some("1798160400000".into()),
+            revision: 1,
+            evaluation: 1,
+            evaluation_run: None,
+            due_at_ms: Some(1_798_164_000_000),
+            paused_at_ms: None,
+            last_evaluated_at_ms: Some(1_798_160_400_000),
+            last_result: Some(EvaluationResult::Requested),
+            changed_at_ms: 1_798_160_400_000,
+        }),
+        Mutation::InsertEvaluation(AutomationEvaluationRow {
+            automation: "hourly".into(),
+            evaluation: 1,
+            at_ms: 1_798_160_400_000,
+            result: EvaluationResult::Requested,
+            revision_before: 0,
+            revision_after: 1,
+            requests: 1,
+            cut: None,
+            explanation: r#"[{"code":"due","tick":"20261225T020000Z"}]"#.into(),
+            run: None,
+        }),
+        Mutation::InsertRequest(AutomationRequestRow {
+            automation: "hourly".into(),
+            key: "20261225T020000Z".into(),
+            flow: "etl".into(),
+            payload_digest: identity::blob_digest(context.as_bytes()),
+            context: context.into(),
+            evaluation: 1,
+            member: None,
+            created_at_ms: 1_798_160_400_000,
+            state: RequestState::Dispatched,
+            reason: None,
+            not_before_ms: 1_798_160_400_000,
+            run: Some("etl".into()),
+            revision: Some(identity::blob_digest(b"revision")),
+            dispatched_at_ms: Some(1_798_160_400_001),
+            outcome: None,
+            finished_at_ms: None,
+        }),
+    ])
+    .unwrap();
+    assert_eq!(tx.commit().unwrap(), CommitOutcome::Committed);
+    let mut snapshot = read::session(&mut store, Intent::Read, |s| {
+        read::snapshot(s, Scope::Deployment, engine_source::MAX_ROWS)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(snapshot.automations.len(), 1);
+    assert_eq!(snapshot.automation_requests.len(), 1);
+    assert_eq!(snapshot.automation_evaluations.len(), 1);
+    // The run's context as dispatch stores it (the fixture run was
+    // submitted without one).
+    for run in &mut snapshot.runs {
+        if run.run == "etl" {
+            run.context = Some(context.into());
+        }
+    }
+    let source = engine_source::source(&snapshot, "sqlite").unwrap();
+    let projection = project("g1", vec![source]).unwrap();
+    let autos = collection(&projection, "automations");
+    assert_eq!(autos.len(), 1);
+    let a = &autos[0];
+    assert_eq!(a["kind"], "schedule");
+    assert_eq!(a["state"], "active");
+    assert_eq!(a["flow"], "etl");
+    assert_eq!(a["spec"], "1h");
+    assert_eq!(a["definition"]["every"], "1h");
+    assert_eq!(a["next_due_at"], "2026-12-25T02:00:00.000Z");
+    assert_eq!(a["last_result"], "requested");
+    assert_eq!(a["explanation"][0]["code"], "due");
+    assert_eq!(a["requests"][0]["run"]["id"], "etl");
+    assert_eq!(a["request_counts"]["dispatched"], 1);
+    let evaluations = listing(&projection, &a["links"]["evaluations"]);
+    assert_eq!(evaluations.len(), 1);
+    assert_eq!(evaluations[0]["id"], "hourly:1");
+    assert_eq!(evaluations[0]["requests"][0]["id"], "etl");
+    assert_eq!(collection(&projection, "automation_evaluations").len(), 1);
+    let runs = collection(&projection, "runs");
+    let etl = runs.iter().find(|r| r["id"] == "etl").unwrap();
+    assert_eq!(etl["trigger"]["kind"], "schedule");
+    assert_eq!(etl["trigger"]["source"]["id"], "hourly");
+    assert_eq!(etl["trigger"]["key"], "20261225T020000Z");
+    assert_eq!(etl["trigger"]["scheduled_at"], "2026-12-25T02:00:00.000Z");
+    let later = runs.iter().find(|r| r["id"] == "later").unwrap();
+    assert!(later["trigger"].is_null(), "a manual run has no trigger");
 }

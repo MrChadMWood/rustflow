@@ -369,11 +369,22 @@ pub struct CatalogWorkspaceFacts {
     pub tasks: Vec<CatalogWorkspaceTask>,
     /// Native run ID to its job: the registered flow, else the plan's module.
     pub run_jobs: BTreeMap<String, String>,
+    /// Engine automations (store format 216), by name. Absent from the
+    /// evidence cut when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub automations: Vec<CatalogWorkspaceAutomation>,
+    /// Native run ID to what started it, for a run an automation started.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub run_started: BTreeMap<String, CatalogWorkspaceStartedBy>,
 }
 
 impl CatalogWorkspaceFacts {
     pub fn is_empty(&self) -> bool {
-        !self.values_recorded && self.tasks.is_empty() && self.run_jobs.is_empty()
+        !self.values_recorded
+            && self.tasks.is_empty()
+            && self.run_jobs.is_empty()
+            && self.automations.is_empty()
+            && self.run_started.is_empty()
     }
 
     /// The accepted values of one commit, by slot.
@@ -390,6 +401,76 @@ impl CatalogWorkspaceFacts {
             .ok()
             .map(|at| &self.tasks[at])
     }
+}
+
+/// One engine automation as the catalog shows it: its stored definition and
+/// state, its recent evaluations and requests. Names, instants and
+/// outcomes, never a parameter value.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceAutomation {
+    pub name: String,
+    /// `schedule`, `sensor`, `condition`, `backfill` or `recovery`.
+    pub kind: String,
+    /// `active`, `paused`, `retired`, `completed` or `cancelled`.
+    pub state: String,
+    /// The target flow (a sensor has none).
+    pub flow: Option<String>,
+    /// The applied definition: `(path, value as JSON)` in path order.
+    pub definition: Vec<(String, String)>,
+    pub managed_by: String,
+    pub next_due_at_ms: Option<i64>,
+    pub last_evaluated_at_ms: Option<i64>,
+    pub last_result: Option<String>,
+    pub paused_at_ms: Option<i64>,
+    /// The newest evaluations, oldest first.
+    pub evaluations: Vec<CatalogWorkspaceAutomationEvaluation>,
+    /// Evaluations recorded in all (`automation.evaluation`).
+    pub evaluation_count: i64,
+    /// The newest requests by creation, newest first.
+    pub requests: Vec<CatalogWorkspaceAutomationRequest>,
+    /// Requests per `state` (and `outcome` once finished), over every
+    /// request the store still holds: a backfill's coverage.
+    pub request_counts: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceAutomationEvaluation {
+    pub evaluation: i64,
+    pub at_ms: i64,
+    /// `requested`, `nothing_due`, `skipped`, `failed` ...
+    pub result: String,
+    pub requests: i64,
+    /// The stored explanation (canonical JSON).
+    pub explanation: String,
+    /// A sensor's evaluator run.
+    pub run: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceAutomationRequest {
+    pub key: String,
+    pub evaluation: i64,
+    /// `pending`, `dispatched` or `skipped`.
+    pub state: String,
+    pub reason: Option<String>,
+    pub run: Option<String>,
+    pub created_at_ms: i64,
+    pub outcome: Option<String>,
+    pub finished_at_ms: Option<i64>,
+}
+
+/// What started a run: its automation, the request key and, for a tick,
+/// the scheduled instant; for a run condition the upstream run.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceStartedBy {
+    pub automation: String,
+    pub kind: String,
+    pub key: Option<String>,
+    /// RFC 3339.
+    pub scheduled_at: Option<String>,
+    pub upstream_run: Option<String>,
+    /// A sensor's evaluator run.
+    pub evaluation: bool,
 }
 
 /// One accepted value: where it is, how big and which version, never its
