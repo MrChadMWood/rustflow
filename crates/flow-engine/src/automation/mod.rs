@@ -6,7 +6,8 @@
 //!   second evaluator waits for the lock, finds the cursor advanced and
 //!   writes nothing. One `match` on the kind is the only shared line;
 //!   each kind has its module (`schedule`, `condition`, `backfill` and
-//!   `sensor`).
+//!   `sensor`; `fill` for the automatic backfill policies kept as
+//!   conditions).
 //! - [`Engine::dispatch_requests`] submits up to `limit` pending requests
 //!   as runs `AUTOMATION:KEY` of their flow and marks them `dispatched`.
 //!   The derived run id makes a repeated or concurrent dispatch a replay.
@@ -18,6 +19,7 @@
 pub mod admit;
 pub mod backfill;
 pub mod condition;
+pub mod fill;
 pub mod schedule;
 pub mod sensor;
 
@@ -163,6 +165,10 @@ impl<S: Store> Engine<S> {
         }
         let step = match row.kind {
             AutomationKind::Schedule => schedule::evaluate(&mut tx, &row, now_ms, items)?,
+            // An automatic backfill policy is a project condition (AU-10).
+            AutomationKind::Condition if fill::is_policy(&row) => {
+                fill::evaluate(&mut tx, &row, now_ms, items)?
+            }
             AutomationKind::Condition => condition::evaluate(&mut tx, &row, now_ms, items)?,
             AutomationKind::Backfill => backfill::evaluate(&mut tx, &row, now_ms, items)?,
             AutomationKind::Sensor => sensor::evaluate(&mut tx, &row, now_ms, items)?,

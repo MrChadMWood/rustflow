@@ -7299,6 +7299,138 @@
         "limitations": "Passed-over keys have no request row (no format change); they are counted in the cursor and listed in the evaluation.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
       }
+    },
+    {
+      "acceptance_id": "R32-AU10-1",
+      "family": "PROJECT",
+      "source_case_id": "AU10-1",
+      "title": "Gaps inside the lookback",
+      "expected_result": "Engine conformance on the memory, SQLite and PostgreSQL stores, and from the installed wheel on SQLite and PostgreSQL: a flow's backfill: block derives the policy SCHEDULE.fill, which starts one backfill SCHEDULE.fill-KEY, started by policy SCHEDULE.fill, reprocess: missing, over the schedule's coalesced, run-limit, operator-skipped and late ticks inside a fixed or rolling lookback, never a tick before it; each tick is offered once, the next backfill starts only after the previous one ended, the scan stops before an outstanding tick, a paused schedule pauses its policy, and rflow schedules show reports the policy's cursor",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU10-1 gaps inside the lookback (R32-AU10-1)"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Conformance an_automatic_backfill_fills_only_gaps_inside_its_lookback_and_never_a_failed_tick and a_rolling_lookback_follows_the_clock_and_stops_at_an_outstanding_tick on the memory, SQLite and PostgreSQL stores. engine_backfill_policy step 1: six coalesced daily ticks inside a fixed lookback filled by one policy backfill, four coalesced ticks before it never run, rflow schedules show reporting the policy; step 2 a rolling 3d lookback.",
+        "limitations": "The installed journey's days are counted from the UTC midnight at its start; a journey that crosses UTC midnight sees one more scheduled tick.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU10-2",
+      "family": "PROJECT",
+      "source_case_id": "AU10-2",
+      "title": "A failed tick is never re-run automatically",
+      "expected_result": "A tick whose run failed or was cancelled is never a gap: no policy backfill includes or re-runs it, and a failed member of a policy backfill is not run again by a later evaluation; only rflow backfills create --reprocess failed re-runs it",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU10-2 failed ticks never re-run (R32-AU10-2)"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Conformance an_automatic_backfill_fills_only_gaps_inside_its_lookback_and_never_a_failed_tick: a failed scheduled tick inside the range is passed over and never run. engine_backfill_policy step 1: the scheduled tick T and the member T-3d fail and later workers run neither again (seven runs of the flow in all).",
+        "limitations": "The operator's --reprocess failed is AU-07's and is not exercised here.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU10-3",
+      "family": "PROJECT",
+      "source_case_id": "AU10-3",
+      "title": "One policy backfill through kills and lost commits",
+      "expected_result": "A lost evaluation commit stores neither the backfill nor the policy's cursor and a lost acknowledgement both; a second evaluator and a replacement process start nothing twice; two workers SIGKILLed while the policy backfill's first member runs leave exactly one policy backfill whose members each ran once",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU10-3 one backfill through kills and lost commits (R32-AU10-3)"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Conformance a_policy_starts_one_backfill_through_lost_commits_and_a_second_evaluator on every store. engine_backfill_policy step 1: two concurrently started workers with short leases, both SIGKILLed inside the first member's retry-safe body; one policy backfill; a third worker re-dispatches the lost attempt and completes the campaign.",
+        "limitations": "A kill inside the evaluation transaction is the conformance lost-commit fault, not an installed signal.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU10-4",
+      "family": "PROJECT",
+      "source_case_id": "AU10-4",
+      "title": "backfill: false excludes a task and its dependants",
+      "expected_result": "flows.settings.FLOW.tasks.TASK.backfill: false excludes the task and its dependants from the flow's automatic backfills: their invocations are skipped: not_selected through the run context's exclude, also in a repair, while the other tasks run; only false is accepted and only with the flow's block, an unknown task or an exclusion of every task is refused",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU10-4 task exclusion (R32-AU10-4)"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-engine --lib link::tests && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_backfill",
+        "covers": "Conformance a_policy_backfill_skips_excluded_tasks_and_their_dependants_as_not_selected (with a repair) on every store; link::exclude unit tests; test_project_backfill parsing refusals. engine_backfill_policy step 1: publish skipped in every member, the member context carrying exclude.",
+        "limitations": "Only exclusion: there is no fresh-run task selection (AU-10b not built); task-level fill comes with partitions (AU-12).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU10-5",
+      "family": "PROJECT",
+      "source_case_id": "AU10-5",
+      "title": "A policy backfill does not pass a hold",
+      "expected_result": "A policy backfill's members are ordinary runs: a held write scope blocks its member like any run, and a member whose worker was killed is held, never passed or re-dispatched under sequential until rflow recovery resolve releases it",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU10-5 held policy member (R32-AU10-5)"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Conformance a_policy_backfill_waits_on_a_held_scope_like_any_run on every store. engine_backfill_policy step 2: the first member of a sequential policy backfill held after a SIGKILL, idle workers admitting nothing past it, authorise-repeat completing the campaign.",
+        "limitations": "The shared-deployment route does not lower once scopes yet, so the cross-run scope half is engine conformance only.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU10-6",
+      "family": "PROJECT",
+      "source_case_id": "AU10-6",
+      "title": "Policies are planned, applied and retired with the project",
+      "expected_result": "A policy is planned create condition SCHEDULE.fill and applied as a project condition; a missing lookback, an unknown schedule, an exclusion of an unknown task or of every task, out-of-range bounds or a wrong name are refused (BACKFILL_POLICY_INVALID at plan, with the file and line at load); changing the block plans only the policy; removing it retires the policy; rflow triggers does not list or steer it",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU10-6 plan and apply (R32-AU10-6)"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_backfill",
+        "covers": "Conformance backfill_policies_are_checked_at_plan_and_applied_as_project_conditions on every store. test_project_backfill: parsing, the desired frame, plan, apply, schedules show, triggers list/show/pause refusing the policy, update and retire on SQLite.",
+        "limitations": "Linux, one host.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
     }
   ]
 }

@@ -813,8 +813,9 @@ discovered flow (`AUTOMATION_TARGET_MISSING`), exactly one of five-field
 numeric `cron` (`AUTOMATION_CRON`) and `every` (at least 60 s, no
 `timezone`), `catchup` as a mode or `{mode, order, on-failure, batch}`, and
 an IANA `timezone` name (`AUTOMATION_TIMEZONE`). Conditions are
-`triggers:` (AU-06); `backfill:` (AU-10), `recovery:` (AU-11) and any other
-key are refused as unknown. The frame of `flow-local project plan` carries
+`triggers:` (AU-06); automatic backfill is a flow's
+`flows.settings.FLOW.backfill` block (AU-10, below); `recovery:` (AU-11)
+and any other key are refused as unknown. The frame of `flow-local project plan` carries
 `automations` (kind, name, flow, values, and the calendar source: zone,
 the host's TZif bytes in base64 or null, and the horizon) and
 `automation_on_missing`; `--prune` makes it `retire`.
@@ -1113,6 +1114,43 @@ Not yet: YAML `sensor:` on producers, `sensors.on-missing`, a dry run that
 also reports which keys would replay, recovery evaluators (AU-11 reuses
 `Evaluator` and this acceptance path).
 
+## PC-11 automatic backfill (AU-10)
+
+Design: the automation design report, sections 8.1, 8.6 and 9. Automatic
+backfill is opt-in per flow: `flows.settings.FLOW.backfill` with a required
+`lookback` (a date, an instant, or a rolling duration such as `30d`) and
+the campaign bounds (`max-active`, `max-members`, `order`, `on-failure`;
+`BACKFILL_FIELDS`). `rflow._project` derives, for each schedule of the
+flow, a project automation of kind `condition` named `SCHEDULE.fill` with
+the derived values `flow`, `policy: backfill` and `schedule`, the block's
+values and `exclude`: the tasks marked `flows.settings.FLOW.tasks.TASK.
+backfill: false`. Only `false` is accepted at task level and only with the
+flow's block, so a task's automatic backfill is never wider than its
+flow's. The block is not a flow value: changing it plans only the
+policies. The engine's plan check (`fill::check`) refuses a policy without
+a desired schedule of its flow, an unparsable lookback, out-of-range
+bounds, an exclusion naming an unknown task or leaving nothing to run, and
+a schedule name over 41 bytes (`BACKFILL_POLICY_INVALID`); the loader
+refuses the same with the file and line.
+
+The policy is an automation-role evaluation like any other (no daemon): it
+classifies the schedule's ticks inside the lookback from calendar
+arithmetic and the schedule's request rows. A tick with no request
+(coalesced, missed, past the start deadline, before the schedule existed)
+or one `skipped` for `run_limit`, `operator` or `missed_deadline` is a gap;
+a tick that ran is never one, so a failed tick is never re-run
+automatically (`rflow backfills create --reprocess failed` is the
+operator's). One evaluation starts at most one ordinary backfill
+`SCHEDULE.fill-KEY` over its gaps (`reprocess: missing`, started by
+`policy SCHEDULE.fill`), in the transaction that moves its cursor, and
+starts no other while that one is open. Its members are ordinary runs:
+holds, once-only admission and `max-active` apply (W15). Excluded tasks and
+their dependants are recorded `skipped: not_selected` through the run
+context's `exclude`, also in a repair. `rflow schedules show` shows the
+policy, its cursor and evaluations under `backfill`; `rflow triggers`
+does not list it. A paused schedule pauses its policy; removing the block
+or the schedule retires it.
+
 ## PC-15 a run refuses an unapplied project
 
 User decision of 25 December 2026: a run never applies the project file on
@@ -1267,6 +1305,12 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | AU05-3 crash around acceptance | Installed on SQLite and PostgreSQL: a worker killed inside the body applies nothing and the retry_safe evaluator runs again after its lease; a worker killed after acceptance leaves the requests pending; two evaluator processes dispatch each once. Conformance and the memory interleavings of two evaluators, a lost evaluation commit, lost completion acknowledgements, a reset and the clock: a lost completion commit applies nothing, a lost acknowledgement applies once and replays its receipt, a stale attempt applies nothing |
 | AU05-4 reset, replay and conflict | `rflow sensors reset --clear` supersedes an outstanding evaluation (`cursor_superseded`, nothing applied); a key returned again with the same payload replays with no second run; a changed payload under a known key, or two payloads under one key, refuses the whole evaluation (`request_conflict`) and the cursor stays; `pause` stops evaluation and `resume` restarts it |
 | AU05-5 due probe by kind | Engine conformance on every store: a due sensor behind earlier-due paused rows and rows of a kind no evaluator runs is found by the probe and evaluated within a page of one |
+| AU10-1 gaps inside the lookback (R32-AU10-1) | Engine conformance on the memory, SQLite and PostgreSQL stores, and from the installed wheel on SQLite and PostgreSQL: a flow's `backfill:` block derives the policy `SCHEDULE.fill`, which starts one backfill `SCHEDULE.fill-KEY`, started by `policy SCHEDULE.fill`, `reprocess: missing`, over the schedule's coalesced, run-limit, operator-skipped and late ticks inside a fixed or rolling lookback, never a tick before it; each tick is offered once, the next backfill starts only after the previous one ended, the scan stops before an outstanding tick, a paused schedule pauses its policy, and `rflow schedules show` reports the policy's cursor |
+| AU10-2 failed ticks never re-run (R32-AU10-2) | A tick whose run failed or was cancelled is never a gap: no policy backfill includes or re-runs it, and a failed member of a policy backfill is not run again by a later evaluation; only `rflow backfills create --reprocess failed` re-runs it |
+| AU10-3 one backfill through kills and lost commits (R32-AU10-3) | A lost evaluation commit stores neither the backfill nor the policy's cursor and a lost acknowledgement both; a second evaluator and a replacement process start nothing twice; two workers SIGKILLed while the policy backfill's first member runs leave exactly one policy backfill whose members each ran once |
+| AU10-4 task exclusion (R32-AU10-4) | `flows.settings.FLOW.tasks.TASK.backfill: false` excludes the task and its dependants from the flow's automatic backfills: their invocations are `skipped: not_selected` through the run context's `exclude`, also in a repair, while the other tasks run; only `false` is accepted and only with the flow's block, an unknown task or an exclusion of every task is refused |
+| AU10-5 held policy member (R32-AU10-5) | A policy backfill's members are ordinary runs: a held write scope blocks its member like any run, and a member whose worker was killed is held, never passed or re-dispatched under `sequential` until `rflow recovery resolve` releases it |
+| AU10-6 plan and apply (R32-AU10-6) | A policy is planned `create condition SCHEDULE.fill` and applied as a project condition; a missing `lookback`, an unknown schedule, an exclusion of an unknown task or of every task, out-of-range bounds or a wrong name are refused (`BACKFILL_POLICY_INVALID` at plan, with the file and line at load); changing the block plans only the policy; removing it retires the policy; `rflow triggers` does not list or steer it |
 | PC08-1 unchanged store | Two exports of an unchanged store leave one generation: the second answers `unchanged: true` with the same generation |
 | PC08-2 keep generations | With `keep-generations` 2, a fourth export leaves two generations, and the root never names a removed one |
 | PC08-3 window coverage | A windowed export states its window and coverage, and a run outside the window is indexed as `outside_window`, not missing |

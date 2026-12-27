@@ -157,6 +157,21 @@ FLOW_FIELDS = (
     ("max-active-runs", "int", None, "most runs of the flow active at once; unlimited when unset"),
     ("on-limit", "wait|skip", "wait", "a new run at max-active-runs: `wait` for an earlier run to finish, or `skip` and start nothing"),
 )
+# Fields of a flow's `flows.settings.FLOW.backfill` block (AU-10): automatic
+# backfill of each schedule of the flow, opt-in. A task opts out with
+# `flows.settings.FLOW.tasks.TASK.backfill: false`.
+BACKFILL_FIELDS = (
+    ("lookback", "date|instant|duration", None, "how far back gaps are filled: a date `YYYY-MM-DD`, an instant `YYYY-MM-DDTHH:MM:SSZ`, or a rolling duration such as `30d`; required"),
+    ("max-active", "int", 4, "members of one automatic backfill running at once"),
+    ("max-members", "int", 256, "ticks one evaluation examines, so at most this many members per automatic backfill"),
+    ("order", "any|sequential", "any", "`sequential` starts a member only after the previous one finished"),
+    ("on-failure", "wait|skip|fail", "wait", "with order `sequential`: what a failed member does to the members after it"),
+)
+# Bounds the engine applies to a backfill policy.
+_BACKFILL_MAX = {"max-active": 256, "max-members": 4096}
+# A schedule with automatic backfill: `NAME.fill-KEY` stays a 63-byte name.
+_BACKFILL_SCHEDULE_NAME = 41
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # Fields of a `schedules.NAME` entry (PC-11). Exactly one of `cron` and
 # `every`; the `catchup` fields may be given as one scalar mode.
 SCHEDULE_FIELDS = (
@@ -1112,8 +1127,10 @@ def _flow_settings(document, flows, config_paths, root):
         if name not in flows:
             raise ProjectError(f"{entry.file}:{line}: flows.settings.{name} names no discovered flow")
     for name, flow in flows.items():
-        fields = (_map(declared[name][0], f"flows.settings.{name}", [f for f, *_ in FLOW_FIELDS])
+        fields = (_map(declared[name][0], f"flows.settings.{name}",
+                       [f for f, *_ in FLOW_FIELDS] + ["backfill", "tasks"])
                   if name in declared else {})
+        _backfill_settings(fields, name, flow)
         protect = fields.get("protect", (None,))[0]
         flow["protect"] = (_explicit_value(protect, f"flows.settings.{name}.protect", "bool")
                            if protect is not None else _default(False))
@@ -1157,6 +1174,63 @@ def _flow_settings(document, flows, config_paths, root):
                 _read_config(root / path)
             except ValueError as exc:
                 raise ProjectError(f"{path}: {exc}") from None
+
+
+def _backfill_settings(fields, name, flow):
+    """A flow's automatic backfill block and its task exclusions (AU-10):
+    ``flow["backfill"]`` is the resolved block, or absent."""
+    path = f"flows.settings.{name}"
+    block = fields.get("backfill", (None,))[0]
+    excluded = []
+    tasks = fields.get("tasks", (None,))[0]
+    if tasks is not None:
+        for task, (entry, line) in _map(tasks, f"{path}.tasks").items():
+            if task not in flow["tasks"]:
+                raise ProjectError(f"{entry.file}:{line}: {path}.tasks.{task} names no task "
+                                   f"of flow {name}")
+            given = _map(entry, f"{path}.tasks.{task}", ["backfill"])
+            if "backfill" in given:
+                value = given["backfill"][0]
+                if value.kind != "bool" or value.value is not False:
+                    _fail(value, f"{path}.tasks.{task}.backfill accepts only false: a task "
+                          "opts out of its flow's automatic backfill, never in")
+                if block is None:
+                    _fail(value, f"{path}.tasks.{task}.backfill applies only with "
+                          f"{path}.backfill")
+                excluded.append((task, value.where))
+    if block is None:
+        return
+    given = _map(block, f"{path}.backfill", [f for f, *_ in BACKFILL_FIELDS])
+    resolved = {}
+    for field, kind, default, _ in BACKFILL_FIELDS:
+        where = f"{path}.backfill.{field}"
+        if field not in given:
+            if default is None:
+                _fail(block, f"{where} is required: a date, an instant or a duration such as "
+                      "30d; automatic backfill never reaches back without a bound")
+            resolved[field] = _default(default)
+            continue
+        child = given[field][0]
+        if field == "lookback":
+            text = child.value if child.kind == "text" else None
+            if text is None or not (_DATE.fullmatch(text) or _INSTANT.fullmatch(text)
+                                    or _DEADLINE.fullmatch(text)):
+                _fail(child, f"{where} must be a date YYYY-MM-DD, an instant "
+                      "YYYY-MM-DDTHH:MM:SSZ or a duration such as 30d")
+            value = text
+        elif kind == "int":
+            value = _value(child, where, "int")
+            if value > _BACKFILL_MAX[field]:
+                _fail(child, f"{where} must be at most {_BACKFILL_MAX[field]}")
+        else:
+            value = _value(child, where, kind)
+        resolved[field] = _leaf(value, "explicit", child.where)
+    if excluded:
+        resolved["exclude"] = _leaf(sorted(task for task, _ in excluded), "explicit",
+                                    excluded[0][1])
+    if len(excluded) == len(flow["tasks"]):
+        _fail(block, f"{path}.backfill: every task opts out; remove the block instead")
+    flow["backfill"] = resolved
 
 
 def _cron(node, path):
@@ -1532,6 +1606,10 @@ def load(path=None, *, target=None):
     settings["flows"]["settings"] = {
         name: {field: flow[field] for field, *_ in FLOW_FIELDS} for name, flow in flows.items()
     }
+    for name, flow in flows.items():
+        if "backfill" in flow:
+            settings["flows"]["settings"][name]["backfill"] = flow["backfill"]
+    _backfill_schedules(settings)
     raw_overrides = _lookup(merged, "generate.overrides")
     settings["generate"]["overrides"] = (
         _leaf(_plain(raw_overrides), "explicit", raw_overrides.where) if raw_overrides is not None
@@ -1906,6 +1984,18 @@ def _horizon(start):
     return seconds(first), seconds(first + _HORIZON_YEARS)
 
 
+def _backfill_schedules(settings):
+    """Refuse a schedule name too long for its automatic backfill names."""
+    for name, subtree in settings["schedules"].items():
+        if name == "on-missing":
+            continue
+        flow = settings["flows"]["settings"].get(subtree["flow"]["value"], {})
+        if "backfill" in flow and len(name) > _BACKFILL_SCHEDULE_NAME:
+            raise ProjectError(f"{subtree['flow']['source']}: schedules.{name}: a schedule of a "
+                               f"flow with automatic backfill has a name of at most "
+                               f"{_BACKFILL_SCHEDULE_NAME} characters")
+
+
 def _automations(settings):
     """The ``automations`` of the desired-state frame: each schedule's values
     and the timezone data the engine pins."""
@@ -1923,6 +2013,24 @@ def _automations(settings):
             "calendar": {"zone": zone, "start_utc": start_utc, "end_utc": end_utc,
                          "tzif": base64.b64encode(tzif).decode("ascii") if tzif else None},
         })
+    # Automatic backfill (AU-10): one policy `SCHEDULE.fill` per schedule of
+    # a flow with a `backfill` block, kept as a project condition.
+    for name, subtree in sorted(settings["schedules"].items()):
+        if name == "on-missing":
+            continue
+        flow = subtree["flow"]["value"]
+        block = settings["flows"]["settings"].get(flow, {}).get("backfill")
+        if block is None:
+            continue
+        source = f"flows.settings.{flow}.backfill"
+        values = [
+            {"path": "flow", "value": flow, "origin": "derived", "source": source},
+            {"path": "policy", "value": "backfill", "origin": "derived", "source": source},
+            {"path": "schedule", "value": name, "origin": "derived", "source": source},
+        ]
+        values += [_entry(path, leaf) for path, leaf in _flatten(block)]
+        out.append({"kind": "condition", "name": f"{name}.fill", "flow": flow,
+                    "values": sorted(values, key=lambda value: value["path"])})
     # Triggers (AU-06) are automations of kind `condition`, without a calendar.
     for name, subtree in sorted(settings.get("triggers", {}).items()):
         out.append({
@@ -1956,8 +2064,10 @@ def _desired(document, root, target, prune=False, take_ownership=False):
         for task, fields in sorted(flow["tasks"].items()):
             values += [_entry(f"tasks.{task}.{field}", leaf)
                        for field, leaf in sorted(fields.items()) if field != "source"]
+        # The backfill block is its policies', not the flow's (AU-10).
         values += [_entry(path, leaf)
-                   for path, leaf in _flatten(settings["flows"]["settings"][flow["name"]])]
+                   for path, leaf in _flatten(settings["flows"]["settings"][flow["name"]])
+                   if not path.startswith("backfill.")]
         values += [_entry(path, leaf) for path, leaf in _flatten(flow.get("generate", {}), "generate")]
         flows.append({"name": flow["name"], "sdk": _sdk_plan(root, flow), "values": values})
     resources = [

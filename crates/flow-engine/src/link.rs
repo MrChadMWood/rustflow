@@ -536,3 +536,198 @@ pub fn initial_state(decision: &RerunDecision, spec: &plan::TaskSpec) -> Invocat
 
 /// The failure recorded on an invocation a linked run skips.
 pub const NOT_SELECTED: &str = "not_selected";
+
+/// The run context key listing the tasks a run never executes
+/// (`run.context.exclude`, part of the run's identity): an automatic
+/// backfill's members carry the flow's tasks marked `backfill: false`
+/// (AU-10). It only removes work; nothing selects a task on its own.
+pub const EXCLUDE: &str = "exclude";
+/// An exclusion names a task the plan does not have.
+pub const EXCLUDE_UNKNOWN_TASK: &str = "EXCLUDE_UNKNOWN_TASK";
+/// An exclusion leaves no task to run.
+pub const EXCLUDE_EMPTY: &str = "EXCLUDE_EMPTY";
+
+/// The tasks a run excluding `exclude` never runs: those tasks and every
+/// transitive dependant of them (a dependant would lack its input).
+pub fn excluded<'a>(
+    plan: &'a PlanSpec,
+    exclude: &'a [String],
+) -> Result<BTreeSet<&'a str>, Vec<Diagnostic>> {
+    let known: BTreeSet<&str> = plan.tasks.iter().map(|t| t.task.as_str()).collect();
+    let unknown: Vec<Diagnostic> = exclude
+        .iter()
+        .filter(|task| !known.contains(task.as_str()))
+        .map(|task| {
+            diagnostic(
+                EXCLUDE_UNKNOWN_TASK,
+                Some(task),
+                "the exclusion names a task the plan does not have",
+            )
+        })
+        .collect();
+    if !unknown.is_empty() {
+        return Err(unknown);
+    }
+    let mut successors: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for spec in &plan.tasks {
+        for edge in &spec.after {
+            successors
+                .entry(edge.predecessor.as_str())
+                .or_default()
+                .push(spec.task.as_str());
+        }
+    }
+    let mut out: BTreeMap<&str, Reason> = exclude
+        .iter()
+        .map(|task| (task.as_str(), Reason::NotSelected))
+        .collect();
+    let start = out.keys().copied().collect();
+    closure(&successors, &mut out, start, Reason::NotSelected);
+    if out.len() == known.len() {
+        return Err(vec![diagnostic(
+            EXCLUDE_EMPTY,
+            None,
+            "the exclusion leaves no task of the plan to run",
+        )]);
+    }
+    Ok(out.into_keys().collect())
+}
+
+/// The decision of a fresh run excluding `exclude`: every task
+/// [`excluded`] is skipped (`not_selected`), the rest run (`selected`).
+/// Pure, so every submission page and replay recomputes it.
+pub fn exclude(plan: &PlanSpec, exclude: &[String]) -> Result<Vec<TaskDecision>, Vec<Diagnostic>> {
+    let never = excluded(plan, exclude)?;
+    Ok(plan
+        .tasks
+        .iter()
+        .map(|spec| {
+            let skip = never.contains(spec.task.as_str());
+            TaskDecision {
+                task: spec.task.clone(),
+                action: if skip { Action::Skip } else { Action::Run },
+                reason: if skip {
+                    Reason::NotSelected
+                } else {
+                    Reason::Selected
+                },
+                source_run: None,
+                commit: None,
+            }
+        })
+        .collect())
+}
+
+/// Narrow a linked run's decision to `exclude`: a task [`excluded`] that
+/// the decision would re-execute is skipped (`not_selected`); a bound
+/// success stays bound, since binding runs nothing.
+pub fn restrict(
+    plan: &PlanSpec,
+    exclude: &[String],
+    decision: &mut RerunDecision,
+) -> Result<(), Vec<Diagnostic>> {
+    let never = excluded(plan, exclude)?;
+    for task in &mut decision.tasks {
+        if task.action == Action::Run && never.contains(task.task.as_str()) {
+            task.action = Action::Skip;
+            task.reason = Reason::NotSelected;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::{EdgeSpec, TaskSpec};
+    use flow_model::identity::blob_digest;
+    use flow_model::native_task::LossPolicy;
+
+    fn task(name: &str, after: &[&str]) -> TaskSpec {
+        TaskSpec {
+            task: name.into(),
+            definition: blob_digest(name.as_bytes()),
+            inputs: blob_digest(b"input"),
+            outputs: Vec::new(),
+            loss_policy: LossPolicy::Hold,
+            queue: plan::DEFAULT_QUEUE.into(),
+            trigger_rule: TriggerRule::AllSuccess,
+            retry: None,
+            deadline_at_ms: None,
+            attempt_timeout_ms: None,
+            after: after.iter().map(|p| EdgeSpec::control(p)).collect(),
+            writes: Vec::new(),
+            once: false,
+            checkpoint: None,
+        }
+    }
+
+    /// a -> b -> c, and d alone.
+    fn plan() -> PlanSpec {
+        PlanSpec::new(vec![
+            task("a", &[]),
+            task("b", &["a"]),
+            task("c", &["b"]),
+            task("d", &[]),
+        ])
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn an_exclusion_skips_the_task_and_its_dependants() {
+        let decided: Vec<(String, Action, Reason)> = exclude(&plan(), &names(&["b"]))
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.task, t.action, t.reason))
+            .collect();
+        assert_eq!(
+            decided,
+            vec![
+                ("a".into(), Action::Run, Reason::Selected),
+                ("b".into(), Action::Skip, Reason::NotSelected),
+                ("c".into(), Action::Skip, Reason::NotSelected),
+                ("d".into(), Action::Run, Reason::Selected),
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_tasks_and_exclusions_of_everything_are_refused() {
+        let code = |exclude: &[&str]| -> Vec<&'static str> {
+            excluded(&plan(), &names(exclude))
+                .unwrap_err()
+                .into_iter()
+                .map(|d| d.code)
+                .collect()
+        };
+        assert_eq!(code(&["z"]), vec![EXCLUDE_UNKNOWN_TASK]);
+        assert_eq!(code(&["a", "d"]), vec![EXCLUDE_EMPTY]);
+    }
+
+    #[test]
+    fn a_rerun_never_re_executes_an_excluded_task() {
+        let mut decision = RerunDecision {
+            parent: "p".into(),
+            parent_revision: "r".into(),
+            tasks: ["a", "b", "c", "d"]
+                .into_iter()
+                .map(|task| TaskDecision {
+                    task: task.into(),
+                    action: Action::Run,
+                    reason: Reason::Selected,
+                    source_run: None,
+                    commit: None,
+                })
+                .collect(),
+        };
+        restrict(&plan(), &names(&["b"]), &mut decision).unwrap();
+        let actions: Vec<Action> = decision.tasks.iter().map(|t| t.action).collect();
+        assert_eq!(
+            actions,
+            vec![Action::Run, Action::Skip, Action::Skip, Action::Run]
+        );
+    }
+}

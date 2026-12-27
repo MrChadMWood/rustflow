@@ -321,7 +321,8 @@ pub struct RunRequest {
     /// Why the run started: a canonical JSON object of at most
     /// [`CONTEXT_BYTES`] ([`context_document`]), stored immutably as
     /// `run.context` and handed to every admission of the run. `None` for
-    /// a run without one. The engine reads nothing in it.
+    /// a run without one. The engine reads only its `exclude`
+    /// ([`RunRequest::excluded`]).
     pub context: Option<String>,
 }
 
@@ -335,6 +336,28 @@ impl RunRequest {
             deadline_at_ms: None,
             max_running: None,
             context: Some(context),
+        }
+    }
+
+    /// The tasks the context excludes (`context.exclude`, a list of task
+    /// names; see [`crate::link::exclude`]): empty without one. A context
+    /// that is not JSON is the validator's to refuse.
+    pub fn excluded(&self) -> Result<Vec<String>, Diagnostic> {
+        let Some(context) = &self.context else {
+            return Ok(Vec::new());
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(context) else {
+            return Ok(Vec::new());
+        };
+        match value.get(crate::link::EXCLUDE) {
+            None => Ok(Vec::new()),
+            Some(names) => serde_json::from_value(names.clone()).map_err(|error| {
+                diagnostic(
+                    INVALID_RUN_CONTEXT,
+                    None,
+                    format!("the run context's exclude is not a list of tasks: {error}"),
+                )
+            }),
         }
     }
 }

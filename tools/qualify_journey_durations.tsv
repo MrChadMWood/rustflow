@@ -514,6 +514,7 @@ tools-tests/test_local_deployment.py	0.726
 tools-tests/test_project_schedules.py	2.600
 tools-tests/test_project_sensors.py	12.000
 tools-tests/test_project_triggers.py	12.000
+tools-tests/test_project_backfill.py	4.000
 tools-tests/test_backfills.py	6.000
 tools-tests/test_candidate_store_transitions.py	0.724
 tools-tests/test_local_environment.py	0.720
@@ -731,3 +732,5 @@ engine_backfill	125.000
 postgres-engine_backfill	200.000
 engine_backfill_hold	90.000
 postgres-engine_backfill_hold	110.000
+engine_backfill_policy	120.000
+postgres-engine_backfill_policy	150.000

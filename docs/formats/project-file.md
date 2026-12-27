@@ -324,7 +324,8 @@ group and destination these name must exist.
 
 `flows.settings.FLOW`, for a discovered flow. A flow's typed configuration is
 `config/FLOW.json` in a config directory, or `flows.settings.FLOW.config`;
-setting both is refused.
+setting both is refused. The `backfill` block and `tasks.TASK.backfill`
+are described in [Automatic backfill](#automatic-backfill).
 
 | Field | Accepts | Default | Meaning |
 | --- | --- | --- | --- |
@@ -542,6 +543,71 @@ Rules:
 - `rflow run --target T SENSOR_FLOW` is refused with `FLOW_IS_EVALUATOR`:
   only the sensor runs its body. `rflow sensors evaluate NAME --dry-run`
   runs it once locally and records nothing.
+
+## Automatic backfill
+
+`flows.settings.FLOW.backfill` opts the flow in to automatic backfill
+(AU-10): for each schedule of the flow, a policy named `SCHEDULE.fill`
+starts backfill campaigns over the schedule's gaps. Without the block
+nothing is filled automatically; `rflow backfills create` stays available.
+
+| Field | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `lookback` | `date`, `instant` or `duration` | `null` | how far back gaps are filled: a date `YYYY-MM-DD`, an instant `YYYY-MM-DDTHH:MM:SSZ`, or a rolling duration such as `30d`; required |
+| `max-active` | positive integer | `4` | members of one automatic backfill running at once |
+| `max-members` | positive integer | `256` | ticks one evaluation examines, so at most this many members per automatic backfill |
+| `order` | `any` or `sequential` | `"any"` | `sequential` starts a member only after the previous one finished |
+| `on-failure` | `wait`, `skip` or `fail` | `"wait"` | with order `sequential`: what a failed member does to the members after it |
+
+
+```yaml
+flows:
+  settings:
+    orders:
+      backfill:
+        lookback: 30d          # or a fixed '2026-11-01'
+        max-active: 2
+      tasks:
+        publish: {backfill: false}
+```
+
+- A *gap* is a tick of the schedule, inside the lookback, that the
+  schedule has passed without running: coalesced under `catchup: latest`,
+  missed under `none`, past `start-deadline`, before the schedule existed
+  (from its `start`, if set), or recorded `skipped` for `run_limit` or by
+  the operator. A tick that ran, whether it succeeded, failed or was
+  cancelled, is never a gap: automatic backfill never runs a failed tick
+  again. `rflow backfills create --reprocess failed` is the operator's.
+- `lookback` is required and is exactly one bound: a date (its UTC
+  midnight) or an instant fixes the earliest tick; a duration such as `30d`
+  is a rolling window measured at each evaluation.
+- Each evaluation of `SCHEDULE.fill` examines the ticks after those it
+  already considered, up to `max-members`, stopping before a tick whose
+  run the schedule may still start. With a gap among them it starts one
+  backfill `SCHEDULE.fill-KEY` (`KEY` the first gap's tick) over the
+  schedule's ticks from the first to the last gap, `reprocess: missing`,
+  with the block's `max-active`, `order` and `on-failure`, started by
+  `policy SCHEDULE.fill`, in the same transaction that moves its cursor. A
+  tick is offered to at most one automatic backfill; the next one starts
+  only after that backfill completed or was cancelled. Its members are
+  runs like any other: lazy admission, holds and once-only admission apply,
+  and `rflow backfills show|pause|resume|cancel|repair` steer it.
+- `tasks.TASK.backfill: false` excludes a task, and every task that depends
+  on it, from the flow's automatic backfills: those tasks are recorded
+  `skipped: not_selected`, also in a repair. Only `false` is accepted, and
+  only with the flow's `backfill` block; a task never opts in on its own,
+  and excluding every task is refused. Scheduled and manual runs are
+  unaffected.
+- A schedule of a flow with automatic backfill has a name of at most 41
+  characters, so that its backfill names fit.
+- The policy is planned and applied with the project (`create condition
+  SCHEDULE.fill`, `update`, `retire`); removing the block, or the schedule,
+  retires it. The block is not a value of the flow: changing it plans only
+  the policies. A paused schedule pauses its policy. `rflow schedules show
+  --target T SCHEDULE` shows the policy under `backfill`: the tick it has
+  considered `through`, the backfill it has `open`, how many it `started`,
+  and its latest evaluations with their explanation. It is not a trigger:
+  `rflow triggers` does not list it.
 
 ## Task values
 

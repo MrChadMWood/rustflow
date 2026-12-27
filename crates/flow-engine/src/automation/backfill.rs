@@ -61,6 +61,9 @@ pub const FAILURE_RETRY_MS: i64 = 3_600_000;
 pub const PRIORS: usize = 16;
 /// The longest cancellation reason.
 pub const MAX_REASON_BYTES: usize = 1024;
+/// Most bytes of task names a backfill excludes (each member's run context
+/// lists them).
+pub const MAX_EXCLUDED_BYTES: usize = 2048;
 
 pub const BACKFILL_INVALID: &str = "BACKFILL_INVALID";
 pub const BACKFILL_CONFLICT: &str = "BACKFILL_CONFLICT";
@@ -167,6 +170,10 @@ pub struct BackfillSpec {
     /// Default: `max-active`.
     pub batch: Option<u32>,
     pub started_by: StartedBy,
+    /// Tasks no member runs, nor any dependant of them: each member's run
+    /// carries them as its context's `exclude` (`link::exclude`). An
+    /// automatic policy passes the flow's tasks marked `backfill: false`.
+    pub exclude: Vec<String>,
 }
 
 impl BackfillSpec {
@@ -181,6 +188,7 @@ impl BackfillSpec {
             max_active: None,
             batch: None,
             started_by: StartedBy::Operator,
+            exclude: Vec::new(),
         }
     }
 }
@@ -214,6 +222,8 @@ pub struct Definition {
     pub prior: Vec<String>,
     pub started_by: String,
     pub spec_digest: String,
+    /// Tasks no member runs (`exclude`).
+    pub exclude: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -360,7 +370,20 @@ pub fn definition(document: &str) -> std::result::Result<Definition, String> {
             })
             .ok_or("prior is not a list of names")?,
     };
+    let exclude = match get("exclude") {
+        None => Vec::new(),
+        Some(names) => names
+            .as_array()
+            .and_then(|names| {
+                names
+                    .iter()
+                    .map(|name| name.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok_or("exclude is not a list of tasks")?,
+    };
     Ok(Definition {
+        exclude,
         flow: text("flow")?.to_owned(),
         pinned,
         reprocess: Reprocess::parse(text("reprocess")?).ok_or("bad reprocess")?,
@@ -523,6 +546,18 @@ fn spec_values(spec: &BackfillSpec) -> Result<Vec<Setting>> {
     if let StartedBy::Policy(policy) = &spec.started_by {
         require(valid_key(policy))?;
     }
+    if !spec.exclude.is_empty() {
+        let mut exclude = spec.exclude.clone();
+        exclude.sort();
+        exclude.dedup();
+        let bytes: usize = exclude.iter().map(|task| task.len() + 3).sum();
+        if bytes > MAX_EXCLUDED_BYTES || !exclude.iter().all(|task| valid_key(task)) {
+            return Err(invalid(format!(
+                "exclude names tasks of the flow, at most {MAX_EXCLUDED_BYTES} bytes of names"
+            )));
+        }
+        values.push(explicit("exclude", json!(exclude)));
+    }
     Ok(values)
 }
 
@@ -554,6 +589,9 @@ pub fn context(name: &str, definition: &Definition, key: &str, tick: Option<&Tic
     if let Some(schedule) = &definition.schedule {
         document["schedule"] = json!(schedule);
     }
+    if !definition.exclude.is_empty() {
+        document[crate::link::EXCLUDE] = json!(definition.exclude);
+    }
     if let (Some(tick), Pinned::Ticks { schedule, .. }) = (tick, &definition.pinned) {
         let at = tick::rfc3339(tick.at_s);
         let previous = schedule.before(tick.at_s).ok().flatten();
@@ -563,7 +601,8 @@ pub fn context(name: &str, definition: &Definition, key: &str, tick: Option<&Tic
             "end": at,
         });
     }
-    // Bounded fields only (names, a key, timestamps): far below 4096 bytes.
+    // Bounded fields only (names, a key, timestamps, at most
+    // MAX_EXCLUDED_BYTES of task names): below 4096 bytes.
     crate::context_document(&document).expect("a member context is a small object")
 }
 
@@ -993,6 +1032,170 @@ fn repair_id(name: &str, key: &str, run: &str) -> String {
     format!("{name}:{}{suffix}", &hex[..room.min(hex.len())])
 }
 
+/// Read in `tx` what a new campaign pins, adding it to `values`: the
+/// flow's revision (the flow must be active), the definition of the
+/// schedule a range follows, and the latest [`PRIORS`] earlier backfills of
+/// the flow. Returns the revision.
+fn pin<T: Tx>(
+    tx: &mut T,
+    spec: &BackfillSpec,
+    values: &mut Vec<Setting>,
+    digest: &str,
+) -> Result<String> {
+    let flow = match tx.load_flow(&spec.flow)? {
+        Some(row) if row.state == FlowState::Active => row,
+        Some(_) => return Err(retired(&spec.flow)),
+        None => {
+            return Err(project::refusal(
+                "FLOW_NOT_REGISTERED",
+                format!("no applied project registers flow {}", spec.flow),
+            ));
+        }
+    };
+    if let Membership::Schedule { schedule, .. } = &spec.membership {
+        let found = tx
+            .load_automation(schedule)?
+            .filter(|row| row.kind == AutomationKind::Schedule);
+        let Some(found) = found else {
+            return Err(project::refusal(
+                BACKFILL_SCHEDULE_NOT_FOUND,
+                format!("no schedule {schedule} in this deployment"),
+            ));
+        };
+        if found.flow.as_deref() != Some(spec.flow.as_str()) {
+            return Err(invalid(format!(
+                "schedule {schedule} targets flow {}, not {}",
+                found.flow.unwrap_or_default(),
+                spec.flow
+            )));
+        }
+        schedule::definition(&found.document)
+            .map_err(|why| invalid(format!("schedule {schedule}: {why}")))?;
+        let pinned: Json =
+            serde_json::from_str(&found.document).map_err(|_| invalid("bad schedule"))?;
+        values.push(Setting {
+            path: "membership.definition".to_owned(),
+            value: pinned,
+            origin: "derived".to_owned(),
+            source: format!("schedule {schedule}"),
+        });
+    }
+    // The earlier backfills of the flow, latest first.
+    let mut prior: Vec<(i64, String)> = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = tx.load_automations(after.as_deref(), MAX_DISCOVERY_PAGE)?;
+        let full = page.len() == MAX_DISCOVERY_PAGE as usize;
+        after = page.last().map(|row| row.name.clone());
+        for row in page {
+            if row.kind == AutomationKind::Backfill
+                && row.flow.as_deref() == Some(spec.flow.as_str())
+            {
+                let created = stored_values(&row.document)
+                    .and_then(|values| {
+                        values
+                            .into_iter()
+                            .find(|value| value.path == "created-at")
+                            .and_then(|value| value.value.as_i64())
+                    })
+                    .unwrap_or(row.changed_at_ms);
+                prior.push((created, row.name));
+            }
+        }
+        if !full {
+            break;
+        }
+    }
+    prior.sort_by(|a, b| b.cmp(a));
+    prior.truncate(PRIORS);
+    values.push(derived(
+        "prior",
+        json!(prior.into_iter().map(|(_, name)| name).collect::<Vec<_>>()),
+    ));
+    values.push(derived("spec-digest", json!(digest)));
+    Ok(flow.revision)
+}
+
+fn derived(path: &str, value: Json) -> Setting {
+    Setting {
+        path: path.to_owned(),
+        value,
+        origin: "derived".to_owned(),
+        source: SOURCE.to_owned(),
+    }
+}
+
+/// The new automation row of a campaign whose `values` are pinned.
+fn new_row(
+    name: &str,
+    spec: &BackfillSpec,
+    mut values: Vec<Setting>,
+    revision: &str,
+    now_ms: i64,
+) -> Result<AutomationRow> {
+    values.push(derived("created-at", json!(now_ms)));
+    values.sort_by(|a, b| a.path.cmp(&b.path));
+    let document = canonical(&Json::Array(values.iter().map(value_json).collect()));
+    let definition = definition(&document).map_err(invalid)?;
+    let listed = matches!(spec.membership, Membership::Keys(_));
+    Ok(AutomationRow {
+        name: name.to_owned(),
+        kind: AutomationKind::Backfill,
+        flow: Some(spec.flow.clone()),
+        state: AutomationState::Active,
+        digest: blob_digest(document.as_bytes()),
+        document,
+        managed_by: MANAGED_DIRECT.to_owned(),
+        changed_generation: 0,
+        pinned_revision: Some(revision.to_owned()),
+        cursor: (!listed).then(|| definition.start().text()),
+        revision: 0,
+        evaluation: 0,
+        evaluation_run: None,
+        due_at_ms: (!listed).then_some(now_ms),
+        paused_at_ms: None,
+        last_evaluated_at_ms: None,
+        last_result: None,
+        changed_at_ms: now_ms,
+    })
+}
+
+/// The row of a new range campaign named `spec.name`, created inside the
+/// caller's transaction (an automatic policy's evaluation, which holds the
+/// deployment lock): what [`Engine::create_backfill`] would insert. `None`
+/// when a backfill of that name and spec exists already; another spec
+/// under the name is `BACKFILL_CONFLICT`.
+pub(crate) fn create_in<T: Tx>(
+    tx: &mut T,
+    spec: &BackfillSpec,
+    now_ms: i64,
+) -> Result<Option<AutomationRow>> {
+    let name = spec
+        .name
+        .clone()
+        .filter(|name| valid_key(name) && name.len() <= MAX_NAME_BYTES)
+        .ok_or_else(|| invalid("an automatic backfill needs a valid name"))?;
+    if matches!(spec.membership, Membership::Keys(_)) {
+        return Err(invalid("an automatic backfill is a range"));
+    }
+    let mut values = spec_values(spec)?;
+    let digest = spec_digest(&values);
+    if let Some(row) = tx.load_automation(&name)? {
+        let same = row.kind == AutomationKind::Backfill
+            && definition(&row.document).is_ok_and(|d| d.spec_digest == digest);
+        return if same {
+            Ok(None)
+        } else {
+            Err(project::refusal(
+                BACKFILL_CONFLICT,
+                format!("automation {name} exists with another definition"),
+            ))
+        };
+    }
+    let revision = pin(tx, spec, &mut values, &digest)?;
+    new_row(&name, spec, values, &revision, now_ms).map(Some)
+}
+
 impl<S: Store> Engine<S> {
     /// Create a backfill: one `automation` row that pins `spec.flow`'s
     /// current revision, and for a list its members in pages of
@@ -1018,84 +1221,8 @@ impl<S: Store> Engine<S> {
             drop(tx);
             return self.continue_creation(spec, &name, row, &digest);
         }
-        let flow = match tx.load_flow(&spec.flow)? {
-            Some(row) if row.state == FlowState::Active => row,
-            Some(_) => return Err(retired(&spec.flow)),
-            None => {
-                return Err(project::refusal(
-                    "FLOW_NOT_REGISTERED",
-                    format!("no applied project registers flow {}", spec.flow),
-                ));
-            }
-        };
-        if let Membership::Schedule { schedule, .. } = &spec.membership {
-            let found = tx
-                .load_automation(schedule)?
-                .filter(|row| row.kind == AutomationKind::Schedule);
-            let Some(found) = found else {
-                return Err(project::refusal(
-                    BACKFILL_SCHEDULE_NOT_FOUND,
-                    format!("no schedule {schedule} in this deployment"),
-                ));
-            };
-            if found.flow.as_deref() != Some(spec.flow.as_str()) {
-                return Err(invalid(format!(
-                    "schedule {schedule} targets flow {}, not {}",
-                    found.flow.unwrap_or_default(),
-                    spec.flow
-                )));
-            }
-            schedule::definition(&found.document)
-                .map_err(|why| invalid(format!("schedule {schedule}: {why}")))?;
-            let pinned: Json =
-                serde_json::from_str(&found.document).map_err(|_| invalid("bad schedule"))?;
-            values.push(Setting {
-                path: "membership.definition".to_owned(),
-                value: pinned,
-                origin: "derived".to_owned(),
-                source: format!("schedule {schedule}"),
-            });
-        }
-        // The earlier backfills of the flow, latest first.
-        let mut prior: Vec<(i64, String)> = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
-            let page = tx.load_automations(after.as_deref(), MAX_DISCOVERY_PAGE)?;
-            let full = page.len() == MAX_DISCOVERY_PAGE as usize;
-            after = page.last().map(|row| row.name.clone());
-            for row in page {
-                if row.kind == AutomationKind::Backfill
-                    && row.flow.as_deref() == Some(spec.flow.as_str())
-                {
-                    let created = stored_values(&row.document)
-                        .and_then(|values| {
-                            values
-                                .into_iter()
-                                .find(|value| value.path == "created-at")
-                                .and_then(|value| value.value.as_i64())
-                        })
-                        .unwrap_or(row.changed_at_ms);
-                    prior.push((created, row.name));
-                }
-            }
-            if !full {
-                break;
-            }
-        }
+        let revision = pin(&mut tx, spec, &mut values, &digest)?;
         drop(tx);
-        prior.sort_by(|a, b| b.cmp(a));
-        prior.truncate(PRIORS);
-        let derived = |path: &str, value: Json| Setting {
-            path: path.to_owned(),
-            value,
-            origin: "derived".to_owned(),
-            source: SOURCE.to_owned(),
-        };
-        values.push(derived(
-            "prior",
-            json!(prior.into_iter().map(|(_, name)| name).collect::<Vec<_>>()),
-        ));
-        values.push(derived("spec-digest", json!(digest)));
         // Insert the row.
         let mut tx = self.store.begin(Intent::Write)?;
         let (deployment, now_ms) = tx.load_deployment()?;
@@ -1104,31 +1231,8 @@ impl<S: Store> Engine<S> {
             drop(tx);
             return self.continue_creation(spec, &name, row, &digest);
         }
-        values.push(derived("created-at", json!(now_ms)));
-        values.sort_by(|a, b| a.path.cmp(&b.path));
-        let document = canonical(&Json::Array(values.iter().map(value_json).collect()));
-        let definition = definition(&document).map_err(invalid)?;
         let listed = matches!(spec.membership, Membership::Keys(_));
-        let row = AutomationRow {
-            name: name.clone(),
-            kind: AutomationKind::Backfill,
-            flow: Some(spec.flow.clone()),
-            state: AutomationState::Active,
-            digest: blob_digest(document.as_bytes()),
-            document,
-            managed_by: MANAGED_DIRECT.to_owned(),
-            changed_generation: 0,
-            pinned_revision: Some(flow.revision.clone()),
-            cursor: (!listed).then(|| definition.start().text()),
-            revision: 0,
-            evaluation: 0,
-            evaluation_run: None,
-            due_at_ms: (!listed).then_some(now_ms),
-            paused_at_ms: None,
-            last_evaluated_at_ms: None,
-            last_result: None,
-            changed_at_ms: now_ms,
-        };
+        let row = new_row(&name, spec, values, &revision, now_ms)?;
         tx.apply(vec![Mutation::InsertAutomation(row.clone())])?;
         committed(tx)?;
         if listed {
@@ -1136,7 +1240,7 @@ impl<S: Store> Engine<S> {
         }
         Ok(Created {
             name,
-            revision: flow.revision,
+            revision,
             replayed: false,
             members_written: 0,
         })
@@ -1448,6 +1552,11 @@ impl<S: Store> Engine<S> {
                 page.tasks
                     .into_iter()
                     .filter(|(inv, _)| inv.state != InvocationState::Succeeded)
+                    // A task the campaign excludes is not repaired.
+                    .filter(|(inv, _)| {
+                        !(inv.state == InvocationState::Skipped
+                            && inv.failure.as_deref() == Some(crate::link::NOT_SELECTED))
+                    })
                     .map(|(inv, _)| inv.id.task),
             );
             if !full {

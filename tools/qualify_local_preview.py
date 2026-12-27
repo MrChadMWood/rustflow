@@ -750,6 +750,8 @@ _JOURNEY_GROUPS = (
             # before dispatch, two evaluator processes, reset and replay.
             journey("engine_sensor"),
             postgres("engine_sensor"),
+            journey("engine_backfill_policy"),
+            postgres("engine_backfill_policy"),
             # Run retention applied by a project on SQLite and socket-only
             # PostgreSQL: keep-last, guards, interrupted removal, tombstones,
             # RUN_EXPIRED and the schema's guarded deletes.

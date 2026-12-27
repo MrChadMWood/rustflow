@@ -21,6 +21,7 @@ mod conditions;
 mod context;
 mod eligibility;
 pub mod faults;
+mod fill;
 mod generation;
 mod history;
 mod lineage;
@@ -154,6 +155,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(conditions::cases::<B>());
     cases.extend(backfills::cases::<B>());
     cases.extend(sensors::cases::<B>());
+    cases.extend(fill::cases::<B>());
     cases
 }
 
