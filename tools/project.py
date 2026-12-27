@@ -515,11 +515,11 @@ def validate_acceptance_routes(rows: list[dict]) -> dict[str, int]:
 
 # Mechanical part of PASS criterion (b): a PASS binding names no native-only step.
 NATIVE_ONLY_PART = re.compile(r'(?<![\w-])cargo(?![\w-])|tools\.tests\.|tools/test-[\w-]+\.sh'
-                              r'|orders_merge_operator')
+                              r'|orders_merge_operator|(?<![\w-])-m unittest(?![\w-])')
 
 
 def validate_case_result(case: dict) -> None:
-    """PASS is the whole case; an installed subset pass is recorded only beside NOT_RUN."""
+    """PASS is the whole case; a subset pass is recorded only beside NOT_RUN."""
     key = case['acceptance_id']
     subset = case.get('subset_result')
     if case['verification_status'] == 'PASS':
@@ -544,7 +544,7 @@ def validate_case_result(case: dict) -> None:
 
 
 def acceptance_status_counts(rows: list[dict]) -> dict[str, int]:
-    """Count whole-case statuses and, separately, recorded installed subset passes."""
+    """Count whole-case statuses and, separately, recorded subset passes."""
     counts: dict[str, int] = {}
     for row in rows:
         status = row['verification_status']

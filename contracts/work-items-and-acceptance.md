@@ -54,7 +54,7 @@ A case's `current_binding: null` means that this catalog does not advertise a ve
 2. No binding step is native-only, and nothing outside the wheel is required. Native-only steps include `cargo test`, source-built binaries or test executables, and `tools.tests` harnesses that stand in for the installed product. Components outside the wheel include the separately built `orders_merge_operator` sidecar.
 3. The binding passed at a commit where the maintained gate also passed.
 
-Otherwise the case is `NOT_RUN`. If an installed subset of the case passed, the case may record that result in a separate `subset_result` object with these fields:
+Otherwise the case is `NOT_RUN`. If a subset of the case passed, whether through installed, native or conformance steps, the case may record that result in a separate `subset_result` object with these fields:
 
 - `status`: always `PASS`.
 - `cut`: the commit at which the subset passed.

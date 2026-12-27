@@ -18,10 +18,12 @@ for adopted exits.
 
 Acceptance status uses strict PASS, defined in the
 [contract overview](contracts/work-items-and-acceptance.md#meaning-of-pass-and-of-a-subset-result).
-Each case's status, and any separate `subset_result` with its unmet clauses, is
-recorded in [contracts/acceptance.json](contracts/acceptance.json);
-`python3 -B tools/project.py check-contracts` prints the current counts. This page
-does not restate them. The open work includes:
+Each case's status is recorded in [contracts/acceptance.json](contracts/acceptance.json).
+A case whose narrower binding passed stays `NOT_RUN` and records that result
+separately as `subset_result`, which lists its unmet clauses.
+`python3 -B tools/project.py check-contracts` derives the current counts
+(`status_counts`, where `NOT_RUN_WITH_SUBSET_PASS` is a `NOT_RUN` case with a
+subset result). This page does not restate them. The open work includes:
 
 - independent-host and shared PostgreSQL operation;
 - replacing native, sidecar and source-built binding steps with installed product
