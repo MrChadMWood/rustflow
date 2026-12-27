@@ -85,14 +85,14 @@ class Minio:
 
     def __exit__(self, *_):
         if self.cid:
-            subprocess.run([*self.docker, "rm", "-fv", self.cid], capture_output=True, timeout=60)
+            subprocess.run([*self.docker, "rm", "-fv", self.cid], capture_output=True)
 
     def stop(self):
         subprocess.run([*self.docker, "stop", "-t", "1", self.cid], check=True,
                        capture_output=True, timeout=60)
 
     def start(self):
-        subprocess.run([*self.docker, "start", self.cid], check=True, capture_output=True, timeout=60)
+        subprocess.run([*self.docker, "start", self.cid], check=True, capture_output=True)
         port = subprocess.run([*self.docker, "port", self.cid, "9000/tcp"], check=True,
                               capture_output=True, text=True, timeout=15).stdout.split()[0]
         self.endpoint = f"http://{port}"

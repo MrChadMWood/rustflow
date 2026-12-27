@@ -213,6 +213,14 @@ slow host can outlast. A timeout remains only where it is the subject (a
 product timeout argument, a refused connection, a rendezvous whose expiry is
 the serialization being detected) or as a cleanup grace that kills, never as
 a failure.
+The installed journeys' disposable PostgreSQL and MinIO fixtures follow the
+same rule: their `docker` start, readiness, `psql`/`pg_dump` administration,
+log and removal commands wait for completion, and a dead container ends them
+with an error. A test that must hold a task at a process boundary observes
+the boundary in the kernel instead of racing it: `test_parallel_workflow`
+freezes a task gate while it waits for its release frame, and the sealed-JSON
+handoff race releases its SQLite write gate once both handoffs wait in the
+busy handler for the claim's write lock.
 
 Installed journeys (`tests/installed`) have no wall-clock deadline on a wait
 for a state that a process must reach, such as a barrier marker, a lock

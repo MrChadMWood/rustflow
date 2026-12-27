@@ -57,7 +57,7 @@ def ready_scans(pg):
     # Observe the ordinary authoritative SQL at the disposable server. This
     # distinguishes actual worker paging from the old one-read-per-plan path.
     logs = subprocess.run(
-        [*pg.docker, "logs", pg.name], capture_output=True, text=True, timeout=10, check=True,
+        [*pg.docker, "logs", pg.name], capture_output=True, text=True, check=True,
     ).stderr
     return [
         (task, int(limit))

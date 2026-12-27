@@ -175,8 +175,11 @@ impl S3VersionReader for Minio {
 fn intent(n: u64) -> String {
     format!("command:r128:{n:032x}")
 }
+/// The per-turn source deadline of turns whose oracle is not that deadline.
+/// It lies beyond any test process, so host load cannot expire it; the
+/// deadline-subject turn passes an already-elapsed `Instant::now()`.
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(2)
+    Instant::now() + Duration::from_secs(24 * 60 * 60)
 }
 
 fn add_catalog_at(
@@ -203,21 +206,7 @@ fn sealed_exact_version_uses_observation_journal() {
         std::env::var_os("RUSTFLOW_OBSERVATION_TEST_ROOT").expect("fresh private directory"),
     );
     let workspace_path = root.join("workspace");
-    let mut p = serde_json::from_slice::<serde_json::Value>(include_bytes!(
-        "../../../profiles/candidates/prepared-python-linux-dx008.json"
-    ))
-    .unwrap();
-    let limits = flow_model::Limits {
-        bytes: 32768,
-        depth: 16,
-        nodes: 1024,
-        integer_digits: 20,
-    };
-    p["limits"]["observation_invocation_work"] = json!("50000");
-    p["limits"]["parser_work"] = json!("8000000");
-    p.as_object_mut().unwrap().remove("profile_id");
-    p["profile_id"] = json!(identity::content_id("profile", &p, limits).unwrap());
-    let p = profile::parse(&identity::canonical(&p, limits).unwrap(), true).unwrap();
+    let p = private_profile();
     let initialized =
         Initializer::prepare_indexed_observation_development(&workspace_path, &intent(1), &p)
             .unwrap()
@@ -398,21 +387,7 @@ impl S3VersionReader for Versions {
 fn sealed_invalid_content_is_retained_poison_and_does_not_block_the_catalog() {
     let root = tempfile_root();
     let workspace_path = root.join("workspace");
-    let mut p = serde_json::from_slice::<serde_json::Value>(include_bytes!(
-        "../../../profiles/candidates/prepared-python-linux-dx008.json"
-    ))
-    .unwrap();
-    let limits = flow_model::Limits {
-        bytes: 32768,
-        depth: 16,
-        nodes: 1024,
-        integer_digits: 20,
-    };
-    p["limits"]["observation_invocation_work"] = json!("50000");
-    p["limits"]["parser_work"] = json!("8000000");
-    p.as_object_mut().unwrap().remove("profile_id");
-    p["profile_id"] = json!(identity::content_id("profile", &p, limits).unwrap());
-    let p = profile::parse(&identity::canonical(&p, limits).unwrap(), true).unwrap();
+    let p = private_profile();
     let initialized =
         Initializer::prepare_indexed_observation_development(&workspace_path, &intent(1), &p)
             .unwrap()
@@ -631,6 +606,15 @@ fn private_profile() -> profile::OperationalProfile {
     };
     p["limits"]["observation_invocation_work"] = json!("50000");
     p["limits"]["parser_work"] = json!("8000000");
+    // These fixtures prove poison retention, fairness, replay and projection,
+    // not elapsed time. The Store reader and owner run on the real clock in
+    // this integration test, so the candidate's 1024 ms reader lifetime and
+    // 10 s owner deadline could expire on a loaded host before the oracle
+    // (`ARTIFACT_DEADLINE`). Only those wall-clock lifetimes are raised, to
+    // the same finite values as the flow-store fixture profiles; every work,
+    // byte and parser limit is unchanged and the identity is recomputed.
+    p["limits"]["reader_lifetime_ms"] = json!("300000");
+    p["limits"]["invocation_deadline_ms"] = json!("900000");
     p.as_object_mut().unwrap().remove("profile_id");
     p["profile_id"] = json!(identity::content_id("profile", &p, limits).unwrap());
     profile::parse(&identity::canonical(&p, limits).unwrap(), true).unwrap()

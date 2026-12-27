@@ -11,6 +11,7 @@ import unittest
 from store_fixtures import database
 from trusted_builder_fixture import TrustedBuilderFixture, write_builder_observations
 from process_waits import accept_while_alive, wait_for_pidfds
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT/'profiles/candidates/builder-linux.json'
@@ -707,6 +708,9 @@ with DAG('chain') as workflow:
         self.assertIn('CORRUPT_STORE',self.task_context(consumer,'run-task').stderr)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_scalar_data_is_rechecked_after_handshake_before_consumer_permission(self):
         _,consumer,parent,_=self.committed_scalar_chain();self.import_marker.unlink()
         process,_=self.runtime_task_pause(consumer,'before-task-execute')
@@ -715,6 +719,9 @@ with DAG('chain') as workflow:
         _,error=process.communicate(input='release\n');self.assertIn('CORRUPT_STORE',error)
         self.assertFalse(self.import_marker.exists());self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_scalar_data_uncommitted_producer_proposal_cannot_release_consumer(self):
         producer,construction=self.scalar_chain_setup();process,_=self.runtime_task_pause(producer,'before-task-completion')
         process.kill();process.communicate()
@@ -765,6 +772,9 @@ with DAG('chain') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_scalar_owner_death_before_commit_creates_no_result_or_completion(self):
         command=self.scalar_runtime_setup();process,_=self.runtime_task_pause(command,'before-task-completion')
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
@@ -774,6 +784,9 @@ with DAG('chain') as workflow:
         self.assertIn('UNFINISHED_ADMISSION',self.task_context(command,'run-task').stderr)
         self.assertEqual(self.task_marker.read_text(),'run\n')
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_scalar_lost_ack_replays_exact_output_without_source_or_interpreter(self):
         command=self.scalar_runtime_setup();process,_=self.runtime_task_pause(command,'after-task-completion')
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
@@ -784,6 +797,9 @@ with DAG('chain') as workflow:
             self.assertEqual(json.loads(replay.stdout)['receipt'],original)
         self.assertEqual(original['required_outputs'],'COMPLETE');self.assertEqual(self.task_marker.read_text(),'run\n')
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_scalar_wal_write_denial_rolls_back_result_output_and_completion(self):
         import resource,signal
         command=self.scalar_runtime_setup();old=signal.signal(signal.SIGXFSZ,signal.SIG_IGN)
@@ -798,6 +814,9 @@ with DAG('chain') as workflow:
             self.assertEqual(connection.execute('SELECT state FROM runtime_admissions').fetchone()[0],'ADMITTED')
         self.observations.append({'case':self.id(),'scalar_wal_limit':limit,'rollback_error':error})
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_scalar_stale_owner_cannot_commit_output(self):
         command=self.scalar_runtime_setup();process,_=self.runtime_task_pause(command,'before-task-completion')
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute('UPDATE workspace_header SET generation=generation+1')
@@ -865,6 +884,9 @@ with DAG('chain') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0],0)
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_decorated_worker_import_and_body_wait_for_typed_permission(self):
         command,_=self.decorated_runtime_setup();process,_=self.runtime_task_pause(command,'before-task-execute')
         self.assertFalse(self.import_marker.exists());self.assertFalse(self.task_marker.exists())
@@ -875,6 +897,9 @@ with DAG('chain') as workflow:
         self.assertEqual(json.loads(self.task_marker.read_text())['value'],{'literal':'${not.a.reference}','none':None,'count':7})
         self.assertEqual(self.import_marker.read_text(),'imported\n')
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_decorated_worker_owner_death_before_permission_never_imports_source(self):
         command,_=self.decorated_runtime_setup();process,ready=self.runtime_task_pause(command,'before-task-execute')
         pid=ready['process']['pid'];children=Path(f'/proc/{pid}/task/{pid}/children').read_text().split();self.assertEqual(len(children),1)
@@ -916,6 +941,9 @@ with DAG('chain') as workflow:
         self.assertEqual(json.loads(result.stdout)['execution_observed'],'FAILED')
         self.assertTrue(self.import_marker.exists());self.assertFalse(self.task_marker.exists())
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_decorated_worker_rechecks_sdk_environment_before_typed_permission(self):
         import hashlib
         command,receipt=self.decorated_runtime_setup();process,_=self.runtime_task_pause(command,'before-task-execute')
@@ -928,6 +956,9 @@ with DAG('chain') as workflow:
         _,error=process.communicate(input='release\n');self.assertNotEqual(process.returncode,0)
         self.assertIn('CORRUPT_STORE',error);self.assertFalse(self.import_marker.exists());self.assertFalse(self.task_marker.exists())
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_admitted_task_runs_only_after_typed_execution_permission(self):
         command=self.runtime_task_setup()
         process,ready=self.runtime_task_pause(command,'before-task-execute')
@@ -955,6 +986,9 @@ with DAG('chain') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='TASK_EXECUTION_PERMITTED'").fetchone()[0],0)
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_owner_death_before_task_frame_stops_python_without_import(self):
         command=self.runtime_task_setup()
         process,ready=self.runtime_task_pause(command,'before-task-execute')
@@ -1075,6 +1109,9 @@ with DAG('chain') as workflow:
         self.assertEqual(result['execution_observed'],'SUCCEEDED')
         self.assertEqual(bytes.fromhex(result['process_result']['log_hex']),b'x'*50000)
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_corrupt_segment_registration_fact_blocks_held_task_permit(self):
         command=self.runtime_task_setup()
         process,_=self.runtime_task_pause(command,'before-task-execute')
@@ -1091,6 +1128,9 @@ with DAG('chain') as workflow:
         self.assertEqual(json.loads(result.stdout)['execution_observed'],'FAILED')
         self.assertFalse(self.task_marker.exists())
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_terminal_task_lost_ack_replays_without_interpreter_or_reexecution(self):
         source=self.builder_source().replace('.write_text("task body")','.open("a").write("effect\\n")')
         command=self.runtime_task_setup(source)
@@ -1113,6 +1153,9 @@ with DAG('chain') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='TASK_COMPLETED'").fetchone()[0],1)
         self.observations.append({'case':self.id(),'event':'terminal_task_replayed','receipt':original,'effects':1})
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_owner_death_after_local_quiescence_before_task_commit_keeps_reservation(self):
         command=self.runtime_task_setup()
         process,ready=self.runtime_task_pause(command,'before-task-completion')
@@ -1147,6 +1190,9 @@ with DAG('chain') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='TASK_COMPLETED'").fetchone()[0],1)
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_forged_terminal_reservation_label_cannot_free_uncommitted_task(self):
         command=self.runtime_task_setup()
         process,_=self.runtime_task_pause(command,'before-task-completion')
@@ -1192,11 +1238,14 @@ with DAG('chain') as workflow:
         self.assertFalse(self.import_marker.exists())
         self.observations.append({'case':self.id(),'event':'passive_native_task_outcome','receipt':receipt,'metadata_before_after':list(before)})
 
+    # Pause-boundary oracle (owner death, permission, replay), not elapsed
+    # time: binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_old_snapshot_cannot_see_later_task_completion(self):
         command=self.runtime_task_setup()
         worker,_=self.runtime_task_pause(command,'before-task-completion')
         query=self.root/'held-outcome.json'; query.write_text(json.dumps({'command':command,'interpreter':'/missing'}))
-        reader=subprocess.Popen([str(self.task_driver),'hold-task-completion',str(self.workspace),str(PROFILE),str(query)],
+        reader=subprocess.Popen([str(self.task_driver),'hold-task-completion',str(self.workspace),str(self.profile),str(query)],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if reader.poll() is None: reader.kill()

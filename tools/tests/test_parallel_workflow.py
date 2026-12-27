@@ -17,6 +17,10 @@ from test_environment_store import content_id
 from store_fixtures import database
 from wall_clock_profile import is_wall_clock_incidental, raise_wall_clock_limits, wall_clock_incidental
 
+# The kernel wait channel of a read on an empty Unix stream socket: a task
+# gate blocked there has sent its pid and awaits its release frame.
+RELEASE_WAIT = 'unix_stream_data_wait'
+
 
 # Capacity, reservation, ordering and cleanup oracles, not elapsed time: each
 # derived profile raises only the candidate's wall-clock lifetimes
@@ -667,9 +671,16 @@ with DAG('startup-stop') as workflow:
         first_launcher = next(line.split()[1] for line in Path(f'/proc/{first_gate}/status').read_text().splitlines()
                               if line.startswith('PPid:'))
         first_launchers = {first_launcher}
-        pid = None
+        # Freeze the second task's gate while it waits for its release. The
+        # gate first sends the engine its pid, then blocks reading the release
+        # frame, and forks the task interpreter only after that frame. A gate
+        # frozen there, with no child, holds the sibling before its interpreter
+        # exists whatever the host load; the engine's release, acknowledgement
+        # and connection waits then observe the fatal stop and report the
+        # sibling's startup cleanup. Only when the release reached the gate
+        # before it was frozen is its interpreter frozen too.
         gate_pid = None
-        while pid is None:
+        while gate_pid is None:
             if process.poll() is not None:
                 output, error = process.communicate()
                 self.fail(str(process.returncode) + output + error)
@@ -682,27 +693,50 @@ with DAG('startup-stop') as workflow:
                 if descendants:
                     self.assertEqual(len(descendants), 1)
                     gate_pid = int(descendants[0])
-                    try:
-                        targets = Path(f"/proc/{gate_pid}/task/{gate_pid}/children").read_text().split()
-                    except FileNotFoundError:
-                        continue
-                    if targets:
-                        self.assertEqual(len(targets), 1)
-                        pid = int(targets[0])
-                        break
-            if pid is None:
+                    break
+            if gate_pid is None:
                 time.sleep(0.001)
-        identity = os.pidfd_open(pid)
-        self.addCleanup(os.close, identity)
+        frozen = []
 
         def stop_owned():
-            try:
-                signal.pidfd_send_signal(identity, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            for handle in frozen:
+                try:
+                    signal.pidfd_send_signal(handle, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                finally:
+                    os.close(handle)
 
         self.addCleanup(stop_owned)
-        signal.pidfd_send_signal(identity, signal.SIGSTOP)
+
+        def freeze(pid):
+            handle = os.pidfd_open(pid)
+            frozen.append(handle)
+            signal.pidfd_send_signal(handle, signal.SIGSTOP)
+            # Group stop is asynchronous: wait until every thread is stopped.
+            while True:
+                states = []
+                for task in Path(f"/proc/{pid}/task").glob("*"):
+                    stat = (task / "stat").read_text()
+                    states.append(stat[stat.rfind(")") + 2])
+                self.assertTrue(states and all(state not in "ZX" for state in states), states)
+                if all(state in "tT" for state in states):
+                    return
+                time.sleep(0.001)
+
+        gate_children = Path(f"/proc/{gate_pid}/task/{gate_pid}/children")
+        while (Path(f"/proc/{gate_pid}/wchan").read_text() != RELEASE_WAIT
+               and not gate_children.read_text().split()):
+            if process.poll() is not None:
+                output, error = process.communicate()
+                self.fail(str(process.returncode) + output + error)
+            time.sleep(0.001)
+        freeze(gate_pid)
+        targets = gate_children.read_text().split()
+        self.assertLessEqual(len(targets), 1)
+        if targets:
+            freeze(int(targets[0]))
+        self.observations.append(dict(case=self.id(), frozen="interpreter" if targets else "gate"))
         self.assertFalse(
             forbidden.exists(), "startup stimulus missed pre-execution boundary"
         )

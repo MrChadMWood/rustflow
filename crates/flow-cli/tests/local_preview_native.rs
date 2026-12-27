@@ -463,9 +463,11 @@ task = json.load(sys.stdin)["task"]
 with open(task + ".executed", "x"):
     pass
 if task == "active":
-    until = time.monotonic() + 15
+    # Wait for the test's release, not for a wall-clock bound a loaded host
+    # can spend; a body orphaned by a failed test exits with its parent.
+    parent = os.getppid()
     while not os.path.exists("active.release"):
-        assert time.monotonic() < until
+        assert os.getppid() == parent
         time.sleep(0.01)
     with open("active.returned", "x"):
         pass
@@ -483,10 +485,9 @@ print('{"version":1,"status":"succeeded","value":false}')
         {"name": "independent", "inputs": {}},
     ]});
     let mut runner = fixture.start("run", "1", &serde_json::to_vec(&plan).unwrap());
-    let stop = Instant::now() + Duration::from_secs(5);
+    // The wait ends on the body's marker or the runner's exit, not on time.
     while !fixture.0.join("active.executed").exists() {
         assert!(runner.try_wait().unwrap().is_none());
-        assert!(Instant::now() < stop);
         thread::sleep(Duration::from_millis(10));
     }
     // The single slot is still inside the first body. The cancelled queued
@@ -1074,9 +1075,8 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         checks: Vec::new(),
         evaluation: None,
     };
-    let stop = Instant::now() + Duration::from_secs(2);
+    // The 10 ms lease expires on real time; wait for it, without a budget.
     while engine.expired(1).unwrap().is_empty() {
-        assert!(Instant::now() < stop);
         thread::sleep(Duration::from_millis(5));
     }
 
@@ -1215,9 +1215,8 @@ fn inspect_reports_expired_hold_without_recovering_or_dispatching() {
     store.submit(&invocation).unwrap();
     let worker = store.register_worker("test-worker").unwrap();
     assert!(store.claim(&invocation.id, &worker, 10).unwrap().is_some());
-    let stop = Instant::now() + Duration::from_secs(2);
+    // The 10 ms lease expires on real time; wait for it, without a budget.
     while store.expired(1).unwrap().is_empty() {
-        assert!(Instant::now() < stop);
         thread::sleep(Duration::from_millis(5));
     }
     fs::remove_file(fixture.0.join("fixture-python")).unwrap();
