@@ -25,11 +25,14 @@ options:
 Show every setting and task value with its origin and source.
 
 ```text
-usage: rflow project show [-h] [--target T] [--project DIR] [--json]
+usage: rflow project show [-h] [--target T] [--next N] [--project DIR]
+                          [--json]
 
 options:
   -h, --help     show this help message and exit
   --target T     the target to select instead of default-target
+  --next N       list each schedule's next N ticks in UTC and its timezone
+                 (default 3, at most 100)
   --project DIR  project directory (default: the nearest directory with
                  rflow_project.yml)
   --json         print the document as JSON

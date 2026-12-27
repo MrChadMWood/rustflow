@@ -45,6 +45,7 @@ PUBLIC_PAGES = {
     "Run workers on a shared deployment": "runbooks/shared-deployments.md",
     "Lay out a project": "runbooks/projects.md",
     "Keep and remove old runs, values and artifacts": "runbooks/retention.md",
+    "Run flows on a schedule": "runbooks/schedules.md",
     "Project file": "formats/project-file.md",
     "Project plan file": "formats/project-plan.md",
     "Glossary": "reference/glossary.md",
@@ -98,6 +99,7 @@ NAV_SECTIONS = {
         "runbooks/shared-deployments.md",
         "runbooks/projects.md",
         "runbooks/retention.md",
+        "runbooks/schedules.md",
     ],
     "Reference": [
         GENERATED,

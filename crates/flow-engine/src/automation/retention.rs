@@ -244,11 +244,15 @@ impl Readers {
 /// A kind's own request guard. Extension point: a kind that needs more
 /// than the guards every kind has adds its arm here; returning `None`
 /// keeps nothing extra.
-pub fn kind_keeps(row: &AutomationRow, _request: &AutomationRequestRow) -> Option<Keep> {
+pub fn kind_keeps(row: &AutomationRow, request: &AutomationRequestRow) -> Option<Keep> {
     match row.kind {
         // A live backfill's request rows are its admitted membership and
         // coverage (design 2.7); they go only once the backfill ended.
         AutomationKind::Backfill if !row.state.ended() => Some(Keep::LiveBackfill),
+        // An operator skip of a tick still ahead is what stops it running.
+        AutomationKind::Schedule if super::schedule::skip_ahead(row, request) => {
+            Some(Keep::KindRule)
+        }
         AutomationKind::Backfill
         | AutomationKind::Schedule
         | AutomationKind::Sensor

@@ -77,6 +77,9 @@ class Parsing(unittest.TestCase):
             "flow: orders\n    cron: '@daily'": "AUTOMATION_CRON",
             "flow: orders\n    cron: '*/0 * * * *'": "minute step",
             "flow: orders\n    cron: '0 2 * * MON'": "day-of-week field",
+            # Past the SDK pre-check; the engine's parser refuses it.
+            "flow: orders\n    cron: '0 0 30 2 *'": "AUTOMATION_CRON: .*never match a date",
+            "flow: orders\n    cron: '5-1 * * * *'": "AUTOMATION_CRON: the minute field",
             "flow: orders": "exactly one of cron and every",
             "flow: orders\n    cron: '0 2 * * *'\n    every: 1h": "exactly one",
             "cron: '0 2 * * *'": "needs flow",
@@ -131,17 +134,22 @@ class SqliteSchedules(unittest.TestCase):
         self.out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "stdout"
 
     def cli(self, *args):
+        """Exit code, stdout and stderr, the native child's own included."""
         err = io.StringIO()
-        with (self.out.open("w+") as out, patch("sys.stdout", out),
+        native = self.out.with_name("stderr")
+        with (self.out.open("w+") as out, native.open("w+") as child, patch("sys.stdout", out),
               contextlib.redirect_stderr(err)):
-            saved = os.dup(1)
+            saved = os.dup(1), os.dup(2)
             os.dup2(out.fileno(), 1)
+            os.dup2(child.fileno(), 2)
             try:
                 code = _local_cli.main(list(args))
             finally:
-                os.dup2(saved, 1)
-                os.close(saved)
-        return code, self.out.read_text(), err.getvalue()
+                os.dup2(saved[0], 1)
+                os.dup2(saved[1], 2)
+                os.close(saved[0])
+                os.close(saved[1])
+        return code, self.out.read_text(), err.getvalue() + native.read_text()
 
     def test_plan_apply_list_show_and_run_refusal(self):
         body = ("schedules:\n  nightly:\n    flow: orders\n    cron: '0 2 * * *'\n"
@@ -166,8 +174,9 @@ class SqliteSchedules(unittest.TestCase):
         shown = json.loads(text)
         self.assertEqual(shown["schedule"]["managed_by"], "project:team")
         self.assertEqual(shown["requests"], [])
-        # The native child reports SCHEDULE_NOT_FOUND on its own stderr.
-        self.assertEqual(self.cli("schedules", "show", "absent", *where)[0], 2)
+        code, _, err = self.cli("schedules", "show", "absent", *where)
+        self.assertEqual(code, 2)
+        self.assertIn("SCHEDULE_NOT_FOUND", err)
 
         # A changed schedule is an unapplied project; --apply applies it.
         config.write_text(config.read_text().replace("'0 2 * * *'", "'0 3 * * *'"))
@@ -238,6 +247,82 @@ def a():
         code, text, err = self.cli("recovery", "list", *where)
         self.assertEqual(code, 0, err)
         self.assertIn("r1", text)
+
+    def test_operations_drift_next_ticks_and_a_missing_deployment(self):
+        body = ("schedules:\n  nightly:\n    flow: orders\n    cron: '30 2 * * *'\n"
+                "    timezone: UTC\n    paused: false\n")
+        project = _project_dir(self, body)
+        where = ("--target", "lite", "--project", str(project))
+        # Without --target, --backend or --profile: a checked error, not usage.
+        for command in (("schedules", "list"), ("retention", "explain")):
+            with self.subTest(command=command):
+                code, _, err = self.cli(*command)
+                self.assertEqual(code, 2)
+                self.assertIn("DEPLOYMENT_REQUIRED", err)
+        code, text, err = self.cli("project", "show", "--project", str(project), "--next", "2")
+        self.assertEqual(code, 0, err)
+        self.assertIn("next ticks (UTC, then the schedule's timezone):", text)
+        code, text, err = self.cli("project", "show", "--project", str(project), "--json")
+        ticks = json.loads(text)["next_ticks"]["nightly"]["ticks"]
+        self.assertEqual(len(ticks), 3)
+        self.assertTrue(all(t["at"].endswith("T02:30:00Z") and t["rule"] == "exact"
+                            for t in ticks))
+        self.assertEqual(self.cli("deploy", "init", *where)[0], 0)
+        plan = project / "plan.json"
+        self.assertEqual(self.cli("project", "plan", *where, "--out", str(plan))[0], 0)
+        self.assertEqual(self.cli("project", "apply", str(plan), *where)[0], 0)
+
+        code, text, err = self.cli("schedules", "pause", "nightly", *where)
+        self.assertEqual(code, 0, err)
+        paused = json.loads(text)
+        self.assertEqual((paused["changed"], paused["schedule"]["state"],
+                          paused["schedule"]["due_at_ms"]), (True, "paused", None))
+        self.assertFalse(json.loads(self.cli("schedules", "pause", "nightly", *where)[1])
+                         ["changed"])
+        # The project sets paused: false, so the pause is drift; run --target
+        # still runs, and apply restores the project's state.
+        code, text, err = self.cli("project", "plan", *where, "--out", str(plan))
+        self.assertEqual(code, 0, err)
+        self.assertIn("drifted schedule nightly (an operator left it paused; the project "
+                      "sets active)", text + err)
+        code, _, err = self.cli("run", *where, "orders")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.cli("project", "apply", str(plan), *where)[0], 0)
+        code, text, _ = self.cli("schedules", "show", "nightly", *where, "--next", "3")
+        shown = json.loads(text)
+        self.assertEqual(shown["schedule"]["state"], "active")
+        first = shown["next_ticks"][0]
+        self.assertEqual(len(shown["next_ticks"]), 3)
+
+        # Skip the next tick: marked among the next ticks; again replays.
+        skip = ("schedules", "skip", "nightly", *where, "--at", first["at"], "--reason", "freeze")
+        code, text, err = self.cli(*skip)
+        self.assertEqual(code, 0, err)
+        skipped = json.loads(text)
+        self.assertEqual((skipped["replayed"], skipped["request"]["state"],
+                          skipped["request"]["reason"],
+                          skipped["request"]["context"]["skip"]["reason"]),
+                         (False, "skipped", "operator", "freeze"))
+        self.assertTrue(json.loads(self.cli(*skip)[1])["replayed"])
+        code, text, _ = self.cli("schedules", "show", "nightly", *where, "--next", "2")
+        shown = json.loads(text)
+        self.assertEqual(shown["next_ticks"][0].get("skipped"), "operator")
+        self.assertEqual([r["key"] for r in shown["skipped_ahead"]], [first["key"]])
+        refusals = [
+            (("--at", first["at"].replace(":30:", ":31:"), "--reason", "x"),
+             "SCHEDULE_NOT_A_TICK"),
+            (("--at", "tomorrow", "--reason", "x"), "SCHEDULE_NOT_A_TICK"),
+            (("--at", first["at"]), "SCHEDULE_SKIP"),
+            (("--reason", "x"), "SCHEDULE_SKIP"),
+        ]
+        for extra, message in refusals:
+            with self.subTest(extra=extra):
+                code, _, err = self.cli("schedules", "skip", "nightly", *where, *extra)
+                self.assertEqual(code, 2)
+                self.assertIn(message, err)
+        code, _, err = self.cli("schedules", "resume", "absent", *where)
+        self.assertEqual(code, 2)
+        self.assertIn("SCHEDULE_NOT_FOUND", err)
 
 
 if __name__ == "__main__":

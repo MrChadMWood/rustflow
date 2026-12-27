@@ -88,7 +88,7 @@ The `rflow` command is installed with the `rflow` package. Each command page sho
 | Command | Summary |
 | --- | --- |
 | [`rflow lineage`](lineage.md) | emit OpenLineage events durably to a directory or S3 prefix |
-| [`rflow schedules`](deploy.md) | list or show the schedules a project applied |
+| [`rflow schedules`](deploy.md) | list, show, pause, resume or skip the schedules a project applied |
 | [`rflow triggers`](deploy.md) | list, show, pause or resume the triggers a project applied |
 | [`rflow backfills`](deploy.md) | create, list, show, pause, resume, cancel or repair backfill campaigns |
 | [`rflow sensors`](deploy.md) | list, show, pause, resume, reset or dry-run the sensors a project applied |

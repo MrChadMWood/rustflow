@@ -44,8 +44,9 @@ use std::collections::BTreeMap;
 
 mod automation;
 pub use automation::{
-    AUTOMATION_CONFLICT, AUTOMATION_PROTECTED, AUTOMATION_TARGET_MISSING, AUTOMATION_TIMEZONE,
-    CalendarSource, DesiredAutomation, pin_calendar, start_ms,
+    AUTOMATION_CONFLICT, AUTOMATION_CRON, AUTOMATION_PROTECTED, AUTOMATION_START,
+    AUTOMATION_TARGET_MISSING, AUTOMATION_TIMEZONE, CalendarSource, DesiredAutomation, checked,
+    pin_calendar, preview, start_ms,
 };
 
 /// The plan document schema.
@@ -1170,18 +1171,33 @@ impl<S: Store> Engine<S> {
     }
 
     /// One automation with up to `limit` of its requests after key `after`
-    /// and its latest `limit` evaluations, from one read (`rflow schedules
-    /// show`); `None` when there is none of that name.
+    /// and its latest `limit` evaluations, from one read; `None` when there
+    /// is none of that name. [`Self::show_schedule`] adds next ticks.
     pub fn show_automation(
         &mut self,
         name: &str,
         after: Option<&str>,
         limit: u32,
     ) -> Result<Option<AutomationView>> {
+        self.show_schedule(name, after, limit, 0)
+    }
+
+    /// [`Self::show_automation`] (`rflow schedules show`); for a schedule
+    /// also the requests its latest evaluations decided, newest first, the
+    /// rows recorded ahead of the cursor (operator skips), and its next
+    /// `next` ticks after the later of now and its cursor.
+    pub fn show_schedule(
+        &mut self,
+        name: &str,
+        after: Option<&str>,
+        limit: u32,
+        next: u32,
+    ) -> Result<Option<AutomationView>> {
         require(
             valid_key(name)
                 && after.is_none_or(valid_key)
-                && (1..=MAX_DISCOVERY_PAGE).contains(&limit),
+                && (1..=MAX_DISCOVERY_PAGE).contains(&limit)
+                && next <= crate::automation::schedule::MAX_NEXT_TICKS,
         )?;
         let mut tx = self.store.begin(Intent::Read)?;
         let Some(row) = tx.load_automation(name)? else {
@@ -1192,11 +1208,54 @@ impl<S: Store> Engine<S> {
         let evaluations =
             tx.load_evaluations(name, Some(row.evaluation - i64::from(limit)), limit)?;
         let (_, now_ms) = tx.load_deployment()?;
+        let mut recent: Vec<AutomationRequestRow> = Vec::new();
+        let mut ahead = Vec::new();
+        let mut upcoming = Ok(Vec::new());
+        if row.kind == AutomationKind::Schedule {
+            // The keys each evaluation decided or found recorded (an
+            // operator skip), newest evaluation first.
+            'evaluations: for evaluation in evaluations.iter().rev() {
+                let explanation: Json =
+                    serde_json::from_str(&evaluation.explanation).unwrap_or(Json::Null);
+                let skipped = explanation["skipped"].as_array().into_iter().flatten();
+                let listed = |field: &str| explanation[field].as_array().into_iter().flatten();
+                let mut keys: Vec<&str> = listed("requested")
+                    .chain(listed("recorded"))
+                    .chain(skipped.map(|entry| &entry["key"]))
+                    .filter_map(Json::as_str)
+                    .collect();
+                keys.sort_unstable_by(|a, b| b.cmp(a));
+                for key in keys {
+                    if recent.len() == limit as usize {
+                        break 'evaluations;
+                    }
+                    if valid_key(key)
+                        && !recent.iter().any(|request| request.key == key)
+                        && let Some(request) = tx.load_request(name, key)?
+                    {
+                        recent.push(request);
+                    }
+                }
+            }
+            let cursor_ms = row
+                .cursor
+                .as_deref()
+                .and_then(|cursor| cursor.parse::<i64>().ok())
+                .unwrap_or(row.changed_at_ms);
+            // A tick at exactly now is still to come.
+            let from_ms = cursor_ms.max(now_ms - 1);
+            let from = flow_core::tick::key(cursor_ms.div_euclid(1000));
+            ahead = tx.load_requests(name, Some(&from), limit)?;
+            upcoming = crate::automation::schedule::upcoming(&row, from_ms, next);
+        }
         Ok(Some(AutomationView {
             row,
             requests,
             open_requests: open,
             evaluations,
+            recent,
+            ahead,
+            upcoming,
             now_ms,
         }))
     }
@@ -1318,6 +1377,14 @@ pub struct AutomationView {
     pub open_requests: usize,
     /// Its latest evaluations, by number.
     pub evaluations: Vec<AutomationEvaluationRow>,
+    /// A schedule's requests its latest evaluations decided, newest first.
+    pub recent: Vec<AutomationRequestRow>,
+    /// A schedule's requests recorded after its cursor: ticks an operator
+    /// skipped ahead of time.
+    pub ahead: Vec<AutomationRequestRow>,
+    /// A schedule's next ticks after the later of now and its cursor, or
+    /// why they cannot be computed.
+    pub upcoming: std::result::Result<Vec<flow_core::tick::Tick>, String>,
     /// The database time of the read.
     pub now_ms: i64,
 }

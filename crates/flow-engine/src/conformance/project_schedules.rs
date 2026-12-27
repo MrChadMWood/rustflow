@@ -337,7 +337,8 @@ fn update_and_pause<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(row(&mut e, "nightly").state, AutomationState::Paused);
     // An unmanaged paused schedule is no pending change.
     assert_eq!(e.plan_project(&unset).unwrap().changes, 0);
-    // `paused: false` resumes; a managed state that differs is an update.
+    // `paused: false` resumes; a managed state an operator changed is drift
+    // (AU-04 operations).
     let resumed = base(vec![
         value("cron", json!("30 4 * * 1-5")),
         value("paused", json!(false)),
@@ -361,7 +362,7 @@ fn update_and_pause<B: Backend>(h: &mut Harness<B>) {
     .unwrap();
     assert!(matches!(tx.commit().unwrap(), CommitOutcome::Committed));
     let planned = document(&e.plan_project(&resumed).unwrap().document);
-    assert_eq!(action(&planned, "schedule", "nightly")["action"], "update");
+    assert_eq!(action(&planned, "schedule", "nightly")["action"], "drifted");
 }
 
 fn retire_and_reactivate<B: Backend>(h: &mut Harness<B>) {

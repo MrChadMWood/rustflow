@@ -54,7 +54,11 @@ usage:
   rflow schedules list (--backend NAME | --profile FILE | --target T)
                       [--after NAME] [--limit N]
   rflow schedules show NAME (--backend NAME | --profile FILE | --target T)
-                      [--after KEY] [--limit N]
+                      [--after KEY] [--limit N] [--next N]
+  rflow schedules pause NAME (--backend NAME | --profile FILE | --target T)
+  rflow schedules resume NAME (--backend NAME | --profile FILE | --target T)
+  rflow schedules skip NAME --at INSTANT --reason TEXT
+                      (--backend NAME | --profile FILE | --target T)
   rflow triggers list (--backend NAME | --profile FILE | --target T)
                      [--after NAME] [--limit N]
   rflow triggers show NAME (--backend NAME | --profile FILE | --target T)
@@ -112,7 +116,13 @@ commands:
                         never retires a removed schedule), start a new run
                         of FLOW, then run one worker that works on every
                         unfinished run, does due maintenance and exits once
-                        nothing it may do is left
+                        nothing it may do is left; the worker also
+                        evaluates the target's due schedules and runs the
+                        ticks they request (unless --role leaves out
+                        automation), so a scheduled job that runs
+                        `rflow run --target T` every few minutes is the
+                        schedules' only evaluator; without FLOW it starts
+                        no run of its own
   workers list          list worker incarnations and their drain state
   workers drain         stop one worker from claiming new tasks
   workers inspect       show one worker's capability, policy and domains;
@@ -149,8 +159,20 @@ commands:
   schedules list        list the schedules an applied project declared:
                         state, target flow, cursor, next due time and last
                         result (JSON)
-  schedules show        one schedule: its pinned definition, a page of its
-                        requests by tick key and its latest evaluations
+  schedules show        one schedule: its pinned definition, its next ticks
+                        (--next N, default 5) in UTC and its timezone
+                        with gap and fold marks, its recent requests and
+                        evaluations, and a page of its requests by tick key
+  schedules pause       stop evaluating schedule NAME; its pending requests
+                        still run (a project that sets paused shows the
+                        difference as drifted, and its apply restores it)
+  schedules resume      evaluate schedule NAME again from its cursor: the
+                        ticks it missed follow its catch-up mode
+  schedules skip        record tick --at INSTANT (YYYY-MM-DDTHH:MM:SSZ or
+                        its key) of schedule NAME as skipped by an operator
+                        before it is evaluated, with --reason TEXT; a tick
+                        already dispatched is refused
+                        (SCHEDULE_TICK_DISPATCHED)
   triggers list         list the triggers an applied project declared
                         (`triggers:`, conditions): state, target flow,
                         cursor, next due time and last result (JSON)

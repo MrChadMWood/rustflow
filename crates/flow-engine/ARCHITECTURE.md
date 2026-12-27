@@ -28,8 +28,8 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
-| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases and `conformance/faults.rs` the fault corpus |
+| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -434,7 +434,8 @@ bounded step and completes it. Nothing runs while no worker runs.
   older than `keep-for` whose run row is gone. A request is kept while pending
   (`Keep::Pending`), while its run row exists (`RunExists`) or an upstream run it names
   does (`UpstreamExists`), while its automation is a live backfill (`LiveBackfill`), or by
-  a kind rule (`kind_keeps`, the AU-05..07 extension point). An ended automation (retired,
+  a kind rule (`kind_keeps`, the AU-05..07 extension point; `KindRule` keeps a schedule's
+  operator skip of a tick ahead of its cursor, `schedule::skip_ahead`). An ended automation (retired,
   cancelled or completed) loses its requests, members and finally its row. Nothing the
   schema's delete guards refuse is attempted. `explain_automation_retention` serves
   `rflow retention explain-automation`. Once a schedule's requests are gone, a
@@ -583,6 +584,24 @@ Every step is a short transaction and every write is keyed, so a crash or a lost
 any point leaves state the next pass completes: a lost evaluation is recomputed from the
 same cursor, a committed evaluation's requests stay pending until dispatched, and a run
 created before its request was marked is found by its id.
+
+Operator actions on a schedule are one write transaction each at the database clock, checking the row's
+revision and evaluation like an evaluator, so they never race one:
+
+- **Pause and resume** (`pause_automation`, `resume_automation`, `automation::operator`)
+  set the state; pause clears the due time and keeps the cursor, resume makes it due now,
+  so the next evaluation catches up from the cursor under `catchup`. Dispatch ignores the
+  state: requests already made still run. An ended row is `AUTOMATION_ENDED`; the same
+  state again writes nothing.
+- **Skip** (`skip_tick`, `automation::schedule`) writes the request row of a tick ahead of
+  the evaluator: `skipped`, reason `operator`, evaluation 0, the operator's reason in the
+  context under `skip`. The evaluator loads each admitted key and keeps a row it finds
+  (`recorded` in its explanation) instead of inserting one, so the tick never runs. A tick
+  with a row of any other kind, or at or behind the cursor, is refused (`SCHEDULE_TICK_*`).
+- **Next ticks** (`schedule::upcoming`, `project::preview`) are computed from the stored
+  definition (`show_automation`, after the later of the cursor and now) or from a desired
+  schedule pinned as a plan pins it (`rflow project show`, offline). A plan whose
+  managed `paused` disagrees with an operator's state is `drifted`, not `update`.
 
 ### Backfills
 

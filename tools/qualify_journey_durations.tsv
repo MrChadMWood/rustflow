@@ -706,6 +706,8 @@ engine_sensor	60.000
 postgres-engine_sensor	75.000
 engine_recovery_evaluator	10.075
 postgres-engine_recovery_evaluator	11.762
+engine_schedules	45.000
+postgres-engine_schedules	50.000
 run_retention	60.000
 postgres-run_retention	60.000
 local_cleanup	60.000

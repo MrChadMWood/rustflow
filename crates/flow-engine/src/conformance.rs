@@ -37,6 +37,7 @@ mod prune;
 mod recovery_evaluators;
 mod retention;
 mod runs;
+mod schedule_operations;
 mod schedules;
 mod sensors;
 mod values;
@@ -143,6 +144,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(project::cases::<B>());
     cases.extend(prune::cases::<B>());
     cases.extend(project_schedules::cases::<B>());
+    cases.extend(schedule_operations::cases::<B>());
     cases.extend(retention::cases::<B>());
     cases.extend(catalog::cases::<B>());
     cases.extend(lineage::cases::<B>());

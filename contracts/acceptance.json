@@ -873,19 +873,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "RF_M405_INSTALLED_FLOW=\"${FLOW:?set FLOW to the exact wheel-installed console script}\" cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator wheel_installed_schedule_timer_restart -- --ignored --exact && RF_M405_INSTALLED_FLOW=\"$FLOW\" cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator wheel_installed_timer_launches_original_daily_root_once -- --ignored --exact && RF_M405_INSTALLED_FLOW=\"$FLOW\" cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator ordinary_catchup::wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds -- --ignored --exact && RF_M405_INSTALLED_FLOW=\"$FLOW\" cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator ordinary_catchup::wheel_installed_missed_tick_policy_across_fall_fold -- --ignored --exact",
-        "covers": "A real Linux timerfd supplies a wake hint after restart. Catch-up preserves the earlier fold and oldest-first order while gaps and expired ticks create no request. Explicit skip and cross-page coalesce account for older eligible ticks at a pinned observation cut, preserve deadline precedence, refuse changed policy, and admit only the latest retained request. Lost wake and task replies recover the original receipt without a second task body.",
-        "limitations": "Ordinary local Linux SQLite with pinned TZif, fixture observations and a fixture clock supplied through the owner callback. No deployed clock service, injected power loss, PostgreSQL or distributed recovery qualification.",
-        "inputs": "Set FLOW to the absolute bin/rflow of a fresh offline CPython 3.13+ venv installed from the verified exact-source Linux release wheel; follow docs/development/schedule-preparation.md. Linux timerfd, cached locked Cargo inputs and private temporary storage are required."
-      },
-      "subset_result": {
-        "status": "PASS",
-        "cut": "21819155654880151a686b61d3675a9458a4996e",
-        "evidence": "Installed parts of current_binding passed at 2181915565 (commit that recorded the PASS; no separate evidence cut recorded); commit 21819155654880151a686b61d3675a9458a4996e recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
-        "unmet": [
-          "(b) native-only or non-wheel parts: cargo (4 of 4 command parts)",
-          "(c) command identical at gate-passed 25d6cbd1,84e60aa2,6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
-        ]
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_schedules.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "The installed engine_schedules journey on a SQLite and a socket-only PostgreSQL 16.4 deployment, with schedules whose start lies in the past (the downtime): spring (cron around the last Sunday of March of year Y in Europe/Berlin, catchup all, max-backlog 1) is paged oldest first with one open request at a time, its 02:30 in the gap runs once at the gap's end as civil_gap and an operator-skipped tick is recorded and never run; autumn runs the fold's 02:30 once at its first occurrence as civil_fold; latest runs only the latest missed hourly tick and coalesces the rest; none runs none and records them as missed; all with start-deadline 90m records the older ticks as missed_deadline and runs the rest; every run succeeds. Expectations are computed from each evaluation's through instant, not from waiting.",
+        "limitations": "The installed engine reads the host's (SQLite) or the database's (PostgreSQL) clock: no injected clock, so downtime is a past start and paging past the backlog uses rflow schedules pause and resume rather than the 10 s backlog retry. One worker per round; concurrent evaluators and crash points are covered by R32-PC11-8 and R32-PC11-9 at engine level.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; the host's Europe/Berlin zone data or the wheel's tzdata."
       }
     },
     {
@@ -4898,7 +4889,7 @@
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
         "covers": "The installed journey on a SQLite and a socket-only PostgreSQL 16.4 deployment with flows orders and load and schedules nightly (cron, America/New_York) and quarter (every 15m): the first plan creates both, nightly's calendar has source tzif:sha256:... and only the offsets -18000 and -14400, quarter's is one builtin UTC interval; after the apply schedules list and show report both active, owned by project:sales, with a cursor and a due time and no requests; show of an absent name exits 2 with SCHEDULE_NOT_FOUND; a second plan has no changes. The conformance case a_schedule_is_planned_with_a_pinned_calendar_and_applied_due_now repeats this on the memory, SQLite and PostgreSQL stores from a fixture TZif file, including the stored pin kept on a host without zone data, AUTOMATION_TIMEZONE and a stale plan.",
-        "limitations": "No schedule is evaluated: ticks, requests and dispatch are AU-02's, and the S16 installed journey (missed ticks across DST and downtime) is AU-04's second half. Cron is validated by the SDK, not yet by the evaluator's parser.",
+        "limitations": "This journey does not wait for a tick: evaluation of applied schedules is R32-PC11-8 to R32-PC11-11 and the engine_schedules journey (R32-S16), operations R32-PC11-12 to R32-PC11-16.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
       }
     },
@@ -4920,7 +4911,7 @@
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
         "covers": "The installed journey: after the cron of nightly changes, run --target shared orders exits 2 with PROJECT_NOT_APPLIED naming update schedule nightly and the dump is unchanged; --apply prints applied update schedule nightly and the cursor is the one the first apply wrote; paused: true applies as paused with no due time and paused: false as active. The conformance case a_schedule_update_keeps_its_cursor_and_paused_is_managed_only_when_set covers an evaluated cursor, an unset paused and an operator pause.",
-        "limitations": "No schedule is evaluated: ticks, requests and dispatch are AU-02's, and the S16 installed journey (missed ticks across DST and downtime) is AU-04's second half. Cron is validated by the SDK, not yet by the evaluator's parser.",
+        "limitations": "This journey does not wait for a tick: evaluation of applied schedules is R32-PC11-8 to R32-PC11-11 and the engine_schedules journey (R32-S16), operations R32-PC11-12 to R32-PC11-16.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
       }
     },
@@ -4942,7 +4933,7 @@
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
         "covers": "The installed journey: with nightly removed, run --apply exits 2 (the plan retires schedule nightly); with on-missing warn the plan has no change and the warning AUTOMATION_MISSING; the apply retires it (state retired, no due time); declared again with protect: true it plans reactivate and is active at revision 1; removed again the plan exits 2 with AUTOMATION_PROTECTED. The conformance case a_removed_schedule_is_retired_and_declaring_it_again_moves_its_cursor_forward checks the reactivated cursor equals the apply's time.",
-        "limitations": "No schedule is evaluated: ticks, requests and dispatch are AU-02's, and the S16 installed journey (missed ticks across DST and downtime) is AU-04's second half. Cron is validated by the SDK, not yet by the evaluator's parser.",
+        "limitations": "This journey does not wait for a tick: evaluation of applied schedules is R32-PC11-8 to R32-PC11-11 and the engine_schedules journey (R32-S16), operations R32-PC11-12 to R32-PC11-16.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
       }
     },
@@ -4964,7 +4955,7 @@
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
         "covers": "The installed journey: nightly naming an undeclared flow exits 2 with AUTOMATION_TARGET_MISSING, moved to load with AUTOMATION_CONFLICT; with load.py deleted, project plan --prune retires flow load listing automations [quarter] and retires quarter. The conformance case schedule_targets_names_and_owners_are_checked_at_plan also refuses a schedule named like a backfill.",
-        "limitations": "No schedule is evaluated: ticks, requests and dispatch are AU-02's, and the S16 installed journey (missed ticks across DST and downtime) is AU-04's second half. Cron is validated by the SDK, not yet by the evaluator's parser.",
+        "limitations": "This journey does not wait for a tick: evaluation of applied schedules is R32-PC11-8 to R32-PC11-11 and the engine_schedules journey (R32-S16), operations R32-PC11-12 to R32-PC11-16.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
       }
     },
@@ -4986,7 +4977,7 @@
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
         "covers": "The installed journey: a second project billing declaring nightly exits 2 with RESOURCE_OWNED_ELSEWHERE; with --take-ownership it plans adopt from project:sales and the row is managed by project:billing with the same cursor.",
-        "limitations": "No schedule is evaluated: ticks, requests and dispatch are AU-02's, and the S16 installed journey (missed ticks across DST and downtime) is AU-04's second half. Cron is validated by the SDK, not yet by the evaluator's parser.",
+        "limitations": "This journey does not wait for a tick: evaluation of applied schedules is R32-PC11-8 to R32-PC11-11 and the engine_schedules journey (R32-S16), operations R32-PC11-12 to R32-PC11-16.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
       }
     },
@@ -6966,7 +6957,7 @@
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-core --lib tick",
         "covers": "The engine conformance cases catchup_latest_runs_the_latest_missed_tick_once_and_coalesces_the_rest, catchup_all_pages_missed_ticks_oldest_first_within_max_backlog, catchup_none_and_start_deadline_run_no_missed_tick and a_daily_schedule_fires_once_per_civil_day_across_a_gap_and_a_fold on the memory store, SQLite and PostgreSQL (R32-S16 at engine level), and a_schedule_applied_from_the_project_is_evaluated_from_its_pinned_calendar, where a daily cron in America/New_York applied through project plan and apply fires at 02:00 local time over the pinned TZif calendar, with the flow_core::tick unit tests for cron parsing, every alignment and the gap and fold rule over a synthetic calendar.",
-        "limitations": "Most cases write schedule rows through the store in the form project apply (AU-04) writes; one applies a schedule through project plan and apply. Conformance runs the transactions of one process in sequence on a frozen store clock; the PostgreSQL lane also races two evaluators and dispatchers in separate connections. No installed journey yet.",
+        "limitations": "Most cases write schedule rows through the store in the form project apply (AU-04) writes; one applies a schedule through project plan and apply. Conformance runs the transactions of one process in sequence on a frozen store clock; the PostgreSQL lane also races two evaluators and dispatchers in separate connections. The installed journey is engine_schedules (R32-S16).",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
     },
@@ -6990,6 +6981,116 @@
         "covers": "The engine conformance cases dispatch_skips_a_live_tick_at_the_run_limit_and_keeps_a_catch_up_tick and dispatch_refusals_and_a_retired_target_skip_ticks_without_runs on the memory store, SQLite and PostgreSQL; the worker-loop case a_worker_holding_automation_evaluates_a_due_schedule_and_runs_its_tick on memory and SQLite: a tasks-only worker leaves a due schedule alone, a default worker evaluates it, dispatches the tick, runs it and reports the next due time.",
         "limitations": "Most cases write schedule rows through the store in the form project apply (AU-04) writes; one applies a schedule through project plan and apply. Conformance runs the transactions of one process in sequence on a frozen store clock; the PostgreSQL lane also races two evaluators and dispatchers in separate connections. No installed journey yet.",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-12",
+      "family": "PROJECT",
+      "source_case_id": "PC11-12",
+      "title": "Pause and resume",
+      "expected_result": "Engine conformance on every store: pause leaves a schedule paused with no due time and its cursor, writes nothing when repeated, and no evaluation runs while paused, but its pending request still dispatches; resume makes it due now and the missed ticks follow catchup from the cursor; both are refused with AUTOMATION_ENDED on a retired schedule",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-12 pause and resume"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
+        "covers": "The conformance case pause_stops_evaluation_and_resume_catches_up_from_the_cursor on the memory, SQLite and PostgreSQL stores; the installed engine_schedules journey pauses and resumes spring between worker rounds to page its catch-up; test_project_schedules pauses through the CLI and checks changed false on a repeat.",
+        "limitations": "One process; the frozen store clock in conformance, the real clock in the journey.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-13",
+      "family": "PROJECT",
+      "source_case_id": "PC11-13",
+      "title": "Operator skip",
+      "expected_result": "rflow schedules skip NAME --at INSTANT --reason TEXT writes a skipped request with reason operator and the reason in its context, a repeat replays, the evaluator keeps it as recorded and the tick never becomes a run; a non-tick is SCHEDULE_NOT_A_TICK, a dispatched tick SCHEDULE_TICK_DISPATCHED naming the run, a pending one SCHEDULE_TICK_REQUESTED, and a coalesced tick or one behind the cursor SCHEDULE_TICK_PASSED",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-13 operator skip"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
+        "covers": "The conformance cases an_operator_skip_is_a_request_row_the_evaluator_keeps_and_never_runs and skipping_a_decided_dispatched_or_requested_tick_or_a_non_tick_is_refused on every store; the installed journey skips a missed spring tick before any worker, sees it recorded and never run, and is refused SCHEDULE_NOT_A_TICK, SCHEDULE_TICK_DISPATCHED and SCHEDULE_TICK_PASSED; the unit test checks the CLI's replay, the next-ticks mark and the SCHEDULE_SKIP usage refusals.",
+        "limitations": "A pending request cannot be skipped (its reason could not be recorded on the existing row): the refusal says to cancel the run or pause the schedule.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-14",
+      "family": "PROJECT",
+      "source_case_id": "PC11-14",
+      "title": "Drift of a managed pause",
+      "expected_result": "With paused set in the project, an operator pause or resume plans drifted with the state's before and after, does not block rflow run --target, and the apply restores the project's state; with paused unset it is not drift",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-14 drift of a managed pause"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
+        "covers": "The conformance case an_operator_pause_of_a_managed_paused_is_planned_as_drift_and_apply_restores_it on every store (both directions, and no drift with paused unset), and test_project_schedules on SQLite through the CLI: the plan prints drifted schedule nightly (an operator left it paused; the project sets active), run --target still runs, and the apply restores active.",
+        "limitations": "No installed journey step: the CLI path is the unit test's built flow-local.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-15",
+      "family": "PROJECT",
+      "source_case_id": "PC11-15",
+      "title": "Next ticks",
+      "expected_result": "rflow schedules show --next N and rflow project show --next N list the next ticks in UTC and the schedule's timezone; a daily 02:30 across a spring change is civil_gap at the gap's end with the named civil time, across an autumn change civil_fold at the first occurrence, and a tick skipped ahead is marked",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-15 next ticks"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
+        "covers": "The conformance case next_ticks_carry_their_gap_and_fold_rule_and_mark_ticks_skipped_ahead (America/New_York fixture TZif, the plan's preview and the stored definition agree); the installed journey's project show (human and JSON) and schedules show --next 3 of a schedule starting the day before the next spring change in Europe/Berlin; the unit test's skipped mark.",
+        "limitations": "Ticks are computed from the stored pin (schedules show) or the host's zone data pinned as the plan pins it (project show).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-16",
+      "family": "PROJECT",
+      "source_case_id": "PC11-16",
+      "title": "Shared cron parser and start horizon",
+      "expected_result": "A cron the SDK pre-check passes but the engine refuses (0 0 30 2 *) fails rflow project show with AUTOMATION_CRON and its line, and the plan refuses an invalid cron naming the schedule and field; a start at or after the pinned calendar's end is refused with AUTOMATION_START",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-16 shared cron parser and start horizon"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-core --lib tick && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
+        "covers": "The conformance case a_cron_or_a_start_the_engine_cannot_evaluate_is_refused_at_plan, the flow_core::tick unit test cron_refusals_name_their_field, and test_project_schedules' load refusals through flow-local schedule-check.",
+        "limitations": "Memory store only for the plan refusal (it reads no store state).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
       }
     },
     {

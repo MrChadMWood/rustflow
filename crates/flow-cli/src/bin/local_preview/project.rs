@@ -66,44 +66,8 @@ fn values(object: &Json, key: &str) -> Result<Vec<Value>> {
         .collect()
 }
 
-/// Parse the desired-state frame, lowering each flow with `lower`.
-pub fn desired(raw: &[u8], mut lower: impl FnMut(&[u8]) -> Result<PlanSpec>) -> Result<Desired> {
-    let frame: Json =
-        serde_json::from_slice(raw).map_err(|_| invalid("the desired state is not JSON"))?;
-    if frame.get("version") != Some(&json!(1)) {
-        return Err(invalid("the desired state is not version 1"));
-    }
-    let array = |key: &str| -> Result<&Vec<Json>> {
-        frame
-            .get(key)
-            .and_then(Json::as_array)
-            .ok_or_else(|| invalid(format!("the desired state has no {key}")))
-    };
-    let mut flows = Vec::new();
-    for flow in array("flows")? {
-        let name = text(flow, "name")?;
-        let sdk = text(flow, "sdk")?;
-        let plan = lower(sdk.as_bytes()).map_err(|error| match error {
-            Error::Engine(message) => Error::Engine(format!("flow {name}: {message}")),
-            other => other,
-        })?;
-        flows.push(DesiredFlow {
-            values: values(flow, "values")?,
-            name,
-            plan,
-        });
-    }
-    let mut resources = Vec::new();
-    for resource in array("resources")? {
-        let kind = text(resource, "kind")?;
-        resources.push(DesiredResource {
-            kind: ResourceKind::parse(&kind)
-                .filter(|kind| *kind != ResourceKind::RoutePolicy)
-                .ok_or_else(|| invalid(format!("unknown resource kind {kind}")))?,
-            name: text(resource, "name")?,
-            values: values(resource, "values")?,
-        });
-    }
+/// The `automations` of a desired-state frame (absent: none).
+fn automations(frame: &Json) -> Result<Vec<DesiredAutomation>> {
     let mut automations = Vec::new();
     for automation in frame
         .get("automations")
@@ -156,6 +120,48 @@ pub fn desired(raw: &[u8], mut lower: impl FnMut(&[u8]) -> Result<PlanSpec>) -> 
             },
         });
     }
+    Ok(automations)
+}
+
+/// Parse the desired-state frame, lowering each flow with `lower`.
+pub fn desired(raw: &[u8], mut lower: impl FnMut(&[u8]) -> Result<PlanSpec>) -> Result<Desired> {
+    let frame: Json =
+        serde_json::from_slice(raw).map_err(|_| invalid("the desired state is not JSON"))?;
+    if frame.get("version") != Some(&json!(1)) {
+        return Err(invalid("the desired state is not version 1"));
+    }
+    let array = |key: &str| -> Result<&Vec<Json>> {
+        frame
+            .get(key)
+            .and_then(Json::as_array)
+            .ok_or_else(|| invalid(format!("the desired state has no {key}")))
+    };
+    let mut flows = Vec::new();
+    for flow in array("flows")? {
+        let name = text(flow, "name")?;
+        let sdk = text(flow, "sdk")?;
+        let plan = lower(sdk.as_bytes()).map_err(|error| match error {
+            Error::Engine(message) => Error::Engine(format!("flow {name}: {message}")),
+            other => other,
+        })?;
+        flows.push(DesiredFlow {
+            values: values(flow, "values")?,
+            name,
+            plan,
+        });
+    }
+    let mut resources = Vec::new();
+    for resource in array("resources")? {
+        let kind = text(resource, "kind")?;
+        resources.push(DesiredResource {
+            kind: ResourceKind::parse(&kind)
+                .filter(|kind| *kind != ResourceKind::RoutePolicy)
+                .ok_or_else(|| invalid(format!("unknown resource kind {kind}")))?,
+            name: text(resource, "name")?,
+            values: values(resource, "values")?,
+        });
+    }
+    let automations = automations(&frame)?;
     let policy = frame
         .get("policy")
         .ok_or_else(|| invalid("the desired state has no policy"))?;
@@ -251,9 +257,45 @@ pub fn automation_json(row: &flow_store_api::AutomationRow) -> Json {
     })
 }
 
-/// `rflow schedules show`: the automation, a page of its requests and its
-/// latest evaluations.
+/// One request of an automation, for `rflow schedules show|skip`.
+pub fn request_json(request: &flow_store_api::AutomationRequestRow) -> Json {
+    json!({
+        "key": request.key,
+        "flow": request.flow,
+        "state": request.state.as_str(),
+        "reason": request.reason.map(|reason| reason.as_str()),
+        "run": request.run,
+        "revision": request.revision,
+        "created_at_ms": request.created_at_ms,
+        "not_before_ms": request.not_before_ms,
+        "dispatched_at_ms": request.dispatched_at_ms,
+        "outcome": request.outcome.map(|outcome| outcome.as_str()),
+        "finished_at_ms": request.finished_at_ms,
+        "context": serde_json::from_str::<Json>(&request.context).unwrap_or(Json::Null),
+    })
+}
+
+/// `rflow schedules show`: the automation, a page of its requests by key,
+/// the requests its latest evaluations decided (newest first), its latest
+/// evaluations, and its next ticks (marked `skipped` when an operator
+/// skipped one ahead of time).
 pub fn automation_view_json(view: &flow_engine::project::AutomationView) -> Json {
+    let next_ticks = match &view.upcoming {
+        Ok(ticks) => Json::Array(
+            ticks
+                .iter()
+                .map(|tick| {
+                    let mut entry = flow_engine::automation::schedule::tick_json(tick);
+                    let key = flow_core::tick::key(tick.at_s);
+                    if let Some(request) = view.ahead.iter().find(|request| request.key == key) {
+                        entry["skipped"] = json!(request.reason.map(|reason| reason.as_str()));
+                    }
+                    entry
+                })
+                .collect(),
+        ),
+        Err(_) => Json::Array(Vec::new()),
+    };
     json!({
         "version": 1,
         "now_ms": view.now_ms,
@@ -267,20 +309,11 @@ pub fn automation_view_json(view: &flow_engine::project::AutomationView) -> Json
             _ => "schedule",
         }): automation_json(&view.row),
         "open_requests": view.open_requests,
-        "requests": view.requests.iter().map(|request| json!({
-            "key": request.key,
-            "flow": request.flow,
-            "state": request.state.as_str(),
-            "reason": request.reason.map(|reason| reason.as_str()),
-            "run": request.run,
-            "revision": request.revision,
-            "created_at_ms": request.created_at_ms,
-            "not_before_ms": request.not_before_ms,
-            "dispatched_at_ms": request.dispatched_at_ms,
-            "outcome": request.outcome.map(|outcome| outcome.as_str()),
-            "finished_at_ms": request.finished_at_ms,
-            "context": serde_json::from_str::<Json>(&request.context).unwrap_or(Json::Null),
-        })).collect::<Vec<_>>(),
+        "next_ticks": next_ticks,
+        "next_ticks_error": view.upcoming.as_ref().err(),
+        "recent_requests": view.recent.iter().map(request_json).collect::<Vec<_>>(),
+        "skipped_ahead": view.ahead.iter().map(request_json).collect::<Vec<_>>(),
+        "requests": view.requests.iter().map(request_json).collect::<Vec<_>>(),
         "evaluations": view.evaluations.iter().map(evaluation_json).collect::<Vec<_>>(),
     })
 }
@@ -298,4 +331,95 @@ pub fn evaluation_json(evaluation: &flow_store_api::AutomationEvaluationRow) -> 
         "cut": evaluation.cut.as_deref().and_then(|cut| serde_json::from_str::<Json>(cut).ok()),
         "run": evaluation.run,
     })
+}
+
+/// The largest frame `schedule-check` and `schedule-ticks` read.
+const MAX_OFFLINE_BYTES: u64 = 16 << 20;
+
+fn offline_frame(stdin: impl std::io::Read) -> Result<Json> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    stdin
+        .take(MAX_OFFLINE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| Error::Contract)?;
+    if raw.len() as u64 > MAX_OFFLINE_BYTES {
+        return Err(invalid("the schedule frame is too large"));
+    }
+    let frame: Json =
+        serde_json::from_slice(&raw).map_err(|_| invalid("the schedule frame is not JSON"))?;
+    if frame.get("version") != Some(&json!(1)) {
+        return Err(invalid("the schedule frame is not version 1"));
+    }
+    Ok(frame)
+}
+
+/// `flow-local schedule-check`: `{"version": 1, "crons": [TEXT...]}` on
+/// stdin; `{"errors": [null | MESSAGE...]}` on stdout, one per expression,
+/// from the engine's cron parser (`flow_core::tick::Cron`), the one the
+/// evaluator uses. The SDK calls it while it reads a project file.
+pub fn schedule_check(stdin: impl std::io::Read) -> Result<u8> {
+    let frame = offline_frame(stdin)?;
+    let crons = frame
+        .get("crons")
+        .and_then(Json::as_array)
+        .ok_or_else(|| invalid("the schedule frame has no crons"))?;
+    let errors = crons
+        .iter()
+        .map(|cron| {
+            let text = cron
+                .as_str()
+                .ok_or_else(|| invalid("a cron expression is not text"))?;
+            Ok(match flow_core::tick::Cron::parse(text) {
+                Ok(_) => Json::Null,
+                Err(why) => json!(why),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    super::write_response(&json!({"version": 1, "errors": errors}))?;
+    Ok(0)
+}
+
+/// `flow-local schedule-ticks`: `{"version": 1, "after_ms": MS, "count": N,
+/// "automations": [...]}` (the plan frame's `automations`) on stdin; each
+/// schedule's next `count` ticks after `after_ms` (or its `start`) on
+/// stdout, pinned from this host's zone data as `project plan` pins them,
+/// or its refusal: `{"schedules": [{"name", "ticks": [...]} | {"name",
+/// "error": {"code", "message"}}]}`. `rflow project show` prints them.
+pub fn schedule_ticks(stdin: impl std::io::Read) -> Result<u8> {
+    let frame = offline_frame(stdin)?;
+    let after_ms = frame
+        .get("after_ms")
+        .and_then(Json::as_i64)
+        .ok_or_else(|| invalid("the schedule frame has no after_ms"))?;
+    let count = frame
+        .get("count")
+        .and_then(Json::as_u64)
+        .and_then(|count| u32::try_from(count).ok())
+        .filter(|count| *count <= flow_engine::automation::schedule::MAX_NEXT_TICKS)
+        .ok_or_else(|| invalid("the schedule frame's count is not 0 to 100"))?;
+    let schedules = automations(&frame)?
+        .iter()
+        .map(
+            |automation| match flow_engine::project::preview(automation, after_ms, count) {
+                Ok(ticks) => json!({
+                    "name": automation.name,
+                    "ticks": ticks
+                        .iter()
+                        .map(flow_engine::automation::schedule::tick_json)
+                        .collect::<Vec<_>>(),
+                }),
+                Err(flow_engine::Error::Invalid(found)) if !found.is_empty() => json!({
+                    "name": automation.name,
+                    "error": {"code": found[0].code, "message": found[0].message},
+                }),
+                Err(other) => json!({
+                    "name": automation.name,
+                    "error": {"code": "PROJECT_INVALID", "message": other.to_string()},
+                }),
+            },
+        )
+        .collect::<Vec<_>>();
+    super::write_response(&json!({"version": 1, "schedules": schedules}))?;
+    Ok(0)
 }

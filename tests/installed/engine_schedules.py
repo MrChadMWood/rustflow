@@ -1,0 +1,418 @@
+"""Missed schedule ticks from an exact installed wheel (S16, PC-11, AU-04).
+
+    python3 -B tests/installed/engine_schedules.py WHEEL [--postgres]
+
+A fresh venv installs only the wheel. The journey writes a project with the
+flow ``orders`` and six schedules, five of whose ``start`` lies in the past, so the
+deployment's first worker finds the ticks it missed while nothing ran (the
+downtime). Its target ``shared`` is a SQLite deployment or (``--postgres``)
+a disposable socket-only PostgreSQL 16.4 deployment. No step waits for a
+tick: the installed engine reads the host's (SQLite) or the database's
+(PostgreSQL) clock, and every expectation is computed from the ``through``
+instant each evaluation records. Through the installed ``rflow``:
+
+Year Y is the latest whose last Sundays of March and October in
+Europe/Berlin (the clock changes, D and D') are past; ticks a later year
+adds are left out of the expectations.
+
+1. ``rflow project show`` lists each schedule's next ticks in UTC and its
+   timezone; ``ahead`` (daily 02:30 in Europe/Berlin from the day before the
+   next spring change) shows the gap mark, and the project is planned and
+   applied;
+2. before any worker, ``rflow schedules skip spring --at INSTANT`` records
+   the first of its missed ticks as skipped by an operator;
+3. ``spring`` (cron ``30 2 D-1,D,D+1 3 *`` in Europe/Berlin, ``catchup:
+   all``, ``max-backlog: 1``, from 1 March Y) is paged oldest first, one
+   open request at a time: between ``rflow run --target shared`` rounds,
+   ``rflow schedules pause`` and ``resume`` make it due again at once (a
+   resumed schedule catches up from its cursor) instead of waiting out the
+   backlog retry. The operator-skipped tick is ``recorded``, never run; D's
+   02:30, inside the gap, runs once at its end (01:00Z, ``civil_gap``), the
+   other at 02:30 of its offset; skipping a dispatched tick is refused with
+   ``SCHEDULE_TICK_DISPATCHED``;
+4. ``autumn`` (``30 2 D'-1,D',D'+1 10 *``, ``all``, from 1 October Y) runs D'
+   02:30, in the fold, once at its first occurrence (00:30Z,
+   ``civil_fold``, offset +02:00), between its neighbours;
+5. ``latest`` (``every: 1h``, ``catchup: latest``) runs only the latest
+   missed tick and coalesces the rest, and skipping a coalesced tick is
+   refused with ``SCHEDULE_TICK_PASSED``; ``none`` (``catchup: none``) runs
+   none and records them as missed; ``deadline`` (``all`` with
+   ``start-deadline: 90m``) records the ticks older than 90 minutes as
+   ``missed_deadline`` and runs the rest;
+6. every run a schedule started succeeded, ``rflow schedules show`` lists
+   recent requests newest first and its evaluations, and ``ahead``'s next
+   ticks carry the gap.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import nullcontext
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+from local_preview import ROOT, require
+from postgres_preview import Journey
+
+SCHEMA = "rf_engine_schedules"
+DATABASE = "engine_schedules"
+HOUR = 3600
+PROJECT = """\
+version: 1
+name: sales
+default-target: shared
+targets:
+  shared:
+    backend: {backend}
+schedules:
+  spring:
+    flow: orders
+    cron: '30 2 {spring_days} 3 *'
+    timezone: Europe/Berlin
+    catchup: all
+    max-backlog: 1
+    start: '{year}-03-01T00:00:00Z'
+  autumn:
+    flow: orders
+    cron: '30 2 {autumn_days} 10 *'
+    timezone: Europe/Berlin
+    catchup: all
+    start: '{year}-10-01T00:00:00Z'
+  ahead:
+    flow: orders
+    cron: '30 2 * * *'
+    timezone: Europe/Berlin
+    start: '{ahead}'
+  latest:
+    flow: orders
+    every: 1h
+    start: '{latest}'
+  none:
+    flow: orders
+    every: 1h
+    catchup: none
+    start: '{none}'
+  deadline:
+    flow: orders
+    every: 1h
+    catchup: all
+    start-deadline: 90m
+    start: '{deadline}'
+"""
+FLOW = """\
+from rflow.local import task
+
+
+@task
+def step():
+    return 1
+"""
+
+
+def rfc3339(at_s):
+    return datetime.fromtimestamp(at_s, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def key(at_s):
+    return datetime.fromtimestamp(at_s, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def seconds(text):
+    return int(datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+               .replace(tzinfo=timezone.utc).timestamp())
+
+
+def last_sunday(year, month):
+    """The day of the last Sunday of ``month``: Europe/Berlin's clock change."""
+    return max(day for day in range(25, 32) if date(year, month, day).weekday() == 6)
+
+
+def hourly(start_s, through_s):
+    """The ``every: 1h`` ticks from ``start_s`` through ``through_s``."""
+    first = -(-start_s // HOUR) * HOUR
+    return list(range(first, through_s + 1, HOUR))
+
+
+class Case:
+    def __init__(self, journey, postgres):
+        self.journey = journey
+        self.root = journey.root / "engine-schedules"
+        self.project = self.root / "project"
+        (self.project / "flows").mkdir(parents=True)
+        (self.project / "flows" / "orders.py").write_text(FLOW)
+        if postgres:
+            journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
+            url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{DATABASE}"
+            backend = f"{{postgres: {{url: {json.dumps(url)}, schema: {SCHEMA}}}}}"
+        else:
+            backend = f"{{sqlite: {json.dumps(str(self.root / 'deployment.db'))}}}"
+        # Minute-aligned starts in the past, half an hour off the hourly
+        # ticks: no expectation sits on a boundary.
+        now = int(time.time()) // 60 * 60
+        self.starts = {"latest": now - 4 * HOUR - 1800, "none": now - 3 * HOUR - 1800,
+                       "deadline": now - 4 * HOUR - 1800}
+        today = datetime.now(timezone.utc).date()
+        self.year = today.year if today > date(today.year, 10, 31) else today.year - 1
+        upcoming = today.year if today < date(today.year, 3, 24) else today.year + 1
+        self.ahead = date(upcoming, 3, last_sunday(upcoming, 3)) - timedelta(days=1)
+        # Three days around each change, the change among them.
+        self.spring = self.civil(3, last_sunday(self.year, 3))
+        self.autumn = self.civil(10, last_sunday(self.year, 10))
+        days = lambda ticks: ",".join(str(t["day"]) for t in ticks)  # noqa: E731
+        (self.project / "rflow_project.yml").write_text(PROJECT.format(
+            backend=backend, year=self.year, spring_days=days(self.spring),
+            autumn_days=days(self.autumn), ahead=f"{self.ahead.isoformat()}T00:00:00Z",
+            **{name: rfc3339(at) for name, at in self.starts.items()}))
+
+    def civil(self, month, change):
+        """The 02:30 Europe/Berlin ticks of three days around the clock
+        change on day ``change`` of ``month``: UTC instant, key and civil
+        rule. In March 02:30 of the change is in the gap and fires at its
+        end (03:00 CEST); in October it is in the fold and fires at its
+        first occurrence (02:30 CEST)."""
+        days = [change - 1, change, change + 1] if change < 31 else [change - 2, change - 1,
+                                                                     change]
+        ticks = []
+        for day in days:
+            summer = (day > change) if month == 3 else (day <= change)
+            hour, minute = (0, 30) if summer else (1, 30)
+            rule = "exact"
+            if day == change:
+                rule = "civil_gap" if month == 3 else "civil_fold"
+                hour, minute = (1, 0) if month == 3 else (0, 30)
+            at = int(datetime(self.year, month, day, hour, minute,
+                              tzinfo=timezone.utc).timestamp())
+            ticks.append({"day": day, "at": rfc3339(at), "key": key(at), "civil": {
+                "local": f"{self.year}-{month:02}-{day:02}T02:30:00",
+                "offset_s": 7200 if summer or rule == "civil_gap" else 3600, "rule": rule}})
+        return ticks
+
+    def command(self, label, *args, code=0, error=None):
+        return self.journey.command(label, [self.journey.flow, *args], cwd=self.project,
+                                    code=code, error=error, timeout=300)
+
+    def schedules(self, *args, code=0, error=None):
+        stdout = self.command(f"schedules {' '.join(args)}", "schedules", *args, "--target",
+                              "shared", code=code, error=error)
+        return json.loads(stdout) if code == 0 else None
+
+    def run(self, label):
+        """One ``rflow run --target shared`` without a flow: the worker
+        evaluates and dispatches due schedules and runs their ticks."""
+        result = subprocess.run(
+            [self.journey.flow, "run", "--target", "shared"], cwd=self.project,
+            env=self.journey.env, capture_output=True, timeout=300, check=False)
+        stderr = result.stderr.decode("utf-8", errors="replace")
+        require(result.returncode == 0, f"{label}: exit {result.returncode}\n{stderr}")
+
+    def run_state(self, run):
+        stdout = self.command(f"inspect {run}", "deploy", "inspect", "--run-id", run,
+                              "--target", "shared")
+        return json.loads(stdout)
+
+    def requests(self, name):
+        """The schedule's requests of year Y, by key."""
+        listed = self.schedules("show", name, "--limit", "100")["requests"]
+        return {r["key"]: r for r in listed if r["key"].startswith(str(self.year))}
+
+    def evaluations(self, name):
+        return self.schedules("show", name)["evaluations"]
+
+
+def project(case):
+    # 1. Next ticks with the gap mark; plan and apply.
+    shown = case.command("project show", "project", "show", "--next", "3")
+    require("next ticks (UTC, then the schedule's timezone):" in shown, f"show: {shown}")
+    listed = json.loads(case.command("project show --json", "project", "show", "--json",
+                                     "--next", "3"))["next_ticks"]
+    gap = [t for t in listed["spring"]["ticks"] if t["rule"] == "civil_gap"]
+    require("  ahead (Europe/Berlin)" in shown and "(gap: " in shown, f"gap mark: {shown}")
+    ticks = listed["ahead"]["ticks"]
+    require([t["rule"] for t in ticks] == ["exact", "civil_gap", "exact"], f"ahead: {ticks}")
+    gap = ticks[1]
+    day = case.ahead + timedelta(days=1)
+    require(gap["named"] == f"{day.isoformat()}T02:30:00"
+            and gap["local"] == f"{day.isoformat()}T03:00:00+02:00"
+            and gap["at"] == f"{day.isoformat()}T01:00:00Z", f"ahead gap: {gap}")
+    case.command("deploy init", "deploy", "init", "--target", "shared")
+    plan = case.root / "plan.json"
+    case.command("project plan", "project", "plan", "--out", plan)
+    case.command("project apply", "project", "apply", plan)
+
+
+def skipped(case):
+    # 2. An operator skips a missed tick before any worker evaluated it.
+    at = case.spring[0]["at"]
+    entry = case.schedules("skip", "spring", "--at", at, "--reason", "data was late")
+    request = entry["request"]
+    require((request["state"], request["reason"], request["run"], entry["replayed"])
+            == ("skipped", "operator", None, False), f"skip: {entry}")
+    require(request["context"]["skip"]["reason"] == "data was late", f"skip context: {entry}")
+    require(case.schedules("skip", "spring", "--at", at, "--reason", "again")["replayed"],
+            "a second skip did not replay")
+    case.schedules("skip", "spring", "--at", at.replace(":30:00Z", ":31:00Z"), "--reason", "x",
+                   code=2, error="SCHEDULE_NOT_A_TICK")
+
+
+def paged(case):
+    # 3. One open request at a time; pause and resume make it due at once.
+    through = seconds(case.spring[-1]["at"]) * 1000
+    for round_ in range(8):
+        case.run(f"round {round_}")
+        if int(case.schedules("show", "spring")["schedule"]["cursor"]) >= through:
+            break
+        case.schedules("pause", "spring")
+        resumed = case.schedules("resume", "spring")
+        require(resumed["changed"] and resumed["schedule"]["due_at_ms"] is not None,
+                f"resume: {resumed}")
+    else:
+        raise AssertionError("spring was not evaluated through its last missed tick")
+    evaluations = case.evaluations("spring")
+    for evaluation in evaluations:
+        requested = evaluation["explanation"].get("requested", [])
+        require(len(requested) <= 1, f"more than max-backlog open: {evaluation}")
+    stops = {e["explanation"].get("stopped") for e in evaluations}
+    require(stops & {"batch", "backlog"}, f"max-backlog never stopped a pass: {stops}")
+    requests = case.requests("spring")
+    require(sorted(requests) == [t["key"] for t in case.spring],
+            f"spring requests: {sorted(requests)} for {case.spring}")
+    skipped_, *ran = case.spring
+    row = requests[skipped_["key"]]
+    require((row["state"], row["reason"], row["run"]) == ("skipped", "operator", None),
+            f"skipped tick: {row}")
+    recorded = [e for e in evaluations if skipped_["key"] in e["explanation"].get("recorded", [])]
+    require(len(recorded) == 1, f"the evaluator did not keep the operator's skip: {evaluations}")
+    for tick in ran:
+        row = requests[tick["key"]]
+        require(row["state"] == "dispatched" and row["context"]["civil"] == tick["civil"],
+                f"{tick}: {row}")
+    require([t["civil"]["rule"] for t in ran].count("civil_gap") == 1, f"no gap: {ran}")
+    dispatched = next(t for t in ran if t["civil"]["rule"] == "exact")
+    case.schedules("skip", "spring", "--at", dispatched["at"], "--reason", "x", code=2,
+                   error="SCHEDULE_TICK_DISPATCHED")
+    return [requests[t["key"]]["run"] for t in ran]
+
+
+def fold(case):
+    # 4. The fold's tick runs once, at its first occurrence.
+    requests = case.requests("autumn")
+    require(sorted(requests) == [t["key"] for t in case.autumn],
+            f"autumn requests: {sorted(requests)} for {case.autumn}")
+    for tick in case.autumn:
+        row = requests[tick["key"]]
+        require(row["state"] == "dispatched" and row["context"]["civil"] == tick["civil"],
+                f"{tick}: {row}")
+    return [r["run"] for r in requests.values()]
+
+
+def modes(case):
+    # 5. latest, none and the start deadline, from each evaluation's through.
+    runs = []
+    first, = case.evaluations("latest")
+    through = seconds(first["explanation"]["through"])
+    ticks = hourly(case.starts["latest"], through)
+    require(len(ticks) >= 4, f"latest missed too few ticks: {ticks}")
+    require(first["explanation"]["requested"] == [key(ticks[-1])]
+            and first["explanation"]["coalesced"] == {"from": rfc3339(ticks[0]),
+                                                      "to": rfc3339(ticks[-2])},
+            f"latest: {first}")
+    requests = case.requests("latest")
+    require(sorted(requests) == [key(ticks[-1])], f"latest rows: {sorted(requests)}")
+    runs.append(requests[key(ticks[-1])]["run"])
+    case.schedules("skip", "latest", "--at", rfc3339(ticks[0]), "--reason", "x", code=2,
+                   error="SCHEDULE_TICK_PASSED")
+
+    first, = case.evaluations("none")
+    ticks = hourly(case.starts["none"], seconds(first["explanation"]["through"]))
+    require(first["explanation"].get("missed") == {"from": rfc3339(ticks[0]),
+                                                   "to": rfc3339(ticks[-1])}
+            and first["explanation"].get("requested", []) == [], f"none: {first}")
+    require(case.requests("none") == {}, "catchup none wrote requests")
+
+    first = case.evaluations("deadline")[0]
+    through = seconds(first["explanation"]["through"])
+    ticks = hourly(case.starts["deadline"], through)
+    late = [t for t in ticks if (through - t) * 1000 > 90 * 60_000]
+    fresh = [t for t in ticks if t not in late]
+    require(late and fresh, f"deadline ticks: {ticks}")
+    require(first["explanation"].get("missed_deadline") == {"from": rfc3339(late[0]),
+                                                            "to": rfc3339(late[-1])},
+            f"deadline missed: {first}")
+    requests = case.requests("deadline")
+    require(sorted(requests) == [key(t) for t in fresh], f"deadline rows: {sorted(requests)}")
+    runs.extend(r["run"] for r in requests.values())
+    return runs
+
+
+def finished(case, runs):
+    # 6. Every scheduled run succeeded; show lists recent requests and the
+    # next ticks.
+    for run in runs:
+        state = case.run_state(run)
+        require(state["state"] == "succeeded" and state["context"]["kind"] == "schedule",
+                f"{run}: {state}")
+    shown = case.schedules("show", "autumn")
+    recent = [r["key"] for r in shown["recent_requests"]]
+    require(recent == sorted(recent, reverse=True) and len(recent) >= 3, f"recent: {shown}")
+    require(shown["evaluations"] and shown["evaluations"][0]["result"] == "requested",
+            f"evaluations: {shown}")
+    shown = case.schedules("show", "ahead", "--next", "3")
+    rules = [t["rule"] for t in shown["next_ticks"]]
+    day = case.ahead + timedelta(days=1)
+    require(rules == ["exact", "civil_gap", "exact"]
+            and shown["next_ticks"][1]["at"] == f"{day.isoformat()}T01:00:00Z", f"next: {shown}")
+
+
+def run(journey, postgres):
+    case = Case(journey, postgres)
+    project(case)
+    skipped(case)
+    runs = paged(case)
+    runs += fold(case)
+    runs += modes(case)
+    finished(case, runs)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument("--postgres", action="store_true",
+                        help="use the socket-only PostgreSQL fixture")
+    parser.add_argument("--image", default="postgres:16.4",
+                        help="cached image for the PostgreSQL fixture")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    backend = "PostgreSQL" if args.postgres else "SQLite"
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-engine-schedules-") as temp:
+            root = Path(temp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            docker = shutil.which("docker") if args.postgres else None
+            if args.postgres:
+                require(docker is not None, "the PostgreSQL fixture needs Docker")
+                require(len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
+                        "set TMPDIR to a shorter path for Unix sockets")
+            journey = Journey(root, docker)
+            journey.install(wheel)
+            with journey.server(args.image) if args.postgres else nullcontext():
+                run(journey, args.postgres)
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
+            subprocess.TimeoutExpired) as error:
+        print(f"FAIL installed engine schedules ({backend}): {error}", file=sys.stderr)
+        return 1
+    print(f"PASS installed engine schedules ({backend}): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

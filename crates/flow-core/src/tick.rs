@@ -161,16 +161,26 @@ pub struct Cron {
 /// The longest search for the next or previous matching civil day.
 const SEARCH_DAYS: i64 = 366 * 8;
 
-fn field(text: &str, low: u32, high: u32) -> Result<u64, String> {
+fn field(name: &str, text: &str, low: u32, high: u32) -> Result<u64, String> {
     let mut bits = 0u64;
+    let refused = |why: String| {
+        format!(
+            "the {name} field {text:?} accepts *, numbers from {low} to {high}, ranges N-M, \
+             steps /S and comma lists: {why}"
+        )
+    };
     for item in text.split(',') {
         let (range, step) = match item.split_once('/') {
-            Some((range, step)) => {
-                let step: u32 = step
-                    .parse()
+            Some((range, text)) => {
+                let step = text
+                    .parse::<u32>()
                     .ok()
-                    .filter(|step| *step >= 1)
-                    .ok_or_else(|| format!("bad step in {item:?}"))?;
+                    .filter(|step| {
+                        (1..=high).contains(step) && text.bytes().all(|b| b.is_ascii_digit())
+                    })
+                    .ok_or_else(|| {
+                        format!("the {name} step {text:?} is not a number from 1 to {high}")
+                    })?;
                 (range, step)
             }
             None => (item, 1),
@@ -179,14 +189,14 @@ fn field(text: &str, low: u32, high: u32) -> Result<u64, String> {
             text.parse::<u32>()
                 .ok()
                 .filter(|n| (low..=high).contains(n) && text.bytes().all(|b| b.is_ascii_digit()))
-                .ok_or_else(|| format!("{text:?} is not a number from {low} to {high}"))
+                .ok_or_else(|| refused(format!("{text:?} is not a number from {low} to {high}")))
         };
         let (from, to) = if range == "*" {
             (low, high)
         } else if let Some((a, b)) = range.split_once('-') {
             let (a, b) = (number(a)?, number(b)?);
             if a > b {
-                return Err(format!("range {range:?} runs backwards"));
+                return Err(refused(format!("the range {range:?} runs backwards")));
             }
             (a, b)
         } else {
@@ -209,17 +219,20 @@ impl Cron {
     pub fn parse(text: &str) -> Result<Self, String> {
         let fields: Vec<&str> = text.split_whitespace().collect();
         let [minute, hour, dom, month, dow] = fields[..] else {
-            return Err("a cron expression has exactly five fields".to_owned());
+            return Err(
+                "a cron expression has five fields (minute hour day-of-month month day-of-week)"
+                    .to_owned(),
+            );
         };
-        let mut dows = field(dow, 0, 7)?;
+        let mut dows = field("day-of-week", dow, 0, 7)?;
         if dows & (1 << 7) != 0 {
             dows = (dows | 1) & !(1 << 7);
         }
         let cron = Self {
-            minutes: field(minute, 0, 59)?,
-            hours: field(hour, 0, 23)? as u32,
-            doms: field(dom, 1, 31)? as u32,
-            months: field(month, 1, 12)? as u16,
+            minutes: field("minute", minute, 0, 59)?,
+            hours: field("hour", hour, 0, 23)? as u32,
+            doms: field("day-of-month", dom, 1, 31)? as u32,
+            months: field("month", month, 1, 12)? as u16,
             dows: dows as u8,
             dom_star: dom.starts_with('*'),
             dow_star: dow.starts_with('*'),
@@ -569,6 +582,29 @@ mod tests {
         }
         // Both day fields restricted: either matches, so 31 Feb or Monday is fine.
         Cron::parse("0 0 31 2 1").unwrap();
+    }
+
+    #[test]
+    fn cron_refusals_name_their_field() {
+        for (bad, says) in [
+            (
+                "* * * *",
+                "a cron expression has five fields (minute hour day-of-month",
+            ),
+            ("60 * * * *", "the minute field \"60\" accepts"),
+            ("* 24 * * *", "the hour field \"24\""),
+            ("* * 0 * *", "the day-of-month field \"0\""),
+            ("* * * 13 *", "the month field \"13\""),
+            ("* * * * MON", "the day-of-week field \"MON\""),
+            (
+                "*/0 * * * *",
+                "the minute step \"0\" is not a number from 1 to 59",
+            ),
+            ("5-1 * * * *", "the minute field \"5-1\""),
+        ] {
+            let error = Cron::parse(bad).unwrap_err();
+            assert!(error.contains(says), "{bad}: {error}");
+        }
     }
 
     #[test]

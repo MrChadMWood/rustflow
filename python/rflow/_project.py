@@ -1412,29 +1412,42 @@ def _backfill_settings(fields, name, flow):
     flow["backfill"] = resolved
 
 
+_CRON_FIELD = re.compile(r"[0-9*,/-]{1,64}")
+
+
 def _cron(node, path):
-    """A five-field cron expression: each field ``*``, ``N`` or ``N-M``,
-    optionally ``/STEP``, in a comma list. Day of week 0 and 7 are Sunday."""
+    """A five-field cron expression, pre-checked here (five fields of digits,
+    ``*``, ``,``, ``-`` and ``/``) so a typo names its field and line; the
+    engine's parser (``flow_core::tick::Cron``, the one the evaluator uses)
+    confirms it in :func:`_confirm_crons`."""
     text = _text(node, path)
     fields = text.split()
     if len(fields) != 5:
         _fail(node, f"{path}: AUTOMATION_CRON: a cron expression has five fields "
               "(minute hour day-of-month month day-of-week)")
     for field, (name, low, high) in zip(fields, _CRON_FIELDS):
-        for item in field.split(","):
-            body, slash, step = item.partition("/")
-            if slash and not (step.isdigit() and 1 <= int(step) <= high):
-                _fail(node, f"{path}: AUTOMATION_CRON: the {name} step {step!r} is not a "
-                      f"number from 1 to {high}")
-            if body == "*":
-                continue
-            first, dash, last = body.partition("-")
-            bounds = (first, last) if dash else (first,)
-            if not all(part.isdigit() and low <= int(part) <= high for part in bounds) \
-                    or (dash and int(first) > int(last)):
-                _fail(node, f"{path}: AUTOMATION_CRON: the {name} field {field!r} accepts *, "
-                      f"numbers from {low} to {high}, ranges N-M, steps /S and comma lists")
+        if not _CRON_FIELD.fullmatch(field):
+            _fail(node, f"{path}: AUTOMATION_CRON: the {name} field {field!r} accepts *, "
+                  f"numbers from {low} to {high}, ranges N-M, steps /S and comma lists")
     return " ".join(fields)
+
+
+def _confirm_crons(crons):
+    """Check ``(node, path, text)`` cron expressions with the engine's parser,
+    in one call of the bundled engine; the first refused one fails."""
+    if not crons:
+        return
+    frame = json.dumps({"version": 1, "crons": [text for _, _, text in crons]}).encode()
+    result = local._native((["schedule-check"], frame), capture=True, diagnostic=True)
+    try:
+        errors = json.loads(result.stdout)["errors"] if result.returncode == 0 else None
+    except (ValueError, KeyError, TypeError):
+        errors = None
+    if not isinstance(errors, list) or len(errors) != len(crons):
+        raise local.LocalCommandError("cron checking did not complete safely")
+    for (node, path, _text), error in zip(crons, errors):
+        if error is not None:
+            _fail(node, f"{path}: AUTOMATION_CRON: {error}")
 
 
 def _schedule_value(node, path, kind):
@@ -1478,6 +1491,7 @@ def _schedules(document, flows):
         return out
     fields = {field: (kind, default) for field, kind, default, _ in SCHEDULE_FIELDS}
     top = {field.partition(".")[0] for field in fields}
+    crons = []
     for name, (entry, line) in _map(node, "schedules").items():
         if name == "on-missing":
             continue
@@ -1512,7 +1526,10 @@ def _schedules(document, flows):
             _fail(given["flow"][0], f"AUTOMATION_TARGET_MISSING: {path}.flow names no "
                   f"discovered flow {flow['value']}; see `rflow project flows`")
         _catchup(given.get("catchup", (None,))[0], f"{path}.catchup", fields, put)
+        if "cron" in given:
+            crons.append((given["cron"][0], f"{path}.cron", resolved["cron"]["value"]))
         out[name] = resolved
+    _confirm_crons(crons)
     return out
 
 
@@ -1884,7 +1901,7 @@ def _render(tree, prefix, out):
             _render(value, path, out)
 
 
-def _human(document):
+def _human(document, ticks=None):
     target = document["target"]
     lines = [f"project {document['project']}: {', '.join(document['files'])}",
              f"target: {target['value'] if target['value'] is not None else '(none)'}"
@@ -1902,6 +1919,14 @@ def _human(document):
                              f"  ({leaf['origin']}, {leaf['source']})")
         if "generate" in flow:
             _render({"generate": flow["generate"]}, "", lines)
+    if ticks:
+        lines.append("next ticks (UTC, then the schedule's timezone):")
+        for name, entry in sorted(ticks.items()):
+            zone = document["settings"]["schedules"][name]["timezone"]["value"]
+            lines.append(f"  {name} ({zone})")
+            if "error" in entry:
+                lines.append(f"    {entry['error']['code']}: {entry['error']['message']}")
+            lines.extend(_tick_line(tick) for tick in entry.get("ticks", []))
     for warning in document["warnings"]:
         lines.append(f"warning: {warning['code']} {warning.get('file', '')} ({warning['source']})")
     return "\n".join(lines)
@@ -1932,6 +1957,10 @@ def add_parser(commands):
         allow_abbrev=False,
     )
     show.add_argument("--target", metavar="T", help="the target to select instead of default-target")
+    show.add_argument(
+        "--next", metavar="N", type=int, default=3, choices=range(0, 101),
+        help="list each schedule's next N ticks in UTC and its timezone (default 3, at most 100)",
+    )
     flows = operations.add_parser(
         "flows", help="list the flows discovered under the flow paths", allow_abbrev=False,
     )
@@ -2394,6 +2423,10 @@ def _plan_command(options):
             if action["kind"] == "schedule" and action["action"] in ("update", "adopt") \
                     and "state" in action:
                 line += f" (now {action['state']})"
+            if action["action"] == "drifted" and "drift" in action:
+                state = action["drift"]["state"]
+                line += (f" (an operator left it {state['before']}; the project sets "
+                         f"{state['after']})")
             print(line)
             for value in action["values"]:
                 if "before" in value:
@@ -2479,8 +2512,44 @@ def run(options):
             for flow in report["flows"]:
                 print(f"{flow['name']}\t{flow['kind']}\t{flow['file']}\t{len(flow['tasks'])} tasks")
         return 0
+    try:
+        ticks = _next_ticks(document, options.next)
+    except local.LocalCommandError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
     if options.json:
-        print(json.dumps(document, sort_keys=True, separators=(",", ":")))
+        print(json.dumps({**document, "next_ticks": ticks}, sort_keys=True,
+                         separators=(",", ":")))
     else:
-        print(_human(document))
+        print(_human(document, ticks))
     return 0
+
+
+def _next_ticks(document, count):
+    """Each schedule's next ``count`` ticks after now (or its ``start``),
+    computed by the bundled engine from this host's zone data as ``project
+    plan`` pins it: ``{name: {"ticks": [...]}}``, or ``{"error": {code,
+    message}}`` for one the engine refuses (an unknown zone on this host)."""
+    automations = _automations(document["settings"])
+    if not automations or count == 0:
+        return {}
+    import time
+    frame = {"version": 1, "after_ms": int(time.time() * 1000), "count": count,
+             "automations": automations}
+    result = local._native((["schedule-ticks"], json.dumps(frame).encode()), capture=True,
+                           diagnostic=True)
+    try:
+        listed = json.loads(result.stdout)["schedules"] if result.returncode == 0 else None
+        return {entry["name"]: {key: entry[key] for key in ("ticks", "error") if key in entry}
+                for entry in listed}
+    except (ValueError, KeyError, TypeError):
+        raise local.LocalCommandError("schedule ticks did not complete safely") from None
+
+
+def _tick_line(tick):
+    line = f"    {tick['at']}  {tick.get('local', '')}"
+    if tick["rule"] == "civil_gap":
+        line += f"  (gap: {tick.get('named', '')} does not exist; fires at the end of the gap)"
+    elif tick["rule"] == "civil_fold":
+        line += "  (fold: the first of two occurrences)"
+    return line

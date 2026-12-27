@@ -1447,6 +1447,20 @@ fn command() -> Result<u8> {
             }
             return authoring_yaml(io::stdin().lock(), flow_frontends::read_project_yaml);
         }
+        Some("schedule-check") => {
+            args.next();
+            if args.next().is_some() {
+                return Err(Error::Usage);
+            }
+            return deployment::project::schedule_check(io::stdin().lock());
+        }
+        Some("schedule-ticks") => {
+            args.next();
+            if args.next().is_some() {
+                return Err(Error::Usage);
+            }
+            return deployment::project::schedule_ticks(io::stdin().lock());
+        }
         Some("authoring-assets") => {
             args.next();
             if args.next().is_some() {

@@ -49,7 +49,8 @@ DELEGATED = (
      "show a deployment's maintenance jobs, or run the jobs that delete now"),
     (("retention",), "_local_deployment",
      "explain, pin or unpin the retention of a shared deployment's runs"),
-    (("schedules",), "_local_deployment", "list or show the schedules a project applied"),
+    (("schedules",), "_local_deployment",
+     "list, show, pause, resume or skip the schedules a project applied"),
     (("triggers",), "_local_deployment",
      "list, show, pause or resume the triggers a project applied"),
     (("backfills",), "_local_deployment",
@@ -870,7 +871,9 @@ def build_parser():
                 "KEY=VALUE, repeated, the run's parameters, which a task body reads with "
                 "rflow.local.run_context(); exit 3 with "
                 "RUN_LIMIT_REACHED when its max-active-runs with on-limit skip refuses it), "
-                "then work on every unfinished run and do due maintenance within the worker "
+                "then work on every unfinished run, evaluate the target's due schedules and run "
+                "the ticks they request (the automation role; without FLOW it starts no run of its "
+                "own), and do due maintenance within the worker "
                 "options --role, --max-wall and --max-items, and exit; maintenance that deletes "
                 "runs only where the target's auto-maintenance is on (off for SQLite; see "
                 "`rflow deploy --help` and `rflow maintenance run`)",
