@@ -8,7 +8,7 @@
 # Export and inspect a passive development archive
 
 Use the prepared native CLI and the unchanged source profile from the
-[local candidate quickstart](local-candidate-quickstart.md). This is a scoped
+local candidate quickstart (retired guide). This is a scoped
 development contribution; see the [format and claim limits](../formats/passive-archive-development.md).
 
 Select the **workflow** command ID from the run response

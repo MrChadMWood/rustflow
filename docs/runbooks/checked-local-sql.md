@@ -53,7 +53,7 @@ does not delete the evidence or use it for the cold read.
    JSON codec. It returns **42** from v1 even though the application file now
    contains a total of **43**. Capture `snapshot_total` / `total` from that exact
    source-run intent with `rflow asset capture`, as in the
-   [native publication runbook](native-publication-candidate.md). Use key
+   native publication runbook (retired guide). Use key
    `demo/checked-sql-total`, scope `production` / `local` / `demo`, producer
    `main`, and empty map metadata. Capture's materialization names the exact
    run's native Result ID; neither ID is the SQLite digest.

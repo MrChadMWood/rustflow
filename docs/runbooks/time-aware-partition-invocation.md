@@ -8,7 +8,7 @@
 # Explicit TIME-aware native partition invocation — LF-DX008 development
 
 This guide records the global-selection invocation2 increment. The current
-[mapped DATA successor](mapped-data-invocation-candidate.md) adds explicit per-task
+mapped DATA successor (retired guide) adds explicit per-task
 overrides under invocation3; it does not rewrite historical invocation2 stores.
 
 Select an exact registered TIME_INSTANTS binding together with the existing sparse
@@ -24,7 +24,7 @@ rflow run workflow.py --workspace workspace \
 ```
 
 Obtain IDs from the public registry responses described in
-[registered TIME-axis bindings](partition-time-axis-candidate.md). The equivalent
+registered TIME-axis bindings (retired guide). The equivalent
 `rflow.run(request)` uses:
 
 ```python
@@ -73,7 +73,7 @@ until its full semantic pin eligibility is independently established.
 Required `partition-invocation:2` explicitly fences the new invocation grammar and
 runtime meaning in that recorded increment; `partition-time:1`, catalogue6 and
 physical SQL were unchanged. Later increments preserve invocation3 and window1
-while [future-calendar support](future-calendar-bindings-candidate.md) explicitly
+while future-calendar support (retired guide) explicitly
 requires partition-time2. Keep historical readers matched to their own manifests.
 Matched invocation1/TIME-binding readers retain historical boundary witnesses.
 Crossed workspace readers refuse without mutation; old label-only wire preimages

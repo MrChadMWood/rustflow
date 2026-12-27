@@ -53,7 +53,7 @@ and GFS2 are not refused and not verified.
 
 ## Commands
 
-On the prepared host described in the [local quickstart](local-candidate-quickstart.md):
+On the prepared host described in the local quickstart (retired guide):
 
 ```sh
 CARGO_HOME="$PWD/.cargo-home" cargo build --locked --offline -p flow-cli

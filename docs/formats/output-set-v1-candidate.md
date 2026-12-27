@@ -192,7 +192,7 @@ create real predecessor stores: current inspect/init refuse without mutation,
 then the original reader reopens unchanged. Current initialization replay and
 unknown-digest refusal have separate controls. Inactive import and in-place
 upgrade are unsupported in this candidate; LF-DX025/LF-T034 retain their required
-full-release work. See the [operator runbook](../runbooks/output-set-candidate-stores.md).
+full-release work. See the operator runbook (retired guide).
 
 ## Current verification scope
 

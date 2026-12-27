@@ -47,7 +47,7 @@ canonical identifiers/sets, identity, budgets and registered dependencies.
 `resolve` follows exact registered virtual ALIAS binding references at one cut
 and stops at a produced, external or opaque VIEW declaration. It is not a data
 read/materialization lookup, and evaluates no view expression. See the
-[resolution candidate](../runbooks/virtual-binding-resolution-candidate.md) for
+resolution candidate (retired guide) for
 authority, coordinate, availability, refusal and lifecycle limits.
 
 A managed asset definition names permitted producers. A producer binding names

@@ -57,8 +57,7 @@ class SelectedProviderDependencies(unittest.TestCase):
             destination = source / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / relative, destination)
-        # Cargo resolves all workspace manifests even when building only flow;
-        # xtask is a verification tool, outside the product executable closure.
+        # Cargo resolves all workspace manifests even when building only flow.
         workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]
         for member in workspace["members"]:
             for path in ("Cargo.toml", "src/lib.rs", "src/main.rs"):

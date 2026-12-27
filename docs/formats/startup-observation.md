@@ -94,8 +94,8 @@ The initial named startup flag control failed on INVALID_ARGUMENTS and the
 counter test could not import the missing metrics module. A later counter-control
 failure exposed generic updates bypassing essential-record admission and was fixed.
 
-`tools/record_startup_progress.py --out <new qualification/progress/LF-T053 directory>`
-returns `4/BLOCKED` on the maintained checkout. The historical recipe at the
+The LF-T053 progress recorder (`tools/record_startup_progress.py`) was retired with
+the old qualification scope. The historical recipe at the
 recorded cut builds fresh, retains CLI/counter-test binaries, four shared raw manifests,
 ordered samples and full relevant checks. Progress JSON is a task-development
 receipt, not a fabricated LF/VT qualification record for RP/PB IDs. Later LF

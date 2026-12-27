@@ -82,7 +82,7 @@ Product completion follows the integrated implementation and observed results. P
 
 ## Superseded contracts and useful retained work
 
-The exact pre-adoption [task catalog](history/pre-r3.2/work-items.json), [acceptance catalog](history/pre-r3.2/acceptance.json), [contract overview](history/pre-r3.2/work-items-and-acceptance.md) and [priority document](history/pre-r3.2/implementation-priorities.md) are retained as historical evidence. Their language is not active authority and their task IDs must not be inherited into the new live ledger. Existing source, experiments, held branches and recorded results remain preserved; preservation does not reactivate or qualify them.
+The exact pre-adoption task catalog, acceptance catalog, contract overview and priority document, in [the original-reference archive](../docs/history/pre-r3.2-reference.zip), are retained as historical evidence. Their language is not active authority and their task IDs must not be inherited into the new live ledger. Existing source, experiments, held branches and recorded results remain preserved; preservation does not reactivate or qualify them.
 
 | Former requirement or assumption | Current disposition |
 | --- | --- |

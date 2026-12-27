@@ -11,7 +11,7 @@ LF-T006 now has a real native gate/store integration in
 `crates/flow-runtime/src/supervisor.rs`, exercised by the `gated_command` example
 and `tools/tests/test_gate.py`. That gate increment was not a general workflow
 execution interface. The successor CLI route runs a finite candidate workflow;
-see the [prepared Linux two-task journey](local-candidate-quickstart.md) for its
+see the prepared Linux two-task journey (retired guide) for its
 profile, interpreter and trust requirements. The selected profile remains
 `CANDIDATE_UNQUALIFIED`.
 
@@ -135,11 +135,8 @@ and independent critical review. Startup-hook tests cover real `.pth` and
 The local argv commit/reply edges above do not close worker-proposal, artifact
 publication or external-effect ACK/reconciliation procedures.
 
-`tools/record_gate_progress.py --out <new qualification/progress/LF-T006 directory>`
-records an explicitly dirty development snapshot, a fresh locked offline build,
-raw native observations and retained binaries. It never marks the slice complete
-and preserves a failed receipt if a batch times out. Its static contract check
-does not replace the historical reference suite or slice exit.
+The LF-T006 progress recorder (`tools/record_gate_progress.py`) was retired with
+the old qualification scope; its receipts stay at their recorded source cut.
 
 ## Slice review additions
 
@@ -210,13 +207,9 @@ full Q20/platform qualification. See the
 
 ## Historical task-exit recipe
 
-```sh
-.venv-dev/bin/python -B tools/record_slice.py LF-T006 --task-exit --plan
-```
-
-On the maintained checkout this returns exit 4/BLOCKED without replaying
-historical commands or writing a receipt. Use the exact recorded source cut
-and inputs for the old recipe; its clean-source, reference, native packet and
+The task-exit recorder (`tools/record_slice.py`) was retired with the old
+qualification scope. Use the exact recorded source cut and inputs for the old
+recipe; its clean-source, reference, native packet and
 binary-retention requirements still apply there. The original LF-T006 plan
 assertion remains in the recorded `fee040151ea9` source cut.
 

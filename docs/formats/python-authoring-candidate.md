@@ -82,12 +82,12 @@ and missing DATA edges. These construction-only results do not complete LF-T008 
 qualify the whole Q07/Q10/Q12 cases. Later increments added finite workflow
 execution, decoded DATA dependencies, scalar and managed-file results, and typed
 context within their candidate scopes; see the
-[historical slice exit](../runbooks/python-workflow-slice-exit.md) for its limits.
+historical slice exit (retired guide) for its limits.
 
 The historical [decorated worker increment](decorated-worker-candidate.md) executed
 a selected None-returning root under the output-less pilot; that increment alone
 did not run the dependent DAG or materialize scalar/file Results. For the current
-prepared Linux candidate route, the [two-task quickstart](../runbooks/local-candidate-quickstart.md)
+prepared Linux candidate route, the two-task quickstart (retired guide)
 shows a dependent scalar workflow and its trust and profile restrictions. It is
 not a general file, platform, or release qualification.
 ## Optional scalar increment (LF-T011)

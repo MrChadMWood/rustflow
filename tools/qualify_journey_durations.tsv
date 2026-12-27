@@ -215,7 +215,6 @@ tools-tests/test_graph_assets.py	14.828
 local-hij/independent-destinations	14.783
 local-hij/workspace-postgres-browser	14.658
 daily_backfill_registered_membership	14.533
-tools-tests/test_record_commands.py	14.351
 native-postgres/worker_loop_passes_every_case_on_postgres	14.296
 workspace/flow-runtime: tests/exec_sqlite.rs	14.250
 tools-tests/test_optional_outputs.py	14.003
@@ -297,7 +296,6 @@ ordinary_materialization	8.753
 ordinary_artifact_restore	8.738
 local-hij/observed-transform-browser	8.731
 ordinary_failure_reexecution	8.661
-tools-tests/test_evidence_cli.py	8.575
 ordinary_yaml	8.540
 tools-tests/test_cohort_control_native.py	8.527
 ordinary_dynamic_membership	8.445
@@ -420,14 +418,12 @@ native-postgres/postgres_deliberate_repeat_runs_one_explicit_replacement	2.423
 workspace/flow-store: tests/schedule_occurrences.rs	2.376
 tools-tests/test_completion_boundaries.py	2.332
 native-postgres/local_preview_run_cancellation_keeps_each_task_winner	2.316
-tools-tests/test_pb22_fixture.py	2.215
 tools-tests/test_deployment_assignment.py	2.143
 native-postgres/exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate	2.114
 native-postgres/exact_completion_ack_loss_and_lock_wait	2.099
 tools-tests/test_storage_format_layers.py	2.093
 native-postgres/join_running_workers	2.082
 native-postgres/committed_acceptance_recovers_exact_original_after_reply_loss	2.047
-tools-tests/test_mapping_fixture.py	1.996
 native-postgres/named-local-and-versioned-acceptance	1.971
 native-postgres/waiting_checkpoint_cut_activates_and_refences_its_continuation	1.956
 native-postgres/exclusion_release_race_and_inactive_restore_keep_one_decision	1.927
@@ -450,7 +446,6 @@ workspace/flow-store: tests/native_named_acceptance.rs	1.549
 workspace/flow-model: tests/completion_proposal_wire.rs	1.540
 workspace/flow-cli: tests/once_recovery.rs	1.532
 native-postgres/object_join_bootstraps_with_its_rules_and_settles_on_object_outcomes	1.519
-tools-tests/test_distribution_fixture.py	1.441
 workspace/flow-store: tests/scheduled_once.rs	1.427
 workspace/flow-cli: tests/history_operator.rs	1.389
 native-postgres/restore_retains_admission_and_hold	1.383
@@ -487,7 +482,6 @@ native-postgres/trigger_delivery_races_and_recovers_after_dispatcher_exit	1.068
 native-postgres/preview-artifact-graph	1.059
 workspace/flow-runtime: tests/sealed_s3_observation.rs	1.053
 native-postgres/gated_runtime_requires_fresh_postgres_acknowledgement	1.051
-tools-tests/test_pb02_fixture.py	1.040
 native-postgres/restore_retains_once_admission	1.029
 tools-tests/test_service.py	1.023
 native-postgres/owned_orders_completion_requires_the_original_source_position_and_route	1.014
@@ -571,9 +565,7 @@ tools-tests/test_local_artifact_restore.py	0.313
 native-postgres/postgres_runs_the_artifact_journey_on_local_and_s3_stores	0.311
 native-postgres/assessed_release_races_and_rolls_back_without_enabling_repeat	0.311
 native-postgres/once_replacement_runtime_requires_fresh_acknowledgments	0.302
-tools-tests/test_performance_analysis.py	0.298
 native-postgres/postgres_engine_surface_submits_lists_inspects_explains_cancels_and_executes	0.297
-tools-tests/test_handoff_fixture.py	0.296
 tools-tests/test_cancellation_cli.py	0.296
 native-postgres/checkpoint_reentry_holds_first_segment_and_last_epoch	0.294
 tools-tests/test_ordinary_deferral_worker.py	0.291
@@ -627,7 +619,6 @@ native-postgres/claims_race_on_the_invocation_lock_and_discovery_skips_locked_ro
 native-postgres/schedule_wakes_race_and_leave_a_bounded_backlog	0.157
 native-postgres/two_predecessors_completing_together_make_their_dependant_ready	0.154
 native-postgres/recreated_deployment_table_in_place_is_inactive	0.153
-tools-tests/test_slice_exit.py	0.153
 tools-tests/test_frontend_cli.py	0.148
 tools-tests/test_local_engine_read.py	0.130
 tools-tests/test_history_cli.py	0.120
@@ -641,23 +632,17 @@ docs-check-terms	0.090
 tools-tests/test_task_decoder_binding.py	0.088
 tools-tests/test_schedule_timer_owner.py	0.082
 check-contracts	0.077
-tools-tests/test_memory_observer.py	0.070
 tools-tests/test_provider_architecture.py	0.063
 tools-tests/test_local_plan_diagnostics.py	0.060
 tools-tests/test_builder_candidate_preflight.py	0.059
-tools-tests/test_yaml_enforcement.py	0.051
 tools-tests/test_monthly_authoring.py	0.042
 tools-tests/test_local_asset_selection.py	0.041
 tools-tests/test_inbox_recovery_sdk.py	0.038
-tools-tests/test_graph_recorder.py	0.029
 tools-tests/test_handler_authoring.py	0.029
-tools-tests/test_config_exit.py	0.028
 tools-tests/test_recovery_reserve_fixture.py	0.021
 tools-tests/test_declaration_atomicity.py	0.019
 tools-tests/test_blueprint_boundaries.py	0.018
-tools-tests/test_package_smoke.py	0.014
 tools-tests/test_dependencies.py	0.013
-tools-tests/test_checkpoint_snapshot.py	0.013
 tools-tests/test_keyed_map_authoring.py	0.009
 tools-tests/test_combined_store_fixture.py	0.008
 tools-tests/test_dependency_authoring.py	0.008
@@ -682,7 +667,6 @@ tools-tests/test_mapped_sdk.py	0.001
 tools-tests/test_named_output_authoring.py	0.001
 tools-tests/test_docs_inline_examples.py	0.001
 tools-tests/test_docs_project_file.py	0.001
-tools-tests/test_authoring_exit.py	0.000
 tools-tests/test_dx008_candidate_envelope.py	0.000
 ordinary_scheduled_reentry	7.941
 postgres-ordinary_scheduled_reentry	9.026

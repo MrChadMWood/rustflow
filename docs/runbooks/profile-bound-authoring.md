@@ -8,7 +8,7 @@
 # Profile-bound Python construction — RF-A17 prerequisite
 
 This prerequisite's accepted source/product scope precedes the later
-[native-owned output slot](candidate-output-slot.md). Its retained boundary
+native-owned output slot (retired guide). Its retained boundary
 observations describe that earlier cut and do not establish full-scale commit
 qualification.
 

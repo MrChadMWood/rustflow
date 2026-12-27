@@ -184,7 +184,7 @@ because none of its oracles is elapsed time (see
 the prior 665 cases took 689.757 seconds and 13 source cases took 66.788 seconds.
 Full Q07/Q10/Q12/parity/closure/support/recovery and release remain open; LF-T008
 is still IN_PROGRESS pending task-exit evidence/review.
-The [slice-exit runbook](../runbooks/python-workflow-slice-exit.md) describes the
+The slice-exit runbook (retired guide) describes the
 strict clean-source task-exit admission and its current mixed-tree blocker.
 
 The changed native CLI startup/help source invalidated startup-v2's pinned
