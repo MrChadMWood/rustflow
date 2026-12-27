@@ -43,7 +43,9 @@ from contextlib import closing
 from pathlib import Path
 from time import monotonic, sleep, time_ns
 
-from local_preview import NO_VALUE, ROOT, SENTINELS, check_report, command, pid_owner, require
+from local_preview import (
+    NO_VALUE, ROOT, SENTINELS, check_report, command, pid_owner, require, without_hold_guidance,
+)
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE
 
@@ -400,6 +402,8 @@ def race_once(backend, index, offset):
     run_out, run_err = run_out.decode(), run_err.decode()
     leak_free("racing run", run_out, run_err, sentinels=store.sentinels)
     ack = json.loads(ack)
+    if isinstance(ack, dict):
+        ack = without_hold_guidance(ack, int(ack.get("outcome") == "held_for_recovery"))
     require(
         ack.keys() == {"version", "route", "run", "found", "task", "outcome"}
         and ack["version"] == 1 and ack["route"] == "engine" and ack["found"] is True
@@ -440,6 +444,10 @@ def race_once(backend, index, offset):
     reported = check_report(store.invoke("inspect race", inspect, code=(0, 1)), expected)
     retained = store.snapshot()
     repeat = json.loads(store.invoke("repeat cancel", cancel_argv))
+    if isinstance(repeat, dict):
+        repeat = without_hold_guidance(
+            repeat, int(repeat.get("outcome") == "held_for_recovery")
+        )
     require(repeat == ack, "repeated cancellation changed the acknowledged winner")
     require(
         check_report(store.invoke("reinspect race", inspect, code=(0, 1)), expected) == reported
@@ -511,6 +519,9 @@ def run_outcome(tasks):
 
 def check_run_ack(text):
     ack = json.loads(text)
+    if isinstance(ack, dict) and isinstance(ack.get("tasks"), dict):
+        held = list(ack["tasks"].values()).count("held_for_recovery")
+        ack = without_hold_guidance(ack, held)
     require(
         isinstance(ack, dict)
         and ack.keys() == {"version", "route", "run", "found", "outcome", "tasks"}

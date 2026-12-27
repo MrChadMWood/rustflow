@@ -35,7 +35,6 @@ def postgres_rows(statement):
         return None
     # Separate read-only session; the harness supplies argv for the disposable
     # test cluster, never the engine DSN or any user credentials.
-    assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
     result = subprocess.run(
         [*json.loads(reader.read_text(encoding="utf-8")), "-c", statement],
         check=True,

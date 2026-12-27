@@ -57,7 +57,7 @@ execution path. It does not touch native uploads, stores, or acceptance.
 The [ordinary exchange successor](ordinary-attempt-descriptors.md#trusted-launch-in-the-ordinary-exchange-internal-only)
 uses this topology internally with or without stages, without public activation.
 
-**Why the probe was needed.** Direct ordinary launch still clears the environment
+**Why the probe was needed.** Direct ordinary launch passes the worker's environment
 and uses a process group for cleanup; that does not enforce an exec-time FD
 allowlist. The former stage handoff opened `/proc/<runner-pid>/fd/<n>` in the
 worker and depended on same-UID procfs and ptrace/DAC policy. The

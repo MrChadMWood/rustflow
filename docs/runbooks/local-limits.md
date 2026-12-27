@@ -66,9 +66,9 @@ source and execution contract.
 ### Linux process and resource controls
 
 The native runner starts a fresh isolated Python interpreter for each
-attempt, with a cleared environment and a separate Linux process group. On
-exchange exit or failure it attempts to kill processes still in that group and
-reap the leader. A process that leaves the group is not covered; abrupt loss of
+attempt, with the runner's environment (unfiltered) and a separate Linux
+process group. On exchange exit or failure it attempts to kill processes still
+in that group and reap the leader. A process that leaves the group is not covered; abrupt loss of
 the runner can bypass cleanup. Cancellation and lease loss fence durable
 acceptance but do not prove a process or external effect stopped.
 

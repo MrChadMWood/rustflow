@@ -308,7 +308,7 @@ ENGINE_PENDING = ("ready", "waiting")
 
 def verify_engine_report(report, cas, graph, expected, *, stopped=False):
     """An execution-engine report: every expected task succeeded once, an
-    inline value is reported as itself, and a JSON value is checked by the
+    inline value is reported as itself (with its digest), and a JSON value is checked by the
     digest of its canonical encoding and, when it is a store object, by its
     exact bytes under the artifact root."""
     tasks = report["tasks"]
@@ -335,9 +335,13 @@ def verify_engine_report(report, cas, graph, expected, *, stopped=False):
         value = engine_value(graph, name)
         encoded = json.dumps(value, separators=(",", ":")).encode()
         digest = output["digest"]
+        # A JSON value stored inline is also shown as itself; a store object
+        # is not decoded by the report.
+        inline = output["representation"] == "inline"
         require(sha(value["payload"].encode("ascii")) == target["payload_sha256"]
                 and digest == "sha256:" + sha(encoded) and output["size"] == len(encoded)
-                and "value" not in row, f"{name}: wrong accepted JSON value")
+                and (row.get("value") == value if inline else "value" not in row),
+                f"{name}: wrong accepted JSON value")
         if output["representation"] == "external":
             blob = cas / "sha256" / digest[7:9] / digest[9:]
             require(blob.resolve().is_relative_to(cas.resolve()), f"{name}: object outside the store")

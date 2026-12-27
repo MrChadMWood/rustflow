@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "installed"))
 try:
     from ordinary_resume import lose_runner
+    from local_preview import without_hold_guidance
     from postgres_preview import DSN, Journey, require
 finally:
     sys.path.pop(0)
@@ -274,6 +275,7 @@ def public_resume(journey, python, *, sdk):
         if not sdk:
             cancel = [journey.flow, "cancel", "b_held", "--postgres"]
             ack = json.loads(invoke("fence live JSON attempt", cancel))
+            ack = without_hold_guidance(ack, int(ack.get("outcome") == "held_for_recovery"))
             require(ack.keys() == {"version", "route", "run", "task", "found", "outcome"}
                     and ack["task"] == "b_held" and ack["found"] is True
                     and ack["outcome"] == "held_for_recovery",

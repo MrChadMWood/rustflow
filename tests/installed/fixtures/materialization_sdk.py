@@ -13,8 +13,10 @@ from rflow.local import (
 )
 
 # The SDK reports a sanitized error and keeps the engine's own stderr. Keep the
-# last refused call's engine stderr beside this driver so that a journey can
-# show why the engine stopped; nothing here changes the SDK's result.
+# last refused materialization's engine stderr beside this driver so that a
+# journey can show why the engine stopped; nothing here changes the SDK's
+# result. A refused inspection keeps nothing: journeys check that inspection
+# leaves the operator directory unchanged.
 ENGINE_STDERR = Path(__file__).with_name("engine-stderr.log")
 ENGINE_STDERR.unlink(missing_ok=True)
 engine_stderr = []
@@ -49,7 +51,7 @@ except LocalRunIncomplete as exc:
     print(json.dumps(exc.report))
     sys.exit(1)
 except (ValueError, LocalCommandError) as exc:
-    if engine_stderr:
+    if engine_stderr and verb == "materialize":
         ENGINE_STDERR.write_bytes(engine_stderr[-1])
     print(exc, file=sys.stderr)
     sys.exit(2)

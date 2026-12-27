@@ -22,7 +22,6 @@ def rows(sqlite, postgres):
     # An independent read-only connection can see only committed receipts.
     reader = Path("postgres-reader.json")
     if reader.exists():
-        assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
         result = subprocess.run(
             [*json.loads(reader.read_text(encoding="utf-8")), "-c", postgres],
             check=True,

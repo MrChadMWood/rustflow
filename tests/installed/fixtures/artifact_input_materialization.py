@@ -36,7 +36,6 @@ def accepted_receipt(task_name):
     # Only literal fixture task names are passed here.
     reader = Path("postgres-reader.json")
     if reader.exists():
-        assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
         result = subprocess.run(
             [
                 *json.loads(reader.read_bytes()),

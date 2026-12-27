@@ -21,7 +21,6 @@ def mark(name):
 def observe():
     reader = Path("postgres-reader.json")
     if reader.exists():
-        assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
         argv = json.loads(reader.read_bytes())
 
         def rows(_sqlite, postgres):

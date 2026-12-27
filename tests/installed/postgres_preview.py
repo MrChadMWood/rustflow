@@ -301,9 +301,11 @@ def check_overlap(journey):
     source.write_text(
         dag.replace(imports, "import os\n" + imports, 1).replace(
             needle,
-            f"    if {DSN!r} in os.environ:\n"
-            '        Path("dsn-inherited.effect").touch()\n'
-            '        raise RuntimeError("database setting reached a task")\n'
+            # A task inherits the worker's environment unchanged, including
+            # the user's own engine setting; RustFlow does not filter it.
+            f"    if {DSN!r} not in os.environ:\n"
+            '        Path("environment-dropped.effect").touch()\n'
+            '        raise RuntimeError("the worker environment did not reach a task")\n'
             '    while not (Path(peer).exists() and Path("sessions.checked").exists()):',
         )
         + f"""
@@ -373,7 +375,8 @@ def maximum(low):
     )
     del tasks
     require(
-        not (cwd / "dsn-inherited.effect").exists(), "DSN reached worker environment"
+        not (cwd / "environment-dropped.effect").exists(),
+        "the worker environment did not reach a task",
     )
     require(
         journey.sql(

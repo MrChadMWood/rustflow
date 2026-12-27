@@ -31,6 +31,29 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+def without_hold_guidance(ack, held):
+    """Check a cancel acknowledgement's `next` guidance and return the rest.
+
+    A cancellation that leaves `held` dispatched tasks held adds `next`, which
+    names how to record a decision for each hold; otherwise it has no `next`.
+    """
+    ack = dict(ack)
+    guidance = ack.pop("next", None)
+    if held:
+        require(
+            isinstance(guidance, str)
+            and guidance.startswith(
+                f"{held} dispatched task(s) of run {ack.get('run')} are held for recovery"
+            )
+            and "`rflow recovery resolve`" in guidance
+            and "`rflow recovery list`" in guidance,
+            f"hold left without resolution guidance: {guidance!r}",
+        )
+    else:
+        require(guidance is None, f"guidance without a hold: {guidance!r}")
+    return ack
+
+
 def _ended(owner):
     """Why `owner` can no longer make a condition true, or None while it can."""
     if hasattr(owner, "poll"):  # subprocess.Popen

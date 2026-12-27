@@ -11,7 +11,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import sleep
 
-from local_preview import NO_VALUE, ROOT, check_report, command, db_snapshot, require
+from local_preview import (
+    NO_VALUE,
+    ROOT,
+    check_report,
+    command,
+    db_snapshot,
+    require,
+    without_hold_guidance,
+)
 
 DAG = """\
 import fcntl
@@ -198,7 +206,8 @@ def check_held(root, flow, storage, invoke, snapshot):
                 operator,
             ))
             require(
-                ack == {"version": 1, "route": "engine", "run": RUN, "task": "lost",
+                without_hold_guidance(ack, 1)
+                == {"version": 1, "route": "engine", "run": RUN, "task": "lost",
                         "found": True, "outcome": "held_for_recovery"},
                 f"unexpected cancel acknowledgement: {ack}",
             )

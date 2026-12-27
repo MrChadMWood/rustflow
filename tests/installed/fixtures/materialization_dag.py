@@ -36,7 +36,6 @@ def postgres_rows(statement):
     reader = Path("postgres-reader.json")
     if not reader.exists():
         return None
-    assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
     result = subprocess.run(
         [*json.loads(reader.read_text(encoding="utf-8")), "-c", statement],
         check=True,

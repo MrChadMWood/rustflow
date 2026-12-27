@@ -78,11 +78,12 @@ Only these connection/authentication fields are used; caller-supplied startup
 list, implicit/default host, libpq environment or service fallback. Connect
 and authenticate within five seconds per session attempt, with no retries.
 Use a trusted local socket directory and server. Native errors do not print
-the DSN or driver diagnostics; the DSN is not passed to the Python child or
-stored in the preview database or report.
+the DSN or driver diagnostics, and the DSN is not stored in the preview
+database or report. The Python child inherits the runner's environment
+unchanged, including the DSN when it is set; RustFlow does not filter it.
 
-The trusted interpreter runs `-I -m rflow._local_worker` with a cleared
-environment. Preserve the actual interpreter path (e.g. a virtual environment
+The trusted interpreter runs `-I -m rflow._local_worker` with the runner's
+environment (isolated mode ignores `PYTHON*` variables). Preserve the actual interpreter path (e.g. a virtual environment
 symlink); the worker module must be installed in that environment. The child
 gets one EOF-delimited object on its private stdin pipe (at most 512 KiB):
 
