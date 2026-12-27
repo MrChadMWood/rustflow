@@ -219,7 +219,8 @@ rows from the project file (PC-11 schedules as project resources).
   `automation_member` (a backfill's listed keys).
 - `run.context`: why a run started, canonical JSON, immutable.
 - The maintenance kind `retention.automation` (role family `retention`) is
-  seeded like every kind and has no step yet. The recovery vocabulary
+  seeded like every kind; its step is AU-08's (PC-11 automation lineage,
+  catalog and retention below). The recovery vocabulary
   (kind `recovery`, reason `hold_closed`, results `resolved`, `no_action`
   and `resolution_refused`; design section 8.0) is checked now and written
   from AU-11, so recovery evaluators need no second format change.
@@ -670,7 +671,7 @@ Format 209 also gives every maintenance kind of section 6.7 its job row
 (`artifacts.sweep`, `catalog.export`, `contracts.generate`,
 `history.compact`, `history.export`, `lineage.emit`, `retention.runs`,
 `retention.values`, `workers.reap`; format 216 adds
-`retention.automation`); a kind without a step in this build
+`retention.automation`, whose step AU-08 adds); a kind without a step in this build
 (`MaintenanceKind::implemented`) is listed by `rflow maintenance status`
 and never claimed.
 
@@ -768,8 +769,9 @@ unseen for `retention.workers.idle`, default `1d`, with no attempt),
 `retention.orphans.sweep`); `catalog.export` also prunes generations beyond
 `retention.catalog.keep-generations` (default 2). `lineage.emit` and
 `history.export` delete nothing; `contracts.generate` and `history.compact`
-have no step, nor yet `retention.automation`, which joins the deleting
-kinds with its step. Before the decision every `rflow worker` and `rflow run --target` worker
+have no step. `retention.automation` (AU-08) is a deleting kind like the
+other retention kinds: off on SQLite unless `auto-maintenance` is on, and
+taken by `rflow maintenance run`. Before the decision every `rflow worker` and `rflow run --target` worker
 on SQLite took all of them when due (`workers.reap` at once, the others only
 under a rule); plain `rflow run SOURCE` never ran maintenance.
 
@@ -974,6 +976,68 @@ user's decision for every automation kind.
 
 Not yet: part b (mapped partition slices, R32-M4-01), in-progress and
 dependency predicates, and the triggers runbook.
+## PC-11 automation lineage, catalog, history and retention (AU-08)
+
+What a run an automation started carries, and how automation records go.
+No store format change: format 216's `run.context` and automation tables
+hold everything. Code: `flow_engine::automation::{started, retention}`, the
+engine lineage export (`flow-cli` `catalog/engine_lineage.rs`), the catalog
+read model (`catalog/plan_facts/automation.rs`, `catalog/workspace.rs`) and
+the history export (`local_preview/history_export.rs`).
+
+- **Started by.** `StartedBy::parse` reads `run.context`: automation, kind,
+  key, `scheduled_at` or interval, upstream run and flow, evaluation. A run
+  without one (submitted by hand) carries nothing new.
+- **Lineage.** The RustFlow run's START and terminal events of a run an
+  automation started carry the standard `nominalTime` run facet
+  (NominalTimeRunFacet 1-0-1: `nominalStartTime` from `scheduled_at` or the
+  interval start, `nominalEndTime` from the interval end) and the
+  `rflow_trigger` run facet (`schemas/openlineage/RflowTriggerRunFacet-1-0-0.json`:
+  `level: observed`, automation, kind, key, upstream run, evaluation).
+  Task-level events are unchanged. A sensor's evaluator runs are left out
+  of the export and of `lineage.emit` unless
+  `generate.lineage.include-evaluations: true` (`--include-evaluations` on
+  the export and emit commands); run retention only waits for an evaluator
+  run's terminal lineage event when they are included.
+- **Catalog.** The read model (`rustflow.read/2`, minor 2.3, additive) lists
+  each engine automation (kind, flow, state, definition, spec, owner,
+  cursor-derived next due and last evaluation, latest explanation, request
+  counts, a page of requests and evaluations) and gives a run it started a
+  `trigger` with kind, automation, key, `scheduled_at`, upstream run and
+  evaluation. The web app's Automations page shows them and the run page
+  shows "started by". Kind-specific pages for sensors, conditions and
+  backfills extend `plan_facts/automation.rs` (AU-05..07 extension point).
+- **History.** A run manifest carries `context` (the parsed run context;
+  in the digest only when present, so a manifest without one keeps its
+  digest). The `automation_evaluations` dataset is written per automation
+  in chunks of 1024 evaluations, `automation-evaluations-NAME-CHUNK.json`
+  (`rustflow.history-automation-evaluations/1`), a chunk once it is full.
+- **Retention.** `retention.automation.evaluations.keep-last` and
+  `retention.automation.requests.keep-for` (both unset: nothing goes). The
+  step keeps the latest evaluation, every evaluation while a history
+  destination is applied (no per-evaluation export watermark yet: a later
+  format change), every pending request, a request whose run or upstream run
+  exists, every request of a live backfill and whatever a kind rule keeps
+  (`kind_keeps`, AU-05..07 extension point). An ended automation's requests,
+  members and row go once its runs are gone. It never attempts a delete the
+  schema guards refuse. `rflow retention explain-automation NAME` lists
+  each request as kept (with its reason) or due. Once a schedule's request
+  is removed, a submit of run `NAME:TICK` for a tick at or before the
+  schedule's cursor is refused with `RUN_EXPIRED`, so a removed tick never
+  runs twice.
+
+Deviation from the design: a live backfill keeps all its requests (the
+design lets a backfill request go once its run is gone); removing them
+would let AU-07's `reprocess: missing` see the member as never requested.
+Removing a schedule's old requests likewise means a later
+`reprocess: missing` backfill over that range sees no request for those
+ticks.
+
+Cases R32-AU08-1..6 (`conformance/automation_retention.rs`): no rule
+keeps everything; `keep-last` and the history destination; schedule
+requests and cursor `RUN_EXPIRED`; sensor and condition requests and
+upstream runs; ended automations and live backfills; no guarded delete
+attempted and the explanation.
 
 ## PC-11 backfills (AU-07)
 
@@ -1420,3 +1484,10 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | AZ01-8 passwordless | Every login connects over a Unix socket with trust authentication and no password, unchanged |
 | PC11-6 run context identity | Engine conformance on the memory, SQLite and PostgreSQL stores: a run's canonical context is stored, replayed and admitted to every attempt; the same run id with a changed context, or none, is a conflict that changes no row (S14's payload conflict); a context over 4096 bytes, a non-canonical or non-object one, or parameters that are not its digest are refused before anything is written |
 | PC11-7 context in a task body | From the installed wheel on SQLite and PostgreSQL: `deploy submit --flow F --param` stores `{"params": …}`, shown by submit, `deploy inspect` and `runs list`; other parameters under the same run id are refused with `DEPLOY_RUN_CONFLICT` and an oversized one with `RUN_CONTEXT_TOO_LARGE`, nothing written; the task body reads the context with `run_context()`, `None` in a run without one, and `rflow run --target T F --param` does the same |
+| AU08-1 no rule | Engine conformance on every store: with no retention.automation rule the step is not due and keeps every evaluation and request, and explain names no_rule |
+| AU08-2 evaluations keep-last | Engine conformance on every store: evaluations.keep-last removes each automation's older evaluations in bounded steps, never the latest, and none while a history destination is applied |
+| AU08-3 schedule requests | Engine conformance on every store: a schedule's request stays while pending or while its run exists and goes once its run is removed; a submit of AUTOMATION:KEY for a tick at or before the cursor with no request (a coalesced or removed tick) is refused with RUN_EXPIRED, while a pending tick still dispatches |
+| AU08-4 deduplication requests | Engine conformance on every store: a sensor's or condition's request is its deduplication record and stays for requests.keep-for after it finished, and while the upstream run it names exists |
+| AU08-5 ended automations | Engine conformance on every store: a live backfill keeps every request; a cancelled or retired automation loses its requests, members and finally its row once its runs are gone |
+| AU08-6 guarded records | Engine conformance on every store: the step never attempts a delete the schema's guards refuse (pending request, request with a run, a live automation's latest evaluation or members), a rehearsal writes nothing, and explain gives each request's reason |
+| AU08-7 automation lineage installed | From the installed wheel on SQLite and PostgreSQL: a schedule's missed ticks run as AUTOMATION:KEY with their context read in the body; the DAG run's START and terminal lineage events carry nominalTime and rflow_trigger, valid against their pinned schemas, and task events neither; the catalog lists the automation and each run's schedule trigger; each history manifest carries its context; retention.automation removes exactly the requests of the runs retention.runs removed, and a spent tick is refused with RUN_EXPIRED, nothing written |

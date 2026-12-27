@@ -155,6 +155,17 @@ def _failure_messages(options):
     return ["--failure-messages"] if options.failure_messages else []
 
 
+def _add_include_evaluations(parser):
+    parser.add_argument(
+        "--include-evaluations", action="store_true",
+        help="also publish a sensor's evaluator runs (by default they are left out)",
+    )
+
+
+def _include_evaluations(options):
+    return ["--include-evaluations"] if options.include_evaluations else []
+
+
 def _add_catalog_export(parser):
     _add_failure_messages(parser)
     parser.add_argument(
@@ -503,6 +514,7 @@ def build_parser():
     _add_backend(openlineage_engine, db_help="existing execution-engine SQLite database")
     openlineage_engine.add_argument("--run-id", metavar="RUN", help="one execution-engine run")
     _add_failure_messages(openlineage_engine)
+    _add_include_evaluations(openlineage_engine)
     check_sqlite = catalog_commands.add_parser(
         "check-sqlite", help="inspect one exact SQLite version and check", allow_abbrev=False
     )
@@ -1334,6 +1346,7 @@ def build_parser():
         "--limit", type=int, metavar="N", help="most events per batch (default and most 1024)",
     )
     _add_failure_messages(lineage_emit)
+    _add_include_evaluations(lineage_emit)
     inspect_batch = history_commands.add_parser(
         "inspect-batch", help="verify and read one pinned Parquet batch offline", allow_abbrev=False
     )
@@ -1862,6 +1875,7 @@ def main(argv=None):
                 *(["--events", ",".join(families)] if families else []),
                 *(["--limit", str(options.limit)] if options.limit is not None else []),
                 *_failure_messages(options),
+                *_include_evaluations(options),
                 *local._backend_args(
                     os.path.abspath(options.db) if options.db else None, options.postgres,
                 ),
@@ -2065,6 +2079,7 @@ def main(argv=None):
                 "__engine_read", "openlineage",
                 *(["--run", options.run_id] if options.run_id is not None else []),
                 *_failure_messages(options),
+                *_include_evaluations(options),
                 *local._backend_args(
                     os.path.abspath(options.db) if options.db else None, options.postgres,
                 ),

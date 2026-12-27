@@ -47,6 +47,8 @@ usage:
                        [--artifact-root DIR | --object-store CONFIG]
   rflow retention explain [RUN_ID] (--backend NAME | --profile FILE) [--json]
                          [--after RUN_ID] [--limit N]
+  rflow retention explain-automation NAME (--backend NAME | --profile FILE)
+                         [--after KEY] [--limit N]
   rflow retention pin RUN_ID [--reason TEXT] (--backend NAME | --profile FILE)
   rflow retention unpin RUN_ID (--backend NAME | --profile FILE)
   rflow schedules list (--backend NAME | --profile FILE | --target T)
@@ -131,13 +133,17 @@ commands:
                         and whether maintenance that deletes is automatic
   maintenance run       remove now what the retention rules let go: run the
                         jobs that delete (workers.reap, retention.runs,
-                        retention.values, artifacts.sweep) and prune catalog
+                        retention.values, retention.automation,
+                        artifacts.sweep) and prune catalog
                         generations (catalog.export), or only each --job
                         KIND, and report what was removed; --dry-run reports
                         what would be removed and writes nothing
   retention explain     why run RUN_ID is kept or due under the applied
                         retention.runs policy, or, for a removed run, its
                         tombstone; without RUN_ID, every retained run
+  retention explain-automation
+                        why automation NAME's requests are kept or may go
+                        under the applied retention.automation policy
   retention pin         keep run RUN_ID whatever the policy says
   retention unpin       remove the pin of run RUN_ID
   schedules list        list the schedules an applied project declared:

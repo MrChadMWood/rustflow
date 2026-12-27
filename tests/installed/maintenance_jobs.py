@@ -53,11 +53,11 @@ KINDS = ["artifacts.sweep", "catalog.export", "contracts.generate", "history.com
          "history.export", "lineage.emit", "retention.automation", "retention.runs",
          "retention.values", "workers.reap"]
 STEPS = {"artifacts.sweep", "catalog.export", "history.export", "lineage.emit",
-         "retention.runs", "retention.values", "workers.reap"}
+         "retention.automation", "retention.runs", "retention.values", "workers.reap"}
 # Steps with no work here: no catalog, history or lineage destination, no
-# value retention rule and no orphan sweep is applied.
+# value or automation retention rule and no orphan sweep is applied.
 IDLE = {"artifacts.sweep", "catalog.export", "history.export", "lineage.emit",
-        "retention.values"}
+        "retention.automation", "retention.values"}
 AUTOMATIC = """\
 version: 1
 name: maint

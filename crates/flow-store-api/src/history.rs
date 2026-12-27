@@ -77,6 +77,9 @@ pub struct RunManifest {
     pub invocations: Vec<RunInvocation>,
     /// By commit id.
     pub outcomes: Vec<RunOutcomeEvent>,
+    /// The run's stored context (`run.context`, canonical JSON): what
+    /// started it, for a run an automation started.
+    pub context: Option<String>,
 }
 
 /// Length-prefixed fields: no value can be read as another field.
@@ -135,6 +138,12 @@ impl RunManifest {
             d.int(i64::from(o.succeeded));
             d.text(&o.outcome_digest);
             d.text(&o.batch);
+        }
+        // Appended only when present, so a run without a context keeps the
+        // digest it had before contexts were recorded.
+        if let Some(context) = &self.context {
+            d.text("context");
+            d.text(context);
         }
         d.finish()
     }
@@ -329,6 +338,7 @@ pub fn run_manifest(session: &mut dyn Session, run: &str) -> StoreResult<Option<
         tasks: row.tasks,
         invocations,
         outcomes,
+        context: row.context,
     }))
 }
 
@@ -638,19 +648,21 @@ mod tests {
                 outcome_digest: format!("sha256:{}", "b".repeat(64)),
                 batch: format!("sha256:{}", "c".repeat(64)),
             }],
+            context: None,
         }
     }
 
     #[test]
     fn a_manifest_digest_covers_every_field_and_a_batch_its_members_in_any_order() {
         let base = manifest();
-        let mut changed = vec![base.clone(); 6];
+        let mut changed = vec![base.clone(); 7];
         changed[0].flow = None;
         changed[1].outcome = RunOutcome::Failed;
         changed[2].finished_at_ms = 3;
         changed[3].invocations[0].retries_used = 1;
         changed[4].outcomes[0].succeeded = false;
         changed[5].outcomes[0].batch = format!("sha256:{}", "d".repeat(64));
+        changed[6].context = Some(r#"{"automation":"nightly","key":"k"}"#.into());
         for other in &changed {
             assert_ne!(other.digest(), base.digest());
         }

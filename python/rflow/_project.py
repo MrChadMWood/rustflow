@@ -46,7 +46,8 @@ _FLOW_LIMIT = 4096
 _ROLES = ("tasks", "automation", "retention", "history", "lineage", "catalog", "maintenance", "all")
 # Maintenance kinds a `maintenance:KIND` role may name (`flow_store_api::MaintenanceKind`).
 _MAINTENANCE_KINDS = ("artifacts.sweep", "catalog.export", "history.export", "lineage.emit",
-                      "retention.runs", "retention.values", "workers.reap")
+                      "retention.automation", "retention.runs", "retention.values",
+                      "workers.reap")
 _DESTINATION_KINDS = ("lineage", "catalog", "history", "contracts")
 _LINEAGE_EVENTS = ("run", "job", "dataset")
 _DURATION = re.compile(r"(?:forever|[1-9][0-9]{0,8}(?:s|m|h|d|w|y))")
@@ -90,6 +91,7 @@ SETTINGS = (
     ("generate.lineage.emit", "auto|bool", "auto", "lineage emission; auto is on when a lineage destination exists"),
     ("generate.lineage.events", "run|job|dataset list", ["run", "job", "dataset"], "lineage event families"),
     ("generate.lineage.include-maintenance", "bool", False, "lineage for RustFlow's own maintenance"),
+    ("generate.lineage.include-evaluations", "bool", False, "lineage for a sensor's evaluator runs"),
     ("generate.catalog.export", "auto|bool", "auto", "catalog export; auto is on when a catalog destination exists"),
     ("generate.catalog.window.runs-per-flow", "int", 200, "runs per flow in one catalog export"),
     ("generate.catalog.window.days", "int", 30, "days of runs in one catalog export"),
@@ -109,6 +111,8 @@ SETTINGS = (
     ("retention.orphans.grace", "duration", "7d", "an unreferenced artifact younger than this is never removed"),
     ("retention.orphans.sweep", "bool", False, "remove unreferenced artifacts older than retention.orphans.grace"),
     ("retention.tombstones.keep-for", "duration", "forever", "how long a removed run's tombstone is kept"),
+    ("retention.automation.evaluations.keep-last", "int", None, "keep the newest this many evaluations per automation; a live automation always keeps its latest"),
+    ("retention.automation.requests.keep-for", "duration", "forever", "keep a sensor's or run condition's requests at least this long; a schedule's or backfill's request goes once its run is gone"),
     ("maintenance.max-delay", "duration", "24h", "a maintenance job overdue this long is claimed before tasks"),
     ("maintenance.max-items", "int", 1000, "items per maintenance batch"),
     ("maintenance.strict", "bool", False, "only workers with a named profile run maintenance"),

@@ -94,9 +94,10 @@ def first():
 def second(x):
     return x + 1
 """
-DELETING = {"artifacts.sweep", "retention.runs", "retention.values", "workers.reap"}
-RUN_KINDS = ["artifacts.sweep", "catalog.export", "retention.runs", "retention.values",
-             "workers.reap"]
+DELETING = {"artifacts.sweep", "retention.automation", "retention.runs", "retention.values",
+            "workers.reap"}
+RUN_KINDS = ["artifacts.sweep", "catalog.export", "retention.automation", "retention.runs",
+             "retention.values", "workers.reap"]
 
 
 def events(stdout):

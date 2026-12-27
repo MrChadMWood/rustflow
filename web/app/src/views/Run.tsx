@@ -74,7 +74,7 @@ function RunBody({ d, params }: { d: Loaded; params: URLSearchParams }) {
         title={<span class="mono">{run.id}</span>}
         sub={<>{run.status ? <St code={run.status} /> : <NR kind="not evaluated" title="Run status is not evaluated by this export" />}
           {" "}{run.job ? <>job <a class="link" href={href.runs({ job: run.job })}>{run.job}</a></> : null}
-          {run.trigger ? <> · {humanize(run.trigger.kind ?? "")}{run.trigger.actor ? " by " + run.trigger.actor : ""}</> : null}
+          {run.trigger ? <> · <StartedBy t={run.trigger} /></> : null}
           {run.partition_key ? <> · partition <Partition k={run.partition_key} /></> : null}
           {" · deployment "}<span class="mono" title={run.deployment.id}>{shortId(run.deployment.id ?? "", 12)}</span></>}
         actions={<details class="cmds"><summary class="btn">Commands</summary><div class="cmd-pop"><p class="muted">A static export cannot act. Run these on an authorized host.</p><Copy cmd={cmd.resume()} />{firstTask && <Copy cmd={cmd.rerunDry(firstTask)} />}</div></details>} />
@@ -247,4 +247,19 @@ function schemaText(s: ObservedSchema): string {
   if (s.format === "npy/1") return `${s.dtype ?? "?"} (${(s.shape ?? []).join(" × ")})`;
   const fields = s.fields.map(f => `${f.name}: ${f.type ?? "?"}`).join(", ");
   return s.rows != null ? `${fields} · ${count(s.rows)} rows` : fields;
+}
+
+/** What started the run: its automation, key and tick, or its actor. */
+function StartedBy({ t }: { t: NonNullable<Run["trigger"]> }) {
+  return (
+    <span class="started-by">
+      {"started by "}{humanize(t.kind ?? "")}
+      {t.source ? <> <RefLink r={t.source} label={t.source.id ?? undefined} /></> : null}
+      {t.key ? <> · key <span class="mono">{t.key}</span></> : null}
+      {t.scheduled_at ? <> · tick {dateTime(t.scheduled_at)}</> : null}
+      {t.upstream ? <> · after <RefLink r={t.upstream} /></> : null}
+      {t.evaluation ? <> · evaluation</> : null}
+      {t.actor ? " by " + t.actor : ""}
+    </span>
+  );
 }

@@ -112,6 +112,7 @@ settings.
 | `generate.lineage.emit` | `auto`, true or false | `"auto"` | lineage emission; auto is on when a lineage destination exists |
 | `generate.lineage.events` | list of `run`, `job`, `dataset` | `["run", "job", "dataset"]` | lineage event families |
 | `generate.lineage.include-maintenance` | true or false | `false` | lineage for RustFlow's own maintenance |
+| `generate.lineage.include-evaluations` | true or false | `false` | lineage for a sensor's evaluator runs |
 | `generate.catalog.export` | `auto`, true or false | `"auto"` | catalog export; auto is on when a catalog destination exists |
 | `generate.catalog.window.runs-per-flow` | positive integer | `200` | runs per flow in one catalog export |
 | `generate.catalog.window.days` | positive integer | `30` | days of runs in one catalog export |
@@ -141,6 +142,8 @@ settings.
 | `retention.orphans.grace` | `forever` or an age such as `90d` | `"7d"` | an unreferenced artifact younger than this is never removed |
 | `retention.orphans.sweep` | true or false | `false` | remove unreferenced artifacts older than retention.orphans.grace |
 | `retention.tombstones.keep-for` | `forever` or an age such as `90d` | `"forever"` | how long a removed run's tombstone is kept |
+| `retention.automation.evaluations.keep-last` | positive integer | `null` | keep the newest this many evaluations per automation; a live automation always keeps its latest |
+| `retention.automation.requests.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep a sensor's or run condition's requests at least this long; a schedule's or backfill's request goes once its run is gone |
 | `maintenance.max-delay` | `forever` or an age such as `90d` | `"24h"` | a maintenance job overdue this long is claimed before tasks |
 | `maintenance.max-items` | positive integer | `1000` | items per maintenance batch |
 | `maintenance.strict` | true or false | `false` | only workers with a named profile run maintenance |

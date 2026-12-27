@@ -820,6 +820,13 @@ _JOURNEY_GROUPS = (
             # none after a failed A, and pause/resume --catch-up none.
             journey("engine_conditions"),
             postgres("engine_conditions"),
+            # What a schedule's runs carry and how its records go (AU-08) on
+            # SQLite and socket-only PostgreSQL: run context, the nominalTime
+            # and rflow_trigger lineage facets, the catalog's automation and
+            # run trigger, the history manifest's context, retention.automation
+            # after retention.runs, and RUN_EXPIRED for a spent tick.
+            journey("automation_lineage"),
+            postgres("automation_lineage"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",
