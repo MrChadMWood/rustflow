@@ -901,6 +901,14 @@
         "covers": "The installed engine_schedules journey on a SQLite and a socket-only PostgreSQL 16.4 deployment, with schedules whose start lies in the past (the downtime): spring (cron around the last Sunday of March of year Y in Europe/Berlin, catchup all, max-backlog 1) is paged oldest first with one open request at a time, its 02:30 in the gap runs once at the gap's end as civil_gap and an operator-skipped tick is recorded and never run; autumn runs the fold's 02:30 once at its first occurrence as civil_fold; latest runs only the latest missed hourly tick and coalesces the rest; none runs none and records them as missed; all with start-deadline 90m records the older ticks as missed_deadline and runs the rest; every run succeeds. Expectations are computed from each evaluation's through instant, not from waiting.",
         "limitations": "The installed engine reads the host's (SQLite) or the database's (PostgreSQL) clock: no injected clock, so downtime is a past start and paging past the backlog uses rflow schedules pause and resume rather than the 10 s backlog retry. One worker per round; concurrent evaluators and crash points are covered by R32-PC11-8 and R32-PC11-9 at engine level.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; the host's Europe/Berlin zone data or the wheel's tzdata."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "9eeebde8f788bd705dfaadb7b31adb4e9238b0a5",
+        "evidence": "Installed binding passed in maintained gate gate-9eeebde8 at 9eeebde8f7; clause-by-clause check: evidence/development/r32-pass-candidates/REPORT.md.",
+        "unmet": [
+          "(a) clause \"Miss scheduled ticks across controller downtime\" <- downtime is emulated by a past start; no controller runs and then stops"
+        ]
       }
     },
     {
@@ -2009,7 +2017,7 @@
       "task_ids": [
         "R32-M1-04"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/shared_deployment_eligibility.py \"$wheel\" && tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/shared_deployment_control.py \"$wheel\"",
         "inputs": "Linux, an exact stock preview wheel for the running CPython, Docker with a cached postgres:16.4 image (the fixture serves hostssl + SCRAM only on a loopback port).",
@@ -2038,6 +2046,14 @@
         "inputs": "Linux, an exact stock preview wheel for the running CPython, Docker with a cached postgres:16.4 image (the fixture serves hostssl + SCRAM only on a loopback port).",
         "covers": "Hard policy routes (pool and worker routes, allow and exclude lists) decide which worker claims a task. A group route with a soft preference (prefer pools [warm], fallback_after_ms 5000) sends the route's tasks to the preferred worker; with it drained, each task waits not_preferred until its fallback time and is then claimed by another worker of the route's hard pool, never by a worker outside the route. tasks explain reports the preference per worker.",
         "limitations": "Deployment surface only (rflow deploy, rflow worker, rflow workers, rflow policy, rflow domains, rflow tasks, rflow recovery) over TCP with verified TLS on one Linux host; workers are separate processes, not separate machines. The fallback is measured from when the task became ready; work stealing beyond the declared fallback is not implemented."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "9eeebde8f788bd705dfaadb7b31adb4e9238b0a5",
+        "evidence": "Installed binding passed in maintained gate gate-9eeebde8 at 9eeebde8f7; clause-by-clause check: evidence/development/r32-pass-candidates/REPORT.md.",
+        "unmet": [
+          "(a) clause \"work stealing\" <- limitation \"work stealing beyond the declared fallback is not implemented\"; only the fallback is shown to stay inside the route"
+        ]
       }
     },
     {
@@ -2249,6 +2265,14 @@
         "inputs": "Linux, an exact stock preview wheel for the running CPython, Docker with a cached postgres:16.4 image (the fixture serves hostssl + SCRAM only on a loopback port).",
         "covers": "rflow workers drain and rflow worker --replace drain a worker without a window in which nobody admits work; a capability change is a new incarnation with a new revision. A drained worker finishes what it holds and admits nothing new; a held task is resolved only through rflow recovery (list, inspect, resolve authorise-repeat), and its repeat is claimed by a current worker under the current policy.",
         "limitations": "Deployment surface only (rflow deploy, rflow worker, rflow workers, rflow policy, rflow domains, rflow tasks, rflow recovery) over TCP with verified TLS on one Linux host; workers are separate processes, not separate machines."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "9eeebde8f788bd705dfaadb7b31adb4e9238b0a5",
+        "evidence": "Installed binding passed in maintained gate gate-9eeebde8 at 9eeebde8f7; clause-by-clause check: evidence/development/r32-pass-candidates/REPORT.md.",
+        "unmet": [
+          "(a) clause \"drain and capability update\" / \"ordinary changes retain admitted grants\" <- grant retention asserted only for a policy-generation change; the capability update (--replace) runs with no admitted task"
+        ]
       }
     },
     {
@@ -2297,7 +2321,7 @@
       "task_ids": [
         "R32-M6-01"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/shared_deployment_eligibility.py \"$wheel\" && tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/shared_deployment_workers.py \"$wheel\" && tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/shared_deployment_control.py \"$wheel\"",
         "inputs": "Linux, an exact stock preview wheel for the running CPython, Docker with a cached postgres:16.4 image (the fixture serves hostssl + SCRAM only on a loopback port).",
@@ -2454,7 +2478,7 @@
         "R32-M1-04",
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/shared_deployment_eligibility.py \"$wheel\" && tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/shared_deployment_control.py \"$wheel\"",
         "inputs": "Linux, an exact stock preview wheel for the running CPython, Docker with a cached postgres:16.4 image (the fixture serves hostssl + SCRAM only on a loopback port).",
@@ -4284,7 +4308,7 @@
       "task_ids": [
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
         "covers": "rflow project flows and rflow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
@@ -4306,7 +4330,7 @@
       "task_ids": [
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
         "covers": "rflow project flows and rflow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
@@ -4328,7 +4352,7 @@
       "task_ids": [
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
         "covers": "rflow project flows and rflow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
@@ -4350,7 +4374,7 @@
       "task_ids": [
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
         "covers": "rflow project flows and rflow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
@@ -4372,7 +4396,7 @@
       "task_ids": [
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
         "covers": "rflow project flows and rflow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
@@ -4394,7 +4418,7 @@
       "task_ids": [
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
         "covers": "rflow project flows and rflow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
@@ -4416,7 +4440,7 @@
       "task_ids": [
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
         "covers": "rflow project flows and rflow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
@@ -4438,7 +4462,7 @@
       "task_ids": [
         "R32-M2-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
         "covers": "rflow project flows and rflow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
@@ -7346,7 +7370,7 @@
       "task_ids": [
         "R32-M6-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/deployment_roles.py \"$wheel\" --postgres --image postgres:16.4",
         "covers": "The installed journey through the installed flow on a socket-only PostgreSQL 16.4 server with trust authentication and logins without passwords: an owner login with CREATEROLE, a runtime member and a read member, each named by a project target with roles: true, and a SQLite target with the setting. After project apply as the runtime member (which leaves every grant unchanged), rflow run --target shared orders as the runtime member completes both tasks, its worker's exit lists retention.runs and catalog.export (the applied retention and catalog destination), the destination holds a generation and nothing is warned; rflow worker --once --role maintenance:artifacts.sweep --artifact-root as the runtime member runs the orphan sweep.",
@@ -7368,7 +7392,7 @@
       "task_ids": [
         "R32-M6-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/deployment_roles.py \"$wheel\" --postgres --image postgres:16.4",
         "covers": "The installed journey through the installed flow on a socket-only PostgreSQL 16.4 server with trust authentication and logins without passwords: an owner login with CREATEROLE, a runtime member and a read member, each named by a project target with roles: true, and a SQLite target with the setting. rflow run --target owner prints no warning; deploy check as the owner reports only OWNER_CREDENTIAL (workers connect as the schema owner); as the runtime member it reports nothing; after the owner adds a table, deploy check exits 1 with ROLES_OUT_OF_DATE naming rflow deploy grants --apply and project plan carries the same warning, deploy grants --apply as the runtime member is DEPLOY_NOT_OWNER, and after the owner's grants the finding is gone.",
@@ -7421,7 +7445,7 @@
       "task_ids": [
         "R32-M6-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/deployment_roles.py \"$wheel\" --postgres --image postgres:16.4",
         "covers": "The installed journey through the installed flow on a socket-only PostgreSQL 16.4 server with trust authentication and logins without passwords: an owner login with CREATEROLE, a runtime member and a read member, each named by a project target with roles: true, and a SQLite target with the setting. rflow project show lists the SQLite target's ROLES_IGNORED warning, and rflow run --target lite orders prints ROLES_IGNORED and completes the flow.",
@@ -7443,7 +7467,7 @@
       "task_ids": [
         "R32-M6-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/deployment_roles.py \"$wheel\" --postgres --image postgres:16.4",
         "covers": "The installed journey through the installed flow on a socket-only PostgreSQL 16.4 server with trust authentication and logins without passwords: an owner login with CREATEROLE, a runtime member and a read member, each named by a project target with roles: true, and a SQLite target with the setting. No profile or target names a password: every command of the journey, for the owner, the runtime member and the read member, connects over the Unix socket with trust authentication.",
@@ -7531,7 +7555,7 @@
       "task_ids": [
         "R32-M5-03"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/history_export_job.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/history_export_job.py \"$wheel\" --postgres",
         "covers": "The installed journey, on a SQLite and a socket-only PostgreSQL 16.4 deployment configured with rflow project plan and apply (retention.runs keep-last 1, auto-maintenance false): rflow deploy inspect of the removed run answers state removed with no tasks, its tombstone naming the batch, and archive {batch, destination, file, sha256, size, run} whose run equals the batch file's entry: flow etl.orders, outcome succeeded, two tasks with final states extract and orders succeeded, and one accepted outcome per task naming an outcome batch whose manifest lists that event; the same answer with every other file of the archive moved away, and archive {batch, error: HISTORY_BATCH_UNAVAILABLE} with the batch file moved away too.",
@@ -7917,7 +7941,7 @@
       "task_ids": [
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_run_context.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_run_context.py \"$wheel\" --postgres",
         "covers": "A project flow applied with rflow project plan/apply; deploy submit --flow sales.orders --param day=\u2026 --param region=\u2026 stores {\"params\": \u2026} as canonical run.context with its digest as parameters, shown by the submit reply, deploy inspect and rflow runs list (null for a run without); the same parameters replay, others or none give DEPLOY_RUN_CONFLICT and an oversized one RUN_CONTEXT_TOO_LARGE with the run rows unchanged; after rflow worker the task body's return value is the stored context read through rflow.local.run_context() (None in the run without), a task that never calls it succeeds unchanged; rflow run --target dev sales.orders --param day=\u2026 runs with that context.",
@@ -8099,7 +8123,7 @@
       "task_ids": [
         "R32-M2-01"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -E -s -B tests/installed/ui_distribution.py \"$wheel\" --core-only",
         "covers": "A fresh venv installs only the rflow wheel offline; rflow_ui is not importable; the first tutorial's documented commands run as shown (tutorial_examples.first_workflow); rflow catalog export-workspace on its store exits 0 with one source, writes a valid rustflow.read/2 export with none of the web app or reader files, and prints on stderr the message shown verbatim in docs/get-started/choose-what-to-install.md; pip check is clean.",
@@ -8127,6 +8151,14 @@
         "covers": "Both wheels' METADATA: names rflow and rflow-ui, one version, one Requires-Python >=3.11,<3.15, Provides-Extra ui and all each with Requires-Dist rflow-ui==VERSION, rflow-ui requiring rflow==VERSION, no rflow-ui entry points, and a manifest whose eight files match the wheel bytes. rflow[ui] and rflow[all] each install offline from a wheelhouse holding only the two files, with equal installed versions and pip check clean; an rflow[all] export-workspace writes the installed rflow_ui app files. A rebuilt rflow-ui of another version is refused by pip (its rflow pin is absent) and, forced in with --no-deps, makes export-workspace exit 2 naming both versions and writing nothing while inspect, which uses no browser files, still succeeds; with the matching version reinstalled, one changed rflow_ui/app/app.js makes the export refuse UI_FILES_INVALID and write nothing.",
         "limitations": "Linux x86-64 on the gate host only; offline local wheelhouse, not a package index; the published-index resolution path is not exercised.",
         "inputs": "An exact source-built Linux preview wheel with the rflow_ui wheel of the same cut beside it, and a matching GIL-enabled CPython; no network."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "9eeebde8f788bd705dfaadb7b31adb4e9238b0a5",
+        "evidence": "Installed binding passed in maintained gate gate-9eeebde8 at 9eeebde8f7; clause-by-clause check: evidence/development/r32-pass-candidates/REPORT.md.",
+        "unmet": [
+          "(a) clause \"refused by every catalog export at run time\" <- only export-workspace is exercised"
+        ]
       }
     },
     {
@@ -8833,6 +8865,14 @@
         "covers": "tests/installed/engine_recovery_evaluator.py on SQLite and PostgreSQL under the lane's CPython (qualify lanes recovery evaluators on 3.14 and 3.11).",
         "limitations": "Local preview wheel only.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "9eeebde8f788bd705dfaadb7b31adb4e9238b0a5",
+        "evidence": "Installed binding passed in maintained gate gate-9eeebde8 at 9eeebde8f7; clause-by-clause check: evidence/development/r32-pass-candidates/REPORT.md.",
+        "unmet": [
+          "(c) clause \"under CPython 3.14 and 3.11\" <- the gate ran engine_recovery_evaluator on CPython 3.14 only"
+        ]
       }
     },
     {
@@ -8948,7 +8988,7 @@
       "task_ids": [
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" --postgres",
         "covers": "tests/installed/engine_conditions.py on SQLite and PostgreSQL: project plan/apply of triggers.after-extract, rflow triggers list/show/pause/resume, rflow run --target shared extract killed with SIGKILL while B's retry_safe body runs, later jobs recover B: one request a1, one run after-extract:a1 succeeded with the trigger's context; failed a2 requests nothing, a3 requests once; a4 while paused is never requested after resume --catch-up none.",
@@ -9514,6 +9554,14 @@
         "covers": "tests/installed/automation_lineage.py: project plan/apply of schedule hourly (every 1h, catchup all), the cursor moved back three hours in the store, one rflow worker --no-maintenance; deploy inspect contexts and run_context().automation; catalog openlineage-engine facets validated against the pinned NominalTimeRunFacet 1-0-1 and RflowTriggerRunFacet 1-0-0; catalog export-engine automation and run triggers; history export-engine manifest context; retention explain-automation, maintenance run --job retention.runs then retention.automation; deploy submit of a spent tick refused with RUN_EXPIRED.",
         "limitations": "The installed binary has no test clock: missed ticks are made by moving the stored cursor, not by elapsed time. Schedules only; sensor, condition and backfill runs arrive with AU-05..07. Linux, one host, socket-only PostgreSQL.",
         "inputs": "An exact source-built Linux preview wheel and a matching CPython; Docker with a cached postgres:16.4 image for --postgres."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "9eeebde8f788bd705dfaadb7b31adb4e9238b0a5",
+        "evidence": "Installed binding passed in maintained gate gate-9eeebde8 at 9eeebde8f7; clause-by-clause check: evidence/development/r32-pass-candidates/REPORT.md.",
+        "unmet": [
+          "(a) clause \"a schedule's missed ticks\" <- the ticks are made by rewriting the schedule cursor with direct SQL, not by the product"
+        ]
       }
     }
   ]
