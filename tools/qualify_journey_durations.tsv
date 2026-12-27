@@ -513,6 +513,7 @@ tools-tests/test_acceptance_bindings.py	0.739
 tools-tests/test_local_deployment.py	0.726
 tools-tests/test_project_schedules.py	2.600
 tools-tests/test_project_sensors.py	12.000
+tools-tests/test_project_recovery.py	12.000
 tools-tests/test_project_triggers.py	12.000
 tools-tests/test_project_backfill.py	4.000
 tools-tests/test_backfills.py	6.000
