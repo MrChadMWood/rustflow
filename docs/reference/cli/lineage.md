@@ -39,6 +39,6 @@ options:
   --failure-messages    also publish each failed attempt's redacted failure
                         message (by default only its failure class)
   --include-evaluations
-                        also publish a sensor's evaluator runs (by default
-                        they are left out)
+                        also publish sensor and recovery evaluator runs (by
+                        default they are left out)
 ```

@@ -91,7 +91,7 @@ SETTINGS = (
     ("generate.lineage.emit", "auto|bool", "auto", "lineage emission; auto is on when a lineage destination exists"),
     ("generate.lineage.events", "run|job|dataset list", ["run", "job", "dataset"], "lineage event families"),
     ("generate.lineage.include-maintenance", "bool", False, "lineage for RustFlow's own maintenance"),
-    ("generate.lineage.include-evaluations", "bool", False, "lineage for a sensor's evaluator runs"),
+    ("generate.lineage.include-evaluations", "bool", False, "lineage for sensor and recovery evaluator runs"),
     ("generate.catalog.export", "auto|bool", "auto", "catalog export; auto is on when a catalog destination exists"),
     ("generate.catalog.window.runs-per-flow", "int", 200, "runs per flow in one catalog export"),
     ("generate.catalog.window.days", "int", 30, "days of runs in one catalog export"),

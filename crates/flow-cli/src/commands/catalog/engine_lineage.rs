@@ -117,7 +117,7 @@ pub(crate) struct Options {
     /// Carry the worker's redacted failure message in `errorMessage`
     /// instead of the failure class alone.
     pub failure_messages: bool,
-    /// Export a sensor's evaluator runs too (`generate.lineage.
+    /// Export sensor and recovery evaluator runs too (`generate.lineage.
     /// include-evaluations`); by default they are left out.
     pub include_evaluations: bool,
 }

@@ -112,7 +112,7 @@ settings.
 | `generate.lineage.emit` | `auto`, true or false | `"auto"` | lineage emission; auto is on when a lineage destination exists |
 | `generate.lineage.events` | list of `run`, `job`, `dataset` | `["run", "job", "dataset"]` | lineage event families |
 | `generate.lineage.include-maintenance` | true or false | `false` | lineage for RustFlow's own maintenance |
-| `generate.lineage.include-evaluations` | true or false | `false` | lineage for a sensor's evaluator runs |
+| `generate.lineage.include-evaluations` | true or false | `false` | lineage for sensor and recovery evaluator runs |
 | `generate.catalog.export` | `auto`, true or false | `"auto"` | catalog export; auto is on when a catalog destination exists |
 | `generate.catalog.window.runs-per-flow` | positive integer | `200` | runs per flow in one catalog export |
 | `generate.catalog.window.days` | positive integer | `30` | days of runs in one catalog export |

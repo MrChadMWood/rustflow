@@ -158,7 +158,7 @@ def _failure_messages(options):
 def _add_include_evaluations(parser):
     parser.add_argument(
         "--include-evaluations", action="store_true",
-        help="also publish a sensor's evaluator runs (by default they are left out)",
+        help="also publish sensor and recovery evaluator runs (by default they are left out)",
     )
 
 

@@ -74,7 +74,7 @@ pub(crate) struct Options {
     /// these.
     pub events: Vec<String>,
     pub failure_messages: bool,
-    /// `--include-evaluations`: a sensor's evaluator runs are emitted.
+    /// `--include-evaluations`: sensor and recovery evaluator runs are emitted.
     pub include_evaluations: bool,
     pub limit: u32,
 }

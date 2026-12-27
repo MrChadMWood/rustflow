@@ -10,8 +10,10 @@
 //! field a kind does not write is absent. A context without `automation`
 //! (a manual run's `--param` context) started no automation.
 //!
-//! An evaluator run is recognised as the sensor work recognises it: kind
-//! `sensor` and an `eval-N` key ([`super::sensor::is_evaluator_key`]).
+//! An evaluator run is recognised as the kinds that run one recognise it: a
+//! sensor's has an `eval-N` key ([`super::sensor::is_evaluator_key`]); a
+//! recovery evaluator's every run is one (`hold-` keys,
+//! [`super::recovery::KEY_PREFIX`]): neither is work a request asked for.
 
 use serde_json::{Value as Json, json};
 
@@ -60,10 +62,12 @@ impl StartedBy {
 
     /// Whether a parsed context is an evaluator run's.
     fn evaluation(context: &Json) -> bool {
-        context["kind"] == "sensor"
-            && context["key"]
-                .as_str()
-                .is_some_and(super::sensor::is_evaluator_key)
+        let key = context["key"].as_str();
+        match context["kind"].as_str() {
+            Some("sensor") => key.is_some_and(super::sensor::is_evaluator_key),
+            Some("recovery") => key.is_some_and(|key| key.starts_with(super::recovery::KEY_PREFIX)),
+            _ => false,
+        }
     }
 
     /// The nominal interval of a tick: `(start, end)`, where `start` falls
@@ -146,6 +150,14 @@ mod tests {
             (started.kind.as_str(), started.key.as_deref()),
             ("sensor", Some("f-1"))
         );
+        // A recovery evaluator's run judges one hold: an evaluation.
+        let key = super::super::recovery::hold_key("etl-1", "load", 2);
+        let recovery = json!({"automation": "heal", "kind": "recovery", "key": key,
+            "hold": {"run": "etl-1", "task": "load", "epoch": 2}})
+        .to_string();
+        let started = StartedBy::of(Some(&recovery)).unwrap();
+        assert!(started.evaluation);
+        assert_eq!(started.nominal(), None);
         let condition = r#"{"automation":"load","key":"extract:1","kind":"condition","upstream":{"flow":"extract","outcome":"succeeded","run":"extract-1"}}"#;
         let started = StartedBy::of(Some(condition)).unwrap();
         assert_eq!(started.upstream_run.as_deref(), Some("extract-1"));

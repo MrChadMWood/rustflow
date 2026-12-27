@@ -37,7 +37,7 @@
               "type": "string"
             },
             "evaluation": {
-              "description": "Present and true on a sensor's evaluator run, emitted only with generate.lineage.include-evaluations.",
+              "description": "Present and true on a sensor's or recovery evaluator's evaluator run, emitted only with generate.lineage.include-evaluations.",
               "type": "boolean"
             }
           },

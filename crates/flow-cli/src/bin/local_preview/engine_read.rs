@@ -58,7 +58,7 @@ pub(crate) struct Exporters {
     pub prune: Prune,
     /// OpenLineage events of one run, or of every run, with or without
     /// redacted failure messages: `(namespace, declared, events, skipped)`.
-    /// The last flag includes a sensor's evaluator runs.
+    /// The last flag includes sensor and recovery evaluator runs.
     pub lineage: fn(&Snapshot, Option<&str>, bool, bool) -> Result<Lineage, Error>,
     /// Every event of a deployment snapshot, exported or skipped, with its
     /// identity, for durable emission ([`lineage_emit`]).
@@ -161,7 +161,7 @@ struct Args {
     run: Option<String>,
     limit: Option<u32>,
     failure_messages: bool,
-    /// `openlineage`: also export a sensor's evaluator runs.
+    /// `openlineage`: also export sensor and recovery evaluator runs.
     include_evaluations: bool,
     /// Catalog export options, passed to the publisher as given.
     export: Vec<OsString>,

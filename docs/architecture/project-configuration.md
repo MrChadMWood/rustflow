@@ -994,7 +994,7 @@ the history export (`local_preview/history_export.rs`).
   interval start, `nominalEndTime` from the interval end) and the
   `rflow_trigger` run facet (`schemas/openlineage/RflowTriggerRunFacet-1-0-0.json`:
   `level: observed`, automation, kind, key, upstream run, evaluation).
-  Task-level events are unchanged. A sensor's evaluator runs are left out
+  Task-level events are unchanged. Sensor and recovery evaluator runs are left out
   of the export and of `lineage.emit` unless
   `generate.lineage.include-evaluations: true` (`--include-evaluations` on
   the export and emit commands); run retention only waits for an evaluator
