@@ -7,6 +7,9 @@ import { ExportWriter, iso, type ContentRef } from "./export-writer.ts";
 import type { Sim, SimAttempt, SimMat } from "./sim.ts";
 import { createHash } from "node:crypto";
 
+/** A schedule request's key: the tick as `YYYYMMDDTHHMMSSZ`. */
+const tickKey = (ms: number) => new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+
 type J = Record<string, unknown>;
 const digest = (s: string) => "sha256:" + createHash("sha256").update(s).digest("hex");
 
@@ -243,7 +246,7 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
     const startedAt = started.length ? Math.min(...started) : null;
     const finishedAt = done && finished.length ? Math.max(...(finished as number[])) : null;
     const data: J = {
-      type: "run", id: r.id, deployment: dep, job: r.job, trigger: { kind: r.trigger.kind, source: r.trigger.source ?? null, actor: r.trigger.actor ?? null },
+      type: "run", id: r.id, deployment: dep, job: r.job, trigger: { kind: r.trigger.kind, source: r.trigger.source ?? null, actor: r.trigger.actor ?? null, ...(r.trigger.kind === "schedule" && !opt.lean ? { key: tickKey(r.created), scheduled_at: iso(r.created) } : {}) },
       partition_key: r.partition, status: r.status, coverage: "complete", created_at: iso(r.created), started_at: iso(startedAt), finished_at: iso(finishedAt),
       duration_ms: startedAt != null && finishedAt != null ? Math.round(finishedAt - startedAt) : null,
       counts: { invocations: invs.size, attempts: atts.length, failed: [...invs.values()].filter(t => ["failed", "upstream_failed"].includes(t[t.length - 1].status)).length, retried: [...invs.values()].filter(t => t.length > 1).length, workers: new Set(atts.map(a => a.worker?.incarnation).filter(Boolean)).size },
@@ -289,8 +292,18 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
     for (const r of recent) evals.push({ type: "automation_evaluation", id: `eval:${a.id}:${r.id}`, automation: aref, evaluated_at: iso(r.created), result: "requested", skip_reason: null, requests: [runRef(r.id)] });
     if (a.kind === "sensor" && !opt.lean) for (let k = 1; k <= 3; k++) evals.push({ type: "automation_evaluation", id: `eval:${a.id}:skip${k}`, automation: aref, evaluated_at: iso(a.last - k * 60000), result: "skipped", skip_reason: "no new segment window closed", requests: [] });
     evalRows.push(...evals);
+    // An engine automation's state, definition and requests (AU-08): the
+    // recent runs it started, keyed by their tick.
+    const engine = opt.lean ? {} : {
+      state: a.enabled ? "active" : "paused", managed_by: "project:demo", last_result: recent.length ? "requested" : "no_action",
+      definition: a.kind === "schedule" ? { cron: a.spec, timezone: "UTC", "catchup.mode": "latest" } : { watch: a.spec },
+      explanation: { requested: recent.length, after: iso(a.last) },
+      evaluations: evals.length, requests: recent.slice(0, 10).map(r => ({ key: tickKey(r.created), state: "dispatched", reason: null, run: runRef(r.id), outcome: r.status === "succeeded" ? "succeeded" : null })),
+      request_counts: recent.length ? { dispatched: recent.length } : {},
+    };
     const data = {
       type: "automation", id: a.id, kind: a.kind, target: a.target, spec: a.spec, enabled: a.enabled, last_evaluated_at: iso(a.last), next_due_at: iso(a.next), description: a.note ?? null,
+      ...engine,
       links: { evaluations: w.relation(aref, "evaluations", evals, REL) },
     };
     addIndex("automations", a.id, aref, w.resource(data));

@@ -260,7 +260,9 @@ def steps(case):
     catalog = case.catalog()
     [automation] = [a for a in catalog.collection("automations") if a["id"] == "hourly"]
     require((automation["kind"], automation["state"]) == ("schedule", "active")
-            and automation["requests"] == len(keys), f"automation: {automation}")
+            and sorted(r["key"] for r in automation["requests"]) == keys
+            and all(r["run"]["id"] == runs[r["key"]] for r in automation["requests"]),
+            f"automation: {automation}")
     triggers = {r["id"]: r["trigger"] for r in catalog.collection("runs")}
     for key, run in runs.items():
         trigger = triggers[run]
