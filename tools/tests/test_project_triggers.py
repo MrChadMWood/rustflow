@@ -68,6 +68,16 @@ class Parsing(unittest.TestCase):
         paths = [entry["path"] for entry in frame[0]["values"]]
         self.assertEqual(paths, ["every", "flow", "max-backlog", "paused", "protect", "when"])
 
+    def test_fact_predicates_materialized_and_checked_are_accepted(self):
+        document = self.load(
+            "triggers:\n  published:\n    flow: load\n    when:\n      all:\n"
+            "        - {run: extract, is: succeeded}\n"
+            "        - {asset: 'sales:orders', is: checked}\n"
+            "        - {asset: 'sales:fx', is: materialized}\n")
+        when = document["settings"]["triggers"]["published"]["when"]["value"]
+        self.assertEqual(when["all"][1:], [{"asset": "sales:orders", "is": "checked"},
+                                           {"asset": "sales:fx", "is": "materialized"}])
+
     def test_invalid_triggers_are_refused_with_their_line(self):
         cases = {
             "flow: load": "needs when",

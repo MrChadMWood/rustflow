@@ -178,7 +178,7 @@ SCHEDULE_FIELDS = (
 # and unpartitioned assets that starts `flow`.
 TRIGGER_FIELDS = (
     ("flow", "name", None, "the flow the trigger starts; required"),
-    ("when", "condition", None, "the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: missing}` or `{asset: KEY, is: updated}`, or `all`, `any` and `not` of them; required"),
+    ("when", "condition", None, "the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: STATE}` (`missing`, `updated`, `materialized` or `checked`), or `all`, `any` and `not` of them; required"),
     ("every", "poll", "30s", "how often the condition is evaluated (at least `1s`); a throttle, not a latency promise"),
     ("max-backlog", "int", 16, "most requests of the trigger outstanding at once; it waits beyond it"),
     ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
@@ -186,7 +186,7 @@ TRIGGER_FIELDS = (
 )
 # The predicates and operators of a trigger's `when`.
 _RUN_IS = ("succeeded", "failed", "finished")
-_ASSET_IS = ("missing", "updated")
+_ASSET_IS = ("missing", "updated", "materialized", "checked")
 _PARTITION_KEYS = ("partition", "partitions", "mapping", "slice", "slices")
 _CONDITION_NODES = 32
 _ASSET_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")

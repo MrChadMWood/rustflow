@@ -20,6 +20,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
 | `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
 | `src/assets.rs` | Recorded assets (G-04): a task's asset declaration (`TaskAssets`: asset to slot, declared checks), its validation, and the `materialization` and `check_result` rows an accepted success writes in its own transaction |
+| `src/evidence.rs` | The evidence kernel (R32-M4-04 OR-02), pure: facts (`succeeded`, `materialized`, `checked`, reserved `covered`, `changed`, `consumed`, marks `seeded`, `passed`), requirements over them, the expression grammar, Kleene truth and the explained `evaluate` over one cut's subjects; triggers use it now and claim guard 9's gates later |
 | `src/destination.rs` | A lineage or history destination's applied location (`Location`): an absolute directory, or an S3 bucket, prefix, endpoint, region and credentials reference (`S3Location`) |
 | `src/history.rs` | `history.export`: the applied history destination (`HistoryExport`) a claim carries, the destination refusal, and where a removed run's archived manifest is (`Engine::history_archive`) |
 | `src/observed.rs` | Observed schemas (G-05): the bounded reader of an encoded `arrow/1` IPC stream's schema and record batch headers and an `npy/1` header (never a value buffer), the canonical schema body and digest, and the `observed_schema` and `output_schema` rows an accepted success writes under `generate.observed-schema` |
@@ -515,7 +516,10 @@ A worker following one run (`execute`, `resume`) does not.
   SQLite registers `rflow_sha256_hex` for the same expression in SQL). Without one, a true
   expression's key is the digest of the cut's evidence and an outstanding request
   suppresses a new one (`backlog_full`, `suppressed: in_flight`). Asset predicates read
-  `Tx::load_latest_materialization`; `updated` compares with the `(accepted_at_ms,
+  `Tx::load_latest_materialization` (and, for `checked`, `Tx::load_asset_records` of
+  that commit) and are judged by `evidence::evaluate`: `materialized`, `checked` (every
+  `error`-severity verdict of the newest materialization's own commit is `pass`),
+  `missing`; `updated` compares with the `(accepted_at_ms,
   commit)` the cursor (canonical JSON `{from_ms, seen, explained}`) keeps per asset, and
   an update by the trigger's own run is absorbed. A partitioned asset is unknown and a
   partition key is refused at plan (part b waits for R32-M4-01). The evaluation row (tree

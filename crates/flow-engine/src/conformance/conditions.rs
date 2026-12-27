@@ -6,7 +6,10 @@
 //! stored explanation, and an unchanged state records nothing; asset
 //! deltas are per subject, an outstanding request suppresses another and a
 //! trigger's own update is absorbed; pause and resume follow `--catch-up`
-//! (R32-S15 for runs and unpartitioned assets; R32-AU06-1..4).
+//! (R32-S15 for runs and unpartitioned assets; R32-AU06-1..4). The
+//! evidence kernel's fact predicates `materialized` and `checked` read the
+//! newest materialization and its own commit's checks, so a pass of v1
+//! never answers for v2 (R32-M4-04 OR-02).
 
 use super::*;
 use crate::automation::condition::{CONDITION_INVALID, CONDITION_PARTITIONED, Resume};
@@ -39,6 +42,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         (
             "triggers_are_planned_checked_applied_and_retired_from_the_project",
             project,
+        ),
+        (
+            "materialized_and_checked_read_the_newest_materializations_own_commit",
+            materialized_and_checked,
         ),
     ]
 }
@@ -197,6 +204,40 @@ fn materialize_part<B2: Backend>(
         digest: blob_digest(b"1"),
         accepted_at_ms: at_ms,
     })])
+    .unwrap();
+    assert_eq!(tx.commit().unwrap(), CommitOutcome::Committed);
+}
+
+/// A whole-asset materialization of `asset` with check verdicts of its
+/// own commit, written by `run`.
+fn materialize_checked<B2: Backend>(
+    h: &mut Harness<B2>,
+    asset: &str,
+    commit: &str,
+    at_ms: i64,
+    checks: &[(&str, CheckSeverity, CheckVerdict)],
+) {
+    materialize(h, asset, commit, "x", at_ms);
+    let mut store = h.connect();
+    let mut tx = store.begin(Intent::Write).unwrap();
+    tx.apply(
+        checks
+            .iter()
+            .map(|(check, severity, verdict)| {
+                Mutation::InsertCheckResult(CheckResultRow {
+                    commit: commit.into(),
+                    check: (*check).into(),
+                    asset: asset.into(),
+                    partition: None,
+                    run: "x".into(),
+                    task: "a".into(),
+                    severity: *severity,
+                    verdict: *verdict,
+                    accepted_at_ms: at_ms,
+                })
+            })
+            .collect(),
+    )
     .unwrap();
     assert_eq!(tx.commit().unwrap(), CommitOutcome::Committed);
 }
@@ -587,4 +628,80 @@ fn project<B2: Backend>(h: &mut Harness<B2>) {
         refusal_code(e.pause_trigger("absent").unwrap_err()),
         crate::automation::condition::TRIGGER_NOT_FOUND
     );
+}
+
+fn materialized_and_checked<B2: Backend>(h: &mut Harness<B2>) {
+    use CheckSeverity::{Error as Hard, Warn};
+    use CheckVerdict::{Fail, NotRun, Pass};
+    let checked = trigger(
+        "checked",
+        json!({"asset": ORDERS, "is": "checked"}),
+        &[("every", json!("1s"))],
+    );
+    let present = trigger(
+        "present",
+        json!({"asset": ORDERS, "is": "materialized"}),
+        &[("every", json!("1s"))],
+    );
+    let gated = trigger(
+        T,
+        json!({"all": [{"run": A, "is": "succeeded"}, {"asset": ORDERS, "is": "checked"}]}),
+        &[("every", json!("1s"))],
+    );
+    let mut e = start(h, vec![checked, present, gated]);
+    let worker = e.register_worker("worker", "host").unwrap();
+    let now = e.now_ms().unwrap();
+    let tree = |e: &mut E<B2>, name: &str| {
+        let rows = evaluations(e, name);
+        explanation(rows.last().unwrap())["tree"].clone()
+    };
+    // Nothing materialized: both facts are false.
+    assert_eq!(evaluate(&mut e).requested, 0);
+    for name in ["checked", "present"] {
+        let node = tree(&mut e, name);
+        assert_eq!(
+            (node["value"].clone(), node["reason"].clone()),
+            (json!("false"), json!("no_materialization")),
+            "{name}"
+        );
+    }
+    // v1: its error check passed (a failed warning does not count).
+    h.controls.advance(1_000);
+    materialize_checked(
+        h,
+        ORDERS,
+        "v1",
+        now + 1,
+        &[("rows", Hard, Pass), ("style", Warn, Fail)],
+    );
+    assert_eq!(evaluate(&mut e).requested, 2);
+    assert_eq!(tree(&mut e, "checked")["reason"], "checks_passed");
+    assert_eq!(tree(&mut e, "present")["reason"], "materialized");
+    assert_eq!(tree(&mut e, "present")["version"], json!([now + 1, "v1"]));
+    // v2: its error check did not run. v1's pass never answers for it, and
+    // a run of A waits for its gate.
+    e.submit_flow(A, &request("a1")).unwrap();
+    work(&mut e, &worker, &[]);
+    h.controls.advance(1_000);
+    materialize_checked(h, ORDERS, "v2", now + 2_000, &[("rows", Hard, NotRun)]);
+    assert_eq!(evaluate(&mut e).requested, 0);
+    let node = tree(&mut e, "checked");
+    assert_eq!(
+        (
+            node["value"].clone(),
+            node["reason"].clone(),
+            node["check"].clone()
+        ),
+        (json!("false"), json!("check_not_run"), json!("rows"))
+    );
+    assert_eq!(node["version"], json!([now + 2_000, "v2"]));
+    let waiting = explanation(&evaluations(&mut e, T).pop().unwrap());
+    assert_eq!(waiting["waiting"], "a1");
+    assert_eq!(waiting["tree"]["all"][1]["reason"], "check_not_run");
+    // v3: checked again; the waiting run of A is requested.
+    h.controls.advance(1_000);
+    materialize_checked(h, ORDERS, "v3", now + 3_000, &[("rows", Hard, Pass)]);
+    evaluate(&mut e);
+    assert_eq!(keys(&requests(&mut e, T)), ["a1"]);
+    assert_eq!(tree(&mut e, T)["all"][1]["reason"], "checks_passed");
 }

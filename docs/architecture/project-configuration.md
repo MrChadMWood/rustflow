@@ -910,7 +910,21 @@ project is always retired; `schedules.on-missing` governs only schedules.
 Evaluation (`flow_engine::automation::condition`, one arm of the pass).
 `when` is three-valued (true, false, unknown; Kleene `all`, `any`, `not`)
 over one cut read in the evaluation's transaction: the database time, the
-watched flow's finished runs and each asset's newest materialization.
+watched flow's finished runs, each asset's newest materialization and, for
+a `checked` subject, the check results of that materialization's own
+commit (`Tx::load_asset_records`). The grammar, the evaluation and the
+explanation are the pure evidence kernel `flow_engine::evidence`, which
+the gates of claim guard 9 will share (R32-M4-04); the trigger keeps where
+a run predicate stands, the cursor, the candidates and admission.
+
+- Facts: `materialized` is true while the asset has a whole-asset
+  materialization (`materialized`, else `no_materialization`). `checked`
+  is true when every `error`-severity check result of that commit is
+  `pass` (`checks_passed`; none declared is vacuously checked), else false
+  with the first unpassed check by name and `check_failed`, `check_error`
+  or `check_not_run`. Results of an earlier commit never answer for a
+  newer one. Both are states: cut-scoped, each new materialization while
+  true is new evidence and one more request.
 
 - Run-scoped: with a run predicate (at the root, or directly under a root
   `all`), each finished run of the watched flow created at or after the
