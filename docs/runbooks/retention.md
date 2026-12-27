@@ -241,8 +241,8 @@ fails with `artifact_store` and its retry policy decides.
 ## Let old automation records go
 
 Every evaluation of a schedule, sensor, condition, backfill or recovery
-evaluator and every
-request it made stays in the deployment until a rule lets it go:
+evaluator and every request it made stays in the deployment until a rule
+lets it go:
 
 ```yaml title="rflow_project.yml"
 retention:
