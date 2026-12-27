@@ -40,12 +40,10 @@ impl Fixture {
         let fixture = Self(path);
         fixture.python(
             r#"import json, os, sys, time
-assert sys.argv[1:] == ["-I", "-m", "rflow._local_worker"]
-# The task inherits the worker's environment; isolated mode (-I) still
-# keeps PYTHONPATH off its import path.
+assert launched == ["rflow._local_worker"]
+# The task inherits the worker's environment unchanged, PYTHONPATH included.
 assert os.environ["LOCAL_TEST_SECRET"] == "inherited" and os.environ["PYTHONPATH"] == "inherited"
 assert os.environ["RUSTFLOW_POSTGRES_DSN"] == "ignored by SQLite, inherited by the task"
-assert "inherited" not in sys.path
 request = json.load(sys.stdin)
 assert set(request) == {"version", "source", "task", "inputs"}
 assert request["version"] == 1 and request["source"] == "source in private frame"
@@ -92,12 +90,16 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         // These tests use synthetic sources and protocol-only workers. Real
         // declaration verification is exercised by the installed journeys.
         let preflight = r#"import json, sys
-if sys.argv[1:] == ["-I", "-m", "rflow._local_repair"]:
+# An ordinary interpreter, not isolated mode: `-P -c BOOTSTRAP MODULE`, so
+# the child honours PYTHONPATH and the other PYTHON* variables.
+assert sys.argv[1:3] == ["-P", "-c"] and "-I" not in sys.argv[1:], sys.argv
+launched = sys.argv[4:]
+if launched == ["rflow._local_repair"]:
     frame = json.load(sys.stdin)
     assert set(frame) == {"version", "original", "tasks"} and frame["version"] == 1
     sys.stdout.write("OK")
     sys.exit(0)
-if sys.argv[1:] == ["-I", "-m", "rflow._engine_worker"]:
+if launched == ["rflow._engine_worker"]:
     # The engine names the plan's code instead of sending its source (a
     # one-file bundle the worker wrote into its private cache) and passes
     # values as files in the attempt directory. Present the bundled source
@@ -124,7 +126,7 @@ if sys.argv[1:] == ["-I", "-m", "rflow._engine_worker"]:
     request = {"version": engine["version"], "source": source,
                "task": engine["task"], "inputs": inputs}
     sys.stdin = io.StringIO(json.dumps(request))
-    sys.argv[1:] = ["-I", "-m", "rflow._local_worker"]
+    launched = ["rflow._local_worker"]
     reply_stream, sys.stdout = sys.stdout, io.StringIO()
 
     def engine_reply():

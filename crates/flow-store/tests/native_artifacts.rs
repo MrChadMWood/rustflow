@@ -548,3 +548,24 @@ fn malformed_wrong_workspace_and_wrong_backend_inputs_fail_closed() {
         Err(Error("UNSAFE_ARTIFACT_PATH"))
     ));
 }
+
+/// The user's existing root is accepted whatever its mode: a world-readable
+/// (`0755`) root is not refused. The namespace RustFlow creates below it
+/// keeps its own private mode.
+#[test]
+fn an_existing_world_readable_root_is_accepted() {
+    let scratch = Scratch::new();
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o755)).unwrap();
+    let artifacts = LocalArtifacts::initialize(&scratch.0, WS).unwrap();
+    let reference = artifacts.install(PAYLOAD, 1024, deadline()).unwrap();
+    let reopened = LocalArtifacts::open(&scratch.0, WS).unwrap();
+    let read = reopened
+        .read_verified(&reference, 1024, deadline())
+        .unwrap();
+    assert_eq!(read, PAYLOAD);
+    assert_eq!(fs::metadata(&scratch.0).unwrap().mode() & 0o777, 0o755);
+    assert_eq!(
+        fs::metadata(scratch.0.join(WS)).unwrap().mode() & 0o777,
+        0o700
+    );
+}

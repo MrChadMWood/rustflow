@@ -13,7 +13,9 @@
 //!   child refuses to run a changed module (`program_unavailable`, the body
 //!   did not start).
 //!
-//! Each attempt is still one fresh interpreter (one child process). The
+//! Each attempt is still one fresh interpreter (one child process), started
+//! with [`worker_args`]: it sees the worker's environment unchanged
+//! (`PYTHONPATH`, other `PYTHON*` variables and the user site included). The
 //! child imports the module the ordinary way and calls the task's function,
 //! so module-level constants, helpers, classes and imports are ordinary
 //! Python. Values travel as files of a private per-attempt directory
@@ -76,6 +78,36 @@ pub const BUNDLE_KIND: &str = "python-bundle/1";
 /// `PlanSpec::code` kind of an installed module.
 pub const INSTALLED_KIND: &str = "python-installed/1";
 const WORKER_MODULE: &str = "rflow._engine_worker";
+
+/// The child's bootstrap ([`worker_args`]). `rflow` is loaded from this
+/// interpreter's own site-packages when it is installed there, so the
+/// worker module matches the installed package even when the environment
+/// puts another `rflow` earlier on the path; otherwise it is imported the
+/// ordinary way. `sys.path` is left as the environment configured it, and a
+/// task importing `rflow` gets the already loaded package.
+const WORKER_BOOTSTRAP: &str = "\
+import importlib.machinery, importlib.util, runpy, site, sys
+module = sys.argv.pop(1)
+spec = importlib.machinery.PathFinder.find_spec('rflow', site.getsitepackages())
+if spec is not None:
+    package = importlib.util.module_from_spec(spec)
+    sys.modules['rflow'] = package
+    spec.loader.exec_module(package)
+runpy.run_module(module, run_name='__main__', alter_sys=True)
+";
+
+/// The interpreter arguments that run `module` (an `rflow` worker module)
+/// as `__main__`, followed by the module's own arguments.
+///
+/// The child is an ordinary interpreter: no isolated mode, no ignored
+/// environment, user site enabled. `-P` only keeps the current directory
+/// off the front of `sys.path`, so a file there cannot stand in for the
+/// worker's own modules; `PYTHONPATH` entries stay on the path.
+pub fn worker_args(module: &str) -> Vec<OsString> {
+    ["-P", "-c", WORKER_BOOTSTRAP, module]
+        .map(OsString::from)
+        .to_vec()
+}
 /// Largest checkpoint the child exchanges, as in the module.
 pub const CHECKPOINT_BYTES: usize = 1 << 20;
 /// A deferred reply: the checkpoint as hex, and its envelope.
@@ -667,8 +699,7 @@ impl Programs for PythonPrograms {
             codecs,
             command: ChildCommand {
                 program: self.python.clone(),
-                // Isolated mode: no user site, no PYTHON* variables, no cwd on the path.
-                args: ["-I", "-m", WORKER_MODULE].map(OsString::from).to_vec(),
+                args: worker_args(WORKER_MODULE),
                 env: task_environment(),
             },
             reference,
@@ -687,8 +718,8 @@ impl Programs for PythonPrograms {
 
 /// A task body's environment: the worker's own, as it was when the plan was
 /// loaded (proxies, credentials, locale and anything else the user set), plus
-/// the report request. RustFlow does not filter it; Python's isolated mode
-/// still ignores `PYTHON*` variables.
+/// the report request. RustFlow does not filter it, and the interpreter
+/// honours it (`PYTHONPATH`, other `PYTHON*` variables, the user site).
 fn task_environment() -> Vec<(OsString, OsString)> {
     std::env::vars_os()
         .filter(|(key, _)| key != REPORT_ENV)

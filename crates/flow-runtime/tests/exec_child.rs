@@ -137,7 +137,7 @@ fn a_stopped_attempt_kills_the_whole_process_group() {
 }
 
 /// A private interpreter environment that imports `rflow` from this
-/// checkout in isolated mode, as an installed SDK would be.
+/// checkout through a `.pth` file, as an editable install would.
 fn python(dir: &Path) -> PathBuf {
     let status = std::process::Command::new("python3")
         .args(["-m", "venv", "--without-pip"])
@@ -161,6 +161,134 @@ fn python(dir: &Path) -> PathBuf {
     )
     .unwrap();
     dir.join("bin/python3")
+}
+
+/// A private interpreter environment with `rflow` itself in its
+/// site-packages, as an installed wheel puts it.
+fn installed_python(dir: &Path) -> PathBuf {
+    let python = python(dir);
+    let lib = std::fs::read_dir(dir.join("lib"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("site-packages");
+    std::fs::remove_file(lib.join("flow_src.pth")).unwrap();
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../python/rflow")
+        .canonicalize()
+        .unwrap();
+    std::os::unix::fs::symlink(sdk, lib.join("rflow")).unwrap();
+    python
+}
+
+const ENVIRONMENT_SOURCE: &str = r#"
+import os, sys
+import rflow
+from rflow.local import task
+
+@task
+def probe():
+    import helper_on_path
+    return {
+        "helper": helper_on_path.VALUE,
+        "variable": os.environ.get("FLOW_EXEC_ENV_VALUE"),
+        "digits": sys.flags.int_max_str_digits,
+        "isolated": sys.flags.isolated,
+        "ignore_environment": sys.flags.ignore_environment,
+        "no_user_site": sys.flags.no_user_site,
+        "path": os.environ["PYTHONPATH"] in sys.path,
+        "rflow": rflow.__file__,
+    }
+"#;
+
+/// The task's interpreter sees the worker's environment unchanged: a
+/// `PYTHONPATH` entry is importable, a `PYTHON*` variable configures
+/// Python, the user site is enabled. The worker module still comes from
+/// the installed `rflow`, not from an `rflow` in the current directory or
+/// on `PYTHONPATH`. The environment is the worker process's own, so the
+/// test re-runs itself with it set.
+#[test]
+fn a_python_task_inherits_the_worker_environment() {
+    const CHILD: &str = "FLOW_EXEC_ENV_CHILD";
+    let Some(scratch) = std::env::var_os(CHILD).map(PathBuf::from) else {
+        let scratch = std::env::temp_dir().join(format!("flow-exec-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let (path, cwd) = (scratch.join("path"), scratch.join("cwd"));
+        for dir in [&path, &cwd] {
+            // An `rflow` that must not be the worker's.
+            std::fs::create_dir_all(dir.join("rflow")).unwrap();
+            std::fs::write(
+                dir.join("rflow/__init__.py"),
+                "raise ImportError('shadowed')\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            path.join("helper_on_path.py"),
+            "VALUE = 'from PYTHONPATH'\n",
+        )
+        .unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "a_python_task_inherits_the_worker_environment",
+                "--exact",
+                "--nocapture",
+            ])
+            .current_dir(&cwd)
+            .env(CHILD, &scratch)
+            .env("PYTHONPATH", &path)
+            .env("PYTHONINTMAXSTRDIGITS", "640")
+            .env("FLOW_EXEC_ENV_VALUE", "kept")
+            .status()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert!(status.success());
+        return;
+    };
+    let python = PythonPrograms::new(installed_python(&scratch.join("venv")));
+    let plan = PlanSpec {
+        code: Some(bundle_code("env_plan", ENVIRONMENT_SOURCE)),
+        ..plan(vec![task("probe")])
+    };
+    let memory = TickingMemory::initialize();
+    let mut engine = Engine::open(memory.store.clone()).unwrap();
+    let run = submit(&mut engine, &plan, "python-env");
+    let outcomes: Arc<Mutex<Vec<Outcome>>> = Arc::default();
+    let seen = outcomes.clone();
+    let programs = move |plan: &PlanSpec| -> Result<Arc<dyn Program>, String> {
+        let (inner, seen) = (python.load(plan)?, seen.clone());
+        Ok(Arc::new(move |attempt: &Attempt, stop: &Stop| {
+            let outcome = inner.run(attempt, stop);
+            seen.lock().unwrap().push(outcome.clone());
+            outcome
+        }))
+    };
+    let report = execute(&mut engine, &programs, &run.run, &ExecOptions::default()).unwrap();
+    let outcomes = outcomes.lock().unwrap();
+    assert_eq!(report.status.state, RunState::Succeeded, "{outcomes:?}");
+    let [Outcome::Succeeded { outputs, .. }] = &outcomes[..] else {
+        panic!("{outcomes:?}");
+    };
+    let seen: serde_json::Value = serde_json::from_slice(&outputs[0].1).unwrap();
+    assert_eq!(seen["helper"], "from PYTHONPATH", "{seen}");
+    assert_eq!(seen["variable"], "kept");
+    assert_eq!(seen["digits"], 640);
+    assert_eq!(
+        (
+            &seen["isolated"],
+            &seen["ignore_environment"],
+            &seen["no_user_site"]
+        ),
+        (&0.into(), &0.into(), &0.into())
+    );
+    assert_eq!(seen["path"], true);
+    let loaded = seen["rflow"].as_str().unwrap();
+    assert!(
+        loaded.starts_with(scratch.join("venv").to_str().unwrap()),
+        "{loaded}"
+    );
 }
 
 const SOURCE: &str = r#"

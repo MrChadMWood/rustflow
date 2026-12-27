@@ -67,7 +67,7 @@ impl LocalArtifacts {
         let root: File = fs::openat2(fs::CWD, path, DIR, Mode::empty(), ResolveFlags::NO_SYMLINKS)
             .map_err(path_error)?
             .into();
-        safe_directory(&root)?;
+        root_directory(&root)?;
         crate::storage_capability::admit(&root, Error("UNSUPPORTED_ARTIFACT_FILESYSTEM"), IO)?;
         let proc_fds = fs::open("/proc/self/fd", DIR, Mode::empty()).map_err(path_error)?;
         if fs::fstatfs(&proc_fds).map_err(path_error)?.f_type != fs::PROC_SUPER_MAGIC {
@@ -384,7 +384,7 @@ impl LocalArtifacts {
     }
 
     fn check_namespace(&self) -> Result<(), Error> {
-        safe_directory(&self.root)?;
+        root_directory(&self.root)?;
         let current = open_namespace(&self.root, &self.workspace)?;
         if !same_inode(
             &self.objects.metadata().map_err(io_error)?,
@@ -448,6 +448,16 @@ fn open_namespace(root: &File, name: &str) -> Result<File, Error> {
         .map_err(path_error)?;
     safe_directory(&directory)?;
     Ok(directory)
+}
+
+/// The user's existing root is accepted whatever its owner and mode (a
+/// world-readable `0755` root included); only the namespace and objects
+/// RustFlow creates below it keep their private modes.
+fn root_directory(file: &File) -> Result<(), Error> {
+    if !file.metadata().map_err(io_error)?.is_dir() {
+        return Err(Error("UNSAFE_ARTIFACT_ROOT"));
+    }
+    Ok(())
 }
 
 fn safe_directory(file: &File) -> Result<(), Error> {

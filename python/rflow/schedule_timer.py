@@ -203,5 +203,5 @@ def wake_on_notification(
         # either win before this wake or observe busy/spent, not claim rollback.
         return subprocess.run(
             [flow, "schedule", "wake-once", directory / _PROFILE],
-            stdin=subprocess.DEVNULL, env={}, check=False,
+            stdin=subprocess.DEVNULL, check=False,
         )

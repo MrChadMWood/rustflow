@@ -3498,9 +3498,11 @@ def _pinned_codec_modules(tasks):
 
 
 def _codec_origins(modules, *, snapshot=None):
-    """Pin wheel-owned Python sources without imports; optionally retain the hashed bytes."""
-    if not sys.flags.isolated:
-        raise ValueError(_CODEC_ORIGIN_ERROR)
+    """Pin wheel-owned Python sources without imports; optionally retain the hashed bytes.
+
+    Modules are found on this interpreter's path as its environment configures
+    it, the same path the task child searches.
+    """
     result = []
     for module in modules:
         sources = []
@@ -3581,8 +3583,9 @@ def _codec_wheel_pin(root, dist, records, snapshot):
 
 def _probe_codec_origins(modules):
     try:
+        # The same environment and path as the task child, which honours it.
         result = subprocess.run(
-            [_python_args()[1], "-I", "-c",
+            [_python_args()[1], "-P", "-c",
              "import json, sys; from rflow.local import _codec_origins; "
              "print(json.dumps(_codec_origins(sys.argv[1:])))", *modules],
             stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=5,

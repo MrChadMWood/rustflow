@@ -85,7 +85,7 @@ class ScheduleTimerOwnerTest(unittest.TestCase):
         self.assertEqual(self.profile.stat().st_mode & 0o777, 0o600)
         self.launch.assert_called_once_with(
             [self.flow, "schedule", "wake-once", self.profile],
-            stdin=subprocess.DEVNULL, env={}, check=False,
+            stdin=subprocess.DEVNULL, check=False,
         )
         with self.assertRaisesRegex(timer.Refused, "spent"):
             timer.wake_on_notification(self.owner, self.fail)
