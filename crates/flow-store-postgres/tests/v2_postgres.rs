@@ -8,7 +8,7 @@
 //! COMMIT test reaches it through a fixture-only TCP relay, so the store is
 //! also exercised over a network connection.
 
-use flow_engine::conformance::{Backend, Harness, cases, faults};
+use flow_engine::conformance::{Backend, Harness, faults, run_every_case};
 use flow_engine::{
     Admission, EdgeSpec, Engine, Envelope, Error, Limits, Output, PlanSpec, REPEAT_RISK, Resolve,
     ResolveRequest, RunRequest, Selector, SlotContract, Status, Submitted, TaskSpec, Verdict, Wait,
@@ -105,14 +105,11 @@ impl Backend for Pg {
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
-    let all = cases::<Pg>();
-    assert_eq!(all.len(), 203); // Every case of `flow_engine::conformance::cases`; update with the suite.
-    for (name, case) in all {
-        eprintln!("conformance case: {name}");
+    run_every_case(|_| {
         let schema = fresh_schema("conformance");
         initialize(&schema);
-        case(&mut Harness::new(Pg { schema }));
-    }
+        Harness::new(Pg { schema })
+    });
 }
 
 /// Due automations under a write intent are row-locked `FOR UPDATE SKIP

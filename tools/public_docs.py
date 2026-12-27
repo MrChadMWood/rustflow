@@ -919,6 +919,59 @@ GENERATED_PAGES = {
 }
 
 
+def declared_lanes_region(interpreters):
+    """The interpreter-matrix bullets of the journeys that declare ``GATE_LANES``."""
+
+    def render(root):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            import qualify_interpreters
+        finally:
+            sys.path.pop(0)
+        declarations = sorted(
+            (declaration for declaration in qualify_interpreters.declared_lanes(
+                root / "tests/installed") if declaration.interpreters == interpreters),
+            key=lambda declaration: (declaration.family, declaration.script),
+        )
+        return "".join(
+            f"- {declaration.family}: {declaration.summary} "
+            + ", ".join(f"`{name}`" for name, _ in declaration.lanes) + ".\n"
+            for declaration in declarations
+        )
+
+    return render
+
+
+# Generated regions of hand-written pages: the text between
+# `<!-- generated: NAME -->` and `<!-- end generated: NAME -->` on the page,
+# rebuilt by `public_docs.py generate` and checked by `check-generated`.
+GENERATED_REGIONS = {
+    "declared-lanes-release": ("development/build-and-test.md", declared_lanes_region("release")),
+    "declared-lanes-3.14": ("development/build-and-test.md", declared_lanes_region("3.14")),
+}
+
+
+def region_bounds(text, name, page):
+    """The (start, end) of region ``name``'s body in ``text``."""
+    begin, end = f"<!-- generated: {name} -->\n", f"<!-- end generated: {name} -->"
+    if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) > text.index(end):
+        raise ValueError(f"docs/{page} needs one `{begin.strip()}` ... `{end}` region")
+    return text.index(begin) + len(begin), text.index(end)
+
+
+def generated_regions(root):
+    """Every hand-written page with its generated regions rebuilt: (page, current, rebuilt)."""
+    pages = {}
+    for name, (page, render) in GENERATED_REGIONS.items():
+        if page not in pages:
+            text = (root / "docs" / page).read_text(encoding="utf-8")
+            pages[page] = (text, text)
+        current, text = pages[page]
+        start, end = region_bounds(text, name, page)
+        pages[page] = (current, text[:start] + render(root) + text[end:])
+    return [(page, current, rebuilt) for page, (current, rebuilt) in pages.items()]
+
+
 def generated(root):
     """Every generated page's text by docs-relative path, and their navigation."""
     pages = {}
@@ -956,6 +1009,8 @@ def write_generated(root):
     for page, text in pages.items():
         (root / "docs" / page).parent.mkdir(parents=True, exist_ok=True)
         (root / "docs" / page).write_text(text, encoding="utf-8")
+    for page, _, rebuilt in generated_regions(root):
+        (root / "docs" / page).write_text(rebuilt, encoding="utf-8")
 
 
 def check_generated(root):
@@ -971,9 +1026,11 @@ def check_generated(root):
         or not (root / "docs" / page).is_file()
         or (root / "docs" / page).read_text(encoding="utf-8") != pages[page]
     )
+    stale += sorted(f"docs/{page} (generated region)"
+                    for page, current, rebuilt in generated_regions(root) if current != rebuilt)
     if stale:
         raise ValueError(
-            "stale generated reference pages (run `python3 tools/public_docs.py "
+            "stale generated reference pages or regions (run `python3 tools/public_docs.py "
             f"generate`): {', '.join(stale)}"
         )
     return pages, nav
@@ -1542,7 +1599,8 @@ def main():
         help="explicitly request the full maintained site (also the default)",
     )
     commands.add_parser(
-        "generate", help="rewrite the generated reference pages under docs/reference"
+        "generate",
+        help="rewrite the generated reference pages and the generated regions of other pages"
     )
     commands.add_parser(
         "check-terms",

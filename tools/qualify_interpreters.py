@@ -9,13 +9,20 @@ publication gate (``--publication``) run every check on every supported
 lane, 3.11 through 3.14.
 
 Every installed journey, wheel-installed native consumer, local H/I/J
-chain and supplement has an explicit decision here. A check without one
+chain and supplement has an explicit decision here or in its journey's
+``GATE_LANES`` declaration (see ``declared_lanes``). A check without one
 runs on every lane, and ``tools/tests/test_qualify_local_preview.py``
 fails until it is decided. The reasoning for each family is in
 docs/development/build-and-test.md ("Interpreter matrix").
 """
 
+import ast
+import re
 from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALLED = ROOT / "tests/installed"
 
 # Every supported CPython minor, oldest first.
 SUPPORTED = ("3.11", "3.12", "3.13", "3.14")
@@ -171,9 +178,6 @@ LATEST_JOURNEYS = {
     "project prune, adoption and drift": ("project_prune", "postgres-project_prune"),
     "runs need an applied project": ("run_applied", "postgres-run_applied"),
     "schedules as project resources": ("project_schedules", "postgres-project_schedules"),
-    "partition domains as project resources": (
-        "project_partitions", "postgres-project_partitions",
-    ),
     "backfill campaigns": (
         "engine_backfill", "postgres-engine_backfill",
         "engine_backfill_hold", "postgres-engine_backfill_hold",
@@ -252,9 +256,97 @@ def _table(groups, gate, full):
     return table
 
 
+@dataclass(frozen=True)
+class DeclaredLanes:
+    """The ``GATE_LANES`` declaration of one installed journey file."""
+    script: str
+    family: str
+    # "release": both release-gate lanes; "3.14": 3.14 only in the release gate.
+    interpreters: str
+    summary: str
+    # (lane name, journey arguments), in declaration order.
+    lanes: tuple[tuple[str, tuple[str, ...]], ...]
+    tier: str
+
+
+DECLARATION = "GATE_LANES"
+DECLARED_INTERPRETERS = {"release": RELEASE_LANES, LATEST: LATEST_ONLY}
+DECLARED_KEYS = {"family", "interpreters", "summary", "lanes", "tier"}
+
+
+def declared_lanes(directory=INSTALLED):
+    """Every ``GATE_LANES`` declaration of ``tests/installed/*.py``, by file name.
+
+    A journey registers its own gate lanes with a module-level literal, read
+    here without importing the journey::
+
+        GATE_LANES = {
+            "family": "partition domains as project resources",
+            "interpreters": "3.14",  # or "release"
+            "summary": "what the lanes prove natively ...",
+            "lanes": {"project_partitions": (), "postgres-project_partitions": ("--postgres",)},
+        }
+
+    ``tier`` (default ``blocking``) is optional. A family may be one of the
+    tables above or a new one, and several files may share one family.
+    """
+    found = []
+    for path in sorted(directory.glob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if not re.search(rf"^{DECLARATION}\s*=", text, re.M):
+            continue
+        value = next(
+            (node.value for node in ast.parse(text, str(path)).body
+             if isinstance(node, ast.Assign)
+             and [getattr(target, "id", None) for target in node.targets] == [DECLARATION]),
+            None,
+        )
+        if value is None:
+            raise ValueError(f"{path.name}: {DECLARATION} must be one module-level assignment")
+        declaration = ast.literal_eval(value)
+        if not isinstance(declaration, dict) or not {"family", "interpreters", "summary", "lanes"} \
+                <= declaration.keys() <= DECLARED_KEYS:
+            raise ValueError(f"{path.name}: {DECLARATION} needs exactly the keys "
+                             f"{sorted(DECLARED_KEYS)} (tier optional)")
+        if declaration["interpreters"] not in DECLARED_INTERPRETERS:
+            raise ValueError(f"{path.name}: {DECLARATION} interpreters must be one of "
+                             f"{sorted(DECLARED_INTERPRETERS)}")
+        lanes = declaration["lanes"]
+        if not lanes or not isinstance(lanes, dict) or not all(
+                isinstance(name, str) and isinstance(args, (tuple, list))
+                and all(isinstance(arg, str) for arg in args) for name, args in lanes.items()):
+            raise ValueError(f"{path.name}: {DECLARATION} lanes maps each lane name to its arguments")
+        if not (declaration["family"].strip() and declaration["summary"].strip()):
+            raise ValueError(f"{path.name}: {DECLARATION} needs a family and a summary")
+        found.append(DeclaredLanes(
+            path.stem, declaration["family"], declaration["interpreters"], declaration["summary"],
+            tuple((name, tuple(args)) for name, args in lanes.items()),
+            declaration.get("tier", "blocking"),
+        ))
+    return tuple(found)
+
+
+DECLARED = declared_lanes()
+
+
+def _declared(groups, interpreters):
+    """``groups`` with the declared lanes of ``interpreters`` joined to their family."""
+    merged = {family: tuple(names) for family, names in groups.items()}
+    for declaration in DECLARED:
+        if declaration.interpreters == interpreters:
+            names = tuple(name for name, _ in declaration.lanes)
+            merged[declaration.family] = merged.get(declaration.family, ()) + names
+    return merged
+
+
 def _journeys():
-    sdk = _table(SDK_JOURNEYS, RELEASE_LANES, SUPPORTED)
-    latest = _table(LATEST_JOURNEYS, LATEST_ONLY, SUPPORTED)
+    for declaration in DECLARED:
+        other = LATEST_JOURNEYS if declaration.interpreters == "release" else SDK_JOURNEYS
+        if declaration.family in other:
+            raise ValueError(f"{declaration.script}.py declares family {declaration.family!r} "
+                             "with the other interpreter decision")
+    sdk = _table(_declared(SDK_JOURNEYS, "release"), RELEASE_LANES, SUPPORTED)
+    latest = _table(_declared(LATEST_JOURNEYS, LATEST), LATEST_ONLY, SUPPORTED)
     shared = sdk.keys() & latest.keys()
     if shared:
         raise ValueError(f"journeys with two interpreter decisions: {sorted(shared)}")

@@ -2,7 +2,7 @@
 //! store: the format marker, the rendered schema's own guards, index use and
 //! a real two-connection claim race on the writer lock.
 
-use flow_engine::conformance::{Backend, Harness, cases, faults};
+use flow_engine::conformance::{Backend, Harness, faults, run_every_case};
 use flow_engine::{
     Engine, Error, PlanSpec, RunRequest, Selector, SlotContract, TaskSpec, Verdict, Wait,
     WriteScope,
@@ -98,12 +98,11 @@ impl Backend for Sqlite {
 
 #[test]
 fn sqlite_store_passes_every_conformance_case() {
-    for (name, case) in cases::<Sqlite>() {
-        eprintln!("conformance case: {name}");
+    run_every_case(|_| {
         let scratch = Scratch::new("conformance");
         drop(SqliteStore::initialize(&scratch.database(), "deployment").unwrap());
-        case(&mut Harness::new(Sqlite(scratch)));
-    }
+        Harness::new(Sqlite(scratch))
+    });
 }
 
 /// Publication ordering under faults: no committed output names missing

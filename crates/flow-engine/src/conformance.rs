@@ -135,6 +135,62 @@ impl<B: Backend> Harness<B> {
 
 pub type Case<B> = (&'static str, fn(&mut Harness<B>));
 
+/// The registry's case names, in order, independent of any backend: the list
+/// every backend's run is compared against.
+pub fn case_names() -> Vec<&'static str> {
+    /// Names only: no case runs on it.
+    struct Registry;
+    impl Backend for Registry {
+        type Store = flow_store_api::memory::MemoryStore;
+        fn connect(&mut self) -> Self::Store {
+            unreachable!("the registry backend runs no case")
+        }
+    }
+    cases::<Registry>()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Fails unless `ran` is exactly the registry: every case of [`case_names`]
+/// once, in registry order, and the registry names no case twice. A backend
+/// run that skips, repeats or invents a case fails here, so no count needs
+/// maintaining when a case is added.
+pub fn assert_ran_every_case(ran: &[&str]) {
+    let registry = case_names();
+    let mut seen = std::collections::BTreeSet::new();
+    let twice: Vec<_> = registry.iter().filter(|n| !seen.insert(**n)).collect();
+    assert!(
+        twice.is_empty(),
+        "conformance cases registered twice: {twice:?}"
+    );
+    let missing: Vec<_> = registry.iter().filter(|n| !ran.contains(*n)).collect();
+    let unknown: Vec<_> = ran.iter().filter(|n| !registry.contains(n)).collect();
+    assert!(
+        missing.is_empty() && unknown.is_empty(),
+        "this backend's run skipped {missing:?} and ran unregistered {unknown:?}"
+    );
+    assert_eq!(
+        ran,
+        registry.as_slice(),
+        "the run differs from the registry"
+    );
+}
+
+/// Runs every registered case on one backend, each on the fresh harness
+/// `fresh` builds for it, then checks the run with [`assert_ran_every_case`].
+/// Returns the number of cases run.
+pub fn run_every_case<B: Backend>(mut fresh: impl FnMut(&'static str) -> Harness<B>) -> usize {
+    let mut ran = Vec::new();
+    for (name, case) in cases::<B>() {
+        eprintln!("conformance case: {name}");
+        case(&mut fresh(name));
+        ran.push(name);
+    }
+    assert_ran_every_case(&ran);
+    ran.len()
+}
+
 pub fn cases<B: Backend>() -> Vec<Case<B>> {
     let mut cases = core_cases::<B>();
     cases.extend(protected::cases::<B>());

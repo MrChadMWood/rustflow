@@ -51,6 +51,21 @@ from urllib.parse import quote
 from local_preview import ROOT, require
 from postgres_preview import Journey
 
+# This journey's release-gate lanes (tools/qualify_interpreters.py reads them).
+GATE_LANES = {
+    "family": "partition domains as project resources",
+    "interpreters": "3.14",
+    "summary": (
+        "the `partitions:` domains' plan and apply actions, their revisions and dynamic "
+        "membership are native engine behaviour in the plan, apply and membership transactions "
+        "on SQLite and PostgreSQL, driven through the installed `rflow partitions` commands."
+    ),
+    "lanes": {
+        "project_partitions": (),
+        "postgres-project_partitions": ("--postgres",),
+    },
+}
+
 SCHEMA = "rf_partitions"
 DATABASE = "partitions"
 PROJECT = """\

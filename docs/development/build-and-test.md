@@ -412,6 +412,25 @@ names must be a blocking lane, or must have an explicit entry saying where it
 runs or why the gate cannot provision it. Every blocking lane must be bound
 by an acceptance case, or appear in the justified `UNBOUND_LANES` list.
 
+To add an installed journey lane, give the journey file a module-level
+`GATE_LANES` literal; the gate reads it without importing the journey:
+
+```python
+GATE_LANES = {
+    "family": "partition domains as project resources",
+    "interpreters": "3.14",  # or "release": both release-gate lanes
+    "summary": "what the lanes prove and why the interpreter does or does not matter.",
+    "lanes": {"project_partitions": (), "postgres-project_partitions": ("--postgres",)},
+}
+```
+
+`"tier": "scale"` is optional. Then run `python3 tools/public_docs.py generate`
+to refresh the interpreter-matrix bullets, and bind the lanes from the
+acceptance cases they prove. No other registration is needed: the gate's
+journey list, the interpreter decision and the scheduling order follow from
+the declaration, and `--list` shows the new lanes. A lane name must be unique
+across the gate.
+
 Each installed lane also checks one-shot timer restart, original wake recovery
 after a lost reply, catch-up, skip and coalesce across the DST fold,
 UTC and civil hourly, weekly and monthly cadence, and scheduled empty capture. These
@@ -496,9 +515,11 @@ SDK-facing subset below on 3.11, the oldest. The `nightly` tier and `--publicati
 matrix: every check on every lane it supports, 3.11 through 3.14. Run `--publication` before any
 external publication.
 `tools/qualify_interpreters.py` holds one explicit decision for every installed journey,
-wheel-installed native consumer, local H/I/J chain and supplement; the `interpreters` field of a
-check carries it, and `tools/tests/test_qualify_local_preview.py` fails for a check without one
-and for an excluded check that this section does not name.
+wheel-installed native consumer, local H/I/J chain and supplement, or reads it from the journey's
+own `GATE_LANES` declaration; the `interpreters` field of a check carries it, and
+`tools/tests/test_qualify_local_preview.py` fails for a check without one and for an excluded
+check that this section does not name. The bullets of declared journeys are generated into the
+marked regions below by `python3 tools/public_docs.py generate`.
 
 Journey families on both release-gate lanes (and every lane of the full matrix):
 
@@ -512,6 +533,8 @@ Journey families on both release-gate lanes (and every lane of the full matrix):
 - scheduled re-entry: the repeated plain `rflow run` goes through the lane's console entry point and SDK request, and `python orders.py` repeats it through the lane's own `run(__file__)`; the PostgreSQL variant stays on both lanes because concurrent plain starts meet there. `ordinary_scheduled_reentry`, `postgres-ordinary_scheduled_reentry`.
 - one PostgreSQL journey: `postgres_preview` checks that the lane's SDK and worker run against a PostgreSQL store; the other PostgreSQL variants repeat SDK journeys with a different native backend. `postgres_preview`.
 - one S3 journey: `ordinary_postgres_s3_objects` exchanges JSON, pickle and custom-codec objects through S3, the one path where the lane's codecs meet the object store. `ordinary_postgres_s3_objects`.
+<!-- generated: declared-lanes-release -->
+<!-- end generated: declared-lanes-release -->
 
 Journey families on 3.14 only in the release gate (every lane in the full matrix):
 
@@ -533,7 +556,6 @@ Journey families on 3.14 only in the release gate (every lane in the full matrix
 - project prune, adoption and drift: retirement, protection, adoption and drift are decided by the native engine in the plan and apply transactions on SQLite and PostgreSQL, driven through the installed `rflow`. `project_prune`, `postgres-project_prune`.
 - runs need an applied project: the check is the native engine's plan of the lane's lowered project and `--apply` its apply, driven through the installed `rflow` on SQLite and PostgreSQL. `run_applied`, `postgres-run_applied`.
 - schedules as project resources: timezone pinning, the schedule actions and their rows are native engine behaviour in the plan and apply transactions on SQLite and PostgreSQL, driven through the installed `rflow`. `project_schedules`, `postgres-project_schedules`.
-- partition domains as project resources: the `partitions:` domains' plan and apply actions, their revisions and dynamic membership are native engine behaviour in the plan, apply and membership transactions on SQLite and PostgreSQL, driven through the installed `rflow partitions` commands. `project_partitions`, `postgres-project_partitions`.
 - backfill campaigns: creation, sealed member pages, admission, reprocess, repair and holds are native engine behaviour on SQLite and PostgreSQL, driven through the installed `rflow` and `rflow worker`. `engine_backfill`, `postgres-engine_backfill`, `engine_backfill_hold`, `postgres-engine_backfill_hold`.
 - sensors: evaluation scheduling, the cursor comparison and the request replay and conflict are native engine behaviour in the transaction that accepts the evaluator task, the body runs in the lane's SDK, driven through the installed `rflow` on SQLite and PostgreSQL. `engine_sensor`, `postgres-engine_sensor`.
 - automatic backfill policies: a flow's `backfill:` block fills only the schedule's coalesced ticks inside its lookback with one policy backfill through killed workers, never re-runs a failed tick, skips `backfill: false` tasks as `not_selected`, and a held member blocks it. `engine_backfill_policy`, `postgres-engine_backfill_policy`.
@@ -544,6 +566,9 @@ Journey families on 3.14 only in the release gate (every lane in the full matrix
 - local cleanup: which maintenance kinds a worker takes, the on-demand run and its rehearsal are native engine and CLI behaviour, driven through the installed `rflow`. `local_cleanup`, `postgres-local_cleanup`.
 - owner and runtime logins: the group roles, their grants and the permission refusals are PostgreSQL and native engine behaviour, driven through the installed `rflow`. `postgres-deployment_roles`.
 - generation settings: the claim's settings and the stored report are native engine and worker behaviour, driven through the installed `rflow`. `generation_settings`, `postgres-generation_settings`.
+<!-- generated: declared-lanes-3.14 -->
+- partition domains as project resources: the `partitions:` domains' plan and apply actions, their revisions and dynamic membership are native engine behaviour in the plan, apply and membership transactions on SQLite and PostgreSQL, driven through the installed `rflow partitions` commands. `project_partitions`, `postgres-project_partitions`.
+<!-- end generated: declared-lanes-3.14 -->
 
 Wheel-installed native consumers: `wheel-installed-mapped-sensor` stages the lane's Python and SDK
 and runs on both release-gate lanes. `wheel_installed_schedule_timer_restart`, `wheel_installed_timer_launches_original_daily_root_once`, `wheel_installed_missed_tick_policy_across_fall_fold`, `wheel_installed_timer_accepts_one_exact_empty_poll`, `wheel_installed_sealed_json_capture_feeds_exact_inbox`, `wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox`, `wheel_installed_history_resumes_after_link_loss`, `wheel_installed_stock_pack_resumes_after_link_loss` drive only the installed CLI and engine and run on 3.14 in
@@ -680,7 +705,8 @@ sockets.
 Within a lane, all installed journeys share one pool of `--installed-jobs`
 workers (`RUSTFLOW_INSTALLED_JOBS`). The default is 2 and the maximum is 8.
 Journeys start longest first, using `tools/qualify_journey_durations.tsv`.
-Journeys with no recorded duration start first. Each lane writes
+Journeys with no recorded duration start first, so a new journey needs no row;
+every row must still name a current check. Each lane writes
 `journey-durations.tsv` so that table can be refreshed.
 
 No installed journey consumes another's output. Each journey:
