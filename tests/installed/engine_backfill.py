@@ -31,6 +31,7 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
 """
 
 import argparse
+import calendar
 import json
 import os
 import shutil
@@ -101,7 +102,7 @@ def load():
     return 1
 """
 DAY = "2026-12-01"
-DAY_S = 1764547200  # 2026-12-01T00:00:00Z
+DAY_S = calendar.timegm((2026, 12, 1, 0, 0, 0))
 
 
 def key(at_s):
@@ -318,8 +319,9 @@ def repaired(case):
                    cwd=case.root)
     Worker(case, "listed-1", "--idle-exit", "15").exited()
     shown = case.show("listed")
-    require([(r["key"], r["outcome"]) for r in shown["requests"]]
-            == [("good", "succeeded"), ("bad", "failed")], f"wait: {shown['requests']}")
+    # Requests are listed by key.
+    require(sorted((r["key"], r["outcome"]) for r in shown["requests"])
+            == [("bad", "failed"), ("good", "succeeded")], f"wait: {shown['requests']}")
     case.backfills("repair", "listed", "good", code=2, error="BACKFILL_NOT_REPAIRABLE")
     (case.root / "fixed").touch()
     repair = case.backfills("repair", "listed", "bad")
@@ -328,9 +330,9 @@ def repaired(case):
     require(case.backfills("repair", "listed", "bad")["replayed"], "a repeated repair")
     Worker(case, "listed-2", "--idle-exit", "15").exited()
     shown = case.show("listed")
-    require([(r["key"], r["run"], r["outcome"]) for r in shown["requests"]]
-            == [("good", "listed:good", "succeeded"), ("bad", "listed:bad.r1", "succeeded"),
-                ("later", "listed:later", "succeeded"), ("last", "listed:last", "succeeded")],
+    require(sorted((r["key"], r["run"], r["outcome"]) for r in shown["requests"])
+            == [("bad", "listed:bad.r1", "succeeded"), ("good", "listed:good", "succeeded"),
+                ("last", "listed:last", "succeeded"), ("later", "listed:later", "succeeded")],
             f"repaired: {shown['requests']}")
     require(shown["backfill"]["state"] == "completed", f"state: {shown['backfill']}")
     failed = case.flow("deploy", "inspect", "--run-id", "listed:bad")

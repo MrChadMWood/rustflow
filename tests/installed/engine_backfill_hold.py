@@ -30,21 +30,23 @@ import sys
 from pathlib import Path
 
 from engine_backfill import DAY, DAY_S, Case, Worker, execute, key
-from local_preview import ROOT
-from local_preview import require
+from local_preview import ROOT, require
 
+# Only an attempt that starts while STALL exists stalls; the journey removes
+# it once the doomed worker is killed, so any later attempt succeeds.
 EXPORT = """\
 import time
 from pathlib import Path
 
 from rflow.local import task
 
+STALL = Path({stall!r})
 MARKER = Path({marker!r})
 
 
 @task
 def export():
-    if not MARKER.exists():
+    if STALL.exists():
         MARKER.write_text("started")
         while True:
             time.sleep(1)
@@ -62,26 +64,35 @@ def held(journey, postgres):
 
 def steps(case):
     marker = case.root / "export.started"
-    case.flow_file("export", EXPORT.format(marker=str(marker)))
+    stall = case.root / "export.stall"
+    case.flow_file("export", EXPORT.format(stall=str(stall), marker=str(marker)))
     case.flow("deploy", "init")
     case.apply()
     case.backfills("create", "export", "--every", "1h", "--from", DAY, "--to",
                    f"{DAY}T03:00:00Z", "--order", "sequential", "--name", "held")
     first = f"held:{key(DAY_S)}"
+    stall.write_text("")
     doomed = Worker(case, "doomed", "--lease-ms", "1000")
-    case.wait("the first body", marker.exists, doomed)
-    doomed.kill()
-    recovered = []
 
     def holds():
-        found = [h for h in case.flow("recovery", "list")["holds"] if h["run"] == first]
+        return [h for h in case.flow("recovery", "list")["holds"] if h["run"] == first]
+
+    # Under load the short lease may lapse before the body starts; the
+    # attempt is then held just as if it had been killed inside its body.
+    case.wait("the first body", lambda: marker.exists() or holds(), doomed)
+    doomed.kill()
+    stall.unlink()
+    recovered = []
+
+    def recover():
+        found = holds()
         if found:
             return found
         recovered.append(Worker(case, f"recover{len(recovered)}", "--idle-exit", "1"))
         recovered[-1].exited()
         return None
 
-    (hold,) = case.wait("the hold", holds)
+    (hold,) = case.wait("the hold", recover)
     require(hold["task"] == "export", f"hold: {hold}")
     # Nothing passes it: another idle run of a worker admits no member.
     Worker(case, "idle", "--idle-exit", "15").exited()
