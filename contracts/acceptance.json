@@ -7582,7 +7582,7 @@
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
         "covers": "The engine conformance case R32-AU08-1_automation_retention_removes_nothing_without_a_rule (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor, condition and backfill evaluators (AU-05..07) are not yet built, so their records are written directly.",
+        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
     },
@@ -7604,7 +7604,7 @@
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
         "covers": "The engine conformance case R32-AU08-2_keep_last_keeps_a_live_automations_latest_evaluation_and_history_keeps_all (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor, condition and backfill evaluators (AU-05..07) are not yet built, so their records are written directly.",
+        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
     },
@@ -7626,7 +7626,7 @@
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
         "covers": "The engine conformance case R32-AU08-3_a_schedule_request_goes_once_its_run_is_gone_and_its_id_stays_spent (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor, condition and backfill evaluators (AU-05..07) are not yet built, so their records are written directly.",
+        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
     },
@@ -7648,7 +7648,7 @@
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
         "covers": "The engine conformance case R32-AU08-4_sensor_and_condition_requests_stay_until_keep_for_and_while_their_upstream_exists (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor, condition and backfill evaluators (AU-05..07) are not yet built, so their records are written directly.",
+        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
     },
@@ -7670,7 +7670,7 @@
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
         "covers": "The engine conformance case R32-AU08-5_a_live_backfill_keeps_its_requests_and_an_ended_automation_goes_with_its_members (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor, condition and backfill evaluators (AU-05..07) are not yet built, so their records are written directly.",
+        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
     },
@@ -7692,7 +7692,7 @@
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
         "covers": "The engine conformance case R32-AU08-6_with_every_guarded_record_present_the_step_attempts_no_forbidden_delete (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor, condition and backfill evaluators (AU-05..07) are not yet built, so their records are written directly.",
+        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
     },
