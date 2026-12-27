@@ -1386,9 +1386,9 @@ def _task_assets(value):
         if not isinstance(item, ast.Constant):
             raise _declaration_error(
                 item,
-                'assets entries must be string literals such as "ns:name", not names, '
-                "constants or expressions; write each key in the decorator (declarations "
-                "are read without running the module)",
+                'assets entries must be literal asset keys, strings such as "ns:name", not '
+                "names, constants or expressions; write each key in the decorator "
+                "(declarations are read without running the module)",
             )
         if not _asset_key(item.value):
             raise _declaration_error(item, "assets entries must be literal asset keys")
@@ -5829,7 +5829,7 @@ def inspect_materialization(asset, db=None, *, postgres=False):
             ):
                 raise ValueError
         except (ValueError, RecursionError):
-            raise LocalCommandError("local engine returned an invalid materialization report") from None
+            raise LocalCommandError("local engine returned an invalid asset report") from None
         return report
     return _materialization_report(
         result, asset, inspect_subset=True,
