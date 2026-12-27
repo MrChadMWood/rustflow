@@ -75,6 +75,10 @@ const PACKAGE_FILES: &[(&str, &[u8])] = &[
         "_structure.py",
         include_bytes!("../../../../../python/rflow/_structure.py"),
     ),
+    (
+        "_order.py",
+        include_bytes!("../../../../../python/rflow/_order.py"),
+    ),
 ];
 
 /// Installed checkpoint execution verifies the SDK next to the stock engine
