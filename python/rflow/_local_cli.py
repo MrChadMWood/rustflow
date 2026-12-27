@@ -1311,7 +1311,7 @@ def build_parser():
             operation.add_argument("page", metavar="PAGE_SHA256", help="exact sha256: digest of the plan page")
     export_engine_history = history_commands.add_parser(
         "export-engine",
-        help="export every accepted execution-engine outcome to Parquet batches and every finished run's manifest",
+        help="export every accepted execution-engine outcome to Parquet batches, every finished run's manifest and automation evaluations",
         allow_abbrev=False,
     )
     export_engine_history.add_argument(
@@ -1322,7 +1322,7 @@ def build_parser():
         help="owner-private S3 store configuration (endpoint and keys) for an s3:// archive")
     _add_backend(export_engine_history, db_help="existing execution-engine SQLite database")
     export_engine_history.add_argument(
-        "--limit", type=int, metavar="N", help="most outcomes per batch (default and most 256)",
+        "--limit", type=int, metavar="N", help="most outcomes, or evaluations of one automation, per batch (default and most 256)",
     )
     lineage = commands.add_parser(
         "lineage", help="emit OpenLineage events durably to a directory or S3 prefix",

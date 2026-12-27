@@ -33,6 +33,10 @@ where
             "snapshot_shows_an_expiring_run_only_as_its_tombstone",
             super::retention::snapshot_of_an_expiring_run,
         ),
+        (
+            "history_evaluation_batches_export_behind_the_watermark_in_bounded_resumable_batches",
+            history_evaluation_batches,
+        ),
     ]
 }
 
@@ -744,4 +748,135 @@ where
     .unwrap();
     assert_eq!(rows, [vec![read::Cell::Int(0), read::Cell::Int(1)]]);
     assert_eq!(pending(&mut store), (false, false));
+}
+
+/// The `automation_evaluations` dataset's reservations (PT-10b): a live
+/// automation's batch waits until `limit` evaluations above its watermark
+/// exist, an ended one's remainder goes in a last batch, an open batch is
+/// resumed, and the acknowledgement records the pin and moves
+/// `exported_evaluation` together, once.
+fn history_evaluation_batches<B: Backend>(h: &mut Harness<B>)
+where
+    B::Store: Sessions,
+{
+    use super::automation::{automation, evaluation, write};
+    use flow_store_api::history::{self, HistoryRunsPin};
+    let _engine = h.engine();
+    let mut store = h.connect();
+    let mut live = automation("live", AutomationKind::Sensor);
+    live.evaluation = 5;
+    let mut ended = automation("ended", AutomationKind::Schedule);
+    ended.state = AutomationState::Retired;
+    ended.evaluation = 3;
+    let mut rows = vec![
+        Mutation::InsertAutomation(live),
+        Mutation::InsertAutomation(ended),
+    ];
+    // `ended` lost evaluation 2 before any destination was applied.
+    rows.extend((1..=5).map(|n| Mutation::InsertEvaluation(evaluation("live", n))));
+    rows.extend([1, 3].map(|n| Mutation::InsertEvaluation(evaluation("ended", n))));
+    write(&mut store, rows).unwrap();
+    let reserve = |store: &mut B::Store, limit| {
+        read::session(store, Intent::Write, |s| {
+            history::reserve_evaluations(s, limit)
+        })
+        .unwrap()
+    };
+    let pending = |store: &mut B::Store, limit| {
+        read::session(store, Intent::Read, |s| {
+            history::pending_evaluations(s, limit)
+        })
+        .unwrap()
+    };
+    let ack = |store: &mut B::Store, batch: &str, sha: char| {
+        let pin = HistoryRunsPin {
+            sha256: format!("sha256:{}", sha.to_string().repeat(64)),
+            size: 64,
+        };
+        read::session(store, Intent::Write, |s| {
+            history::acknowledge_evaluations(s, batch, &pin)
+        })
+    };
+    let watermark = |store: &mut B::Store, name: &str| {
+        let mut tx = store.begin(Intent::Read).unwrap();
+        tx.load_evaluation_export(name).unwrap().unwrap()
+    };
+    let rows_of = |store: &mut B::Store, batch| {
+        read::session(store, Intent::Read, |s| {
+            history::batch_evaluations(s, batch)
+        })
+        .unwrap()
+        .into_iter()
+        .map(|e| e.evaluation)
+        .collect::<Vec<_>>()
+    };
+    assert!(matches!(
+        read::session(&mut store, Intent::Write, |s| history::reserve_evaluations(
+            s, 0
+        )),
+        Err(StoreError::Corrupt(_))
+    ));
+    // Limit 2: `ended` (by name first) takes (0, 2] holding only 1.
+    assert!(pending(&mut store, 2));
+    let first = reserve(&mut store, 2).unwrap();
+    assert_eq!(
+        (
+            first.automation.as_str(),
+            first.first_evaluation,
+            first.last_evaluation
+        ),
+        ("ended", 0, 2)
+    );
+    assert_eq!(
+        first.batch,
+        history::evaluation_batch_identity(&first.incarnation, "ended", 0, 2)
+    );
+    assert_eq!(rows_of(&mut store, &first), [1]);
+    // Acknowledgement lost: the open batch is resumed.
+    assert_eq!(reserve(&mut store, 2).as_ref(), Some(&first));
+    assert_eq!(watermark(&mut store, "ended").exported_evaluation, 0);
+    ack(&mut store, &first.batch, 'a').unwrap();
+    ack(&mut store, &first.batch, 'a').unwrap();
+    assert!(matches!(
+        ack(&mut store, &first.batch, 'b'),
+        Err(StoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        ack(&mut store, &format!("sha256:{}", "f".repeat(64)), 'a'),
+        Err(StoreError::Corrupt(_))
+    ));
+    assert_eq!(watermark(&mut store, "ended").exported_evaluation, 2);
+    let mut taken = vec![(first.automation.clone(), 0, 2)];
+    while let Some(batch) = reserve(&mut store, 2) {
+        assert!(batch.last_evaluation - batch.first_evaluation <= 2);
+        ack(&mut store, &batch.batch, 'c').unwrap();
+        taken.push((
+            batch.automation,
+            batch.first_evaluation,
+            batch.last_evaluation,
+        ));
+    }
+    // The ended remainder in one batch; the live automation in full
+    // batches only: its fifth evaluation waits.
+    assert_eq!(
+        taken,
+        [
+            ("ended".to_owned(), 0, 2),
+            ("ended".to_owned(), 2, 3),
+            ("live".to_owned(), 0, 2),
+            ("live".to_owned(), 2, 4),
+        ]
+    );
+    assert_eq!(watermark(&mut store, "ended").exported_evaluation, 3);
+    assert_eq!(watermark(&mut store, "live").exported_evaluation, 4);
+    assert!(!pending(&mut store, 2));
+    // Under a limit of 1 the live remainder is a full batch.
+    assert!(!pending(&mut store, 256));
+    assert!(pending(&mut store, 1));
+    let last = reserve(&mut store, 1).unwrap();
+    assert_eq!((last.first_evaluation, last.last_evaluation), (4, 5));
+    assert_eq!(rows_of(&mut store, &last), [5]);
+    ack(&mut store, &last.batch, 'd').unwrap();
+    assert_eq!(watermark(&mut store, "live").exported_evaluation, 5);
+    assert!(!pending(&mut store, 1));
 }

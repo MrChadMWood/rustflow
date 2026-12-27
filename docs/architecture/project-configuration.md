@@ -1052,14 +1052,23 @@ the history export (`local_preview/history_export.rs`).
   backfills extend `plan_facts/automation.rs` (AU-05..07 extension point).
 - **History.** A run manifest carries `context` (the parsed run context;
   in the digest only when present, so a manifest without one keeps its
-  digest). The `automation_evaluations` dataset is written per automation
-  in chunks of 1024 evaluations, `automation-evaluations-NAME-CHUNK.json`
-  (`rustflow.history-automation-evaluations/1`), a chunk once it is full.
+  digest). The `automation_evaluations` dataset (PT-10b) is written per
+  automation behind its `exported_evaluation` watermark (format 217): each
+  batch is one automation's evaluations `(first, last]` above the watermark,
+  at most the export's `--limit` (default and most 256) wide, reserved in
+  `history_evaluation_batch`, written as `automation-evaluations-HEX.json`
+  (`rustflow.history-automation-evaluations/1`: batch, namespace,
+  incarnation, automation, kind, range and the rows it holds) and
+  acknowledged, which records the file's pin and moves the watermark to
+  `last` in one transaction. A live automation's batch waits until it is
+  full; an ended one's remainder is one last batch. An open batch is resumed
+  after a stop and renders the same bytes. `history.export` is due while a
+  batch is open or due.
 - **Retention.** `retention.automation.evaluations.keep-last` and
   `retention.automation.requests.keep-for` (both unset: nothing goes). The
-  step keeps the latest evaluation, every evaluation while a history
-  destination is applied (no per-evaluation export watermark yet: a later
-  format change), every pending request, a request whose run, upstream run
+  step keeps the latest evaluation, every evaluation above the
+  automation's `exported_evaluation` watermark while a history destination
+  is applied (without one the watermark is not read), every pending request, a request whose run, upstream run
   or held run (a recovery evaluator's) exists, every request of a live backfill and of the automations it reads
   as reprocess sources, a schedule's request whose tick its live automatic
   backfill policy (`SCHEDULE.fill`, AU-10) has not yet considered
@@ -1539,7 +1548,7 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC11-6 run context identity | Engine conformance on the memory, SQLite and PostgreSQL stores: a run's canonical context is stored, replayed and admitted to every attempt; the same run id with a changed context, or none, is a conflict that changes no row (S14's payload conflict); a context over 4096 bytes, a non-canonical or non-object one, or parameters that are not its digest are refused before anything is written |
 | PC11-7 context in a task body | From the installed wheel on SQLite and PostgreSQL: `deploy submit --flow F --param` stores `{"params": …}`, shown by submit, `deploy inspect` and `runs list`; other parameters under the same run id are refused with `DEPLOY_RUN_CONFLICT` and an oversized one with `RUN_CONTEXT_TOO_LARGE`, nothing written; the task body reads the context with `run_context()`, `None` in a run without one, and `rflow run --target T F --param` does the same |
 | AU08-1 no rule | Engine conformance on every store: with no retention.automation rule the step is not due and keeps every evaluation and request, and explain names no_rule |
-| AU08-2 evaluations keep-last | Engine conformance on every store: evaluations.keep-last removes each automation's older evaluations in bounded steps, never the latest, and none while a history destination is applied |
+| AU08-2 evaluations keep-last | Engine conformance on every store: evaluations.keep-last removes each automation's older evaluations in bounded steps, never the latest, and none unexported while a history destination is applied |
 | AU08-3 schedule requests | Engine conformance on every store: a schedule's request stays while pending, while its run exists and while its automatic backfill policy has not considered its tick (fill_pending), and goes once its run is removed; a submit of AUTOMATION:KEY for a tick at or before the cursor with no request (a coalesced or removed tick) is refused with RUN_EXPIRED, while a pending tick still dispatches |
 | AU08-4 deduplication requests | Engine conformance on every store: a sensor's, condition's or recovery evaluator's request is its deduplication record and stays for requests.keep-for after it finished, and while the upstream or held run it names exists |
 | AU08-5 ended automations | Engine conformance on every store: a live backfill keeps every request and those of the earlier backfills it reads as reprocess sources (backfill_source); a cancelled or retired automation loses its requests, members and finally its row once its runs are gone |

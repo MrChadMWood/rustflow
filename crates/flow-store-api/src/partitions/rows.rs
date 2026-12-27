@@ -94,7 +94,13 @@ pub struct PartitionMemberRow {
     pub source: String,
     pub retired_revision: Option<i64>,
     pub retired_at_ms: Option<i64>,
+    /// Why it was retired, as the operator gave it (at most
+    /// [`MAX_RETIRED_REASON_BYTES`]); only on a retired row.
+    pub retired_reason: Option<String>,
 }
+
+/// The longest `partition_member.retired_reason`, in bytes.
+pub const MAX_RETIRED_REASON_BYTES: usize = 1024;
 
 impl PartitionMemberRow {
     /// A member of its domain at `revision`.
@@ -200,6 +206,7 @@ pub enum PartitionMutation {
         added_revision: i64,
         retired_revision: i64,
         retired_at_ms: i64,
+        reason: Option<String>,
     },
     /// Insert when `expect_generation` is `None`, else replace the mutable
     /// columns expecting the stored `changed_generation`. `domain` is

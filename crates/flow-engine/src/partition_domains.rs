@@ -38,8 +38,8 @@ use flow_core::slices::{
     self, Domain, Grain, MultiDomain, StaticDomain, TimeDomain, TimeSpec, Window,
 };
 use flow_store_api::partitions::{
-    AssetPartitionRow, DomainKind, DomainRevisionRow, DomainState, PartitionDomainRow,
-    PartitionMemberRow, PartitionMutation,
+    AssetPartitionRow, DomainKind, DomainRevisionRow, DomainState, MAX_RETIRED_REASON_BYTES,
+    PartitionDomainRow, PartitionMemberRow, PartitionMutation,
 };
 use serde_json::{Map, Value as Json};
 
@@ -259,6 +259,7 @@ pub(crate) fn membership_mutations<T: Tx>(
     add: &[String],
     retire: &[String],
     source: &str,
+    reason: Option<&str>,
     now_ms: i64,
 ) -> Result<(Vec<Mutation>, MembershipChanged)> {
     if row.state == DomainState::Retired {
@@ -286,6 +287,17 @@ pub(crate) fn membership_mutations<T: Tx>(
                 "partition domain {} is {}: {why}",
                 row.name,
                 row.kind.as_str()
+            ),
+        ));
+    }
+    if reason.is_some_and(|reason| {
+        reason.is_empty() || reason.len() > MAX_RETIRED_REASON_BYTES || retire.is_empty()
+    }) {
+        return Err(key_refusal(
+            PARTITION_KEY_INVALID,
+            format!(
+                "a retirement reason is 1 to {MAX_RETIRED_REASON_BYTES} bytes and needs a key \
+                 to retire"
             ),
         ));
     }
@@ -357,6 +369,7 @@ pub(crate) fn membership_mutations<T: Tx>(
                 source: source.to_owned(),
                 retired_revision: None,
                 retired_at_ms: None,
+                retired_reason: None,
             },
         )));
     }
@@ -370,6 +383,7 @@ pub(crate) fn membership_mutations<T: Tx>(
                     added_revision: member.added_revision,
                     retired_revision: revision,
                     retired_at_ms: now_ms,
+                    reason: reason.map(str::to_owned),
                 }));
             }
             Some(_) => outcome.unchanged.push(key.clone()),
@@ -505,13 +519,16 @@ impl<S: Store> Engine<S> {
     /// stays a member at the earlier ones, and adding it again reintroduces
     /// it as a new member row. Keys already as asked are unchanged, so a
     /// repeated command replays without writing. `source` is recorded on
-    /// added rows (`operator` for `rflow partitions add`).
+    /// added rows (`operator` for `rflow partitions add`), and `reason` (at
+    /// most [`MAX_RETIRED_REASON_BYTES`], `rflow partitions retire --reason`)
+    /// on each row it retires as `retired_reason`.
     pub fn change_membership(
         &mut self,
         domain: &str,
         add: &[String],
         retire: &[String],
         source: &str,
+        reason: Option<&str>,
     ) -> Result<MembershipChanged> {
         require(valid_key(domain) && valid_key(source))?;
         let mut tx = self.store.begin(Intent::Write)?;
@@ -521,7 +538,7 @@ impl<S: Store> Engine<S> {
             .load_partition_domain(domain)?
             .ok_or_else(|| unknown_domain(domain))?;
         let (mutations, outcome) =
-            membership_mutations(&mut tx, &row, add, retire, source, now_ms)?;
+            membership_mutations(&mut tx, &row, add, retire, source, reason, now_ms)?;
         if mutations.is_empty() {
             return Ok(outcome);
         }

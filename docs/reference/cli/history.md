@@ -33,7 +33,8 @@ positional arguments:
     pack-two            pack exactly two acknowledged batches in an enrolled
                         archive
     export-engine       export every accepted execution-engine outcome to
-                        Parquet batches and every finished run's manifest
+                        Parquet batches, every finished run's manifest and
+                        automation evaluations
     inspect-batch       verify and read one pinned Parquet batch offline
     inspect-pack        verify a detached pack and inspect one exact run
 
@@ -229,7 +230,7 @@ options:
 
 ## rflow history export-engine
 
-Export every accepted execution-engine outcome to Parquet batches and every finished run's manifest.
+Export every accepted execution-engine outcome to Parquet batches, every finished run's manifest and automation evaluations.
 
 ```text
 usage: rflow history export-engine [-h] [--object-store FILE] (--db PATH |
@@ -246,7 +247,8 @@ options:
                        keys) for an s3:// archive
   --db PATH            existing execution-engine SQLite database
   --postgres           PostgreSQL via RUSTFLOW_POSTGRES_DSN
-  --limit N            most outcomes per batch (default and most 256)
+  --limit N            most outcomes, or evaluations of one automation, per
+                       batch (default and most 256)
 ```
 
 ## rflow history inspect-batch

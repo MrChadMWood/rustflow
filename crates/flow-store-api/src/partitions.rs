@@ -144,6 +144,7 @@ pub(crate) fn member_row(row: Vec<Cell>) -> StoreResult<PartitionMemberRow> {
         source: c.text()?,
         retired_revision: c.opt_int()?,
         retired_at_ms: c.opt_int()?,
+        retired_reason: c.opt_text()?,
     })
 }
 
@@ -578,6 +579,11 @@ pub fn check_member(row: &PartitionMemberRow) -> Result<(), &'static str> {
         || row
             .retired_revision
             .is_some_and(|r| r <= row.added_revision)
+        || row.retired_reason.as_ref().is_some_and(|reason| {
+            row.retired_revision.is_none()
+                || reason.is_empty()
+                || reason.chars().count() > MAX_RETIRED_REASON_BYTES
+        })
     {
         return Err("partition member retirement");
     }
@@ -699,6 +705,7 @@ pub fn apply(session: &mut dyn Session, mutation: &PartitionMutation) -> StoreRe
                 Param::Text(&row.source),
                 int(row.retired_revision),
                 int(row.retired_at_ms),
+                text(&row.retired_reason),
             ],
             false,
         )
@@ -709,10 +716,12 @@ pub fn apply(session: &mut dyn Session, mutation: &PartitionMutation) -> StoreRe
             added_revision,
             retired_revision,
             retired_at_ms,
+            reason,
         } => {
             let sql = render(
                 &session.dialect(),
-                "UPDATE @partition_member SET \"retired_revision\" = ?4, \"retired_at_ms\" = ?5
+                "UPDATE @partition_member SET \"retired_revision\" = ?4, \"retired_at_ms\" = ?5,
+                   \"retired_reason\" = ?6
                  WHERE \"domain\" = ?1 AND \"key\" = ?2 AND \"added_revision\" = ?3
                    AND \"retired_revision\" IS NULL",
             );
@@ -724,6 +733,7 @@ pub fn apply(session: &mut dyn Session, mutation: &PartitionMutation) -> StoreRe
                     Param::Int(*added_revision),
                     Param::Int(*retired_revision),
                     Param::Int(*retired_at_ms),
+                    text(reason),
                 ],
             )?;
             one(changed, || {

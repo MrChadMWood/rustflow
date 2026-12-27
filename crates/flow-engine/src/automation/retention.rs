@@ -29,11 +29,14 @@
 //! whose run still exists (also while the run is `expiring`), a request
 //! whose context names an upstream run that still exists (a run condition's
 //! key: removing it while the upstream run exists would request the work
-//! again; likewise a recovery evaluator's held run), and, while a history destination is declared, every evaluation
-//! (the `automation_evaluations` history dataset has no per-row export
-//! record in this store format, so none is removed unexported). The
-//! schema's delete guards refuse the same removals on every backend; the
-//! step never relies on them alone.
+//! again; likewise a recovery evaluator's held run), and, while a history
+//! destination is applied, every evaluation the `automation_evaluations`
+//! history dataset has not yet exported: one above the automation's
+//! `exported_evaluation` watermark, which an acknowledged export batch
+//! moves (`flow_store_api::history::acknowledge_evaluations`). Without a
+//! destination the watermark is not read. The schema's delete guards refuse
+//! the request and latest-evaluation removals on every backend; the step
+//! never relies on them alone.
 //!
 //! A step works on one automation and one phase at a time, examining at
 //! most [`MaintenanceSettings::batch`] rows: its evaluations, its requests
@@ -63,7 +66,8 @@ pub struct AutomationPolicy {
     pub requests_keep_for_ms: Option<Option<i64>>,
     /// The project generation that last changed the policy; `0` without one.
     pub generation: i64,
-    /// A history destination is declared: evaluations are kept.
+    /// A history destination is applied: an evaluation the history export
+    /// has not exported yet is kept.
     pub history_export: bool,
 }
 
@@ -315,15 +319,34 @@ pub(crate) fn request_keeps<T: Tx + ?Sized>(
     Ok(None)
 }
 
-/// The highest evaluation number `keep-last` lets go, or `None`.
-fn evaluations_through(policy: &AutomationPolicy, row: &AutomationRow) -> Option<i64> {
-    if policy.history_export {
-        return None;
+/// How far `row`'s evaluations are exported, read only while a history
+/// destination is applied: `None` without one.
+fn exported<T: Tx + ?Sized>(
+    tx: &mut T,
+    policy: &AutomationPolicy,
+    row: &AutomationRow,
+) -> StoreResult<Option<i64>> {
+    if !policy.history_export {
+        return Ok(None);
     }
+    Ok(Some(
+        tx.load_evaluation_export(&row.name)?
+            .map_or(0, |export| export.exported_evaluation),
+    ))
+}
+
+/// The highest evaluation number `keep-last` lets go, or `None`. While a
+/// history destination is applied (`exported` is `Some`), never above the
+/// automation's export watermark.
+fn evaluations_through(
+    policy: &AutomationPolicy,
+    row: &AutomationRow,
+    exported: Option<i64>,
+) -> Option<i64> {
     let keep = policy.keep_last?;
     // A live automation keeps its latest evaluation whatever the rule.
     let keep = if row.state.ended() { keep } else { keep.max(1) };
-    let through = row.evaluation - keep;
+    let through = (row.evaluation - keep).min(exported.unwrap_or(i64::MAX));
     (through > 0).then_some(through)
 }
 
@@ -422,7 +445,8 @@ pub(crate) fn step<T: Tx + ?Sized>(
     let next = match phase {
         Phase::Evaluations => {
             let mut next = cursor(&name, Phase::Requests, None);
-            if let Some(through) = evaluations_through(&policy, &row) {
+            let exported = exported(tx, &policy, &row)?;
+            if let Some(through) = evaluations_through(&policy, &row, exported) {
                 let page = tx.load_evaluations(&name, None, batch)?;
                 let full = page.len() >= batch as usize;
                 let mut stopped = false;
@@ -516,6 +540,9 @@ pub struct AutomationRetention {
     pub policy: AutomationPolicy,
     /// Evaluations at or below this number are due; `None`: none.
     pub evaluations_through: Option<i64>,
+    /// While a history destination is applied, the automation's export
+    /// watermark (`automation.exported_evaluation`); `None` without one.
+    pub exported_evaluation: Option<i64>,
     /// `(key, None)` when due, else `(key, Some(reason))`, for one page.
     pub requests: Vec<(String, Option<Keep>)>,
     pub next: Option<String>,
@@ -528,6 +555,7 @@ impl AutomationRetention {
             "automation": self.automation,
             "policy": self.policy.json(),
             "evaluations_through": self.evaluations_through,
+            "exported_evaluation": self.exported_evaluation,
             "requests": self.requests.iter().map(|(key, keep)| json!({
                 "key": key,
                 "state": if keep.is_some() { "kept" } else { "due" },
@@ -578,9 +606,11 @@ impl<S: Store> Engine<S> {
         let next = (page.len() >= limit as usize)
             .then(|| page.last().map(|r| r.key.clone()))
             .flatten();
+        let exported_evaluation = exported(&mut tx, &policy, &row)?;
         Ok(Some(AutomationRetention {
             automation: automation.to_owned(),
-            evaluations_through: evaluations_through(&policy, &row),
+            evaluations_through: evaluations_through(&policy, &row, exported_evaluation),
+            exported_evaluation,
             policy,
             requests,
             next,

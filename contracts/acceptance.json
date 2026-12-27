@@ -7692,7 +7692,7 @@
       "family": "PROJECT",
       "source_case_id": "AU08-2",
       "title": "Evaluations beyond keep-last go, the latest stays",
-      "expected_result": "Engine conformance on every store: evaluations.keep-last removes each automation's older evaluations in bounded steps, never the latest, and none while a history destination is applied",
+      "expected_result": "Engine conformance on every store: evaluations.keep-last removes each automation's older evaluations in bounded steps, never the latest, and none unexported while a history destination is applied",
       "source": {
         "path": "docs/architecture/project-configuration.md",
         "heading": "Acceptance cases",

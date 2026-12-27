@@ -1277,6 +1277,8 @@ pub const TABLES: &[Table] = &[
             col("source", Text),
             col("retired_revision", Int).null().mutable(),
             col("retired_at_ms", Int).null().mutable(),
+            // The operator's `--reason` for a retirement, if any.
+            col("retired_reason", Text).null().mutable(),
         ],
         primary_key: &["domain", "key", "added_revision"],
         indexes: &[
@@ -1291,6 +1293,8 @@ pub const TABLES: &[Table] = &[
             "length(key) >= 1",
             "(retired_revision IS NULL) = (retired_at_ms IS NULL)",
             "retired_revision IS NULL OR retired_revision > added_revision",
+            "retired_reason IS NULL OR (retired_revision IS NOT NULL \
+             AND length(retired_reason) BETWEEN 1 AND 1024)",
         ],
         deletable: Deletion::Never,
     },
