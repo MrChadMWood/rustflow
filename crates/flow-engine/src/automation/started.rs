@@ -168,6 +168,7 @@ mod tests {
             prior: Vec::new(),
             started_by: "operator".into(),
             spec_digest: "d".into(),
+            exclude: Vec::new(),
         };
         let member = context("q4-fix", &definition, "20261225T020000Z", None);
         let started = StartedBy::of(Some(&member)).unwrap();
