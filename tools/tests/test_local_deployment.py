@@ -86,7 +86,7 @@ class Arguments(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(_local_cli.main(["deploy", "--help"]), 0)
             self.assertEqual(_local_cli.main(["workers"]), 2)
-        self.assertIn("rflow worker (--backend NAME | --profile FILE)", out.getvalue())
+        self.assertIn("rflow worker (--backend NAME | --profile FILE | --target T)", out.getvalue())
         for command in ("rflow tasks explain", "rflow policy publish", "rflow domains assign",
                         "rflow workers inspect", "--allow-group"):
             self.assertIn(command, out.getvalue())
@@ -373,6 +373,106 @@ def summary(table): return table["rows"]
         self.assertEqual(code, 2)
         self.assertIn("ENGINE_RECOVERY_USAGE", stderr.read_text())
         self.assertIn("--target T", stderr.read_text())
+
+    def test_worker_runs_retention_and_retry_safe_retry_on_a_project_target(self):
+        """Trial feedback: `rflow worker --target`, `runs list --flow`, the
+        RETENTION_ON_DEMAND plan warning, and retry beside loss_policy."""
+        project = self.directory / "watch"
+        (project / "flows").mkdir(parents=True)
+        (project / "rflow_project.yml").write_text(
+            "version: 1\nname: team\ntargets:\n  lite:\n    backend: {sqlite: lite.db}\n"
+            "retention:\n  runs: {keep-for: 30d}\n")
+        marks = self.directory / "marks"
+        (project / "flows" / "watch.py").write_text(f"""\
+from rflow.local import RetryTask, task
+@task(retry={{"delay_ms": 1}}, loss_policy="retry_safe")
+def poll():
+    with open({str(marks)!r}, "a+") as file:
+        file.seek(0)
+        seen = file.read()
+        file.write("x")
+    if not seen:
+        raise RetryTask("transient")
+    return len(seen)
+@task(after=["poll"], trigger_rule="all_done", loss_policy="retry_safe")
+def report(): return 1
+""", encoding="utf-8")
+        (project / "flows" / "other.py").write_text(_DAG, encoding="utf-8")
+        database = project / "lite.db"
+        # The plan of a SQLite target says retention waits for maintenance run.
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.flow("deploy", "init", "--target", "lite", "--project",
+                                       str(project))[0], 0)
+            code, planned = self.flow("project", "plan", "--target", "lite", "--project",
+                                      str(project), "--out", str(self.directory / "plan.json"),
+                                      "--json")
+        self.assertEqual(code, 0, err.getvalue())
+        (warning,) = [w for w in planned["warnings"] if w["code"] == "RETENTION_ON_DEMAND"]
+        self.assertEqual((warning["target"], warning["setting"]),
+                         ("lite", "targets.lite.auto-maintenance"))
+        self.assertIn("rflow maintenance run --target lite", warning["message"])
+        # retry and loss_policy on one task, a trigger rule beside them.
+        code, lines, err = self.run_target(project, "watch", "--apply", "--run-id", "w1")
+        self.assertEqual(code, 0, err)
+        code, shown = self.flow("deploy", "inspect", "--run-id", "w1", "--target", "lite",
+                                "--project", str(project))
+        self.assertEqual((code, shown["state"]), (0, "succeeded"), shown)
+        self.assertEqual((shown["tasks"]["poll"]["attempts"], shown["tasks"]["poll"]["value"]),
+                         (2, 1))
+        self.assertEqual(shown["tasks"]["report"]["state"], "succeeded")
+        # Only the old route refuses the combination.
+        refused = self.directory / "refused.py"
+        refused.write_text((project / "flows" / "watch.py").read_text(), encoding="utf-8")
+        with self.assertRaises(local.PlanRefused) as caught:
+            local.run(str(refused), db=str(self.directory / "plain.sqlite"))
+        self.assertIn("LOSS_POLICY_ROUTE", caught.exception.codes)
+        # rflow worker --target: the target's deployment, no profile.
+        self.assertEqual(self.run_target(project, "other", "--run-id", "o1")[0], 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.flow("deploy", "submit", "--flow", "other", "--run-id", "o2",
+                                       "--profile", str(self.profile(
+                                           "lite", backend="sqlite", path=str(database),
+                                           namespace="team")))[0], 0)
+        stdout = self.directory / "worker"
+        with stdout.open("w+") as out:
+            saved = os.dup(1)
+            os.dup2(out.fileno(), 1)
+            try:
+                code = _local_cli.main(["worker", "--target", "lite", "--project", str(project),
+                                        "--once"])
+            finally:
+                os.dup2(saved, 1)
+                os.close(saved)
+        events = [json.loads(line) for line in stdout.read_text().splitlines()]
+        self.assertEqual(code, 0, events)
+        self.assertEqual((events[-1]["claimed"], events[-1]["succeeded"]), (2, 2), events)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(_local_cli.main(["worker", "--target", "lite", "--backend", "team"]),
+                             2)
+        self.assertIn("one of --target, --backend and --profile", err.getvalue())
+        # runs list names each run's flow; --flow lists one flow's runs.
+        code, listed = self.flow("runs", "list", "--db", str(database))
+        self.assertEqual({row["run"]: row["flow"] for row in listed["runs"]},
+                         {"w1": "watch", "o1": "other", "o2": "other"})
+        code, listed = self.flow("runs", "list", "--db", str(database), "--flow", "other",
+                                 "--limit", "1")
+        self.assertEqual(([row["run"] for row in listed["runs"]], listed["next"]), (["o1"], "o1"))
+        code, listed = self.flow("runs", "list", "--db", str(database), "--flow", "other",
+                                 "--after", "o1")
+        self.assertEqual([row["run"] for row in listed["runs"]], ["o2"])
+        self.assertEqual(self.flow("runs", "list", "--db", str(database), "--flow",
+                                   "missing")[1]["runs"], [])
+
+    def test_a_retry_name_is_refused_with_why(self):
+        source = self.directory / "named.py"
+        source.write_text('from rflow.local import task\nR = {"delay_ms": 100}\n'
+                          "@task(retry=R)\ndef a():\n    return 1\n", encoding="utf-8")
+        with self.assertRaises(ValueError) as caught:
+            local.plan(str(source))
+        self.assertIn("retry must be a literal dictionary written in the decorator",
+                      str(caught.exception))
+        self.assertIn("module constant is not resolved", str(caught.exception))
 
     def test_policy_explain_inspect_and_domains(self):
         self.assertEqual(self.flow("deploy", "init", "--backend", "team")[0], 0)

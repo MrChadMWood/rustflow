@@ -1828,6 +1828,29 @@ def _history_warnings(settings, warnings):
                                     "a history destination to keep their history"})
 
 
+def _maintenance_warnings(settings, name, entry, warnings):
+    """``RETENTION_ON_DEMAND`` when target ``name`` runs no deleting
+    maintenance on its own (``auto-maintenance`` resolves off) while the
+    project sets a retention rule that deletes: nothing goes until
+    ``rflow maintenance run`` runs."""
+    if entry["auto-maintenance"]["value"] is not False:
+        return
+    retention = settings["retention"]
+    rules = [retention["runs"]["keep-for"], retention["runs"]["keep-last"],
+             retention["runs"]["failed"]["keep-for"], retention["values"]["keep-for"],
+             retention["values"]["keep-last"]]
+    explicit = [leaf for leaf in rules if leaf["origin"] == "explicit"]
+    if not explicit:
+        return
+    warnings.append({
+        "code": "RETENTION_ON_DEMAND", "target": name,
+        "setting": f"targets.{name}.auto-maintenance", "source": explicit[0]["source"],
+        "message": f"target {name} deletes nothing on its own (auto-maintenance is off): "
+                   f"retention removes runs and values only when `rflow maintenance run "
+                   f"--target {name}` runs; set auto-maintenance: true on the target to have "
+                   "its workers do it"})
+
+
 def _generation_warnings(generate, patterns, warnings):
     """``GENERATION_NOT_APPLIED`` for each explicit setting this build stores
     but does not apply."""
@@ -2339,6 +2362,7 @@ def _desired(document, root, target, prune=False, take_ownership=False):
     settings = document["settings"]
     name, entry = _target(document, target)
     warnings = list(document["warnings"])
+    _maintenance_warnings(settings, name, entry, warnings)
     flows = []
     for flow in document["flows"]:
         values = [

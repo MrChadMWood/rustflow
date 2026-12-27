@@ -261,6 +261,15 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_runs(after, limit)
     }
 
+    fn load_flow_runs(
+        &mut self,
+        flow: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<RunRow>> {
+        self.inner.load_flow_runs(flow, after, limit)
+    }
+
     fn load_worker(&mut self, incarnation: &str) -> StoreResult<Option<WorkerRow>> {
         self.inner.load_worker(incarnation)
     }

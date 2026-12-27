@@ -116,8 +116,8 @@ A project (rflow_project.yml; target T from its targets: section):
                                          one run: task states, values, asset checks
   rflow schedules list --target T        schedules (also triggers, sensors, backfills)
   rflow recovery list --target T         held tasks; resolve them with rflow recovery resolve
-  rflow worker --backend NAME | --profile FILE
-                                         a long-running worker for a shared deployment
+  rflow worker --target T                a long-running worker for target T (also
+                                         --backend NAME or --profile FILE)
 
 One Python file on a local SQLite database:
   rflow run flow.py --db run.sqlite      run it, or continue its unfinished run
@@ -385,8 +385,15 @@ def build_parser():
     work.add_argument("--workers", type=int, choices=(1, 2), default=1)
     listing_runs = runs_commands.add_parser(
         "list", help="list the execution engine's runs in one deployment", allow_abbrev=False,
+        description=(
+            "List a deployment's runs as JSON, in run-key order (not creation order: "
+            "sort on created_at_ms for the newest), one page at a time. Each run names the "
+            "flow it was submitted as (null for a submitted plan); `rflow inspect --run-id "
+            "RUN` shows one run's state."
+        ),
     )
     _add_backend(listing_runs, db_help="existing execution-engine SQLite database")
+    listing_runs.add_argument("--flow", metavar="NAME", help="only the runs of this flow")
     listing_runs.add_argument("--after", metavar="RUN", help="continue after this run key")
     listing_runs.add_argument("--limit", type=int, metavar="N", help="at most N runs (1-256)")
     asset_yaml = commands.add_parser(
@@ -1142,6 +1149,10 @@ def build_parser():
             )
     mapped = commands.add_parser(
         "mapped", help="inspect mapped inputs or operate an owner-approved SQLite projection",
+        description=(
+            "Owner-provisioned SQLite mapping and partition routes, each prepared by its own "
+            "profile or registry. A project's partition domains are `rflow partitions`."
+        ),
         allow_abbrev=False,
     )
     mapped_commands = mapped.add_subparsers(dest="operation", required=True, metavar="COMMAND")
@@ -1226,7 +1237,13 @@ def build_parser():
             command.add_argument("declaration", metavar="DECLARATION")
         command.add_argument("intent", metavar="INTENT")
     check = commands.add_parser(
-        "check", help="run one owner-approved SQLite text check", allow_abbrev=False
+        "check", help="run one owner-approved SQLite text check",
+        description=(
+            "Evaluate one text check an owner provisioned in a SQLite workspace. Asset checks "
+            "declared on a task (`checks=`) are evaluated when the task runs; `rflow deploy "
+            "inspect` and `rflow inspect-materialization` show their verdicts."
+        ),
+        allow_abbrev=False,
     )
     check_commands = check.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     evaluate_check = check_commands.add_parser(
@@ -1398,7 +1415,12 @@ def build_parser():
             else:
                 operation.add_argument(operand, metavar=operand.upper())
     backfill = commands.add_parser(
-        "backfill", help="operate a durable local daily partition campaign", allow_abbrev=False
+        "backfill", help="operate one owner-provisioned daily campaign profile",
+        description=(
+            "Operate one durable UTC daily campaign that a profile provisions in a SQLite "
+            "workspace. To backfill a project's flow on its target, use `rflow backfills`."
+        ),
+        allow_abbrev=False,
     )
     backfill_commands = backfill.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     for verb, help_text in (
@@ -1426,7 +1448,12 @@ def build_parser():
             operation.add_argument("authorization", metavar="AUTHORIZATION")
             operation.add_argument("replacement", metavar="REPLACEMENT")
     schedule = commands.add_parser(
-        "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
+        "schedule", help="provision or operate one owner-provisioned SQLite schedule profile",
+        description=(
+            "Provision or operate one schedule profile in a SQLite workspace. A project's "
+            "schedules (the schedules: section of rflow_project.yml) are `rflow schedules`."
+        ),
+        allow_abbrev=False,
     )
     schedule_commands = schedule.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     for verb, help_text in (
@@ -1566,6 +1593,7 @@ def main(argv=None):
             if options.operation == "list":
                 report = local.runs(
                     options.db, postgres=options.postgres, after=options.after, limit=options.limit,
+                    flow=options.flow,
                 )
                 print(json.dumps(report, separators=(",", ":")))
                 return 0

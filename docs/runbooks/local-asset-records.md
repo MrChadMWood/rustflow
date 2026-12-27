@@ -51,7 +51,10 @@ rflow run dag.py --postgres --artifact-root /absolute/private/cas
 ### On the execution engine
 
 Without `--artifact-root`, a plan whose recording tasks are not
-`subsettable` runs on the execution engine, on SQLite or PostgreSQL:
+`subsettable` runs on the execution engine, on SQLite or PostgreSQL. Every
+run on a project target (`rflow run --target T`, `rflow deploy submit`,
+schedules and sensors) is an engine run, so a report task of a scheduled
+flow can declare its asset and checks with severities as above:
 
 ```sh
 rflow run dag.py --db dag.sqlite
@@ -87,7 +90,9 @@ rflow inspect-materialization sales:daily/totals --db dag.sqlite
 ```
 
 These reads are passive: they read the deployment's records and need no
-catalog export.
+catalog export. For every materialization of an asset across runs, with
+each one's check verdicts, export the
+[workspace catalog](local-catalogs.md#browse-several-runs-partitions-and-lineage-in-one-catalog).
 
 Each recording task pins its own output contract at submission: every
 declared key is a declared write, and every key is required unless the task
@@ -112,11 +117,16 @@ record no asset coverage. Other tasks can follow a recording task with
 object inputs. The [`rustflow.read/1` workspace export](local-catalogs.md#browse-several-runs-partitions-and-lineage-in-one-catalog)
 includes the materializations and check results.
 
-This route supports a fresh unconfigured `run` and exact `resume` on SQLite or
-dedicated-socket PostgreSQL with a local artifact root. Recording tasks take no
-`retry`, `loss_policy`, `deadline_at_ms`, `trigger_rule`, `output_codec`,
-`outputs` or `once`, and the plan has no object store, `all_done`
-join, deadline, named outputs, deferral or once-only scope. Linked reruns,
+On every route, a recording task takes no `retry`, `loss_policy`,
+`deadline_at_ms`, `trigger_rule`, `output_codec`, `outputs` or `once`, and
+no task takes its value as an input or declares assets without recording
+them (`RECORDED_ASSETS_TASK`): put retries
+and the loss policy on the tasks that fetch the data, and follow them with
+the recording task. The artifact-root route (`rflow run --artifact-root`)
+supports a fresh unconfigured `run` and exact `resume` on SQLite or
+dedicated-socket PostgreSQL with a local artifact root, and its plan has no
+object store, `all_done` join, deadline, named outputs, deferral or
+once-only scope (`RECORDED_ASSETS_ROUTE`). Linked reruns,
 `rflow materialize` and partitioned keys keep their own routes. An
 [YAML DAG](yaml-dag-details.md#record-declared-assets) declares the same
 tasks with `record_assets`, `subsettable` and `checks`.

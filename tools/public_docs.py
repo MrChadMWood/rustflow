@@ -594,6 +594,10 @@ CLI_GROUPS = (
     ("Check and explain", ("validate-asset-yaml", "limits", "environment", "explain")),
     ("Projects", ("project",)),
     (
+        "Automate a project",
+        ("schedules", "triggers", "sensors", "backfills", "partitions"),
+    ),
+    (
         "Materialize assets",
         (
             "materialize",
@@ -629,20 +633,26 @@ CLI_GROUPS = (
             "restore-postgres",
         ),
     ),
+    ("History, lineage and catalog", ("history", "lineage", "catalog")),
     (
-        "Data operations",
-        (
-            "capture",
-            "catalog",
-            "history",
-            "observation",
-            "mapped",
-            "check",
-            "backfill",
-            "schedule",
-        ),
+        "Owner-provisioned routes",
+        ("capture", "observation", "mapped", "check", "backfill", "schedule"),
     ),
 )
+# A sentence under a group's heading in the index.
+CLI_GROUP_NOTES = {
+    "Automate a project": (
+        "Workers on a project target evaluate what these commands list: the "
+        "`schedules:` and `triggers:` of `rflow_project.yml`, the `@sensor` "
+        "functions of its flows, backfill campaigns and partition domains."
+    ),
+    "Owner-provisioned routes": (
+        "Each of these commands operates one route that its own profile, "
+        "workspace or registry prepares, outside a project. They are not a "
+        "project's schedules, backfills or asset checks: use `rflow schedules`, "
+        "`rflow backfills` and a task's `checks=` for those."
+    ),
+}
 
 
 def cli_python():
@@ -784,6 +794,8 @@ def cli_reference(root):
     ]
     for group, names in groups:
         index.append(f"## {group}\n")
+        if group in CLI_GROUP_NOTES:
+            index.append(inline_markdown(CLI_GROUP_NOTES[group]) + "\n")
         index.append(
             "| Command | Summary |\n| --- | --- |\n"
             + "".join(

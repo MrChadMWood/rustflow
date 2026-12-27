@@ -102,7 +102,14 @@ same submission is idempotent. Only plans that workers can run are
 accepted; a plan that uses a feature workers cannot run yet exits with
 `DEPLOY_ROUTE_UNAVAILABLE` and names that feature. A task
 declared with `loss_policy="retry_safe"` is run again by another worker when
-its worker is lost; otherwise a lost attempt is held for an operator.
+its worker is lost; otherwise a lost attempt is held for an operator. The
+same task can also declare `retry` for transient failures; a lost attempt
+spends no retry.
+
+`rflow runs list --db PATH` (or `--postgres`) lists the deployment's runs
+in run-key order, each with the `flow` it was submitted as;
+`--flow NAME` lists only that flow's runs. Sort on `created_at_ms` for the
+newest.
 
 ### Run parameters
 
@@ -151,6 +158,12 @@ new **incarnation** with that document and its revision, prints one
 `registered` event, and serves every run of the deployment. On exit it prints
 one `exited` event with its counts (`claimed`, `succeeded`, `failed`, `lost`,
 `rejected`, `abandoned`, `recovered_ready`, `recovered_held`, …).
+
+In a project directory, `rflow worker --target T` runs a worker on target T
+of `rflow_project.yml` instead of a profile (`--project DIR` names another
+project directory), as `rflow deploy` and `rflow run --target` do. A worker
+does not apply the project; `rflow project apply` or `rflow run --target T
+--apply` does.
 
 | Option | Meaning |
 | --- | --- |

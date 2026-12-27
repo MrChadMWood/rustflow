@@ -165,7 +165,11 @@ maintenance step deletes (at most 256). With a `history` destination a run
 is removed only once the `history.export` job has archived it, and its
 tombstone names the archive batch; while a `retention.runs` rule is set and
 history export is off, `rflow project show` and the plan carry the warning
-`HISTORY_NOT_ARCHIVED`.
+`HISTORY_NOT_ARCHIVED`. On a target whose `auto-maintenance` resolves off
+(a SQLite target unless set), no worker applies `retention.runs` or
+`retention.values` on its own: the plan of that target warns
+`RETENTION_ON_DEMAND` while either has a rule, and `rflow maintenance run
+--target T` removes what they let go.
 
 `retention.values` lets the values of finished runs go while their runs,
 acceptances and output heads (contract, size, digest) stay: a value goes

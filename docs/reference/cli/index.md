@@ -34,6 +34,18 @@ The `rflow` command is installed with the `rflow` package. Each command page sho
 | --- | --- |
 | [`rflow project`](project.md) | show, plan and apply a project's flows and configuration |
 
+## Automate a project
+
+Workers on a project target evaluate what these commands list: the `schedules:` and `triggers:` of `rflow_project.yml`, the `@sensor` functions of its flows, backfill campaigns and partition domains.
+
+| Command | Summary |
+| --- | --- |
+| [`rflow schedules`](deploy.md) | list, show, pause, resume or skip the schedules a project applied |
+| [`rflow triggers`](deploy.md) | list, show, pause or resume the triggers a project applied |
+| [`rflow sensors`](deploy.md) | list, show, pause, resume, reset or dry-run the sensors a project applied |
+| [`rflow backfills`](deploy.md) | create, list, show, pause, resume, cancel or repair backfill campaigns |
+| [`rflow partitions`](deploy.md) | list or show partition domains, or add and retire dynamic keys |
+
 ## Materialize assets
 
 | Command | Summary |
@@ -70,26 +82,23 @@ The `rflow` command is installed with the `rflow` package. Each command page sho
 | [`rflow recovery-activate`](recovery-activate.md) | activate the expected inactive deployment under a fresh incarnation |
 | [`rflow restore-postgres`](restore-postgres.md) | stage, verify or activate a quarantined private PostgreSQL copy |
 
-## Data operations
+## History, lineage and catalog
+
+| Command | Summary |
+| --- | --- |
+| [`rflow history`](history.md) | enroll, export, or inspect local outcome history |
+| [`rflow lineage`](lineage.md) | emit OpenLineage events durably to a directory or S3 prefix |
+| [`rflow catalog`](catalog.md) | inspect or publish exact retained catalog evidence |
+
+## Owner-provisioned routes
+
+Each of these commands operates one route that its own profile, workspace or registry prepares, outside a project. They are not a project's schedules, backfills or asset checks: use `rflow schedules`, `rflow backfills` and a task's `checks=` for those.
 
 | Command | Summary |
 | --- | --- |
 | [`rflow capture`](capture.md) | poll sources and retain accepted batches locally |
-| [`rflow catalog`](catalog.md) | inspect or publish exact retained catalog evidence |
-| [`rflow history`](history.md) | enroll, export, or inspect local outcome history |
 | [`rflow observation`](observation.md) | record or inspect immutable OpenLineage segments and sealed S3 objects |
 | [`rflow mapped`](mapped.md) | inspect mapped inputs or operate an owner-approved SQLite projection |
 | [`rflow check`](check.md) | run one owner-approved SQLite text check |
-| [`rflow backfill`](backfill.md) | operate a durable local daily partition campaign |
-| [`rflow schedule`](schedule.md) | provision or operate a SQLite schedule |
-
-## Other commands
-
-| Command | Summary |
-| --- | --- |
-| [`rflow lineage`](lineage.md) | emit OpenLineage events durably to a directory or S3 prefix |
-| [`rflow schedules`](deploy.md) | list, show, pause, resume or skip the schedules a project applied |
-| [`rflow triggers`](deploy.md) | list, show, pause or resume the triggers a project applied |
-| [`rflow backfills`](deploy.md) | create, list, show, pause, resume, cancel or repair backfill campaigns |
-| [`rflow sensors`](deploy.md) | list, show, pause, resume, reset or dry-run the sensors a project applied |
-| [`rflow partitions`](deploy.md) | list or show partition domains, or add and retire dynamic keys |
+| [`rflow backfill`](backfill.md) | operate one owner-provisioned daily campaign profile |
+| [`rflow schedule`](schedule.md) | provision or operate one owner-provisioned SQLite schedule profile |

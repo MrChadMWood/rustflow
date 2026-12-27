@@ -1005,6 +1005,24 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn load_flow_runs(
+        &mut self,
+        flow: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<RunRow>> {
+        let state = &*self.state;
+        state.deployment()?;
+        Ok(state
+            .runs
+            .values()
+            .filter(|row| row.flow.as_deref() == Some(flow))
+            .filter(|row| after.is_none_or(|after| row.run.as_str() > after))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
     fn load_worker(&mut self, incarnation: &str) -> StoreResult<Option<WorkerRow>> {
         let state = &*self.state;
         state.deployment()?;

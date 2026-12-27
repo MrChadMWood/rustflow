@@ -45,7 +45,7 @@ _USAGE = """usage:
                      (--backend NAME | --profile FILE)
   rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
   rflow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
-  rflow worker (--backend NAME | --profile FILE) [--slots N] [--queue Q]...
+  rflow worker (--backend NAME | --profile FILE | --target T) [--slots N] [--queue Q]...
               [--logical-id ID] [--lease-ms MS] [--idle-exit SECONDS]
               [--replace INCARNATION] [--pool P]... [--capability FACT]...
               [--allow-task T]... [--allow-group G]...
@@ -513,6 +513,37 @@ def _worker(argv):
         except (BrokenPipeError, OSError):
             pass
     return _status(code)
+
+
+def _worker_command(argv):
+    """``rflow worker``: on ``--target T`` the project target's deployment,
+    through a profile that lives as long as the worker."""
+    try:
+        argv, target_name, project = _split_target(argv)
+    except ValueError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    if target_name is None:
+        return _worker(argv)
+    if "--backend" in argv or "--profile" in argv:
+        print("flow: name the deployment with one of --target, --backend and --profile",
+              file=sys.stderr)
+        return 2
+    try:
+        root = _project.find_root(project if project is not None else os.getcwd())
+        document = _project.load(root, target=target_name)
+    except _project.ProjectError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    _target_warnings(document, target_name)
+    target = document["settings"]["targets"][target_name]
+    with tempfile.TemporaryDirectory(prefix="rflow-worker-") as temp:
+        try:
+            backend, _fresh = _target_profile(target, root, temp)
+        except (OSError, ValueError) as exc:
+            print(f"flow: target {target_name}: {exc}", file=sys.stderr)
+            return 2
+        return _worker([*backend, *argv])
 
 
 # `rflow run --target` options passed on to `rflow worker --once`.
@@ -1062,7 +1093,7 @@ def main(argv):
         print(_USAGE, end="")
         return 0 if ("--help" in argv or "-h" in argv) else 2
     if argv[0] == "worker":
-        return _worker(argv[1:])
+        return _worker_command(argv[1:])
     if argv[:2] == ["deploy", "submit"]:
         return _submit(argv[2:])
     if argv[:2] == ["policy", "publish"]:

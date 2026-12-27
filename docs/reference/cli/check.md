@@ -7,6 +7,10 @@ Run one owner-approved SQLite text check.
 ```text
 usage: rflow check [-h] COMMAND ...
 
+Evaluate one text check an owner provisioned in a SQLite workspace. Asset
+checks declared on a task (`checks=`) are evaluated when the task runs; `rflow
+deploy inspect` and `rflow inspect-materialization` show their verdicts.
+
 positional arguments:
   COMMAND
     evaluate  evaluate one owner-provisioned check by name

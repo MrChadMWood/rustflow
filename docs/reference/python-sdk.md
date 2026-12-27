@@ -81,17 +81,24 @@ source. Factory parameters name other resources. Resources close in
 reverse order before the attempt publishes an outcome.
 
 To opt in to retrying an exact `RetryTask` failure, use a literal `retry`
-dict with integer `delay_ms` (1–60000). Optional integer `max_retries`
+dict, written in the decorator, with integer `delay_ms` (1–60000). The
+planner reads the source without running it, so `retry=RETRY` naming a
+module constant is refused; write the dictionary on each task. Optional integer `max_retries`
 (1–3, excluding the initial attempt) defaults to 1. Optional `backoff`
 defaults to `"fixed"`; `"exponential"` doubles the delay for each
 successive retry, starting with `delay_ms`. Non-default values require
-an unconfigured scalar or managed-object SQLite run or resume.
+a project target (`rflow run --target`, `rflow deploy submit`) or an
+unconfigured scalar or managed-object SQLite run or resume.
 
 Set `loss_policy="retry_safe"` only if this task can safely repeat after
 losing a dispatched attempt, including when that attempt already acted
 or is still running. The default is to hold the lost attempt. This option
-requires an unconfigured scalar Python SQLite or PostgreSQL run or resume and cannot
-share a task with `retry` or `deadline_at_ms`.
+cannot share a task with `deadline_at_ms`. On a project target each
+task chooses it on its own, beside `retry` (a lost attempt spends no
+retry) and trigger rules on any task. A plain `rflow run FILE` needs an
+unconfigured scalar Python SQLite or PostgreSQL run or resume without
+trigger rules, and refuses `retry` on the same task
+(`LOSS_POLICY_ROUTE`).
 
 Set `once={"asset": "warehouse:orders", "partition": "2026-11-29"}` (or a
 list of up to eight such scopes; omit `partition` for the whole asset) to
@@ -699,13 +706,16 @@ admits a new run. Return the run report with every task's state.
 ### runs
 
 ```python
-def runs(db=None, *, postgres=False, after=None, limit=None)
+def runs(db=None, *, postgres=False, after=None, limit=None, flow=None)
 ```
 
 List the execution engine's runs in one deployment, in run-key order.
 
 Return `{"version": 1, "route": "engine", "runs": [...], "next": KEY}`;
-pass `after=next` for the following page (`limit` up to 256).
+pass `after=next` for the following page (`limit` up to 256). The
+order is by run key, not by creation: sort on `created_at_ms` for the
+newest. Each run names the registered `flow` it was submitted as, or
+`None`; `flow=NAME` lists only the runs of that flow.
 
 ### inspect_run
 

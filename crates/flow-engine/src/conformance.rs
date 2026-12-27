@@ -803,6 +803,8 @@ fn expiry<B: Backend>(h: &mut Harness<B>) {
     let mut e = h.engine();
     let mut retry = task("retry");
     retry.loss_policy = LossPolicy::RetrySafe;
+    // A retry policy on the same task: a lost attempt spends no retry.
+    retry.retry = Some(RetryPolicy::fixed(1, 1_000));
     let run = e
         .submit(
             &plan_of(vec![retry, task("held"), task("other")]),
@@ -836,6 +838,7 @@ fn expiry<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(state(&mut second, &held), InvocationState::Held);
     let replacement = admit(&mut second, &worker, &retry);
     assert_eq!(replacement.fence.epoch, old.fence.epoch + 1);
+    assert_eq!((old.retries_used, replacement.retries_used), (0, 0));
     assert_ne!(replacement.fence.attempt, old.fence.attempt);
     rejected(second.renew(&stale.fence, LEASE), Rejection::Stale);
     rejected(second.complete(&stale), Rejection::Stale);
