@@ -167,6 +167,7 @@ fn evaluation(requests: Vec<EvaluationRequest>, cursor: Option<Json>) -> Evaluat
         requests,
         cursor: cursor.as_ref().map(canonical),
         more: false,
+        recovery: None,
     }
 }
 
@@ -295,6 +296,7 @@ fn requests_and_cursor<B: Backend>(h: &mut Harness<B>) {
         &worker,
         &second,
         Evaluation {
+            recovery: None,
             requests: Vec::new(),
             cursor: kept,
             more: true,
@@ -489,6 +491,7 @@ fn failed_evaluation<B: Backend>(h: &mut Harness<B>) {
     // A request the bounds refuse (a reserved key, params that are not an
     // object) fails the evaluation: nothing applies, the cursor stays.
     let refused = Evaluation {
+        recovery: None,
         requests: vec![
             ask("eval-9", json!({})),
             EvaluationRequest {
@@ -575,15 +578,16 @@ fn code<T: std::fmt::Debug>(result: Result<T>) -> &'static str {
 fn probe_by_kind<B: Backend>(h: &mut Harness<B>) {
     let (mut e, _) = start(h);
     let due = row_of(&mut e).due_at_ms.unwrap();
-    // Rows that sort first by due time but are paused, or of a kind no
-    // evaluator runs yet, must not hide the due sensor.
+    // Rows that sort first by due time but are paused or retired must not
+    // hide the due sensor. (AU-11: every kind is evaluated now, so the
+    // retired recovery row stands in for the former unevaluated kind.)
     let mut tx = e.store_mut().begin(Intent::Write).unwrap();
     let mut rows = Vec::new();
     for (name, kind, state) in [
         (
             "a-recovery",
             AutomationKind::Recovery,
-            AutomationState::Active,
+            AutomationState::Retired,
         ),
         (
             "b-paused",

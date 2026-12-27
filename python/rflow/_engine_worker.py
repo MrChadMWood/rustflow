@@ -51,6 +51,10 @@ when it takes an argument, and returns an ``Evaluation`` (or ``None``, an
 empty one keeping the cursor). Its succeeded reply carries
 ``"evaluation": {"requests": [{"flow", "key", "params"}], "cursor": JSON,
 "more": bool}``; the cursor is the one read when the body kept it.
+A recovery evaluator's body (``"evaluator": "recovery"``, AU-11) is called
+with a ``Hold`` over the run context and returns a ``Recovery`` (or
+``None``, no action); its reply's evaluation is ``{"recovery": {"action",
+"reason", "evidence", "risk"}}``.
 The reply's status is ``"succeeded"`` (every output file written),
 ``"failed"``, ``"retryable"``, ``"unavailable"``, ``"input_codec"`` (an input
 could not be decoded; the body did not start), ``"output_codec"`` (the
@@ -316,6 +320,25 @@ def _evaluate(function, context):
     }
 
 
+# AU-11 recovery evaluators.
+def _recover(function, context):
+    """Run a recovery evaluator body on the hold it reads and reply its
+    decision; ``None`` decides nothing."""
+    value = function(local.Hold(context))
+    if value is None:
+        value = local.Recovery.no_action("the evaluator returned nothing")
+    if type(value) is not local.Recovery:
+        raise TypeError("a recovery evaluator returns a Recovery (or None)")
+    return {
+        "version": 1, "status": "succeeded",
+        "evaluation": {
+            "recovery": {"action": value.action, "reason": value.reason,
+                         "evidence": value.evidence, "risk": value.risk},
+        },
+    }
+# End AU-11.
+
+
 def _decode_request(raw):
     message = _decode(raw)
     keys = {"version", "code", "task", "inputs", "outputs", "dir", "trusted", "retry"}
@@ -333,7 +356,7 @@ def _decode_request(raw):
     resumable = message.get("checkpoint", False)
     evaluator = message.get("evaluator")
     if evaluator is not None and (
-        evaluator != "sensor" or message["outputs"] or message["inputs"] or resumable
+        evaluator not in ("sensor", "recovery") or message["outputs"] or message["inputs"] or resumable
         or "assets" in message or "bound" in message or type(message.get("run")) is not dict
     ):
         raise ValueError("invalid engine worker evaluator")
@@ -422,6 +445,8 @@ def _decode_request(raw):
             inputs["checkpoint"] = checkpoint
         # Module initialization and import errors are task failures.
         function = _task(_import(code), function_name)
+        if evaluator == "recovery":  # AU-11.
+            return _recover(function, message["run"])
         if evaluator is not None:
             return _evaluate(function, message["run"])
         try:

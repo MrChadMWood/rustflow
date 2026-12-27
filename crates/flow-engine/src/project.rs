@@ -1096,11 +1096,32 @@ impl<S: Store> Engine<S> {
         if let Some(evaluator) = plan.evaluator
             && !replay
         {
-            let current = tx.load_automation(flow)?.is_some_and(|row| {
-                row.kind == evaluator.automation()
-                    && row.evaluation_run.is_some()
-                    && row.evaluation_run == request.run
-            });
+            let current = match evaluator {
+                // AU-11 recovery evaluators: begin
+                // A recovery evaluator has one request per hold: the run
+                // is the request's, and its hold is still open.
+                crate::Evaluator::Recovery => {
+                    match crate::automation::recovery::requested(&mut tx, flow, request)? {
+                        Some(true) => true,
+                        Some(false) => {
+                            return Err(refusal(
+                                crate::automation::recovery::HOLD_CLOSED,
+                                format!(
+                                    "the hold recovery evaluator {flow} was asked about is \
+                                     closed; it is not evaluated"
+                                ),
+                            ));
+                        }
+                        None => false,
+                    }
+                }
+                // AU-11 recovery evaluators: end
+                crate::Evaluator::Sensor => tx.load_automation(flow)?.is_some_and(|row| {
+                    row.kind == evaluator.automation()
+                        && row.evaluation_run.is_some()
+                        && row.evaluation_run == request.run
+                }),
+            };
             if !current {
                 return Err(refusal(
                     crate::automation::sensor::FLOW_IS_EVALUATOR,

@@ -428,9 +428,8 @@ pub(crate) fn accept<T: Tx>(
         return Ok(vec![evaluation, update(next)]);
     }
     let empty = Evaluation {
-        requests: Vec::new(),
         cursor: row.cursor.clone(),
-        more: false,
+        ..Evaluation::default()
     };
     let evaluation = evaluation.unwrap_or(&empty);
     let mut problems: Vec<String> = evaluation
@@ -449,6 +448,9 @@ pub(crate) fn accept<T: Tx>(
         problems.push(format!(
             "the cursor is not canonical JSON of at most {CURSOR_BYTES} bytes"
         ));
+    }
+    if evaluation.recovery.is_some() {
+        problems.push("a sensor returns requests, not a recovery action".to_owned());
     }
     if !problems.is_empty() {
         let failed = record(

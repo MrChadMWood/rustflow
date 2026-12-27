@@ -238,18 +238,20 @@ pub struct PlanSpec {
 }
 
 /// The kinds of evaluator plan. A sensor's body reads its cursor and
-/// returns requests and a new cursor; AU-11's recovery evaluators reuse
-/// the same evaluation path with their own kind.
+/// returns requests and a new cursor; a recovery evaluator's body (AU-11)
+/// reads one hold and returns one resolution action or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Evaluator {
     Sensor,
+    Recovery,
 }
 
 impl Evaluator {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Sensor => "sensor",
+            Self::Recovery => "recovery",
         }
     }
 
@@ -257,6 +259,7 @@ impl Evaluator {
     pub const fn automation(self) -> AutomationKind {
         match self {
             Self::Sensor => AutomationKind::Sensor,
+            Self::Recovery => AutomationKind::Recovery,
         }
     }
 }

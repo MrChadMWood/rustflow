@@ -1151,6 +1151,56 @@ policy, its cursor and evaluations under `backfill`; `rflow triggers`
 does not list it. A paused schedule pauses its policy; removing the block
 or the schedule retires it.
 
+## PC-11 recovery evaluators (AU-11)
+
+Design: `evidence/development/r32-automation-design/REPORT.md` sections
+8.0 and 8.2 to 8.5 and 9. Store format 216 (no format change): a recovery
+evaluator is an `automation` row of kind `recovery` whose evaluations are
+runs of its evaluator flow and whose actions are ordinary
+`task_resolution` rows with actor `evaluator:NAME`.
+
+Authoring. `@recovery(flow=..., task=..., reason=...)` on a function of a
+Python flow file (`rflow.local.recovery`, beside `Hold` and `Recovery`) is
+read by the static planner like `@sensor`: the function becomes the one
+task of an evaluator flow `FILE_FLOW.FUNCTION` (plan mark `evaluator:
+recovery`, no output slots, `retry_safe`) and an evaluator of the same name
+whose `select` comes from the decorator. `recovery.settings.NAME` is
+required and carries `allow` (required, a subset of
+`established_non_start`, `release_exclusion`, `authorise_repeat`,
+`abandon`), `max-actions` (default 1), `after`, `every` (default `30s`, at
+least `1s`) and `paused`. The body takes a `Hold` and returns a `Recovery`;
+`None` is no action. YAML producers do not carry `recovery:`.
+
+`reconcile_completion` is not offered to evaluators: the engine route
+retains no success envelope in any store or on any host (a worker keeps an
+undecided envelope only in process memory, and the operator's
+`--result PATH` supplies it), so the planner, the engine plan check and the
+acceptance all refuse it.
+
+Apply creates, updates, reactivates and retires evaluators like sensors (a
+removed `@recovery` is always retired).
+
+Evaluation (`flow_engine::automation::recovery`; see "Recovery evaluators"
+in `crates/flow-engine/ARCHITECTURE.md`): an automation worker scans the
+open holds after the row's cursor, offers each matching hold once as the
+request `hold-DIGEST` (run `NAME:hold-DIGEST`) with a bounded hold context,
+and the transaction that accepts the body's result locks the row and the
+request and then decides the action with `protect::decide_resolve`, the
+operator's rules, as `evaluator:NAME`. The evaluator's own refusals come
+first: `not_allowed`, `superseded` (any resolution since the context was
+read; the first writer wins), `max_actions` (automatic actions on the task,
+over all its epochs and evaluators), `stale`, paused, invalid. A body that
+fails, is lost past its retries or is refused leaves the hold and its
+request is never re-issued. An operator's actor may not start with
+`evaluator:` (`RESOLUTION_ACTOR_RESERVED`).
+
+Operator surface: `rflow recovery evaluators [--evaluator NAME
+[--evaluation N]]`, `rflow recovery context --run R --task T --epoch N
+--evaluator NAME` (the context an evaluation would receive, with `allow`,
+`selected` and the hold's state), `rflow recovery evaluate NAME --dry-run`
+(runs the body locally and writes nothing) and `rflow recovery inspect`
+(each resolution's actor and `automatic`).
+
 ## PC-15 a run refuses an unapplied project
 
 User decision of 25 December 2026: a run never applies the project file on
@@ -1304,13 +1354,19 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | AU05-2 acceptance with the outcome | Engine conformance on the memory, SQLite and PostgreSQL stores and the worker loop: one evaluation is outstanding at a time; the transaction that accepts the evaluator task writes its requests, cursor and evaluation row; requested runs are `NAME:KEY` with the params in their context; `more` makes the sensor due at once; a failed body or a refused bound records `failed` and keeps the cursor |
 | AU05-3 crash around acceptance | Installed on SQLite and PostgreSQL: a worker killed inside the body applies nothing and the retry_safe evaluator runs again after its lease; a worker killed after acceptance leaves the requests pending; two evaluator processes dispatch each once. Conformance and the memory interleavings of two evaluators, a lost evaluation commit, lost completion acknowledgements, a reset and the clock: a lost completion commit applies nothing, a lost acknowledgement applies once and replays its receipt, a stale attempt applies nothing |
 | AU05-4 reset, replay and conflict | `rflow sensors reset --clear` supersedes an outstanding evaluation (`cursor_superseded`, nothing applied); a key returned again with the same payload replays with no second run; a changed payload under a known key, or two payloads under one key, refuses the whole evaluation (`request_conflict`) and the cursor stays; `pause` stops evaluation and `resume` restarts it |
-| AU05-5 due probe by kind | Engine conformance on every store: a due sensor behind earlier-due paused rows and rows of a kind no evaluator runs is found by the probe and evaluated within a page of one |
+| AU05-5 due probe by kind | Engine conformance on every store: a due sensor behind earlier-due paused and retired rows is found by the probe and evaluated within a page of one |
 | AU10-1 gaps inside the lookback (R32-AU10-1) | Engine conformance on the memory, SQLite and PostgreSQL stores, and from the installed wheel on SQLite and PostgreSQL: a flow's `backfill:` block derives the policy `SCHEDULE.fill`, which starts one backfill `SCHEDULE.fill-KEY`, started by `policy SCHEDULE.fill`, `reprocess: missing`, over the schedule's coalesced, run-limit, operator-skipped and late ticks inside a fixed or rolling lookback, never a tick before it; each tick is offered once, the next backfill starts only after the previous one ended, the scan stops before an outstanding tick, a paused schedule pauses its policy, and `rflow schedules show` reports the policy's cursor |
 | AU10-2 failed ticks never re-run (R32-AU10-2) | A tick whose run failed or was cancelled is never a gap: no policy backfill includes or re-runs it, and a failed member of a policy backfill is not run again by a later evaluation; only `rflow backfills create --reprocess failed` re-runs it |
 | AU10-3 one backfill through kills and lost commits (R32-AU10-3) | A lost evaluation commit stores neither the backfill nor the policy's cursor and a lost acknowledgement both; a second evaluator and a replacement process start nothing twice; two workers SIGKILLed while the policy backfill's first member runs leave exactly one policy backfill whose members each ran once |
 | AU10-4 task exclusion (R32-AU10-4) | `flows.settings.FLOW.tasks.TASK.backfill: false` excludes the task and its dependants from the flow's automatic backfills: their invocations are `skipped: not_selected` through the run context's `exclude`, also in a repair, while the other tasks run; only `false` is accepted and only with the flow's block, an unknown task or an exclusion of every task is refused |
 | AU10-5 held policy member (R32-AU10-5) | A policy backfill's members are ordinary runs: a held write scope blocks its member like any run, and a member whose worker was killed is held, never passed or re-dispatched under `sequential` until `rflow recovery resolve` releases it |
 | AU10-6 plan and apply (R32-AU10-6) | A policy is planned `create condition SCHEDULE.fill` and applied as a project condition; a missing `lookback`, an unknown schedule, an exclusion of an unknown task or of every task, out-of-range bounds or a wrong name are refused (`BACKFILL_POLICY_INVALID` at plan, with the file and line at load); changing the block plans only the policy; removing it retires the policy; `rflow triggers` does not list or steer it |
+| AU11-1 evaluator from code | An `@recovery` function with `recovery.settings.NAME.allow` is planned and applied as evaluator and evaluator flow `FILE_FLOW.FUNCTION`; a missing `allow`, an unknown action, `reconcile_completion` or settings for no evaluator are refused with file and line; `rflow recovery evaluators` lists it; `rflow recovery evaluate --dry-run` prints the decision and writes nothing; `rflow run --target T EVALUATOR_FLOW` is refused with `FLOW_IS_EVALUATOR` |
+| AU11-2 one action through the operator's rules | Engine conformance on the memory, SQLite and PostgreSQL stores: each matching hold is offered once with its bounded context; a returned action is recorded once as `evaluator:NAME` with its reason and evidence digest; `no_action` and an action outside `allow` record nothing; every `decide_resolve` refusal an operator gets is the evaluator's (`resolution_refused` with the same word); an operator actor `evaluator:` is refused |
+| AU11-3 first writer wins | Engine conformance on every store: an operator resolution before the evaluator's acceptance makes it `superseded`; an evaluator resolution before the operator's makes the operator's `Stale`; a hold closed before dispatch is `skipped: hold_closed` and never evaluated |
+| AU11-4 lost and failed evaluators | Engine conformance and the installed journey: a failed body, a lost completion commit or a killed worker leaves the hold and takes no second automatic action; a lost acknowledgement replays one resolution; `max-actions` stops a further automatic action on a later hold of the task |
+| AU11-5 only through resolve | Engine conformance on every store: a held task leaves `held` only through a resolution (W15); an evaluator's own hold is never evaluated; a paused evaluator applies nothing; a sensor-shaped reply is refused |
+| AU11-6 installed recovery evaluator | From the installed wheel on SQLite and PostgreSQL under CPython 3.14 and 3.11: holds of a killed worker are offered to the evaluator; one is resolved `established_non_start` and runs again, one declines, one is `not_allowed`, an operator abandon before acceptance supersedes the evaluator, the evaluator's resolution makes a later operator resolve `Stale`, a worker killed in an evaluator body leaves the hold and the next worker resolves it once; no load runs twice |
 | PC08-1 unchanged store | Two exports of an unchanged store leave one generation: the second answers `unchanged: true` with the same generation |
 | PC08-2 keep generations | With `keep-generations` 2, a fourth export leaves two generations, and the root never names a removed one |
 | PC08-3 window coverage | A windowed export states its window and coverage, and a run outside the window is indexed as `outside_window`, not missing |

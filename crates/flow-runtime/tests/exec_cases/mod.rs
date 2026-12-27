@@ -1954,6 +1954,7 @@ fn sensor_pass<D: Deployment>(h: &Harness<D>) {
                 }],
                 cursor: Some(canonical(&json!("a.csv"))),
                 more: false,
+                recovery: None,
             },
             report: Default::default(),
         }

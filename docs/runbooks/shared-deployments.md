@@ -396,6 +396,72 @@ retention:
     keep-last: 50
 ```
 
+#### Recovery evaluators
+
+A held task waits for `rflow recovery resolve`. A recovery evaluator is
+code that takes that decision for the holds you can judge mechanically,
+such as "the upstream API has no record of this order, so the load never
+started". It is a function in a flow file, applied with the project:
+
+```python
+from rflow.local import Recovery, recovery
+
+@recovery(flow="orders", task="load", reason="prior_dispatch_unresolved")
+def unlock(hold):
+    if api_has_no_record(hold.run):
+        return Recovery.established_non_start("no upstream record",
+                                              evidence=f"lookup {hold.run}: 404")
+    return Recovery.no_action("upstream record exists; an operator decides")
+```
+
+```yaml
+recovery:
+  settings:
+    orders.unlock:
+      allow: [established_non_start]   # required: the actions it may take
+      after: 10m                       # leave a hold alone this long first
+```
+
+In `flows/orders.py` this is the evaluator `orders.unlock`. A worker
+holding `automation` scans the open holds every `every` (default `30s`):
+each hold of the selected flow, task and reason that is at least `after`
+old is offered once, as the run `orders.unlock:hold-…` of the evaluator's
+own flow, and a worker holding `tasks` runs the body with the hold (its
+run, task, epoch, reason, loss policy, scopes, latest attempt and worker,
+the resolutions so far and the run's context). The body returns one
+`Recovery`: `established_non_start(reason, evidence=...)`,
+`release_exclusion(reason)`, `authorise_repeat(reason, risk=..., evidence=...)`,
+`abandon(reason)` or `no_action(reason)`.
+
+The transaction that accepts the body's result records the action exactly
+as `rflow recovery resolve` would, with the actor `evaluator:orders.unlock`,
+and refuses it for the same reasons (a release with nothing to release, a
+repeat without its risk, a non-start without evidence). It refuses
+further an action outside `allow` (`not_allowed`), a hold an operator or
+another evaluator resolved in the meantime (`superseded`: the first writer
+wins), and a task that already had `max-actions` (default 1) automatic
+actions. An evaluator never takes `reconcile_completion`: no store or host
+keeps the held attempt's result, so only you can supply it with
+`--result PATH`. A worker killed in the body applies nothing, the body runs
+again after its lease, and a body that fails or is refused leaves the hold
+for you; it is never offered to that evaluator again. A held task leaves
+`held` only through a resolution: no evaluator, run or backfill passes it.
+
+```sh
+rflow recovery evaluators --profile prod.json                 # evaluators, their allow and settings
+rflow recovery evaluators --profile prod.json --evaluator orders.unlock [--evaluation N]
+rflow recovery context --profile prod.json --run R --task load --epoch 1 --evaluator orders.unlock
+rflow recovery evaluate orders.unlock --dry-run --target prod --run R --task load --epoch 1
+rflow recovery inspect --profile prod.json --run R --task load  # resolutions show actor and "automatic"
+```
+
+`evaluate --dry-run` runs the body here against that hold (or `--context
+FILE`, a document `rflow recovery context` printed) and prints the decision
+and whether it would be `resolved`, `not_allowed`, `not_selected` or
+`no_action`; it writes nothing. `rflow run --target prod orders.unlock` is
+refused with `FLOW_IS_EVALUATOR`. `recovery.settings.NAME.paused: true`
+stops the scan; holds stay for you.
+
 ## Maintenance
 
 A deployment keeps its own records tidy through **maintenance jobs**. They

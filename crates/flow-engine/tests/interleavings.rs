@@ -730,6 +730,7 @@ mod sensors {
                     }],
                     cursor: Some(canonical(&json!(n + 1))),
                     more: false,
+                    recovery: None,
                 }
             });
             let envelope = Envelope {

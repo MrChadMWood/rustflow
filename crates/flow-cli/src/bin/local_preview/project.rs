@@ -117,11 +117,16 @@ pub fn desired(raw: &[u8], mut lower: impl FnMut(&[u8]) -> Result<PlanSpec>) -> 
         .flatten()
     {
         let kind = text(automation, "kind")?;
-        // A trigger (kind `condition`) and a sensor have no calendar: they
-        // read as UTC, which their plan ignores.
+        // A trigger (kind `condition`), a sensor and a recovery evaluator
+        // (AU-11) have no calendar: they read as UTC, which their plan
+        // ignores.
         let utc = json!({"zone": "UTC", "start_utc": 0, "end_utc": 1});
         let calendar = match automation.get("calendar") {
-            None | Some(Json::Null) if kind == "condition" || kind == "sensor" => &utc,
+            None | Some(Json::Null)
+                if kind == "condition" || kind == "sensor" || kind == "recovery" =>
+            {
+                &utc
+            }
             found => found.ok_or_else(|| invalid("an automation has no calendar"))?,
         };
         let seconds = |key: &str| {
@@ -257,6 +262,8 @@ pub fn automation_view_json(view: &flow_engine::project::AutomationView) -> Json
         (match view.row.kind {
             flow_store_api::AutomationKind::Condition => "trigger",
             flow_store_api::AutomationKind::Sensor => "sensor",
+            // AU-11.
+            flow_store_api::AutomationKind::Recovery => "evaluator",
             _ => "schedule",
         }): automation_json(&view.row),
         "open_requests": view.open_requests,

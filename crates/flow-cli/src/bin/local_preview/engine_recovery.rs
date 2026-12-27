@@ -1,4 +1,6 @@
-//! `rflow recovery list | inspect | resolve` on the execution engine.
+//! `rflow recovery list | inspect | resolve | context | evaluators` on the
+//! execution engine (`context` reads what a recovery evaluator would, and
+//! `evaluators` shows what the applied ones decided, AU-11).
 //!
 //! Selected by `--db PATH`, `--postgres` or a shared deployment's
 //! `--backend NAME | --profile FILE`; the older positional recovery verbs of
@@ -25,7 +27,7 @@ const MAX_RESULT_BYTES: u64 = 1 << 20;
 pub fn owns(args: &[OsString]) -> bool {
     matches!(
         args.first().and_then(|verb| verb.to_str()),
-        Some("list" | "inspect" | "resolve")
+        Some("list" | "inspect" | "resolve" | "context" | "evaluators")
     ) && args[1..]
         .iter()
         .any(|arg| arg == "--db" || arg == "--postgres" || arg == "--backend" || arg == "--profile")
@@ -46,6 +48,9 @@ struct Options {
     evidence: Option<String>,
     risk: Option<String>,
     result: Option<PathBuf>,
+    // AU-11: `context|evaluators --evaluator NAME [--evaluation N]`.
+    evaluator: Option<String>,
+    evaluation: Option<i64>,
 }
 
 /// A malformed `rflow recovery list|inspect|resolve` command line, named.
@@ -95,43 +100,52 @@ fn parse(args: impl Iterator<Item = OsString>, allowed: &[&str]) -> Result<Optio
         let text = value
             .into_string()
             .map_err(|_| usage(format!("the value of {name} is not UTF-8 text")))?;
-        let slot = match name.as_str() {
-            "--epoch" => {
-                options.epoch = Some(
-                    text.parse()
-                        .ok()
-                        .filter(|n| *n > 0)
-                        .ok_or_else(|| usage("--epoch must be a positive whole number"))?,
-                );
-                continue;
-            }
-            "--limit" => {
-                options.limit = Some(
-                    text.parse()
-                        .ok()
-                        .filter(|n| (1..=MAX_DISCOVERY_PAGE).contains(n))
-                        .ok_or_else(|| {
-                            usage(format!(
-                                "--limit must be a whole number from 1 to {MAX_DISCOVERY_PAGE}"
-                            ))
-                        })?,
-                );
-                continue;
-            }
-            // `RUN/TASK/EPOCH` of the last hold of the previous page.
-            "--after" => &mut options.after,
-            "--risk" => {
-                options.risk = Some(text);
-                continue;
-            }
-            "--run" => &mut options.run,
-            "--task" => &mut options.task,
-            "--action" => &mut options.action,
-            "--actor" => &mut options.actor,
-            "--explanation" => &mut options.explanation,
-            "--evidence" => &mut options.evidence,
-            _ => return Err(Error::Usage),
-        };
+        let slot =
+            match name.as_str() {
+                "--evaluation" => {
+                    options.evaluation =
+                        Some(text.parse().ok().filter(|n| *n > 0).ok_or_else(|| {
+                            usage("--evaluation must be a positive whole number")
+                        })?);
+                    continue;
+                }
+                "--epoch" => {
+                    options.epoch = Some(
+                        text.parse()
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or_else(|| usage("--epoch must be a positive whole number"))?,
+                    );
+                    continue;
+                }
+                "--limit" => {
+                    options.limit = Some(
+                        text.parse()
+                            .ok()
+                            .filter(|n| (1..=MAX_DISCOVERY_PAGE).contains(n))
+                            .ok_or_else(|| {
+                                usage(format!(
+                                    "--limit must be a whole number from 1 to {MAX_DISCOVERY_PAGE}"
+                                ))
+                            })?,
+                    );
+                    continue;
+                }
+                // `RUN/TASK/EPOCH` of the last hold of the previous page.
+                "--after" => &mut options.after,
+                "--risk" => {
+                    options.risk = Some(text);
+                    continue;
+                }
+                "--run" => &mut options.run,
+                "--task" => &mut options.task,
+                "--action" => &mut options.action,
+                "--actor" => &mut options.actor,
+                "--explanation" => &mut options.explanation,
+                "--evidence" => &mut options.evidence,
+                "--evaluator" => &mut options.evaluator,
+                _ => return Err(Error::Usage),
+            };
         *slot = Some(text);
     }
     Ok(options)
@@ -175,8 +189,89 @@ fn resolution_json(row: &ResolutionRow) -> Value {
         "scopes": serde_json::from_str::<Value>(&row.scopes).unwrap_or(Value::Null),
         "digest": row.digest,
         "at_ms": row.at_ms,
+        // AU-11: recorded by a recovery evaluator (`evaluator:NAME`).
+        "automatic": row.actor.starts_with(flow_engine::automation::recovery::ACTOR_PREFIX),
     })
 }
+
+// AU-11 recovery evaluators.
+/// `context --run RUN --task TASK --epoch N --evaluator NAME`: the context a
+/// recovery evaluator's run would read for that hold, whether the applied
+/// evaluator selects it and what it may do. Reads only; `rflow recovery
+/// evaluate --dry-run` runs the body on it.
+fn context<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<(Value, u8)> {
+    let (Some(run), Some(task), Some(epoch), Some(name)) = (
+        options.run.as_deref(),
+        options.task.as_deref(),
+        options.epoch,
+        options.evaluator.as_deref(),
+    ) else {
+        return Err(usage("give --run, --task, --epoch and --evaluator"));
+    };
+    Ok(
+        match engine
+            .recovery_context(name, run, task, epoch)
+            .map_err(engine_error)?
+        {
+            Some(mut found) => {
+                found["version"] = json!(1);
+                found["route"] = json!("engine");
+                found["found"] = json!(true);
+                (found, 0)
+            }
+            None => (
+                json!({"version": 1, "route": "engine", "found": false, "run": run,
+                       "task": task, "epoch": epoch}),
+                1,
+            ),
+        },
+    )
+}
+
+/// `evaluators [--evaluator NAME [--evaluation N]] [--after X] [--limit N]`:
+/// the applied recovery evaluators, or one with a page of the holds it was
+/// asked about (by key) and its latest decisions.
+fn evaluators<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<(Value, u8)> {
+    use super::super::deployment::project;
+    use flow_store_api::AutomationKind;
+    let Some(name) = options.evaluator.as_deref() else {
+        if options.evaluation.is_some() {
+            return Err(usage("--evaluation needs --evaluator NAME"));
+        }
+        let limit = options.limit.unwrap_or(MAX_DISCOVERY_PAGE);
+        let rows = engine
+            .list_automations(AutomationKind::Recovery, options.after.as_deref(), limit)
+            .map_err(engine_error)?;
+        return Ok((
+            json!({
+                "version": 1,
+                "route": "engine",
+                "evaluators": rows.iter().map(project::automation_json).collect::<Vec<_>>(),
+                "next_after": (rows.len() == limit as usize)
+                    .then(|| rows.last().map(|row| row.name.clone())).flatten(),
+            }),
+            0,
+        ));
+    };
+    let view = engine
+        .show_automation(name, options.after.as_deref(), options.limit.unwrap_or(20))
+        .map_err(engine_error)?;
+    let Some(view) = view.filter(|view| view.row.kind == AutomationKind::Recovery) else {
+        return Ok((
+            json!({"version": 1, "route": "engine", "found": false, "evaluator": name}),
+            1,
+        ));
+    };
+    let mut response = project::automation_view_json(&view);
+    response["route"] = json!("engine");
+    response["found"] = json!(true);
+    if let Some(n) = options.evaluation {
+        let found = engine.sensor_evaluation(name, n).map_err(engine_error)?;
+        response["evaluation"] = found.as_ref().map_or(Value::Null, project::evaluation_json);
+    }
+    Ok((response, 0))
+}
+// End AU-11.
 
 /// `list [--after RUN/TASK/EPOCH] [--limit N]`: open holds, oldest key first.
 fn list<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<Value> {
@@ -484,6 +579,9 @@ fn verb_flags(verb: Option<&str>) -> Result<&'static [&'static str]> {
     Ok(match verb {
         Some("list") => &["--after", "--limit"],
         Some("inspect") => &["--run", "--task", "--epoch"],
+        // AU-11.
+        Some("context") => &["--run", "--task", "--epoch", "--evaluator"],
+        Some("evaluators") => &["--evaluator", "--evaluation", "--after", "--limit"],
         Some("resolve") => &[
             "--run",
             "--task",
@@ -503,6 +601,9 @@ fn run<S: Store>(engine: &mut Engine<S>, verb: &str, options: &Options) -> Resul
     match verb {
         "list" => Ok((list(engine, options)?, 0)),
         "inspect" => inspect(engine, options),
+        // AU-11.
+        "context" => context(engine, options),
+        "evaluators" => evaluators(engine, options),
         _ => Ok((resolve(engine, options)?, 0)),
     }
 }
