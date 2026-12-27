@@ -736,7 +736,8 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
     // envelopes (covered by the mapped-window and all-mapping tests) or an
     // invalid configured limit (the configured-limit tests). It reads only
     // old-route frames, so the rows added with the stage 2 dispatcher and
-    // the stage 3 code references are covered by `engine::tests` instead.
+    // the stage 3 code references are covered by `engine::tests` instead,
+    // and ordered tasks by `order_and_gate_are_not_admitted_yet`.
     assert_eq!(
         unexercised,
         [
@@ -744,6 +745,7 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
             "PLAN_TOO_LARGE_FOR_ROUTE",
             "MAPPING_REQUIRES_SQLITE_RUN",
             "MONTHLY_WINDOW_WITH_ALL_MAPPING",
+            "ORDER_NOT_ADMITTED",
             "OPTIONAL_INPUT_UNBOUND",
             "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
             "STRUCTURE_ROUTE_SCOPE",
@@ -1222,9 +1224,10 @@ const OLD_SITES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Rows the stage 2 dispatcher and the stage 3 code references added; no
-/// old refusal site precedes them.
+/// Rows the stage 2 dispatcher, the stage 3 code references and ordered
+/// tasks (R32-M4-04) added; no old refusal site precedes them.
 const DISPATCHER_ROWS: &[&str] = &[
+    "ORDER_NOT_ADMITTED",
     "ENGINE_RUN_REQUIRED",
     "ENGINE_RUNS_UNFINISHED",
     "OPTIONAL_INPUT_UNBOUND",
@@ -1314,6 +1317,28 @@ fn structure_on_an_old_route_is_refused() {
         .map(|diagnostic| diagnostic.code)
         .collect();
     assert_eq!(codes, ["STRUCTURE_ROUTE_SCOPE"]);
+}
+
+/// A task's `order` or `gate` is carried by the wire plan but admitted by no
+/// route until claim guard 9 evaluates it (R32-M4-04).
+#[test]
+fn order_and_gate_are_not_admitted_yet() {
+    let codes = |task: &str| -> Vec<&str> {
+        let frame = format!(
+            r#"{{"version":1,"source":"...","tasks":[{{"name":"a","inputs":{{}}}},{task}]}}"#
+        );
+        Plan::check_request(frame.as_bytes(), &requests()[0], |_| None, |_| false)
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect()
+    };
+    let ordered = r#"{"name":"b","inputs":{},"order":{"after":"previous","by":"interval",
+        "otherwise":"wait","requires":"succeeded","unit":"strict"}}"#;
+    let gated = r#"{"name":"b","inputs":{},"after":["a"],
+        "gate":{"task":"a","is":"checked","otherwise":"wait"}}"#;
+    assert_eq!(codes(ordered), ["ORDER_NOT_ADMITTED"]);
+    assert_eq!(codes(gated), ["ORDER_NOT_ADMITTED"]);
+    assert!(codes(r#"{"name":"b","inputs":{}}"#).is_empty());
 }
 
 /// The SDK request corpus (`tools/tests/fixtures/plan_request_corpus.json`,

@@ -554,6 +554,11 @@ pub(crate) fn project(
         if let Some(bind) = producer.get("bind") {
             task["bind"] = bind.clone();
         }
+        for field in ["order", "gate"] {
+            if let Some(value) = producer.get(field) {
+                task[field] = value.clone();
+            }
+        }
         // Omit the established default, including explicit YAML all_success.
         if let Some(rule @ ("all_done" | "on_success" | "on_failure")) =
             producer["trigger_rule"].as_str()

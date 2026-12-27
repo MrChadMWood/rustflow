@@ -33,6 +33,7 @@ class ProjectFileTables(unittest.TestCase):
             (_project.BACKFILL_FIELDS, "Field"),
             (_project.RECOVERY_FIELDS, "Field"),
             (_project.TASK_FIELDS, "Value"),
+            (_project.ORDER_FIELDS, "Value"),
         ):
             with self.subTest(first=rows[0][0]):
                 self.assertIn(_project.defaults_table(rows, heading), self.text)
@@ -41,6 +42,14 @@ class ProjectFileTables(unittest.TestCase):
         section = self.text.split("## Defaults", 1)[1].split("\n## ", 1)[0]
         rows = [line for line in section.splitlines() if line.startswith("| `")]
         self.assertEqual(len(rows), len(_project.SETTINGS))
+
+    def test_order_fields_are_the_planners(self):
+        from rflow import _order
+
+        fields = [field for field, *_ in _project.ORDER_FIELDS]
+        self.assertEqual(fields, [field for field in _order.FIELDS if field != "group"])
+        for field, _kind, default, _ in _project.ORDER_FIELDS:
+            self.assertEqual(_order.DEFAULTS.get(field, "derived"), default, field)
 
     def test_settings_paths_are_unique(self):
         paths = [path for path, *_ in _project.SETTINGS]

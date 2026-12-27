@@ -35,6 +35,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import _order
 from . import local
 
 SCHEMA = "rflow.project/1"
@@ -261,6 +262,18 @@ TASK_FIELDS = (
     ("retry", "policy", None, "`{delay_ms, max_retries, backoff}`"),
     ("deadline_at_ms", "int", None, "absolute task deadline, Unix milliseconds"),
     ("attempt_timeout_ms", "int", None, "per-attempt timeout"),
+)
+# The values of an ordered task (R32-M4-04), shown under `tasks.T.order`:
+# declared with the task or its asset; `requires`, `otherwise` and `start`
+# may also be set by `flows.settings.F.tasks.T.order`.
+ORDER_FIELDS = (
+    ("by", "source", "interval", "what a position is: the run's tick (`scheduled_at` of its schedule)"),
+    ("after", "previous|recorded", "previous", "`previous`: the position just before is required; `recorded`: the nearest earlier position work was submitted for"),
+    ("requires", "requirement", "succeeded", "the evidence the predecessor's accepted success must show"),
+    ("otherwise", "wait|skip|fail", "wait", "what a definitively unsatisfied predecessor does to this task; a position nobody requested always waits"),
+    ("stream", "name", "derived", "the chain: `asset:KEY` for a task producing one asset or ordered by its asset, else `task:FLOW.TASK`"),
+    ("unit", "strict|group", "strict", "`strict`: each run's task occupies one position; `group`: one run covers several"),
+    ("start", "position", "derived", "the stream's first position; derived from the earliest `start` of the flow's schedules, else set by the apply that creates the stream"),
 )
 # Reductions a generate override may make.
 _OVERRIDE_VALUES = {
@@ -968,17 +981,83 @@ def _python_flow(root, relative):
             raise ProjectError(f"{shown}:{match[1]}: {match[2]}") from None
         raise ProjectError(f"{shown}: {message}") from None
     declared = _decorators(tree)
+    assets = _asset_orders(tree)
     out = {}
     for name in sorted(tasks):
         decorator, statement = declared.get(name, (None, None))
         explicit = {}
         keywords = decorator.keywords if isinstance(decorator, ast.Call) else ()
+        lines = {}
         for keyword in keywords:
             if keyword.arg in ("loss_policy", "trigger_rule", "retry", "deadline_at_ms"):
                 explicit[keyword.arg] = keyword.lineno
+            if keyword.arg in ("order", "gate"):
+                lines[keyword.arg] = _order_lines(keyword)
         line = statement.lineno if statement is not None else 1
         out[name] = {"source": f"{shown}:{line}", **_task_values(tasks[name], explicit, shown)}
+        source = next((assets[key] for key in tasks[name].get("assets", ()) if key in assets),
+                      None)
+        _declared_order(out[name], tasks[name], lines, source, shown, line)
     return out
+
+
+def _order_lines(keyword):
+    """``(line of the keyword, {field: line})`` of ``order=`` or ``gate=``."""
+    value = keyword.value
+    fields = {}
+    if isinstance(value, ast.Dict):
+        fields = {key.value: key.lineno for key in value.keys
+                  if isinstance(key, ast.Constant) and type(key.value) is str}
+    return keyword.lineno, fields
+
+
+def _asset_orders(tree):
+    """Asset key -> the lines of its ``asset(..., order=...)`` declaration."""
+    out = {}
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Name) and node.value.func.id == "asset"
+                and node.value.args and isinstance(node.value.args[0], ast.Constant)):
+            continue
+        for keyword in node.value.keywords:
+            if keyword.arg == "order":
+                out[node.value.args[0].value] = _order_lines(keyword)
+    return out
+
+
+def _declared_order(values, entry, lines, asset, shown, line):
+    """Add a task's ``order`` (one leaf per field) and ``gate`` values.
+
+    ``entry`` is the planned task, ``lines`` the lines of its own
+    ``order``/``gate`` declarations and ``asset`` those of the asset order
+    it takes. A field is explicit where declared (the task's own wins),
+    derived for a stream named after the asset, and defaulted otherwise;
+    `stream` and `start` without a declaration are derived later, from the
+    flow's name and its schedules (``_order_settings``)."""
+    if "gate" in entry:
+        at = lines.get("gate", (line, {}))[0]
+        values["gate"] = _leaf(entry["gate"], "explicit", f"{shown}:{at}")
+    if "order" not in entry:
+        return
+    own = lines.get("order", (line, {}))[1]
+    inherited = asset[1] if asset is not None else {}
+    order = {}
+    for field in _order.FIELDS:
+        if field == "group":
+            continue
+        value = entry["order"].get(field)
+        if field in own:
+            order[field] = _leaf(value, "explicit", f"{shown}:{own[field]}")
+        elif field in inherited:
+            order[field] = _leaf(value, "explicit", f"{shown}:{inherited[field]}")
+        elif field == "stream" and value is not None:
+            at = asset[0] if asset is not None else line
+            order[field] = _leaf(value, "derived", f"{shown}:{at}")
+        elif field in _order.DEFAULTS:
+            order[field] = _default(value)
+        else:
+            order[field] = None  # Derived by _order_settings.
+    values["order"] = order
 
 
 def _sensor_every(text):
@@ -1216,12 +1295,33 @@ def _yaml_flow(root, relative, document, flow_path):
             raise ProjectError(f"{file}:{match[2]}: {match[3]}") from None
         raise ProjectError(f"{shown}: {message}") from None
     out = {}
+    orders = {}
+    assets = document.value.get("assets", (None,))[0]
+    if assets is not None and assets.kind == "map":
+        for key, (asset, _) in assets.value.items():
+            given = asset.value if asset.kind == "map" else {}
+            if "order" in given:
+                orders[key] = _yaml_order_lines(given["order"])
     for entry in sorted(lowered["tasks"], key=lambda task: task["name"]):
         line, keys = lines[entry["name"]]
         explicit = {field: keys[field] for field in ("loss_policy", "trigger_rule", "retry", "deadline_at_ms")
                     if field in keys}
         out[entry["name"]] = {"source": f"{shown}:{line}", **_task_values(entry, explicit, shown)}
+        fields = producers[entry["name"]][0]
+        given = fields.value if fields.kind == "map" else {}
+        declared = {field: _yaml_order_lines(given[field]) for field in ("order", "gate")
+                    if field in given}
+        source = next((orders[key] for key in entry.get("assets", ()) if key in orders), None)
+        _declared_order(out[entry["name"]], entry, declared, source, shown, line)
     return out, implementation.as_posix()
+
+
+def _yaml_order_lines(entry):
+    """``(line, {field: line})`` of a YAML ``order:`` or ``gate:`` value."""
+    node, line = entry
+    fields = ({key: key_line for key, (_, key_line) in node.value.items()}
+              if node.kind == "map" else {})
+    return line, fields
 
 
 def _discover(root, flow_paths, explicit_paths):
@@ -1360,6 +1460,74 @@ def _flow_settings(document, flows, config_paths, root):
                 raise ProjectError(f"{path}: {exc}") from None
 
 
+def _order_settings(flows, settings, warnings):
+    """Each ordered task's project values: the project file's
+    ``flows.settings.F.tasks.T.order`` (``requires``, ``otherwise``,
+    ``start``), the derived stream and start, and the plan warnings."""
+    for name, flow in flows.items():
+        overrides = flow.pop("order-overrides", {})
+        for task, node in overrides.items():
+            path = f"flows.settings.{name}.tasks.{task}.order"
+            order = flow["tasks"][task].get("order")
+            if order is None:
+                _fail(node, f"{path} applies only to an ordered task: whether a task is "
+                      "ordered is its code's (@task(order=...), or order on an asset it produces)")
+            try:
+                values = _order.overrides(_plain(node))
+            except ValueError as exc:
+                _fail(node, f"{path}: {exc}")
+            lines = _map(node, path)
+            for field, value in values.items():
+                order[field] = _leaf(value, "explicit", lines[field][0].where)
+        if flow["kind"] not in ("python", "yaml"):
+            continue
+        starts = sorted(
+            (_order.start_position(schedule["start"]["value"]), schedule["start"]["source"])
+            for schedule in settings["schedules"].values()
+            if type(schedule) is dict and "flow" in schedule
+            and schedule["flow"]["value"] == name and schedule["start"]["value"] is not None
+        )
+        ordered = []
+        for task, values in sorted(flow["tasks"].items()):
+            order = values.get("order")
+            if order is None:
+                continue
+            ordered.append(task)
+            if order["stream"] is None:
+                order["stream"] = _leaf(f"task:{name}.{task}", "derived", values["source"])
+            if order["start"] is None:
+                # Without a schedule start the apply that creates the stream
+                # sets it to its own time (shown as null here).
+                order["start"] = (_leaf(starts[0][0], "derived", starts[0][1]) if starts
+                                  else _leaf(None, "derived", "builtin"))
+        waiting = [task for task in ordered
+                   if flow["tasks"][task]["order"]["otherwise"]["value"] == "wait"]
+        if waiting and flow["max-active-runs"]["value"] is not None:
+            warnings.append({
+                "code": "ORDER_WAIT_WITH_RUN_LIMIT", "flow": name, "tasks": waiting,
+                "source": flow["max-active-runs"]["source"],
+                "message": (f"flow {name} limits its active runs and {', '.join(waiting)} "
+                            "waits for its previous position: a later run waiting there "
+                            "holds a slot, so a repair run of a failed position queues "
+                            "behind it; raise the limit, or set otherwise: skip or fail"),
+            })
+        for evaluator, recovery in sorted(settings["recovery"].items()):
+            select = recovery["select"]
+            if select["flow"]["value"] != name or "abandon" not in recovery["allow"]["value"]:
+                continue
+            chosen = [task for task in ordered
+                      if ("task" not in select or select["task"]["value"] == task)
+                      and flow["tasks"][task]["order"]["otherwise"]["value"] != "wait"]
+            if chosen:
+                warnings.append({
+                    "code": "ORDER_EVALUATOR_MAY_ABANDON", "flow": name, "tasks": chosen,
+                    "evaluator": evaluator, "source": recovery["allow"]["source"],
+                    "message": (f"recovery evaluator {evaluator} may abandon a held "
+                                f"{', '.join(chosen)}; each later position then skips or "
+                                "fails as its otherwise says, until a repair"),
+                })
+
+
 def _backfill_settings(fields, name, flow):
     """A flow's automatic backfill block and its task exclusions (AU-10):
     ``flow["backfill"]`` is the resolved block, or absent."""
@@ -1372,7 +1540,9 @@ def _backfill_settings(fields, name, flow):
             if task not in flow["tasks"]:
                 raise ProjectError(f"{entry.file}:{line}: {path}.tasks.{task} names no task "
                                    f"of flow {name}")
-            given = _map(entry, f"{path}.tasks.{task}", ["backfill"])
+            given = _map(entry, f"{path}.tasks.{task}", ["backfill", "order"])
+            if "order" in given:
+                flow.setdefault("order-overrides", {})[task] = given["order"][0]
             if "backfill" in given:
                 value = given["backfill"][0]
                 if value.kind != "bool" or value.value is not False:
@@ -1865,6 +2035,7 @@ def load(path=None, *, target=None):
     settings["sensors"] = _sensors(merged, flows)
     # AU-11.
     settings["recovery"] = _recoveries(merged, flows)
+    _order_settings(flows, settings, warnings)
     settings["partitions"].update(_partitions(merged))
     patterns = _overrides(merged, flows)
     _generation_warnings(settings["generate"], patterns, warnings)
@@ -1935,6 +2106,9 @@ _ACCEPTS = {
     "instant": "UTC instant",
     "condition": "condition mapping",
     "poll": "an interval such as `30s` (at least `1s`)",
+    "source": "`interval`",
+    "requirement": "`succeeded`, `materialized`, `checked`, `{any: [...]}` or `{all: [...]}`",
+    "position": "a date `YYYY-MM-DD` or a UTC instant",
 }
 
 
@@ -1985,6 +2159,10 @@ def _human(document, ticks=None):
                 leaf = task[field]
                 lines.append(f"      {field} = {json.dumps(leaf['value'], sort_keys=True)}"
                              f"  ({leaf['origin']}, {leaf['source']})")
+            nested = []
+            _render({field: task[field] for field in ("order", "gate") if field in task}, "",
+                    nested)
+            lines.extend("    " + line for line in nested)
         if "generate" in flow:
             _render({"generate": flow["generate"]}, "", lines)
     if ticks:
@@ -2116,6 +2294,14 @@ def _sdk_plan(root, flow):
             )
         else:
             plan = local._execution_plan(str(root / flow["file"]), eligibility=True, code=True)
+        # The project file's order values (requires, otherwise, start) are
+        # explicit leaves; the code's own explicit values are the same.
+        for entry in plan["tasks"]:
+            order = flow["tasks"].get(entry["name"], {}).get("order")
+            if "order" in entry and order is not None:
+                for field in _order.OVERRIDES:
+                    if order[field]["origin"] == "explicit":
+                        entry["order"][field] = order[field]["value"]
         return local._encode(plan).decode("utf-8")
     except (OSError, ValueError, local.LocalCommandError) as exc:
         raise ProjectError(f"{flow['file']}: {exc}") from None
@@ -2349,8 +2535,9 @@ def _desired(document, root, target, prune=False, take_ownership=False):
             values.append({"path": "implementation", "value": flow["implementation"],
                            "origin": "derived", "source": flow["file"]})
         for task, fields in sorted(flow["tasks"].items()):
-            values += [_entry(f"tasks.{task}.{field}", leaf)
-                       for field, leaf in sorted(fields.items()) if field != "source"]
+            values += [_entry(f"tasks.{task}.{path}", leaf)
+                       for path, leaf in _flatten({field: value for field, value in fields.items()
+                                                   if field != "source"})]
         # The backfill block is its policies', not the flow's (AU-10).
         values += [_entry(path, leaf)
                    for path, leaf in _flatten(settings["flows"]["settings"][flow["name"]])

@@ -53,6 +53,8 @@ def task(
     requires=None,
     groups=None,
     bind=None,
+    order=None,
+    gate=None,
 )
 ```
 
@@ -192,6 +194,37 @@ also says which roles the task uses for what. A parameter default that
 names an `asset(...)` declaration binds the same way:
 `def load(target: AssetView = dim_customer)`.
 
+`order=True` says this task depends on the previous unit of its
+stream: a run's task waits until the task (or any producer of the same
+asset) succeeded for the previous position, which for a scheduled run is
+the previous tick. Everything else is derived or defaulted, and a literal
+mapping sets only what differs: `by` (`"interval"`), `after`
+(`"previous"`, every position, or `"recorded"`, the nearest earlier
+recorded one), `requires` (the evidence: `"succeeded"`,
+`"materialized"`, `"checked"`, or `{"any": [...]}` /
+`{"all": [...]}` of them; default `"succeeded"`), `otherwise`
+(`"wait"`, `"skip"` or `"fail"` when the predecessor is
+definitively unsatisfied; default `"wait"`), `stream` (default
+`asset:KEY` for a task producing one asset, else `task:FLOW.TASK`),
+`unit` (`"strict"` or `"group"`) and `start` (a date or UTC
+instant; default derived when the stream is created). An `order` on
+`asset(...)` makes every producer of that asset ordered. A predecessor
+nobody requested always waits. `rflow project show` prints each value
+with its origin; the project file may set `requires`, `otherwise` and
+`start`.
+
+`gate=` makes the task wait for stored evidence before it runs:
+`{"task": "extract", "is": "materialized"}` (a task of this flow:
+`succeeded`, `materialized` or `checked`; the task need not also
+be in `after`), `{"asset": "sales:fx", "is": "checked"}` (the newest
+whole-asset materialization: `materialized` or `checked`), combined
+with `{"all": [...]}`, `{"any": [...]}` and `{"not": ...}`. Each
+leaf's `otherwise` (default `"wait"`) says what a definitively false
+leaf does; on an `all` the first false leaf's applies. Declarations of
+`order` and `gate` are literal and read without running the module. `rflow plan`
+shows them; a run, submission or project apply of a task with either is
+refused with `ORDER_NOT_ADMITTED` until ordered admission is available.
+
 One function can back several tasks, each with its own bindings:
 `customer_keys = count_keys.bind(source=customers)` is a task named
 `customer_keys` that runs `count_keys` with `source` bound to the
@@ -312,6 +345,7 @@ def asset(
     description: str | None = None,
     owners: Sequence[Union[str, Mapping[str, str]]] | None = None,
     tags: Sequence[Union[str, Mapping[str, str]]] | None = None,
+    order: Union[bool, Mapping[str, object], None] = None,
 ) -> AssetView
 ```
 
@@ -328,6 +362,12 @@ and lineage exports them as declared. An owner is a name such as
 tag is a key such as `"pii"` or a pair such as `{"tier": "gold"}`.
 An omitted field is absent everywhere. The view a task receives holds
 the key and roles only.
+
+`order=True` (or an `order` mapping, as `@task(order=...)` takes)
+makes every task that produces this asset (`assets=[key]`) ordered on
+the stream `asset:KEY`: each waits for the previous position's
+evidence. It is declared once here; no producer restates it, and a
+producer's own `order` fields refine it.
 
 ### AssetView
 

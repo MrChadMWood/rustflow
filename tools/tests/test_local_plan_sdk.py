@@ -442,7 +442,7 @@ class LocalPlanSDK(unittest.TestCase):
             "trigger": (
                 'after=["root"], trigger="all_done"',
                 "only inputs, resources, retry, loss_policy, deadline_at_ms, after, trigger_rule, assets, "
-                "subsettable, output_codec, outputs, infer_inputs, once, record_assets, checks and bind",
+                "subsettable, output_codec, outputs, infer_inputs, once, record_assets, checks, bind, order and gate",
             ),
         }
         for spelling in ('"any_success"', 'None', 'True', '"ALL_DONE"', '"all_" + "done"'):
