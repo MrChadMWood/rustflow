@@ -512,6 +512,7 @@ tools-tests/test_initialization_seal_phases.py	0.754
 tools-tests/test_acceptance_bindings.py	0.739
 tools-tests/test_local_deployment.py	0.726
 tools-tests/test_project_schedules.py	2.600
+tools-tests/test_project_triggers.py	12.000
 tools-tests/test_candidate_store_transitions.py	0.724
 tools-tests/test_local_environment.py	0.720
 native-postgres/reentered_checkpoint_cuts_restore_and_activate	0.710
@@ -720,3 +721,5 @@ engine_observed_schema	30.000
 postgres-engine_observed_schema	30.000
 engine_run_context	30.000
 postgres-engine_run_context	30.000
+engine_conditions	40.000
+postgres-engine_conditions	45.000

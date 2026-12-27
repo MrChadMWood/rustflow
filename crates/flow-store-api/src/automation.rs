@@ -13,7 +13,8 @@
 //! through the schema's guards ([`crate::schema::Deletion::Unreferenced`]).
 
 use crate::read::{
-    Cell, Cells, Dialect, Param, Session, Statement, columns, render, run_row, select,
+    Cell, Cells, Dialect, Param, Session, Statement, columns, materialization_row, render, run_row,
+    select,
 };
 use crate::rows::*;
 use crate::schema::Type;
@@ -336,16 +337,59 @@ fn terminal_states() -> String {
         .join(", ")
 }
 
+/// The longest request key (`automation_request.key`).
+pub const MAX_REQUEST_KEY: usize = 64;
+
+/// The SQLite function [`run_key`] needs: `rflow_sha256_hex(text)`, the
+/// lowercase hex SHA-256 of the text's UTF-8 bytes. The SQLite backend
+/// registers it on every connection; PostgreSQL has `sha256` built in.
+pub const SQLITE_SHA256_HEX: &str = "rflow_sha256_hex";
+
+/// The request key a run condition gives the upstream run `run`: the run
+/// id itself when it fits a key (at most [`MAX_REQUEST_KEY`] bytes), else
+/// the lowercase hex SHA-256 of it (64 bytes). Run ids are at most 128
+/// bytes, so every run has a key, and the anti-join of
+/// `Tx::load_finished_runs` computes the same key in SQL.
+pub fn run_key(run: &str) -> String {
+    if run.len() <= MAX_REQUEST_KEY {
+        run.to_owned()
+    } else {
+        sha256_hex(run.as_bytes())
+    }
+}
+
+/// Lowercase hex SHA-256.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    flow_model::identity::sha256_bytes(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// [`run_key`] of the column `column` in SQL.
+fn run_key_sql(dialect: &Dialect, column: &str) -> String {
+    let digest = match dialect {
+        Dialect::Sqlite => format!("{SQLITE_SHA256_HEX}({column})"),
+        Dialect::Postgres(_) => format!("encode(sha256(convert_to({column}, 'UTF8')), 'hex')"),
+    };
+    format!("CASE WHEN length({column}) <= {MAX_REQUEST_KEY} THEN {column} ELSE {digest} END")
+}
+
 /// `Tx::load_finished_runs`: the anti-join of `history::archivable` over
-/// `run_flow`, without a request of `automation` keyed by the run.
+/// `run_flow`, without a request of `automation` keyed by the run's
+/// [`run_key`], and with one of `outcomes`.
 pub fn finished_runs(
     session: &mut dyn Session,
     flow: &str,
     automation: &str,
     created_from_ms: i64,
+    outcomes: &[RunOutcome],
     after: Option<&str>,
     limit: u32,
 ) -> StoreResult<Vec<FinishedRun>> {
+    if outcomes.is_empty() {
+        return Ok(Vec::new());
+    }
     let (names, mut types) = columns("run");
     let run_columns = names
         .split(", ")
@@ -365,22 +409,41 @@ pub fn finished_runs(
         }
         None => "",
     };
+    // The outcome of `RunOutcome::of` over the counts the select computes.
+    let cancelled = "(x.\"cancel_requested_at_ms\" IS NOT NULL AND x.\"cancelled_n\" > 0)";
+    let wanted = outcomes
+        .iter()
+        .map(|outcome| match outcome {
+            RunOutcome::Cancelled => cancelled.to_owned(),
+            RunOutcome::Failed => format!("(NOT {cancelled} AND x.\"failed_n\" > 0)"),
+            RunOutcome::Succeeded => format!("(NOT {cancelled} AND x.\"failed_n\" = 0)"),
+        })
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let outer = names
+        .split(", ")
+        .map(|name| format!("x.{name}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let key = run_key_sql(&session.dialect(), "r.\"run\"");
     let sql = format!(
-        "SELECT {run_columns},
+        "SELECT {outer}, x.\"finished_at\", x.\"failed_n\", x.\"cancelled_n\" FROM (
+         SELECT {run_columns},
             COALESCE((SELECT max(e.\"at_ms\") FROM @event_outbox e WHERE e.\"run\" = r.\"run\"),
-                r.\"created_at_ms\"),
+                r.\"created_at_ms\") AS \"finished_at\",
             (SELECT count(*) FROM @invocation i WHERE i.\"run\" = r.\"run\"
-                AND i.\"state\" IN ('failed', 'upstream_failed')),
+                AND i.\"state\" IN ('failed', 'upstream_failed')) AS \"failed_n\",
             (SELECT count(*) FROM @invocation i WHERE i.\"run\" = r.\"run\"
-                AND i.\"state\" = 'cancelled')
+                AND i.\"state\" = 'cancelled') AS \"cancelled_n\"
          FROM @run r
          WHERE r.\"flow\" = ?1 AND r.\"sealed\" AND r.\"created_at_ms\" >= ?3 {page}
            AND NOT EXISTS (SELECT 1 FROM @run_tombstone t WHERE t.\"run\" = r.\"run\")
            AND NOT EXISTS (SELECT 1 FROM @automation_request q
-                           WHERE q.\"automation\" = ?2 AND q.\"key\" = r.\"run\")
+                           WHERE q.\"automation\" = ?2 AND q.\"key\" = {key})
            AND NOT EXISTS (SELECT 1 FROM @invocation i
                            WHERE i.\"run\" = r.\"run\" AND i.\"state\" NOT IN ({}))
-         ORDER BY r.\"run\" LIMIT ?4",
+         ) x WHERE {wanted}
+         ORDER BY x.\"run\" LIMIT ?4",
         terminal_states()
     );
     types.extend([Type::Int, Type::Int, Type::Int]);
@@ -413,6 +476,20 @@ pub fn finished_runs(
         });
     }
     Ok(out)
+}
+
+/// `Tx::load_latest_materialization`.
+pub fn latest_materialization(
+    session: &mut dyn Session,
+    asset: &str,
+) -> StoreResult<Option<MaterializationRow>> {
+    let query = select(
+        &session.dialect(),
+        "materialization",
+        "WHERE \"asset\" = ?1
+         ORDER BY \"accepted_at_ms\" DESC, \"commit_id\" DESC, \"partition_key\" DESC LIMIT 1",
+    );
+    Ok(rows(session, &query, &[Param::Text(asset)], materialization_row)?.pop())
 }
 
 /// `Mutation::InsertAutomation`.

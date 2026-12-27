@@ -174,6 +174,23 @@ SCHEDULE_FIELDS = (
     ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
     ("protect", "bool", False, "a plan that would retire the schedule fails"),
 )
+# Fields of a `triggers.NAME` entry (PC-11, AU-06): a condition over runs
+# and unpartitioned assets that starts `flow`.
+TRIGGER_FIELDS = (
+    ("flow", "name", None, "the flow the trigger starts; required"),
+    ("when", "condition", None, "the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: missing}` or `{asset: KEY, is: updated}`, or `all`, `any` and `not` of them; required"),
+    ("every", "poll", "30s", "how often the condition is evaluated (at least `1s`); a throttle, not a latency promise"),
+    ("max-backlog", "int", 16, "most requests of the trigger outstanding at once; it waits beyond it"),
+    ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
+    ("protect", "bool", False, "a plan that would retire the trigger fails"),
+)
+# The predicates and operators of a trigger's `when`.
+_RUN_IS = ("succeeded", "failed", "finished")
+_ASSET_IS = ("missing", "updated")
+_PARTITION_KEYS = ("partition", "partitions", "mapping", "slice", "slices")
+_CONDITION_NODES = 32
+_ASSET_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+_CONDITION_DEPTH = 8
 _SCHEDULE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,62}")
 _INTERVAL = re.compile(r"[1-9][0-9]{0,8}(?:s|m|h|d|w)")
 _DEADLINE = re.compile(r"[1-9][0-9]{0,8}(?:s|m|h|d|w|y)")
@@ -226,6 +243,7 @@ _AUTO_DESTINATION = {
 }
 _FRAGMENT_KEYS = (
     "targets", "destinations", "flows", "generate", "retention", "maintenance", "workers", "schedules",
+    "triggers",
 )
 _PROJECT_KEYS = (
     "version", "name", "flow-paths", "config-paths", "default-target", "targets-file", *_FRAGMENT_KEYS,
@@ -543,7 +561,7 @@ def _check_shape(document):
     """Refuse every key the settings tables do not name."""
     fixed = {}
     named = {"targets", "destinations", "flows.settings", "generate.overrides", "workers.profiles",
-             "workers.groups", "workers.routes", "schedules"}
+             "workers.groups", "workers.routes", "schedules", "triggers"}
     for path in (*(row[0] for row in SETTINGS), *named):
         parts = path.split(".")
         for depth in range(len(parts)):
@@ -1158,6 +1176,122 @@ def _schedules(document, flows):
     return out
 
 
+def _triggers(document, flows):
+    """``triggers.NAME`` entries with their effective values (PC-11, AU-06)."""
+    node = _lookup(document, "triggers")
+    out = {}
+    if node is None:
+        return out
+    fields = {field: (kind, default) for field, kind, default, _ in TRIGGER_FIELDS}
+    for name, (entry, line) in _map(node, "triggers").items():
+        path = f"triggers.{name}"
+        if not _SCHEDULE_NAME.fullmatch(name):
+            raise ProjectError(f"{entry.file}:{line}: {path} is not a valid name (a letter, "
+                               "then at most 62 letters, digits, _ or -)")
+        given = _map(entry, path, sorted(fields))
+        resolved = {}
+        for field, (kind, default) in fields.items():
+            if field in given:
+                child = given[field][0]
+                if kind == "condition":
+                    value = _condition(child, f"{path}.when")
+                elif kind == "poll":
+                    if child.kind != "text" or not _INTERVAL.fullmatch(child.value):
+                        _fail(child, f"{path}.every must be an interval of at least 1s, "
+                              "such as 30s or 5m")
+                    value = child.value
+                else:
+                    value = _schedule_value(child, f"{path}.{field}", kind)
+                resolved[field] = _leaf(value, "explicit", child.where)
+            else:
+                resolved[field] = _default(default)
+        for field in ("flow", "when"):
+            if field not in given:
+                _fail(entry, f"{path} needs {field}")
+        flow = resolved["flow"]["value"]
+        if flow not in flows:
+            _fail(given["flow"][0], f"AUTOMATION_TARGET_MISSING: {path}.flow names no "
+                  f"discovered flow {flow}; see `rflow project flows`")
+        watched = _watched(resolved["when"]["value"])
+        if watched == flow:
+            _fail(given["when"][0], f"CONDITION_INVALID: {path} starts flow {flow} after a run "
+                  "of it; each run would request the next")
+        out[name] = resolved
+    return out
+
+
+def _watched(when):
+    """The flow of the run predicate of a checked ``when``, if any."""
+    if "run" in when:
+        return when["run"]
+    for item in when.get("all", ()):
+        if "run" in item:
+            return item["run"]
+    return None
+
+
+def _condition(node, path):
+    """A trigger's ``when``, checked: the grammar, the bounds, at most one run
+    predicate at the root or directly in a root ``all``, and no partition
+    (mapped slices are not available yet)."""
+    count = [0]
+    runs = []
+
+    def walk(node, path, depth, place):
+        count[0] += 1
+        if count[0] > _CONDITION_NODES:
+            _fail(node, f"CONDITION_INVALID: {path}: a condition has at most "
+                  f"{_CONDITION_NODES} nodes")
+        if depth >= _CONDITION_DEPTH:
+            _fail(node, f"CONDITION_INVALID: {path}: a condition nests at most "
+                  f"{_CONDITION_DEPTH} levels")
+        if node.kind != "map":
+            _fail(node, f"CONDITION_INVALID: {path} must be a mapping such as "
+                  "{run: extract, is: succeeded}")
+        keys = sorted(node.value)
+        for key in keys:
+            if key in _PARTITION_KEYS:
+                _fail(node.value[key][0], f"CONDITION_PARTITIONED: {path}.{key}: conditions "
+                      "over partitions (mapped slices) are not available yet")
+        child = {key: grand for key, (grand, _) in node.value.items()}
+        if keys in (["all"], ["any"]):
+            items = child[keys[0]]
+            if items.kind != "list" or not items.value:
+                _fail(items, f"CONDITION_INVALID: {path}.{keys[0]} takes a non-empty list")
+            return {keys[0]: [walk(item, f"{path}.{keys[0]}[{at}]", depth + 1,
+                                   "root-all" if keys[0] == "all" and place == "root" else "inner")
+                              for at, item in enumerate(items.value)]}
+        if keys == ["not"]:
+            return {"not": walk(child["not"], f"{path}.not", depth + 1, "inner")}
+        if keys == ["is", "run"]:
+            flow = child["run"]
+            if flow.kind != "text" or not _NAME.fullmatch(flow.value):
+                _fail(flow, f"CONDITION_INVALID: {path}.run names a flow")
+            if child["is"].kind != "text" or child["is"].value not in _RUN_IS:
+                _fail(child["is"], f"CONDITION_INVALID: {path}.is of a run is one of "
+                      f"{', '.join(_RUN_IS)}")
+            if place == "inner":
+                _fail(node, f"CONDITION_INVALID: {path}: a run predicate stands at the root of "
+                      "when, or directly in its all")
+            runs.append(node)
+            if len(runs) > 1:
+                _fail(node, f"CONDITION_INVALID: {path}: a condition has at most one run "
+                      "predicate")
+            return {"run": flow.value, "is": child["is"].value}
+        if keys == ["asset", "is"]:
+            asset = child["asset"]
+            if asset.kind != "text" or not _ASSET_KEY.fullmatch(asset.value):
+                _fail(asset, f"CONDITION_INVALID: {path}.asset names an asset key")
+            if child["is"].kind != "text" or child["is"].value not in _ASSET_IS:
+                _fail(child["is"], f"CONDITION_INVALID: {path}.is of an asset is one of "
+                      f"{', '.join(_ASSET_IS)} (in-progress is not available yet)")
+            return {"asset": asset.value, "is": child["is"].value}
+        _fail(node, f"CONDITION_INVALID: {path} is one of {{run, is}}, {{asset, is}}, {{all}}, "
+              f"{{any}} and {{not}}; found {', '.join(keys) or 'nothing'}")
+
+    return walk(node, path, 0, "root")
+
+
 def _catchup(node, path, fields, put):
     """``catchup`` as a mode (``catchup: all``) or a mapping of its fields."""
     given = {}
@@ -1273,6 +1407,7 @@ def load(path=None, *, target=None):
     settings["workers"] = _workers(merged, settings, tasks, settings["destinations"])
     _flow_settings(merged, flows, config_paths, root)
     settings["schedules"].update(_schedules(merged, flows))
+    settings["triggers"] = _triggers(merged, flows)
     patterns = _overrides(merged, flows)
     _generation_warnings(settings["generate"], patterns, warnings)
     _history_warnings(settings, warnings)
@@ -1332,6 +1467,8 @@ _ACCEPTS = {
     "timezone": "IANA timezone name",
     "deadline": "an age such as `6h`",
     "instant": "UTC instant",
+    "condition": "condition mapping",
+    "poll": "an interval such as `30s` (at least `1s`)",
 }
 
 
@@ -1656,6 +1793,12 @@ def _automations(settings):
             "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)],
             "calendar": {"zone": zone, "start_utc": start_utc, "end_utc": end_utc,
                          "tzif": base64.b64encode(tzif).decode("ascii") if tzif else None},
+        })
+    # Triggers (AU-06) are automations of kind `condition`, without a calendar.
+    for name, subtree in sorted(settings.get("triggers", {}).items()):
+        out.append({
+            "kind": "condition", "name": name, "flow": subtree["flow"]["value"],
+            "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)],
         })
     return out
 

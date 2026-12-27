@@ -444,6 +444,7 @@ pub fn owns(args: &[OsString]) -> bool {
                 | "project"
                 | "retention"
                 | "schedules"
+                | "triggers"
         )
     )
 }
@@ -516,6 +517,8 @@ struct Options {
     once: bool,
     after: Option<String>,
     limit: Option<u32>,
+    /// `triggers resume --catch-up latest|all|none`.
+    trigger_catch_up: Option<String>,
     positional: Option<String>,
     task: Option<String>,
     owner: Option<String>,
@@ -821,6 +824,7 @@ fn parse(
                 list.push(key(value)?);
             }
             "--after" => options.after = Some(key(value)?),
+            "--catch-up" => options.trigger_catch_up = Some(value),
             "--limit" => {
                 options.limit = Some(
                     u32::try_from(number(value)?)
@@ -846,6 +850,84 @@ const PROFILE_FLAGS: [&str; 2] = ["--profile", "--backend"];
 
 fn with_flags(extra: &[&'static str]) -> Vec<&'static str> {
     PROFILE_FLAGS.iter().chain(extra).copied().collect()
+}
+
+/// `rflow triggers list|show|pause|resume` (AU-06): the project's
+/// triggers, automations of kind `condition`.
+fn triggers(mut args: std::vec::IntoIter<OsString>) -> Result<u8> {
+    use flow_engine::automation::condition::{self, Resume};
+    let operation = args.next().and_then(|verb| verb.into_string().ok());
+    let not_found = |name: &str| {
+        refused(
+            condition::TRIGGER_NOT_FOUND,
+            format!("no trigger {name} in this deployment"),
+        )
+    };
+    match operation.as_deref() {
+        Some("list") => {
+            let mut options = parse(args, &with_flags(&["--json", "--after", "--limit"]), false)?;
+            let (after, limit) = (options.after.take(), options.limit.take());
+            let profile = options.profile()?;
+            let rows = with_profile!(profile, |engine| engine
+                .list_automations(
+                    AutomationKind::Condition,
+                    after.as_deref(),
+                    limit.unwrap_or(MAX_DISCOVERY_PAGE)
+                )
+                .map_err(project_error))?;
+            write_response(&json!({
+                "version": 1,
+                "deployment": profile.describe(),
+                "triggers": rows.iter().map(project::automation_json).collect::<Vec<_>>(),
+                "next_after": (rows.len() == limit.unwrap_or(MAX_DISCOVERY_PAGE) as usize)
+                    .then(|| rows.last().map(|row| row.name.clone())).flatten(),
+            }))?;
+            Ok(0)
+        }
+        Some("show") => {
+            let mut options = parse(args, &with_flags(&["--json", "--after", "--limit"]), true)?;
+            let name = options.positional.take().ok_or(Error::Usage)?;
+            let (after, limit) = (options.after.take(), options.limit.take());
+            let profile = options.profile()?;
+            let view = with_profile!(profile, |engine| engine
+                .show_automation(&name, after.as_deref(), limit.unwrap_or(20))
+                .map_err(project_error))?;
+            let Some(view) = view.filter(|view| view.row.kind == AutomationKind::Condition) else {
+                return Err(not_found(&name));
+            };
+            let mut response = project::automation_view_json(&view);
+            response["deployment"] = profile.describe();
+            write_response(&response)?;
+            Ok(0)
+        }
+        Some(verb @ ("pause" | "resume")) => {
+            let flags: &[&str] = if verb == "resume" {
+                &["--json", "--catch-up"]
+            } else {
+                &["--json"]
+            };
+            let mut options = parse(args, &with_flags(flags), true)?;
+            let name = options.positional.take().ok_or(Error::Usage)?;
+            let resume = match options.trigger_catch_up.take() {
+                None => Resume::Latest,
+                Some(text) => Resume::parse(&text).ok_or(Error::Usage)?,
+            };
+            let profile = options.profile()?;
+            let row = with_profile!(profile, |engine| if verb == "pause" {
+                engine.pause_trigger(&name)
+            } else {
+                engine.resume_trigger(&name, resume)
+            }
+            .map_err(project_error))?;
+            write_response(&json!({
+                "version": 1,
+                "deployment": profile.describe(),
+                "trigger": project::automation_json(&row),
+            }))?;
+            Ok(0)
+        }
+        _ => Err(Error::Usage),
+    }
 }
 
 /// `flow-local deploy … | worker … | workers …`.
@@ -1056,6 +1138,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 _ => Err(Error::Usage),
             }
         }
+        Some("triggers") => triggers(args),
         Some("retention") => {
             let operation = args.next().and_then(|verb| verb.into_string().ok());
             match operation.as_deref() {

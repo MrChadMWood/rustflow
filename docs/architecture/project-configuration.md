@@ -887,6 +887,79 @@ evaluator (the SDK validates cron itself), the schedules runbook and the
 S16 installed journey (missed ticks across a DST change and downtime,
 which needs AU-02).
 
+## PC-11 triggers: conditions over runs and assets (AU-06)
+
+Design: `evidence/development/r32-automation-design/REPORT.md` sections
+2.1, 2.4 and 2.8. AU-06 part a makes `triggers.NAME` a project resource
+(its own section, not a `schedules:` field) and evaluates it on the
+automation pass, in store format 216 (no format change). The fields and
+the condition grammar are in
+[the project-file reference](../formats/project-file.md#triggers).
+
+Desired state. `rflow._project` resolves `TRIGGER_FIELDS` with origin and
+source and checks the grammar (`CONDITION_INVALID`, partitions
+`CONDITION_PARTITIONED`, with file and line; a flow that is not declared
+`AUTOMATION_TARGET_MISSING`). The frame carries kind `condition` with its
+values and no calendar. `flow_engine::project::automation` plans the
+`automation` rows of kind `condition` as it plans schedules (create,
+update, reactivate, adopt, retire, protect, ownership), checks `when` again
+(`automation::condition::check`: the grammar, and no run predicate on the
+trigger's own flow) and adds no derived value. A trigger missing from the
+project is always retired; `schedules.on-missing` governs only schedules.
+
+Evaluation (`flow_engine::automation::condition`, one arm of the pass).
+`when` is three-valued (true, false, unknown; Kleene `all`, `any`, `not`)
+over one cut read in the evaluation's transaction: the database time, the
+watched flow's finished runs and each asset's newest materialization.
+
+- Run-scoped: with a run predicate (at the root, or directly under a root
+  `all`), each finished run of the watched flow created at or after the
+  trigger's start with a matching outcome is a candidate, read with
+  `Tx::load_finished_runs` (its anti-join drops candidates that already
+  have a request). The other conjuncts gate the oldest candidate. A true
+  candidate's request key is `flow_store_api::automation::run_key` of the
+  upstream run (the id itself up to 64 bytes, else its SHA-256 hex), so a
+  128-byte run id always fits; its context names the trigger, kind
+  `condition`, the key and `upstream` (run, flow, outcome, finished at).
+  Several candidates are requested per pass up to `max-backlog`.
+- Cut-scoped: without a run predicate a true expression requests one run
+  keyed by the digest of the cut's evidence, at most one outstanding
+  (`backlog_full` with `suppressed: in_flight` while it is).
+- Deltas per subject: the cursor (canonical JSON `{from_ms, seen,
+  explained}`; apply's decimal cursor reads as `from_ms`) keeps the
+  `(accepted_at_ms, commit)` acted on per asset. `updated` compares with
+  it; a materialization by the trigger's own run (`NAME:` prefix) is
+  absorbed (`own_run`).
+- Unknown: a watched flow that is not registered (`flow_not_registered`)
+  or an asset materialized by partition (`partitioned`; part b, mapped
+  partitions, waits for R32-M4-01). Unknown never requests.
+- Explanation: the evaluation row stores the tree (value and reason per
+  node), the candidate or `waiting` run, and the cut. A row is written only
+  when requests are created or the digest of result and explanation
+  changes, so an unchanged state polled every `every` writes only the
+  cursor's due time.
+- Due: `every` after the evaluation (default 30 s, at least 1 s); within
+  1 s while the watched flow has unfinished runs; at once while a page of
+  candidates was full. A missing or retired target flow is
+  `target_missing` or `target_retired`, retried after a minute.
+
+Two evaluators of one cut write one request (the request key), a lost
+commit is recomputed from the same cursor, and a lost acknowledgement
+leaves the request, which the anti-join then finds. Requests are dispatched
+by AU-02's dispatcher as `NAME:KEY` runs with their context.
+
+Commands. `rflow triggers list|show --target T` print JSON (state, flow,
+owner, `trigger` values, cursor, due time, requests and evaluations with
+their cut); `rflow triggers pause|resume --target T NAME` change the
+state (`TRIGGER_NOT_FOUND`, a retired one `TRIGGER_ENDED`). `resume
+--catch-up latest` (default) moves the start to the newest candidate
+finished while paused, `all` keeps it, `none` moves it to now and absorbs
+every asset's current materialization. Plural command names follow the
+user's decision for every automation kind.
+
+Not yet: part b (mapped partition slices, R32-M4-01), in-progress and
+dependency predicates, and the triggers runbook.
+
 ## PC-15 a run refuses an unapplied project
 
 User decision of 25 December 2026: a run never applies the project file on
@@ -1028,6 +1101,10 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC11-9 crash and lost commits | Engine conformance on every store, and the memory interleavings of two evaluators, a dispatcher and one that dies after creating its run: a lost evaluation commit is recomputed from the same cursor, a lost acknowledgement leaves its requests, requests committed before dispatch stops are dispatched by a later pass on another handle, and a run created before its request is marked (or whose commit or acknowledgement is lost) is found by its stable id; no tick is lost and none has two runs |
 | PC11-10 catch-up, deadline and backlog | Engine conformance on every store: after downtime `latest` runs the latest tick once and coalesces the rest, `all` pages ticks oldest first within `catchup.batch` and `max-backlog` and resumes as runs finish, `none` runs no missed tick and the next one on time; `start-deadline` skips a late `latest` tick as `missed_deadline` and runs only the `all` ticks within it; a daily `cron` over a pinned calendar fires once per civil day across a gap (`civil_gap`) and a fold (`civil_fold`), a tick beyond the calendar is `failed`, and a schedule applied through project plan and apply is evaluated from its stored pinned calendar |
 | PC11-11 dispatch refusals | Engine conformance on every store: at the run limit with `on-limit: skip` a `latest` tick is `skipped: run_limit` and an `all` tick stays pending and runs once the limit frees; a run of the tick's id with other content is `run_conflict`; a retired flow is `flow_retired`, and its schedule passes later ticks over as `target_retired`, recorded once; the worker pass runs only on workers holding `automation` |
+| AU06-1 one run per upstream run | Engine conformance on the memory, SQLite and PostgreSQL stores: a trigger `{run: A, is: succeeded}` applied through project plan and apply requests B once per succeeded run of A created after the apply, none for a failed one; two evaluators and two dispatchers write one request and one run `NAME:KEY` with the upstream context; a 128-byte upstream run id is keyed by its 64-character digest; a lost evaluation commit or acknowledgement requests nothing twice |
+| AU06-2 reasons and suppression | Engine conformance on every store: an unregistered watched flow and a partitioned asset are `unknown` (`flow_not_registered`, `partitioned`), no finished run and no materialization are `false` with their reasons in the stored tree, nothing is requested, and re-evaluating an unchanged state stores no second evaluation; an asset update requests once per version across two evaluators of the same cut, a newer update while that run is outstanding is `suppressed: in_flight`, and an update by the trigger's own run is absorbed |
+| AU06-3 gates, pause and resume | Engine conformance on every store: a run-scoped candidate gated by an asset waits (`waiting`) until the asset is updated; paused, nothing is evaluated; `resume --catch-up none` never requests a run finished while paused, `latest` only the newest, `all` every one; partition keys are refused `CONDITION_PARTITIONED`, a run predicate on the trigger's own flow `CONDITION_INVALID`; a removed trigger is retired even with `schedules.on-missing: warn` |
+| AU06-4 installed run after run | From the installed wheel on SQLite and PostgreSQL: `triggers:` plans `create condition`, `rflow triggers list` shows it; `rflow run --target T A` runs A and starts B; the job is killed (SIGKILL) while B's body runs, and later jobs recover it: one request, one run of B, succeeded with the trigger's context; a failed A requests nothing; `pause` and `resume --catch-up none` skip a run of A finished while paused |
 | PC08-1 unchanged store | Two exports of an unchanged store leave one generation: the second answers `unchanged: true` with the same generation |
 | PC08-2 keep generations | With `keep-generations` 2, a fourth export leaves two generations, and the root never names a removed one |
 | PC08-3 window coverage | A windowed export states its window and coverage, and a run outside the window is indexed as `outside_window`, not missing |

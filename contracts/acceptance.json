@@ -6991,6 +6991,94 @@
         "limitations": "Most cases write schedule rows through the store in the form project apply (AU-04) writes; one applies a schedule through project plan and apply. Conformance runs the transactions of one process in sequence on a frozen store clock; the PostgreSQL lane also races two evaluators and dispatchers in separate connections. No installed journey yet.",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
+    },
+    {
+      "acceptance_id": "R32-AU06-1",
+      "family": "PROJECT",
+      "source_case_id": "AU06-1",
+      "title": "One run per upstream run",
+      "expected_result": "Engine conformance on the memory, SQLite and PostgreSQL stores: a trigger {run: A, is: succeeded} applied through project plan and apply requests B once per succeeded run of A created after the apply, none for a failed one; two evaluators and two dispatchers write one request and one run NAME:KEY with the upstream context; a 128-byte upstream run id is keyed by its 64-character digest; a lost evaluation commit or acknowledgement requests nothing twice",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU06-1 one run per upstream run"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite",
+        "covers": "The engine conformance cases a_run_trigger_requests_its_flow_once_per_finished_upstream_run and a_lost_commit_or_acknowledgement_never_requests_an_upstream_run_twice on the memory store, SQLite and PostgreSQL, and the anti_join case of the automation store (outcome filter, a 128-byte run id keyed by its digest).",
+        "limitations": "Unpartitioned assets and run predicates only (part b, mapped partitions, waits for R32-M4-01); in-progress and dependency predicates are not built. Conformance runs one process's transactions in sequence on a frozen store clock.",
+        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU06-2",
+      "family": "PROJECT",
+      "source_case_id": "AU06-2",
+      "title": "Condition reasons and suppression",
+      "expected_result": "Engine conformance on every store: an unregistered watched flow and a partitioned asset are unknown (flow_not_registered, partitioned), no finished run and no materialization are false with their reasons in the stored tree, nothing is requested, and re-evaluating an unchanged state stores no second evaluation; an asset update requests once per version across two evaluators of the same cut, a newer update while that run is outstanding is suppressed: in_flight, and an update by the trigger's own run is absorbed",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU06-2 reasons and suppression"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite",
+        "covers": "The engine conformance cases false_and_unknown_conditions_record_their_reasons_once_and_request_nothing and asset_updates_are_per_subject_deltas_suppressed_while_in_flight on the memory store, SQLite and PostgreSQL.",
+        "limitations": "Unpartitioned assets and run predicates only (part b, mapped partitions, waits for R32-M4-01); in-progress and dependency predicates are not built. Conformance runs one process's transactions in sequence on a frozen store clock.",
+        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU06-3",
+      "family": "PROJECT",
+      "source_case_id": "AU06-3",
+      "title": "Gates, pause and resume",
+      "expected_result": "Engine conformance on every store: a run-scoped candidate gated by an asset waits (waiting) until the asset is updated; paused, nothing is evaluated; resume --catch-up none never requests a run finished while paused, latest only the newest, all every one; partition keys are refused CONDITION_PARTITIONED, a run predicate on the trigger's own flow CONDITION_INVALID; a removed trigger is retired even with schedules.on-missing: warn",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU06-3 gates, pause and resume"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite",
+        "covers": "The engine conformance cases a_gated_upstream_run_waits_for_its_asset_and_pause_resume_follow_catch_up and triggers_are_planned_checked_applied_and_retired_from_the_project on the memory store, SQLite and PostgreSQL.",
+        "limitations": "Unpartitioned assets and run predicates only (part b, mapped partitions, waits for R32-M4-01); in-progress and dependency predicates are not built. Conformance runs one process's transactions in sequence on a frozen store clock.",
+        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-AU06-4",
+      "family": "PROJECT",
+      "source_case_id": "AU06-4",
+      "title": "Installed run after run",
+      "expected_result": "From the installed wheel on SQLite and PostgreSQL: triggers: plans create condition, rflow triggers list shows it; rflow run --target T A runs A and starts B; the job is killed (SIGKILL) while B's body runs, and later jobs recover it: one request, one run of B, succeeded with the trigger's context; a failed A requests nothing; pause and resume --catch-up none skip a run of A finished while paused",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AU06-4 installed run after run"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" --postgres",
+        "covers": "tests/installed/engine_conditions.py on SQLite and PostgreSQL: project plan/apply of triggers.after-extract, rflow triggers list/show/pause/resume, rflow run --target shared extract killed with SIGKILL while B's retry_safe body runs, later jobs recover B: one request a1, one run after-extract:a1 succeeded with the trigger's context; failed a2 requests nothing, a3 requests once; a4 while paused is never requested after resume --catch-up none.",
+        "limitations": "Linux, one host, socket-only PostgreSQL; unpartitioned subjects only.",
+        "inputs": "An exact source-built Linux preview wheel and a matching CPython; Docker with a cached postgres:16.4 image for --postgres."
+      }
     }
   ]
 }

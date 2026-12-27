@@ -473,7 +473,8 @@ A worker following one run (`execute`, `resume`) does not.
   each is evaluated in its own write transaction that locks the deployment row and then
   the automation row, and re-reads it. A second evaluator waits for the lock, sees the
   cursor and `due_at_ms` already moved and writes nothing. One `match` on the kind picks
-  the evaluator; only `schedule` evaluates now (`automation::schedule`).
+  the evaluator: `schedule` (`automation::schedule`) and `condition`
+  (`automation::condition`).
 - **One schedule step.** Outcomes of its open dispatched requests are recorded first
   (`admit::track`, from the run summary or the tombstone). Ticks in `(cursor, now]` are
   computed from the stored definition (`cron` five fields with the Vixie day-of-month OR
@@ -503,6 +504,25 @@ A worker following one run (`execute`, `resume`) does not.
   `backlog_full` as the row's last result. A retired or missing target flow moves the
   cursor with the clock and retries each minute, so its ticks are passed over rather than
   caught up on reactivation.
+- **One condition step** (a trigger, `triggers:` in the project). `when` is parsed from
+  the stored values and evaluated three-valued (Kleene `all`, `any`, `not`; unknown never
+  requests) over one cut read in the step's transaction. With a run predicate the
+  candidates are the watched flow's finished runs with a matching outcome created at or
+  after the cursor's `from_ms`, read through the anti-join of `Tx::load_finished_runs`
+  (outcome-filtered; it hides any run whose `run_key` already has a request), at most
+  `max-backlog` open; the other conjuncts gate the oldest, which waits. The key is
+  `flow_store_api::automation::run_key(run)` (the id up to 64 bytes, else its SHA-256 hex;
+  SQLite registers `rflow_sha256_hex` for the same expression in SQL). Without one, a true
+  expression's key is the digest of the cut's evidence and an outstanding request
+  suppresses a new one (`backlog_full`, `suppressed: in_flight`). Asset predicates read
+  `Tx::load_latest_materialization`; `updated` compares with the `(accepted_at_ms,
+  commit)` the cursor (canonical JSON `{from_ms, seen, explained}`) keeps per asset, and
+  an update by the trigger's own run is absorbed. A partitioned asset is unknown and a
+  partition key is refused at plan (part b waits for R32-M4-01). The evaluation row (tree
+  with values and reasons, cut) is written only when requests are created or the digest
+  of result and explanation changes; due again after `every` (default 30 s), within 1 s
+  while the watched flow has unfinished runs. `Engine::pause_trigger` and
+  `resume_trigger` (`--catch-up latest|all|none`) change the row.
 - **Bounded admission** (`admit::admit`, shared with backfills and backfill policies):
   members in lazily with a key, flow, context and optional ordinal; requests out, at most
   `batch` per step and never more than `max-backlog` minus the requests still open

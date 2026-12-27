@@ -50,6 +50,8 @@ DELEGATED = (
     (("retention",), "_local_deployment",
      "explain, pin or unpin the retention of a shared deployment's runs"),
     (("schedules",), "_local_deployment", "list or show the schedules a project applied"),
+    (("triggers",), "_local_deployment",
+     "list, show, pause or resume the triggers a project applied"),
     (("recovery",), "native", "inspect and resolve protected recovery holds"),
 )
 

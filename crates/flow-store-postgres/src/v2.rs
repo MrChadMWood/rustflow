@@ -2351,12 +2351,28 @@ impl Tx for PostgresTx<'_> {
         flow: &str,
         automation: &str,
         created_from_ms: i64,
+        outcomes: &[RunOutcome],
         after: Option<&str>,
         limit: u32,
     ) -> StoreResult<Vec<FinishedRun>> {
         self.retention(|session| {
-            automation::finished_runs(session, flow, automation, created_from_ms, after, limit)
+            automation::finished_runs(
+                session,
+                flow,
+                automation,
+                created_from_ms,
+                outcomes,
+                after,
+                limit,
+            )
         })
+    }
+
+    fn load_latest_materialization(
+        &mut self,
+        asset: &str,
+    ) -> StoreResult<Option<MaterializationRow>> {
+        self.retention(|session| automation::latest_materialization(session, asset))
     }
 
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {

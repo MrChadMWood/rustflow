@@ -174,6 +174,7 @@ impl SqliteStore {
     pub fn open_read_only(path: &Path) -> StoreResult<Self> {
         let conn = connect_read_only(path)?;
         conn.busy_timeout(Duration::from_secs(5)).map_err(db)?;
+        functions(&conn)?;
         Self::check_format(&conn)?;
         Ok(Self { conn })
     }
@@ -281,7 +282,25 @@ fn connect(path: &Path, access: OpenFlags) -> StoreResult<Connection> {
     conn.busy_timeout(Duration::from_secs(5)).map_err(db)?;
     conn.execute_batch("PRAGMA synchronous = FULL;")
         .map_err(db)?;
+    functions(&conn)?;
     Ok(conn)
+}
+
+/// The SQL functions the shared statements call: `rflow_sha256_hex`, which
+/// the run condition anti-join (`automation::finished_runs`) uses to key a
+/// run id longer than a request key. Deterministic and pure.
+fn functions(conn: &Connection) -> StoreResult<()> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        flow_store_api::automation::SQLITE_SHA256_HEX,
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let text: String = context.get(0)?;
+            Ok(flow_store_api::automation::sha256_hex(text.as_bytes()))
+        },
+    )
+    .map_err(db)
 }
 
 /// SQLite deployments are single-host, so host time is the store clock.
@@ -1920,6 +1939,7 @@ impl Tx for SqliteTx<'_> {
         flow: &str,
         automation: &str,
         created_from_ms: i64,
+        outcomes: &[RunOutcome],
         after: Option<&str>,
         limit: u32,
     ) -> StoreResult<Vec<FinishedRun>> {
@@ -1928,9 +1948,17 @@ impl Tx for SqliteTx<'_> {
             flow,
             automation,
             created_from_ms,
+            outcomes,
             after,
             limit,
         )
+    }
+
+    fn load_latest_materialization(
+        &mut self,
+        asset: &str,
+    ) -> StoreResult<Option<MaterializationRow>> {
+        automation::latest_materialization(&mut self.session(), asset)
     }
 
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {

@@ -792,6 +792,11 @@ _JOURNEY_GROUPS = (
             # read in a task body with rflow.local.run_context().
             journey("engine_run_context"),
             postgres("engine_run_context"),
+            # Triggers (AU-06) on SQLite and socket-only PostgreSQL: run B
+            # after A exactly once across a SIGKILL of the job running B,
+            # none after a failed A, and pause/resume --catch-up none.
+            journey("engine_conditions"),
+            postgres("engine_conditions"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",
