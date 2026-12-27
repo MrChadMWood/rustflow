@@ -29,7 +29,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             keep_last,
         ),
         (
-            "R32-AU08-3_a_schedule_request_goes_once_its_run_is_gone_and_its_id_stays_spent",
+            "R32-AU08-3_a_schedule_request_goes_once_its_run_is_gone_and_its_fill_policy_passed_it_and_its_id_stays_spent",
             schedule_requests,
         ),
         (
@@ -334,9 +334,37 @@ fn schedule_requests<B: Backend>(h: &mut Harness<B>) {
             (PENDING.into(), Some(Keep::Pending)),
         ]
     );
-    // Run retention removes the older run; its request then goes.
+    // The schedule's automatic backfill policy (AU-10) has considered
+    // ticks only up to before the older one: a tick without a request is a
+    // gap to it, so the request stays until it has considered the tick.
+    let fill_cursor =
+        |through: i64| json!({"open": null, "started": 0, "through": through}).to_string();
+    let mut fill = automation("hourly.fill", AutomationKind::Condition);
+    fill.document = json!([{"path": "policy", "value": "backfill", "origin": "explicit",
+        "source": "rflow_project.yml:1"}])
+    .to_string();
+    fill.cursor = Some(fill_cursor(ticks[0] / 1000 - 3600));
+    write(&mut store, vec![Mutation::InsertAutomation(fill)]).unwrap();
+    // Run retention removes the older run; its request stays for the
+    // policy, then goes once the policy has considered its tick.
     let removed = run_all(&mut e, &h.controls, &worker, RUNS);
     assert_eq!(removed, [runs[0].clone()]);
+    assert!(run_all(&mut e, &h.controls, &worker, AUTOMATION).is_empty());
+    assert_eq!(
+        reasons(&mut e, "hourly")[0],
+        (keys[0].clone(), Some(Keep::FillPending))
+    );
+    let mut tx = store.begin(Intent::Write).unwrap();
+    let row = tx.load_automation("hourly.fill").unwrap().unwrap();
+    let mut considered = row.clone();
+    considered.cursor = Some(fill_cursor(ticks[0] / 1000));
+    tx.apply(vec![Mutation::UpdateAutomation {
+        expect_revision: row.revision,
+        expect_evaluation: row.evaluation,
+        row: considered,
+    }])
+    .unwrap();
+    assert_eq!(tx.commit().unwrap(), CommitOutcome::Committed);
     let items = run_all(&mut e, &h.controls, &worker, AUTOMATION);
     assert_eq!(items, [format!("request:hourly:{}", keys[0])]);
     assert_eq!(

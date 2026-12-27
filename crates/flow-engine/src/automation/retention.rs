@@ -19,7 +19,9 @@
 //! membership and coverage), a request of an automation a live backfill
 //! reads as a reprocess source (its `schedule` or a `prior` backfill) stays
 //! until that backfill ends (removing it would make an already run key look
-//! `missing`), and an ended (`retired`, `completed`,
+//! `missing`), a schedule's request stays while the schedule's automatic
+//! backfill policy (`SCHEDULE.fill`, AU-10) has not yet considered its tick
+//! (a tick without a request is a gap it would run again), and an ended (`retired`, `completed`,
 //! `cancelled`) automation with no request and no evaluation left goes,
 //! its listed members first.
 //!
@@ -122,6 +124,7 @@ pub enum Keep {
     UpstreamExists,
     LiveBackfill,
     BackfillSource,
+    FillPending,
     KindRule,
     KeepFor,
     NoRule,
@@ -135,6 +138,7 @@ impl Keep {
             Self::UpstreamExists => "upstream_exists",
             Self::LiveBackfill => "live_backfill",
             Self::BackfillSource => "backfill_source",
+            Self::FillPending => "fill_pending",
             Self::KindRule => "kind_rule",
             Self::KeepFor => "keep_for",
             Self::NoRule => "no_rule",
@@ -190,6 +194,47 @@ pub(crate) fn feeds_live_backfill<T: Tx + ?Sized>(
     }
 }
 
+/// What other automations read of one automation's requests, decided once
+/// per page of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Readers {
+    /// A live backfill reads them as a reprocess source.
+    pub feeds_backfill: bool,
+    /// A live automatic backfill policy of this schedule has considered
+    /// ticks through this one (Unix seconds; `Some(None)`: none yet).
+    pub fill_through: Option<Option<i64>>,
+}
+
+impl Readers {
+    pub(crate) fn of<T: Tx + ?Sized>(tx: &mut T, row: &AutomationRow) -> StoreResult<Self> {
+        let fill_through = match row.kind {
+            AutomationKind::Schedule => tx
+                .load_automation(&super::fill::name(&row.name))?
+                .filter(|policy| super::fill::is_policy(policy) && !policy.state.ended())
+                // An unreadable cursor has considered nothing.
+                .map(|policy| {
+                    super::fill::Cursor::parse(policy.cursor.as_deref())
+                        .and_then(|cursor| cursor.through)
+                }),
+            _ => None,
+        };
+        Ok(Self {
+            feeds_backfill: feeds_live_backfill(tx, &row.name)?,
+            fill_through,
+        })
+    }
+
+    /// Whether an automatic backfill policy has yet to consider `key`.
+    fn fill_pending(&self, key: &str) -> bool {
+        match self.fill_through {
+            None => false,
+            Some(None) => true,
+            // A key that is no tick is no gap.
+            Some(Some(through)) => flow_core::tick::parse_key(key).is_some_and(|at| at > through),
+        }
+    }
+}
+
 /// A kind's own request guard. Extension point: a kind that needs more
 /// than the guards every kind has adds its arm here; returning `None`
 /// keeps nothing extra.
@@ -221,7 +266,7 @@ pub(crate) fn request_keeps<T: Tx + ?Sized>(
     policy: &AutomationPolicy,
     row: &AutomationRow,
     request: &AutomationRequestRow,
-    feeds_backfill: bool,
+    readers: Readers,
     now_ms: i64,
 ) -> StoreResult<Option<Keep>> {
     if request.state == RequestState::Pending {
@@ -240,8 +285,11 @@ pub(crate) fn request_keeps<T: Tx + ?Sized>(
     if let Some(keep) = kind_keeps(row, request) {
         return Ok(Some(keep));
     }
-    if feeds_backfill {
+    if readers.feeds_backfill {
         return Ok(Some(Keep::BackfillSource));
+    }
+    if readers.fill_pending(&request.key) {
+        return Ok(Some(Keep::FillPending));
     }
     if !policy.active() {
         return Ok(Some(Keep::NoRule));
@@ -388,9 +436,13 @@ pub(crate) fn step<T: Tx + ?Sized>(
         }
         Phase::Requests => {
             let page = tx.load_requests(&name, key.as_deref(), batch)?;
-            let feeds = !page.is_empty() && feeds_live_backfill(tx, &name)?;
+            let readers = if page.is_empty() {
+                Readers::default()
+            } else {
+                Readers::of(tx, &row)?
+            };
             for request in &page {
-                if request_keeps(tx, &policy, &row, request, feeds, now_ms)?.is_none() {
+                if request_keeps(tx, &policy, &row, request, readers, now_ms)?.is_none() {
                     mutations.push(Mutation::DeleteRequest {
                         automation: name.clone(),
                         key: request.key.clone(),
@@ -504,9 +556,13 @@ impl<S: Store> Engine<S> {
         };
         let page = tx.load_requests(automation, after, limit)?;
         let mut requests = Vec::with_capacity(page.len());
-        let feeds = !page.is_empty() && feeds_live_backfill(&mut tx, automation)?;
+        let readers = if page.is_empty() {
+            Readers::default()
+        } else {
+            Readers::of(&mut tx, &row)?
+        };
         for request in &page {
-            let keep = request_keeps(&mut tx, &policy, &row, request, feeds, now_ms)?;
+            let keep = request_keeps(&mut tx, &policy, &row, request, readers, now_ms)?;
             requests.push((request.key.clone(), keep));
         }
         let next = (page.len() >= limit as usize)

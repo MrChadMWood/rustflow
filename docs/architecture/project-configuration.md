@@ -1018,7 +1018,9 @@ the history export (`local_preview/history_export.rs`).
   destination is applied (no per-evaluation export watermark yet: a later
   format change), every pending request, a request whose run or upstream run
   exists, every request of a live backfill and of the automations it reads
-  as reprocess sources, and whatever a kind rule keeps
+  as reprocess sources, a schedule's request whose tick its live automatic
+  backfill policy (`SCHEDULE.fill`, AU-10) has not yet considered
+  (`fill_pending`: a tick without a request is a gap to it), and whatever a kind rule keeps
   (`kind_keeps`, AU-05..07 extension point). An ended automation's requests,
   members and row go once its runs are gone. It never attempts a delete the
   schema guards refuse. `rflow retention explain-automation NAME` lists
@@ -1489,7 +1491,7 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC11-7 context in a task body | From the installed wheel on SQLite and PostgreSQL: `deploy submit --flow F --param` stores `{"params": …}`, shown by submit, `deploy inspect` and `runs list`; other parameters under the same run id are refused with `DEPLOY_RUN_CONFLICT` and an oversized one with `RUN_CONTEXT_TOO_LARGE`, nothing written; the task body reads the context with `run_context()`, `None` in a run without one, and `rflow run --target T F --param` does the same |
 | AU08-1 no rule | Engine conformance on every store: with no retention.automation rule the step is not due and keeps every evaluation and request, and explain names no_rule |
 | AU08-2 evaluations keep-last | Engine conformance on every store: evaluations.keep-last removes each automation's older evaluations in bounded steps, never the latest, and none while a history destination is applied |
-| AU08-3 schedule requests | Engine conformance on every store: a schedule's request stays while pending or while its run exists and goes once its run is removed; a submit of AUTOMATION:KEY for a tick at or before the cursor with no request (a coalesced or removed tick) is refused with RUN_EXPIRED, while a pending tick still dispatches |
+| AU08-3 schedule requests | Engine conformance on every store: a schedule's request stays while pending, while its run exists and while its automatic backfill policy has not considered its tick (fill_pending), and goes once its run is removed; a submit of AUTOMATION:KEY for a tick at or before the cursor with no request (a coalesced or removed tick) is refused with RUN_EXPIRED, while a pending tick still dispatches |
 | AU08-4 deduplication requests | Engine conformance on every store: a sensor's or condition's request is its deduplication record and stays for requests.keep-for after it finished, and while the upstream run it names exists |
 | AU08-5 ended automations | Engine conformance on every store: a live backfill keeps every request and those of the earlier backfills it reads as reprocess sources (backfill_source); a cancelled or retired automation loses its requests, members and finally its row once its runs are gone |
 | AU08-6 guarded records | Engine conformance on every store: the step never attempts a delete the schema's guards refuse (pending request, request with a run, a live automation's latest evaluation or members), a rehearsal writes nothing, and explain gives each request's reason |

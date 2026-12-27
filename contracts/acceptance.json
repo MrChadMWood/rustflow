@@ -7613,7 +7613,7 @@
       "family": "PROJECT",
       "source_case_id": "AU08-3",
       "title": "Schedule requests go after their runs; a spent tick is RUN_EXPIRED",
-      "expected_result": "Engine conformance on every store: a schedule's request stays while pending or while its run exists and goes once its run is removed; a submit of AUTOMATION:KEY for a tick at or before the cursor with no request (a coalesced or removed tick) is refused with RUN_EXPIRED, while a pending tick still dispatches",
+      "expected_result": "Engine conformance on every store: a schedule's request stays while pending, while its run exists and while its automatic backfill policy has not considered its tick (fill_pending), and goes once its run is removed; a submit of AUTOMATION:KEY for a tick at or before the cursor with no request (a coalesced or removed tick) is refused with RUN_EXPIRED, while a pending tick still dispatches",
       "source": {
         "path": "docs/architecture/project-configuration.md",
         "heading": "Acceptance cases",
@@ -7625,7 +7625,7 @@
       "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "The engine conformance case R32-AU08-3_a_schedule_request_goes_once_its_run_is_gone_and_its_id_stays_spent (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
+        "covers": "The engine conformance case R32-AU08-3_a_schedule_request_goes_once_its_run_is_gone_and_its_fill_policy_passed_it_and_its_id_stays_spent (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
         "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }

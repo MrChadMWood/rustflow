@@ -262,7 +262,9 @@ run (or the upstream run a sensor or condition saw) still exists, and while
 its backfill is still running. A request of a schedule or an earlier
 backfill also stays while a running backfill of the same flow compares its
 keys against it (`reprocess`), so that backfill does not rerun a tick that
-already ran. Once an automation is removed from the
+already ran, and a schedule's request stays until the schedule's automatic
+backfill policy has looked at its tick, so the policy never takes a tick
+that ran for a gap. Once an automation is removed from the
 project and its runs are gone, its requests, its members and the automation
 itself go too. With no rule nothing goes.
 
@@ -277,8 +279,8 @@ rflow retention explain-automation nightly --profile team.json
 ```
 
 Each request is listed as `kept`, with a reason (`pending`, `run_exists`,
-`upstream_exists`, `live_backfill`, `backfill_source`, `keep_for`,
-`no_rule`), or `due`.
+`upstream_exists`, `live_backfill`, `backfill_source`, `fill_pending`,
+`keep_for`, `no_rule`), or `due`.
 
 ## Clean up a local deployment
 
