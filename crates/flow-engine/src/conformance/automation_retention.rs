@@ -2,8 +2,8 @@
 //! without a rule; `evaluations.keep-last` keeps a live automation's latest
 //! evaluation; a schedule's request goes once its run is gone and its id
 //! stays spent from the cursor (`RUN_EXPIRED` without a tombstone); a
-//! sensor's or condition's request stays until `requests.keep-for` and
-//! while its upstream run exists; a live backfill keeps its requests and
+//! sensor's, condition's or recovery evaluator's request stays until
+//! `requests.keep-for` and while the upstream or held run it names exists; a live backfill keeps its requests and
 //! those of the backfills it reads as reprocess sources, and an ended
 //! automation goes with its members; and with every guarded record
 //! present the step never attempts a delete the schema forbids (every
@@ -396,11 +396,22 @@ fn dedup_requests<B: Backend>(h: &mut Harness<B>) {
     let mut upstream_request = skipped("load", "extract-1", now);
     upstream_request.payload_digest = blob_digest(condition_context.as_bytes());
     upstream_request.context = condition_context;
+    // A recovery evaluator's request is its record that it judged the hold
+    // of the run it names.
+    let hold = crate::automation::recovery::hold_key("extract-1", "a", 1);
+    let recovery_context = json!({"automation": "heal", "key": hold, "kind": "recovery",
+        "hold": {"run": "extract-1", "task": "a", "epoch": 1}})
+    .to_string();
+    let mut hold_request = skipped("heal", &hold, now);
+    hold_request.payload_digest = blob_digest(recovery_context.as_bytes());
+    hold_request.context = recovery_context;
     write(
         &mut store,
         vec![
             Mutation::InsertAutomation(automation("files", AutomationKind::Sensor)),
             Mutation::InsertAutomation(automation("load", AutomationKind::Condition)),
+            Mutation::InsertAutomation(automation("heal", AutomationKind::Recovery)),
+            Mutation::InsertRequest(hold_request),
             Mutation::InsertRequest(skipped("files", "a.csv", now)),
             Mutation::InsertRequest(upstream_request),
             Mutation::InsertRequest(skipped("load", "old", now)),
@@ -431,6 +442,10 @@ fn dedup_requests<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(
         reasons(&mut e, "load"),
         [("extract-1".into(), Some(Keep::UpstreamExists))]
+    );
+    assert_eq!(
+        reasons(&mut e, "heal"),
+        [(hold, Some(Keep::UpstreamExists))]
     );
     assert!(exists(&mut store, "files"), "a live sensor stays");
 }

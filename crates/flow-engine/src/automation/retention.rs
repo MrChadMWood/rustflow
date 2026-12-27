@@ -29,7 +29,7 @@
 //! whose run still exists (also while the run is `expiring`), a request
 //! whose context names an upstream run that still exists (a run condition's
 //! key: removing it while the upstream run exists would request the work
-//! again), and, while a history destination is declared, every evaluation
+//! again; likewise a recovery evaluator's held run), and, while a history destination is declared, every evaluation
 //! (the `automation_evaluations` history dataset has no per-row export
 //! record in this store format, so none is removed unexported). The
 //! schema's delete guards refuse the same removals on every backend; the
@@ -155,10 +155,16 @@ fn run_exists<T: Tx + ?Sized>(tx: &mut T, run: &str) -> StoreResult<bool> {
     }
 }
 
-/// The upstream run a request's context names (a run condition), if any.
+/// The other run a request's context names, if any: a run condition's
+/// upstream run, or the held run a recovery evaluator judged (its request
+/// is the record that the hold was evaluated; removing it while the run
+/// exists would evaluate the hold again).
 fn upstream(context: &str) -> Option<String> {
     let parsed: Json = serde_json::from_str(context).ok()?;
-    parsed["upstream"]["run"].as_str().map(str::to_owned)
+    parsed["upstream"]["run"]
+        .as_str()
+        .or_else(|| parsed["hold"]["run"].as_str())
+        .map(str::to_owned)
 }
 
 /// Whether a live (not ended) backfill reads `automation`'s requests as a

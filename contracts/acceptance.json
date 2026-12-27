@@ -7635,7 +7635,7 @@
       "family": "PROJECT",
       "source_case_id": "AU08-4",
       "title": "Sensor and condition requests keep their keys for keep-for",
-      "expected_result": "Engine conformance on every store: a sensor's or condition's request is its deduplication record and stays for requests.keep-for after it finished, and while the upstream run it names exists",
+      "expected_result": "Engine conformance on every store: a sensor's, condition's or recovery evaluator's request is its deduplication record and stays for requests.keep-for after it finished, and while the upstream or held run it names exists",
       "source": {
         "path": "docs/architecture/project-configuration.md",
         "heading": "Acceptance cases",

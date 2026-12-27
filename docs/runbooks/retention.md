@@ -240,7 +240,8 @@ fails with `artifact_store` and its retry policy decides.
 
 ## Let old automation records go
 
-Every evaluation of a schedule, sensor, condition or backfill and every
+Every evaluation of a schedule, sensor, condition, backfill or recovery
+evaluator and every
 request it made stays in the deployment until a rule lets it go:
 
 ```yaml title="rflow_project.yml"
@@ -258,7 +259,8 @@ evaluations; the latest one always stays. While a history destination is
 applied no evaluation is removed, so the history export holds every one.
 `requests.keep-for` lets a request go once it is older than that **and**
 its run was removed. A request always stays while it is pending, while its
-run (or the upstream run a sensor or condition saw) still exists, and while
+run (or the upstream run a condition saw, or the held run a recovery
+evaluator judged) still exists, and while
 its backfill is still running. A request of a schedule or an earlier
 backfill also stays while a running backfill of the same flow compares its
 keys against it (`reprocess`), so that backfill does not rerun a tick that
