@@ -102,9 +102,8 @@ class Parsing(unittest.TestCase):
             self.load("schedules:\n  9am:\n    flow: orders\n    every: 1h\n")
         with self.assertRaisesRegex(_project.ProjectError, "on-missing"):
             self.load("schedules:\n  on-missing: ignore\n")
-        # Conditions are triggers, not schedules.
-        with self.assertRaisesRegex(_project.ProjectError, "triggers"):
-            self.load("triggers: {}\n")
+        # Conditions are triggers (`triggers:`), not schedules.
+        self.assertEqual(self.load("triggers: {}\n")["settings"]["triggers"], {})
 
     def test_the_frame_carries_timezone_data_and_a_five_year_horizon(self):
         document = self.load("schedules:\n  nightly:\n    flow: orders\n    cron: '0 2 * * *'\n"

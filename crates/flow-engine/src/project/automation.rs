@@ -1,5 +1,12 @@
 //! Automations as project resources (PC-11, AU-04): `schedules:` entries
+//! and `triggers:` entries (automations of kind `condition`, AU-06)
 //! planned and applied beside flows.
+//!
+//! A trigger takes the same actions and operational columns as a schedule
+//! below, without a calendar: its `when` is checked at plan time
+//! ([`crate::automation::condition::check`]), its cursor starts at the
+//! apply's database time, and a trigger removed from the project is always
+//! retired (`schedules.on-missing` does not govern it).
 //!
 //! A schedule's definition is stored as the automation row's `document`: its
 //! effective values (path, value, origin, source), as a flow's or a
@@ -26,6 +33,7 @@
 //! `(cursor, now]` are due. "now" is the apply transaction's database time.
 
 use super::*;
+use crate::automation::condition;
 use flow_model::Limits;
 use flow_model::calendar::PinnedCalendar;
 
@@ -41,7 +49,7 @@ pub const AUTOMATION_PROTECTED: &str = "AUTOMATION_PROTECTED";
 pub const AUTOMATION_CONFLICT: &str = "AUTOMATION_CONFLICT";
 
 /// The kinds a project declares. Backfills are operator commands.
-const PROJECT_KINDS: &[AutomationKind] = &[AutomationKind::Schedule];
+const PROJECT_KINDS: &[AutomationKind] = &[AutomationKind::Schedule, AutomationKind::Condition];
 
 /// Most bytes of one zone's TZif data.
 const TZIF_LIMITS: Limits = Limits {
@@ -73,8 +81,9 @@ pub struct DesiredAutomation {
     pub kind: AutomationKind,
     pub name: String,
     pub flow: String,
-    /// Effective values; the plan adds `calendar`.
+    /// Effective values; the plan adds a schedule's `calendar`.
     pub values: Vec<Value>,
+    /// A schedule's timezone; ignored for a condition (`triggers:`).
     pub calendar: CalendarSource,
 }
 
@@ -203,6 +212,41 @@ pub(super) fn of_flow<T: Tx>(tx: &mut T, rows: &[AutomationRow], flow: &str) -> 
     Ok(Json::Array(out))
 }
 
+/// The derived `calendar` value of a schedule: pinned from the planning
+/// host's zone data, or the stored pin when the host has none for the same
+/// zone and horizon.
+fn schedule_calendar(
+    automation: &DesiredAutomation,
+    stored: Option<&(String, Vec<Value>, i64)>,
+) -> Result<Value> {
+    let (calendar, source) = match pin_calendar(&automation.calendar)? {
+        Some(pinned) => pinned,
+        // The host has no data for the zone: keep the stored pin when it
+        // is the same zone over the same horizon.
+        None => stored
+            .and_then(|(_, values, _)| values.iter().find(|value| value.path == "calendar"))
+            .filter(|stored| {
+                stored.value["zone"] == json!(automation.calendar.zone)
+                    && stored.value["start_utc"] == json!(automation.calendar.start_utc)
+                    && stored.value["end_utc"] == json!(automation.calendar.end_utc)
+            })
+            .map(|stored| (stored.value.clone(), stored.source.clone()))
+            .ok_or_else(|| {
+                timezone_refusal(
+                    &automation.calendar.zone,
+                    "the planning host has no data for it (no TZif file under \
+                     zoneinfo.TZPATH and no tzdata package)",
+                )
+            })?,
+    };
+    Ok(Value {
+        path: "calendar".to_owned(),
+        value: calendar,
+        origin: "derived".to_owned(),
+        source,
+    })
+}
+
 /// Plan the desired automations against the stored rows.
 pub(super) fn plan<T: Tx>(
     tx: &mut T,
@@ -244,35 +288,26 @@ pub(super) fn plan<T: Tx>(
                 Ok::<_, Error>((row.digest.clone(), values, row.changed_generation))
             })
             .transpose()?;
-        let (calendar, source) = match pin_calendar(&automation.calendar)? {
-            Some(pinned) => pinned,
-            // The host has no data for the zone: keep the stored pin when it
-            // is the same zone over the same horizon.
-            None => stored
-                .as_ref()
-                .and_then(|(_, values, _)| values.iter().find(|value| value.path == "calendar"))
-                .filter(|stored| {
-                    stored.value["zone"] == json!(automation.calendar.zone)
-                        && stored.value["start_utc"] == json!(automation.calendar.start_utc)
-                        && stored.value["end_utc"] == json!(automation.calendar.end_utc)
-                })
-                .map(|stored| (stored.value.clone(), stored.source.clone()))
-                .ok_or_else(|| {
-                    timezone_refusal(
-                        &automation.calendar.zone,
-                        "the planning host has no data for it (no TZif file under \
-                         zoneinfo.TZPATH and no tzdata package)",
-                    )
-                })?,
-        };
         let mut values = automation.values.clone();
         values.retain(|value| value.path != "calendar");
-        values.push(Value {
-            path: "calendar".to_owned(),
-            value: calendar,
-            origin: "derived".to_owned(),
-            source,
-        });
+        if automation.kind == AutomationKind::Condition {
+            // A trigger (AU-06): its `when` is checked here; it has no
+            // calendar.
+            let checked = value(&values, "when")
+                .ok_or_else(|| condition::Refused {
+                    code: condition::CONDITION_INVALID,
+                    message: "it has no when".to_owned(),
+                })
+                .and_then(|when| condition::check(when, &automation.flow));
+            if let Err(refused) = checked {
+                return Err(refusal(
+                    refused.code,
+                    format!("trigger {}: {}", automation.name, refused.message),
+                ));
+            }
+        } else {
+            values.push(schedule_calendar(automation, stored.as_ref())?);
+        }
         let values = sorted(values, &format!("{kind} {}", automation.name))?;
         if value(&values, "flow") != Some(&json!(automation.flow)) {
             return Err(refusal(
@@ -336,7 +371,13 @@ pub(super) fn plan<T: Tx>(
             continue;
         }
         let kind = row.kind.as_str();
-        match desired.automation_on_missing {
+        // `schedules.on-missing` governs schedules; a trigger removed from
+        // the project is always retired (`protect: true` refuses that).
+        let on_missing = match row.kind {
+            AutomationKind::Condition => OnMissing::Retire,
+            _ => desired.automation_on_missing,
+        };
+        match on_missing {
             OnMissing::Ignore => {}
             OnMissing::Warn => warnings.push(json!({
                 "code": "AUTOMATION_MISSING",

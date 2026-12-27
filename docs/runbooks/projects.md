@@ -265,6 +265,43 @@ A run of a file, `rflow run tasks.py`, names no target and does not read the
 project file. `rflow worker` and `rflow deploy submit` take a backend profile,
 not a target, and read only what the deployment applied.
 
+## Start a flow after another
+
+Declare a trigger in the project file. This one runs `load` once after
+each successful run of `extract`:
+
+```yaml
+triggers:
+  after-extract:
+    flow: load
+    when: {run: extract, is: succeeded}
+```
+
+Plan and apply it like a flow; the plan shows `create condition
+after-extract`. Workers evaluate it (every 30 s by default, `every:`
+changes that), including the one `rflow run --target prod extract` starts,
+so that job also starts and runs `load` as run `after-extract:RUN`, where
+`RUN` is the run of `extract`. A failed run of `extract` starts nothing,
+and a run is never started twice for one upstream run, even when a worker
+dies. The task bodies of `load` read why they run with
+`rflow.local.run_context()`.
+
+```sh
+rflow triggers list --target prod
+rflow triggers show --target prod after-extract
+rflow triggers pause --target prod after-extract
+rflow triggers resume --target prod after-extract --catch-up none
+```
+
+`show` lists the requests and the stored explanation: each part of the
+condition with `true`, `false` or `unknown` and the reason. On resume,
+`--catch-up latest` (the default) starts one run for the newest upstream
+run finished while paused, `all` one for each, `none` none. Conditions on
+assets (`{asset: KEY, is: updated}` or `missing`) and `all`, `any` and
+`not` are in [the project-file reference](../formats/project-file.md#triggers);
+partitioned assets are not supported yet. Removing the trigger from the
+project retires it.
+
 ## Retire a flow
 
 Delete the flow's file, then plan with `--prune`:

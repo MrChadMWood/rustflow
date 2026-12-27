@@ -468,11 +468,19 @@ impl<T: Tx> Tx for ControlledTx<T> {
         flow: &str,
         automation: &str,
         created_from_ms: i64,
+        outcomes: &[RunOutcome],
         after: Option<&str>,
         limit: u32,
     ) -> StoreResult<Vec<FinishedRun>> {
         self.inner
-            .load_finished_runs(flow, automation, created_from_ms, after, limit)
+            .load_finished_runs(flow, automation, created_from_ms, outcomes, after, limit)
+    }
+
+    fn load_latest_materialization(
+        &mut self,
+        asset: &str,
+    ) -> StoreResult<Option<MaterializationRow>> {
+        self.inner.load_latest_materialization(asset)
     }
 
     fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {

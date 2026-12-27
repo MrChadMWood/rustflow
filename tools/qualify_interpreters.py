@@ -164,6 +164,7 @@ LATEST_JOURNEYS = {
         "engine_observed_schema", "postgres-engine_observed_schema",
     ),
     "run context": ("engine_run_context", "postgres-engine_run_context"),
+    "triggers over runs and assets": ("engine_conditions", "postgres-engine_conditions"),
     "project file and effective configuration": ("project_show",),
     "project plan and apply": ("project_apply", "postgres-project_apply"),
     "project prune, adoption and drift": ("project_prune", "postgres-project_prune"),

@@ -4,7 +4,7 @@
 
 Initialize, inspect or submit runs to a shared deployment.
 
-This page also covers `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`, `rflow domains`, `rflow maintenance`, `rflow retention` and `rflow schedules`, which print the same help.
+This page also covers `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`, `rflow domains`, `rflow maintenance`, `rflow retention`, `rflow schedules` and `rflow triggers`, which print the same help.
 
 ```text
 usage:
@@ -53,6 +53,13 @@ usage:
                       [--after NAME] [--limit N]
   rflow schedules show NAME (--backend NAME | --profile FILE | --target T)
                       [--after KEY] [--limit N]
+  rflow triggers list (--backend NAME | --profile FILE | --target T)
+                     [--after NAME] [--limit N]
+  rflow triggers show NAME (--backend NAME | --profile FILE | --target T)
+                     [--after KEY] [--limit N]
+  rflow triggers pause NAME (--backend NAME | --profile FILE | --target T)
+  rflow triggers resume NAME [--catch-up latest|all|none]
+                       (--backend NAME | --profile FILE | --target T)
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -118,6 +125,19 @@ commands:
                         result (JSON)
   schedules show        one schedule: its pinned definition, a page of its
                         requests by tick key and its latest evaluations
+  triggers list         list the triggers an applied project declared
+                        (`triggers:`, conditions): state, target flow,
+                        cursor, next due time and last result (JSON)
+  triggers show         one trigger: its definition, a page of its requests
+                        (keyed by the upstream run, or by the evidence
+                        digest) and its latest evaluations, each with its cut
+                        and its explanation tree (true, false or unknown and
+                        why per node)
+  triggers pause        stop evaluating a trigger until it is resumed
+  triggers resume       evaluate it again at once; --catch-up says what of
+                        the pause counts: latest (default: only the newest
+                        upstream run finished meanwhile, and asset updates
+                        once), all, or none
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)

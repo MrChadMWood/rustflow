@@ -5,8 +5,8 @@
 //!   automations, each in its own short transaction under its row lock: a
 //!   second evaluator waits for the lock, finds the cursor advanced and
 //!   writes nothing. One `match` on the kind is the only shared line;
-//!   each kind has its module (`schedule` now; `sensor`, `condition` and
-//!   `backfill` beside it).
+//!   each kind has its module (`schedule` and `condition` now; `sensor`
+//!   and `backfill` beside them).
 //! - [`Engine::dispatch_requests`] submits up to `limit` pending requests
 //!   as runs `AUTOMATION:KEY` of their flow and marks them `dispatched`.
 //!   The derived run id makes a repeated or concurrent dispatch a replay.
@@ -16,6 +16,7 @@
 //! See "Automation" in this crate's `ARCHITECTURE.md`.
 
 pub mod admit;
+pub mod condition;
 pub mod schedule;
 
 use crate::*;
@@ -63,7 +64,7 @@ impl AutomationWork {
 
 /// Kinds the evaluator implements.
 fn evaluated(kind: AutomationKind) -> bool {
-    matches!(kind, AutomationKind::Schedule)
+    matches!(kind, AutomationKind::Schedule | AutomationKind::Condition)
 }
 
 /// How far ahead the probe looks past automations of kinds not evaluated.
@@ -164,10 +165,10 @@ impl<S: Store> Engine<S> {
         }
         let step = match row.kind {
             AutomationKind::Schedule => schedule::evaluate(&mut tx, &row, now_ms, items)?,
-            AutomationKind::Sensor
-            | AutomationKind::Condition
-            | AutomationKind::Backfill
-            | AutomationKind::Recovery => return Ok(None),
+            AutomationKind::Condition => condition::evaluate(&mut tx, &row, now_ms, items)?,
+            AutomationKind::Sensor | AutomationKind::Backfill | AutomationKind::Recovery => {
+                return Ok(None);
+            }
         };
         tx.apply(step.mutations)?;
         committed(tx)?;

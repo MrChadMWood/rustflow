@@ -393,7 +393,7 @@ Rules:
 - `catchup` is `latest`, `all` or `none`, or a mapping
   `{mode, order, on-failure, batch}`. `order` and `batch` need mode `all`;
   `on-failure` needs order `sequential`.
-- Conditions, backfills and recovery are not schedule fields; an unknown
+- Conditions (`triggers:`, below), backfills and recovery are not schedule fields; an unknown
   field is refused with its file and line.
 
 The plan compiles each timezone into a table of UTC offsets and shows it as
@@ -421,6 +421,80 @@ plan is made with `--take-ownership` (`adopt`); its position is kept.
 read the applied schedules: state, position, next due time, recent requests
 and evaluations. An unapplied change to a schedule makes `rflow run --target
 T` refuse with `PROJECT_NOT_APPLIED`, as for flows.
+
+## Triggers
+
+`triggers.NAME` declares a trigger: a durable automation that starts runs
+of one flow when a condition over stored evidence becomes true. The name
+follows the schedule rule (a letter, then at most 62 letters, digits, `_`
+or `-`) and is unique among the deployment's automations.
+
+| Field | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `flow` | name | `null` | the flow the trigger starts; required |
+| `when` | condition mapping | `null` | the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: missing}` or `{asset: KEY, is: updated}`, or `all`, `any` and `not` of them; required |
+| `every` | an interval such as `30s` (at least `1s`) | `"30s"` | how often the condition is evaluated (at least `1s`); a throttle, not a latency promise |
+| `max-backlog` | positive integer | `16` | most requests of the trigger outstanding at once; it waits beyond it |
+| `paused` | true or false | `null` | `true` pauses and `false` resumes; unset, pausing is the operator's |
+| `protect` | true or false | `false` | a plan that would retire the trigger fails |
+
+
+```yaml
+triggers:
+  after-extract:
+    flow: load
+    when: {run: extract, is: succeeded}
+  refresh-report:
+    flow: report
+    when:
+      all:
+        - {asset: "sales:orders", is: updated}
+        - not: {asset: "sales:fx", is: missing}
+    every: 1m
+```
+
+The condition:
+
+- `{run: FLOW, is: succeeded}` (or `failed`, or `finished`, which is any
+  of succeeded, failed and cancelled) is true for each finished run of
+  `FLOW` created after the trigger was applied. The trigger starts one run
+  for each such upstream run, whose run id is `NAME:` and the upstream run
+  id (a digest when that id is longer than 64 bytes). At most one run
+  predicate, at the top or directly under a top `all`; the other parts of
+  that `all` gate each upstream run, which waits, oldest first, while they
+  are false.
+- `{asset: KEY, is: missing}` is true while the asset has no
+  materialization; `{asset: KEY, is: updated}` while it has one newer than
+  the one the trigger last acted on (at first, one accepted after the
+  trigger was applied). An update written by the trigger's own run is
+  never a reason to run again.
+- `all`, `any` and `not` combine at most 32 nodes, 8 deep. A part is
+  `unknown` when the engine cannot judge it (the run predicate's flow is not
+  registered, or the asset is materialized by partition); `unknown` never
+  starts a run.
+- Without a run predicate, a true condition starts one run per distinct
+  set of evidence, and none while a run the trigger started is still
+  outstanding.
+- Partitions (`partition`, `partitions`, `mapping`, `slice`, `slices`) are
+  not supported yet and are refused with `CONDITION_PARTITIONED`; another
+  malformed condition, or a run predicate on the trigger's own flow, with
+  `CONDITION_INVALID`, both with the file and line.
+
+Triggers are planned and applied with the project like schedules
+(`create`, `update`, `reactivate`, `adopt`, ownership and `protect` as
+above). Removing a trigger always retires it: `schedules.on-missing` does
+not apply to triggers. Each evaluation that changes the outcome or its
+explanation is stored with the value and reason of every part (for
+example `no_finished_run`, `no_materialization`, `not_updated`,
+`flow_not_registered`, `partitioned`); polling an unchanged state stores
+nothing.
+
+`rflow triggers list --target T`, `rflow triggers show --target T NAME`,
+`rflow triggers pause --target T NAME` and `rflow triggers resume --target
+T NAME [--catch-up latest|all|none]` read and steer the applied triggers.
+On resume, `latest` (default) considers only the newest upstream run
+finished while paused, `all` every one, and `none` none, and `none` also
+treats every asset as seen.
 
 ## Task values
 

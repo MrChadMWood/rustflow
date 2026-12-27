@@ -117,9 +117,13 @@ pub fn desired(raw: &[u8], mut lower: impl FnMut(&[u8]) -> Result<PlanSpec>) -> 
         .flatten()
     {
         let kind = text(automation, "kind")?;
-        let calendar = automation
-            .get("calendar")
-            .ok_or_else(|| invalid("an automation has no calendar"))?;
+        // A trigger (kind `condition`) has no calendar: it reads as UTC,
+        // which its plan ignores.
+        let utc = json!({"zone": "UTC", "start_utc": 0, "end_utc": 1});
+        let calendar = match automation.get("calendar") {
+            None if kind == "condition" => &utc,
+            found => found.ok_or_else(|| invalid("an automation has no calendar"))?,
+        };
         let seconds = |key: &str| {
             calendar
                 .get(key)
@@ -217,7 +221,8 @@ pub fn status_json(status: &ProjectStatus, deployment: Json) -> Json {
     })
 }
 
-/// One automation row for `rflow schedules list|show`: its definition
+/// One automation row for `rflow schedules list|show` and `rflow triggers
+/// list|show`: its definition
 /// values and operational state.
 pub fn automation_json(row: &flow_store_api::AutomationRow) -> Json {
     json!({
@@ -246,7 +251,12 @@ pub fn automation_view_json(view: &flow_engine::project::AutomationView) -> Json
     json!({
         "version": 1,
         "now_ms": view.now_ms,
-        "schedule": automation_json(&view.row),
+        // `rflow triggers show` names its row `trigger`.
+        (if view.row.kind == flow_store_api::AutomationKind::Condition {
+            "trigger"
+        } else {
+            "schedule"
+        }): automation_json(&view.row),
         "open_requests": view.open_requests,
         "requests": view.requests.iter().map(|request| json!({
             "key": request.key,
@@ -269,6 +279,7 @@ pub fn automation_view_json(view: &flow_engine::project::AutomationView) -> Json
             "revision_before": evaluation.revision_before,
             "revision_after": evaluation.revision_after,
             "requests": evaluation.requests,
+            "cut": evaluation.cut.as_deref().and_then(|cut| serde_json::from_str::<Json>(cut).ok()),
             "explanation": serde_json::from_str::<Json>(&evaluation.explanation).unwrap_or(Json::Null),
         })).collect::<Vec<_>>(),
     })

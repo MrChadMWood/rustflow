@@ -1608,6 +1608,7 @@ impl Tx for MemoryTx<'_> {
         flow: &str,
         automation: &str,
         created_from_ms: i64,
+        outcomes: &[RunOutcome],
         after: Option<&str>,
         limit: u32,
     ) -> StoreResult<Vec<FinishedRun>> {
@@ -1624,7 +1625,7 @@ impl Tx for MemoryTx<'_> {
                 && !state.tombstones.contains_key(&row.run)
                 && !state
                     .requests
-                    .contains_key(&(automation.to_owned(), row.run.clone()));
+                    .contains_key(&(automation.to_owned(), crate::automation::run_key(&row.run)));
             if !eligible {
                 continue;
             }
@@ -1638,6 +1639,7 @@ impl Tx for MemoryTx<'_> {
             }
             let states: Vec<_> = states.into_iter().collect();
             let Some(outcome) = RunOutcome::of(true, row.cancel_requested_at_ms.is_some(), &states)
+                .filter(|outcome| outcomes.contains(outcome))
             else {
                 continue;
             };
@@ -1655,6 +1657,26 @@ impl Tx for MemoryTx<'_> {
             });
         }
         Ok(out)
+    }
+
+    fn load_latest_materialization(
+        &mut self,
+        asset: &str,
+    ) -> StoreResult<Option<MaterializationRow>> {
+        let order = |m: &MaterializationRow| {
+            (
+                m.accepted_at_ms,
+                m.commit.clone(),
+                m.partition.clone().unwrap_or_default(),
+            )
+        };
+        Ok(self
+            .state
+            .materializations
+            .values()
+            .filter(|m| m.asset == asset)
+            .max_by_key(|m| order(m))
+            .cloned())
     }
 
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {

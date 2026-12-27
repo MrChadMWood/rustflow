@@ -1060,17 +1060,27 @@ pub trait Tx {
 
     /// Up to `limit` finished runs (sealed, every invocation terminal) of
     /// registered flow `flow` without a tombstone, created at or after
-    /// `created_from_ms`, with key greater than `after`, that no request of
-    /// `automation` has as its key; ascending by run. The anti-join of a run
-    /// condition: no watermark over a serial. Locks nothing.
+    /// `created_from_ms`, with key greater than `after`, whose outcome is one
+    /// of `outcomes`, that no request of `automation` has as its key
+    /// [`crate::automation::run_key`]; ascending by run. The anti-join of a
+    /// run condition: no watermark over a serial. Locks nothing.
     fn load_finished_runs(
         &mut self,
         flow: &str,
         automation: &str,
         created_from_ms: i64,
+        outcomes: &[RunOutcome],
         after: Option<&str>,
         limit: u32,
     ) -> StoreResult<Vec<FinishedRun>>;
+
+    /// The newest materialization of `asset`, of any partition, by
+    /// `(accepted_at_ms, commit, partition)`, or `None` when it has none.
+    /// Rows are immutable; takes no lock.
+    fn load_latest_materialization(
+        &mut self,
+        asset: &str,
+    ) -> StoreResult<Option<MaterializationRow>>;
 
     /// Applies in order. Any failure poisons the transaction: drop it.
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()>;

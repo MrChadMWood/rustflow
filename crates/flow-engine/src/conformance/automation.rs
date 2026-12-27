@@ -749,18 +749,72 @@ fn anti_join<B: Backend>(h: &mut Harness<B>) {
         assert_eq!(found(tx, i64::MIN, None, 1)?.len(), 1);
         // Only runs created from the given time.
         assert_eq!(found(tx, r4_created, None, 10)?, []);
-        let one = tx.load_finished_runs(flow, "after-orders", i64::MIN, None, 1)?;
+        let one = tx.load_finished_runs(flow, "after-orders", i64::MIN, ALL, None, 1)?;
         assert!(one[0].finished_at_ms >= one[0].run.created_at_ms);
         assert_eq!(one[0].run.flow.as_deref(), Some(flow));
         // Another automation has requested nothing.
         assert_eq!(
-            tx.load_finished_runs(flow, "nobody", i64::MIN, None, 10)?
+            tx.load_finished_runs(flow, "nobody", i64::MIN, ALL, None, 10)?
                 .len(),
             3
         );
+        // Only runs of the given outcomes; none asks for nothing.
+        let failed = tx.load_finished_runs(
+            flow,
+            "after-orders",
+            i64::MIN,
+            &[RunOutcome::Failed],
+            None,
+            10,
+        )?;
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].run.run, "r2");
+        assert!(
+            tx.load_finished_runs(flow, "after-orders", i64::MIN, &[], None, 10)?
+                .is_empty()
+        );
         Ok(())
     });
+    // The longest run id (128 bytes) is keyed by its digest, which fits a
+    // request key; a request under that digest hides the run.
+    let long = "z".repeat(128);
+    e.submit_flow(flow, &request(&long)).unwrap();
+    // Finish it (and r5). A commit id is a key too: name the commits
+    // shorter than the run.
+    let mut n = 0;
+    while let Some(next) = e.claim(&worker, &Selector::default(), LEASE).unwrap() {
+        n += 1;
+        e.complete(&succeed(&next, &format!("long-{n}"))).unwrap();
+        drain(&mut e);
+    }
+    let key = flow_store_api::automation::run_key(&long);
+    assert_eq!(key.len(), 64);
+    assert_ne!(key, long[..64]);
+    let short = "s".repeat(64);
+    assert_eq!(flow_store_api::automation::run_key(&short), short);
+    let mut store = h.connect();
+    let long_found = |store: &mut B::Store| {
+        let mut tx = store.begin(Intent::Read).unwrap();
+        tx.load_finished_runs(flow, "after-orders", i64::MIN, ALL, Some("y"), 10)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.run.run)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(long_found(&mut store), std::slice::from_ref(&long));
+    write(
+        &mut store,
+        vec![Mutation::InsertRequest(pending("after-orders", &key))],
+    )
+    .unwrap();
+    assert!(long_found(&mut store).is_empty());
 }
+
+const ALL: &[RunOutcome] = &[
+    RunOutcome::Succeeded,
+    RunOutcome::Failed,
+    RunOutcome::Cancelled,
+];
 
 fn found<T: Tx + ?Sized>(
     tx: &mut T,
@@ -769,7 +823,7 @@ fn found<T: Tx + ?Sized>(
     limit: u32,
 ) -> StoreResult<Vec<(String, RunOutcome)>> {
     Ok(tx
-        .load_finished_runs(super::runs::FLOW, "after-orders", from, after, limit)?
+        .load_finished_runs(super::runs::FLOW, "after-orders", from, ALL, after, limit)?
         .into_iter()
         .map(|f| (f.run.run, f.outcome))
         .collect())
