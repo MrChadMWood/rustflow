@@ -284,30 +284,48 @@ fn two_workers<D: Deployment>(h: &Harness<D>) {
     let mut tasks: Vec<TaskSpec> = (0..40).map(|n| task(&format!("t{n:03}"))).collect();
     tasks.push(after("join", &["t000", "t013", "t039"]));
     tasks.push(after("last", &["join"]));
-    let run = submit(&mut h.engine(), &plan(tasks), "shared");
+    let mut engine = h.engine();
+    // Time stands still: the first bodies wait for the second worker, and
+    // a loaded host can keep it (or a stalled writer it waits behind) from
+    // its first claim for longer than a lease. No lease of either worker
+    // ends, and none needs renewing, however long that takes.
+    h.controls.freeze_clock(engine.now_ms().unwrap());
+    let lease_clock = LeaseClock::manual();
+    let run = submit(&mut engine, &plan(tasks), "shared");
     let ledger = Ledger::default();
     let seen = ledger.clone();
+    let exited = Arc::new(AtomicBool::new(false));
+    let gone = exited.clone();
     // The first bodies wait until both workers have one: a store with a
-    // single writer does not promise the second worker an early turn.
+    // single writer does not promise the second worker an early turn. A
+    // worker that returned (or failed) ends the wait, and the assertions
+    // below report it.
     let programs = program(move |attempt, _| {
         seen.note(attempt);
-        let until = Instant::now() + Duration::from_secs(30);
-        while seen.workers() < 2 {
-            if Instant::now() > until {
-                return Outcome::failed(class::TASK);
-            }
+        while seen.workers() < 2 && !gone.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(2));
         }
         thread::sleep(Duration::from_millis(5));
         Outcome::value(b"1".to_vec())
     });
+    struct Exited(Arc<AtomicBool>);
+    impl Drop for Exited {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
     let barrier = Barrier::new(2);
-    let reports = thread::scope(|scope| {
-        let work = || {
-            let mut engine = h.engine();
-            barrier.wait();
-            execute(&mut engine, &programs, &run.run, &options(2)).unwrap()
+    let work = || {
+        let _exited = Exited(exited.clone());
+        let mut engine = h.engine();
+        let options = ExecOptions {
+            lease_clock: lease_clock.clone(),
+            ..options(2)
         };
+        barrier.wait();
+        execute(&mut engine, &programs, &run.run, &options).unwrap()
+    };
+    let reports = thread::scope(|scope| {
         let (a, b) = (scope.spawn(work), scope.spawn(work));
         [a.join().unwrap(), b.join().unwrap()]
     });

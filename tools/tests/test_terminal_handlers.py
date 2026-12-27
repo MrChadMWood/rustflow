@@ -20,6 +20,12 @@ from store_fixtures import database
 from wall_clock_profile import is_wall_clock_incidental, raise_wall_clock_limits, wall_clock_incidental
 
 
+# No case here is about elapsed time: each proves handler eligibility, reports
+# and fencing. Under host load the candidate's 1024 ms reader lifetime and
+# 3 s task deadline were spent before those oracles were reached (a false
+# ARTIFACT_DEADLINE or TASK_DEADLINE), so every case binds the raised
+# wall-clock lifetimes of wall_clock_profile.py. Subclasses inherit the mark.
+@wall_clock_incidental
 class TerminalHandlers(files.FileWorkflow):
     setUpClass = classmethod(collection.CollectionData.setUpClass.__func__)
 

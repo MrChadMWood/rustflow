@@ -2,8 +2,9 @@
 //! unconfigured managed-object graph.
 
 use super::*;
+use crate::native_task::test_clock::StoreClock;
 use flow_model::preview_submission::{TerminalRule, TerminalRules};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 fn two_codecs() -> ObjectPlan {
     let codec = |module: &str| ObjectCodec {
@@ -24,13 +25,6 @@ fn control_only(name: &str, plan: &ObjectPlan) -> Invocation {
     let mut join = task(name, plan);
     join.inputs = local_preview::input_bindings_digest(&BTreeMap::new()).unwrap();
     join
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64
 }
 
 fn accept_object(
@@ -203,6 +197,9 @@ fn object_cutoff_bounds_admission_lease_and_managed_acceptance() {
     let scratch = Scratch::new("object-cutoff");
     let path = scratch.path().join("tasks.db");
     let mut store = SqliteTaskStore::initialize(&path, local_preview::NAMESPACE).unwrap();
+    // The cutoff passes only where the clock is moved to it, never because
+    // a loaded host ran the steps before it slowly.
+    let clock = StoreClock::freeze(&store);
     let cas = LocalArtifacts::initialize(scratch.path(), local_preview::NAMESPACE).unwrap();
     let objects = two_codecs();
     let producer = task("producer", &objects);
@@ -216,7 +213,7 @@ fn object_cutoff_bounds_admission_lease_and_managed_acceptance() {
         submission(&producer, &[]),
         submission(&consumer, &parents),
     ];
-    let start = now_ms();
+    let start = clock.now();
     let cutoff = start + 1_500;
     let deadlines = BTreeMap::from([
         ("expired".into(), 1),
@@ -273,15 +270,14 @@ fn object_cutoff_bounds_admission_lease_and_managed_acceptance() {
 
     // Staged bytes reaching acceptance after the cutoff are refused as
     // stale: no receipt, no retry, and the dispatched attempt stays held.
-    while now_ms() <= cutoff {
-        thread::sleep(Duration::from_millis(50));
-    }
+    clock.advance_to(cutoff);
     assert!(matches!(
         accept_object(&mut store, &cas, &short.fence, b"late"),
         Err(CommandError::Rejected(Rejection::Stale))
     ));
     assert!(!store.record_preview_retry(&short.fence).unwrap_or(false));
     let read = SqliteTaskStore::open_read_only(&path).unwrap();
+    clock.hold(&read);
     read.verify_local_object_schedule(&graph, &objects, None, &rules, &deadlines)
         .unwrap();
     let mut changed = deadlines.clone();
@@ -325,6 +321,9 @@ fn object_joins_cutoffs_and_retried_producers_share_one_plan() {
     let scratch = Scratch::new("object-join-cutoff-retry");
     let path = scratch.path().join("tasks.db");
     let mut store = SqliteTaskStore::initialize(&path, local_preview::NAMESPACE).unwrap();
+    // The retry delay and the cutoffs pass only where the clock is moved,
+    // never because a loaded host ran the steps before them slowly.
+    let clock = StoreClock::freeze(&store);
     let cas = LocalArtifacts::initialize(scratch.path(), local_preview::NAMESPACE).unwrap();
     let objects = two_codecs();
     let [producer, failing, late, slow] =
@@ -343,7 +342,7 @@ fn object_joins_cutoffs_and_retried_producers_share_one_plan() {
     // The producer and the slow task retry; both carry their own cutoffs.
     graph[2].retry = Some(RetryPolicy::fixed(1));
     graph[3].retry = Some(RetryPolicy::fixed(60_000));
-    let start = now_ms();
+    let start = clock.now();
     let slow_cutoff = start + 1_500;
     let deadlines = BTreeMap::from([
         ("join".into(), start + 600_000),
@@ -368,7 +367,8 @@ fn object_joins_cutoffs_and_retried_producers_share_one_plan() {
         .unwrap();
     assert!(store.record_preview_retry(&first.fence).unwrap());
     assert!(store.record_preview_retry(&first.fence).unwrap());
-    thread::sleep(Duration::from_millis(5));
+    // The one-millisecond retry delay elapses.
+    clock.advance_to(start + 1);
     let second = store
         .claim(&producer.id, &worker, MAX_LEASE_MS)
         .unwrap()
@@ -427,9 +427,7 @@ fn object_joins_cutoffs_and_retried_producers_share_one_plan() {
         .unwrap();
     assert!(slow_first.lease_until_ms <= slow_cutoff);
     assert!(store.record_preview_retry(&slow_first.fence).unwrap());
-    while now_ms() <= slow_cutoff {
-        thread::sleep(Duration::from_millis(50));
-    }
+    clock.advance_to(slow_cutoff);
     assert!(
         store
             .claim(&slow.id, &worker, MAX_LEASE_MS)
@@ -443,6 +441,7 @@ fn object_joins_cutoffs_and_retried_producers_share_one_plan() {
     );
 
     let read = SqliteTaskStore::open_read_only(&path).unwrap();
+    clock.hold(&read);
     read.verify_local_object_schedule(&graph, &objects, None, &rules, &deadlines)
         .unwrap();
     let mut no_retry = graph;
