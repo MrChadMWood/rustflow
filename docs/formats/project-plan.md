@@ -84,8 +84,8 @@ writes the same bytes.
 | `none` | The values equal the applied ones. Listed so the plan is complete. |
 | `adopt` | No project applied it (`managed_by: "direct"`, such as a routing policy published by hand), or, with `--take-ownership`, another project did (`managed_by` names it). Apply writes the values and takes ownership. |
 | `drifted` | The routing policy was published over this project's (`rflow policy publish --override-project`): the current revision is `before`, the project's `after`. Apply publishes the project's again. A schedule whose `paused` the project sets and an operator changed (`rflow schedules pause` or `resume`): `drift.state` has the current state `before` and the project's `after`; apply restores it. It is not pending for `rflow run --target`. |
-| `retire` | A flow this project applied and no longer declares, with `--prune` or `flows.on-missing: retire`. Its values are the applied ones; `unfinished_runs`, `open_holds` and `once_admissions` count what its runs still have, and `automations` lists the live automations that target it (`name`, `kind`, `state`, `open_requests`). A schedule this project applied and no longer declares, unless `schedules.on-missing: warn`; `open_requests` counts its requests not yet dispatched or skipped. |
-| `reactivate` | A retired flow, or a retired, completed or cancelled schedule, the project declares again. Changed values show `before` and `after`. |
+| `retire` | A flow this project applied and no longer declares, with `--prune` or `flows.on-missing: retire`. Its values are the applied ones; `unfinished_runs`, `open_holds` and `once_admissions` count what its runs still have, and `automations` lists the live automations that target it (`name`, `kind`, `state`, `open_requests`). A schedule this project applied and no longer declares, unless `schedules.on-missing: warn`; `open_requests` counts its requests not yet dispatched or skipped. A partition domain this project applied and no longer declares, with `partitions.on-missing: retire`; `open_runs` counts the unfinished runs that select it. |
+| `reactivate` | A retired flow, a retired, completed or cancelled schedule, or a retired partition domain, the project declares again. Changed values show `before` and `after`. |
 
 Each action lists every effective value with its `origin` (`explicit`,
 `default` or `derived`) and `source` (`FILE:LINE` relative to the project
@@ -106,6 +106,7 @@ digest, and is not a change.
 | `retention_policy` | the data class (`runs`, `values`, …, `workers`) | `retention.CLASS.*` |
 | `maintenance` | `default` | `maintenance.*` |
 | `schedule` | the schedule name | the fields of `schedules.NAME` (`flow`, `cron` or `every`, `timezone`, `catchup.*`, `start-deadline`, `max-backlog`, `start`, `paused`, `protect`), and the derived `calendar`: the timezone's UTC offsets over the pinned horizon, `{zone, start_utc, end_utc, intervals}`, with source `tzif:<digest>` or `builtin` for UTC |
+| `partition_domain` | the domain name | `kind`; a static domain's `keys`; a time domain's `grain`, `timezone`, `offset_s`, `week-start` and `day`, and the derived `calendar` as a schedule's; a multi domain's `dimensions` |
 
 A flow's name is its stable identity in the deployment: `rflow deploy submit
 --flow NAME` submits it, runs record it, and later lineage and catalog jobs
@@ -131,6 +132,16 @@ cannot pin with `AUTOMATION_TIMEZONE`, a cron the engine cannot evaluate
 with `AUTOMATION_CRON`, and a `start` after the pinned period with
 `AUTOMATION_START`.
 
+A partition domain's membership is not a value: adding or retiring a
+dynamic key (`rflow partitions add|retire`) is never a change, never
+`drifted`, and does not make a plan stale. An `update` of a static domain
+carries `keys`, `{added, retired}`. A domain declared with another kind than
+the applied one fails with `PARTITION_DOMAIN_CONFLICT`, a definition the
+engine refuses (a weekly domain without `week-start`, a static domain
+without keys) with `PARTITION_DOMAIN_INVALID`, a multi dimension naming no
+domain with `PARTITION_DOMAIN_UNKNOWN`, and a timezone the host cannot pin
+with `PARTITION_DOMAIN_TIMEZONE`.
+
 A retired flow keeps its revision and values. Its unfinished runs continue
 on their own revision under its `max-active-runs` and `on-limit`; nothing is
 cancelled and no hold is resolved. A new run of it is refused with
@@ -145,6 +156,7 @@ manages the routing policy, `rflow policy publish` is refused with
 | `FLOW_MISSING` | A flow this project applied is no longer in it, with `flows.on-missing: warn` (the default) and without `--prune`. The plan has no action for it; `unfinished_runs` counts its runs that are not finished. The flow keeps accepting submissions. With `ignore` there is no warning; a retired flow is not missing. |
 | `RESOURCE_MISSING` | A resource this project applied is no longer in it; nothing is done to it. |
 | `AUTOMATION_MISSING` | A schedule this project applied is no longer in it, with `schedules.on-missing: warn` (`kind`, `name`, `open_requests`); it keeps running. |
+| `PARTITION_DOMAIN_MISSING` | A partition domain this project applied is no longer in it, with `partitions.on-missing: warn` (the default) (`name`, `kind`); it stays active. |
 | `NAMESPACE_DIFFERS` | The deployment's namespace is not the target's. |
 | `ROUTE_QUEUES_NOT_ENFORCED` | A route names queues; they are recorded but not enforced yet. |
 | `GENERATION_NOT_APPLIED` | An explicit `generate` setting or override (`setting`, `source`) is recorded but not applied yet. |
@@ -166,7 +178,11 @@ manages the routing policy, `rflow policy publish` is refused with
    `--source-ref` and the database time. A schedule's row keeps its cursor
    on `update` and `adopt`; a new schedule is due at once from the apply
    (or its `start`), a reactivated one from the apply, and a retired one is
-   never due again.
+   never due again. A partition domain is written last, in name order: a
+   new one at revision 1 with a static domain's keys as its members; a
+   changed definition as the next revision, a static domain's removed or
+   moved keys retired at it and its new or moved keys added; a retired one
+   keeps its revision and members.
 
 ```json
 {"version": 1, "generation": 8, "plan_digest": "sha256:…", "replayed": false,

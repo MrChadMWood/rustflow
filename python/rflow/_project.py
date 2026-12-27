@@ -82,6 +82,7 @@ SETTINGS = (
     ("targets-file", "path", None, "a separate YAML file holding `targets:`"),
     ("flows.on-missing", "ignore|warn|retire", "warn", "what a plan does with a flow no longer in the project"),
     ("schedules.on-missing", "warn|retire", "retire", "what a plan does with a schedule no longer in the project"),
+    ("partitions.on-missing", "warn|retire", "warn", "what a plan does with a partition domain no longer in the project"),
     ("generate.failure-text.store", "message|class", "message", "failure text kept in the store"),
     ("generate.failure-text.export", "message|class", "class", "failure text in lineage and catalog exports"),
     ("generate.attempt-report.resources", "bool", True, "times, CPU and peak memory per attempt"),
@@ -291,6 +292,8 @@ _FRAGMENT_KEYS = (
     "triggers", "sensors",
     # AU-11.
     "recovery",
+    # PT-05.
+    "partitions",
 )
 _PROJECT_KEYS = (
     "version", "name", "flow-paths", "config-paths", "default-target", "targets-file", *_FRAGMENT_KEYS,
@@ -611,7 +614,9 @@ def _check_shape(document):
              "workers.groups", "workers.routes", "schedules", "triggers",
              "sensors.settings",
              # AU-11.
-             "recovery.settings"}
+             "recovery.settings",
+             # PT-05.
+             "partitions"}
     for path in (*(row[0] for row in SETTINGS), *named):
         parts = path.split(".")
         for depth in range(len(parts)):
@@ -1533,6 +1538,68 @@ def _schedules(document, flows):
     return out
 
 
+# A partition key: the engine's key charset (flow_core::slices::key).
+_PARTITION_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+# The most keys a static domain declares.
+_STATIC_KEYS = 4096
+
+
+def _partitions(document):
+    """``partitions.NAME`` domains with their effective values (PT-05): the
+    dynamic and static domains a project shares by name. Time domains come
+    from code with their assets."""
+    node = _lookup(document, "partitions")
+    out = {}
+    if node is None:
+        return out
+    for name, (entry, line) in _map(node, "partitions").items():
+        if name == "on-missing":
+            continue
+        path = f"partitions.{name}"
+        if not _SCHEDULE_NAME.fullmatch(name):
+            raise ProjectError(f"{entry.file}:{line}: {path} is not a valid name (a letter, "
+                               "then at most 62 letters, digits, _ or -)")
+        given = _map(entry, path, ["kind", "keys"])
+        if "kind" not in given:
+            _fail(entry, f"{path} needs kind: dynamic or static")
+        kind_node = given["kind"][0]
+        kind = kind_node.value if kind_node.kind == "text" else None
+        if kind in ("time", "multi"):
+            _fail(kind_node, f"PARTITION_DOMAIN_INVALID: {path}: a {kind} domain is declared "
+                  "with its assets in code, not in the project file")
+        if kind not in ("dynamic", "static"):
+            _fail(kind_node, f"{path}.kind accepts dynamic, static")
+        resolved = {"kind": _leaf(kind, "explicit", kind_node.where)}
+        if kind == "dynamic":
+            if "keys" in given:
+                _fail(given["keys"][0], f"PARTITION_DOMAIN_INVALID: {path}: a dynamic domain's "
+                      "keys are operational state (rflow partitions add|retire), not project "
+                      "settings")
+        else:
+            if "keys" not in given:
+                _fail(entry, f"PARTITION_DOMAIN_INVALID: {path}: a static domain needs keys")
+            keys_node = given["keys"][0]
+            keys = _plain(keys_node)
+            if (keys_node.kind != "list" or not keys
+                    or not all(type(key) is str for key in keys)):
+                _fail(keys_node, f"PARTITION_DOMAIN_INVALID: {path}.keys is a list of 1 to "
+                      f"{_STATIC_KEYS} keys")
+            if len(keys) > _STATIC_KEYS:
+                _fail(keys_node, f"PARTITION_DOMAIN_INVALID: {path}.keys has more than "
+                      f"{_STATIC_KEYS} keys")
+            for key in keys:
+                if not _PARTITION_KEY.fullmatch(key):
+                    _fail(keys_node, f"PARTITION_KEY_INVALID: {path}.keys: {key!r} is not a "
+                          "key (1 to 128 letters, digits, _, ., : or -)")
+            repeated = sorted({key for key in keys if keys.count(key) > 1})
+            if repeated:
+                _fail(keys_node, f"PARTITION_DOMAIN_INVALID: {path}.keys repeats "
+                      f"{', '.join(repeated)}")
+            resolved["keys"] = _leaf(keys, "explicit", keys_node.where)
+        out[name] = resolved
+    return out
+
+
 def _triggers(document, flows):
     """``triggers.NAME`` entries with their effective values (PC-11, AU-06)."""
     node = _lookup(document, "triggers")
@@ -1798,6 +1865,7 @@ def load(path=None, *, target=None):
     settings["sensors"] = _sensors(merged, flows)
     # AU-11.
     settings["recovery"] = _recoveries(merged, flows)
+    settings["partitions"].update(_partitions(merged))
     patterns = _overrides(merged, flows)
     _generation_warnings(settings["generate"], patterns, warnings)
     _history_warnings(settings, warnings)
@@ -2321,6 +2389,15 @@ def _desired(document, root, target, prune=False, take_ownership=False):
         "automations": _automations(settings),
         "automation_on_missing": "retire" if prune else settings["schedules"]["on-missing"]["value"],
         "take_ownership": take_ownership,
+        "partitions": {
+            "on_missing": "retire" if prune else settings["partitions"]["on-missing"]["value"],
+            "domains": [
+                {"name": domain, "calendar": None,
+                 "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)]}
+                for domain, subtree in sorted(settings["partitions"].items())
+                if domain != "on-missing"
+            ],
+        },
     }
 
 
@@ -2416,6 +2493,8 @@ def _plan_command(options):
                     line += (f"\n  {automation['kind']} {automation['name']} targets it "
                              f"({automation['state']}, {automation['open_requests']} open "
                              "requests)")
+            elif action["action"] == "retire" and action["kind"] == "partition_domain":
+                line += f" ({action['open_runs']} open runs select it)"
             elif action["action"] == "retire":
                 line += f" ({action['open_requests']} open requests)"
             elif action["action"] == "adopt":
@@ -2423,6 +2502,10 @@ def _plan_command(options):
             if action["kind"] == "schedule" and action["action"] in ("update", "adopt") \
                     and "state" in action:
                 line += f" (now {action['state']})"
+            if action["kind"] == "partition_domain" and "keys" in action:
+                keys = action["keys"]
+                line += (f" (keys added: {', '.join(keys['added']) or 'none'}; "
+                         f"retired: {', '.join(keys['retired']) or 'none'})")
             if action["action"] == "drifted" and "drift" in action:
                 state = action["drift"]["state"]
                 line += (f" (an operator left it {state['before']}; the project sets "

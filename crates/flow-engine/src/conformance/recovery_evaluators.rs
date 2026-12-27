@@ -128,6 +128,7 @@ fn desired(values: Vec<Value>) -> Desired {
             },
         }],
         automation_on_missing: OnMissing::Retire,
+        partitions: Default::default(),
     }
 }
 

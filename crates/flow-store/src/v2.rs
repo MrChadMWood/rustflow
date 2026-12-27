@@ -2023,6 +2023,10 @@ impl Tx for SqliteTx<'_> {
         flow_store_api::partitions::member_revision(&mut self.session(), domain)
     }
 
+    fn load_partition_max_ordinal(&mut self, domain: &str) -> StoreResult<Option<i64>> {
+        flow_store_api::partitions::max_ordinal(&mut self.session(), domain)
+    }
+
     fn load_asset_partition(
         &mut self,
         asset: &str,

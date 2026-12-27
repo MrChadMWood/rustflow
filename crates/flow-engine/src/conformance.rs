@@ -31,6 +31,7 @@ mod linked;
 mod maintenance;
 mod observed;
 mod project;
+mod project_partitions;
 mod project_schedules;
 mod protected;
 mod prune;
@@ -145,6 +146,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(project::cases::<B>());
     cases.extend(prune::cases::<B>());
     cases.extend(project_schedules::cases::<B>());
+    cases.extend(project_partitions::cases::<B>());
     cases.extend(schedule_operations::cases::<B>());
     cases.extend(retention::cases::<B>());
     cases.extend(catalog::cases::<B>());

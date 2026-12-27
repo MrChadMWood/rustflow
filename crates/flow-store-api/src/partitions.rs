@@ -314,6 +314,23 @@ pub fn member_revision(session: &mut dyn Session, domain: &str) -> StoreResult<O
     }
 }
 
+/// `Tx::load_partition_max_ordinal`.
+pub fn max_ordinal(session: &mut dyn Session, domain: &str) -> StoreResult<Option<i64>> {
+    let sql = render(
+        &session.dialect(),
+        "SELECT max(\"ordinal\") FROM @partition_member WHERE \"domain\" = ?1",
+    );
+    let query = Statement {
+        sql,
+        columns: vec![Type::Int],
+    };
+    let mut out = session.query(&query, &[Param::Text(domain)])?;
+    match out.pop() {
+        Some(row) => Cells::new(row).opt_int(),
+        None => Ok(None),
+    }
+}
+
 /// `Tx::load_asset_partition`.
 pub fn asset_partition(
     session: &mut dyn Session,

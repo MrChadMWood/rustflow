@@ -535,6 +535,10 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_partition_member_revision(domain)
     }
 
+    fn load_partition_max_ordinal(&mut self, domain: &str) -> StoreResult<Option<i64>> {
+        self.inner.load_partition_max_ordinal(domain)
+    }
+
     fn load_asset_partition(
         &mut self,
         asset: &str,

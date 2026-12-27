@@ -99,6 +99,7 @@ pub(super) fn desired(
         take_ownership: false,
         automations,
         automation_on_missing: OnMissing::Retire,
+        partitions: Default::default(),
     }
 }
 

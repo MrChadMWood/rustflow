@@ -2443,6 +2443,10 @@ impl Tx for PostgresTx<'_> {
         self.retention(|session| flow_store_api::partitions::member_revision(session, domain))
     }
 
+    fn load_partition_max_ordinal(&mut self, domain: &str) -> StoreResult<Option<i64>> {
+        self.retention(|session| flow_store_api::partitions::max_ordinal(session, domain))
+    }
+
     fn load_asset_partition(
         &mut self,
         asset: &str,

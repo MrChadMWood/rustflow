@@ -171,6 +171,9 @@ LATEST_JOURNEYS = {
     "project prune, adoption and drift": ("project_prune", "postgres-project_prune"),
     "runs need an applied project": ("run_applied", "postgres-run_applied"),
     "schedules as project resources": ("project_schedules", "postgres-project_schedules"),
+    "partition domains as project resources": (
+        "project_partitions", "postgres-project_partitions",
+    ),
     "backfill campaigns": (
         "engine_backfill", "postgres-engine_backfill",
         "engine_backfill_hold", "postgres-engine_backfill_hold",

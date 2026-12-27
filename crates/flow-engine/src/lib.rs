@@ -22,6 +22,7 @@ pub mod lineage;
 pub mod link;
 pub mod maintenance;
 pub mod observed;
+pub mod partition_domains;
 pub mod plan;
 pub mod project;
 pub mod protect;

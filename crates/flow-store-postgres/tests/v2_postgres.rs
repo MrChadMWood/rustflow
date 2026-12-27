@@ -106,7 +106,7 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 195); // AU-11 adds 7 recovery evaluator cases to 169, AU-08 6 retention cases, AU-04b 6 schedule operator cases, format 217 7 partition and ordering row cases.
+    assert_eq!(all.len(), 202); // AU-11 adds 7 recovery evaluator cases to 169, AU-08 6 retention cases, AU-04b 6 schedule operator cases, format 217 7 partition and ordering row cases, PT-05 7 partition domain cases.
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -248,6 +248,7 @@ fn concurrent_schedule_passes_make_one_run_per_tick() {
         take_ownership: false,
         automations: Vec::new(),
         automation_on_missing: flow_engine::project::OnMissing::Warn,
+        partitions: Default::default(),
     };
     let planned = first.plan_project(&desired).unwrap();
     first.apply_project(&planned.document, None, None).unwrap();

@@ -338,6 +338,59 @@ fails with `FLOW_PROTECTED`. Apply `protect: false` first, then delete the
 flow. To bring a retired flow back, add its file again; the plan shows
 `reactivate`.
 
+## Declare partition domains
+
+A partition domain is the set of keys an asset is split by. Declare the
+ones shared by name in the project file: a `dynamic` domain whose keys you
+add while it runs, and a `static` domain with a fixed key list:
+
+```yaml
+partitions:
+  customers: {kind: dynamic}
+  regions:   {kind: static, keys: [us, eu, apac]}
+```
+
+```sh
+rflow project plan --target dev --out plan.json
+rflow project apply plan.json
+rflow partitions list --target dev
+rflow partitions show regions --target dev
+```
+
+```text
+create partition_domain customers
+create partition_domain regions
+```
+
+Hourly, daily, weekly and monthly domains are declared with their assets in
+code; the plan shows each as a derived domain with its timezone pinned, as
+for schedules.
+
+Add and retire a dynamic domain's keys with the operator commands; each
+command is one new revision, and repeating it writes nothing:
+
+```sh
+rflow partitions add customers acme globex --target dev
+rflow partitions retire customers globex --reason "contract ended" --target dev
+rflow partitions list --domain customers --target dev
+rflow partitions list --domain customers --revision 2 --target dev
+```
+
+A run reads the revision it was submitted at, so a retired key stays in the
+earlier revisions; adding it again brings it back at a new revision. These
+keys are not project settings: no plan changes them or shows them as a
+change. A static domain's keys change only in the file: the plan shows
+`update partition_domain regions (keys added: ...; retired: ...)` and the
+apply makes the next revision. A domain keeps its kind
+(`PARTITION_DOMAIN_CONFLICT`); declare another name instead.
+
+A domain you remove from the file is only warned about
+(`PARTITION_DOMAIN_MISSING`). With `partitions: {on-missing: retire}` the
+plan retires it, listing the open runs that select it. A retired domain
+keeps its revisions and members, refuses new keys with
+`PARTITION_DOMAIN_RETIRED`, and comes back as it was when you declare it
+again (`reactivate`).
+
 ## Take over what is already there
 
 A routing policy published with `rflow policy publish` before the first apply

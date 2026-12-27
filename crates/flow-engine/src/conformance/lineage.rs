@@ -67,6 +67,7 @@ pub(super) fn apply<S: Store>(e: &mut Engine<S>, generation: Vec<Setting>, runs:
         take_ownership: false,
         automations: Vec::new(),
         automation_on_missing: crate::project::OnMissing::Retire,
+        partitions: Default::default(),
     };
     let plan = e.plan_project(&desired).unwrap();
     e.apply_project(&plan.document, Some("ci"), None).unwrap();

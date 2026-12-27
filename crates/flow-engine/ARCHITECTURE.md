@@ -27,7 +27,8 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/lineage.rs` | `lineage.emit`: the applied lineage destinations and settings (`LineageEmit`) a claim carries, and the destination refusal |
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
-| `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
+| `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings; `project/automation.rs` the automation actions and the timezone pin, `project/partitions.rs` the `partition_domain` actions (PT-05) |
+| `src/partition_domains.rs` | Partition domains as deployment state (PT-05): the definition document and its parse into `flow_core::slices::Domain`, `Engine::change_membership` with the shared in-transaction `membership_mutations`, and the domain reads (`list_partition_domains`, `show_partition_domain`) |
 | `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
 | `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases and `conformance/faults.rs` the fault corpus |
 
@@ -501,6 +502,16 @@ origin and source) with what the deployment applied, and applies the result.
   renders a `worker_profile` resource as the capability document
   `eligibility::WorkerProfile::parse` reads, plus `slots` and `idle_exit_ms`, for
   `rflow worker --profile-name`.
+- **Partition domains** (PT-05, `project/partitions.rs`). `Desired.partitions` carries
+  the `partitions:` domains and, later, the time domains derived from code; each is a
+  `partition_domain` action (`create`, `update`, `none`, `adopt`, `reactivate`,
+  `retire`) whose values are its definition document (`partition_domains.rs`). The base
+  covers each domain's name, kind, state, digest and owner, not its revision: membership
+  is operational state no plan reads. Apply takes the domain rows (lock 10) after every
+  other row, by name, and writes a new revision only for a changed definition.
+  `change_membership` (dynamic domains only) writes one revision per changing command:
+  a new key at the next ordinal, a reintroduced key as a new row with its first ordinal,
+  a retired key's live row retired at it; a repeated command writes nothing.
 
 ## Automation
 
@@ -877,8 +888,13 @@ and an evaluator group second.
   probe that writes nothing.
 - `conformance/format217.rs`: partitions' and ordering's raw rows (format 217) on every
   store: round trips, keys and checks, compare-and-set updates, slice records, the gate
-  read, the run retention guards and removal of the run tables, and restore's checks. No
-  engine command writes these rows yet.
+  read, the run retention guards and removal of the run tables, and restore's checks.
+- `conformance/project_partitions.rs`: partition domains as project resources and their
+  membership (PT-05) on every store: create with a pinned calendar and replay, a static
+  key change as a new revision with the earlier one kept, membership that never stales a
+  plan, warn, retire and reactivate, kind, owner, definition and timezone refusals,
+  adoption of a direct domain, S10 retire and reintroduce at pinned revisions, the
+  membership refusals and idempotence, and a calendar pin kept or renewed.
 - Unit tests in `trigger.rs` and `retry.rs` for the rule and timing tables.
 - `tests/fault_corpus.rs`: `conformance::faults::scenarios()` enumerates every crash point
   between admission, dispatch, completion and resolution, every truthful order of

@@ -13,12 +13,16 @@
 //!                   "calendar": {"zone": Z, "tzif": "<base64>" | null,
 //!                                "start_utc": SECONDS, "end_utc": SECONDS}}],
 //!  "on_missing": "ignore" | "warn" | "retire",
-//!  "automation_on_missing": "warn" | "retire", "take_ownership": false}
+//!  "automation_on_missing": "warn" | "retire", "take_ownership": false,
+//!  "partitions": {"on_missing": "warn" | "retire",
+//!                 "domains": [{"name": D, "values": [V...],
+//!                              "calendar": {<as a schedule's>} | null}]}}
 //! V = {"path": ..., "value": ..., "origin": ..., "source": ...}
 //! ```
 //!
 //! `automations` and `automation_on_missing` may be absent (none, and
-//! `retire`). A schedule's `tzif` is the zone's TZif file as the planning
+//! `retire`), and so may `partitions` (none, `warn`). A time domain's
+//! `calendar` is that of its `timezone`. A schedule's `tzif` is the zone's TZif file as the planning
 //! host found it; the engine compiles the pinned offset table from it.
 //!
 //! Each flow's SDK frame is lowered exactly as `rflow deploy submit` lowers
@@ -28,8 +32,8 @@ use super::{Error, Result};
 use flow_engine::eligibility::PolicySpec;
 use flow_engine::plan::PlanSpec;
 use flow_engine::project::{
-    CalendarSource, Desired, DesiredAutomation, DesiredFlow, DesiredResource, OnMissing,
-    ProjectStatus, Value, unbase64,
+    CalendarSource, Desired, DesiredAutomation, DesiredDomain, DesiredFlow, DesiredPartitions,
+    DesiredResource, OnMissing, ProjectStatus, Value, unbase64,
 };
 use flow_store_api::{AutomationKind, ResourceKind};
 use serde_json::{Value as Json, json};
@@ -93,34 +97,74 @@ fn automations(frame: &Json) -> Result<Vec<DesiredAutomation>> {
             }
             found => found.ok_or_else(|| invalid("an automation has no calendar"))?,
         };
-        let seconds = |key: &str| {
-            calendar
-                .get(key)
-                .and_then(Json::as_i64)
-                .ok_or_else(|| invalid(format!("a calendar has no {key}")))
-        };
-        let tzif = match calendar.get("tzif") {
-            None | Some(Json::Null) => None,
-            Some(Json::String(encoded)) => {
-                Some(unbase64(encoded).ok_or_else(|| invalid("a calendar's tzif is not base64"))?)
-            }
-            Some(_) => return Err(invalid("a calendar's tzif is not text")),
-        };
         automations.push(DesiredAutomation {
             kind: AutomationKind::parse(&kind)
                 .ok_or_else(|| invalid(format!("unknown automation kind {kind}")))?,
             name: text(automation, "name")?,
             flow: text(automation, "flow")?,
             values: values(automation, "values")?,
-            calendar: CalendarSource {
-                zone: text(calendar, "zone")?,
-                tzif,
-                start_utc: seconds("start_utc")?,
-                end_utc: seconds("end_utc")?,
-            },
+            calendar: calendar_source(calendar)?,
         });
     }
     Ok(automations)
+}
+
+/// A frame calendar: the zone, its TZif file (base64) as the planning
+/// host found it, and the horizon.
+fn calendar_source(calendar: &Json) -> Result<CalendarSource> {
+    let seconds = |key: &str| {
+        calendar
+            .get(key)
+            .and_then(Json::as_i64)
+            .ok_or_else(|| invalid(format!("a calendar has no {key}")))
+    };
+    let tzif = match calendar.get("tzif") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(encoded)) => {
+            Some(unbase64(encoded).ok_or_else(|| invalid("a calendar's tzif is not base64"))?)
+        }
+        Some(_) => return Err(invalid("a calendar's tzif is not text")),
+    };
+    Ok(CalendarSource {
+        zone: text(calendar, "zone")?,
+        tzif,
+        start_utc: seconds("start_utc")?,
+        end_utc: seconds("end_utc")?,
+    })
+}
+
+/// The `partitions` of a desired-state frame (absent: none, `warn`).
+fn partitions(frame: &Json) -> Result<DesiredPartitions> {
+    let Some(section) = frame.get("partitions") else {
+        return Ok(DesiredPartitions::default());
+    };
+    let on_missing = match section.get("on_missing") {
+        None => OnMissing::Warn,
+        Some(value) => value
+            .as_str()
+            .and_then(OnMissing::parse)
+            .filter(|mode| *mode != OnMissing::Ignore)
+            .ok_or_else(|| invalid("the desired state's partitions on_missing is unknown"))?,
+    };
+    let mut domains = Vec::new();
+    for domain in section
+        .get("domains")
+        .and_then(Json::as_array)
+        .ok_or_else(|| invalid("the desired state's partitions have no domains"))?
+    {
+        domains.push(DesiredDomain {
+            name: text(domain, "name")?,
+            values: values(domain, "values")?,
+            calendar: match domain.get("calendar") {
+                None | Some(Json::Null) => None,
+                Some(calendar) => Some(calendar_source(calendar)?),
+            },
+        });
+    }
+    Ok(DesiredPartitions {
+        domains,
+        on_missing,
+    })
 }
 
 /// Parse the desired-state frame, lowering each flow with `lower`.
@@ -194,6 +238,7 @@ pub fn desired(raw: &[u8], mut lower: impl FnMut(&[u8]) -> Result<PlanSpec>) -> 
             .get("take_ownership")
             .and_then(Json::as_bool)
             .ok_or_else(|| invalid("the desired state has no take_ownership"))?,
+        partitions: partitions(&frame)?,
     })
 }
 
