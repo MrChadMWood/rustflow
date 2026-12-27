@@ -39,7 +39,7 @@
 //! code is always retired, whatever `schedules.on-missing` says.
 
 use super::*;
-use crate::automation::condition;
+use crate::automation::{condition, fill};
 use flow_model::Limits;
 use flow_model::calendar::PinnedCalendar;
 
@@ -301,7 +301,34 @@ pub(super) fn plan<T: Tx>(
             .transpose()?;
         let mut values = automation.values.clone();
         values.retain(|value| value.path != "calendar");
-        if automation.kind == AutomationKind::Condition {
+        if automation.kind == AutomationKind::Condition && fill::is_policy_values(&values) {
+            // An automatic backfill policy (AU-10), derived from a flow's
+            // `backfill:` block for one of its schedules.
+            let plan = &desired
+                .flows
+                .iter()
+                .find(|flow| flow.name == automation.flow)
+                .expect("the target flow is declared")
+                .plan;
+            let schedules: Vec<(&str, &str)> = desired
+                .automations
+                .iter()
+                .filter(|other| other.kind == AutomationKind::Schedule)
+                .map(|other| (other.name.as_str(), other.flow.as_str()))
+                .collect();
+            fill::check(&values, &automation.flow, plan, &schedules)
+                .and_then(|policy| {
+                    (fill::name(&policy.schedule) == automation.name)
+                        .then_some(())
+                        .ok_or_else(|| format!("it is named {}", fill::name(&policy.schedule)))
+                })
+                .map_err(|why| {
+                    refusal(
+                        fill::BACKFILL_POLICY_INVALID,
+                        format!("backfill policy {}: {why}", automation.name),
+                    )
+                })?;
+        } else if automation.kind == AutomationKind::Condition {
             // A trigger (AU-06): its `when` is checked here; it has no
             // calendar.
             let checked = value(&values, "when")

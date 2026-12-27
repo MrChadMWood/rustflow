@@ -173,6 +173,7 @@ LATEST_JOURNEYS = {
     "backfill campaigns": (
         "engine_backfill", "postgres-engine_backfill",
         "engine_backfill_hold", "postgres-engine_backfill_hold",
+        "engine_backfill_policy", "postgres-engine_backfill_policy",
     ),
     "sensors": ("engine_sensor", "postgres-engine_sensor"),
     "run retention": ("run_retention", "postgres-run_retention"),

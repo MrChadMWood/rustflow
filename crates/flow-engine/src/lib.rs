@@ -488,7 +488,20 @@ impl<S: Store> Engine<S> {
         }
         require(rerun.is_none_or(|rerun| valid_key(&rerun.parent)))?;
         let link_request = rerun.map(Rerun::request);
-        let mut decision: Option<RerunDecision> = None;
+        // Tasks the context excludes: a fresh run skips them and their
+        // dependants; a linked run never re-executes them.
+        let exclude = request
+            .excluded()
+            .map_err(|found| Error::Invalid(vec![found]))?;
+        let fresh = match rerun {
+            None if !exclude.is_empty() => Some(RerunDecision {
+                parent: String::new(),
+                parent_revision: String::new(),
+                tasks: link::exclude(plan, &exclude).map_err(Error::Invalid)?,
+            }),
+            _ => None,
+        };
+        let mut decision: Option<RerunDecision> = fresh.clone();
         let revision = plan.revision();
         let mut run = request.run.clone();
         let mut wrote = false;
@@ -556,9 +569,15 @@ impl<S: Store> Engine<S> {
                             let parent =
                                 link::load(&mut tx, &rerun.parent, self.artifacts.as_ref())?
                                     .ok_or_else(|| unknown_parent(rerun))?;
-                            Some(link::decide(plan, rerun, &parent).map_err(Error::Invalid)?)
+                            let mut decided =
+                                link::decide(plan, rerun, &parent).map_err(Error::Invalid)?;
+                            if !exclude.is_empty() {
+                                link::restrict(plan, &exclude, &mut decided)
+                                    .map_err(Error::Invalid)?;
+                            }
+                            Some(decided)
                         }
-                        None => None,
+                        None => fresh.clone(),
                     };
                     mutations.push(Mutation::InsertPlan {
                         revision: revision.clone(),

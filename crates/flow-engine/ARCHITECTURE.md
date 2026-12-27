@@ -293,12 +293,24 @@ changes meanwhile does not change a submission in progress. The run key and the 
 request are the idempotency key; a different request or plan under the key is `Conflict`.
 The parent's rows are never written.
 
+**Exclusions** (`run.context.exclude`, a list of task names, part of the run's identity
+because it is in the context): `RunRequest::excluded` parses it (`INVALID_RUN_CONTEXT`
+when malformed). `link::excluded` is the excluded tasks and every transitive dependant
+of them (`EXCLUDE_UNKNOWN_TASK` for a task the plan lacks, `EXCLUDE_EMPTY` when nothing
+would run). A fresh run with one is decided by `link::exclude` (pure, no parent): those
+tasks are `skipped: not_selected`, the rest run; `submit_linked` writes that decision
+through the same initial-state path as a rerun's, without a `run_link`. A rerun whose
+context carries one is narrowed by `link::restrict`: an excluded task (or dependant) it
+would re-execute is skipped instead. Only automatic backfill (AU-10) writes it, for
+`backfill: false` tasks; there is no fresh-run task selection (a task cannot opt in on
+its own; task-level fill comes with partitions, AU-12).
+
 ## Run context
 
 `RunRequest.context` is an optional document stored as `run.context`, immutable: what a
 schedule, sensor or manual submission says about why the run exists (design: automation
 key, interval, upstream event, parameters, cursor). The engine never interprets its
-fields. Rules (`plan::context_diagnostic`, checked by `validate` before anything is
+fields, except `exclude` (above). Rules (`plan::context_diagnostic`, checked by `validate` before anything is
 written):
 
 - it is canonical JSON of an object (keys sorted, no whitespace, `crate::project::canonical`
@@ -590,8 +602,8 @@ is the document's `started-by` value.
   replay). `cancel` records pending requests `skipped: cancelled`, stores the reason in
   the cursor and, with `runs`, calls `cancel_run` on each open run after the commit.
   `repair` submits a linked rerun (`Engine::rerun`, seeds = tasks not succeeded,
-  downstream and upstream) of the member's failed or cancelled run as `NAME:KEY.rN` with
-  the same context, then repoints the request at it in a transaction that re-checks the
+  downstream and upstream; a task skipped `not_selected` is not a seed) of the member's
+  failed or cancelled run as `NAME:KEY.rN` with the same context, then repoints the request at it in a transaction that re-checks the
   request still names the failed run; a repeat while the repair is open replays.
 - **Lock order.** The backfill's automation row (`load_automation` under a write
   intent; the evaluator holds the deployment lock first, as for every kind), then its
@@ -602,6 +614,47 @@ is the document's `started-by` value.
 - **Coverage** (`admit::coverage`): every request paged once; a dispatched request without
   a recorded outcome counts its live run outcome; succeeded members whose run recorded a
   materialization or a check are counted from the run page and its asset records.
+- **Excluded tasks.** A spec's `exclude` (sorted task names, at most
+  `MAX_EXCLUDED_BYTES` in all) is a value of the spec, so of its digest, and each member's
+  context carries `exclude`; an empty one adds nothing, so operator digests
+  are unchanged.
+
+### Automatic backfill
+
+`automation::fill` (AU-10) is an opt-in policy per schedule, derived by the project
+loader from `flows.settings.FLOW.backfill` as an automation of kind `condition` named
+`SCHEDULE.fill` whose definition has `policy: backfill` (`fill::is_policy`; the
+evaluator's one `match` sends it to `fill::evaluate`, a trigger to `condition`).
+
+- **Plan.** `fill::check` reads the values (`lookback` required: a date, an instant or a
+  duration; `max-active`, `max-members`, `order`, `on-failure`, `exclude`), requires a
+  desired schedule of the same flow, a name of `SCHEDULE.fill`, a schedule name of at
+  most `MAX_SCHEDULE_NAME` bytes, and an exclusion that `link::excluded` accepts on the
+  desired plan. Refusals are `BACKFILL_POLICY_INVALID`. Removing it retires it, as for
+  every condition.
+- **Cursor.** Canonical `{through, open, started}`: the latest tick considered (seconds),
+  the backfill it last started, and a count. A bare number, which apply writes, is a
+  fresh cursor. It only moves forward, so a tick is offered once.
+- **Evaluation**, one transaction under the policy's row lock (after the deployment lock):
+  while `open` names a backfill that has not ended, `backlog_full` and ten seconds on. A
+  missing or retired schedule or flow is `target_missing`/`target_retired`; a paused
+  schedule waits without a record. Ticks of the schedule's pinned calendar after
+  `max(through, lookback start - 1, schedule start - 1)` and at or before the schedule's
+  own cursor are classified from its request rows, at most `max-members`: no request,
+  or `skipped` as `run_limit`, `operator` or `missed_deadline`, is a gap; a dispatched
+  request whose run finished is not; a pending or unfinished one stops the scan before
+  it; once there is a gap, any other skip ends the scan after it, so the range holds
+  nothing else to run. With a gap, `backfill::create_in` inserts in the same transaction
+  a range campaign `SCHEDULE.fill-KEY` (first gap) over `[first gap, last gap + 1 s)`,
+  `reprocess: missing` (so failed ticks are passed over, never re-run), the bounds,
+  `StartedBy::Policy`, and the exclusion; a name taken by another spec is replaced by a
+  digest name. The result is `requested`; otherwise `advanced`. Due now when more ticks
+  remain to scan, ten seconds on while a backfill is open or a tick is outstanding, else
+  at the schedule's next tick.
+- **Once.** The backfill row and the cursor commit together: a lost commit stores
+  neither, a lost acknowledgement both, and a second evaluator waits on the row lock and
+  then sees the cursor. The campaign is then an ordinary AU-07 backfill (holds,
+  once-only admission, `max-active`) with the flow's revision at that evaluation pinned.
 
 ## Sensors
 

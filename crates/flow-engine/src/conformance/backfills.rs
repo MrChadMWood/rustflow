@@ -57,15 +57,15 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     ]
 }
 
-const HOUR: i64 = 3_600_000;
-const DAY: i64 = 24 * HOUR;
+pub(super) const HOUR: i64 = 3_600_000;
+pub(super) const DAY: i64 = 24 * HOUR;
 
-fn key(at_ms: i64) -> String {
+pub(super) fn key(at_ms: i64) -> String {
     tick::key(at_ms / 1000)
 }
 
 /// A registered one-task flow and a frozen clock at a day boundary.
-fn start<B: Backend>(h: &mut Harness<B>, tasks: Vec<TaskSpec>) -> (E<B>, i64, String) {
+pub(super) fn start<B: Backend>(h: &mut Harness<B>, tasks: Vec<TaskSpec>) -> (E<B>, i64, String) {
     let mut e = h.engine();
     apply(&mut e, &plan_of(tasks), None);
     let now = e.now_ms().unwrap();
@@ -75,7 +75,7 @@ fn start<B: Backend>(h: &mut Harness<B>, tasks: Vec<TaskSpec>) -> (E<B>, i64, St
     (e, t0, revision)
 }
 
-fn flow_revision<S: Store>(e: &mut Engine<S>) -> String {
+pub(super) fn flow_revision<S: Store>(e: &mut Engine<S>) -> String {
     let mut tx = e.store_mut().begin(Intent::Read).unwrap();
     tx.load_flow(FLOW).unwrap().unwrap().revision
 }
@@ -95,7 +95,7 @@ fn spec(name: &str, membership: Membership) -> BackfillSpec {
     }
 }
 
-fn row_of<S: Store>(e: &mut Engine<S>, name: &str) -> AutomationRow {
+pub(super) fn row_of<S: Store>(e: &mut Engine<S>, name: &str) -> AutomationRow {
     let mut tx = e.store_mut().begin(Intent::Read).unwrap();
     tx.load_automation(name).unwrap().unwrap()
 }
@@ -104,7 +104,7 @@ fn cursor<S: Store>(e: &mut Engine<S>, name: &str) -> Cursor {
     Cursor::parse(row_of(e, name).cursor.as_deref().unwrap()).unwrap()
 }
 
-fn requests<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<AutomationRequestRow> {
+pub(super) fn requests<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<AutomationRequestRow> {
     let mut tx = e.store_mut().begin(Intent::Read).unwrap();
     let mut out = Vec::new();
     let mut after: Option<String> = None;
@@ -119,7 +119,9 @@ fn requests<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<AutomationRequestRow
     }
 }
 
-fn states(rows: &[AutomationRequestRow]) -> Vec<(String, RequestState, Option<RequestReason>)> {
+pub(super) fn states(
+    rows: &[AutomationRequestRow],
+) -> Vec<(String, RequestState, Option<RequestReason>)> {
     rows.iter()
         .map(|row| (row.key.clone(), row.state, row.reason))
         .collect()
@@ -139,7 +141,7 @@ fn members<S: Store>(e: &mut Engine<S>, name: &str) -> usize {
     }
 }
 
-fn code<T: std::fmt::Debug>(result: Result<T>) -> &'static str {
+pub(super) fn code<T: std::fmt::Debug>(result: Result<T>) -> &'static str {
     match result {
         Err(Error::Invalid(found)) => found[0].code,
         other => panic!("expected a refusal, got {other:?}"),
@@ -147,7 +149,7 @@ fn code<T: std::fmt::Debug>(result: Result<T>) -> &'static str {
 }
 
 /// Wait out a backlog retry, then evaluate and dispatch.
-fn pass<B: Backend>(h: &Harness<B>, e: &mut E<B>) -> (Evaluated, Dispatched) {
+pub(super) fn pass<B: Backend>(h: &Harness<B>, e: &mut E<B>) -> (Evaluated, Dispatched) {
     h.controls.advance(backfill::RETRY_MS);
     let evaluated = e.evaluate_automations(16).unwrap();
     let dispatched = e.dispatch_requests(16).unwrap();
@@ -155,7 +157,7 @@ fn pass<B: Backend>(h: &Harness<B>, e: &mut E<B>) -> (Evaluated, Dispatched) {
 }
 
 /// Run every task of `run` that is ready, to success or failure.
-fn run_tasks<S: Store>(e: &mut Engine<S>, worker: &str, run: &str, ok: bool) {
+pub(super) fn run_tasks<S: Store>(e: &mut Engine<S>, worker: &str, run: &str, ok: bool) {
     loop {
         let page = e.run_page(run, None, 256).unwrap();
         let ready: Vec<_> = page
@@ -182,7 +184,12 @@ fn run_tasks<S: Store>(e: &mut Engine<S>, worker: &str, run: &str, ok: bool) {
 }
 
 /// Run every dispatched, unfinished run of backfill `name`.
-fn run_open<S: Store>(e: &mut Engine<S>, worker: &str, name: &str, ok: bool) -> Vec<String> {
+pub(super) fn run_open<S: Store>(
+    e: &mut Engine<S>,
+    worker: &str,
+    name: &str,
+    ok: bool,
+) -> Vec<String> {
     let runs: Vec<String> = requests(e, name)
         .into_iter()
         .filter(|row| row.state == RequestState::Dispatched && row.outcome.is_none())
@@ -405,7 +412,7 @@ fn large_resume<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(e.runs(None, 256).unwrap().len(), 12);
 }
 
-fn schedule_row(name: &str, cursor_ms: i64) -> AutomationRow {
+pub(super) fn schedule_row(name: &str, cursor_ms: i64) -> AutomationRow {
     let document = canonical(&json!([
         {"path": "every", "value": "1h", "origin": "explicit", "source": "rflow_project.yml:1"},
         {"path": "flow", "value": FLOW, "origin": "explicit", "source": "rflow_project.yml:1"},
@@ -434,7 +441,7 @@ fn schedule_row(name: &str, cursor_ms: i64) -> AutomationRow {
 
 /// A request of the schedule, recorded as its evaluation and dispatch
 /// would leave it.
-fn recorded(
+pub(super) fn recorded(
     automation: &str,
     at_ms: i64,
     state: RequestState,
@@ -757,7 +764,7 @@ fn pause_and_cancel<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(coverage.cancelled, 2);
 }
 
-fn lose<B: Backend>(h: &Harness<B>, e: &mut E<B>, worker: &str, id: &InvocationId) {
+pub(super) fn lose<B: Backend>(h: &Harness<B>, e: &mut E<B>, worker: &str, id: &InvocationId) {
     admit(e, worker, id);
     h.controls.advance(i64::from(LEASE) + SLACK);
     assert_eq!(e.recover_expired(id).unwrap(), Recovery::Held);

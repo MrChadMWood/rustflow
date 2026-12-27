@@ -30,6 +30,7 @@
 use super::engine;
 use super::wire::Plan;
 use super::{Error, Result, write_response};
+use flow_engine::automation::fill;
 use flow_engine::eligibility::{Bounds, MAX_BOUND, Roles, WorkerProfile};
 use flow_engine::{Engine, MAX_EXPLANATION_BYTES, MaintenanceSettings, MaintenanceStatus};
 use flow_model::native_task::{LossPolicy, MAX_DISCOVERY_PAGE, Rejection, valid_key};
@@ -900,7 +901,9 @@ fn triggers(mut args: std::vec::IntoIter<OsString>) -> Result<u8> {
             write_response(&json!({
                 "version": 1,
                 "deployment": profile.describe(),
-                "triggers": rows.iter().map(project::automation_json).collect::<Vec<_>>(),
+                // An automatic backfill policy is a condition, not a trigger.
+                "triggers": rows.iter().filter(|row| !fill::is_policy(row))
+                    .map(project::automation_json).collect::<Vec<_>>(),
                 "next_after": (rows.len() == limit.unwrap_or(MAX_DISCOVERY_PAGE) as usize)
                     .then(|| rows.last().map(|row| row.name.clone())).flatten(),
             }))?;
@@ -914,7 +917,9 @@ fn triggers(mut args: std::vec::IntoIter<OsString>) -> Result<u8> {
             let view = with_profile!(profile, |engine| engine
                 .show_automation(&name, after.as_deref(), limit.unwrap_or(20))
                 .map_err(project_error))?;
-            let Some(view) = view.filter(|view| view.row.kind == AutomationKind::Condition) else {
+            let Some(view) = view.filter(|view| {
+                view.row.kind == AutomationKind::Condition && !fill::is_policy(&view.row)
+            }) else {
                 return Err(not_found(&name));
             };
             let mut response = project::automation_view_json(&view);
@@ -930,6 +935,11 @@ fn triggers(mut args: std::vec::IntoIter<OsString>) -> Result<u8> {
             };
             let mut options = parse(args, &with_flags(flags), true)?;
             let name = options.positional.take().ok_or(Error::Usage)?;
+            // A trigger's name has no `.`; `SCHEDULE.fill` is a policy, paused
+            // with its schedule.
+            if name.contains('.') {
+                return Err(not_found(&name));
+            }
             let resume = match options.trigger_catch_up.take() {
                 None => Resume::Latest,
                 Some(text) => Resume::parse(&text).ok_or(Error::Usage)?,
@@ -1143,9 +1153,18 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                     let name = options.positional.take().ok_or(Error::Usage)?;
                     let (after, limit) = (options.after.take(), options.limit.take());
                     let profile = options.profile()?;
-                    let view = with_profile!(profile, |engine| engine
-                        .show_automation(&name, after.as_deref(), limit.unwrap_or(20))
-                        .map_err(project_error))?;
+                    let policy = fill::name(&name);
+                    let (view, backfill) = with_profile!(profile, |engine| {
+                        let view = engine
+                            .show_automation(&name, after.as_deref(), limit.unwrap_or(20))
+                            .map_err(project_error)?;
+                        // Its automatic backfill policy (AU-10), if any.
+                        let backfill = engine
+                            .show_automation(&policy, None, 5)
+                            .map_err(project_error)?
+                            .filter(|view| fill::is_policy(&view.row));
+                        Ok::<_, Error>((view, backfill))
+                    })?;
                     let Some(view) = view.filter(|view| view.row.kind == AutomationKind::Schedule)
                     else {
                         return Err(refused(
@@ -1155,6 +1174,19 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                     };
                     let mut response = project::automation_view_json(&view);
                     response["deployment"] = profile.describe();
+                    // The policy, where it has considered through, the
+                    // backfill it last started, and its latest evaluations.
+                    response["backfill"] = backfill.map_or(Value::Null, |policy| {
+                        let cursor = fill::Cursor::parse(policy.row.cursor.as_deref());
+                        json!({
+                            "policy": project::automation_json(&policy.row),
+                            "through": cursor.as_ref().and_then(|c| c.through)
+                                .map(flow_core::tick::rfc3339),
+                            "open": cursor.as_ref().and_then(|c| c.open.clone()),
+                            "started": cursor.as_ref().map_or(0, |c| c.started),
+                            "evaluations": project::automation_view_json(&policy)["evaluations"],
+                        })
+                    });
                     write_response(&response)?;
                     Ok(0)
                 }

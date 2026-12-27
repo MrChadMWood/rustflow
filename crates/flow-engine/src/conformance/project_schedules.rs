@@ -30,13 +30,13 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     ]
 }
 
-const NOW: i64 = 1_800_000_000_000;
+pub(super) const NOW: i64 = 1_800_000_000_000;
 /// 2025-01-01 and 2040-01-01, the horizon a 2027 plan pins.
-const HORIZON: (i64, i64) = (1_735_689_600, 2_208_988_800);
+pub(super) const HORIZON: (i64, i64) = (1_735_689_600, 2_208_988_800);
 const NEW_YORK: &[u8] =
     include_bytes!("../../../../tests/fixtures/calendar/monthly/America_New_York.tzif");
 
-fn value(path: &str, value: Json) -> Value {
+pub(super) fn value(path: &str, value: Json) -> Value {
     Value {
         path: path.into(),
         value,
@@ -45,7 +45,7 @@ fn value(path: &str, value: Json) -> Value {
     }
 }
 
-fn schedule(name: &str, flow: &str, zone: &str, extra: Vec<Value>) -> DesiredAutomation {
+pub(super) fn schedule(name: &str, flow: &str, zone: &str, extra: Vec<Value>) -> DesiredAutomation {
     let mut values = vec![
         value("flow", json!(flow)),
         value("cron", json!("0 2 * * *")),
@@ -74,7 +74,11 @@ fn schedule(name: &str, flow: &str, zone: &str, extra: Vec<Value>) -> DesiredAut
     }
 }
 
-fn desired(project: &str, flows: &[&str], automations: Vec<DesiredAutomation>) -> Desired {
+pub(super) fn desired(
+    project: &str,
+    flows: &[&str],
+    automations: Vec<DesiredAutomation>,
+) -> Desired {
     Desired {
         project: project.into(),
         target: "prod".into(),
@@ -98,7 +102,7 @@ fn desired(project: &str, flows: &[&str], automations: Vec<DesiredAutomation>) -
     }
 }
 
-fn document(bytes: &[u8]) -> Json {
+pub(super) fn document(bytes: &[u8]) -> Json {
     serde_json::from_slice(bytes).unwrap()
 }
 

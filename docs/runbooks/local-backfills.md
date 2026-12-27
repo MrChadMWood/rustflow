@@ -49,6 +49,43 @@ rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
   [held tasks](held-task.md)); the campaign never passes it, and
   `rflow recovery` resolves it.
 
+## Fill schedule gaps automatically
+
+To have a deployment fill its schedules' gaps by itself, opt the flow in
+with a `backfill:` block in the project file and apply it:
+
+```yaml
+flows:
+  settings:
+    orders:
+      backfill:
+        lookback: 30d          # required: a duration, or a date such as '2026-11-01'
+        max-active: 2
+      tasks:
+        publish: {backfill: false}
+```
+
+```text
+rflow project plan --target prod --out plan.json   # create condition nightly.fill
+rflow project apply plan.json --target prod
+rflow schedules show nightly --target prod         # the policy under "backfill"
+rflow backfills list --target prod                 # started_by: policy nightly.fill
+```
+
+- Each schedule of the flow gets a policy `SCHEDULE.fill`. It fills a tick
+  inside the lookback that never ran: coalesced under `catchup: latest`,
+  missed, past `start-deadline`, skipped for the run limit or by an
+  operator. A tick that failed is never re-run automatically; use
+  `rflow backfills create --schedule S --reprocess failed` for that.
+- It starts one backfill campaign `SCHEDULE.fill-KEY` at a time, and the
+  next only after that one completed or was cancelled. Steer it with
+  `rflow backfills show|pause|resume|cancel|repair` like any campaign.
+- `tasks.TASK.backfill: false` leaves a task, and the tasks after it, out
+  of automatic backfills (`skipped: not_selected`); scheduled runs still
+  run it.
+- Pausing the schedule pauses its policy; removing the block retires it.
+  The fields are in [the project-file reference](../formats/project-file.md#automatic-backfill).
+
 The sections below describe the earlier SQLite capture campaign
 (`rflow backfill`, singular), which is separate.
 

@@ -30,6 +30,7 @@ class ProjectFileTables(unittest.TestCase):
             (_project.FLOW_FIELDS, "Field"),
             (_project.SCHEDULE_FIELDS, "Field"),
             (_project.TRIGGER_FIELDS, "Field"),
+            (_project.BACKFILL_FIELDS, "Field"),
             (_project.TASK_FIELDS, "Value"),
         ):
             with self.subTest(first=rows[0][0]):
