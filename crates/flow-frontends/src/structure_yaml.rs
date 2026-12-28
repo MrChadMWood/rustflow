@@ -54,7 +54,7 @@ fn identifier(name: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-fn asset_key(key: &str) -> bool {
+pub(crate) fn asset_key(key: &str) -> bool {
     key.len() <= 128
         && key.split_once(':').is_some_and(|(namespace, path)| {
             identifier(namespace) && path.split('/').all(identifier)

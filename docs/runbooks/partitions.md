@@ -236,8 +236,41 @@ From Python, `rflow.local.run(source, db=..., partitions=...)` takes a key,
 a `FIRST..LAST` range, `"all"`, or a list of them, as `--partition` and
 `--partitions` do.
 
-A YAML DAG does not declare input ports yet: read a partitioned asset from
-a Python task.
+In a YAML DAG, an input port is an `inputs` entry that names an asset
+instead of a task, on a plain function whose parameter has no default:
+
+```yaml
+assets:
+  sales:hourly: {partitions: hourly, start: "2024-01-01T00:00Z"}
+  sales:daily: {partitions: {daily: {timezone: America/New_York}}, start: "2024-01-01"}
+producers:
+  total:
+    callable: tasks.total
+    record_assets: [sales:daily, sales:summary]
+    inputs:
+      hourly: {asset: sales:hourly}
+      rates: {asset: fx:rates, missing: allow}
+      before: {asset: sales:daily, mapping: {window: {offset: -1}}, missing: wait}
+```
+
+`mapping`, `missing` and `from` mean what `mapping=`, `missing=` and
+`from_=` mean, and the YAML and the Python declarations lower to the same
+plan:
+
+| YAML `mapping` | Python `mapping=` |
+| --- | --- |
+| `window`, `{window: {offset: -1, span: 7}}` | `window()`, `window(offset=-1, span=7)` |
+| `{latest: 3}` | `latest(3)` |
+| `all`, `identity` | `"all"`, `"identity"` |
+| `{static: {eu: [de, fr], na: us}}` | `{"eu": ["de", "fr"], "na": "us"}` |
+| `{dimensions: {date: {window: {span: 2}}, region: all}}` | `dimensions(date=window(span=2), region="all")` |
+| `{dimensions: {region: {from: area, mapping: {static: {...}}}}}` | `dimensions(region=("area", {...}))` |
+
+A bad entry is refused when the flow is planned, naming the producer's
+line: `PARTITION_MAPPING_INVALID` or `PARTITION_MISSING_INVALID` for a
+value, `YAML_INVALID_INPUT_PORT` for an entry that mixes `asset` with
+`task` or `output`, names an invalid key, or gives `mapping`, `missing` or
+`from` without `asset`.
 
 ## Run only some assets
 

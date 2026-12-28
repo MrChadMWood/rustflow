@@ -282,6 +282,10 @@ rflow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS"
 
 The YAML and equivalent Python declarations lower to the same plan.
 
+A producer reads a recorded asset's data with an `inputs` entry that names
+the asset, `{asset: KEY}`, with optional `mapping`, `missing` and `from`: see
+[Read an asset's data](partitions.md#read-an-assets-data).
+
 ### Pass named outputs
 
 Declare named outputs on a producer and select one exact slot in each

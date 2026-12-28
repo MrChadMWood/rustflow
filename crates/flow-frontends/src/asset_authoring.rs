@@ -584,6 +584,11 @@ pub(crate) fn render(
             }
         }
         let mut bindings = serde_json::Map::new();
+        // Ordinary input ports (R32-M4-01): `{asset: KEY, mapping?,
+        // missing?, from?}`, the YAML form of `ASSET.data(...)`. The mapping,
+        // policy and source pass through as written; the Python planner
+        // lowers them with the constructors `ASSET.data()` uses.
+        let mut ports = serde_json::Map::new();
         if let Some(inputs) = properties.get("inputs") {
             let Kind::Map(inputs) = &inputs.node.kind else {
                 return Err(fail(&inputs.node, "YAML_EXPECTED_MAPPING"));
@@ -600,7 +605,7 @@ pub(crate) fn render(
                 let binding = fields(
                     &input.node,
                     if ordinary {
-                        &["task", "output"]
+                        &["task", "output", "asset", "mapping", "missing", "from"]
                     } else {
                         &[
                             "literal",
@@ -613,6 +618,30 @@ pub(crate) fn render(
                     },
                     &[],
                 )?;
+                if ordinary {
+                    let port_fields = ["mapping", "missing", "from"];
+                    if let Some(asset) = binding.get("asset") {
+                        if let Some(entry) = binding.get("task").or_else(|| binding.get("output")) {
+                            return Err(at_key(entry, "YAML_INVALID_INPUT_PORT"));
+                        }
+                        let key = text(&asset.node)
+                            .ok()
+                            .filter(|key| crate::structure_yaml::asset_key(key))
+                            .ok_or_else(|| fail(&asset.node, "YAML_INVALID_INPUT_PORT"))?;
+                        let mut port = json!({"asset": key});
+                        for field in port_fields {
+                            if let Some(entry) = binding.get(field) {
+                                charge_tree(&entry.node, budget)?;
+                                port[field] = crate::structure_yaml::plain(&entry.node);
+                            }
+                        }
+                        ports.insert(name.clone(), port);
+                        continue;
+                    }
+                    if let Some(entry) = port_fields.iter().find_map(|field| binding.get(*field)) {
+                        return Err(at_key(entry, "YAML_INVALID_INPUT_PORT"));
+                    }
+                }
                 let value = if let Some(literal) = binding.get("literal") {
                     if binding.len() != 1 {
                         return Err(fail(&input.node, "YAML_UNKNOWN_FIELD"));
@@ -831,6 +860,9 @@ pub(crate) fn render(
         }
         if let Some(bind) = properties.get("bind") {
             producer["bind"] = crate::structure_yaml::bind(&bind.node)?;
+        }
+        if !ports.is_empty() {
+            producer["ports"] = Value::Object(ports);
         }
         // Ordered admission and evidence gates pass through as
         // written: the Python planner checks them as it checks

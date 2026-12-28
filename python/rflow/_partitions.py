@@ -668,6 +668,76 @@ def port_document(key, mapping=None, missing="fail", from_=None):
     return port
 
 
+_PLAIN_MAPPING = ("mapping is all, identity, window, or one of {window: {offset: N, span: N}}, "
+                  "{latest: N}, {static: {DOWNSTREAM: [UPSTREAM, ...]}}, "
+                  "{dimensions: {DIMENSION: all | MAPPING | {from: DIMENSION, mapping: MAPPING}}}")
+
+
+def mapping_from_plain(value):
+    """The ``mapping=`` value of a YAML input port's ``mapping``, as the
+    bundled parser reports it: ``all``, ``identity``, ``window``, or a
+    mapping of one constructor to its arguments (``{window: {offset: -1,
+    span: 7}}``, ``{latest: 3}``, ``{static: {eu: [de, fr]}}``,
+    ``{dimensions: {date: identity, region: all, area: {from: date, mapping:
+    {static: {...}}}}}``). Built with the constructors ``ASSET.data()``
+    takes, so both give one document. Raises ``ValueError``."""
+    if value in ("all", "identity"):
+        return value
+    if value == "window":
+        return window()
+    if not isinstance(value, Mapping) or len(value) != 1:
+        raise _mapping_invalid(_PLAIN_MAPPING)
+    [(word, given)] = value.items()
+    if word == "window":
+        if given is None:
+            given = {}
+        if not isinstance(given, Mapping) or not set(given) <= {"offset", "span"}:
+            raise _mapping_invalid("window takes {offset: N, span: N}")
+        return window(**given)
+    if word == "latest":
+        return latest(given)
+    if word == "static":
+        if not isinstance(given, Mapping):
+            raise _mapping_invalid(
+                "a static relation maps each downstream key to a list of upstream keys"
+            )
+        return dict(given)
+    if word == "dimensions":
+        if not isinstance(given, Mapping):
+            raise _mapping_invalid("dimensions maps each upstream dimension to its mapping")
+        out = {}
+        for name, entry in given.items():
+            if type(name) is not str:
+                raise _mapping_invalid("dimensions maps each upstream dimension to its mapping")
+            if entry == "all":
+                out[name] = "all"
+            elif isinstance(entry, Mapping) and "from" in entry:
+                if set(entry) != {"from", "mapping"}:
+                    raise _mapping_invalid(
+                        f"dimension {name}: {{from: DOWNSTREAM_DIMENSION, mapping: MAPPING}}"
+                    )
+                out[name] = (entry["from"], mapping_from_plain(entry["mapping"]))
+            else:
+                out[name] = mapping_from_plain(entry)
+        return dimensions(**out)
+    raise _mapping_invalid(_PLAIN_MAPPING)
+
+
+def port_from_plain(entry):
+    """The input port of a YAML ``inputs`` entry ``{asset: KEY, mapping?,
+    missing?, from?}``: the document ``KEY.data(mapping=, missing=,
+    from_=)`` gives. Raises ``ValueError``."""
+    key = entry["asset"]
+    given = {}
+    if "mapping" in entry:
+        given["mapping"] = mapping_from_plain(entry["mapping"])
+    if "missing" in entry:
+        given["missing"] = entry["missing"]
+    if "from" in entry:
+        given["from_"] = entry["from"]
+    return port_document(key, **given)
+
+
 def mapping_from_ast(node):
     """The mapping a literal ``mapping=`` value builds, read without running
     anything. Raises ``ValueError`` with the node's line."""

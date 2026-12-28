@@ -45,6 +45,14 @@ engine claims:
    (no ``de``/``fr`` tuple, no other area).
 6. ``partial``: a body that returns only one of its two requested
    partitions fails with ``output_codec`` and records nothing.
+7. (D) ``ported``, a YAML flow: a plain function's parameters are input
+   ports declared in the producer's ``inputs`` (``{asset: KEY, mapping,
+   missing}``). It reads the hours of three days (both DST hours of the
+   fall-back day), the unpartitioned rates and the previous day of
+   ``sales:daily`` (``{window: {offset: -1}}``, ``missing: allow``): the
+   recorded days and the one missing day, and it records the same day
+   values ``total`` did. A bad ``mapping`` is refused by ``project plan``
+   with ``PARTITION_MAPPING_INVALID`` naming the YAML file and line.
 """
 
 import argparse
@@ -72,7 +80,8 @@ GATE_LANES = {
         "a body runs for its run's partitions on the execution engine, reading its input "
         "ports' slices and returning per-partition values and EMPTY: "
         "hourly-to-daily windows across both DST days, weekly and monthly rollups, dynamic "
-        "membership and a sparse multi-dimensional static rename, on SQLite and PostgreSQL, "
+        "membership, a sparse multi-dimensional static rename and a YAML producer's input "
+        "ports, on SQLite and PostgreSQL, "
         "driven through the installed `rflow run --partition(s)` and `inspect`."
     ),
     "lanes": {
@@ -258,6 +267,41 @@ def partial():
 """,
 }
 
+# 7. A YAML flow whose producer reads assets through input ports.
+PORTED_YAML = """\
+schema_version: 1
+dag_id: ported
+assets:
+  sales:hourly: {partitions: hourly, start: "2024-01-01T00:00Z"}
+  sales:daily: {partitions: {daily: {timezone: America/New_York}}, start: "2024-01-01"}
+  sales:ported: {partitions: {daily: {timezone: America/New_York}}, start: "2024-01-01"}
+producers:
+  ported:
+    callable: tasks.ported
+    record_assets: [sales:ported]
+    inputs:
+      hourly: {asset: sales:hourly}
+      rates: {asset: fx:rates}
+      before: {asset: sales:daily, mapping: {window: {offset: -1}}, missing: allow}
+"""
+PORTED_TASKS = """\
+import json
+import os
+
+from rflow.local import EMPTY, partition_keys
+
+
+def ported(hourly, rates, before, witness={witness!r}):
+    out = {{}}
+    for day in partition_keys("sales:ported"):
+        inside = hourly.within(day)
+        out[day] = sum(inside.values()) * rates["usd"] if inside else EMPTY
+    with open(os.path.join(witness, "ported.jsonl"), "a", encoding="utf-8") as sink:
+        sink.write(json.dumps({{"hours": sorted(hourly), "rates": rates, "before": dict(before),
+                               "missing": list(before.missing)}}, sort_keys=True) + "\\n")
+    return out
+"""
+
 
 def hour_keys(day):
     """The UTC hour keys of New York ``day`` (``YYYY-MM-DD``) and its window."""
@@ -286,6 +330,10 @@ class Case:
         for name, body in FLOWS.items():
             (self.project / "flows" / f"{name}.py").write_text(
                 HEADER.format(witness=str(self.witness)) + body)
+        (self.project / "flows" / "ported").mkdir()
+        (self.project / "flows" / "ported" / "dag.yml").write_text(PORTED_YAML)
+        (self.project / "flows" / "ported" / "tasks.py").write_text(
+            PORTED_TASKS.format(witness=str(self.witness)))
         if postgres:
             journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
             url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{DATABASE}"
@@ -296,7 +344,7 @@ class Case:
 
     def rflow(self, label, *args, code=0, error=None):
         return self.journey.command(label, [self.journey.flow, *args], cwd=self.project,
-                                    code=code, error=error, timeout=600)
+                                    code=code, error=error)
 
     def apply(self):
         out = self.root / "plan.json"
@@ -495,6 +543,42 @@ def partial(case):
             and "materializations" not in task, f"partial: {task}")
 
 
+def ported(case):
+    # 7. A YAML producer's input ports read what the Python ones do.
+    days = ["2024-11-02", "2024-11-03", "2024-11-04"]
+    selection = ("--partitions", f"{DAILY}=2024-11-02..2024-11-04")
+    dry = case.dry_run("ported", *selection)
+    inputs = {port["parameter"]: port for port in dry["tasks"]["ported"]["inputs"]}
+    before = inputs["before"]
+    require(sorted(inputs) == ["before", "hourly", "rates"]
+            and inputs["hourly"]["count"] == 73 and inputs["rates"]["mapping"] == {"kind": "whole"}
+            and before["mapping"] == {"kind": "window", "offset": -1, "span": 1}
+            and [s["key"] for s in before["slices"]] == ["2024-11-01", "2024-11-02", "2024-11-03"],
+            f"ported dry run: {inputs}")
+    report = case.run("ported", "ported-1", *selection)
+    require(report["state"] == "succeeded", f"ported: {report['state']}")
+    [seen] = case.seen("ported")
+    hours = sorted(key for day in days for key in hour_keys(day)[0])
+    value = {day: sum(int(key[11:13]) + 1 for key in hour_keys(day)[0]) * 2 for day in days}
+    require(seen == {"hours": hours, "rates": {"usd": 2},
+                     "before": {day: value[day] for day in days[:2]},
+                     "missing": ["2024-11-01"]}, f"ported saw {seen}")
+    rows = slices_of(report, "ported", "sales:ported")
+    require(sorted(rows) == days and all(rows[day]["coverage"] == "value" for day in days),
+            f"ported records: {rows}")
+    audit = json.loads(case.rflow("inspect mixed-1", "inspect", "--target", "shared",
+                                  "--run-id", "mixed-1"))
+    require({day: slices_of(audit, "total", "sales:daily")[day]["digest"] for day in days}
+            == {day: rows[day]["digest"] for day in days},
+            "the YAML producer records the day values the Python one did")
+    # A bad mapping is refused when the project is planned, at its line.
+    dag = case.project / "flows" / "ported" / "dag.yml"
+    dag.write_text(PORTED_YAML.replace("{offset: -1}", "{span: 0}"))
+    case.rflow("plan bad mapping", "project", "plan", "--out", case.root / "bad.json",
+               code=2, error="flows/ported/dag.yml:8: PARTITION_MAPPING_INVALID")
+    dag.write_text(PORTED_YAML)
+
+
 def run(journey, postgres):
     case = Case(journey, postgres)
     case.rflow("deploy init", "deploy", "init", "--target", "shared")
@@ -504,6 +588,7 @@ def run(journey, postgres):
     membership(case)
     sparse(case)
     partial(case)
+    ported(case)
 
 
 def main():
