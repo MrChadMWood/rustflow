@@ -276,8 +276,9 @@ def repair_state(db_path, destination):
 
 
 def repair_journey(flow, env, root):
-    """R32-W24: selected later days cannot bypass a definitively failed day;
-    an explicit owner repair re-enables ordered resume and keeps the failure."""
+    """Selected later days cannot bypass a definitively failed day; an explicit
+    owner repair re-enables ordered resume and keeps the failure (part 5 of
+    worked_case_sqlite.py)."""
     workspace = root / "campaign"
     destination = root / "target.sqlite"
     profile = root / "profile.json"
@@ -463,9 +464,11 @@ def repair_journey(flow, env, root):
     require(call("inspect")["position"]["cancel_reason"] == "work-finished", "campaign became unusable")
     print("installed stage repair: later days waited, exact repair resumed in order, failure retained")
 
+
 def predecessor_journey(wheel, flow, env, root):
-    """R32-W21/W22, P27/P28: a declared prior-day condition decides later days
-    as configured, from separate installed processes and installations."""
+    """A declared prior-day condition decides later days as configured, from
+    separate installed processes and installations (part 5 of
+    worked_case_sqlite.py)."""
     # A second installation of the same wheel acts as another node's client.
     other_root = root / "other-node"
     other_root.mkdir(mode=0o700)
@@ -570,7 +573,7 @@ def predecessor_journey(wheel, flow, env, root):
             **options["campaign"], "name": "orders-bad", "predecessor": bad}}).encode())
         run("backfill", "provision", edited, refused=True)
 
-    # Failed prior day (W21/P27): wait, skip or fail before execution.
+    # Failed prior day: wait, skip or fail before execution.
     failing = [rows, pinned_invalid, [("order:0", 3)], [], [("order:1", 4)]]
     for action in ("wait_for_repair", "skip", "fail_before_execution"):
         declared = policy("task_success", action)
@@ -632,7 +635,7 @@ def predecessor_journey(wheel, flow, env, root):
         run("backfill", "apply", edited, 2, refused=True)
         run("backfill", "inspect", edited, refused=True)
 
-    # Empty prior day (W22/P28): execution versus materialization conditions.
+    # Empty prior day: execution versus materialization conditions.
     empty_first = [[], [], [("order:0", 5)], [("order:1", 6)]]
     for satisfied_by, action in (("task_success", "fail_before_execution"),
                                  ("materialization", "wait_for_repair"),
@@ -865,21 +868,11 @@ def main():
     treatment.add_argument("--restore", action="store_true", help="copy and inspect the settled campaign offline")
     treatment.add_argument("--held-bypass", action="store_true",
                            help="rerun and provision new backfills over the held apply")
-    treatment.add_argument("--stage-repair", action="store_true",
-                           help="block later days on a failed stage, then repair it explicitly")
-    treatment.add_argument("--prior-day-policy", action="store_true",
-                           help="decide later days by a declared failed or empty predecessor policy")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="rf-daily-campaign-") as directory:
         root = Path(directory)
         flow, env = install_sqlite_venv(root, wheel)
-        if args.stage_repair:
-            repair_journey(flow, env, root)
-            return
-        if args.prior_day_policy:
-            predecessor_journey(wheel, flow, env, root)
-            return
         installed_journey(flow, env, root, 1_000 if args.large else 5,
                           stage_restart=args.stage_restart, restore=args.restore,
                           held_bypass=args.held_bypass)

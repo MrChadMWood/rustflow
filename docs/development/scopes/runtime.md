@@ -465,10 +465,10 @@ To root a strict scope at an accepted completed-empty poll instead, `bind`
 and submit the first nonempty successor with
 `"order":{"kind":"after_completed_empty","empty":PIN,"first":PIN,"prior_window":DIGEST,"next_window":DIGEST,"condition":"task_success"|"materialization"}`.
 The selection `policy` must be the digest of that
-[completed-empty order](store.md#postgresql-completed-empty-ordered-boundary-r32-p28--w22),
+[completed-empty order](store.md#postgresql-completed-empty-ordered-boundary),
 so the predicate is fixed for the scope. Under `task_success` the exact empty
 receipt satisfies the boundary. Under `materialization` the successor stays
-`not_admitted` (R32-W02). Later units use ordinary `after` orders.
+`not_admitted`. Later units use ordinary `after` orders.
 An ordered run lacking predecessor confirmation returns `not_admitted`
 without spending a native attempt or application key. The ordered reservation
 does not grant dispatch; the common dispatch gate still must acknowledge a
@@ -990,18 +990,6 @@ joins the real PostgreSQL ordered commands and versioned MinIO to a
 separately provisioned PostgreSQL destination with independent receipt
 verification. The native retained match itself remains metadata-only evidence,
 not evidence of byte availability or destination finality.
-
-The installed Linux wheel's private binary supports
-`flow-local __ordered_postgres_status resolve /absolute/private/profile.json`.
-This is a different route from delivery and from SQLite inbox `resolve`.
-It does not use a DSN, artifact adapter, destination adapter or ordinary
-worker. A separate owner-provisioned source role authenticates on an explicit
-custodied Unix socket; the exact deployment, declaration and native status
-are read in one active, repeatable-read, read-only snapshot. A native accepted
-receipt or unreleased original hold is returned with `launch_permitted:false`.
-A matching declaration alone is not a result and a held response does not
-verify any destination outcome. See the [private profile and installed
-fixture](../../../crates/flow-store-postgres/tests/support/ordered-s3-handoff-fixture.md#installed-resolve-only).
 
 #### Worked example: an accepted capture and its selected consumer
 

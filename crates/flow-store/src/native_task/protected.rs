@@ -51,8 +51,6 @@ pub(super) enum ClaimRoute<'a> {
     CampaignApply,
     #[cfg(target_os = "linux")]
     PreviewTextCheck(&'a super::materialization::local_text_check::PreviewCheckAuthority<'a>),
-    #[cfg(test)]
-    DailyFixture(&'a super::daily_predecessor_fixture::Reservation),
     #[cfg(target_os = "linux")]
     Mapped(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
     #[cfg(target_os = "linux")]
@@ -182,18 +180,7 @@ impl SqliteTaskStore {
         )?;
         #[cfg(target_os = "linux")]
         let stock = matches!(self.schema, super::NativeSchema::Configured);
-        #[cfg(test)]
-        let writer = super::daily_predecessor_fixture::ClaimWriter {
-            store: self,
-            id,
-            binding: match &route {
-                ClaimRoute::DailyFixture(binding) => Some(*binding),
-                _ => None,
-            },
-        };
-        #[cfg(not(test))]
-        let writer = self;
-        writer.write(|tx, deployment| {
+        self.write(|tx, deployment| {
             #[cfg(target_os = "linux")]
             if stock
                 && !super::backfill_campaign::stage_claim_allowed(tx, id, matches!(route, ClaimRoute::CampaignStage))?

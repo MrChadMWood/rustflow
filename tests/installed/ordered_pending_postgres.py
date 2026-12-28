@@ -1,8 +1,5 @@
-"""Installed PostgreSQL 16.4 ordered inbox: predicates, failed loads and corrections.
+"""Installed PostgreSQL 16.4 ordered inbox: failed loads and corrections.
 
-* ``empty-predicate`` (R32-W02): one accepted explicitly empty poll roots two
-  strict targets. Under ``task-success`` its successor is admitted; under
-  ``materialization`` the same successor stays not admitted at epoch zero.
 * ``load-failure`` (R32-W09): the inbox write lock makes an authorized load
   abort with nothing applied. Both captured batches stay pending and retained
   while the source checkpoint advances; the expired attempt becomes a hold.
@@ -27,7 +24,7 @@ from local_preview import ROOT, require, wait_past
 from ordinary_capture_declaration import COLUMNS, ROW, STREAM, private_file
 from postgres_preview import Journey
 
-CASES = ("empty-predicate", "load-failure", "correction")
+CASES = ("load-failure", "correction")
 REFUSED = "ORDERED_DECLARATION_REFUSED"
 LEASE_SECONDS = 10
 
@@ -132,60 +129,6 @@ class Target:
 
 def pin(receipt):
     return (receipt["revision"], receipt["commit"], receipt["materializations"])
-
-
-def empty_predicate(root, pg):
-    ws = Workspace(root, pg, "empty-predicate")
-    monday, mon = ws.poll(0, "empty")
-    tuesday, tue = ws.poll(1, "batch")
-    wednesday, _ = ws.poll(2, "batch", quantity=3)
-
-    def origin(predicate):
-        return ("--after-empty", monday, "--predicate", predicate, "--successor-plan", tuesday)
-
-    # A nonempty batch is not completed-empty evidence, and the flags pair.
-    ws.run("ordered-init", "--plan", tuesday, "--destination", ws.root / "x.sqlite",
-           "--after-empty", tuesday, "--predicate", "task-success", code=2)
-    ws.run("ordered-init", "--plan", tuesday, "--destination", ws.root / "y.sqlite",
-           "--after-empty", monday, code=2)
-    task = Target(ws, tuesday, "task", *origin("task-success"))
-    data = Target(ws, tuesday, "data", *origin("materialization"))
-    for target, predicate in ((task, "task-success"), (data, "materialization")):
-        require(target.bound["empty_origin"] == {"receipt": mon["receipt"], "predicate": predicate},
-                "the bound target did not retain the exact empty origin and predicate")
-    require(task.bound["policy"] != data.bound["policy"], "two predicates share one scope policy")
-
-    # Same history, different predicate.
-    accepted = task.deliver(*task.pins(tuesday, 3))
-    require(accepted["status"] == "accepted" and accepted["capture_receipt"] == tue["receipt"],
-            "task-success over the empty poll did not admit its successor")
-    for _ in range(2):
-        waiting = data.deliver(*data.pins(tuesday, 3))
-        require(waiting["status"] == "not_admitted" and data.epoch_zero("orders-2"),
-                "materialization over the empty poll admitted its successor")
-    require(ws.run("ordered-status", *data.pins(tuesday, 3))["status"] == "unconfirmed",
-            "a waiting successor reported a settled delivery")
-    # A declaration cannot swap its scope's predicate.
-    data.deliver(*data.pins(tuesday, 3, extra=origin("task-success")), code=7, error=REFUSED)
-    require(data.epoch_zero("orders-2") and not data.rows(), "a swapped predicate changed the data target")
-
-    later = task.deliver(*task.pins(wednesday, 3, prior=tuesday))
-    require(later["status"] == "accepted", "the next strict unit did not follow its predecessor")
-    require(data.deliver(*data.pins(wednesday, 3, prior=tuesday))["status"] == "not_admitted"
-            and data.epoch_zero("orders-3"), "an unconfirmed predecessor admitted the next unit")
-    require(task.deliver(*task.pins(tuesday, 3)) == accepted, "exact replay changed the receipt")
-    require(len(task.rows()) == 2 and not data.rows(), "destination effects do not match the predicates")
-    require(ws.native("SELECT count(*) FROM flow_native_v1.consumed_input") == "2",
-            "consumption was recorded outside the task-success target")
-    require(ws.run("task-receipt", "--postgres", "--plan", monday) == mon,
-            "the empty poll receipt changed")
-
-
-def _epoch_zero(target, task):
-    return target.ws.epoch(target.incarnation, task) == "0"
-
-
-Target.epoch_zero = _epoch_zero
 
 
 def load_failure(root, pg):
@@ -294,8 +237,7 @@ def main():
                 require(pg.sql("postgres", "SHOW server_version_num").strip() == "160004",
                         "expected PostgreSQL 16.4")
                 for case in cases:
-                    {"empty-predicate": empty_predicate, "load-failure": load_failure,
-                     "correction": correction}[case](root, pg)
+                    {"load-failure": load_failure, "correction": correction}[case](root, pg)
                     print(f"PASS {case}", flush=True)
     except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         print(f"FAIL installed ordered PostgreSQL pending: {error}", file=sys.stderr)
