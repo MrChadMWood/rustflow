@@ -69,9 +69,10 @@ install the unchanged base with their own deltas.
   ordinary predecessor receipt reader and lease checks, the ordinary
   interpreter operand, and the matching SDK beside the stock binary.
   The launcher verifies the packaged Python sources and refuses shadow modules
-  before launch; isolated startup bypasses third-party site packages, site
-  hooks and cached package bytecode. This trusts the installed engine,
-  compatible runtime, and task source, as ordinary execution does.
+  before launch, then loads the package from its installed path without
+  reading or writing cached bytecode. The body runs in an ordinary interpreter with the worker's
+  environment unchanged: `PYTHONPATH`, other `PYTHON*` variables, the user
+  site and site hooks all apply, as in ordinary execution.
 
 ## Checkpoint re-entry after a lost continuation
 

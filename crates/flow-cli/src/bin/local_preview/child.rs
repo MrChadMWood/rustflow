@@ -781,11 +781,12 @@ fn exchange_inner(
         Launch::Direct(python) | Launch::ObjectCheckpoint { python, .. } => {
             let mut command = Command::new(python);
             command
-                .args(["-I", "-m", module])
+                .args(flow_runtime::exec::python::worker_args(module))
                 .args(socket_mode.then_some(STAGE_ARG))
                 .args(fixture_arg)
-                // The task body inherits the caller's environment; only the
-                // report request below is RustFlow's own.
+                // The task body inherits the caller's environment, which the
+                // interpreter honours (`PYTHONPATH`, `PYTHON*`, user site);
+                // only the report request below is RustFlow's own.
                 .env_remove(super::wire::WORKER_REPORT_ENV)
                 .stderr(Stdio::null());
             if module == WORKER_MODULE {
@@ -814,8 +815,10 @@ fn exchange_inner(
             }
             let mut command = Command::new(python);
             command
+                // The installed package is loaded from its own path; the
+                // body otherwise sees the caller's environment unchanged.
                 .args([
-                    "-ISB",
+                    "-PB",
                     "-c",
                     "import importlib.util, runpy, sys\n\
                      sys.pycache_prefix = '/dev/null'\n\
@@ -827,7 +830,7 @@ fn exchange_inner(
                 ])
                 .arg(package.join("__init__.py"))
                 .arg(module)
-                .env_clear()
+                .env_remove(super::wire::WORKER_REPORT_ENV)
                 .stderr(Stdio::null());
             (command, Ownership::Direct)
         }

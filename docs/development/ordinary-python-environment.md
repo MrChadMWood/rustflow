@@ -9,11 +9,11 @@ unlaunchable selection fails at spawn; it never falls back to system Python.
 There is no candidate profile, exact executable/tree hash or host admission in
 this helper. An optional lock or immutable image can be implemented separately.
 
-`command()` uses `-E` so ambient `PYTHONHOME`, `PYTHONPATH` and other `PYTHON*`
-settings do not configure Python. Normal site initialization and venv packages
-still work. The command otherwise inherits its environment unless the caller
-configures it; `-E` is not secret filtering. Both the interpreter and its
-environment (including startup/import hooks) must be trusted local configuration.
+`command()` starts an ordinary interpreter: it inherits the caller's environment
+unchanged and Python honours it, including `PYTHONPATH`, other `PYTHON*` settings
+and the user site. Normal site initialization and venv packages work. RustFlow
+does not filter the environment; the interpreter and its environment (including
+startup/import hooks) are the user's local configuration.
 
 `provenance_command()` uses the same selection to report implementation, Python
 and implementation versions, platform, architecture and venv status as JSON.

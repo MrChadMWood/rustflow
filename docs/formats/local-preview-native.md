@@ -82,8 +82,11 @@ the DSN or driver diagnostics, and the DSN is not stored in the preview
 database or report. The Python child inherits the runner's environment
 unchanged, including the DSN when it is set; RustFlow does not filter it.
 
-The trusted interpreter runs `-I -m rflow._local_worker` with the runner's
-environment (isolated mode ignores `PYTHON*` variables). Preserve the actual interpreter path (e.g. a virtual environment
+The trusted interpreter runs `rflow._local_worker` as an ordinary Python
+process with the runner's environment unchanged, which Python honours
+(`PYTHONPATH`, other `PYTHON*` variables, the user site). The worker module
+comes from the `rflow` installed in the interpreter's site-packages; the
+current directory is not put on the import path. Preserve the actual interpreter path (e.g. a virtual environment
 symlink); the worker module must be installed in that environment. The child
 gets one EOF-delimited object on its private stdin pipe (at most 512 KiB):
 
@@ -253,7 +256,8 @@ The worker loop (`flow_runtime::exec`) is linked into the build
 `--slots N` (concurrent task bodies, 0 to 64) and `--workers N` (its old
 spelling) are equivalent. `--slots 0` submits without executing; a positive
 count executes the run in this process: one worker with that many slots
-claims, runs each task as one `python -I -m rflow._local_worker` child,
+claims, runs each task as one Python child of `rflow._engine_worker` (with
+the worker's environment unchanged),
 renews leases, and returns when the run is settled, including any retry delay.
 `--max-attempts N` stops the worker after N attempts and leaves the run
 resumable. An unusable child reply is a final `child_protocol` failure; it is

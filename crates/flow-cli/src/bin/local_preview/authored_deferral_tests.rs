@@ -252,7 +252,7 @@ fn authored_checkpoint_boundary_across_processes() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// A stand-in interpreter: `send` launches it directly with `-I -m MODULE`.
+/// A stand-in interpreter: `send` launches it directly with the worker bootstrap.
 fn fake_python(name: &str, body: &str) -> PathBuf {
     let path = env::temp_dir().join(format!(
         "flow-authored-deferral-{name}-{}",

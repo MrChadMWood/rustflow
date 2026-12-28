@@ -493,8 +493,8 @@ or continuity cannot be established. There is no default clock nor input from
 the timer payload; for example a Linux `timerfd` expiration is only a signal
 to call the adapter, not the clock sample. Run the handler from a fixed trusted
 environment with its owner path and clock provider configured independently of
-the notifier. The SDK invokes the designated `rflow` with an empty environment
-and input from `/dev/null`. The owner takes one cut (floors to
+the notifier. The SDK invokes the designated `rflow` with the handler's environment
+unchanged and input from `/dev/null`. The owner takes one cut (floors to
 epoch seconds). An unhealthy or early sample does not launch, and a late
 sample durably expires the designation. Never backdate, resample a dispatched
 wake, or clamp to the last native cursor cut. Native preparation also refuses

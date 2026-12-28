@@ -89,7 +89,7 @@ The SQLite open check compares the schema with a fresh format-102 install.
 
 ## Worker report
 
-The plain local worker (`python -I -m rflow._local_worker`) can append one
+The plain local worker (`rflow._local_worker`) can append one
 line after its compact reply object: `\n` followed by a JSON object. The
 object has `started_at_ms` and `finished_at_ms`, optional `cpu_ms` and
 `peak_rss_bytes`, and an optional `error: {"type", "message"}`.

@@ -56,14 +56,13 @@ impl PythonEnvironment {
         &self.executable
     }
 
-    /// Build a command without spawning it. `-E` keeps ambient `PYTHON*` settings
-    /// from configuring the interpreter (notably `PYTHONHOME` and `PYTHONPATH`).
-    /// The caller owns dispatch, working directory, environment provisioning,
-    /// stdio, process supervision and error handling.
+    /// Build a command without spawning it. The interpreter is an ordinary
+    /// one: it inherits the caller's environment and honours it, including
+    /// `PYTHONPATH`, other `PYTHON*` settings and the user site. The caller
+    /// owns dispatch, working directory, stdio, process supervision and
+    /// error handling.
     pub fn command(&self) -> Command {
-        let mut command = Command::new(self.executable());
-        command.arg("-E");
-        command
+        Command::new(self.executable())
     }
 
     /// Build a separate diagnostic process using the same interpreter selection.

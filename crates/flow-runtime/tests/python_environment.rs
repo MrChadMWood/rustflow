@@ -73,8 +73,7 @@ fn ordinary_python_and_symlinked_venv_run_without_activation() {
     let venv_info: Value = serde_json::from_slice(&stdout(
         venv.provenance_command()
             .current_dir(&fixture.0)
-            .env_remove("VIRTUAL_ENV")
-            .env("PYTHONHOME", fixture.0.join("invalid home")),
+            .env_remove("VIRTUAL_ENV"),
     ))
     .unwrap();
     assert_eq!(venv_info["venv"], true);
@@ -113,6 +112,24 @@ fn ordinary_python_and_symlinked_venv_run_without_activation() {
                 .arg("ordinary task.py"),
         ),
         b"42\n"
+    );
+    // The environment configures the interpreter: a PYTHONPATH entry is
+    // importable and a PYTHON* setting applies.
+    let on_path = fixture.0.join("on path");
+    fs::create_dir(&on_path).unwrap();
+    fs::write(on_path.join("rustflow_path_marker.py"), "answer = 7\n").unwrap();
+    assert_eq!(
+        stdout(
+            venv.command()
+                .env("PYTHONPATH", &on_path)
+                .env("PYTHONINTMAXSTRDIGITS", "640")
+                .args([
+                    "-c",
+                    "import sys, rustflow_path_marker as m; \
+                     print(m.answer, sys.flags.int_max_str_digits)",
+                ]),
+        ),
+        b"7 640\n"
     );
 }
 
