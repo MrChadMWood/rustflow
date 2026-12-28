@@ -13,12 +13,16 @@ from unittest import mock
 import jsonschema
 import test_external_declaration as fixture
 import test_sdk_asset_client as sdk_fixture
+from wall_clock_profile import wall_clock_incidental
 
 ROOT, PROFILE = fixture.ROOT, fixture.PROFILE
 declare_external_asset = sdk_fixture.sdk.declare_external_asset
 AssetKey, client = sdk_fixture.AssetKey, sdk_fixture.client
 
 
+# Registry, resolution and declaration oracles, not elapsed time: each workspace
+# binds the candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class SdkExternalClient(unittest.TestCase):
     setUpClass = classmethod(fixture.ExternalDeclaration.setUpClass.__func__)
     setUp = fixture.ExternalDeclaration.setUp
@@ -40,7 +44,7 @@ class SdkExternalClient(unittest.TestCase):
             scope=request["scope"],
             partition=request["partition"],
             workspace=str(self.workspace),
-            profile=str(PROFILE),
+            profile=str(getattr(self, "profile", PROFILE)),
             native_executable=str(self.flow),
             candidate_profile=True,
         )

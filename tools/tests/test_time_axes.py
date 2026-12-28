@@ -10,6 +10,7 @@ import unittest
 import test_asset_registry as registry
 from store_fixtures import database
 from reader_fixtures import reader_workspace
+from wall_clock_profile import bound_profile, wall_clock_incidental
 
 ROOT = registry.fixture.ROOT
 
@@ -44,7 +45,7 @@ class TimeAxes(unittest.TestCase):
             self, "profile", ROOT / "profiles/candidates/prepared-python-linux.json"
         )
         registry.AssetRegistry.setUp(self)
-        self.profile = selected_profile
+        self.profile = bound_profile(self, selected_profile, self.root)
         self.workspace = self.root / "time-workspace"
         result = subprocess.run(
             [
@@ -103,6 +104,11 @@ class TimeAxes(unittest.TestCase):
             ),
         )
 
+    # Time-axis, coordinate and replay oracles, not elapsed time: these cases bind
+    # their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_native_time_binding_resolves_calendar_ambiguity_separately_from_sparse_members(
         self,
     ):
@@ -152,6 +158,7 @@ class TimeAxes(unittest.TestCase):
             dict(case=self.id(), scope="NATIVE_REGISTERED_TIME_AXIS", answers=answers)
         )
 
+    @wall_clock_incidental
     def test_realistic_multitransition_calendar_registers_and_resolves_under_unchanged_limits(
         self,
     ):
@@ -182,6 +189,7 @@ class TimeAxes(unittest.TestCase):
             )
         )
 
+    @wall_clock_incidental
     def test_native_refusals_correction_horizon_and_corruption_remain_distinct(self):
         space, _ = self.space([(400, "a")])
         outside, _ = self.space([(10000, "a")])
@@ -254,6 +262,7 @@ class TimeAxes(unittest.TestCase):
             )
         )
 
+    @wall_clock_incidental
     def test_three_calendar_candidates_and_exact_space_binding_do_not_infer_current(
         self,
     ):
@@ -388,6 +397,7 @@ class TimeAxes(unittest.TestCase):
             )
         )
 
+    @wall_clock_incidental
     def test_time_query_reply_limit_is_independent_of_internal_record_size(self):
         # A long valid axis label makes the complete reply exceed its cap
         # without first exhausting an unrelated large-membership proof budget.

@@ -14,8 +14,12 @@ import test_asset_authoring as authoring
 from current_cli import build_current_example
 from source_journey import ROOT
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# Selection, partition and reuse oracles, not elapsed time: each workspace binds
+# the candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class WorkflowSelection(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -271,7 +275,7 @@ with DAG('selected') as workflow:
                 "value",
                 "--profile",
                 "--profile",
-                str(authoring.fixture.PROFILE),
+                str(getattr(self, "profile", authoring.fixture.PROFILE)),
                 "--candidate-profile",
             ]
             if not prefix:
@@ -327,7 +331,7 @@ with DAG('selected') as workflow:
             request = dict(
                 source=str(self.source),
                 workspace=str(self.workspace),
-                profile=str(authoring.fixture.PROFILE),
+                profile=str(getattr(self, "profile", authoring.fixture.PROFILE)),
                 interpreter=sys.executable,
                 native_executable=str(self.flow),
                 trust_project=True,
@@ -562,7 +566,7 @@ with DAG('siblings') as workflow:
                 str(self.direct),
                 "plan-records-work",
                 str(self.workspace),
-                str(authoring.fixture.PROFILE),
+                str(getattr(self, "profile", authoring.fixture.PROFILE)),
                 str(path),
             ],
             capture_output=True,
@@ -608,7 +612,7 @@ with DAG('typed_plan') as workflow:
                 str(self.direct),
                 "plan-resolution-controls",
                 str(self.workspace),
-                str(authoring.fixture.PROFILE),
+                str(getattr(self, "profile", authoring.fixture.PROFILE)),
                 str(path),
             ],
             capture_output=True,
@@ -722,7 +726,7 @@ with DAG('missing_sibling') as workflow:
             "--workspace",
             str(old_workspace),
             "--profile",
-            str(authoring.fixture.PROFILE),
+            str(getattr(self, "profile", authoring.fixture.PROFILE)),
             "--candidate-profile",
             "--json",
         ]
@@ -780,7 +784,7 @@ with DAG('legacy') as workflow:
                     str(self.direct),
                     "plan-records",
                     str(self.workspace),
-                    str(authoring.fixture.PROFILE),
+                    str(getattr(self, "profile", authoring.fixture.PROFILE)),
                     str(path),
                 ],
                 capture_output=True,
@@ -847,7 +851,7 @@ with DAG('legacy') as workflow:
                     "seal",
                     str(portable),
                     "--profile",
-                    str(authoring.fixture.PROFILE),
+                    str(getattr(self, "profile", authoring.fixture.PROFILE)),
                     "--candidate-profile",
                     "--json",
                 ],
@@ -1025,7 +1029,7 @@ with DAG('selected_assets') as workflow:
         request = dict(
             source=str(self.source),
             workspace=str(self.workspace),
-            profile=str(authoring.fixture.PROFILE),
+            profile=str(getattr(self, "profile", authoring.fixture.PROFILE)),
             interpreter=sys.executable,
             native_executable=str(self.flow),
             trust_project=True,

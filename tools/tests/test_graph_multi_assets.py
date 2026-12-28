@@ -11,6 +11,7 @@ import unittest
 
 import test_graph_assets as fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
 PROGRAM = """from rflow import task,asset,graph_multi_asset,AssetKey,AssetRef,Output
@@ -107,6 +108,11 @@ class GraphMultiAssets(unittest.TestCase):
             args.append("--reuse-eligible")
         return args
 
+    # Partition, window, selection and replay oracles, not elapsed time: these cases
+    # bind their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_composed_multi_graph_exports_capture_refusal_replay_and_next_use(self):
         self.source.write_text(PROGRAM)
         whole = self.run_ok(3000)
@@ -228,6 +234,7 @@ class GraphMultiAssets(unittest.TestCase):
             dict(case=self.id(), native_counts=counts, original_rejection=terminal)
         )
 
+    @wall_clock_incidental
     def test_prepared_python_and_yaml_multi_exports_have_equivalent_native_meaning(
         self,
     ):
@@ -277,6 +284,7 @@ producers:
 
         self.assertEqual(meaning(definitions[0]), meaning(definitions[1]))
 
+    @wall_clock_incidental
     def test_file_null_and_optional_absence_keep_distinct_terminal_contracts(self):
         self.source.write_text("""from rflow import task,graph_multi_asset,AssetKey,TaskContext,Output,ABSENT
 @task
@@ -325,6 +333,7 @@ def payload():
         self.targets = []
         self.run_ok(3201)
 
+    @wall_clock_incidental
     def test_control_edges_for_public_multi_exports_resolve_to_the_real_terminal(self):
         module = (
             # Keep all task/control assertions while omitting an unrelated
@@ -373,6 +382,7 @@ def payload():
                 expected,
             )
 
+    @wall_clock_incidental
     def test_oversized_prepared_control_project_refuses_before_source_and_allows_next_use(
         self,
     ):
@@ -436,6 +446,7 @@ def payload():
             )
         )
 
+    @wall_clock_incidental
     def test_eligible_multi_graph_reuses_original_ports_without_new_worker_completions(
         self,
     ):
@@ -466,6 +477,7 @@ def payload():
         self.assertEqual(count, 2)
         self.observations.append(dict(case=self.id(), physical_completions=count))
 
+    @wall_clock_incidental
     def test_forward_multi_export_alias_and_combined_cycle_reject_correct_replay(self):
         forward = (
             PROGRAM.replace("def product(", "def zz_product(")
@@ -514,6 +526,7 @@ def payload():
         self.prepared = False
         self.run_ok(3503)
 
+    @wall_clock_incidental
     def test_yaml_export_key_refusals_allow_valid_fresh_use_and_original_replay(self):
         template = MULTI_YAML.split("  report:\n", 1)[0]
         variants = (
@@ -594,7 +607,7 @@ def payload():
             "inspect",
             str(portable),
             "--profile",
-            str(fixture.fixture.fixture.PROFILE),
+            str(getattr(self, "profile", fixture.fixture.fixture.PROFILE)),
             "--candidate-profile",
         ]
         inspected = subprocess.run(

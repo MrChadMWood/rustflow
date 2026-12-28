@@ -16,6 +16,7 @@ import test_partition_execution as partition_fixture
 from current_cli import build_current_example
 from reader_fixtures import reader_workspace
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = axes.ROOT
 
@@ -201,14 +202,21 @@ with DAG('time-consumer') as workflow:
             )
         )
 
+    # Partition, window, selection and replay oracles, not elapsed time: these cases
+    # bind their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_composed_time_workflow_rejects_corrects_executes_and_replays(self):
         self.journey(False)
 
+    @wall_clock_incidental
     def test_original_multitransition_time_workflow_rejects_corrects_executes_and_replays(
         self,
     ):
         self.journey(True)
 
+    @wall_clock_incidental
     def test_time_pins_never_reuse_equal_results_while_label_only_reuse_is_preserved(
         self,
     ):
@@ -288,6 +296,7 @@ with DAG('eligible') as workflow:
             )
         )
 
+    @wall_clock_incidental
     def test_wrong_space_and_corrupt_time_pins_refuse_before_source_and_normal_use_continues(
         self,
     ):
@@ -353,6 +362,7 @@ with DAG('eligible') as workflow:
             )
         )
 
+    @wall_clock_incidental
     def test_direct_child_cannot_drop_or_substitute_the_parent_time_pin(self):
         outcomes = []
         for change in ("drop", "substitute", "matching"):
@@ -489,6 +499,7 @@ with DAG('eligible') as workflow:
             )
         )
 
+    @wall_clock_incidental
     def test_sdk_run_consumes_exact_time_pin_and_invalid_selection_is_atomic(self):
         self.selected_space, _ = self.space([(400, "a")])
         pin = self.register(self.binding(self.selected_space))

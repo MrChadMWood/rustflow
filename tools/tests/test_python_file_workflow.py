@@ -70,6 +70,11 @@ with DAG('file_data') as workflow:
             input_results={'value':{'producer_command_id':producer['command_id'],'output_name':'result','result_id':record['record_id']}}))
         return consumer,record
 
+    # Retention, replay, identity and rollback oracles, not elapsed time: these
+    # cases bind the candidate with only its wall-clock lifetimes raised
+    # (wall_clock_profile.py). Expiry and deadline cases, and the compatibility
+    # cases that reopen stores born under the candidate, keep it.
+    @wall_clock_incidental
     def test_file_data_dag_commits_one_run_and_exact_parent_result_without_payload_ipc(self):
         self.construct();result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr)
         receipt=json.loads(result.stdout);self.assertEqual(receipt['execution'],'SUCCEEDED')
@@ -86,6 +91,7 @@ with DAG('file_data') as workflow:
         inspected=self.run_workflow('inspect',interpreter='/nonexistent');self.assertEqual(inspected.returncode,0,inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout),receipt)
 
+    @wall_clock_incidental
     def test_shared_standalone_runner_consumes_exact_prior_data_and_replays_without_worker(self):
         consumer, _ = self.selected_chain()
         self.workflow_input.write_text(json.dumps({'command': consumer, 'interpreter': sys.executable}))
@@ -106,6 +112,7 @@ with DAG('file_data') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0], 2)
             self.assertEqual(connection.execute('SELECT count(*) FROM workflows').fetchone()[0], 0)
 
+    @wall_clock_incidental
     def test_empty_file_data_is_present_and_consumed_as_empty_file(self):
         self.construct(size=0);result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr)
         receipt=json.loads(result.stdout);self.assertEqual(receipt['execution'],'SUCCEEDED')
@@ -120,6 +127,7 @@ with DAG('file_data') as workflow:
             self.command['arguments']['invocation_policy'].update(version=2, recovery='QUIESCENT_NEVER_ADMITTED:1')
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': sys.executable}))
 
+    @wall_clock_incidental
     def test_invocation_budget_requires_native_capability_before_intent_mutation(self):
         self.construct()
         self.declare_invocation_policy()
@@ -170,6 +178,7 @@ with DAG('file_data') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_bound_invocation_clock_refuses_missing_domain_contract_before_mutation(self):
         self.construct()
         self.declare_invocation_policy()
@@ -185,6 +194,7 @@ with DAG('file_data') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_initial_invocation_segment_executes_shared_workflow_and_preserves_task_counters(self):
         self.construct()
         self.declare_invocation_policy()
@@ -325,6 +335,7 @@ with DAG('late_evidence') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0], 1)
             self.assertEqual(connection.execute('SELECT state FROM launches WHERE launch_id=?', (launch_id,)).fetchone()[0], 'QUIESCENT')
 
+    @wall_clock_incidental
     def test_successor_refuses_quiescent_admitted_attempt_without_durable_completion_proposal(self):
         self.check_quiescent_admitted_loss()
 
@@ -386,6 +397,7 @@ with DAG('quiescent_missing_proposal') as workflow:
                 self.assertEqual(self.task_marker.read_text(), 'once\n')
         return admission, before
 
+    @wall_clock_incidental
     def test_quiescent_lost_proposal_records_unknown_without_task_completion_or_execution(self):
         self.check_quiescent_unknown()
 
@@ -435,6 +447,7 @@ with DAG('quiescent_missing_proposal') as workflow:
         self.assertEqual(self.task_marker.read_text(), 'once\n')
         return unknown
 
+    @wall_clock_incidental
     def test_quiescent_unknown_reconciliation_refuses_legacy_execution_policy(self):
         _, before = self.check_quiescent_admitted_loss(unknown=True, recovery=False)
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_path': 'produce'}))
@@ -464,6 +477,7 @@ with DAG('quiescent_missing_proposal') as workflow:
             self.assertEqual(self.catalog_image(connection), after)
         self.assertEqual(self.task_marker.read_text(), 'once\n')
 
+    @wall_clock_incidental
     def test_quiescent_unknown_readers_reject_coherently_rehashed_authority_changes(self):
         original = self.check_quiescent_unknown()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_path': 'produce'}))
@@ -505,6 +519,7 @@ with DAG('quiescent_missing_proposal') as workflow:
                 self.assertEqual(inspected.returncode, 0, inspected.stderr)
                 self.assertEqual(json.loads(inspected.stdout), original)
 
+    @wall_clock_incidental
     def test_quiescent_unknown_reconciliation_requires_separate_capability(self):
         _, before = self.check_quiescent_admitted_loss()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_path': 'produce'}))
@@ -514,6 +529,7 @@ with DAG('quiescent_missing_proposal') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(self.catalog_image(connection), before)
 
+    @wall_clock_incidental
     def test_quiescent_unknown_refuses_overlapping_projection_on_read_and_replay(self):
         original = self.check_quiescent_unknown()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_path': 'produce'}))
@@ -534,6 +550,7 @@ with DAG('quiescent_missing_proposal') as workflow:
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout), original)
 
+    @wall_clock_incidental
     def test_quiescent_unknown_refuses_unstarted_and_completed_tasks_without_owner_change(self):
         self.construct(source='''from pathlib import Path
 from rflow import DAG, task
@@ -571,6 +588,7 @@ with DAG('unknown_admission_gates') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertEqual(self.task_marker.read_text(), 'once')
 
+    @wall_clock_incidental
     def test_quiescent_unknown_refuses_unresolved_launch_without_inventing_process_death(self):
         self.construct(source='''from pathlib import Path
 from rflow import DAG, task
@@ -597,6 +615,7 @@ with DAG('unknown_live_gate') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_quiescent_unknown_refuses_changed_request_and_unselected_task(self):
         _, before = self.check_quiescent_admitted_loss(unknown=True)
         altered = copy.deepcopy(self.command)
@@ -609,6 +628,7 @@ with DAG('unknown_live_gate') as workflow:
             with database(self.workspace / 'metadata.sqlite') as connection:
                 self.assertEqual(self.catalog_image(connection), before)
 
+    @wall_clock_incidental
     def test_quiescent_unknown_is_invisible_to_an_earlier_snapshot(self):
         self.check_quiescent_admitted_loss(unknown=True)
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_path': 'produce'}))
@@ -675,6 +695,7 @@ with DAG('retained_scalar_proposal') as workflow:
         self.assertEqual(self.task_marker.read_text(), 'once\n')
         return process, admission, retained
 
+    @wall_clock_incidental
     def test_native_exit_and_genuine_scalar_proposal_survive_controller_loss_without_unknown_or_retry(self):
         process, admission, retained = self.prepare_retained_scalar_proposal()
         process.kill()
@@ -697,6 +718,7 @@ with DAG('retained_scalar_proposal') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertEqual(self.task_marker.read_text(), 'once\n')
 
+    @wall_clock_incidental
     def test_retained_scalar_proposal_commits_exact_original_completion_under_original_owner(self):
         process, admission, retained = self.prepare_retained_scalar_proposal()
         stdout, stderr = process.communicate('release\n')
@@ -716,9 +738,11 @@ with DAG('retained_scalar_proposal') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertEqual(self.task_marker.read_text(), 'once\n')
 
+    @wall_clock_incidental
     def test_retained_scalar_completion_recovers_same_attempt_without_execution_then_finalizes(self):
         self.check_retained_task_publication(fail=False)
 
+    @wall_clock_incidental
     def test_retained_failed_completion_recovers_definitive_failure_without_rerun(self):
         self.check_retained_task_publication(fail=True)
 
@@ -781,9 +805,11 @@ with DAG('retained_scalar_proposal') as workflow:
     def test_retained_task_publication_after_overall_expiry_uses_no_new_execution_segment(self):
         self.check_retained_task_publication(expired=True)
 
+    @wall_clock_incidental
     def test_retained_completion_after_execution_successor_preserves_run_and_segment_history(self):
         self.check_retained_task_publication(successor=True)
 
+    @wall_clock_incidental
     def test_recovered_equal_scalar_ports_share_result_without_losing_publication_provenance(self):
         receipt, _ = self.check_retained_task_publication(equal_ports=True)
         self.assertEqual(receipt['outputs']['left']['result']['record_id'], receipt['outputs']['right']['result']['record_id'])
@@ -796,6 +822,7 @@ with DAG('retained_scalar_proposal') as workflow:
                 self.assertEqual(slot['owner_generation'], receipt['owner_generation'])
                 self.assertEqual(slot['recovery'], receipt['recovery'])
 
+    @wall_clock_incidental
     def test_retained_task_publication_missing_capability_refuses_before_owner_change(self):
         process, _, _ = self.prepare_retained_scalar_proposal()
         process.kill()
@@ -809,6 +836,7 @@ with DAG('retained_scalar_proposal') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(self.catalog_image(connection), before)
 
+    @wall_clock_incidental
     def test_retained_task_publication_without_retained_proposal_does_not_reconstruct_result(self):
         self.construct_retained_scalar_proposal(publication=True)
         process, observed = self.paused('admission-after-durable-exit')
@@ -825,6 +853,7 @@ with DAG('retained_scalar_proposal') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0], 0)
 
+    @wall_clock_incidental
     def test_recovered_scalar_result_deduplicates_against_prior_command_birth(self):
         self.construct(source='''from pathlib import Path
 from rflow import DAG, task
@@ -878,6 +907,7 @@ with DAG('retained_dedup') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(self.catalog_image(connection),before)
 
+    @wall_clock_incidental
     def test_recovered_task_readers_reject_rehashed_authority_and_dependent_task_copies(self):
         receipt, _ = self.check_retained_task_publication()
         self.workflow_input.write_text(json.dumps({'command':self.command,'interpreter':'/nonexistent','task_command_id':receipt['command_id']}))
@@ -947,6 +977,7 @@ with DAG('retained_dedup') as workflow:
                 self.assertEqual(restored.returncode,0,restored.stderr)
                 self.assertEqual(json.loads(restored.stdout),receipt)
 
+    @wall_clock_incidental
     def test_closed_finalization_refuses_coherent_missing_or_substituted_task_publication_predecessor(self):
         _, workflow = self.check_retained_task_publication()
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -989,6 +1020,7 @@ with DAG('retained_dedup') as workflow:
                 self.assertEqual(restored.returncode,0,restored.stderr)
                 self.assertEqual(json.loads(restored.stdout),workflow)
 
+    @wall_clock_incidental
     def test_retained_proposal_inspection_rejects_missing_fact_and_overlapping_projection(self):
         process, admission, retained = self.prepare_retained_scalar_proposal()
         process.kill()
@@ -1017,6 +1049,7 @@ with DAG('retained_dedup') as workflow:
                 self.assertEqual(inspected.returncode, 0, inspected.stderr)
                 self.assertEqual(json.loads(inspected.stdout), retained)
 
+    @wall_clock_incidental
     def test_retained_proposal_readers_refuse_coherent_binding_and_meaning_substitutions(self):
         process, admission, retained = self.prepare_retained_scalar_proposal()
         process.kill()
@@ -1055,6 +1088,7 @@ with DAG('retained_dedup') as workflow:
                 self.assertEqual(inspected.returncode, 0, inspected.stderr)
                 self.assertEqual(json.loads(inspected.stdout), retained)
 
+    @wall_clock_incidental
     def test_scalar_proposal_retention_capability_refusal_does_not_record_native_exit_or_proposal(self):
         self.construct_retained_scalar_proposal(capability=False)
         refused = self.run_workflow('admission-retained-proposal')
@@ -1067,6 +1101,7 @@ with DAG('retained_dedup') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0], 0)
         self.assertEqual(self.task_marker.read_text(), 'once\n')
 
+    @wall_clock_incidental
     def test_failed_scalar_proposal_retention_preserves_definitive_failure_without_result(self):
         process, admission, retained = self.prepare_retained_scalar_proposal(fail=True)
         stdout, stderr = process.communicate('release\n')
@@ -1079,6 +1114,7 @@ with DAG('retained_dedup') as workflow:
             self.assertEqual(connection.execute('SELECT state FROM runtime_admissions WHERE command_id=?', (admission['command_id'],)).fetchone()[0], 'TERMINAL')
         self.assertEqual(self.task_marker.read_text(), 'once\n')
 
+    @wall_clock_incidental
     def test_retained_proposal_is_invisible_to_a_snapshot_before_atomic_retention(self):
         self.construct_retained_scalar_proposal()
         process, observed = self.paused('admission-retain-after-observation')
@@ -1158,6 +1194,7 @@ with DAG('runtime_segment_expiry') as workflow:
             self.assertEqual(connection.execute('SELECT state FROM launches WHERE launch_id=?', (admission['launch_intent_id'],)).fetchone()[0], 'PERMITTED')
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0], 0)
 
+    @wall_clock_incidental
     def test_successor_invocation_recovers_never_admitted_file_consumer_without_new_run(self):
         self.construct()
         self.declare_invocation_policy(recovery=True)
@@ -1192,6 +1229,7 @@ with DAG('runtime_segment_expiry') as workflow:
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout), receipt)
 
+    @wall_clock_incidental
     def test_successor_policy_requires_recovery_capability_before_intent(self):
         self.construct()
         self.declare_invocation_policy(recovery=True)
@@ -1205,6 +1243,7 @@ with DAG('runtime_segment_expiry') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(self.catalog_image(connection), before)
 
+    @wall_clock_incidental
     def test_successor_authority_does_not_retrofit_version_one_invocation_policy(self):
         self.construct()
         self.declare_invocation_policy()
@@ -1221,6 +1260,7 @@ with DAG('runtime_segment_expiry') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_successor_lost_responses_consume_durable_segments_without_resetting_budget(self):
         self.construct()
         self.declare_invocation_policy(recovery=True)
@@ -1291,6 +1331,7 @@ with DAG('uncertain_successor') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_successor_resumes_ordinary_owned_production_without_masking_failure_or_rerunning_setup(self):
         self.construct_owned_cleanup()
         self.declare_invocation_policy(recovery=True)
@@ -1325,6 +1366,7 @@ with DAG('uncertain_successor') as workflow:
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout), production)
 
+    @wall_clock_incidental
     def test_successor_recovers_owned_mapped_production_and_later_cleanup_without_masking_failure(self):
         self.check_successor_owned_mapped_production()
 
@@ -1383,6 +1425,7 @@ with DAG('uncertain_successor') as workflow:
         self.assertEqual(json.loads(inspected.stdout), production)
         return production
 
+    @wall_clock_incidental
     def test_successor_readers_reject_coherent_mapped_authority_reference_substitution(self):
         production = self.check_successor_owned_mapped_production()
         for kind in ('WORKFLOW_EXPANSION_FAMILY_COMPLETED', 'WORKFLOW_EXPANSION_CHILD_ALLOCATED'):
@@ -1413,12 +1456,15 @@ with DAG('uncertain_successor') as workflow:
                 self.assertEqual(inspected.returncode, 0, inspected.stderr)
                 self.assertEqual(json.loads(inspected.stdout), production)
 
+    @wall_clock_incidental
     def test_successor_direct_native_child_admission_requires_mapped_capability(self):
         self.check_successor_direct_child_admission(mapped_recovery=False)
 
+    @wall_clock_incidental
     def test_successor_direct_native_child_admission_accepts_original_owner_allocation_with_capability(self):
         self.check_successor_direct_child_admission(mapped_recovery=True)
 
+    @wall_clock_incidental
     def test_successor_retains_original_seal_and_completed_child_across_owner_change(self):
         self.construct_keyed_rows()
         original_input = json.loads(self.workflow_input.read_text())
@@ -1472,6 +1518,7 @@ with DAG('uncertain_successor') as workflow:
         process.wait()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': sys.executable, 'task_path': path}))
 
+    @wall_clock_incidental
     def test_successor_unstarted_cancellation_finishes_without_admitting_task_or_changing_producer(self):
         self.prepare_successor_cancellation()
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -1495,6 +1542,7 @@ with DAG('uncertain_successor') as workflow:
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout), outcome)
 
+    @wall_clock_incidental
     def test_successor_unstarted_cancellation_missing_capability_refuses_without_mutation(self):
         self.prepare_successor_cancellation(capability=False)
         process, observed = self.paused('recover-cancel-finish')
@@ -1522,6 +1570,7 @@ with DAG('uncertain_successor') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0], 1)
 
+    @wall_clock_incidental
     def test_successor_unstarted_cancellation_refuses_an_admitted_task_without_reclassification(self):
         self.prepare_successor_cancellation(path='produce')
         process, observed = self.paused('recover-cancel-finish')
@@ -1534,6 +1583,7 @@ with DAG('uncertain_successor') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(self.catalog_image(connection), before)
 
+    @wall_clock_incidental
     def test_successor_cancellation_lost_response_preserves_fact_across_another_owner(self):
         self.check_successor_cancellation_lost_response()
 
@@ -1563,6 +1613,7 @@ with DAG('uncertain_successor') as workflow:
         self.assertEqual(json.loads(inspected.stdout), outcome)
         return outcome
 
+    @wall_clock_incidental
     def test_original_unstarted_cancellation_replays_under_successor_without_new_capability(self):
         self.construct()
         self.declare_invocation_policy(recovery=True)
@@ -1584,6 +1635,7 @@ with DAG('uncertain_successor') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(connection.execute("SELECT canonical_body FROM facts WHERE kind='WORKFLOW_TASK_CANCELED_UNSTARTED'").fetchone()[0], original)
 
+    @wall_clock_incidental
     def test_successor_cancellation_cannot_borrow_a_later_segment_in_coherent_history(self):
         outcome = self.check_successor_cancellation_lost_response()
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -1673,6 +1725,7 @@ with DAG('expired_terminal_recovery') as workflow:
             self.assertEqual(json.loads(inspected.stdout), outcome)
         self.assertEqual(self.task_marker.read_text(), 'once')
 
+    @wall_clock_incidental
     def test_closed_finalization_preserves_successor_cancellation_after_overall_expiry(self):
         self.check_closed_finalization_after_successor_cancellation()
 
@@ -1712,6 +1765,7 @@ with DAG('expired_terminal_recovery') as workflow:
         self.assertEqual(int(authority['evidence_cut']), int(json.loads(cancellation)['committed_sequence']))
         return outcome
 
+    @wall_clock_incidental
     def test_closed_finalization_readers_reject_coherent_ordinary_authority_substitution(self):
         outcome = self.check_closed_finalization_after_successor_cancellation()
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -1759,6 +1813,7 @@ with DAG('expired_terminal_recovery') as workflow:
                 self.assertEqual(inspected.returncode, 0, inspected.stderr)
                 self.assertEqual(json.loads(inspected.stdout), outcome)
 
+    @wall_clock_incidental
     def test_closed_finalization_preserves_failed_producer_and_blocked_consumer_without_new_execution(self):
         self.construct(source='''from pathlib import Path
 from rflow import DAG, task
@@ -2116,6 +2171,7 @@ with DAG('cleanup_intent') as workflow:
             })
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': sys.executable}))
 
+    @wall_clock_incidental
     def test_cleanup_intent_requires_capability_before_setup_and_mutation(self):
         self.construct_cleanup_intent()
         process, observed = self.paused('before-workflow-prepare')
@@ -2129,6 +2185,7 @@ with DAG('cleanup_intent') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(self.catalog_image(connection), before)
 
+    @wall_clock_incidental
     def test_cleanup_intent_is_durable_and_fences_omitted_proof_and_other_command_ids(self):
         self.construct_cleanup_intent()
         self.enable_keyed_capabilities(resource_scope=True)
@@ -2166,6 +2223,7 @@ with DAG('cleanup_intent') as workflow:
                 self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0], 2)
                 self.assertEqual(connection.execute('SELECT body FROM task_completions ORDER BY committed_sequence').fetchall(), receipts)
 
+    @wall_clock_incidental
     def test_cleanup_intent_missing_role_projection_refuses_without_cleanup_worker(self):
         self.construct_cleanup_intent()
         self.enable_keyed_capabilities(resource_scope=True)
@@ -2182,6 +2240,7 @@ with DAG('cleanup_intent') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertEqual(self.task_marker.read_text(), 'setup\nproduce\n')
 
+    @wall_clock_incidental
     def test_cleanup_intent_does_not_invalidate_an_earlier_completed_attempt(self):
         self.construct_cleanup_intent()
         base = {key: self.command[key] for key in self.command if key not in ('arguments', 'operation', 'command_id')}
@@ -2352,6 +2411,7 @@ with DAG('owned_cleanup') as workflow:
                         }},
                     })
 
+    @wall_clock_incidental
     def test_owned_cleanup_runs_after_failed_mapped_production_in_a_later_process(self):
         self.construct_owned_cleanup()
         result = self.run_workflow('schedule-owned-family')
@@ -2381,6 +2441,7 @@ with DAG('owned_cleanup') as workflow:
         self.assertEqual(json.loads(replay.stdout)['cleanup_resolution'], observed['cleanup_resolution'])
         self.assertEqual(self.task_marker.read_text().count('cleanup\n'), 1)
 
+    @wall_clock_incidental
     def test_committed_cleanup_receipt_resolves_after_controller_loss_without_reexecution(self):
         self.construct_owned_cleanup()
         result = self.run_workflow('schedule-owned-family')
@@ -2406,9 +2467,11 @@ with DAG('owned_cleanup') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='RESOURCE_SCOPE_RESOLVED'").fetchone()[0], 1)
         self.assertEqual(self.task_marker.read_text().count('cleanup\n'), 1)
 
+    @wall_clock_incidental
     def test_controller_loss_after_owned_setup_retains_incomplete_production_and_refuses_implicit_resume(self):
         self.check_controller_loss_after_owned_setup(invocation_execution=False)
 
+    @wall_clock_incidental
     def test_explicit_invocation_controller_loss_after_owned_setup_requires_successor_authority(self):
         self.check_controller_loss_after_owned_setup(invocation_execution=True)
 
@@ -2459,6 +2522,7 @@ with DAG('owned_cleanup') as workflow:
         # This is reached refusal evidence for the next recovery boundary, not
         # an execution-resume or restart-cleanup acceptance witness.
 
+    @wall_clock_incidental
     def test_owned_cleanup_ordinary_failure_uses_the_same_later_standalone_lifecycle(self):
         self.construct_owned_cleanup()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': sys.executable}))
@@ -2529,6 +2593,7 @@ with DAG('owned_cleanup') as workflow:
             self.assertEqual(self.task_marker.read_text(), marker)
             self.assertTrue(self.owned_resource.is_dir())
 
+    @wall_clock_incidental
     def test_cleanup_owned_marker_mismatch_preserves_resource_and_failed_cleanup_receipt(self):
         self.construct_owned_cleanup()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': sys.executable}))
@@ -2555,6 +2620,7 @@ with DAG('owned_cleanup') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0], admissions)
             self.assertEqual(connection.execute('SELECT body FROM task_completions WHERE command_id=?', (command['command_id'],)).fetchone()[0], receipt)
 
+    @wall_clock_incidental
     def test_deleted_resource_without_cleanup_receipt_remains_uncertain_after_restart(self):
         self.construct_owned_cleanup(lose_cleanup_receipt=True)
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': sys.executable}))
@@ -2577,6 +2643,7 @@ with DAG('owned_cleanup') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertEqual(self.task_marker.read_text().count('cleanup\n'), 1)
 
+    @wall_clock_incidental
     def test_fresh_child_review_rejects_coherent_extra_child_field_before_admission(self):
         self.construct_keyed_rows()
         self.enable_keyed_capabilities(family=True)
@@ -2637,6 +2704,7 @@ def consume(label):
                        seal_intent='command:r128:' + 'e' * 32)
         self.workflow_input.write_text(json.dumps(payload))
 
+    @wall_clock_incidental
     def test_real_producer_seals_finite_rows_but_child_execution_remains_fenced(self):
         self.construct_keyed_rows()
         result = self.run_workflow('seal-after-producer')
@@ -2746,6 +2814,7 @@ def consume(label):
         self.assertEqual(receipt['binaries']['python_workflow'], digest)
         return historical_executable(predecessor / 'python_workflow', digest)
 
+    @wall_clock_incidental
     def test_candidate_native_children_commit_real_results_and_passive_inspection(self):
         self.construct_keyed_rows()
         self.enable_keyed_capabilities()
@@ -2849,6 +2918,7 @@ with DAG('pre_family') as workflow:
             self.assertIn(wal_after, (None, b''))
         self.observations.append(dict(case=self.id(),producer_argv=previous_argv,producer_stdout=previous.stdout,reader_argv=inspect_argv,reader_stdout=inspected.stdout,matched_predecessor=receipt,source_removed=True))
 
+    @wall_clock_incidental
     def test_candidate_failed_child_keeps_family_and_workflow_failed(self):
         self.construct_keyed_rows(fail_second=True)
         self.enable_keyed_capabilities(family=True)
@@ -2864,6 +2934,7 @@ with DAG('pre_family') as workflow:
         self.assertEqual([slot['presence'] for slot in slots], ['PRESENT', 'NOT_PRODUCED'])
         self.assertIsNone(slots[1]['result_id'])
 
+    @wall_clock_incidental
     def test_candidate_observed_empty_discovery_finishes_an_empty_family(self):
         self.construct_keyed_rows(rows=b'')
         self.enable_keyed_capabilities(family=True)
@@ -2929,6 +3000,7 @@ with DAG('pre_family') as workflow:
         self.assertEqual(json.loads(reopened.stdout), outcome)
         self.assertEqual(self.task_marker.read_text(), 'produce\nchild:one\nchild:two\n')
 
+    @wall_clock_incidental
     def test_candidate_existing_step_scheduler_drives_sealed_children_and_family(self):
         self.construct_keyed_rows()
         self.enable_keyed_capabilities(family=True)
@@ -2978,6 +3050,7 @@ with DAG('pre_family') as workflow:
         self.assertIn('UNSUPPORTED_STORE_CONTRACT', refused.stderr)
         self.assertEqual(before, {path.name: path.read_bytes() for path in self.workspace.iterdir() if path.is_file()})
 
+    @wall_clock_incidental
     def test_candidate_failed_family_blocks_all_success_control_successor(self):
         self.construct_keyed_rows(fail_second=True, followup=True)
         self.enable_keyed_capabilities(family=True, control_join=True)
@@ -2989,6 +3062,7 @@ with DAG('pre_family') as workflow:
         self.assertNotIn('followup', observed['workflow']['tasks'])
         self.assertEqual(self.task_marker.read_text(), 'produce\nchild:one\nchild:two\n')
 
+    @wall_clock_incidental
     def test_candidate_empty_family_enables_control_successor(self):
         self.construct_keyed_rows(rows=b'', followup=True)
         self.enable_keyed_capabilities(family=True, control_join=True)
@@ -2998,6 +3072,7 @@ with DAG('pre_family') as workflow:
         self.assertEqual(observed['workflow']['execution'], 'SUCCEEDED')
         self.assertEqual(self.task_marker.read_text(), 'produce\nfollowup\n')
 
+    @wall_clock_incidental
     def test_candidate_control_join_requires_explicit_capability_before_children(self):
         self.construct_keyed_rows(followup=True)
         self.enable_keyed_capabilities(family=True)
@@ -3008,6 +3083,7 @@ with DAG('pre_family') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_EXPANSION_CHILD_ALLOCATED'").fetchone()[0], 0)
 
+    @wall_clock_incidental
     def test_candidate_control_join_capability_does_not_enable_collection_data(self):
         self.construct_keyed_rows(followup=True, followup_data=True)
         self.enable_keyed_capabilities(family=True, control_join=True)
@@ -3018,6 +3094,7 @@ with DAG('pre_family') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_EXPANSION_CHILD_ALLOCATED'").fetchone()[0], 0)
 
+    @wall_clock_incidental
     def test_candidate_terminal_recovery_does_not_execute_pending_control_successor(self):
         self.construct_keyed_rows(followup=True)
         self.enable_keyed_capabilities(family=True, recovery=True, control_join=True)
@@ -3051,6 +3128,7 @@ with DAG('pre_family') as workflow:
         self.assertEqual(json.loads(inspected.stdout), outcome)
         return outcome
 
+    @wall_clock_incidental
     def test_candidate_step_scheduler_skips_a_previously_completed_child(self):
         self.construct_keyed_rows()
         self.enable_keyed_capabilities(family=True)
@@ -3079,6 +3157,7 @@ with DAG('pre_family') as workflow:
                 self.assertEqual(slot['committed_sequence'],
                                  receipt['outputs']['result']['committed_sequence'])
 
+    @wall_clock_incidental
     def test_candidate_step_scheduler_finishes_failed_production_as_failed(self):
         self.construct_keyed_rows(fail_second=True)
         self.enable_keyed_capabilities(family=True)
@@ -3089,6 +3168,7 @@ with DAG('pre_family') as workflow:
         self.assertEqual(observed['workflow'], observed['inspected_workflow'])
         self.assertEqual(observed['steps'][-1]['outputs']['result']['collection'][1]['presence'], 'NOT_PRODUCED')
 
+    @wall_clock_incidental
     def test_candidate_step_scheduler_finishes_observed_empty_family(self):
         self.construct_keyed_rows(rows=b'')
         self.enable_keyed_capabilities(family=True)
@@ -3099,6 +3179,7 @@ with DAG('pre_family') as workflow:
         self.assertEqual(observed['workflow']['execution'], 'SUCCEEDED')
         self.assertEqual(self.task_marker.read_text(), 'produce\n')
 
+    @wall_clock_incidental
     def test_candidate_step_scheduler_never_launches_a_late_duplicate_manifest(self):
         rows = b'{"key":"a","inputs":{"label":{"tag":"text","value":"one"}}}\n{"key":"a","inputs":{"label":{"tag":"text","value":"two"}}}\n'
         self.construct_keyed_rows(rows=rows)
@@ -3111,6 +3192,7 @@ with DAG('pre_family') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0], 1)
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_EXPANSION_CHILD_ALLOCATED'").fetchone()[0], 0)
 
+    @wall_clock_incidental
     def test_candidate_quiescent_failed_family_recovery_retains_failed_production(self):
         outcome = self.recover_closed_children(fail_second=True)
         self.assertEqual(outcome['execution'], 'FAILED')
@@ -3118,12 +3200,14 @@ with DAG('pre_family') as workflow:
         self.assertEqual(family['execution'], 'FAILED')
         self.assertEqual(family['outputs']['result']['collection'][1]['presence'], 'NOT_PRODUCED')
 
+    @wall_clock_incidental
     def test_candidate_quiescent_observed_empty_family_recovery_is_not_absence(self):
         outcome = self.recover_closed_children(rows=b'')
         self.assertEqual(outcome['execution'], 'SUCCEEDED')
         self.assertEqual(outcome['tasks']['consume']['children'], [])
         self.assertEqual(outcome['tasks']['consume']['outputs']['result']['collection'], [])
 
+    @wall_clock_incidental
     def test_candidate_finalization_recovery_refuses_missing_capability_unchanged(self):
         self.construct_keyed_rows()
         self.enable_keyed_capabilities(family=True)
@@ -3138,6 +3222,7 @@ with DAG('pre_family') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(self.catalog_image(connection), before)
 
+    @wall_clock_incidental
     def test_candidate_finalization_recovery_refuses_missing_children_without_new_owner(self):
         self.construct_keyed_rows()
         self.enable_keyed_capabilities(family=True, recovery=True)
@@ -3152,6 +3237,7 @@ with DAG('pre_family') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertEqual(self.task_marker.read_text(), 'produce\n')
 
+    @wall_clock_incidental
     def test_candidate_finalization_recovery_refuses_uncertain_launch_projection(self):
         self.construct_keyed_rows()
         self.enable_keyed_capabilities(family=True, recovery=True)
@@ -3169,6 +3255,7 @@ with DAG('pre_family') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(self.catalog_image(connection), before)
 
+    @wall_clock_incidental
     def test_candidate_recovery_readers_reject_coherent_authority_substitution(self):
         self.recover_closed_children()
         encode = lambda value: json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
@@ -3221,6 +3308,7 @@ with DAG('pre_family') as workflow:
                 with database(self.workspace / 'metadata.sqlite') as connection:
                     self.assertEqual(self.catalog_image(connection), before)
 
+    @wall_clock_incidental
     def test_candidate_late_duplicate_from_real_producer_never_launches_children(self):
         rows = b'{"key":"a","inputs":{"label":{"tag":"text","value":"one"}}}\n{"key":"a","inputs":{"label":{"tag":"text","value":"two"}}}\n'
         self.construct_keyed_rows(rows=rows)
@@ -3233,6 +3321,7 @@ with DAG('pre_family') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0], 1)
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='expansion'").fetchone()[0], 0)
 
+    @wall_clock_incidental
     def test_candidate_family_refuses_coherent_post_execution_ordinal_substitution(self):
         self.construct_keyed_rows()
         self.enable_keyed_capabilities(family=True)
@@ -3278,11 +3367,13 @@ with DAG('pre_family') as workflow:
             self.assertEqual(self.catalog_image(connection), corrupt)
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_EXPANSION_FAMILY_COMPLETED'").fetchone()[0], 0)
 
+    @wall_clock_incidental
     def test_mebibyte_file_data_stays_outside_ipc(self):
         self.construct(size=1048576);result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr)
         receipt=json.loads(result.stdout);self.assertEqual(receipt['tasks']['consume']['outputs']['result']['result']['payload']['value'],{'tag':'int','decimal':'1048576'})
         self.assertLess(len(result.stdout),65536)
 
+    @wall_clock_incidental
     def test_managed_file_input_rejects_writes_and_keeps_blob_unchanged(self):
         self.construct(body='''for mode in ('wb','ab','rb+'):
         try:value.open(mode)
@@ -3296,6 +3387,7 @@ with DAG('pre_family') as workflow:
         result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(json.loads(result.stdout)['execution'],'SUCCEEDED')
         self.assertEqual(self.blob().read_bytes(),b'x'*8192)
 
+    @wall_clock_incidental
     def test_worker_context_and_managed_input_reject_assignment_and_deletion(self):
         self.construct(body='''for target,name in ((context,'task_path'),(value,'_binding')):
         for operation in (setattr,delattr):
@@ -3309,27 +3401,32 @@ with DAG('pre_family') as workflow:
         self.assertEqual(json.loads(result.stdout)['tasks']['consume']['outputs']['result']['result']['payload']['value'],{'tag':'int','decimal':'8192'})
         self.assertEqual(self.blob().read_bytes(),b'x'*8192)
 
+    @wall_clock_incidental
     def test_corrupt_file_before_consumer_admission_blocks_without_running_consumer(self):
         self.construct();process,_=self.paused('after-first-task');self.blob().write_bytes(b'z'*8192)
         _,error=process.communicate(input='release\n');self.assertIn('CORRUPT_ARTIFACT',error)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    @wall_clock_incidental
     def test_missing_file_before_consumer_admission_is_not_an_eligible_input(self):
         self.construct();process,_=self.paused('after-first-task');self.blob().unlink()
         _,error=process.communicate(input='release\n');self.assertIn('ARTIFACT_UNAVAILABLE',error)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    @wall_clock_incidental
     def test_file_is_rehashed_after_handshake_before_typed_consumer_permission(self):
         consumer,_=self.selected_chain();process,_=self.runtime_task_pause(consumer,'before-task-execute');self.blob().write_bytes(b'z'*8192)
         _,error=process.communicate(input='release\n');self.assertIn('CORRUPT_ARTIFACT',error)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    @wall_clock_incidental
     def test_equal_content_replacement_after_handshake_cannot_silently_rebind_input(self):
         consumer,_=self.selected_chain();process,_=self.runtime_task_pause(consumer,'before-task-execute');blob=self.blob()
         blob.rename(self.root/'retained-original');blob.write_bytes(b'x'*8192);blob.chmod(0o600)
         _,error=process.communicate(input='release\n');self.assertIn('PERMIT_BINDING_MISMATCH',error)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    @wall_clock_incidental
     def test_content_guard_blocks_exclusive_retention_through_consumer_execution(self):
         consumer,_=self.selected_chain();process,_=self.runtime_task_pause(consumer,'before-task-execute')
         with (self.workspace/'retention.lock').open('rb') as guard:
@@ -3338,17 +3435,20 @@ with DAG('pre_family') as workflow:
             fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB);fcntl.flock(guard,fcntl.LOCK_UN)
         self.observations.append({'case':self.id(),'exclusive_guard':'BLOCKED_UNTIL_CONSUMER_EXIT'})
 
+    @wall_clock_incidental
     def test_lost_content_guard_refuses_consumer_permission(self):
         consumer,_=self.selected_chain();process,_=self.runtime_task_pause(consumer,'before-task-execute')
         guard=self.workspace/'retention.lock';guard.rename(self.root/'retained-guard');guard.write_bytes(b'');guard.chmod(0o600)
         _,error=process.communicate(input='release\n');self.assertIn('CONTENT_GUARD_LOST',error)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    @wall_clock_incidental
     def test_wrong_file_result_id_never_falls_back_to_matching_blob(self):
         consumer,_=self.selected_chain();consumer['arguments']['input_results']['value']['result_id']='result:sha256:'+'0'*64
         result=self.task_context(consumer,'run-task');self.assertIn('INPUT_RESULT_MISMATCH',result.stderr)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    @wall_clock_incidental
     def test_nonempty_malformed_result_reference_reaches_store_grammar_before_admission(self):
         consumer,record=self.selected_chain()
         for result_id in ('not-a-result','result:sha256:'+'A'*64,'result:sha256:'+'a'*63):
@@ -3362,16 +3462,19 @@ with DAG('pre_family') as workflow:
         result=self.task_context(consumer,'run-task');self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(self.task_marker.read_text(),'produce\nconsume\n')
 
+    @wall_clock_incidental
     def test_file_workflow_lost_ack_replays_without_interpreter_or_reexecution(self):
         self.construct();process,_=self.paused('after-completion');process.kill();process.communicate()
         result=self.run_workflow(interpreter='/nonexistent');self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout)['execution'],'SUCCEEDED');self.assertEqual(self.task_marker.read_text(),'produce\nconsume\n')
 
+    @wall_clock_incidental
     def test_failed_file_producer_does_not_admit_consumer(self):
         self.construct(size=1048577);result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr)
         receipt=json.loads(result.stdout);self.assertEqual(receipt['execution'],'FAILED');self.assertEqual(receipt['blocked_tasks'],['consume'])
         self.assertEqual(set(receipt['tasks']),{'produce'})
 
+    @wall_clock_incidental
     def test_literal_text_equal_to_file_result_id_remains_literal_text(self):
         from test_environment_store import content_id
         reference=content_id('result',{'codec':'file','codec_version':'1','schema_id':None,'value':None,
@@ -3381,6 +3484,7 @@ with DAG('pre_family') as workflow:
             transform=lambda text:text.replace('def consume(value):','def consume(value,literal):').replace('consume(produce())','consume(produce(),'+repr(reference)+')'))
         result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(json.loads(result.stdout)['execution'],'SUCCEEDED')
 
+    @wall_clock_incidental
     def test_file_input_can_feed_a_second_native_managed_file_output(self):
         self.construct(body='''output=context.output_file()
     with value.open() as source,output.open() as destination:destination.write(source.read()+b'y')
@@ -3390,10 +3494,12 @@ with DAG('pre_family') as workflow:
         self.assertEqual(payload['blob_digest'],'sha256:'+hashlib.sha256(b'x'*8192+b'y').hexdigest())
         self.assertEqual((self.workspace/('blob-'+payload['blob_digest'][7:])).read_bytes(),b'x'*8192+b'y')
 
+    @wall_clock_incidental
     def test_read_only_file_object_cannot_be_implicitly_serialized_as_scalar_output(self):
         self.construct(body='return value');result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr)
         receipt=json.loads(result.stdout);self.assertEqual(receipt['execution'],'FAILED');self.assertEqual(receipt['tasks']['consume']['outputs'],{})
 
+    @wall_clock_incidental
     def test_file_data_dag_executes_under_verified_denied_network(self):
         prefix=self.offline_source().split('@task',1)[0];self.isolate_network()
         def transform(text):
@@ -3406,6 +3512,7 @@ with DAG('pre_family') as workflow:
         self.observations.append({'case':self.id(),'network_observations':attempts})
         inspected=self.run_workflow('inspect',interpreter='/nonexistent');self.assertEqual(inspected.returncode,0,inspected.stderr)
 
+    @wall_clock_incidental
     def test_equal_file_result_from_wrong_task_cannot_replace_declared_parent(self):
         other='''@task(codec='file',max_bytes=1048576)
 def other(*,context: TaskContext):

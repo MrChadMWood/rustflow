@@ -11,6 +11,7 @@ import unittest
 from python_workflow_fixture import PythonWorkflowFixture
 from reader_fixtures import bind_reader, reader_workspace, workflow_driver
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
@@ -25,6 +26,11 @@ class PythonWorkflow(PythonWorkflowFixture, unittest.TestCase):
             if not path.resolve().is_relative_to(ROOT/'target'):raise AssertionError('Evidence path')
             with path.open('x') as stream:json.dump({'scope':'NATIVE_SCALAR_DAG_CANDIDATE','observations':cls.observations},stream,indent=2);stream.write('\n')
 
+    # Workflow, cancellation and owner-loss oracles, not elapsed time: these cases
+    # bind the candidate with only its wall-clock lifetimes raised
+    # (wall_clock_profile.py). The compatibility cases reopen predecessor stores
+    # born under the candidate and keep it.
+    @wall_clock_incidental
     def test_one_native_invocation_commits_two_tasks_in_one_run_and_plan(self):
         self.construct();result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr);receipt=json.loads(result.stdout)
         self.assertEqual(receipt['execution'],'SUCCEEDED');self.assertEqual(receipt['required_outputs'],'COMPLETE')
@@ -39,6 +45,7 @@ class PythonWorkflow(PythonWorkflowFixture, unittest.TestCase):
         inspected=self.run_workflow('inspect',interpreter='/nonexistent');self.assertEqual(inspected.returncode,0,inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout),receipt)
 
+    @wall_clock_incidental
     def test_unstarted_cancellation_is_durable_and_fences_task_admission(self):
         self.construct(source="""from pathlib import Path
 from rflow import DAG, task
@@ -216,6 +223,7 @@ with DAG('legacy') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_TASK_CANCELED_UNSTARTED'").fetchone()[0], 0)
 
+    @wall_clock_incidental
     def test_unstarted_cancellation_cannot_replace_an_admitted_completed_task(self):
         self.construct()
         payload = json.loads(self.workflow_input.read_text())
@@ -233,6 +241,7 @@ with DAG('legacy') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0], 1)
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_TASK_CANCELED_UNSTARTED'").fetchone()[0], 0)
 
+    @wall_clock_incidental
     def test_canceled_producer_finishes_failed_without_fabricating_completion(self):
         self.construct()
         payload = json.loads(self.workflow_input.read_text())
@@ -301,6 +310,7 @@ with DAG('legacy') as workflow:
                         connection.execute('UPDATE facts SET canonical_body=?,body_digest=? WHERE sequence=?', (original, original_digest, sequence))
         self.assertEqual(stored['execution'], 'FAILED')
 
+    @wall_clock_incidental
     def test_unaffected_success_does_not_mask_canceled_selected_production(self):
         self.construct(source="""from pathlib import Path
 from rflow import DAG, task
@@ -417,6 +427,7 @@ with DAG('partial') as workflow:
                 0,
             )
 
+    @wall_clock_incidental
     def test_physical_completions_cannot_hide_contradictory_cancellation_fact(self):
         self.construct()
         result = self.run_workflow()
@@ -438,17 +449,20 @@ with DAG('partial') as workflow:
             after = {table: connection.execute(f'SELECT * FROM {table} ORDER BY 1').fetchall() for table in tables}
         self.assertEqual(after, before)
         self.assertEqual(self.task_marker.read_text(), 'produce\nconsume:7\n')
+    @wall_clock_incidental
     def test_failed_parent_never_admits_consumer_or_claims_complete_workflow(self):
         self.construct(True);result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr);receipt=json.loads(result.stdout)
         self.assertEqual(receipt['execution'],'FAILED');self.assertEqual(receipt['required_outputs'],'MISSING')
         self.assertEqual(set(receipt['tasks']),{'produce'});self.assertEqual(receipt['blocked_tasks'],['consume'])
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    @wall_clock_incidental
     def test_control_edge_waits_for_committed_parent_in_shared_workflow(self):
         self.construct(control=True);result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout)['execution'],'SUCCEEDED')
         self.assertEqual(self.task_marker.read_text(),'produce\nconsume:control\n')
 
+    @wall_clock_incidental
     def test_failed_control_parent_never_admits_consumer_and_replays_without_execution(self):
         self.construct(failed=True,control=True)
         result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr)
@@ -466,49 +480,58 @@ with DAG('partial') as workflow:
             self.assertEqual(json.loads(replay.stdout),receipt)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    @wall_clock_incidental
     def test_owner_loss_after_workflow_intent_never_silently_resumes(self):
         self.construct();process,_=self.paused('after-intent');process.kill();process.communicate()
         self.assertFalse(self.task_marker.exists());self.assertIn('WORKFLOW_RECOVERY_REQUIRED',self.run_workflow().stderr)
 
+    @wall_clock_incidental
     def test_owner_loss_after_producer_keeps_result_and_never_reexecutes(self):
         self.construct();process,_=self.paused('after-first-task');process.kill();process.communicate()
         self.assertEqual(self.task_marker.read_text(),'produce\n');self.assertIn('WORKFLOW_RECOVERY_REQUIRED',self.run_workflow().stderr)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],1)
 
+    @wall_clock_incidental
     def test_workflow_lost_ack_replays_without_interpreter_or_duplicate_tasks(self):
         self.construct();process,_=self.paused('after-completion')
         process.kill();process.communicate()
         replay=self.run_workflow(interpreter='/nonexistent');self.assertEqual(replay.returncode,0,replay.stderr)
         self.assertEqual(json.loads(replay.stdout)['execution'],'SUCCEEDED');self.assertEqual(self.task_marker.read_text(),'produce\nconsume:7\n')
 
+    @wall_clock_incidental
     def test_premature_finish_cannot_accept_an_unexecuted_workflow(self):
         self.construct();result=self.run_workflow('finish-before-steps');self.assertIn('WORKFLOW_INCOMPLETE',result.stderr)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_forged_terminal_projection_cannot_free_unfinished_workflow(self):
         self.construct();process,_=self.paused('after-intent');process.kill();process.communicate()
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute('UPDATE workflows SET terminal_sequence=intended_sequence')
         self.assertIn('CORRUPT_STORE',self.run_workflow().stderr);self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_deleted_workflow_projection_cannot_rerun_completed_tasks(self):
         self.construct();result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr)
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute('DELETE FROM workflow_tasks')
         self.assertIn('CORRUPT_STORE',self.run_workflow(interpreter='/nonexistent').stderr)
         self.assertEqual(self.task_marker.read_text(),'produce\nconsume:7\n')
 
+    @wall_clock_incidental
     def test_changed_workflow_request_collides_without_reexecution(self):
         self.construct();result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr)
         self.command['arguments']['construction_request_digest']='sha256:'+'e'*64
         self.assertIn('INTENT_COLLISION',self.run_workflow(interpreter='/nonexistent').stderr)
         self.assertEqual(self.task_marker.read_text(),'produce\nconsume:7\n')
 
+    @wall_clock_incidental
     def test_corrupt_committed_producer_cannot_release_workflow_consumer(self):
         self.construct();process,_=self.paused('after-first-task')
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute("UPDATE records SET body_digest=? WHERE domain='result'",('sha256:'+'0'*64,))
         _,error=process.communicate(input='release\n');self.assertIn('CORRUPT_STORE',error)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    @wall_clock_incidental
     def test_network_denied_builder_and_two_task_dag_run_and_inspect(self):
         source=self.offline_source();self.isolate_network()
         self.construct(source=source)
@@ -531,6 +554,7 @@ with DAG('partial') as workflow:
         connection,_=self.host_listener.accept();connection.close()
         self.observations.append({'case':self.id(),'host_loopback_after_run':'CONNECTED','unexpected_host_connections':0})
 
+    @wall_clock_incidental
     def test_offline_network_dependent_task_fails_without_result_or_consumer(self):
         source=self.offline_source();self.isolate_network()
         source=source.replace("    probe('produce')",f"    probe('produce')\n    socket.create_connection(('127.0.0.1',{self.host_port}),timeout=1)")
@@ -543,6 +567,7 @@ with DAG('partial') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
 
+    @wall_clock_incidental
     def test_missing_network_isolation_is_detected_before_construction_commit(self):
         self.authoring_source(self.offline_source())
         result=self.call();self.assertNotEqual(result.returncode,0)

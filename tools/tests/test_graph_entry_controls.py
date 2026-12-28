@@ -9,6 +9,7 @@ import unittest
 
 import test_graph_assets as fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
 class GraphEntryControls(unittest.TestCase):
@@ -43,6 +44,11 @@ class GraphEntryControls(unittest.TestCase):
                 json.dump(dict(observations=cls.observations), output, indent=2)
                 output.write("\n")
 
+    # Partition, window, selection and replay oracles, not elapsed time: these cases
+    # bind their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_failed_entry_gate_blocks_both_roots_then_correction_captures_and_replays(
         self,
     ):
@@ -146,6 +152,7 @@ class GraphEntryControls(unittest.TestCase):
             )
         )
 
+    @wall_clock_incidental
     def test_prepared_python_and_explicit_yaml_entry_controls_have_equal_native_meaning(
         self,
     ):

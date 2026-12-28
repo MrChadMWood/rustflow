@@ -10,11 +10,16 @@ import subprocess
 import tempfile
 import unittest
 from store_fixtures import database
+from wall_clock_profile import bound_profile, wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / 'profiles/candidates/storage-linux.json'
 
 
+# Store genesis, locking, snapshot and refusal oracles, not elapsed time: each
+# workspace binds the candidate with only its wall-clock lifetimes raised
+# (wall_clock_profile.py), so a held reader outlives a loaded host.
+@wall_clock_incidental
 class NativeStore(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -44,7 +49,7 @@ class NativeStore(unittest.TestCase):
         self.observations.append({'case': self.id(), 'event': event, **data})
 
     def changed_profile(self, field, value):
-        profile = json.loads(PROFILE.read_text())
+        profile = json.loads(self.profile.read_text())
         del profile['profile_id']
         profile['limits'][field] = str(value)
         body = json.dumps(profile, sort_keys=True, separators=(',', ':')).encode()
@@ -61,9 +66,10 @@ class NativeStore(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.workspace = Path(self.temp.name) / 'workspace'
         self.intent = 'command:r128:' + 'a' * 32
+        self.profile = bound_profile(self, PROFILE, self.temp.name)
 
     def argv(self, operation='init', intent=None):
-        argv = [str(self.binary), operation, '--workspace', str(self.workspace), '--profile', str(PROFILE),
+        argv = [str(self.binary), operation, '--workspace', str(self.workspace), '--profile', str(self.profile),
                 '--candidate-profile', '--json']
         if operation == 'init':
             argv += ['--intent', intent or self.intent]
@@ -83,13 +89,13 @@ class NativeStore(unittest.TestCase):
         return result, body
 
     def probe_call(self, mode, intent=None, name='alpha'):
-        result = subprocess.run([str(self.probe), mode, str(self.workspace), str(PROFILE), intent or self.intent, name],
+        result = subprocess.run([str(self.probe), mode, str(self.workspace), str(self.profile), intent or self.intent, name],
                                 capture_output=True, text=True)
         self.observe('native_probe', mode=mode, exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr)
         return result
 
     def paused(self, mode, intent=None, path=None):
-        process = subprocess.Popen([str(self.probe), mode, str(path or self.workspace), str(PROFILE), intent or self.intent],
+        process = subprocess.Popen([str(self.probe), mode, str(path or self.workspace), str(self.profile), intent or self.intent],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
         def cleanup():

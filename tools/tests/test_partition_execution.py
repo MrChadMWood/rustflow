@@ -12,8 +12,12 @@ import test_asset_authoring as authoring
 from current_cli import build_current_example
 from source_journey import ROOT
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# Selection, partition and reuse oracles, not elapsed time: each workspace binds
+# the candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class PartitionExecution(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -75,7 +79,7 @@ def final(data):
         replies = []
         for materialized in (leaf, final):
             argv = [str(self.flow), "asset", "dependencies", materialized["record_id"],
-                    "--workspace", str(self.workspace), "--profile", str(authoring.fixture.PROFILE),
+                    "--workspace", str(self.workspace), "--profile", str(getattr(self, "profile", authoring.fixture.PROFILE)),
                     "--candidate-profile", "--json"]
             result = subprocess.run(argv, capture_output=True, text=True,
                                     env=dict(os.environ, PATH="/nonexistent"))
@@ -121,7 +125,7 @@ def final(data):
             before = list(connection.iterdump())
         for relation, status in zip(relations[:3], ("PAIR_INCLUDED", "PAIR_EXCLUDED", "TARGET_REVISION_MISMATCH")):
             argv = [str(self.flow), "asset", "impact", leaf["record_id"], "--mapping-relation", relation,
-                    "--workspace", str(self.workspace), "--profile", str(authoring.fixture.PROFILE),
+                    "--workspace", str(self.workspace), "--profile", str(getattr(self, "profile", authoring.fixture.PROFILE)),
                     "--candidate-profile", "--json"]
             result = subprocess.run(argv, capture_output=True, text=True, env=dict(os.environ, PATH="/nonexistent"))
             self.observations.append(dict(case=self.id(), argv=argv, exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr))
@@ -139,7 +143,7 @@ def final(data):
         refused = subprocess.run(argv, capture_output=True, text=True)
         self.assertEqual(json.loads(refused.stdout)["error"]["code"], "PARTITION_SPACE_REVISION_MISMATCH")
         base = [str(self.flow), "asset", "impact", leaf["record_id"], "--workspace", str(self.workspace),
-                "--profile", str(authoring.fixture.PROFILE), "--candidate-profile", "--json"]
+                "--profile", str(getattr(self, "profile", authoring.fixture.PROFILE)), "--candidate-profile", "--json"]
         ordinary = subprocess.run(base, capture_output=True, text=True)
         self.assertEqual(ordinary.returncode, 0, ordinary.stdout + ordinary.stderr)
         self.assertEqual(json.loads(ordinary.stdout)["data"]["consumers"][0]["relation_status"], "NOT_REQUESTED")
@@ -476,7 +480,7 @@ def final(data):
                 str(self.direct),
                 mode,
                 str(self.workspace),
-                str(authoring.fixture.PROFILE),
+                str(getattr(self, "profile", authoring.fixture.PROFILE)),
                 str(path),
             ],
             capture_output=True,
@@ -656,7 +660,7 @@ def final(data):
                 str(self.task_driver),
                 "review",
                 str(self.workspace),
-                str(authoring.fixture.PROFILE),
+                str(getattr(self, "profile", authoring.fixture.PROFILE)),
                 str(path),
             ],
             capture_output=True,
@@ -722,7 +726,7 @@ def final(data):
                     str(self.workflow_driver),
                     "admission-prepare-inputs",
                     str(self.workspace),
-                    str(authoring.fixture.PROFILE),
+                    str(getattr(self, "profile", authoring.fixture.PROFILE)),
                     str(path),
                 ],
                 capture_output=True,
@@ -779,7 +783,7 @@ print(json.dumps(run(request)))
         request = dict(
             source=str(self.source),
             workspace=str(self.workspace),
-            profile=str(authoring.fixture.PROFILE),
+            profile=str(getattr(self, "profile", authoring.fixture.PROFILE)),
             interpreter=sys.executable,
             native_executable=str(self.flow),
             trust_project=True,

@@ -8,6 +8,7 @@ import unittest
 
 import test_asset_authoring as fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = fixture.fixture.ROOT
 
@@ -148,10 +149,13 @@ class FrontendPlanParity(unittest.TestCase):
             },
         )
 
+    # Proves plan, check, failure and inspection parity across several runs,
+    # not elapsed time: setUp binds the raised wall-clock lifetimes
+    # (wall_clock_profile.py) to its workspace and `self.profile`.
+    @wall_clock_incidental
     def test_joined_task_asset_python_yaml_plans_checks_failures_and_inspection_agree(
         self,
     ):
-        self.profile = fixture.fixture.PROFILE
         self.next_intent = 9100
         projections = {False: [], True: []}
         verdicts = []

@@ -21,6 +21,7 @@ import test_asset_registry as registry
 import test_mapped_execution as mapped
 from current_cli import build_current_cli
 from store_fixtures import database
+from wall_clock_profile import bound_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,7 +37,7 @@ class MonthlyCalendars(unittest.TestCase):
 
     def setUp(self):
         root = Path(tempfile.mkdtemp(prefix="monthly-", dir=os.environ.get("FLOW_MONTHLY_EVIDENCE_ROOT", ROOT / "target")))
-        self.profile = ROOT / "profiles/candidates/prepared-python-linux-dx008.json"
+        self.profile = bound_profile(self, ROOT / "profiles/candidates/prepared-python-linux-dx008.json", root)
         self.validator = Draft202012Validator(json.loads((ROOT / "schemas/records.schema.json").read_bytes()))
         self.initialize_workspace(root)
 

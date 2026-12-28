@@ -7,8 +7,11 @@ import unittest
 from jsonschema import Draft202012Validator
 import test_identity_cli as identity
 from test_environment_store import content_id
+from wall_clock_profile import wall_clock_incidental
 
 
+# Record oracles, not elapsed time: NativeIdentity's raised profile.
+@wall_clock_incidental
 class PublicationRecords(unittest.TestCase):
     setUpClass = classmethod(identity.NativeIdentity.setUpClass.__func__)
     setUp = identity.NativeIdentity.setUp

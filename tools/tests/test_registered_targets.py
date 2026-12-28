@@ -11,6 +11,7 @@ import sys
 import test_mixed_declarations as mixed
 from store_fixtures import database
 from reader_fixtures import reader_workspace
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = mixed.ROOT
 
@@ -100,6 +101,11 @@ class RegisteredTargets(unittest.TestCase):
         self.assertFalse(any(value.startswith("/asset_graph") for value in pointers))
         return construction["source_map"]
 
+    # Partition, window, selection and replay oracles, not elapsed time: these cases
+    # bind their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_joined_multi_output_view_pin_selection_gate_cycle_and_retained_maps(self):
         marker = self.root / "joined-effects"
         binding = self.asset_record("external", self.request(), number=38000)["data"][
@@ -400,6 +406,7 @@ def consumer(metadata):
             .replace("MARKER", repr(str(self.root / "executions")))
         )
 
+    @wall_clock_incidental
     def test_missing_pin_rejection_is_immutable_after_registration_and_fresh_correction_runs(
         self,
     ):
@@ -484,6 +491,7 @@ def consumer(metadata):
             )
         )
 
+    @wall_clock_incidental
     def test_wrong_key_scope_and_corrupt_proofs_do_not_gain_task_permission(self):
         target = self.asset_record("external", self.request(), number=37100)["data"][
             "record"
@@ -532,6 +540,7 @@ def consumer(metadata):
             )
         )
 
+    @wall_clock_incidental
     def test_sdk_pin_snapshot_and_late_argument_admission_are_atomic(self):
         sys.path.insert(0, str(ROOT / "python"))
         try:
@@ -584,6 +593,7 @@ def consumer(metadata):
             )
         )
 
+    @wall_clock_incidental
     def test_deleted_root_with_retained_birth_is_corruption_not_missing_target(self):
         target = self.asset_record("external", self.request(), number=37300)["data"][
             "record"
@@ -740,6 +750,7 @@ def consumer(metadata):
             )
         )
 
+    @wall_clock_incidental
     def test_terminal_composed_pins_match_frontends_without_historical_or_current_production(
         self,
     ):

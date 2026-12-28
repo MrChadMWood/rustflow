@@ -12,6 +12,7 @@ import test_asset_authoring as authoring
 import test_asset_registry as registry
 from store_fixtures import database
 from reader_fixtures import reader_workspace
+from wall_clock_profile import bound_profile, wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "profiles/candidates/prepared-python-linux.json"
@@ -35,7 +36,7 @@ class MixedDeclarations(unittest.TestCase):
     def setUp(self):
         selected_profile = getattr(self, "profile", PROFILE)
         authoring.AssetAuthoring.setUp(self)
-        self.profile = selected_profile
+        self.profile = bound_profile(self, selected_profile, self.root)
         self.workspace = self.root / "mixed-workspace"
         self.next_intent = 30000
         response = subprocess.run(
@@ -109,6 +110,11 @@ class MixedDeclarations(unittest.TestCase):
             error=error,
         )
 
+    # Declaration, binding and replay oracles, not elapsed time: these cases bind
+    # their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_alias_and_mixed_cycles_are_native_refusals_before_execution_in_both_frontends(
         self,
     ):
@@ -197,6 +203,7 @@ with DAG("next") as workflow: ordinary()
             )
         )
 
+    @wall_clock_incidental
     def test_source_declaration_requires_exact_target_meaning_and_immutable_source_links(
         self,
     ):
@@ -243,6 +250,7 @@ with DAG("next") as workflow: ordinary()
         self.declare(intent, "source", 32104, valid, error="CORRUPT_STORE")
         self.assertEqual(self.application_state(), damaged)
 
+    @wall_clock_incidental
     def test_native_read_association_substitution_cannot_commit_a_definition_or_execute(
         self,
     ):
@@ -287,6 +295,7 @@ DAG.definition = altered_definition
         self.assertEqual(self.counts(), dict(tasks=0, results=0, materializations=0))
         self.assertFalse(marker.exists())
 
+    @wall_clock_incidental
     def test_sdk_declarations_snapshot_inputs_and_late_argument_rejection_is_atomic(
         self,
     ):
@@ -374,6 +383,7 @@ DAG.definition = altered_definition
             )
         )
 
+    @wall_clock_incidental
     def test_native_result_descriptor_does_not_claim_membership_or_create_missing_results(
         self,
     ):
@@ -407,6 +417,7 @@ DAG.definition = altered_definition
         self.assertEqual(self.application_state(), before)
         self.assertEqual(self.counts(), dict(tasks=0, results=0, materializations=0))
 
+    @wall_clock_incidental
     def test_terminal_only_prepared_import_discovers_alias_hidden_producer_once(self):
         marker = self.root / "upstream-executions"
         module = """from pathlib import Path
@@ -652,6 +663,7 @@ producers:
             )
         )
 
+    @wall_clock_incidental
     def test_mixed_python_yaml_declarations_have_one_execution_graph_and_honest_registry_meaning(
         self,
     ):

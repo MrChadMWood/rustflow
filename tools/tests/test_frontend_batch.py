@@ -10,9 +10,14 @@ import tempfile
 import unittest
 from current_cli import build_current_cli
 ROOT=Path(__file__).resolve().parents[2]
+from wall_clock_profile import bound_profile, wall_clock_incidental
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 
 
+# Batch validation oracles, not elapsed time: every profile these cases bind
+# starts from the candidate with only its wall-clock lifetimes raised
+# (wall_clock_profile.py).
+@wall_clock_incidental
 class FrontendBatch(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -20,7 +25,9 @@ class FrontendBatch(unittest.TestCase):
 
     def setUp(self):
         temp=tempfile.TemporaryDirectory(prefix='frontend-batch-');self.addCleanup(temp.cleanup)
-        self.root=Path(temp.name);self.profile=PROFILE
+        self.root=Path(temp.name)
+        profiles=tempfile.TemporaryDirectory(prefix='frontend-batch-profile-');self.addCleanup(profiles.cleanup)
+        self.profile=self.candidate=bound_profile(self,PROFILE,profiles.name)
         self.paths=[]
         for index in range(8):
             path=self.root/f'{index}.yaml';path.write_text('{"schema":true,"instance":1}');self.paths.append(path)
@@ -35,7 +42,7 @@ class FrontendBatch(unittest.TestCase):
 
     def bounded(self,**limits):
         from test_environment_store import content_id
-        profile=json.loads(PROFILE.read_text());profile.pop('profile_id');profile['limits'].update({key:str(value) for key,value in limits.items()})
+        profile=json.loads(self.candidate.read_text());profile.pop('profile_id');profile['limits'].update({key:str(value) for key,value in limits.items()})
         profile['profile_id']=content_id('profile',profile);self.profile=self.root/'profile.json';self.profile.write_text(json.dumps(profile))
 
     def call(self,paths,operation='validate-schema'):
@@ -96,7 +103,7 @@ class FrontendBatch(unittest.TestCase):
         self.bounded(inline_value_bytes=256);self.succeeds([self.paths[0]]);self.rejects(self.paths[:3])
 
     def test_logical_retained_bytes_exact_then_over_without_refund(self):
-        data=self.succeeds(self.paths[:2]);initial=int(json.loads(PROFILE.read_text())['limits']['metadata_document_bytes'])
+        data=self.succeeds(self.paths[:2]);initial=int(json.loads(self.candidate.read_text())['limits']['metadata_document_bytes'])
         cost=initial-data['admission']['retained_bytes_remaining'];self.assertGreater(cost,0)
         self.bounded(metadata_document_bytes=cost,inline_value_bytes=cost)
         self.succeeds(self.paths[:2]);self.rejects(self.paths[:3])
@@ -129,7 +136,7 @@ class FrontendBatch(unittest.TestCase):
         from frontend_faults import observe
         protected=self.root/'protected';protected.mkdir();canary=protected/'canary';canary.write_text('FAKE_CANARY')
         self.paths[1].write_text(json.dumps({'schema':{'$ref':canary.as_uri()},'instance':1}))
-        argv=[str(self.binary),'validate-schema',str(self.paths[0]),'--input',str(self.paths[1]),'--profile',str(PROFILE),'--candidate-profile','--json']
+        argv=[str(self.binary),'validate-schema',str(self.paths[0]),'--input',str(self.paths[1]),'--profile',str(self.candidate),'--candidate-profile','--json']
         descriptors=set(os.listdir('/proc/self/fd'))
         report=observe(argv,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)},protected_root=protected)
         self.observations.append(dict(case=self.id(),batch_access_observation=report))
@@ -144,7 +151,7 @@ class FrontendBatch(unittest.TestCase):
         self.assertEqual(canary.read_text(),'FAKE_CANARY')
 
     def private_helper(self):
-        profile=json.loads(PROFILE.read_text())['limits'];keys=['source_bytes','source_depth','source_tokens','map_key_bytes','inline_value_bytes','parser_work','integer_digits','metadata_document_bytes','graph_nodes']
+        profile=json.loads(self.candidate.read_text())['limits'];keys=['source_bytes','source_depth','source_tokens','map_key_bytes','inline_value_bytes','parser_work','integer_digits','metadata_document_bytes','graph_nodes']
         numbers=[profile[key] for key in keys]+['10000',profile['parser_cpu_ms'],profile['parser_memory_bytes'],profile['schema_work'],profile['query_rows']]
         control,peer=socket.socketpair()
         with self.binary.open('rb') as image:

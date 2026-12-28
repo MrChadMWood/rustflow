@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from current_cli import build_current_cli
+from wall_clock_profile import bound_profile, wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -21,6 +22,9 @@ reference = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(reference)
 
 
+# Byte, identity and limit oracles, not elapsed time: bind the candidate with
+# only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class NativeIdentity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -30,13 +34,18 @@ class NativeIdentity(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='rustflow-identity-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        # Outside the root, whose exact contents each call checks.
+        profiles = tempfile.TemporaryDirectory(prefix='rustflow-identity-profile-')
+        self.addCleanup(profiles.cleanup)
+        self.profiles = Path(profiles.name)
 
     def call(self, operation, raw, profile='native-read.json'):
         source = self.root / 'input'
         source.write_bytes(raw)
         before = source.read_bytes()
         result = subprocess.run([str(self.binary), operation, str(source), '--profile',
-                                 str(ROOT / 'profiles/candidates' / profile), '--candidate-profile'],
+                                 str(bound_profile(self, ROOT / 'profiles/candidates' / profile, self.profiles)),
+                                 '--candidate-profile'],
                                  cwd=self.root, env={'PATH': '/nonexistent'}, capture_output=True)
         evidence = os.environ.get('FRONTEND_IDENTITY_VALUE_EVIDENCE')
         if evidence:

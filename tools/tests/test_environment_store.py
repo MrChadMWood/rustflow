@@ -9,6 +9,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from wall_clock_profile import bound_profile, wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT/'profiles/candidates/storage-linux.json'
@@ -20,6 +21,10 @@ def content_id(domain, payload):
     return domain+':sha256:'+hashlib.sha256(prefix+body).hexdigest()
 
 
+# Environment registration, resolution and corruption oracles, not elapsed time:
+# each workspace binds the candidate with only its wall-clock lifetimes raised
+# (wall_clock_profile.py).
+@wall_clock_incidental
 class EnvironmentStore(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -48,12 +53,13 @@ class EnvironmentStore(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.workspace = self.root/'workspace'
         self.input = self.root/'input.json'
-        init = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
+        self.profile = bound_profile(self, PROFILE, self.root)
+        init = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
             '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(init.returncode,0,init.stdout+init.stderr)
         payload = {'interpreter_identity':content_id('fingerprint',{'fixture':'declared interpreter identity'}),
             'interpreter_digest':'sha256:'+hashlib.sha256(b'declared interpreter fixture').hexdigest(),
-            'abi':'fixture-abi','platform_profile_id':json.loads(PROFILE.read_text())['profile_id'],
+            'abi':'fixture-abi','platform_profile_id':json.loads(self.profile.read_text())['profile_id'],
             'dependency_files':[{'path':'requirements.lock','digest':'sha256:'+hashlib.sha256(b'lock fixture').hexdigest(),
                 'size_bytes':'12','role':'LOCK'}], 'editable_source_ids':[], 'relevant_context_fields':['logical_date'],
             'preparation':{'tag':'map','entries':{}},'closure_status':'OPAQUE_NONCACHEABLE'}
@@ -61,7 +67,7 @@ class EnvironmentStore(unittest.TestCase):
 
     def call(self, mode, value, intent='b'):
         self.input.write_text(json.dumps(value))
-        result = subprocess.run([str(self.driver),mode,str(self.workspace),str(PROFILE),'command:r128:'+intent*32,str(self.input)],
+        result = subprocess.run([str(self.driver),mode,str(self.workspace),str(self.profile),'command:r128:'+intent*32,str(self.input)],
             capture_output=True,text=True)
         self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
@@ -149,7 +155,7 @@ class EnvironmentStore(unittest.TestCase):
 
     def test_lost_registration_ack_replays_once_after_actual_owner_death(self):
         self.input.write_text(json.dumps(self.record))
-        process = subprocess.Popen([str(self.driver),'register-drop-ack',str(self.workspace),str(PROFILE),
+        process = subprocess.Popen([str(self.driver),'register-drop-ack',str(self.workspace),str(self.profile),
             'command:r128:'+'b'*32,str(self.input)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
@@ -204,7 +210,7 @@ class EnvironmentStore(unittest.TestCase):
 
     def test_oversized_persisted_environment_body_rejects_before_decode(self):
         self.assertEqual(self.call('register',self.record).returncode,0)
-        profile = json.loads(PROFILE.read_text())['limits']
+        profile = json.loads(self.profile.read_text())['limits']
         cap = int(profile['metadata_document_bytes'])
         query_cap = int(profile['query_bytes'])
         with database(self.workspace/'metadata.sqlite') as connection:
@@ -226,7 +232,7 @@ class EnvironmentStore(unittest.TestCase):
                 # No resolver query has run: opening, fencing and acquisition
                 # happen against the intact native registration, not a bypass.
                 self.input.write_text(json.dumps(self.selection()))
-                process = subprocess.Popen([str(self.driver),'resolve-open',str(self.workspace),str(PROFILE),
+                process = subprocess.Popen([str(self.driver),'resolve-open',str(self.workspace),str(self.profile),
                     'command:r128:'+'b'*32,str(self.input)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
                 def cleanup(process=process):
                     if process.poll() is None: process.kill()

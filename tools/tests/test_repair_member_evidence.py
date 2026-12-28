@@ -13,6 +13,7 @@ import test_partition_completeness as coverage_fixture
 import test_asset_authoring as authoring
 from current_cli import build_current_example
 from test_environment_store import content_id
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = coverage_fixture.ROOT
 
@@ -48,6 +49,11 @@ class RepairMemberEvidence(unittest.TestCase):
             self.profile = Path(temporary.name)
         coverage_fixture.PartitionCompleteness.setUp(self)
 
+    # Partition, window, selection and replay oracles, not elapsed time: these cases
+    # bind their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_partitioned_accepted_producer_has_exact_observed_consumer(self):
         _, space = self.space(["a"])
         self.source.write_text('''from rflow import DAG, asset, AssetKey
@@ -111,6 +117,7 @@ with DAG('repair_fixture') as workflow:
         self.asset("repair-evidence", write=dict(evidence_request, extra=True), expected=2)
         self.assertEqual(self.application_state(), state)
 
+    @wall_clock_incidental
     def test_output_gate_fixture_many_observed_consumers(self):
         # Run once with the ordinary profile to measure complete stdout, then
         # create fresh workspaces with only query_bytes reduced to that size and
