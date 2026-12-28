@@ -9,8 +9,9 @@
 //!   pass. A read transaction pages the open holds after the row's cursor
 //!   and assembles, for each hold the selector matches that has no request
 //!   of this evaluator yet, the run context its evaluation reads (hold,
-//!   task, attempt, worker, resolutions, automatic actions, the held run's
-//!   own context). It locks no invocation. The write transaction then locks
+//!   task, attempt, worker, resolutions, automatic actions, the held task's
+//!   order when it is ordered, the held run's own context). It locks no
+//!   invocation. The write transaction then locks
 //!   the automation row, records finished evaluator runs (`failed` when one
 //!   failed or was cancelled), and inserts one request per new hold, keyed
 //!   by a digest of `(run, task, epoch)`. The request row is the record: an
@@ -291,6 +292,9 @@ pub(crate) struct Facts {
     worker: Option<WorkerRow>,
     resolutions: Vec<ResolutionRow>,
     automatic: i64,
+    /// The held task's order, `{stream, position, waiting}`
+    /// ([`crate::order::hold_order`]), when it is ordered.
+    order: Option<Json>,
 }
 
 /// Automatic actions already recorded on `(run, task)`, at every epoch up
@@ -333,7 +337,9 @@ fn facts<T: Tx>(tx: &mut T, hold: &HoldRow) -> Result<Option<Facts>> {
         None => None,
     };
     let automatic = automatic_actions(tx, &hold.run, &hold.task, hold.epoch)?;
+    let order = crate::order::hold_order(tx, &invocation)?;
     Ok(Some(Facts {
+        order,
         hold: detail.hold,
         run: summary.run,
         invocation,
@@ -432,6 +438,7 @@ pub(crate) fn context(name: &str, key: &str, facts: &Facts) -> String {
         "resolutions": resolutions,
         "resolution_count": facts.resolutions.len(),
         "automatic_actions": facts.automatic,
+        "order": facts.order,
         "run_context": run_context,
     });
     for drop in ["run_context", "resolutions", "scopes"] {

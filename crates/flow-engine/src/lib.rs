@@ -210,6 +210,22 @@ pub struct Explanation {
     /// Guard 9's evaluated gate tree at this cut: every node's value, each
     /// leaf's reason and evidence. `None` for a task without a gate.
     pub gate: Option<evidence::Node>,
+    /// [`order::ORDER_WAIT_WITH_RUN_LIMIT`] when guard 7 holds the run for
+    /// its flow's active-run limit while an active run of the flow has a
+    /// gated task waiting: a repair run of the flow queues behind it.
+    pub hazard: Option<&'static str>,
+}
+
+/// Why a claim would leave one ready task of a run waiting now, for the
+/// waiting runs of `rflow schedules show` and `rflow backfills show`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskWait {
+    pub task: String,
+    /// Guard 7's [`Wait::RunLimit`] (the whole run waits) or guard 9's
+    /// [`Wait::Gate`].
+    pub wait: Wait,
+    /// As [`Explanation::hazard`].
+    pub hazard: Option<&'static str>,
 }
 
 impl Explanation {
@@ -1527,12 +1543,7 @@ impl<S: Store> Engine<S> {
     pub fn explain(&mut self, id: &InvocationId, worker: &str) -> Result<Option<Explanation>> {
         require(id.is_valid())?;
         let mut tx = self.store.begin(Intent::Read)?;
-        let mut ctx = tx.load_claim_context(&ClaimSelector {
-            worker_incarnation: worker.to_owned(),
-            queues: Vec::new(),
-            only: Some(id.clone()),
-            after: None,
-        })?;
+        let mut ctx = Self::load_only(&mut tx, id, worker)?;
         if let Some(ctx) = &mut ctx {
             Self::load_inputs(&mut tx, ctx)?;
             Self::load_gate(&mut tx, ctx)?;
@@ -1544,8 +1555,21 @@ impl<S: Store> Engine<S> {
             Some(ctx) => order::evaluate(ctx)?.map(|(_, node)| node),
             None => None,
         };
+        let hazard = match &ctx {
+            Some(ctx)
+                if matches!(
+                    decide::guard_budget(ctx),
+                    Verdict::Wait(Wait::RunLimit { .. })
+                ) =>
+            {
+                let page = tx.load_run_page(&id.run, None, MAX_DISCOVERY_PAGE)?;
+                Self::run_limit_hazard(&mut tx, ctx, &page.tasks)?
+            }
+            _ => None,
+        };
         Ok(ctx.map(|ctx| Explanation {
             gate,
+            hazard,
             guards: decide::verdicts(&ctx),
             predecessors: ctx
                 .predecessors
@@ -1555,6 +1579,79 @@ impl<S: Store> Engine<S> {
                 .collect(),
             invocation: ctx.invocation,
         }))
+    }
+
+    /// One invocation's claim context as `worker` would read it, in any
+    /// state, without the loads a claim adds.
+    fn load_only(
+        tx: &mut S::Tx<'_>,
+        id: &InvocationId,
+        worker: &str,
+    ) -> Result<Option<ClaimContext>> {
+        Ok(tx.load_claim_context(&ClaimSelector {
+            worker_incarnation: worker.to_owned(),
+            queues: Vec::new(),
+            only: Some(id.clone()),
+            after: None,
+        })?)
+    }
+
+    /// [`order::ORDER_WAIT_WITH_RUN_LIMIT`] for a run that guard 7 holds
+    /// (`ctx`, one of its invocations; `tasks`, its first page) when the
+    /// flow has more `ready` gated invocations than the run's own: another
+    /// active run of the flow may be waiting at guard 9.
+    fn run_limit_hazard(
+        tx: &mut S::Tx<'_>,
+        ctx: &ClaimContext,
+        tasks: &[(InvocationRow, Option<AttemptRow>)],
+    ) -> Result<Option<&'static str>> {
+        let Some(flow) = &ctx.run.flow else {
+            return Ok(None);
+        };
+        let own = tasks
+            .iter()
+            .filter(|(row, _)| row.state == InvocationState::Ready && row.gate != "{}")
+            .count() as i64;
+        let usage = tx.load_flow_usage(flow)?;
+        Ok((usage.gate_waiting > own).then_some(order::ORDER_WAIT_WITH_RUN_LIMIT))
+    }
+
+    /// Why the ready tasks of `run` (its first page) wait now: guard 7's
+    /// active-run limit, once for the whole run, else each gated task that
+    /// guard 9 holds. Read-only; nothing is parked.
+    pub(crate) fn run_waits(tx: &mut S::Tx<'_>, run: &str) -> Result<Vec<TaskWait>> {
+        let page = tx.load_run_page(run, None, MAX_DISCOVERY_PAGE)?;
+        let mut limits = runs::ClaimLimits::default();
+        let mut out = Vec::new();
+        for (row, _) in &page.tasks {
+            if row.state != InvocationState::Ready {
+                continue;
+            }
+            let Some(mut ctx) = Self::load_only(tx, &row.id, "-")? else {
+                continue;
+            };
+            limits.fill(tx, &mut ctx)?;
+            if let Verdict::Wait(wait @ Wait::RunLimit { .. }) = decide::guard_budget(&ctx) {
+                let hazard = Self::run_limit_hazard(tx, &ctx, &page.tasks)?;
+                return Ok(vec![TaskWait {
+                    task: row.id.task.clone(),
+                    wait,
+                    hazard,
+                }]);
+            }
+            if row.gate == "{}" {
+                continue;
+            }
+            Self::load_gate(tx, &mut ctx)?;
+            if let Verdict::Wait(wait @ Wait::Gate { .. }) = decide::guard_gate(&ctx) {
+                out.push(TaskWait {
+                    task: row.id.task.clone(),
+                    wait,
+                    hazard: None,
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// The stored plan document of a revision; `PlanSpec::parse` reads it.

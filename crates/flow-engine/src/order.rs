@@ -79,6 +79,12 @@ pub const ORDER_STREAM_REQUIRED: &str = "ORDER_STREAM_REQUIRED";
 /// Project plan warning: an ordered task declares (or derives) a start
 /// that its stored stream does not have.
 pub const ORDER_START_DIFFERS: &str = "ORDER_START_DIFFERS";
+/// A run that waits for its flow's active-run limit while an active run of
+/// the flow has a gated task waiting: the plan warning of an ordered task
+/// under `otherwise: wait` with `max-active-runs`, named at run time by
+/// `explain` and by the waiting runs of `schedules show` and `backfills
+/// show`. A repair run of the flow queues behind the run waiting for it.
+pub const ORDER_WAIT_WITH_RUN_LIMIT: &str = "ORDER_WAIT_WITH_RUN_LIMIT";
 /// Ready occupants of later positions one accepted unit wakes.
 pub const WAKE_LIMIT: u32 = 64;
 /// Longest stream name and position.
@@ -1012,6 +1018,50 @@ pub fn accept<T: Tx + ?Sized>(
         })
     }));
     Ok(out)
+}
+
+/// The order of a held invocation, as a recovery evaluation's hold context
+/// carries it: `{stream, position, waiting}`, where `waiting` counts the
+/// unfinished occupants of the stream's next recorded position (they wait
+/// on this one while it is held). `None` for an unordered invocation. Two
+/// reads, no locks; at most a few hundred bytes (names and positions are at
+/// most 128 bytes).
+pub fn hold_order<T: Tx + ?Sized>(
+    tx: &mut T,
+    invocation: &InvocationRow,
+) -> Result<Option<Json>, StoreError> {
+    if invocation.gate == "{}" {
+        return Ok(None);
+    }
+    let Some(order) = GateSpec::parse(&invocation.gate)?.order else {
+        return Ok(None);
+    };
+    let next = tx.load_order_units(&order.stream, Some(&order.position), 1)?;
+    let waiting = match next.first() {
+        None => 0,
+        Some(unit) => tx
+            .load_gate(&GateQuery {
+                streams: vec![StreamLeaf {
+                    stream: order.stream.clone(),
+                    unit: UnitLookup::At(unit.position.clone()),
+                }],
+                assets: Vec::new(),
+            })?
+            .streams
+            .first()
+            .map_or(0, |read| {
+                read.occupancy
+                    .iter()
+                    .filter(|(state, _)| !state.is_terminal())
+                    .map(|(_, count)| count)
+                    .sum()
+            }),
+    };
+    Ok(Some(json!({
+        "stream": order.stream,
+        "position": order.position,
+        "waiting": waiting,
+    })))
 }
 
 /// The retained text of an evaluated tree, at most [`MAX_GATE_DECISION`]

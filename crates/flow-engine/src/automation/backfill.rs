@@ -72,6 +72,11 @@ pub const BACKFILL_ENDED: &str = "BACKFILL_ENDED";
 pub const BACKFILL_UNSEALED: &str = "BACKFILL_UNSEALED";
 pub const BACKFILL_NOT_REPAIRABLE: &str = "BACKFILL_NOT_REPAIRABLE";
 pub const BACKFILL_SCHEDULE_NOT_FOUND: &str = "BACKFILL_SCHEDULE_NOT_FOUND";
+/// A listed key that gives an ordered task of the flow no position: not an
+/// interval position `YYYYMMDDTHHMMSSZ` for a task ordered by its run's
+/// interval, or any key for a dense interval order, whose previous position
+/// only a calendar gives.
+pub const BACKFILL_KEY_UNORDERED: &str = "BACKFILL_KEY_UNORDERED";
 
 const SOURCE: &str = "rflow backfills create";
 
@@ -224,6 +229,10 @@ pub struct Definition {
     pub spec_digest: String,
     /// Tasks no member runs (`exclude`).
     pub exclude: Vec<String>,
+    /// A listed campaign whose keys are interval positions (the pinned flow
+    /// has a task ordered by its run's interval): each member's context
+    /// carries its key's instant as `scheduled_at`.
+    pub interval_keys: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -384,6 +393,7 @@ pub fn definition(document: &str) -> std::result::Result<Definition, String> {
     };
     Ok(Definition {
         exclude,
+        interval_keys: get("membership.positions").and_then(Json::as_str) == Some("interval"),
         flow: text("flow")?.to_owned(),
         pinned,
         reprocess: Reprocess::parse(text("reprocess")?).ok_or("bad reprocess")?,
@@ -600,10 +610,78 @@ pub fn context(name: &str, definition: &Definition, key: &str, tick: Option<&Tic
             "start": previous.map(|previous| tick::rfc3339(previous.at_s)),
             "end": at,
         });
+    } else if definition.interval_keys
+        && let Some(at_s) = interval_position(key)
+    {
+        // A listed interval position: its instant, without a calendar to
+        // give the previous one (only `after: recorded` orders by it).
+        document["scheduled_at"] = json!(tick::rfc3339(at_s));
     }
     // Bounded fields only (names, a key, timestamps, at most
     // MAX_EXCLUDED_BYTES of task names): below 4096 bytes.
     crate::context_document(&document).expect("a member context is a small object")
+}
+
+/// The instant of `key` when it is an interval position
+/// `YYYYMMDDTHHMMSSZ`, written canonically.
+fn interval_position(key: &str) -> Option<i64> {
+    tick::parse_key(key).filter(|at_s| tick::key(*at_s) == key)
+}
+
+/// The ordered tasks of the plan at `revision`.
+fn ordered_tasks<T: Tx>(tx: &mut T, revision: &str) -> Result<Vec<(String, order::OrderSpec)>> {
+    let document = tx
+        .load_plan(revision)?
+        .ok_or_else(|| StoreError::Corrupt(format!("plan {revision}")))?;
+    let plan = PlanSpec::parse(&document)
+        .ok_or_else(|| StoreError::Corrupt(format!("plan {revision}")))?;
+    Ok(plan
+        .order
+        .iter()
+        .filter_map(|(task, declared)| {
+            order::OrderSpec::parse(declared)
+                .ok()
+                .map(|spec| (task.clone(), spec))
+        })
+        .collect())
+}
+
+fn unordered(message: impl Into<String>) -> Error {
+    project::refusal(BACKFILL_KEY_UNORDERED, message)
+}
+
+/// `keys` in admission order for a flow whose plan orders `tasks`: by
+/// position, so no admitted member waits on an earlier one that is never
+/// admitted, with every key a position of each ordered task. A flow
+/// without ordered tasks keeps the listed order.
+fn order_keys(tasks: &[(String, order::OrderSpec)], keys: &[String]) -> Result<Vec<String>> {
+    for (task, spec) in tasks {
+        match (spec.source, spec.relation) {
+            (order::Source::Interval, order::Relation::Previous) => {
+                return Err(unordered(format!(
+                    "task {task} is ordered by its run's interval after the previous \
+                     position, which only a calendar gives, and a key list has none: \
+                     backfill the ticks with --schedule S or --every DURATION and \
+                     --from A --to B"
+                )));
+            }
+            (order::Source::Interval, order::Relation::Recorded) => {
+                if let Some(key) = keys.iter().find(|key| interval_position(key).is_none()) {
+                    return Err(unordered(format!(
+                        "key {key} is not an interval position YYYYMMDDTHHMMSSZ, which \
+                         task {task} is ordered by"
+                    )));
+                }
+            }
+            (order::Source::Explicit, _) => {}
+        }
+    }
+    let mut sorted = keys.to_vec();
+    if !tasks.is_empty() {
+        // Interval positions and explicit keys both order by their bytes.
+        sorted.sort();
+    }
+    Ok(sorted)
 }
 
 /// Where an earlier record leaves a key.
@@ -1080,6 +1158,20 @@ fn pin<T: Tx>(
             source: format!("schedule {schedule}"),
         });
     }
+    if let Membership::Keys(keys) = &spec.membership {
+        let tasks = ordered_tasks(tx, &flow.revision)?;
+        if order_keys(&tasks, keys)? != *keys {
+            return Err(invalid(
+                "the flow's order changed while the backfill was created: repeat the command",
+            ));
+        }
+        if tasks
+            .iter()
+            .any(|(_, spec)| spec.source == order::Source::Interval)
+        {
+            values.push(derived("membership.positions", json!("interval")));
+        }
+    }
     // The earlier backfills of the flow, latest first.
     let mut prior: Vec<(i64, String)> = Vec::new();
     let mut after: Option<String> = None;
@@ -1203,6 +1295,24 @@ impl<S: Store> Engine<S> {
     /// the same name continues an interrupted creation or replays; another
     /// spec under the name is `BACKFILL_CONFLICT`.
     pub fn create_backfill(&mut self, spec: &BackfillSpec) -> Result<Created> {
+        // A listed campaign of an ordered flow admits its keys by position.
+        let positioned;
+        let spec = match &spec.membership {
+            Membership::Keys(keys) if valid_key(&spec.flow) => {
+                let mut tx = self.store.begin(Intent::Read)?;
+                let tasks = match tx.load_flow(&spec.flow)? {
+                    Some(row) => ordered_tasks(&mut tx, &row.revision)?,
+                    None => Vec::new(),
+                };
+                drop(tx);
+                positioned = BackfillSpec {
+                    membership: Membership::Keys(order_keys(&tasks, keys)?),
+                    ..spec.clone()
+                };
+                &positioned
+            }
+            _ => spec,
+        };
         let mut values = spec_values(spec)?;
         let digest = spec_digest(&values);
         let name = match &spec.name {

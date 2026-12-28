@@ -794,12 +794,25 @@ Three plan warnings name the hazards of an ordered flow:
 - `ORDER_WAIT_WITH_RUN_LIMIT`: the flow sets `max-active-runs` and an
   ordered task waits (`otherwise: wait`). A later run waiting for a failed
   position holds a slot, so the repair run of that position queues behind
-  it.
+  it. At run time `rflow explain` of a run that waits for the limit while
+  another active run of the flow waits on its order names the hazard, and
+  so do the waiting runs of `rflow schedules show` and `rflow backfills
+  show`. A linked `rflow rerun` (and `rflow backfills repair`) is not
+  limited and repairs the position.
 - `ORDER_EVALUATOR_MAY_ABANDON`: a recovery evaluator whose `allow` lists
   `abandon` selects an ordered task that skips or fails. Abandoning a held
   position then skips or fails each later position until a repair.
 - `ORDER_START_DIFFERS`: an ordered task's stream is stored with another
   start than the one declared or derived. The stored start stays.
+
+A backfill of an ordered flow over a key list (`--keys`) admits its keys
+by position, whatever their listed order. Each key must be a position of
+every ordered task: an interval position `YYYYMMDDTHHMMSSZ` for a task
+ordered `by: interval` with `after: recorded` (its member runs at that
+instant), any key for `by: explicit`. A key list has no calendar, so it
+cannot give an `after: previous` interval order its previous position:
+backfill those ticks with `--schedule` or `--every` over a range. Either
+refusal is `BACKFILL_KEY_UNORDERED`.
 
 A run of an ordered task needs a position: an interval-ordered task runs
 from a schedule or a backfill over its ticks (`ORDER_POSITION_MISSING`

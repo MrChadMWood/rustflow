@@ -107,7 +107,7 @@ scope and consumes no once admission. A `ready` invocation whose gate waits is p
 `not_before_ms` moves to now plus `Limits::gate_recheck_ms` (10 s by default), and it counts
 toward `eligibility_scan`, not the claim scan. Each admission or settlement writes one
 `order_decision` row (`admitted` at the new epoch, `skipped` or `failed`) with the bounded
-explained gate tree; a wait writes none. `explain` reports the tree as `Explanation.gate`.
+explained gate tree; a wait writes none. `explain` reports the tree as `Explanation.gate`, and `Explanation.hazard` names `ORDER_WAIT_WITH_RUN_LIMIT` when guard 7 holds the run for its flow's limit while more `ready` gated invocations of the flow wait than the run's own.
 
 An ordered task (`PlanSpec.order`, `order::OrderSpec`) adds the leaf `{previous: STREAM, is,
 otherwise}` before its declared gate (both under `all`). Submission resolves once, before the
@@ -720,6 +720,20 @@ is the document's `started-by` value.
   downstream and upstream; a task skipped `not_selected` is not a seed) of the member's
   failed or cancelled run as `NAME:KEY.rN` with the same context, then repoints the request at it in a transaction that re-checks the
   request still names the failed run; a repeat while the repair is open replays.
+- **Ordered keys.** A `--keys` spec of a flow whose plan orders tasks is sorted by
+  position (byte order of the key) before its digest, so a reordered list replays; each
+  key must be a position of every ordered task (`interval`/`recorded`: a canonical
+  `YYYYMMDDTHHMMSSZ`, and the derived value `membership.positions: interval` gives each
+  member `scheduled_at`; `explicit`: any key) and an `interval`/`previous` order refuses
+  any list (`BACKFILL_KEY_UNORDERED`: only a calendar gives a previous position). `pin`
+  re-checks the order against the pinned revision.
+- **Waiting runs** (`AutomationView::waiting`, schedules and backfills): for the first
+  `limit` outstanding requests, `Engine::run_waits` reads the first page of the run's
+  tasks and, for each `ready` one, its claim context: guard 7's `RunLimit` once for the
+  run, else guard 9's `Wait::Gate` for each gated task. Read-only; nothing is parked.
+  `ORDER_WAIT_WITH_RUN_LIMIT` is attached (as on `Explanation::hazard`) when the run waits
+  for its flow's limit and `FlowUsage::gate_waiting` exceeds the run's own ready gated
+  invocations.
 - **Lock order.** The backfill's automation row (`load_automation` under a write
   intent; the evaluator holds the deployment lock first, as for every kind), then its
   request rows, then reads of the request rows of its sources. A source is a schedule or
@@ -834,8 +848,10 @@ of the automation pass, so only workers holding `automation` scan, and only work
   (`recovery::context`, at most `CONTEXT_BYTES`, dropping `run_context`, then
   `resolutions`, then `scopes` to fit) carries the hold, the task's loss policy, `once`,
   scopes, retries and cancellation, the latest attempt, its worker, the resolutions
-  already recorded and their count, the automatic actions already taken on the task and
-  the held run's own context. A full page is due again at once; otherwise at the next
+  already recorded and their count, the automatic actions already taken on the task,
+  for an ordered task its `order: {stream, position, waiting}` (`order::hold_order`:
+  `waiting` counts the unfinished occupants of the stream's next recorded position, which
+  wait on the hold) and the held run's own context. A full page is due again at once; otherwise at the next
   `every` or the earliest hold not yet old enough.
 - **Dispatch**: `submit_flow` admits the evaluator run only for a request whose hold is
   still open (`recovery::requested`); a hold closed before dispatch is `skipped:

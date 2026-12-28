@@ -360,7 +360,45 @@ pub fn automation_view_json(view: &flow_engine::project::AutomationView) -> Json
         "skipped_ahead": view.ahead.iter().map(request_json).collect::<Vec<_>>(),
         "requests": view.requests.iter().map(request_json).collect::<Vec<_>>(),
         "evaluations": view.evaluations.iter().map(evaluation_json).collect::<Vec<_>>(),
+        "waiting": view.waiting.iter().map(waiting_json).collect::<Vec<_>>(),
     })
+}
+
+/// One waiting task of an outstanding request's run: guard 7's active-run
+/// limit (with `hazard` when an order may be holding the slot ahead), or
+/// guard 9's order or gate with the decisive subject and its reason.
+pub fn waiting_json(waiting: &flow_engine::project::RequestWait) -> Json {
+    let mut entry = json!({
+        "key": waiting.key,
+        "run": waiting.run,
+        "task": waiting.wait.task,
+    });
+    match &waiting.wait.wait {
+        flow_engine::Wait::RunLimit {
+            flow,
+            active,
+            limit,
+        } => {
+            entry["guard"] = json!("7 budgets");
+            entry["reason"] = json!("run_limit");
+            entry["flow"] = json!(flow);
+            entry["active"] = json!(active);
+            entry["limit"] = json!(limit);
+        }
+        flow_engine::Wait::Gate {
+            subject,
+            reason,
+            held,
+        } => {
+            entry["guard"] = json!("9 evidence and order");
+            entry["reason"] = json!(reason);
+            entry["subject"] = json!(subject);
+            entry["held"] = json!(held);
+        }
+        other => entry["reason"] = json!(format!("{other:?}")),
+    }
+    entry["hazard"] = json!(waiting.wait.hazard);
+    entry
 }
 
 /// One recorded evaluation of an automation.
