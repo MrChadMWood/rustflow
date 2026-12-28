@@ -8,7 +8,7 @@
 //! on a socket with trust authentication: each test creates its own login
 //! roles there and connects as them without a password.
 
-use flow_engine::conformance::{Backend, Harness, cases};
+use flow_engine::conformance::{Backend, Harness, run_every_case};
 use flow_engine::{
     Engine, Envelope, Error, Output, PlanSpec, RunRequest, Selector, SlotContract, Status, TaskSpec,
 };
@@ -199,25 +199,20 @@ fn every_conformance_case_passes_as_a_runtime_member() {
         ))
         .unwrap();
     let runtime = member(&names.runtime);
-    let all = cases::<AsRuntime>();
-    assert_eq!(all.len(), 203); // Every case of `flow_engine::conformance::cases`; update with the suite.
-    let mut passed = 0;
-    for (name, case) in all {
-        eprintln!("conformance case as runtime: {name}");
+    let passed = run_every_case(|_| {
         let schema = unique("conformance");
         initialize(&owner, &schema, &names);
         let mut credential = login(&runtime);
         let seen = roles::credential(&mut credential, &schema).unwrap();
         assert!(!seen.acts_as_owner && !seen.superuser, "{seen:?}");
-        case(&mut Harness::new(AsRuntime {
+        Harness::new(AsRuntime {
             owner: owner.clone(),
             runtime: runtime.clone(),
             names: names.clone(),
             schema,
-        }));
-        passed += 1;
-    }
-    eprintln!("conformance as a runtime member: {passed} of 203 cases pass");
+        })
+    });
+    eprintln!("conformance as a runtime member: all {passed} registered cases pass");
 }
 
 fn denied(error: &postgres::Error) -> bool {

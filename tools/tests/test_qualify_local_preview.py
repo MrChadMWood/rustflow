@@ -137,18 +137,16 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(
             journeys, [spec for _, group in qualify._JOURNEY_GROUPS for spec in group],
         )
-        # Every journey has a recorded duration for longest-first scheduling;
-        # native-track and local H/I/J rows are named "<part>/<unit>".
+        # Recorded durations only order and balance the schedule: a check
+        # without a row is scheduled as unknown, so a new check needs none,
+        # but every row names a current check. Native-track and local H/I/J
+        # rows are named "<part>/<unit>".
         recorded = qualify.recorded_durations()
-        self.assertEqual({name for name in recorded if "/" not in name},
-                         {spec.name for spec in (*journeys, *qualify.SOURCE)})
+        self.assertLessEqual({name for name in recorded if "/" not in name},
+                             {spec.name for spec in (*journeys, *qualify.SOURCE)})
         units = {f"native-postgres/{spec.name}" for spec in dict(qualify.NATIVE)["native-postgres"]}
         units |= {f"local-hij/{label}" for label in qualify.qualify_interpreters.HIJ}
-        # Every blocking developer module has a recorded duration for
-        # balancing the source track's shards, and no other module has one.
-        modules = {f"{qualify.TOOLS_TESTS}/{module}" for module in qualify.TOOLS_TEST_MODULES}
-        self.assertLessEqual(modules, set(recorded))
-        units |= modules
+        units |= {f"{qualify.TOOLS_TESTS}/{module}" for module in qualify.TOOLS_TEST_MODULES}
         self.assertEqual({name for name in recorded if "/" in name} - units,
                          {name for name in recorded if name.startswith("workspace/")})
         self.assertNotIn("installed-supplements/", qualify.sys.stdout.getvalue())
@@ -926,11 +924,11 @@ class QualificationTests(unittest.TestCase):
             [spec for _, cases in qualify.JOURNEYS for spec in cases
              if spec.tier == qualify.BLOCKING], recorded,
         )
-        journeys = {spec.name for spec in order}
-        self.assertEqual(order[0].name,
-                         max((name for name in recorded if name in journeys), key=recorded.get))
-        self.assertEqual([recorded[spec.name] for spec in order],
-                         sorted((recorded[spec.name] for spec in order), reverse=True))
+        # Unrecorded journeys first, then the recorded ones longest first.
+        seconds = [recorded.get(spec.name, float("inf")) for spec in order]
+        self.assertEqual(seconds, sorted(seconds, reverse=True))
+        self.assertEqual(order[0].name, max(
+            (spec.name for spec in order), key=lambda name: recorded.get(name, float("inf"))))
         for jobs in (1, 2, 4):
             with self.subTest(jobs=jobs):
                 self.gate.args.installed_jobs = jobs
@@ -1639,6 +1637,59 @@ class QualificationTests(unittest.TestCase):
         self.assertTrue(all(decisions.runs_on({}, "new-check", minor, full)
                             for full in (False, True) for minor in decisions.run_lanes(full)))
 
+    def test_journey_files_declare_their_own_lanes(self):
+        decisions = qualify.qualify_interpreters
+        journeys = [spec for _, checks in qualify.JOURNEYS for spec in checks]
+        # A declared journey is a lane with its declared decision, and needs
+        # no entry in the gate's groups or the interpreter tables.
+        for spec in (qualify.journey("project_partitions"), qualify.postgres("project_partitions")):
+            self.assertIn(spec, journeys)
+            self.assertEqual(next(check for check in journeys if check == spec).interpreters,
+                             decisions.LATEST_ONLY)
+            self.assertEqual(decisions.JOURNEYS[spec.name].family,
+                             "partition domains as project resources")
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "plain.py").write_text('"""No lanes."""\nLANES = 1\n')
+            (folder / "sample.py").write_text(
+                'import sys\n\nGATE_LANES = {\n    "family": "sample family",\n'
+                '    "interpreters": "release",\n    "summary": "it proves a sample.",\n'
+                '    "lanes": {"sample": (), "postgres-sample": ["--postgres", "--rounds", "2"]},\n'
+                '    "tier": "scale",\n}\n')
+            (declared,) = decisions.declared_lanes(folder)
+            self.assertEqual(declared, decisions.DeclaredLanes(
+                "sample", "sample family", "release", "it proves a sample.",
+                (("sample", ()), ("postgres-sample", ("--postgres", "--rounds", "2"))), "scale"))
+            with patch.object(decisions, "DECLARED", (declared,)):
+                table = decisions._journeys()
+                self.assertEqual(table["postgres-sample"].gate, decisions.RELEASE_LANES)
+                self.assertEqual(table["sample"].family, "sample family")
+            clash = decisions.DeclaredLanes("sample", next(iter(decisions.LATEST_JOURNEYS)),
+                                            "release", "s.", (("sample", ()),), "blocking")
+            with patch.object(decisions, "DECLARED", (clash,)):
+                with self.assertRaisesRegex(ValueError, "other interpreter decision"):
+                    decisions._journeys()
+            twice = decisions.DeclaredLanes("sample", "sample family", "release", "s.",
+                                            (("local_preview", ()),), "blocking")
+            with patch.object(decisions, "DECLARED", (twice,)):
+                with self.assertRaisesRegex(ValueError, "more than one interpreter decision"):
+                    decisions._journeys()
+            for body, error in (
+                ('GATE_LANES = {"family": "f", "summary": "s.", "lanes": {"a": ()}}',
+                 "needs exactly the keys"),
+                ('GATE_LANES = {"family": "f", "interpreters": "3.12", "summary": "s.", '
+                 '"lanes": {"a": ()}}', "interpreters must be one of"),
+                ('GATE_LANES = {"family": "f", "interpreters": "3.14", "summary": "s.", '
+                 '"lanes": {"a": "--postgres"}}', "maps each lane name"),
+                ('GATE_LANES = {"family": "f", "interpreters": "3.14", "summary": " ", '
+                 '"lanes": {"a": ()}}', "needs a family and a summary"),
+                ('if True:\n    GATE_LANES = {}\nGATE_LANES = 1', "malformed node|needs exactly"),
+            ):
+                with self.subTest(error=error):
+                    (folder / "sample.py").write_text(f"\n{body}\n")
+                    with self.assertRaisesRegex(ValueError, error):
+                        decisions.declared_lanes(folder)
+
     def test_docs_name_every_check_excluded_from_the_oldest_release_lane(self):
         text = (qualify.ROOT / "docs/development/build-and-test.md").read_text()
         section = text.split("### Interpreter matrix", 1)[1].split("\n### ", 1)[0]
@@ -1649,7 +1700,8 @@ class QualificationTests(unittest.TestCase):
         excluded += [name for name, decision in decisions.SUPPLEMENTS.items()
                      if decisions.OLDEST not in decision.gate]
         self.assertEqual([name for name in excluded if f"`{name}`" not in section], [])
-        for family in (*decisions.SDK_JOURNEYS, *decisions.LATEST_JOURNEYS):
+        for family in (*decisions.SDK_JOURNEYS, *decisions.LATEST_JOURNEYS,
+                       *(declaration.family for declaration in decisions.DECLARED)):
             self.assertIn(family, section)
 
     def test_publication_and_nightly_run_the_full_interpreter_matrix(self):

@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
@@ -735,13 +736,6 @@ _JOURNEY_GROUPS = (
             # and `rflow schedules list` and `show`.
             journey("project_schedules"),
             postgres("project_schedules"),
-            # Partition domains as project resources (PT-05) on SQLite and
-            # socket-only PostgreSQL: create, static key changes as new
-            # revisions, dynamic keys added, retired and reintroduced at
-            # pinned revisions, retire, reactivate, adopt and
-            # `rflow partitions list`, `show`, `add` and `retire`.
-            journey("project_partitions"),
-            postgres("project_partitions"),
             # Backfill campaigns (AU-07) on SQLite and socket-only
             # PostgreSQL: a pinned revision, a large range resumed after a
             # killed worker without member rows, pause, cancel, a sequential
@@ -925,9 +919,20 @@ _JOURNEY_GROUPS = (
 )
 
 
+# Lanes a journey file declares itself (``GATE_LANES``; see
+# qualify_interpreters.declared_lanes): adding such a journey needs no edit here.
+_JOURNEY_GROUPS += (("declared", tuple(
+    journey(declaration.script, *args, name=name, tier=declaration.tier)
+    for declaration in qualify_interpreters.DECLARED for name, args in declaration.lanes
+)),)
+
 JOURNEYS = (("installed", tuple(
     decided(spec, qualify_interpreters.JOURNEYS) for _, specs in _JOURNEY_GROUPS for spec in specs
 )),)
+_TWICE = sorted(name for name, count in Counter(spec.name for spec in JOURNEYS[0][1]).items()
+                if count > 1)
+if _TWICE:
+    raise ValueError(f"installed journeys registered twice: {_TWICE}")
 
 # Contributor checks that need no wheel. They run on their own track beside
 # the native track. TOOLS_PYTHON is the interpreter of a contributor-tools

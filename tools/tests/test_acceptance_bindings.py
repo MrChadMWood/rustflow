@@ -1,5 +1,6 @@
 """Acceptance bindings describe checks; catalog inspection never executes them."""
 import json
+import re
 import unittest
 
 from test_maintained_contracts import ACCEPTANCE, ROOT, CatalogFixture, WORK_ITEMS, command
@@ -80,133 +81,98 @@ class AcceptanceBindings(CatalogFixture):
         self.assertEqual(report['product_qualification'], 'NOT_RUN')
 
 
+def _cargo_selections(command):
+    """(package, test target or None for --lib, filter or None) of each `cargo test` a command runs."""
+    import shlex
+    for segment in re.split(r'&&|;|\|\||\n', command):
+        words = shlex.split(segment)
+        if 'cargo' not in words or 'test' not in words:
+            continue
+        words = words[words.index('test', words.index('cargo')) + 1:]
+        words = words[:words.index('--')] if '--' in words else words
+        package = target = selector = None
+        index = 0
+        while index < len(words):
+            word = words[index]
+            if word in ('-p', '--package', '--test', '-j', '--features', '--target-dir'):
+                if word in ('-p', '--package'):
+                    package = words[index + 1]
+                elif word == '--test':
+                    target = words[index + 1]
+                index += 2
+                continue
+            if not word.startswith('-'):
+                selector = word
+            index += 1
+        if package:
+            yield package, target, selector
+
+
+def _test_names(package, target):
+    """The function and module names of a crate's library or of one integration target."""
+    crate = ROOT / 'crates' / package
+    if target is None:
+        files = (crate / 'src').rglob('*.rs')
+    else:
+        files = [crate / 'tests' / f'{target}.rs', *(crate / 'tests' / target).rglob('*.rs')]
+    names = set()
+    for path in files:
+        if path.is_file():
+            names.update(re.findall(r'\b(?:fn|mod) (\w+)', path.read_text()))
+            names.add(path.stem)
+    return names
+
+
+def _selects(selector, names):
+    """Whether a libtest filter can select a test among ``names`` (by its last path segment)."""
+    last = selector.rstrip(':').rsplit('::', 1)[-1]
+    return any(last in name for name in names)
+
+
 class PublicScheduleBinding(unittest.TestCase):
-    def test_task_report_selects_exact_automation_routes(self):
+    def test_task_bindings_name_existing_checks(self):
+        """Every cargo test and installed journey the automation bindings name exists.
+
+        The commands themselves are not pinned: a binding may change its
+        command freely as long as every check it names is real.
+        """
         result = command(ROOT, 'task', 'R32-M4-05', '--tests')
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report['product_qualification'], 'NOT_RUN')
-
         registered = {row['acceptance_id']: row['current_binding']
                       for row in report['acceptance_rows']}
-        trigger_selector = 'catalog_trigger_recovers_after_accept_and_run_commit_without_reply'
-        trigger_source = ROOT / 'crates/flow-store/src/native_task/trigger/journey.rs'
-        self.assertIn(f'fn {trigger_selector}()', trigger_source.read_text())
+        for acceptance_id, binding in registered.items():
+            text = (binding or {}).get('command') or ''
+            with self.subTest(acceptance_id=acceptance_id):
+                for script in re.findall(r'tests/installed/(\w+)\.py', text):
+                    self.assertTrue((ROOT / 'tests/installed' / f'{script}.py').is_file(), script)
+                for package, target, selector in _cargo_selections(text):
+                    self.assertTrue((ROOT / 'crates' / package / 'Cargo.toml').is_file(), package)
+                    if target is not None:
+                        self.assertTrue((ROOT / 'crates' / package / 'tests' / f'{target}.rs').is_file(),
+                                        f'{package} --test {target}')
+                    if selector is not None:
+                        self.assertTrue(_selects(selector, _test_names(package, target)),
+                                        f'{package} {target or "--lib"}: no test matches {selector}')
+        # The schedule operator's manual handoff stays bound to the exact
+        # wheel-installed run.
+        self.assertIn('wheel_installed_public_manual_schedule_handoff', registered['R32-E']['command'])
+        self.assertIn('verified exact-source Linux release wheel', registered['R32-E']['inputs'])
         for acceptance_id in ('R32-P10', 'R32-P11'):
-            with self.subTest(acceptance_id=acceptance_id):
-                self.assertEqual(
-                    registered[acceptance_id]['command'],
-                    f'cargo test --locked --offline -p flow-store --lib {trigger_selector} '
-                    '-- --test-threads=1 && python3 -B tests/installed/ordinary_sensor_atomic.py "$wheel"',
-                )
-        target = ROOT / 'crates/flow-cli/tests/schedule_operator.rs'
-        source = target.read_text()
-        manual = 'wheel_installed_public_manual_schedule_handoff'
-        installed_flow = 'RF_M405_INSTALLED_FLOW="${FLOW:?set FLOW to the exact wheel-installed console script}" '
-        mapped_ordered_load = (
-            'unshare --user --map-root-user --map-auto --mount --propagation private '
-            '--pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles '
-            '"$fixture" "$installed_merge"'
-        )
-        # R32-S16 is the installed engine_schedules journey (AU-04).
-        with self.subTest(acceptance_id='R32-S16'):
-            journey = 'TMPDIR=/tmp/opencode python3 -B tests/installed/engine_schedules.py "$wheel"'
-            self.assertEqual(
-                registered['R32-S16']['command'],
-                f'{journey} && {journey} --postgres --image postgres:16.4',
-            )
-            self.assertTrue((ROOT / 'tests/installed/engine_schedules.py').is_file())
-        for acceptance_id, case, setup, jobs in (
-            ('R32-E', manual, installed_flow, 2),
-        ):
-            with self.subTest(acceptance_id=acceptance_id):
-                binding = registered[acceptance_id]
-                # Verify the exact ignored selector still exists.
-                self.assertRegex(source, rf'#\[ignore = "[^"]+"\]\s+fn {case}\(\)')
-                expected = (
-                    f'{setup}cargo test --locked --offline -j {jobs} '
-                    f'-p flow-cli --test schedule_operator {case} -- --ignored --exact'
-                )
-                if acceptance_id == 'R32-E':
-                    daily_source = target.with_suffix('') / 'ordinary_catchup.rs'
-                    capture_source = target.with_suffix('') / 'installed_public_batch_capture.rs'
-                    capture_backfill = 'wheel_installed_schedule_backfill_'
-                    for suffix in ('batch_then_empty', 'capture_cancel_and_restore'):
-                        self.assertRegex(
-                            capture_source.read_text(),
-                            rf'#\[ignore = "[^"]+"\]\s+fn {capture_backfill}{suffix}\(\)',
-                        )
-                    for name in (
-                        'catchup_preserves_request_order_and_holds',
-                        'evaluation_only_replays_and_launches',
-                        'pending_recovers_selectors_after_reply_loss',
-                        'skip_competes_with_admission',
-                        'skip_preserves_original_and_drains',
-                        'backfill_cancel_competes_with_launch',
-                        'backfill_cancel_rolls_back_conflicts_and_replays',
-                    ):
-                        self.assertRegex(
-                            daily_source.read_text(),
-                            rf'#\[ignore = "[^"]+"\]\s+fn wheel_installed_ordinary_daily_{name}\(\)',
-                        )
-                    for name in (
-                        'retains_only_its_weekday_and_drains_in_order',
-                        'proves_gap_fold_and_cutoff',
-                    ):
-                        self.assertRegex(
-                            daily_source.read_text(),
-                            rf'#\[ignore = "[^"]+"\]\s+fn wheel_installed_ordinary_weekly_{name}\(\)',
-                        )
-                    for name in (
-                        'uses_real_dates_and_replays_original_dispositions',
-                        'proves_gap_fold_and_cutoff',
-                        'drains_a_multi_month_registration',
-                    ):
-                        self.assertRegex(
-                            daily_source.read_text(),
-                            rf'#\[ignore = "[^"]+"\]\s+fn wheel_installed_ordinary_monthly_{name}\(\)',
-                        )
-                    hourly_source = target.with_suffix('') / 'ordinary_hourly.rs'
-                    for name in (
-                        'drains_original_pinned_occurrences',
-                        'refuses_dst_calendar_before_acceptance',
-                        'civil_gap_tie_restarts_and_drains_original_queue',
-                        'civil_fold_retains_only_the_first_instant',
-                        'civil_backfill_cancel_preserves_unselected_hour',
-                    ):
-                        self.assertRegex(
-                            hourly_source.read_text(),
-                            rf'#\[ignore = "[^"]+"\]\s+fn wheel_installed_ordinary_hourly_{name}\(\)',
-                        )
-                    expected += (
-                        ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
-                        '-p flow-cli --test schedule_operator wheel_installed_ordinary_daily -- --ignored'
-                         ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
-                         '-p flow-cli --test schedule_operator wheel_installed_ordinary_weekly -- --ignored'
-                         ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
-                         '-p flow-cli --test schedule_operator wheel_installed_ordinary_monthly -- --ignored'
-                        ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
-                        '-p flow-cli --test schedule_operator wheel_installed_ordinary_hourly -- --ignored'
-                        ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
-                        f'-p flow-cli --test schedule_operator installed_public_batch_capture::{capture_backfill} '
-                        '-- --ignored'
-                        f' && {mapped_ordered_load} --ordered-sensor "$installed_flow_local"'
-                        f' && {mapped_ordered_load} --cross-run-sensor-static '
-                        '"$installed_flow_local" "$detached"'
-                        f' && {mapped_ordered_load} --ordered-sensor-race '
-                        '"$installed_flow_local" "$installed_python"'
-                        ' && TMPDIR=/tmp/opencode python3.14 -E -s -B '
-                        'tests/installed/automation_independent_hosts.py "$wheel" '
-                        '--image postgres:16.4 --out "$evidence_dir"'
-                        ' && TMPDIR=/tmp/opencode python3.14 -B '
-                        'tests/installed/daily_backfill_large_resume.py "$wheel"'
-                        ' && TMPDIR=/tmp/opencode python3.14 -B '
-                        'tests/installed/daily_backfill_campaign.py "$wheel" --stage-restart'
-                    )
-                    for journey in ('automation_independent_hosts', 'daily_backfill_large_resume'):
-                        self.assertTrue((ROOT / 'tests/installed' / f'{journey}.py').is_file())
-                self.assertEqual(binding['command'], expected)
-                self.assertIn('verified exact-source Linux release wheel', binding['inputs'])
+            self.assertIn('catalog_trigger_recovers_after_accept_and_run_commit_without_reply',
+                          registered[acceptance_id]['command'])
+        self.assertIn('tests/installed/engine_schedules.py', registered['R32-S16']['command'])
+
+    def test_a_binding_naming_a_missing_test_is_detected(self):
+        self.assertEqual(list(_cargo_selections(
+            'X=1 cargo test --locked -j 2 -p flow-cli --test schedule_operator some_case -- --ignored')),
+            [('flow-cli', 'schedule_operator', 'some_case')])
+        names = _test_names('flow-cli', 'schedule_operator')
+        self.assertFalse(_selects('no_such_case_anywhere', names))
+        self.assertTrue(_selects('wheel_installed_public_manual_schedule_handoff', names))
+        self.assertTrue(_selects('installed_public_batch_capture::wheel_installed_schedule_backfill_',
+                                 names))
 
 
 # A journey an acceptance command names must be a gate lane or run inside one.

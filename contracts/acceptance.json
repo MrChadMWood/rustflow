@@ -8773,7 +8773,7 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "command": "cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
         "covers": "flow-engine conformance recovery_evaluators on the memory, SQLite and PostgreSQL stores: one request per hold with its bounded context, resolution as evaluator:NAME with reason and evidence digest, no_action, not_allowed, every decide_resolve refusal with the operator's word, and the reserved evaluator: actor.",
         "limitations": "The PostgreSQL step needs a disposable database.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
@@ -8795,7 +8795,7 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
+        "command": "cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
         "covers": "Conformance first_writer_wins (operator first: superseded; evaluator first: operator Stale; hold_closed skip) and the installed decided phase (an operator abandon before acceptance, a later operator resolve refused Stale).",
         "limitations": "None beyond the inputs.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
@@ -8817,7 +8817,7 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
+        "command": "cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
         "covers": "Conformance lost_failed_and_max_actions (failed body, lost commit, lost acknowledgement, max-actions) and the installed killed phase (a worker SIGKILLed in two evaluator bodies; the next worker resolves once; no load runs twice).",
         "limitations": "None beyond the inputs.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
@@ -8839,7 +8839,7 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "command": "cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
         "covers": "Conformance only_through_resolve: W15, FLOW_IS_EVALUATOR, a sensor-shaped reply refused, a paused evaluator applies nothing, an evaluator's own hold is never evaluated; plan_checks.",
         "limitations": "None beyond the inputs.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."

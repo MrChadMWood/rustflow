@@ -914,6 +914,13 @@ and an evaluator group second.
 Add a conformance case for every rule a backend could get wrong, and a decision test for
 every rule it could not.
 
+A case is a `(name, fn)` entry in its module's `cases()`; a new module adds one
+`cases.extend` line to `conformance::cases`. Every backend runs the registry
+through `conformance::run_every_case`, which fails unless the run executed every
+registered case once and in order and no name is registered twice, so no case count
+is kept anywhere. A case function or module left out of the registry is unused code
+that `cargo clippy --workspace --all-targets -- -D warnings` refuses.
+
 ## Plan code and admission outputs
 
 `PlanSpec.code` is an optional opaque string (bounded by `Limits::code_bytes`) stored with
