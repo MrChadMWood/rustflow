@@ -1885,6 +1885,45 @@ impl Tx for MemoryTx<'_> {
             .map(|(_, row)| row.clone()))
     }
 
+    fn load_partition_member_at(
+        &mut self,
+        domain: &str,
+        key: &str,
+        revision: i64,
+    ) -> StoreResult<Option<crate::partitions::PartitionMemberRow>> {
+        Ok(self
+            .state
+            .partitions_orders
+            .members
+            .range(
+                (domain.to_owned(), key.to_owned(), i64::MIN)
+                    ..=(domain.to_owned(), key.to_owned(), i64::MAX),
+            )
+            .rev()
+            .map(|(_, row)| row)
+            .find(|row| row.member_at(revision))
+            .cloned())
+    }
+
+    fn load_partition_members_last(
+        &mut self,
+        domain: &str,
+        revision: i64,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::partitions::PartitionMemberRow>> {
+        let mut rows: Vec<_> = self
+            .state
+            .partitions_orders
+            .members
+            .values()
+            .filter(|row| row.domain == domain && row.member_at(revision))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| (a.ordinal, &a.key).cmp(&(b.ordinal, &b.key)));
+        let keep = rows.len().saturating_sub(limit as usize);
+        Ok(rows.split_off(keep))
+    }
+
     fn load_partition_member_revision(&mut self, domain: &str) -> StoreResult<Option<i64>> {
         Ok(self
             .state

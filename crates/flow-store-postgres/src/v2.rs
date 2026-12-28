@@ -2444,6 +2444,28 @@ impl Tx for PostgresTx<'_> {
         self.retention(|session| flow_store_api::partitions::member(session, domain, key))
     }
 
+    fn load_partition_member_at(
+        &mut self,
+        domain: &str,
+        key: &str,
+        revision: i64,
+    ) -> StoreResult<Option<flow_store_api::partitions::PartitionMemberRow>> {
+        self.retention(|session| {
+            flow_store_api::partitions::member_at(session, domain, key, revision)
+        })
+    }
+
+    fn load_partition_members_last(
+        &mut self,
+        domain: &str,
+        revision: i64,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::partitions::PartitionMemberRow>> {
+        self.retention(|session| {
+            flow_store_api::partitions::members_last(session, domain, revision, limit)
+        })
+    }
+
     fn load_partition_member_revision(&mut self, domain: &str) -> StoreResult<Option<i64>> {
         self.retention(|session| flow_store_api::partitions::member_revision(session, domain))
     }

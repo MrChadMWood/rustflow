@@ -195,6 +195,7 @@ fn plan(tasks: &[&str]) -> PlanSpec {
         evaluator: None,
         requires: Default::default(),
         order: Default::default(),
+        partitions: Default::default(),
     }
 }
 

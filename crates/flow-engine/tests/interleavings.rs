@@ -986,6 +986,7 @@ mod gates {
                 TaskAssets {
                     outputs: BTreeMap::from([("sales:inbox".into(), "asset.0".into())]),
                     checks: BTreeMap::new(),
+                    partitions: None,
                 },
             );
             plan.requires.insert(

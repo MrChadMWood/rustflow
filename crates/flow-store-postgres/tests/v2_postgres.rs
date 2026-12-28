@@ -1619,6 +1619,7 @@ fn a_gate_never_skips_on_a_completion_paused_in_its_commit() {
         "load".into(),
         flow_engine::TaskAssets {
             outputs: [("wh:orders".to_owned(), "asset.0".to_owned())].into(),
+            partitions: None,
             checks: [(
                 "positive".to_owned(),
                 flow_engine::CheckSpec {

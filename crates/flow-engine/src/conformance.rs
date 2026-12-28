@@ -33,6 +33,7 @@ mod maintenance;
 mod observed;
 mod order;
 mod order_automation;
+mod partitions;
 mod partitions_orders;
 mod project;
 mod project_partitions;
@@ -234,6 +235,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(order_automation::cases::<B>());
     cases.extend(grouped::cases::<B>());
     cases.extend(streams::cases::<B>());
+    cases.extend(partitions::cases::<B>());
     cases
 }
 

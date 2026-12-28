@@ -812,10 +812,12 @@ def explain_run(
 
 Why one task of an execution-engine run is or is not running.
 
-Return the claim guards' own verdicts in guard order and the decisive one.
-Without `worker` (a registered worker incarnation) guard 1 is not evaluated.
-Name the deployment with `db`, `postgres=True` or `target` (a target
-of the project found from `project`, default the current directory).
+Return the claim guards' own verdicts in guard order and the decisive one,
+and for a task with partitions each port's slices at the run's pins
+(`partitions`, `None` otherwise). Without `worker` (a registered
+worker incarnation) guard 1 is not evaluated. Name the deployment with
+`db`, `postgres=True` or `target` (a target of the project found from
+`project`, default the current directory).
 
 ### rerun
 

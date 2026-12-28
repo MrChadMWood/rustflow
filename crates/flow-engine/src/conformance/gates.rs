@@ -127,6 +127,7 @@ fn inbox_plan() -> PlanSpec {
         TaskAssets {
             outputs: BTreeMap::from([(INBOX.into(), "asset.0".into())]),
             checks: BTreeMap::new(),
+            partitions: None,
         },
     );
     plan
@@ -271,6 +272,7 @@ fn loads_plan() -> PlanSpec {
         "loads".into(),
         TaskAssets {
             outputs: BTreeMap::from([(ORDERS.into(), "asset.0".into())]),
+            partitions: None,
             checks: BTreeMap::from([(
                 "positive".into(),
                 CheckSpec {
@@ -471,6 +473,7 @@ fn parked<B: Backend>(h: &mut Harness<B>) {
         TaskAssets {
             outputs: BTreeMap::from([(INBOX.into(), "asset.0".into())]),
             checks: BTreeMap::new(),
+            partitions: None,
         },
     );
     let polls = e.submit(&source, &request("inbox")).unwrap();

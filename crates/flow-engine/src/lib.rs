@@ -23,6 +23,7 @@ pub mod link;
 pub mod maintenance;
 pub mod observed;
 pub mod order;
+pub mod partition;
 pub mod partition_domains;
 pub mod plan;
 pub mod project;
@@ -215,6 +216,8 @@ pub struct Explanation {
     /// its flow's active-run limit while an active run of the flow has a
     /// gated task waiting: a repair run of the flow queues behind it.
     pub hazard: Option<&'static str>,
+    /// Each port's slices at the run's pins, for a task with partitions.
+    pub partitions: Option<partition::TaskSlices>,
 }
 
 /// Why a claim would leave one ready task of a run waiting now, for the
@@ -487,7 +490,31 @@ impl<S: Store> Engine<S> {
         }
         let parent = link::load(&mut tx, &rerun.parent, self.artifacts.as_ref())?
             .ok_or_else(|| unknown_parent(rerun))?;
-        link::decide(plan, rerun, &parent).map_err(Error::Invalid)
+        // A partitioned child is previewed with its parent's selection and
+        // pinned revisions.
+        let digests = if plan.partitions.is_empty() {
+            BTreeMap::new()
+        } else {
+            let selections = partition::selections(parent.run.context.as_deref())
+                .map_err(|found| Error::Invalid(vec![found]))?;
+            let snapshot = partition::Snapshot::read(&mut tx, plan, Some(&rerun.parent))?;
+            let now_ms = tx.load_deployment()?.1;
+            let partition::Pinned { pins, .. } = partition::pin(
+                &mut tx,
+                plan,
+                &snapshot,
+                &selections,
+                &rerun.parent,
+                parent.run.flow.is_none(),
+                now_ms,
+                self.limits.port_slices,
+            )
+            .map_err(pin_error)?;
+            let planned = partition::plan_tasks(&mut tx, plan, &pins, self.limits.port_slices)
+                .map_err(pin_error)?;
+            slice_digests(Some(&planned))
+        };
+        link::decide(plan, rerun, &parent, &digests).map_err(Error::Invalid)
     }
 
     /// The binding of a linked run's invocation to an earlier acceptance,
@@ -536,6 +563,30 @@ impl<S: Store> Engine<S> {
         };
         let mut decision: Option<RerunDecision> = fresh.clone();
         let revision = plan.revision();
+        // Partitions: the run's selection, and what the first page pins
+        // from, read without a lock before it.
+        let selections = partition::selections(request.context.as_deref())
+            .map_err(|found| Error::Invalid(vec![found]))?;
+        let snapshot = if plan.partitions.is_empty() {
+            if let Some((domain, _)) = selections.iter().next() {
+                return Err(Error::Invalid(vec![partition::diagnostic(
+                    None,
+                    flow_core::slices::Diagnostic::new(
+                        flow_core::slices::Code::SelectionInvalid,
+                        format!("the run selects {domain}, but the plan has no partitions"),
+                    ),
+                )]));
+            }
+            None
+        } else {
+            let mut tx = self.store.begin(Intent::Read)?;
+            Some(partition::Snapshot::read(
+                &mut tx,
+                plan,
+                rerun.map(|rerun| rerun.parent.as_str()),
+            )?)
+        };
+        let mut planned: Option<BTreeMap<String, partition::Planned>> = None;
         let mut run = request.run.clone();
         // A schedule's spent tick id is refused from its cursor alone, so
         // it needs no tombstone (`automation::retention::spent`).
@@ -638,13 +689,33 @@ impl<S: Store> Engine<S> {
                     if let Some(flow) = flow {
                         runs::admit_new(&mut tx, flow)?;
                     }
+                    let mut pinned = Vec::new();
+                    if let Some(snapshot) = &snapshot {
+                        let partition::Pinned { pins, mutations } = partition::pin(
+                            &mut tx,
+                            plan,
+                            snapshot,
+                            &selections,
+                            &name,
+                            flow.is_none(),
+                            ctx.now_ms,
+                            self.limits.port_slices,
+                        )
+                        .map_err(pin_error)?;
+                        planned = Some(
+                            partition::plan_tasks(&mut tx, plan, &pins, self.limits.port_slices)
+                                .map_err(pin_error)?,
+                        );
+                        pinned = mutations;
+                    }
+                    let digests = slice_digests(planned.as_ref());
                     let linked = match rerun {
                         Some(rerun) => {
                             let parent =
                                 link::load(&mut tx, &rerun.parent, self.artifacts.as_ref())?
                                     .ok_or_else(|| unknown_parent(rerun))?;
-                            let mut decided =
-                                link::decide(plan, rerun, &parent).map_err(Error::Invalid)?;
+                            let mut decided = link::decide(plan, rerun, &parent, &digests)
+                                .map_err(Error::Invalid)?;
                             if !exclude.is_empty() {
                                 link::restrict(plan, &exclude, &mut decided)
                                     .map_err(Error::Invalid)?;
@@ -670,6 +741,7 @@ impl<S: Store> Engine<S> {
                         flow: flow.map(str::to_owned),
                         context: request.context.clone(),
                     }));
+                    mutations.extend(pinned);
                     if let (Some(rerun), Some(linked)) = (rerun, &linked) {
                         mutations.push(Mutation::InsertRunLink(RunLinkRow {
                             run: name.clone(),
@@ -688,7 +760,33 @@ impl<S: Store> Engine<S> {
                 );
             }
             let end = plan.tasks.len().min(start + self.limits.submit_page);
+            // A continuation in a new call plans from the stored pins.
+            if planned.is_none()
+                && snapshot.is_some()
+                && let Some(row) = &ctx.run
+            {
+                let pins = partition::Pins::load(&mut tx, row)?.ok_or_else(|| {
+                    StoreError::Corrupt(format!("partitioned run {name} has no pins"))
+                })?;
+                planned = Some(
+                    partition::plan_tasks(&mut tx, plan, &pins, self.limits.port_slices)
+                        .map_err(pin_error)?,
+                );
+            }
             for task in &plan.tasks[start..end] {
+                let task_planned = planned.as_ref().and_then(|all| all.get(&task.task));
+                let writes = match task_planned {
+                    Some(found) => partition::merge_scopes(&task.writes, found.slices.scopes()),
+                    None => task.writes.clone(),
+                };
+                let assets = match task_planned {
+                    Some(found) => {
+                        let mut assets = plan.assets.get(&task.task).cloned().unwrap_or_default();
+                        assets.partitions = Some(found.partitions.clone());
+                        assets.text()
+                    }
+                    None => plan.assets_text(&task.task),
+                };
                 let (output_slots, output_contract) = plan::output_contract(&task.outputs);
                 let deadline_at_ms = match (task.deadline_at_ms, run_deadline) {
                     (Some(task), Some(run)) => Some(task.min(run)),
@@ -731,11 +829,11 @@ impl<S: Store> Engine<S> {
                         .filter(|decided| decided.action == link::Action::Skip)
                         .map(|_| link::NOT_SELECTED.to_owned()),
                     cancel_requested: false,
-                    writes: plan::writes_text(&task.writes),
+                    writes: plan::writes_text(&writes),
                     once: task.once,
                     placement: plan.placement_text(&task.task),
                     checkpoint: task.checkpoint.clone(),
-                    assets: plan.assets_text(&task.task),
+                    assets,
                     gate: match units.get(&task.task) {
                         None => plan.gate_text(&task.task),
                         Some((spec, unit)) => order::GateSpec {
@@ -1569,6 +1667,12 @@ impl<S: Store> Engine<S> {
             }
             _ => None,
         };
+        let partitions = match &ctx {
+            Some(ctx) => {
+                Self::stored_slices(&mut tx, &ctx.run, &ctx.invocation, self.limits.port_slices)?
+            }
+            None => None,
+        };
         Ok(ctx.map(|ctx| Explanation {
             gate,
             hazard,
@@ -1580,6 +1684,7 @@ impl<S: Store> Engine<S> {
                 .map(|predecessor| (predecessor.edge.predecessor.clone(), predecessor.state))
                 .collect(),
             invocation: ctx.invocation,
+            partitions,
         }))
     }
 
@@ -1654,6 +1759,78 @@ impl<S: Store> Engine<S> {
             }
         }
         Ok(out)
+    }
+
+    /// An invocation's port slices at its run's pins: the requirements its
+    /// submission fixed, recomputed from the stored rows.
+    fn stored_slices<T: Tx + ?Sized>(
+        tx: &mut T,
+        run: &RunRow,
+        invocation: &InvocationRow,
+        limit: usize,
+    ) -> Result<Option<partition::TaskSlices>> {
+        let Some(assets) = TaskAssets::parse(&invocation.assets) else {
+            return Ok(None);
+        };
+        let Some(partitions) = &assets.partitions else {
+            return Ok(None);
+        };
+        let pins = partition::Pins::load(tx, run)?.ok_or_else(|| {
+            StoreError::Corrupt(format!("partitioned run {} has no pins", run.run))
+        })?;
+        let outputs: Vec<&str> = assets.outputs.keys().map(String::as_str).collect();
+        let membership = partition::StoreMembership::new(tx, &pins.revisions);
+        let slices = partition::task_slices(&outputs, partitions, &pins, &membership, limit);
+        if let Some(error) = membership.finish() {
+            return Err(error.into());
+        }
+        slices.map(Some).map_err(|why| {
+            StoreError::Corrupt(format!(
+                "task {} of run {}: its pinned slices no longer compute: {why}",
+                invocation.id.task, run.run
+            ))
+            .into()
+        })
+    }
+
+    /// The port slices of every partitioned task a run of `plan` with
+    /// `request` would have now, without writing (a dry run). Refuses as
+    /// [`Engine::submit`] would.
+    pub fn plan_slices(
+        &mut self,
+        plan: &PlanSpec,
+        request: &RunRequest,
+    ) -> Result<BTreeMap<String, partition::TaskSlices>> {
+        let diagnostics = plan::validate(plan, request, &self.limits);
+        if !diagnostics.is_empty() {
+            return Err(Error::Invalid(diagnostics));
+        }
+        if plan.partitions.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let selections = partition::selections(request.context.as_deref())
+            .map_err(|found| Error::Invalid(vec![found]))?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let now_ms = tx.load_deployment()?.1;
+        let snapshot = partition::Snapshot::read(&mut tx, plan, None)?;
+        let partition::Pinned { pins, .. } = partition::pin(
+            &mut tx,
+            plan,
+            &snapshot,
+            &selections,
+            request.run.as_deref().unwrap_or("dry-run"),
+            true,
+            now_ms,
+            self.limits.port_slices,
+        )
+        .map_err(pin_error)?;
+        Ok(
+            partition::plan_tasks(&mut tx, plan, &pins, self.limits.port_slices)
+                .map_err(pin_error)?
+                .into_iter()
+                .map(|(task, found)| (task, found.slices))
+                .collect(),
+        )
     }
 
     /// The stored plan document of a revision; `PlanSpec::parse` reads it.
@@ -1788,6 +1965,24 @@ impl<S: Store> Engine<S> {
 /// A plan with an evaluator mark is never submitted by hand: only its
 /// automation starts its runs ([`Engine::submit_flow`] of the automation's
 /// current evaluation).
+fn pin_error(error: partition::PinError) -> Error {
+    match error {
+        partition::PinError::Invalid(found) => Error::Invalid(found),
+        partition::PinError::Store(error) => Error::Store(error),
+    }
+}
+
+/// Task to its port-slices digest, for a linked run's decision.
+fn slice_digests(
+    planned: Option<&BTreeMap<String, partition::Planned>>,
+) -> BTreeMap<String, String> {
+    planned
+        .into_iter()
+        .flatten()
+        .map(|(task, found)| (task.clone(), found.partitions.digest.clone()))
+        .collect()
+}
+
 pub(crate) fn refuse_evaluator(plan: &PlanSpec) -> Result<()> {
     match plan.evaluator {
         Some(evaluator) => Err(project::refusal(

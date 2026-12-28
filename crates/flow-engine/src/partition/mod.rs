@@ -1,0 +1,729 @@
+//! Partitions on the engine (R32-M4-01): the plan's partition facet
+//! ([`PlanPartitions`]), domain documents and their registration, a run's
+//! pins and each task's port slices. The arithmetic (keys, windows,
+//! selections, mappings, the cycle check) is `flow_core::slices`.
+//!
+//! Submission (`Engine::submit`, first page, before anything is written):
+//!
+//! 1. reads `context.partitions` ([`selections`]);
+//! 2. reads each domain the plan names and each asset binding, without a
+//!    lock; a direct submission registers what is absent (owner `direct`),
+//!    a project flow's must already be registered;
+//! 3. pins every domain the plan uses at its current revision (a linked
+//!    run copies its parent's revisions) and writes one `run_partition` row
+//!    per domain;
+//! 4. computes each task's port slices ([`ports::task_slices`]), refuses
+//!    the plan on any diagnostic, and writes each invocation's partition
+//!    document (`invocation.assets`) and one asset write scope per
+//!    required output slice (`invocation.writes`).
+
+pub mod document;
+pub mod pins;
+pub mod ports;
+
+pub use document::{AssetPartitionSpec, Dimension, DomainSpec, ExtentSpec, valid_domain_name};
+pub use pins::{Pins, StoreMembership};
+pub use ports::{
+    InputPort, Missing, OutputPort, PortSlices, TaskPartitions, TaskPorts, TaskSlices,
+    merge_scopes, task_slices,
+};
+
+use crate::plan::{Diagnostic, PlanSpec};
+use flow_core::slices::{self, AssetEdge, Code, Mapping, Selection, Selections};
+use flow_store_api::partitions::{
+    AssetPartitionRow, DomainRevisionRow, DomainState, PartitionDomainRow, PartitionMemberRow,
+    PartitionMutation, RunPartitionRow,
+};
+use flow_store_api::{Mutation, StoreError, Tx};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The owner a direct submission or registration records.
+pub const DIRECT: &str = "direct";
+
+/// The run context field that names a run's selection.
+pub const CONTEXT_FIELD: &str = "partitions";
+
+/// A plan whose partition facet is malformed: a port of an unknown task, a
+/// binding to an undeclared domain, an output port on an asset the task
+/// does not materialize, and the like.
+pub const INVALID_PARTITIONS: &str = "INVALID_PARTITIONS";
+
+/// `PlanSpec.partitions`: the domains the plan names (by key-space
+/// definition), the binding of every partitioned asset its ports touch, and
+/// the ports that declare more than code expresses. Absent when empty, so
+/// an unpartitioned plan keeps its revision.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanPartitions {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub domains: BTreeMap<String, DomainSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assets: BTreeMap<String, AssetPartitionSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ports: BTreeMap<String, TaskPorts>,
+}
+
+impl PlanPartitions {
+    pub fn is_empty(&self) -> bool {
+        self.domains.is_empty() && self.assets.is_empty() && self.ports.is_empty()
+    }
+}
+
+fn found(code: &'static str, task: Option<&str>, message: impl Into<String>) -> Diagnostic {
+    Diagnostic {
+        code,
+        task: task.map(str::to_owned),
+        message: message.into(),
+    }
+}
+
+/// A library diagnostic as a plan diagnostic.
+pub fn diagnostic(task: Option<&str>, diagnostic: slices::Diagnostic) -> Diagnostic {
+    found(diagnostic.code.as_str(), task, diagnostic.message)
+}
+
+/// The output asset keys a task materializes.
+fn outputs<'a>(plan: &'a PlanSpec, task: &str) -> Vec<&'a str> {
+    plan.assets
+        .get(task)
+        .map(|assets| assets.outputs.keys().map(String::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// The pure checks of the facet: everything that needs neither the store
+/// nor an offset table. Mappings, keys and extents are checked against the
+/// pinned domains at submission.
+pub fn validate(plan: &PlanSpec) -> Vec<Diagnostic> {
+    let facet = &plan.partitions;
+    let mut out = Vec::new();
+    for (name, spec) in &facet.domains {
+        if !valid_domain_name(name) {
+            out.push(found(
+                Code::DomainInvalid.as_str(),
+                None,
+                format!("{name:?} is not a valid domain name"),
+            ));
+        }
+        if let Err(why) = spec.check() {
+            out.push(found(
+                why.code.as_str(),
+                None,
+                format!("{name}: {}", why.message),
+            ));
+        }
+        if let DomainSpec::Multi { dimensions } = spec {
+            for dimension in dimensions {
+                match facet.domains.get(&dimension.domain) {
+                    None => out.push(found(
+                        Code::DomainUnknown.as_str(),
+                        None,
+                        format!(
+                            "dimension {} of {name} names {}, which the plan does not declare",
+                            dimension.name, dimension.domain
+                        ),
+                    )),
+                    Some(DomainSpec::Multi { .. }) => out.push(found(
+                        Code::DomainInvalid.as_str(),
+                        None,
+                        format!("dimension {} of {name} is itself multi", dimension.name),
+                    )),
+                    Some(_) => (),
+                }
+            }
+        }
+    }
+    for (asset, binding) in &facet.assets {
+        if !crate::structure::valid_asset_key(asset) {
+            out.push(found(
+                INVALID_PARTITIONS,
+                None,
+                format!("{asset:?} is not a valid asset key"),
+            ));
+        }
+        let Some(spec) = facet.domains.get(&binding.domain) else {
+            out.push(found(
+                Code::DomainUnknown.as_str(),
+                None,
+                format!(
+                    "asset {asset} is bound to {}, which the plan does not declare",
+                    binding.domain
+                ),
+            ));
+            continue;
+        };
+        let timed = match spec {
+            DomainSpec::Time(_) => true,
+            DomainSpec::Multi { dimensions } => dimensions.iter().any(|dimension| {
+                matches!(
+                    facet.domains.get(&dimension.domain),
+                    Some(DomainSpec::Time(_))
+                )
+            }),
+            _ => false,
+        };
+        let extent = &binding.extent;
+        if !timed && (extent.start.is_some() || extent.end.is_some() || extent.include_open) {
+            out.push(found(
+                INVALID_PARTITIONS,
+                None,
+                format!(
+                    "asset {asset}: start, end and include_open are for time domains; {} is {}",
+                    binding.domain,
+                    spec.describe()
+                ),
+            ));
+        }
+        if extent
+            .exclude
+            .iter()
+            .any(|key| !slices::key::valid_slice(key))
+            || extent.exclude.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            out.push(found(
+                INVALID_PARTITIONS,
+                None,
+                format!("asset {asset}: exclude lists valid keys, unique and ascending"),
+            ));
+        }
+    }
+    let tasks: BTreeMap<&str, &crate::plan::TaskSpec> =
+        plan.tasks.iter().map(|t| (t.task.as_str(), t)).collect();
+    for (task, ports) in &facet.ports {
+        let name = Some(task.as_str());
+        let Some(spec) = tasks.get(task.as_str()) else {
+            out.push(found(
+                INVALID_PARTITIONS,
+                name,
+                "ports name a task that is not in this plan",
+            ));
+            continue;
+        };
+        if ports.is_empty() {
+            out.push(found(INVALID_PARTITIONS, name, "an empty port declaration"));
+        }
+        let produced = outputs(plan, task);
+        if ports
+            .inputs
+            .windows(2)
+            .any(|pair| pair[0].parameter >= pair[1].parameter)
+        {
+            out.push(found(
+                INVALID_PARTITIONS,
+                name,
+                "input ports are unique and ascending by parameter",
+            ));
+        }
+        for input in &ports.inputs {
+            if !flow_model::native_task::valid_key(&input.parameter)
+                || !crate::structure::valid_asset_key(&input.asset)
+            {
+                out.push(found(
+                    INVALID_PARTITIONS,
+                    name,
+                    format!(
+                        "input {:?} of asset {:?} is not a valid parameter and asset key",
+                        input.parameter, input.asset
+                    ),
+                ));
+            }
+            if spec
+                .after
+                .iter()
+                .any(|edge| edge.parameter.as_deref() == Some(input.parameter.as_str()))
+            {
+                out.push(found(
+                    INVALID_PARTITIONS,
+                    name,
+                    format!(
+                        "parameter {} receives both a data edge and an asset input",
+                        input.parameter
+                    ),
+                ));
+            }
+            if let Some(from) = &input.from
+                && (!produced.contains(&from.as_str()) || !facet.assets.contains_key(from))
+            {
+                out.push(found(
+                    INVALID_PARTITIONS,
+                    name,
+                    format!(
+                        "input {} maps from {from}, which is not a partitioned output of the task",
+                        input.parameter
+                    ),
+                ));
+            }
+        }
+        for asset in ports.outputs.keys() {
+            if !produced.contains(&asset.as_str()) || !facet.assets.contains_key(asset) {
+                out.push(found(
+                    INVALID_PARTITIONS,
+                    name,
+                    format!("output port {asset} is not a partitioned asset the task materializes"),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// A run's selection: `context.partitions`, or none.
+pub fn selections(context: Option<&str>) -> Result<Selections, Diagnostic> {
+    let Some(context) = context else {
+        return Ok(Selections::new());
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(context) else {
+        return Ok(Selections::new());
+    };
+    match value.get(CONTEXT_FIELD) {
+        None => Ok(Selections::new()),
+        Some(selection) => Selections::parse(selection).map_err(|error| match error {
+            slices::Error::Diagnostic(why) => diagnostic(None, why),
+            slices::Error::Membership(why) => found(Code::SelectionInvalid.as_str(), None, why),
+        }),
+    }
+}
+
+/// The domains a plan uses: those it declares (multi dimensions are
+/// declared too).
+fn used(plan: &PlanSpec) -> BTreeSet<&str> {
+    plan.partitions.domains.keys().map(String::as_str).collect()
+}
+
+/// Whether a task touches partitions: it materializes a bound asset or
+/// declares ports.
+fn involved(plan: &PlanSpec, task: &str) -> bool {
+    plan.partitions.ports.contains_key(task)
+        || outputs(plan, task)
+            .iter()
+            .any(|asset| plan.partitions.assets.contains_key(*asset))
+}
+
+/// What submission read before its first page, without a lock: each
+/// domain the plan uses, each binding, and a linked run's parent pins.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    domains: BTreeMap<String, Option<PartitionDomainRow>>,
+    bindings: BTreeMap<String, Option<AssetPartitionRow>>,
+    parent: BTreeMap<String, i64>,
+}
+
+impl Snapshot {
+    pub fn read<T: Tx + ?Sized>(
+        tx: &mut T,
+        plan: &PlanSpec,
+        parent: Option<&str>,
+    ) -> Result<Self, StoreError> {
+        let mut snapshot = Self::default();
+        for domain in used(plan) {
+            let row = tx.load_partition_domain(domain)?;
+            snapshot.domains.insert(domain.to_owned(), row);
+        }
+        for asset in plan.partitions.assets.keys() {
+            let row = tx.load_asset_partition(asset)?;
+            snapshot.bindings.insert(asset.clone(), row);
+        }
+        if let Some(parent) = parent {
+            for row in tx.load_run_partitions(parent)? {
+                snapshot.parent.insert(row.domain, row.revision);
+            }
+        }
+        Ok(snapshot)
+    }
+}
+
+/// A refusal or a store failure while pinning.
+#[derive(Debug)]
+pub enum PinError {
+    Invalid(Vec<Diagnostic>),
+    Store(StoreError),
+}
+
+impl From<StoreError> for PinError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+/// The first page's pins of a run of `plan` with `selections`: the
+/// registration writes a direct submission (`direct`) needs, and the
+/// `run_partition` rows of `run`.
+pub struct Pinned {
+    pub pins: Pins,
+    pub mutations: Vec<Mutation>,
+}
+
+/// Pin a new run. `direct` registers absent domains and bindings with
+/// owner [`DIRECT`]; otherwise they must be registered. Refuses on any
+/// diagnostic, before anything is written.
+#[allow(clippy::too_many_arguments)]
+pub fn pin<T: Tx + ?Sized>(
+    tx: &mut T,
+    plan: &PlanSpec,
+    snapshot: &Snapshot,
+    selections: &Selections,
+    run: &str,
+    direct: bool,
+    now_ms: i64,
+    limit: usize,
+) -> Result<Pinned, PinError> {
+    let facet = &plan.partitions;
+    let mut refused = Vec::new();
+    let mut mutations = Vec::new();
+    let mut revisions = BTreeMap::new();
+    let mut documents = BTreeMap::new();
+    for (name, spec) in &facet.domains {
+        let registered = snapshot.domains.get(name).cloned().flatten();
+        match registered {
+            Some(row) if row.state == DomainState::Retired => refused.push(found(
+                Code::DomainUnknown.as_str(),
+                None,
+                format!("partition domain {name} is retired"),
+            )),
+            Some(row) => {
+                let revision = snapshot.parent.get(name).copied().unwrap_or(row.revision);
+                let Some(stored) = tx.load_partition_domain_revision(name, revision)? else {
+                    return Err(StoreError::Corrupt(format!(
+                        "partition domain {name} has no definition at revision {revision}"
+                    ))
+                    .into());
+                };
+                let definition = DomainSpec::of_document(&stored.document).ok_or_else(|| {
+                    StoreError::Corrupt(format!("partition domain {name} does not parse"))
+                })?;
+                if definition != *spec {
+                    refused.push(found(
+                        Code::DomainConflict.as_str(),
+                        None,
+                        format!(
+                            "partition domain {name} is registered as {} by {}; this plan names {}",
+                            definition.describe(),
+                            row.managed_by,
+                            spec.describe()
+                        ),
+                    ));
+                    continue;
+                }
+                revisions.insert(name.clone(), revision);
+                documents.insert(name.clone(), stored.document);
+            }
+            None if direct => match spec.document() {
+                Some(document) => {
+                    mutations.extend(register(name, spec, &document, now_ms));
+                    revisions.insert(name.clone(), 1);
+                    documents.insert(name.clone(), document);
+                }
+                None => refused.push(found(
+                    Code::DomainUnknown.as_str(),
+                    None,
+                    format!(
+                        "time domain {name} is not registered: it needs its pinned calendar, \
+                         so declare it in the project's partitions: section and apply"
+                    ),
+                )),
+            },
+            None => refused.push(found(
+                Code::DomainUnknown.as_str(),
+                None,
+                format!("partition domain {name} is not registered; apply the project"),
+            )),
+        }
+    }
+    for (asset, binding) in &facet.assets {
+        match snapshot.bindings.get(asset).cloned().flatten() {
+            Some(row) if row.domain != binding.domain || row.document != binding.extent.text() => {
+                refused.push(found(
+                    Code::AssetPartitionConflict.as_str(),
+                    None,
+                    format!(
+                        "asset {asset} is bound to domain {} with extent {} by {}; this plan binds it to domain {} with extent {}",
+                        row.domain,
+                        row.document,
+                        row.managed_by,
+                        binding.domain,
+                        binding.extent.text()
+                    ),
+                ));
+            }
+            Some(_) => (),
+            None if direct => {
+                mutations.push(Mutation::Partitions(PartitionMutation::PutAssetPartition {
+                    expect_generation: None,
+                    row: AssetPartitionRow {
+                        asset: asset.clone(),
+                        domain: binding.domain.clone(),
+                        digest: binding.digest(),
+                        document: binding.extent.text(),
+                        managed_by: DIRECT.to_owned(),
+                        changed_generation: 0,
+                    },
+                }))
+            }
+            None => refused.push(found(
+                Code::AssetPartitionConflict.as_str(),
+                None,
+                format!("asset {asset} has no registered partition binding; apply the project"),
+            )),
+        }
+    }
+    if !refused.is_empty() {
+        return Err(PinError::Invalid(refused));
+    }
+    for (domain, _) in selections.iter() {
+        if !facet.domains.contains_key(domain) {
+            refused.push(found(
+                Code::SelectionInvalid.as_str(),
+                None,
+                format!("the run selects {domain}, which the plan does not use"),
+            ));
+        }
+    }
+    if !refused.is_empty() {
+        return Err(PinError::Invalid(refused));
+    }
+    let pins = Pins::new(revisions, documents, selections.clone(), now_ms)
+        .map_err(|why| PinError::Invalid(vec![diagnostic(None, why)]))?;
+    if let Err(error) = selections.validate(&pins.domains) {
+        return Err(library(None, error));
+    }
+    let counts = {
+        let membership = StoreMembership::new(&mut *tx, &pins.revisions);
+        let counted = count(&pins, &membership, limit);
+        if let Some(error) = membership.finish() {
+            return Err(error.into());
+        }
+        counted.map_err(|error| library(None, error))?
+    };
+    for (domain, revision) in &pins.revisions {
+        let (selection, count) = match pins.selections.get(domain) {
+            Some(selection) => (
+                selection.to_json().to_string(),
+                counts.get(domain).copied().unwrap_or(0),
+            ),
+            None => ("null".to_owned(), 0),
+        };
+        mutations.push(Mutation::Partitions(PartitionMutation::InsertRunPartition(
+            RunPartitionRow {
+                run: run.to_owned(),
+                domain: domain.clone(),
+                revision: *revision,
+                selection,
+                count: i64::try_from(count).unwrap_or(i64::MAX),
+            },
+        )));
+    }
+    Ok(Pinned { pins, mutations })
+}
+
+/// The number of keys each selection names, bounded by `limit`.
+fn count(
+    pins: &Pins,
+    membership: &dyn slices::Membership,
+    limit: usize,
+) -> Result<BTreeMap<String, usize>, slices::Error> {
+    let pinned = slices::Pinned {
+        cut_s: pins.cut_s,
+        membership,
+        selections: &pins.selections,
+    };
+    let mut out = BTreeMap::new();
+    for (domain, selection) in pins.selections.iter() {
+        let n = match selection {
+            Selection::Keys(keys) => keys.len(),
+            _ => {
+                let page = slices::page(
+                    &pins.domains,
+                    domain,
+                    selection,
+                    &slices::Extent::default(),
+                    &pinned,
+                    None,
+                    limit,
+                )?;
+                if page.next.is_some() {
+                    return Err(slices::Diagnostic::new(
+                        Code::SelectionTooLarge,
+                        format!(
+                            "the run selects more than {limit} keys of {domain}; split the work with rflow backfills"
+                        ),
+                    )
+                    .into());
+                }
+                page.slices.len()
+            }
+        };
+        out.insert(domain.to_owned(), n);
+    }
+    Ok(out)
+}
+
+fn library(task: Option<&str>, error: slices::Error) -> PinError {
+    match error {
+        slices::Error::Diagnostic(why) => PinError::Invalid(vec![diagnostic(task, why)]),
+        slices::Error::Membership(why) => PinError::Store(StoreError::Corrupt(why)),
+    }
+}
+
+/// The registration writes of a domain a direct submission names and no
+/// one registered: the domain at revision 1 (owner [`DIRECT`]), its revision
+/// row, and a static domain's keys as members of revision 1 (ordinal =
+/// position), as a project apply creates one
+/// ([`crate::partition_domains`] defines the document), so a later apply
+/// adopts it.
+fn register(name: &str, spec: &DomainSpec, document: &str, now_ms: i64) -> Vec<Mutation> {
+    let digest = crate::partition_domains::definition_digest(document)
+        .expect("a definition document is an object");
+    let mut out = vec![
+        Mutation::Partitions(PartitionMutation::PutDomain {
+            expect_revision: None,
+            row: PartitionDomainRow {
+                name: name.to_owned(),
+                kind: spec.kind(),
+                state: DomainState::Active,
+                revision: 1,
+                digest: digest.clone(),
+                document: document.to_owned(),
+                managed_by: DIRECT.to_owned(),
+                changed_generation: 0,
+                changed_at_ms: now_ms,
+            },
+        }),
+        Mutation::Partitions(PartitionMutation::InsertDomainRevision(DomainRevisionRow {
+            domain: name.to_owned(),
+            revision: 1,
+            digest,
+            document: document.to_owned(),
+            created_at_ms: now_ms,
+        })),
+    ];
+    if let DomainSpec::Static { keys } = spec {
+        out.extend(keys.iter().enumerate().map(|(ordinal, key)| {
+            Mutation::Partitions(PartitionMutation::InsertMember(PartitionMemberRow {
+                domain: name.to_owned(),
+                key: key.clone(),
+                added_revision: 1,
+                ordinal: i64::try_from(ordinal).expect("a static key list is bounded"),
+                added_at_ms: now_ms,
+                source: DIRECT.to_owned(),
+                retired_revision: None,
+                retired_at_ms: None,
+                retired_reason: None,
+            }))
+        }));
+    }
+    out
+}
+
+/// One task's partition document and slices.
+#[derive(Debug, Clone)]
+pub struct Planned {
+    pub partitions: TaskPartitions,
+    pub slices: TaskSlices,
+}
+
+/// The partition document of `task` in `plan` (ports and the bindings they
+/// name), without its digest; `None` when the task touches no partition.
+fn task_document(plan: &PlanSpec, task: &str) -> Option<TaskPartitions> {
+    if !involved(plan, task) {
+        return None;
+    }
+    let facet = &plan.partitions;
+    let ports = facet.ports.get(task).cloned().unwrap_or_default();
+    let mut bindings = BTreeMap::new();
+    let named = outputs(plan, task)
+        .into_iter()
+        .chain(ports.inputs.iter().map(|input| input.asset.as_str()));
+    for asset in named {
+        if let Some(binding) = facet.assets.get(asset) {
+            bindings.insert(asset.to_owned(), binding.clone());
+        }
+    }
+    Some(TaskPartitions {
+        bindings,
+        ports,
+        digest: String::new(),
+    })
+}
+
+/// Every partitioned task's document and slices at `pins`, with the
+/// partition cycle check over the plan. Refuses on any diagnostic.
+pub fn plan_tasks<T: Tx + ?Sized>(
+    tx: &mut T,
+    plan: &PlanSpec,
+    pins: &Pins,
+    limit: usize,
+) -> Result<BTreeMap<String, Planned>, PinError> {
+    let membership = StoreMembership::new(tx, &pins.revisions);
+    let planned = plan_with(plan, pins, &membership, limit);
+    if let Some(error) = membership.finish() {
+        return Err(error.into());
+    }
+    planned
+}
+
+fn plan_with(
+    plan: &PlanSpec,
+    pins: &Pins,
+    membership: &dyn slices::Membership,
+    limit: usize,
+) -> Result<BTreeMap<String, Planned>, PinError> {
+    let mut out = BTreeMap::new();
+    let mut refused = Vec::new();
+    let mut edges: Vec<(String, String, bool)> = Vec::new();
+    for task in &plan.tasks {
+        let Some(mut partitions) = task_document(plan, &task.task) else {
+            continue;
+        };
+        let produced = outputs(plan, &task.task);
+        match task_slices(&produced, &partitions, pins, membership, limit) {
+            Ok(slices) => {
+                for input in &partitions.ports.inputs {
+                    let up = partitions
+                        .bindings
+                        .get(&input.asset)
+                        .map(|b| b.domain.as_str());
+                    for asset in &produced {
+                        if input.from.as_deref().is_some_and(|from| from != *asset) {
+                            continue;
+                        }
+                        let down = partitions.bindings.get(*asset).map(|b| b.domain.as_str());
+                        let before = match (down, up) {
+                            (Some(down), Some(up)) => {
+                                let mapping = input.mapping.clone().or_else(|| {
+                                    slices::infer(&pins.domains, Some(down), Some(up)).ok()
+                                });
+                                mapping.is_some_and(|mapping: Mapping| {
+                                    slices::lies_before(&pins.domains, &mapping, down, up)
+                                })
+                            }
+                            _ => false,
+                        };
+                        edges.push((input.asset.clone(), (*asset).to_owned(), before));
+                    }
+                }
+                partitions.digest = slices.digest();
+                out.insert(task.task.clone(), Planned { partitions, slices });
+            }
+            Err(slices::Error::Diagnostic(why)) => refused.push(diagnostic(Some(&task.task), why)),
+            Err(slices::Error::Membership(why)) => {
+                return Err(PinError::Store(StoreError::Corrupt(why)));
+            }
+        }
+    }
+    let edges: Vec<AssetEdge<'_>> = edges
+        .iter()
+        .map(|(upstream, downstream, lies_before)| AssetEdge {
+            upstream,
+            downstream,
+            lies_before: *lies_before,
+        })
+        .collect();
+    if let Err(why) = slices::check_cycles(&edges) {
+        refused.push(diagnostic(None, why));
+    }
+    if refused.is_empty() {
+        Ok(out)
+    } else {
+        Err(PinError::Invalid(refused))
+    }
+}

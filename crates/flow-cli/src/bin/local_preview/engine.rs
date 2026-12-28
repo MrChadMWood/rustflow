@@ -244,6 +244,7 @@ fn task_assets(task: &wire::Task) -> flow_engine::TaskAssets {
                 )
             })
             .collect(),
+        partitions: None,
     }
 }
 
@@ -396,6 +397,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
                 .iter()
                 .filter_map(|task| Some((task.name.clone(), task.order.clone()?)))
                 .collect(),
+            partitions: Default::default(),
         },
         request: RunRequest {
             run: run.map(str::to_owned),
@@ -2822,6 +2824,18 @@ fn explain<S: Store>(
             .collect::<Vec<_>>(),
         "guards": guards,
         "decisive": decisive,
+        "partitions": explanation.partitions.as_ref().map(|slices| json!({
+            "outputs": slices.outputs.values().map(port_slices).collect::<Vec<_>>(),
+            "inputs": slices
+                .inputs
+                .iter()
+                .map(|(parameter, port)| {
+                    let mut value = port_slices(port);
+                    value["parameter"] = json!(parameter);
+                    value
+                })
+                .collect::<Vec<_>>(),
+        })),
     });
     // Guard 9's evaluated gate tree, for a task that declares one.
     if let Some(gate) = explanation.gate {
@@ -2837,6 +2851,32 @@ fn explain<S: Store>(
         });
     }
     Ok(found)
+}
+
+/// Most slices of one port `explain` lists; `count` and `states` cover all.
+const EXPLAIN_SLICES: usize = 16;
+
+/// One port's slices at the run's pins, for `explain`.
+fn port_slices(port: &flow_engine::partition::PortSlices) -> Value {
+    json!({
+        "asset": port.asset,
+        "domain": port.domain,
+        "mapping": port.mapping,
+        "reported": port.reported,
+        "count": port.slices.len(),
+        "states": port
+            .counts()
+            .into_iter()
+            .map(|(state, count)| (state.as_str().to_owned(), json!(count)))
+            .collect::<serde_json::Map<_, _>>(),
+        "slices": port
+            .slices
+            .iter()
+            .take(EXPLAIN_SLICES)
+            .map(|slice| json!({"key": slice.key, "state": slice.state.as_str()}))
+            .collect::<Vec<_>>(),
+        "more": port.slices.len() > EXPLAIN_SLICES,
+    })
 }
 
 fn verdict_name(verdict: &flow_engine::Verdict) -> &'static str {

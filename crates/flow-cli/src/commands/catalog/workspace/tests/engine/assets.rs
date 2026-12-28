@@ -50,6 +50,7 @@ fn assets_run(db: &Path, runs: usize) {
                 ("labelled".into(), check(ORDERS, CheckSeverity::Warn)),
                 ("balanced".into(), check(TOTALS, CheckSeverity::Error)),
             ]),
+            partitions: None,
         },
     );
     let worker = engine

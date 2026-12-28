@@ -73,6 +73,7 @@ fn plan() -> PlanSpec {
                 ("labelled".into(), check(ORDERS, CheckSeverity::Warn)),
                 ("balanced".into(), check(TOTALS, CheckSeverity::Error)),
             ]),
+            partitions: None,
         },
     );
     plan

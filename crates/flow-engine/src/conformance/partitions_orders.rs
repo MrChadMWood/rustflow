@@ -3,8 +3,8 @@
 //! checks its rows, compare-and-set updates refuse a stale expectation,
 //! the gate reads one stream's and one slice's standing, run retention
 //! keeps a slice's current record and a pending consumer and removes the
-//! run tables with their run, and restore checks the references. No engine
-//! command writes these rows yet; the cases drive the store directly.
+//! run tables with their run, and restore checks the references. The
+//! cases drive the store directly (`partitions.rs` covers submission).
 
 use super::automation::{automation, read, refused, write};
 use super::retention::{apply_policy, finish, kept, retain_all, rule};

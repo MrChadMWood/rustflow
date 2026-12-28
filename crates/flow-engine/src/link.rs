@@ -251,11 +251,23 @@ fn outputs_intact(spec: &plan::TaskSpec, before: &ParentTask) -> bool {
         })
 }
 
-/// The decision of a linked run of `plan` from `parent`.
+/// The port-slices digest an invocation stored at submission, if it has
+/// partitions.
+fn stored_digest(row: &InvocationRow) -> Option<String> {
+    crate::assets::TaskAssets::parse(&row.assets)
+        .and_then(|assets| assets.partitions)
+        .map(|partitions| partitions.digest)
+}
+
+/// The decision of a linked run of `plan` from `parent`. `slices` is the
+/// port-slices digest of each partitioned task of the new run
+/// ([`crate::partition::TaskSlices::digest`]): a task whose digest differs
+/// from the one its parent invocation stored re-executes.
 pub fn decide(
     plan: &PlanSpec,
     rerun: &Rerun,
     parent: &Parent,
+    slices: &BTreeMap<String, String>,
 ) -> Result<RerunDecision, Vec<Diagnostic>> {
     let mut found = Vec::new();
     if !parent.run.sealed {
@@ -312,6 +324,7 @@ pub fn decide(
                 || before.row.inputs != spec.inputs
                 || before.row.output_contract != plan::output_contract(&spec.outputs).1
                 || declared.after != spec.after
+                || stored_digest(&before.row) != slices.get(&spec.task).cloned()
         }
         _ => true,
     };

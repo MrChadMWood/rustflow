@@ -296,6 +296,48 @@ pub fn member(
     .pop())
 }
 
+/// `Tx::load_partition_member_at`.
+pub fn member_at(
+    session: &mut dyn Session,
+    domain: &str,
+    key: &str,
+    revision: i64,
+) -> StoreResult<Option<PartitionMemberRow>> {
+    let query = select(
+        &session.dialect(),
+        "partition_member",
+        "WHERE \"domain\" = ?1 AND \"key\" = ?2 AND \"added_revision\" <= ?3
+           AND (\"retired_revision\" IS NULL OR \"retired_revision\" > ?3)
+         ORDER BY \"added_revision\" DESC LIMIT 1",
+    );
+    let params = [Param::Text(domain), Param::Text(key), Param::Int(revision)];
+    Ok(rows(session, &query, &params, member_row)?.pop())
+}
+
+/// `Tx::load_partition_members_last`.
+pub fn members_last(
+    session: &mut dyn Session,
+    domain: &str,
+    revision: i64,
+    limit: u32,
+) -> StoreResult<Vec<PartitionMemberRow>> {
+    let query = select(
+        &session.dialect(),
+        "partition_member",
+        "WHERE \"domain\" = ?1 AND \"added_revision\" <= ?2
+           AND (\"retired_revision\" IS NULL OR \"retired_revision\" > ?2)
+         ORDER BY \"ordinal\" DESC, \"key\" DESC LIMIT ?3",
+    );
+    let params = [
+        Param::Text(domain),
+        Param::Int(revision),
+        Param::Int(i64::from(limit)),
+    ];
+    let mut out = rows(session, &query, &params, member_row)?;
+    out.reverse();
+    Ok(out)
+}
+
 /// `Tx::load_partition_member_revision`.
 pub fn member_revision(session: &mut dyn Session, domain: &str) -> StoreResult<Option<i64>> {
     let sql = render(

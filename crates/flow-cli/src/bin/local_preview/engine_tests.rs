@@ -1913,3 +1913,36 @@ fn engine_artifact_restore_refuses_without_writing() {
         "restore wrote the deployment"
     );
 }
+
+#[test]
+fn explain_lists_a_ports_first_slices_and_counts_every_state() {
+    use flow_core::slices::{Slice, SliceState};
+    let port = flow_engine::partition::PortSlices {
+        asset: "sales:orders".into(),
+        domain: Some("days".into()),
+        mapping: Some(flow_core::slices::Mapping::window(-1, 2)),
+        reported: false,
+        slices: (0..20)
+            .map(|n| Slice {
+                key: format!("k{n:02}"),
+                state: if n == 0 {
+                    SliceState::OutOfRange
+                } else {
+                    SliceState::Required
+                },
+            })
+            .collect(),
+    };
+    let shown = port_slices(&port);
+    assert_eq!(shown["asset"], "sales:orders");
+    assert_eq!(shown["domain"], "days");
+    assert_eq!(shown["count"], 20);
+    assert_eq!(shown["states"], json!({"required": 19, "out_of_range": 1}));
+    assert_eq!(shown["slices"].as_array().unwrap().len(), EXPLAIN_SLICES);
+    assert_eq!(
+        shown["slices"][0],
+        json!({"key": "k00", "state": "out_of_range"})
+    );
+    assert_eq!(shown["more"], true);
+    assert_eq!(shown["mapping"]["kind"], "window");
+}
