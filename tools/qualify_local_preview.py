@@ -155,14 +155,6 @@ INSTALLED_TIMER = tuple(
         "installed_empty_capture::wheel_installed_timer_accepts_one_exact_empty_poll",
     )
 )
-INSTALLED_CAPTURE = tuple(
-    decided(cargo_test(case, f"-p flow-cli --test local_capture_inbox sealed_json::{case} -- --ignored --exact"),
-            CONSUMERS)
-    for case in (
-        "wheel_installed_sealed_json_capture_feeds_exact_inbox",
-        "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
-    )
-)
 # R32-H: a native exporter or stock pack is killed at each link boundary;
 # the wheel-installed history commands resume without loss or duplicate rows.
 INSTALLED_HISTORY = tuple(
@@ -475,8 +467,6 @@ _JOURNEY_GROUPS = (
             journey("ordinary_typed_config_sdk"),
             journey("ordinary_definition_handoff"),
             journey("daily_backfill_campaign", "--restore"),
-            journey("daily_backfill_campaign", "--stage-repair", name="daily_backfill_stage_repair"),
-            journey("daily_backfill_campaign", "--prior-day-policy", name="daily_backfill_prior_day_policy"),
             journey("daily_backfill_registered_membership"),
             # 704 days reach every fault day and the day-512 capture.
             journey("daily_backfill_large_resume"),
@@ -685,7 +675,6 @@ _JOURNEY_GROUPS = (
             journey(
                 "ordinary_postgres_ordered_inbox", "--mixed-schemas", name="postgres-ordered-inbox-mixed-schemas",
             ),
-            journey("ordered_pending_postgres", "--case", "empty-predicate", name="postgres-ordered-empty-predicate"),
             journey("ordered_pending_postgres", "--case", "load-failure", name="postgres-ordered-load-failure"),
             journey("ordered_pending_postgres", "--case", "correction", name="postgres-ordered-correction"),
             journey("load_failure_pending"),
@@ -1066,8 +1055,7 @@ def lane_journeys(minor, tiers, full):
 def lane_consumers(minor, tiers, full):
     if BLOCKING not in tiers:
         return []
-    return [spec for spec in (*INSTALLED_TIMER, *INSTALLED_CAPTURE, *INSTALLED_HISTORY,
-                              INSTALLED_MAPPED_SENSOR)
+    return [spec for spec in (*INSTALLED_TIMER, *INSTALLED_HISTORY, INSTALLED_MAPPED_SENSOR)
             if qualify_interpreters.runs_on(CONSUMERS, spec.name, minor, full)]
 
 
@@ -1576,8 +1564,8 @@ class Gate:
     def installed_native_consumers(self, interpreter, lane, wheel):
         log = lane / "native-consumers-install.log"
         kinds = {
-            **dict.fromkeys(INSTALLED_TIMER, "timer"), **dict.fromkeys(INSTALLED_CAPTURE, "capture"),
-            **dict.fromkeys(INSTALLED_HISTORY, "history"), INSTALLED_MAPPED_SENSOR: "mapped",
+            **dict.fromkeys(INSTALLED_TIMER, "timer"), **dict.fromkeys(INSTALLED_HISTORY, "history"),
+            INSTALLED_MAPPED_SENSOR: "mapped",
         }
         checks = [(spec, kinds[spec])
                   for spec in lane_consumers(lane.name.removeprefix("python"), self.tiers, self.full_matrix)]
@@ -1603,10 +1591,6 @@ class Gate:
                     "timer": {
                         "RF_M405_INSTALLED_FLOW": flow,
                         "RF_M405_INSTALLED_FLOW_LOCAL": str(engine),
-                    },
-                    "capture": {
-                        "RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW": flow,
-                        "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": str(engine),
                     },
                     "history": {"RF_M503_INSTALLED_FLOW": flow},
                     "mapped": {
@@ -2675,7 +2659,6 @@ def inventory(installed_supplements=False, tier=None):
     tiers = TIERS[tier] if tier else frozenset(TIERS["nightly"])
     for phase, checks in (*NATIVE, ("source", SOURCE), *JOURNEYS,
                           ("installed-timer", INSTALLED_TIMER),
-                          ("installed-capture", INSTALLED_CAPTURE),
                           ("installed-history", INSTALLED_HISTORY),
                           ("installed-mapped-sensor", (INSTALLED_MAPPED_SENSOR,)),
                           ("workspace", (WORKSPACE,))):

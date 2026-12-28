@@ -42,8 +42,6 @@ mod exact_check;
 pub use exact_check::{
     CatalogExactCheckSelection, CatalogVersionCheckEvidence, CatalogVersionCheckPoint,
 };
-#[cfg(test)]
-pub(crate) mod daily_predecessor_fixture;
 mod exact_consumption;
 #[cfg(any(test, feature = "sqlite-sensor-settled-reader-fixture"))]
 pub use exact_consumption::settled_sensor_fixture;

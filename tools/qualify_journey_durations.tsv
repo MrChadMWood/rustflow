@@ -155,7 +155,6 @@ local-hij/postgres-operator-fixture	23.607
 ordinary_retry_budget	23.398
 tools-tests/test_provider_frontend_mechanism.py	22.880
 tools-tests/test_file_output_sets.py	22.768
-daily_backfill_prior_day_policy	22.767
 native-postgres/preview-retained-inspection	22.669
 local-hij/ordered-fail-correction	22.427
 ordinary_named_outputs	22.320
@@ -265,7 +264,6 @@ dependent_materialization	10.495
 ordinary_postgres_artifact	10.443
 tools-tests/test_checked_local_sql.py	10.427
 local-hij/named-ancestry-browser--postgres--inactive-linked	10.313
-daily_backfill_stage_repair	10.177
 tools-tests/test_virtual_resolution.py	10.124
 ordinary_cancel	10.117
 workspace/flow-model: tests/workflow_frontier.rs	10.059
@@ -307,7 +305,6 @@ postgres-structural_columns	8.147
 ordinary_keyed_children	8.017
 ordinary_asset_run	8.000
 tools-tests/test_sdk_transport.py	7.991
-postgres-ordered-empty-predicate	7.751
 tools-tests/test_command_result_contract.py	7.689
 native-postgres/exchanges_and_latency_per_command_stay_within_the_claim_budget	7.644
 tools-tests/test_authoring_budget.py	7.522
@@ -491,7 +488,6 @@ native-postgres/seed_gated_once_restore_source	0.962
 native-postgres/exact_catalog_task_waits_then_replays_under_intent_lock	0.962
 native-postgres/stable_partition_once_guard_survives_membership_successor	0.950
 tools-tests/test_local_dependency_defaults.py	0.926
-native-postgres/r32_s08_requires_an_exact_accepted_version_pass	0.918
 tools-tests/test_startup_trace.py	0.918
 native-postgres/declared_overlap_arbitrates_without_blocking_other_assets	0.917
 native-postgres/postgres_held_resolution_rolls_back_and_arbitrates	0.894

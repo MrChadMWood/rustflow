@@ -236,7 +236,6 @@ SOCKET = (
          "stable_partition_once_guard_survives_membership_successor"),
     case("trigger_delivery_postgres", "trigger_delivery_races_and_recovers_after_dispatcher_exit"),
     case("trigger_postgres", "trigger_contenders_of_one_revision_advance_it_once"),
-    case("version_check_gate_postgres", "r32_s08_requires_an_exact_accepted_version_pass"),
     case("write_scope_postgres", "declared_overlap_arbitrates_without_blocking_other_assets"),
     case("write_scope_postgres", "ordinary_compaction_and_ingestion_share_resource_admission"),
     case("regroup_cases_postgres", "completed_b1_regrouped_with_b2_is_refused_and_b2_proceeds"),

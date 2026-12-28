@@ -337,8 +337,7 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(
             [call.args[1].name for call in check.call_args_list],
             [f"{lane.name}-{spec.name}" for spec in (
-                *qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE, *qualify.INSTALLED_HISTORY,
-                qualify.INSTALLED_MAPPED_SENSOR,
+                *qualify.INSTALLED_TIMER, *qualify.INSTALLED_HISTORY, qualify.INSTALLED_MAPPED_SENSOR,
             )],
         )
         for call in check.call_args_list[:-1]:
@@ -352,12 +351,8 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/rflow"))
                 continue
             self.assertEqual(spec.args[-3:], ("--", "--ignored", "--exact"))
-            if any(spec.name.endswith(case.name) for case in qualify.INSTALLED_CAPTURE):
-                flow = Path(env["RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW"])
-                engine = Path(env["RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE"])
-            else:
-                flow = Path(env["RF_M405_INSTALLED_FLOW"])
-                engine = Path(env["RF_M405_INSTALLED_FLOW_LOCAL"])
+            flow = Path(env["RF_M405_INSTALLED_FLOW"])
+            engine = Path(env["RF_M405_INSTALLED_FLOW_LOCAL"])
             self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/rflow"))
             self.assertEqual(engine.relative_to(flow.parents[1]),
                               Path("site-packages/rflow/_bin/flow-local"))
@@ -846,7 +841,7 @@ class QualificationTests(unittest.TestCase):
                   if any(arg.startswith("--test-threads") for arg in spec.args)}
         self.assertEqual(pinned, {"preview-materialization-postgres",
                                   "named-local-and-versioned-acceptance"})
-        for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE, *qualify.INSTALLED_HISTORY,
+        for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_HISTORY,
                      qualify.INSTALLED_MAPPED_SENSOR, qualify.WORKSPACE):
             self.assertNotIn("-j", spec.args)
             self.assertNotIn("--test-threads=2", spec.args)
@@ -1598,8 +1593,8 @@ class QualificationTests(unittest.TestCase):
         for _, checks in qualify.JOURNEYS:
             for spec in checks:
                 self.assertIn(spec.interpreters, (decisions.RELEASE_LANES, decisions.LATEST_ONLY), spec.name)
-        consumers = [spec.name for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE,
-                                            *qualify.INSTALLED_HISTORY, qualify.INSTALLED_MAPPED_SENSOR)]
+        consumers = [spec.name for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_HISTORY,
+                                            qualify.INSTALLED_MAPPED_SENSOR)]
         self.assertEqual(sorted(consumers), sorted(decisions.CONSUMERS))
         self.assertEqual(set(decisions.SUPPLEMENTS),
                          {"observation", "deferral-lifecycle", "paired-exact-resume"})

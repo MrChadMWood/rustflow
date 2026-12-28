@@ -38,9 +38,6 @@ mod observation_local_profile;
 #[path = "../observation_operator.rs"]
 mod observation_operator;
 #[cfg(target_os = "linux")]
-#[path = "../ordered_status_operator.rs"]
-mod ordered_status_operator;
-#[cfg(target_os = "linux")]
 #[path = "../commands/catalog/ordinary_ancestry.rs"]
 mod ordinary_ancestry;
 #[cfg(target_os = "linux")]
@@ -51,6 +48,13 @@ mod partition_registry;
 mod private_operator_config;
 #[cfg(target_os = "linux")]
 #[path = "../private_postgres_reader.rs"]
+#[cfg_attr(
+    test,
+    allow(
+        dead_code,
+        reason = "the read-only catalog readers are not built into unit tests"
+    )
+)]
 mod private_postgres_reader;
 #[cfg(all(target_os = "linux", not(test)))]
 #[path = "../protected_resolution.rs"]
@@ -221,7 +225,6 @@ fn main() -> std::process::ExitCode {
         Some("sensor") => runner::trigger_launch::sensor_command,
         Some("__named_sqlite_operator") => named_operator::execute,
         Some("__named_sqlite_status") => named_operator::status,
-        Some("__ordered_postgres_status") => ordered_status_operator::execute,
         Some("check") => check_operator::execute,
         Some("history") => history_operator::execute,
         Some("observation") => observation_operator::execute,

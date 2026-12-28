@@ -227,9 +227,6 @@ _FOCUSED = ('focused native proof of a component the installed journeys rely on;
 _SCHEDULED = ('the scheduled-job contract that one repeated plain `rflow run` continues the '
               'one unfinished run or starts the next (the decision that orchestration is '
               'decoupled from scheduling); no r3.2 acceptance case states it yet')
-_OLD_ORDER = ('the earlier daily-campaign and capture-order route; its cases (W02, W21, W22, '
-              'W24) are bound to the engine_ordered_days journey and the order, gates and '
-              'streams conformance cases, and the route is removed with its lanes')
 
 # Blocking gate lanes no acceptance case binds, each with its reason: the
 # behaviour the lane proves (an installed journey's own summary) without a
@@ -237,10 +234,6 @@ _OLD_ORDER = ('the earlier daily-campaign and capture-order route; its cases (W0
 # and a lane that becomes bound must leave the list.
 UNBOUND_LANES = {
     'installed/ordinary_scheduled_reentry': _SCHEDULED,
-    'installed/daily_backfill_prior_day_policy': _OLD_ORDER,
-    'installed/daily_backfill_stage_repair': _OLD_ORDER,
-    'installed-capture/wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox': _OLD_ORDER,
-    'installed-capture/wheel_installed_sealed_json_capture_feeds_exact_inbox': _OLD_ORDER,
     'installed/postgres-ordinary_scheduled_reentry': _SCHEDULED,
     'native/format': _LINT,
     'native/clippy': _LINT,
@@ -325,7 +318,6 @@ UNBOUND_LANES = {
     'native-postgres/stage_verify_and_activate_dump': _POSTGRES,
     'native-postgres/stable_partition_once_guard_survives_membership_successor': _POSTGRES,
     'native-postgres/trigger_delivery_races_and_recovers_after_dispatcher_exit': _POSTGRES,
-    'native-postgres/r32_s08_requires_an_exact_accepted_version_pass': _POSTGRES,
     'native-postgres/declared_overlap_arbitrates_without_blocking_other_assets': _POSTGRES,
     'native-postgres/ordinary_compaction_and_ingestion_share_resource_admission': _POSTGRES,
     'native-postgres/completed_b1_regrouped_with_b2_is_refused_and_b2_proceeds': _POSTGRES,
@@ -466,7 +458,6 @@ def _gate_lanes():
     for phase, checks in (
         *qualify.NATIVE, ('source', qualify.SOURCE), *qualify.JOURNEYS,
         ('installed-timer', qualify.INSTALLED_TIMER),
-        ('installed-capture', qualify.INSTALLED_CAPTURE),
         ('installed-history', qualify.INSTALLED_HISTORY),
         ('installed-mapped-sensor', (qualify.INSTALLED_MAPPED_SENSOR,)),
         ('workspace', (qualify.WORKSPACE,)),

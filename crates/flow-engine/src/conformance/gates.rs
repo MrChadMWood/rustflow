@@ -14,8 +14,8 @@
 //!   waiter whose evidence arrived without any wake.
 //!
 //! Replaces, for the in-run clauses: the old `flow-store` daily condition
-//! and capture-order predicate tests, and the exact-version pass tests of
-//! `flow-store` (`r32_s08_ordinary_prerequisite_requires_an_exact_version_pass`).
+//! and capture-order predicate tests, and the old `flow-store` and
+//! `flow-store-postgres` exact-version pass tests.
 
 use super::protected::{asset, scoped};
 use super::*;

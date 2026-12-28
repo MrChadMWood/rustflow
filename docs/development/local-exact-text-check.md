@@ -218,7 +218,6 @@ cargo test --offline --locked -p flow-cli --bin rflow exact_version_check_uses_o
 cargo test --offline --locked -p flow-store --lib native_task::preview_materialization::tests
 cargo test --offline --locked -p flow-store --lib native_task::preview_recovery::tests
 cargo test --offline --locked -p flow-store --lib dispatch_tests
-cargo test --offline --locked -p flow-store --lib version_check_gate
 cargo test --offline --locked -p flow-store --lib required_checked_materializations_publish_atomically_and_replay
 ```
 

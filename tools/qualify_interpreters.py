@@ -119,7 +119,7 @@ LATEST_JOURNEYS = {
         "ordinary_postgres_capture", "ordinary_postgres_ordered_inbox", "grouped_postgres_inbox",
         "ordinary_postgres_orders_merge", "postgres-ordered-hold-restart", "postgres-ordered-hold-paused",
         "postgres-once-only-repeat-refusal", "postgres-ordered-inbox-reconcile",
-        "postgres-ordered-inbox-mixed-schemas", "postgres-ordered-empty-predicate",
+        "postgres-ordered-inbox-mixed-schemas",
         "postgres-ordered-load-failure", "postgres-ordered-correction", "postgres-remote-destination",
         "postgres-orders-merge-trigger-refusal", "postgres-scheduled-orders-merge",
         "postgres-worked-case-orders-merge", "postgres-paged-ordered-merge-sensor",
@@ -128,8 +128,8 @@ LATEST_JOURNEYS = {
     "schedules, sensors, windows and backfills": (
         "ordinary_daily_schedule", "ordinary_monthly_window", "project_d_mixed_partitions",
         "ordinary_dynamic_membership", "ordinary_all_mapping", "ordinary_object_schedule",
-        "ordinary_sparse_region_window", "daily_backfill_campaign", "daily_backfill_stage_repair",
-        "daily_backfill_prior_day_policy", "daily_backfill_registered_membership",
+        "ordinary_sparse_region_window", "daily_backfill_campaign",
+        "daily_backfill_registered_membership",
         "daily_backfill_stage_restart", "ordinary_sensor_atomic", "ordinary-sensor-cursor-reset",
         "ordinary-sensor-multiple-targets", "ordinary-sensor-dispatch", "ordinary-sensor-rounds",
         "ordinary-sensor-exact-cut",
@@ -206,8 +206,6 @@ CONSUMERS = {
     "wheel_installed_timer_launches_original_daily_root_once": LATEST_ONLY,
     "wheel_installed_missed_tick_policy_across_fall_fold": LATEST_ONLY,
     "wheel_installed_timer_accepts_one_exact_empty_poll": LATEST_ONLY,
-    "wheel_installed_sealed_json_capture_feeds_exact_inbox": LATEST_ONLY,
-    "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox": LATEST_ONLY,
     "wheel_installed_history_resumes_after_link_loss": LATEST_ONLY,
     "wheel_installed_stock_pack_resumes_after_link_loss": LATEST_ONLY,
 }

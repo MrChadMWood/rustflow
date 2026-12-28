@@ -1086,59 +1086,6 @@ task. It separates four authorities:
   checks the original failure and the exact accepted repair at a strictly
   newer workspace cut; the original cut and its configured action stay unchanged.
 
-The private controller can hand that exact repaired point to one native
-consumer reservation. The consumer's input pin binds the retained condition,
-the original and repair point revisions, the materialization ID and the
-consumer's resource scope. The existing SQLite IMMEDIATE writer transaction
-reopens both native declarations and exact settled receipts, and verifies the
-repair's complete accepted bundle and materialization ID before staging the
-scoped declaration. The ordinary native arbitration then inserts the first
-attempt and reserves its write scope in the same transaction. Refusal rolls
-back staging; there is no committed ready consumer for an ordinary stock claim.
-A same-slot, same-byte receipt from another run and a genuine receipt with a
-missing outcome bundle both refuse without an attempt or write reservation.
-Two simultaneous exact claims produce one fenced attempt and one reservation.
-This path does not dispatch a worker or record skip/failure as an executed outcome.
-
-The checked launcher fixture loses the reply after the native reservation
-commits. On one retry it rebuilds the exact request from the retained original
-failure, authorized repair and condition cut, and compares the declaration,
-scope and worker with the original request. The existing native catalog lookup
-checks the matching invocation, current attempt and reservation in a read-only
-snapshot with both producer witnesses. Neither an absent reservation nor a
-matching claimed row authorizes another claim. Even the original scoped hold,
-established by native lease recovery, cannot authenticate which launcher call
-won the race. The retry reports missing replay authority, not a fence or a
-departure grant. A second retry is refused by the fixture; an expired fence
-cannot renew, and native claim leaves the original attempt, hold and generation
-unchanged. No endpoint is opened and no delivery or non-start is inferred.
-
-```sh
-cargo test --offline --locked -j1 -p flow-store --lib \
-  daily_predecessor_custody -- --test-threads=1
-```
-
-The controller is a trusted test harness, not a stock policy/repair issuer
-or a durable cut owner. It supplies the producer proposals without running
-a worker process. Workspace and native SQLite reads are distinct;
-there is no cross-database transaction, authoritative missing-point closure,
-durable grant issuance, archive/restore reader, artifact availability
-guarantee, PostgreSQL, or installed route. The native recheck protects the
-producer evidence and writes in its own database; it does not validate a
-mutable workspace policy or release any retention hold. Production still
-needs deployment-owned condition/repair issuance and retention, a durable
-exact historical reader spanning the supported custody boundary, and an
-approved common writer/launcher handoff: persist an authenticated launcher
-request identity and its exact binding to the deployment, consumer declaration,
-retained condition/repair, write scope, worker, attempt/fence and reservation
-generation in the original native reservation transaction. An authorized retry
-must resolve that record and refuse missing, crossed or stale authority rather
-than claiming again. The request identity must be known before submission and
-retained across launcher restart; the random attempt ID returned by a lost
-reply and the invocation ID alone cannot serve that role. Recovery of a
-reservation would still not be authority to send or resend a dispatch;
-departure requires a separate durable authorization boundary.
-
 ### Sparse accepted-capture ordering (R32-M4-04)
 
 `flow_core::capture_order::plan` expands an `ExactCaptureRequest` into

@@ -253,8 +253,6 @@ cargo test --offline --locked -j 1 -p flow-store --test daily_backfill_campaign
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --large
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-restart
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --restore
-python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-repair
-python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --prior-day-policy
 ```
 
 #### Large campaign resume (R32-E)
@@ -1250,7 +1248,7 @@ RUSTFLOW_TEST_ORDERED_SCRATCH="$private_scratch" \
   ordered_capture::strict_order_checks_scoped_confirmation_and_native_write_anchors -- --ignored --exact
 ```
 
-#### PostgreSQL completed-empty ordered boundary (R32-P28 / W22)
+#### PostgreSQL completed-empty ordered boundary
 
 `PostgresTasks::bind_ordered_scope_after_completed_empty` provides the strict
 SQLite convention above on PostgreSQL. Under the exclusive provisioning lock
@@ -1303,10 +1301,10 @@ The installed stock route binds this boundary for a strict plain inbox with
 The empty and successor plans supply the exact windows, so the predicate is
 part of the scope policy. The SQLite `operator-inbox-delivery` route accepts the
 same boundary as an `after_completed_empty` order
-([runtime](runtime.md#sqlite-materialization-inbox-destination)). R32-W02
-installed checks over one empty poll: `tests/installed/ordered_pending_postgres.py
---case empty-predicate` and `local_capture_inbox
-empty_predicate::wheel_installed_completed_empty_poll_satisfies_task_success_but_not_materialization`.
+([runtime](runtime.md#sqlite-materialization-inbox-destination)). The SQLite
+route's installed check over one empty poll is `local_capture_inbox
+empty_predicate::wheel_installed_completed_empty_poll_satisfies_task_success_but_not_materialization`,
+run by part 3 of `tests/installed/worked_case_sqlite.py`.
 Under `task-success` the successor is accepted at epoch 1; under
 `materialization` it reports `not_admitted` with no attempt, application key,
 consumption or inbox row, and a declaration with the other predicate is
@@ -2073,19 +2071,14 @@ level. None of them adds a product hook.
   resource per destination kind. Strict source order and the
   per-consumer application key already serialize every writer of a kind,
   so the PostgreSQL write-scope race is covered natively.
-- Remote submission with a lost reply (P05, native with an installed status
-  read). `run-ordered-s3-handoff.sh` runs with the installed venv and the
-  wheel commit (see
+- Remote submission with a lost reply (native). `run-ordered-s3-handoff.sh`
+  runs the native case (see
   [the fixture note](../../../crates/flow-store-postgres/tests/support/ordered-s3-handoff-fixture.md)).
   The destination is a separate PostgreSQL database reached over TCP. The
   private adapter hides the reply after the destination commits.
   Dispatch returns `Uncertain`, recovery holds the attempt, and a
   read-only observer looks up the original operation. A repeat or an
-  alternate run spends no attempt and makes no destination call. The
-  installed private status reader reports `held` with
-  `launch_permitted: false`. The installed product has no public remote
-  submission route. Its protected destinations are owner-local SQLite
-  files.
+  alternate run spends no attempt and makes no destination call.
 
 ```sh
 python3 -B tests/installed/protected_once_inbox.py "$wheel"
