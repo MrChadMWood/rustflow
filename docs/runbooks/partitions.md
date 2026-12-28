@@ -300,6 +300,57 @@ A partition outside the parent's selection is refused with
 `rflow partitions status` shows the partitions computed from its old
 record as `stale` until they are run again.
 
+## Backfill partitions
+
+`rflow backfills create FLOW --partitions` runs a campaign over an asset's
+partitions on a shared deployment, one member run per chunk of partitions
+(see [backfill a flow](schedules.md#backfill-a-flow-on-a-deployment) for
+the rest of the campaign commands):
+
+```sh
+rflow backfills create orders --partitions 2024-03-01..2024-03-31 --chunk 7 --target prod
+rflow backfills create stores --partitions all --target prod
+rflow backfills create orders --partition 2024-03-02 --partition 2024-03-09 --target prod
+rflow backfills create orders --partitions 2024-03-01..2024-03-31 --reprocess stale \
+    --asset sales:report --target prod
+rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
+```
+
+- `--partitions [DOMAIN=]FIRST..LAST`, `--partitions [DOMAIN=]all` or a
+  repeated `--partition [DOMAIN=]KEY` choose the partitions. `DOMAIN=` may
+  be left out when the flow's outputs use one domain; a multi-dimensional
+  domain is not offered.
+- The campaign pins the domain's revision when it is created. A dynamic
+  domain's members added, retired or reintroduced afterwards do not change
+  it; a new campaign sees them.
+- `--chunk N` (default 1) puts up to N partitions in one run. Consecutive
+  windows of a time domain run as one range; the run is `NAME:KEY`, `KEY`
+  the chunk's first partition.
+- `--reprocess missing` (the default) runs the partitions without a record,
+  `stale` the stale ones, `all` every one; an empty or current partition is
+  not run again, and a partition in progress is passed over. `failed` is
+  not offered for partitions: a failed partition is `missing`.
+- `--asset KEY` (repeatable) runs only the tasks that record those assets,
+  as `rflow run --asset` does, and judges the status of those assets only.
+- `show` adds `slices`: the domain and its pinned revision, the chunk, the
+  partitions requested, how many ran in members `pending`, `running`,
+  `succeeded`, `failed`, `cancelled` or `skipped`, how many were
+  `materialized` or `empty`, and the ones not run by status (`not_run`).
+
+### Automatic backfill of partitions
+
+A flow whose outputs use one partition domain fills partitions, not ticks,
+when its `backfill:` block is set (see [automatic
+backfill](../formats/project-file.md#automatic-backfill)): each evaluation
+examines the partitions after those it already considered, up to
+`max-members`, from `lookback` to the last closed window (for a static or
+dynamic domain, in member order). A partition that is `missing` is filled
+by one partition campaign with `reprocess: missing`. A partition a
+scheduled run failed to write is never filled automatically; a partition
+in progress, or one a scheduled run is about to write, stops the scan
+until it ends. `stale` partitions are not filled automatically; run them
+with `--reprocess stale`.
+
 ## Inspect partitions after a run
 
 The static catalog, the OpenLineage export and the history archive read

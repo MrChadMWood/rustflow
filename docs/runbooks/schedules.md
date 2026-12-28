@@ -281,6 +281,7 @@ rflow backfills create orders --every 1h --from 2026-12-01 --to 2026-12-08 --tar
 rflow backfills create orders --schedule nightly --from 2026-11-01 --to 2026-12-01 \
     --reprocess failed --max-active 8 --target prod
 rflow backfills create orders --keys days.txt --order sequential --target prod
+rflow backfills create orders --partitions 2026-11-01..2026-11-30 --chunk 7 --target prod
 rflow backfills list --target prod
 rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
 ```
@@ -293,6 +294,9 @@ rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
   are admitted by position, and a key that is not a position of each
   ordered task is refused `BACKFILL_KEY_UNORDERED` (see
   [ordering](../formats/project-file.md)).
+- `--partitions [DOMAIN=]FIRST..LAST|all` or `--partition KEY` runs a
+  partitioned flow over partitions instead, `--chunk N` per run; see
+  [backfill partitions](partitions.md#backfill-partitions).
 - `--reprocess missing` (the default) skips keys that already succeeded
   under the schedule or an earlier backfill of the flow and passes over the
   ones that failed or are still running; `failed` re-runs the failed keys;

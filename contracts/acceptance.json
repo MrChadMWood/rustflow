@@ -8559,6 +8559,171 @@
       }
     },
     {
+      "acceptance_id": "R32-PT09-1",
+      "family": "PROJECT",
+      "source_case_id": "PT09-1",
+      "title": "Dynamic campaign keeps its pinned revision",
+      "expected_result": "rflow backfills create FLOW --partitions all over a dynamic domain pins the domain's revision; while a member runs, a key is retired, a new key discovered and the retired key reintroduced: the campaign runs exactly the members of its pinned revision, each run's context naming its partition and that revision, never the discovered key; a later campaign pins the new revision; show reports coverage by slice (the campaign clause of R32-S10)",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PT09-1 dynamic campaign keeps its pinned revision"
+      },
+      "task_ids": [
+        "R32-M4-01"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Step 4 of the installed engine_backfill journey on a SQLite and a socket-only PostgreSQL 16.4 deployment: acme, bolt and cole pinned; bolt retired, dana added and bolt reintroduced while acme's body is held; the members are acme, bolt and cole, each body seeing only its key; a later campaign pins a newer revision. Conformance a_partition_backfill_keeps_its_pinned_dynamic_membership_through_retire_and_reintroduce on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "One-dimensional domains only; a multi domain is refused.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "7ffbdafc1d6d2e59e205b7c98a102ff6329b874f",
+        "evidence": "Every current_binding step (the installed engine_backfill lanes (SQLite and PostgreSQL 16.4) and the memory, SQLite and PostgreSQL conformance) passed at 7ffbdafc1d in the PT-09 worker run (evidence/development/r32-pt09-backfills); a worker run, not a maintained gate.",
+        "unmet": [
+          "(c) current command is not present at any gate-passed commit",
+          "(b) binding step \"CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance\" is a source/native step, not the installed product",
+          "(b) binding step \"CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance\" is a source/native step, not the installed product",
+          "(b) binding step \"RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored\" is a source/native step, not the installed product"
+        ]
+      }
+    },
+    {
+      "acceptance_id": "R32-PT09-2",
+      "family": "PROJECT",
+      "source_case_id": "PT09-2",
+      "title": "All-upstream mapping in a campaign",
+      "expected_result": "A partition campaign's member that reads an upstream through an all mapping requires exactly the upstream members of the campaign's pinned revision, though a key retired before the campaign was rediscovered during it; a fresh run requires the current membership (the campaign clause of R32-S12)",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PT09-2 all-upstream mapping in a campaign"
+      },
+      "task_ids": [
+        "R32-M4-01"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Conformance a_partition_backfill_member_reads_an_all_mapping_at_the_campaign_cut on the memory, SQLite and PostgreSQL stores: a daily totals task reading customers through an all mapping runs as a campaign member after cole is rediscovered and pins the inputs acme and bolt; a fresh run pins acme, bolt and cole.",
+        "limitations": "Engine conformance only; the installed journey has no all mapping. The upstream is another flow, because a task that is not selected still needs its domain selected.",
+        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "7ffbdafc1d6d2e59e205b7c98a102ff6329b874f",
+        "evidence": "Every current_binding step (the memory, SQLite and PostgreSQL conformance) passed at 7ffbdafc1d in the PT-09 worker run (evidence/development/r32-pt09-backfills); a worker run, not a maintained gate.",
+        "unmet": [
+          "(c) current command is not present at any gate-passed commit",
+          "(b) binding step \"CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance\" is a source/native step, not the installed product",
+          "(b) binding step \"CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance\" is a source/native step, not the installed product",
+          "(b) binding step \"RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored\" is a source/native step, not the installed product"
+        ]
+      }
+    },
+    {
+      "acceptance_id": "R32-PT09-3",
+      "family": "PROJECT",
+      "source_case_id": "PT09-3",
+      "title": "Chunks, reprocess and coverage by slice",
+      "expected_result": "--chunk N puts up to N consecutive time partitions in one member run as a range; --reprocess missing runs nothing when every partition is current, stale runs only the stale partitions, and with --asset K only the tasks that record K; show reports the requested, materialized and not-run partitions by status",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PT09-3 chunks, reprocess and coverage by slice"
+      },
+      "task_ids": [
+        "R32-M4-01"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Step 4 of the installed engine_backfill journey on a SQLite and a socket-only PostgreSQL 16.4 deployment: five days in chunks of two run as two ranges and one key; a missing campaign then runs nothing (five current); after a loads-only run of one day, --reprocess stale --asset sales:report runs only that day's report task. Conformance chunk_reprocess_and_asset_follow_partition_status_and_coverage_is_by_slice on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "A static or dynamic chunk is a key list, never a range.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "7ffbdafc1d6d2e59e205b7c98a102ff6329b874f",
+        "evidence": "Every current_binding step (the installed engine_backfill lanes (SQLite and PostgreSQL 16.4) and the memory, SQLite and PostgreSQL conformance) passed at 7ffbdafc1d in the PT-09 worker run (evidence/development/r32-pt09-backfills); a worker run, not a maintained gate.",
+        "unmet": [
+          "(c) current command is not present at any gate-passed commit",
+          "(b) binding step \"CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance\" is a source/native step, not the installed product",
+          "(b) binding step \"CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance\" is a source/native step, not the installed product",
+          "(b) binding step \"RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored\" is a source/native step, not the installed product"
+        ]
+      }
+    },
+    {
+      "acceptance_id": "R32-PT09-4",
+      "family": "PROJECT",
+      "source_case_id": "PT09-4",
+      "title": "Partition campaign refusals",
+      "expected_result": "Two domains without DOMAIN=, an unknown domain, --chunk 0, --reprocess failed for partitions, --reprocess stale without partitions and an --asset not recorded on the domain are BACKFILL_INVALID; a key outside the domain is PARTITION_KEY_INVALID",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PT09-4 partition campaign refusals"
+      },
+      "task_ids": [
+        "R32-M4-01"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Conformance a_partition_backfill_refuses_what_its_membership_cannot_run on the memory, SQLite and PostgreSQL stores; the installed engine_backfill journey checks --reprocess failed for partitions on SQLite and PostgreSQL.",
+        "limitations": "The CLI's own usage refusals are not part of this case.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "7ffbdafc1d6d2e59e205b7c98a102ff6329b874f",
+        "evidence": "Every current_binding step (the installed engine_backfill lanes (SQLite and PostgreSQL 16.4) and the memory, SQLite and PostgreSQL conformance) passed at 7ffbdafc1d in the PT-09 worker run (evidence/development/r32-pt09-backfills); a worker run, not a maintained gate.",
+        "unmet": [
+          "(c) current command is not present at any gate-passed commit",
+          "(b) binding step \"CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance\" is a source/native step, not the installed product",
+          "(b) binding step \"CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance\" is a source/native step, not the installed product",
+          "(b) binding step \"RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored\" is a source/native step, not the installed product"
+        ]
+      }
+    },
+    {
+      "acceptance_id": "R32-PT09-5",
+      "family": "PROJECT",
+      "source_case_id": "PT09-5",
+      "title": "Partition necessity of automatic backfill",
+      "expected_result": "For a flow whose outputs use one partition domain, its backfill: policy starts one partition campaign (reprocess: missing) over the missing partitions inside the lookback, never a partition a scheduled run failed to write, and stops before a partition in progress; a later evaluation goes on after it (AU-12)",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PT09-5 partition necessity of automatic backfill"
+      },
+      "task_ids": [
+        "R32-M4-01"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Conformance a_policy_of_a_partitioned_flow_fills_missing_partitions_once_and_never_a_failed_one on the memory, SQLite and PostgreSQL stores: day 0 recorded, day 1 failed by its schedule run, day 3 in progress; the policy starts a campaign of day 2, later one of day 4, and day 1 stays missing.",
+        "limitations": "Engine conformance only; the installed engine_backfill_policy journey is not extended. A multi domain or several domains fail the evaluation.",
+        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "7ffbdafc1d6d2e59e205b7c98a102ff6329b874f",
+        "evidence": "Every current_binding step (the memory, SQLite and PostgreSQL conformance) passed at 7ffbdafc1d in the PT-09 worker run (evidence/development/r32-pt09-backfills); a worker run, not a maintained gate.",
+        "unmet": [
+          "(c) current command is not present at any gate-passed commit",
+          "(b) binding step \"CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance\" is a source/native step, not the installed product",
+          "(b) binding step \"CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance\" is a source/native step, not the installed product",
+          "(b) binding step \"RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored\" is a source/native step, not the installed product"
+        ]
+      }
+    },
+    {
       "acceptance_id": "R32-AU05-1",
       "family": "PROJECT",
       "source_case_id": "AU05-1",
