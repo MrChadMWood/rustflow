@@ -26,54 +26,361 @@
 //!   whole-asset materialization and `checked` while that
 //!   materialization's own commit passed every `error`-severity check. A
 //!   verdict of an earlier version never answers for a newer one (S08).
+//! - **previous** (an ordered task's order, [`OrderSpec`] in
+//!   [`crate::PlanSpec::order`]): the previous unit of the task's stream.
+//!   Submission resolves the unit the invocation occupies ([`resolve`],
+//!   or [`inherit`] in a linked run) and stores it in `invocation.gate`
+//!   with the predecessor's position; it writes the `order_member` row and
+//!   the absent `order_unit` row. The leaf's [`standing`] is, in this
+//!   order: no stream start, wait (`no_start_boundary`); a predecessor
+//!   before the start, or none, admit (`start_boundary`); unit facts that
+//!   satisfy the requirement, admit, even while someone re-runs the unit;
+//!   an occupant not terminal, wait (`pending`, `held`); no occupant at
+//!   all, wait whatever `otherwise` says (`missing`); every occupant
+//!   terminal without the facts, false.
+//! - An accepted success writes its facts on every unit its invocation
+//!   occupies ([`accept`]): from a completion and from a reconciling
+//!   resolution alike, in the same transaction. The latest acceptance by
+//!   `(accepted_at_ms, commit)` owns the facts; marks are kept. The ready
+//!   occupants of later positions are woken (a hint: the park recheck is
+//!   the guarantee).
 
-use crate::evidence::{self, Checks, Fact, Gate, GateSubjects, Node, Standing, Subject};
+use crate::evidence::{
+    self, Checks, Fact, Gate, GateSubjects, Leaf, Node, Requirement, Response, Standing, Subject,
+};
 use crate::plan::{Diagnostic, PlanSpec, TaskSpec};
+use flow_core::tick;
 use flow_model::native_task::OutcomeStatus;
 use flow_store_api::orders::{
     AssetLeaf, AssetStanding, GateQuery, MAX_GATE_DECISION, OrderDecisionKind, OrderDecisionRow,
-    OrderMutation,
+    OrderFact, OrderMemberRow, OrderMutation, OrderStreamRow, OrderUnitRow, StreamLeaf,
+    StreamStanding, UnitLookup,
 };
 use flow_store_api::{
-    CheckResultRow, ClaimContext, InvocationState, MaterializationRow, Mutation, StoreError,
+    CheckResultRow, ClaimContext, InvocationRow, InvocationState, MaterializationRow, Mutation,
+    StoreError, Tx,
 };
 use serde_json::{Value as Json, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A gate naming a task that is not in the plan, or one that is not a
 /// predecessor of the gated task.
 pub const GATE_UNKNOWN_TASK: &str = "GATE_UNKNOWN_TASK";
+
+/// A malformed or unavailable order declaration.
+pub const ORDER_INVALID: &str = "ORDER_INVALID";
+/// An ordered task whose run carries no position: an interval-ordered task
+/// of a run without a tick context, or an explicitly positioned one
+/// without a context key.
+pub const ORDER_POSITION_MISSING: &str = "ORDER_POSITION_MISSING";
+/// An ordered task without a named stream in a run of no registered flow,
+/// so `task:FLOW.TASK` names nothing.
+pub const ORDER_STREAM_REQUIRED: &str = "ORDER_STREAM_REQUIRED";
+/// Project plan warning: an ordered task declares (or derives) a start
+/// that its stored stream does not have.
+pub const ORDER_START_DIFFERS: &str = "ORDER_START_DIFFERS";
+/// Ready occupants of later positions one accepted unit wakes.
+pub const WAKE_LIMIT: u32 = 64;
+/// Longest stream name and position.
+const MAX_NAME: usize = 128;
 
 /// `failure` of a task a gate settled `skipped`.
 pub const FAILURE_GATE_UNSATISFIED: &str = "gate_unsatisfied";
 /// `failure` of a task a gate settled `upstream_failed`.
 pub const FAILURE_GATE_FAILED: &str = "gate_failed";
 
+/// What a position is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The run's tick: `run.context.scheduled_at` as `YYYYMMDDTHHMMSSZ`,
+    /// the previous position `run.context.interval.start`.
+    Interval,
+    /// The run context's `key` as written (a backfill member's key). It has
+    /// no calendar, so only `after: recorded` orders by it.
+    Explicit,
+}
+
+/// Which earlier unit is the predecessor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relation {
+    /// Dense: exactly the previous position, requested or not.
+    Previous,
+    /// Sparse: the nearest earlier unit work was submitted for.
+    Recorded,
+}
+
+impl Relation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Previous => "previous",
+            Self::Recorded => "recorded",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "previous" => Some(Self::Previous),
+            "recorded" => Some(Self::Recorded),
+            _ => None,
+        }
+    }
+}
+
+/// An ordered task as a plan declares it ([`crate::PlanSpec::order`], the
+/// wire's resolved `order`): every field filled, `stream` absent for the
+/// derived `task:FLOW.TASK`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderSpec {
+    pub source: Source,
+    pub relation: Relation,
+    pub requires: Requirement,
+    pub otherwise: Response,
+    pub stream: Option<String>,
+    /// The declared start position, which a stream created for this task
+    /// starts at.
+    pub start: Option<String>,
+}
+
+fn valid_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && text.len() <= MAX_NAME
+        && chars.all(|c| c.is_ascii_alphanumeric() || "_.:/=-".contains(c))
+}
+
+fn valid_position(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MAX_NAME && !text.chars().any(char::is_control)
+}
+
+impl OrderSpec {
+    /// Parse a declared order. Missing fields take their defaults; the
+    /// grouped unit and partition dimensions are not available yet.
+    pub fn parse(value: &Json) -> Result<Self, String> {
+        let Some(object) = value.as_object() else {
+            return Err(format!("{value} is not an order mapping"));
+        };
+        let text = |key: &str, default: &'static str| -> Result<String, String> {
+            match object.get(key) {
+                None => Ok(default.to_owned()),
+                Some(value) => value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("order {key} is {value}, not a name")),
+            }
+        };
+        if let Some(key) = object.keys().find(|key| {
+            !matches!(
+                key.as_str(),
+                "by" | "after" | "requires" | "otherwise" | "stream" | "unit" | "start"
+            )
+        }) {
+            return Err(if key == "group" {
+                "group names partition dimensions, and ordering by a partition dimension \
+                 is not available yet"
+                    .to_owned()
+            } else {
+                format!("{key} is not an order field")
+            });
+        }
+        let source = match text("by", "interval")?.as_str() {
+            "interval" => Source::Interval,
+            "explicit" => Source::Explicit,
+            other => {
+                return Err(format!(
+                    "by {other}: a position is the run's interval (or its explicit key); \
+                     ordering by a partition dimension is not available yet"
+                ));
+            }
+        };
+        let relation =
+            Relation::parse(&text("after", "previous")?).ok_or("after is previous or recorded")?;
+        if source == Source::Explicit && relation == Relation::Previous {
+            return Err(
+                "an explicit position has no previous position: use after: recorded".into(),
+            );
+        }
+        let requires = match object.get("requires") {
+            None => Requirement::Fact(Fact::Succeeded),
+            Some(value) => Requirement::parse(value)?,
+        };
+        let otherwise = Response::parse(&text("otherwise", "wait")?)
+            .ok_or("otherwise is wait, skip or fail")?;
+        if text("unit", "strict")? != "strict" {
+            return Err(
+                "unit group (one run covering several positions) is not available yet; \
+                 each run's task occupies one position"
+                    .into(),
+            );
+        }
+        let stream = match object.get("stream") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .filter(|name| valid_name(name))
+                    .ok_or("stream is a name of at most 128 letters, digits and _ . : / = -")?
+                    .to_owned(),
+            ),
+        };
+        let start = match object.get("start") {
+            None | Some(Json::Null) => None,
+            Some(value) => {
+                let start = value
+                    .as_str()
+                    .filter(|start| valid_position(start))
+                    .ok_or_else(|| format!("start {value} is not a position"))?;
+                if source == Source::Interval && tick::parse_key(start).is_none() {
+                    return Err(format!(
+                        "start {start} is not an interval position YYYYMMDDTHHMMSSZ"
+                    ));
+                }
+                Some(start.to_owned())
+            }
+        };
+        Ok(Self {
+            source,
+            relation,
+            requires,
+            otherwise,
+            stream,
+            start,
+        })
+    }
+
+    /// The task's stream: the declared one, else `task:FLOW.TASK` of the
+    /// run's registered flow.
+    pub fn stream_of(&self, flow: Option<&str>, task: &str) -> Option<String> {
+        self.stream
+            .clone()
+            .or_else(|| flow.map(|flow| format!("task:{flow}.{task}")))
+    }
+}
+
+/// The unit an invocation occupies, resolved once at submission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unit {
+    pub stream: String,
+    pub position: String,
+    /// Display label of a new unit row.
+    pub label: String,
+    /// The dense predecessor's position: `run.context.interval.start` of an
+    /// interval position; `None` at a schedule's first tick and for an
+    /// explicit position.
+    pub previous: Option<String>,
+}
+
+/// An ordered task's stored order: its unit, its predecessor and what the
+/// predecessor's facts must show. Part of `invocation.gate`, fixed at
+/// submission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderGate {
+    pub stream: String,
+    pub position: String,
+    pub previous: Option<String>,
+    pub relation: Relation,
+    pub requires: Requirement,
+    pub otherwise: Response,
+}
+
+impl OrderGate {
+    pub fn of(spec: &OrderSpec, unit: &Unit) -> Self {
+        Self {
+            stream: unit.stream.clone(),
+            position: unit.position.clone(),
+            previous: unit.previous.clone(),
+            relation: spec.relation,
+            requires: spec.requires.clone(),
+            otherwise: spec.otherwise,
+        }
+    }
+
+    fn canonical(&self) -> Json {
+        json!({
+            "stream": self.stream,
+            "position": self.position,
+            "previous": self.previous,
+            "after": self.relation.as_str(),
+            "is": self.requires.canonical(),
+            "otherwise": self.otherwise.as_str(),
+        })
+    }
+
+    fn parse(value: &Json) -> Option<Self> {
+        let object = value.as_object()?;
+        let known = ["stream", "position", "previous", "after", "is", "otherwise"];
+        if object.len() != known.len() || !known.iter().all(|key| object.contains_key(*key)) {
+            return None;
+        }
+        Some(Self {
+            stream: object["stream"].as_str()?.to_owned(),
+            position: object["position"].as_str()?.to_owned(),
+            previous: match &object["previous"] {
+                Json::Null => None,
+                value => Some(value.as_str()?.to_owned()),
+            },
+            relation: Relation::parse(object["after"].as_str()?)?,
+            requires: Requirement::parse(&object["is"]).ok()?,
+            otherwise: Response::parse(object["otherwise"].as_str()?)?,
+        })
+    }
+
+    /// The gate leaf of the order: the previous unit of the stream.
+    pub fn leaf(&self) -> Gate {
+        Gate::Leaf(Leaf {
+            subject: Subject::Previous(self.stream.clone()),
+            is: self.requires.clone(),
+            otherwise: self.otherwise,
+        })
+    }
+
+    /// Which unit [`flow_store_api::Tx::load_gate`] reads: the dense
+    /// predecessor (`""` when there is none: only the stream is read), or
+    /// the nearest earlier recorded unit.
+    pub fn lookup(&self) -> UnitLookup {
+        match self.relation {
+            Relation::Previous => UnitLookup::At(self.previous.clone().unwrap_or_default()),
+            Relation::Recorded => UnitLookup::Before(self.position.clone()),
+        }
+    }
+}
+
 /// The stored gate of one invocation (`invocation.gate`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GateSpec {
     /// The declared gate, if any.
     pub requires: Option<Gate>,
+    /// The ordered task's order, if it is ordered.
+    pub order: Option<OrderGate>,
 }
 
 impl GateSpec {
-    /// The gate `plan` declares for `task`. A declaration that does not
-    /// parse is the plan validation's to refuse.
+    /// The declared gate `plan` gives `task`, without its order. A
+    /// declaration that does not parse is the plan validation's to refuse.
     pub fn of(plan: &PlanSpec, task: &str) -> Self {
         Self {
             requires: plan
                 .requires
                 .get(task)
                 .and_then(|declared| Gate::parse(declared).ok()),
+            order: None,
         }
     }
 
-    /// The stored text: `{}` without a gate.
+    /// The stored text: `{}` without a gate or an order.
     pub fn text(&self) -> String {
-        match &self.requires {
-            None => "{}".to_owned(),
-            Some(gate) => crate::project::canonical(&json!({"requires": gate.canonical()})),
+        if self.requires.is_none() && self.order.is_none() {
+            return "{}".to_owned();
         }
+        let mut object = serde_json::Map::new();
+        if let Some(gate) = &self.requires {
+            object.insert("requires".into(), gate.canonical());
+        }
+        if let Some(order) = &self.order {
+            object.insert("order".into(), order.canonical());
+        }
+        crate::project::canonical(&Json::Object(object))
     }
 
     /// Parse a stored `invocation.gate`.
@@ -89,11 +396,250 @@ impl GateSpec {
                 "requires" => {
                     spec.requires = Some(Gate::parse(value).map_err(|_| unreadable())?);
                 }
+                "order" => spec.order = Some(OrderGate::parse(value).ok_or_else(unreadable)?),
                 _ => return Err(unreadable()),
             }
         }
         Ok(spec)
     }
+
+    /// What guard 9 evaluates: the order's leaf, the declared gate, or
+    /// both under `all` (order first).
+    pub fn gate(&self) -> Option<Gate> {
+        match (&self.order, &self.requires) {
+            (None, None) => None,
+            (Some(order), None) => Some(order.leaf()),
+            (None, Some(gate)) => Some(gate.clone()),
+            (Some(order), Some(gate)) => Some(Gate::All(vec![order.leaf(), gate.clone()])),
+        }
+    }
+}
+
+fn order_refused(code: &'static str, task: &str, message: impl Into<String>) -> Diagnostic {
+    Diagnostic {
+        code,
+        task: Some(task.to_owned()),
+        message: message.into(),
+    }
+}
+
+/// Why the order `declared` of `task` is not admissible.
+pub fn order_problem(task: &str, declared: &Json) -> Option<Diagnostic> {
+    OrderSpec::parse(declared)
+        .err()
+        .map(|message| order_refused(ORDER_INVALID, task, message))
+}
+
+fn context_field<'a>(context: &'a Json, path: &[&str]) -> Option<&'a str> {
+    path.iter()
+        .try_fold(context, |value, key| value.get(*key))?
+        .as_str()
+}
+
+/// The unit `task` of a run of `flow` with `context` occupies.
+pub fn resolve(
+    spec: &OrderSpec,
+    flow: Option<&str>,
+    task: &str,
+    context: Option<&str>,
+) -> Result<Unit, Diagnostic> {
+    let stream = spec.stream_of(flow, task).ok_or_else(|| {
+        order_refused(
+            ORDER_STREAM_REQUIRED,
+            task,
+            format!(
+                "{task} is ordered on the derived stream task:FLOW.{task}, and this run is \
+                 of no registered flow: name the stream (order stream), or run the flow \
+                 the project applied"
+            ),
+        )
+    })?;
+    let context: Json = context
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or(Json::Null);
+    let missing = |what: &str| {
+        order_refused(
+            ORDER_POSITION_MISSING,
+            task,
+            format!(
+                "{task} is ordered by {what}, and this run has none: submit it from a \
+                 schedule, or from a backfill over the schedule's ticks"
+            ),
+        )
+    };
+    match spec.source {
+        Source::Interval => {
+            let at = context_field(&context, &["scheduled_at"])
+                .and_then(|at| Some((at, tick::parse_rfc3339(at)?)))
+                .ok_or_else(|| missing("its run's tick (run context scheduled_at)"))?;
+            let previous = match context.get("interval").and_then(|i| i.get("start")) {
+                None | Some(Json::Null) => None,
+                Some(start) => Some(
+                    start
+                        .as_str()
+                        .and_then(tick::parse_rfc3339)
+                        .map(tick::key)
+                        .ok_or_else(|| {
+                            order_refused(
+                                ORDER_POSITION_MISSING,
+                                task,
+                                format!(
+                                    "{task} is ordered by its run's interval, and the run \
+                                     context's interval start {start} is not an instant"
+                                ),
+                            )
+                        })?,
+                ),
+            };
+            Ok(Unit {
+                stream,
+                position: tick::key(at.1),
+                label: at.0.to_owned(),
+                previous,
+            })
+        }
+        Source::Explicit => {
+            let key = context_field(&context, &["key"])
+                .filter(|key| valid_position(key))
+                .ok_or_else(|| missing("an explicit position (run context key)"))?;
+            Ok(Unit {
+                stream,
+                position: key.to_owned(),
+                label: key.to_owned(),
+                previous: None,
+            })
+        }
+    }
+}
+
+/// The unit a linked run's task inherits from its parent's same task,
+/// whose stored gate is `parent`: the parent's own unit, so a repair
+/// occupies the position it repairs. `None` when the parent's task was not
+/// ordered or the declaration names another stream.
+pub fn inherit(spec: &OrderSpec, parent: &str) -> Option<Unit> {
+    let order = GateSpec::parse(parent).ok()?.order?;
+    if spec
+        .stream
+        .as_ref()
+        .is_some_and(|stream| *stream != order.stream)
+    {
+        return None;
+    }
+    Some(Unit {
+        label: order.position.clone(),
+        stream: order.stream,
+        position: order.position,
+        previous: order.previous,
+    })
+}
+
+/// The units of every ordered task of `plan` for one run: inherited from
+/// `parents` (the parent's stored gate per task, for a linked run), else
+/// resolved from the run's flow and context.
+pub fn units(
+    plan: &PlanSpec,
+    flow: Option<&str>,
+    context: Option<&str>,
+    parents: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, (OrderSpec, Unit)>, Vec<Diagnostic>> {
+    let mut out = BTreeMap::new();
+    let mut refused = Vec::new();
+    for (task, declared) in &plan.order {
+        let Ok(spec) = OrderSpec::parse(declared) else {
+            continue;
+        };
+        let inherited = parents.get(task).and_then(|parent| inherit(&spec, parent));
+        match inherited.map_or_else(|| resolve(&spec, flow, task, context), Ok) {
+            Ok(unit) => {
+                out.insert(task.clone(), (spec, unit));
+            }
+            Err(diagnostic) => refused.push(diagnostic),
+        }
+    }
+    if refused.is_empty() {
+        Ok(out)
+    } else {
+        Err(refused)
+    }
+}
+
+/// The ordering rows of one submitted page: each ordered task's
+/// `order_member` row, then the absent `order_unit` rows ascending (lock
+/// 9), then the absent streams a declared start names.
+pub fn submission(
+    run: &str,
+    tasks: impl IntoIterator<Item = (String, OrderSpec, Unit)>,
+    now_ms: i64,
+) -> Vec<Mutation> {
+    let mut members = Vec::new();
+    let mut units = BTreeMap::new();
+    let mut streams = BTreeMap::new();
+    for (task, spec, unit) in tasks {
+        members.push(Mutation::Orders(OrderMutation::InsertOrderMember(
+            OrderMemberRow {
+                run: run.to_owned(),
+                task,
+                stream: unit.stream.clone(),
+                position: unit.position.clone(),
+            },
+        )));
+        if let Some(start) = spec.start {
+            streams.entry(unit.stream.clone()).or_insert(start);
+        }
+        units
+            .entry((unit.stream, unit.position))
+            .or_insert(unit.label);
+    }
+    let units = units.into_iter().map(|((stream, position), label)| {
+        Mutation::Orders(OrderMutation::PutOrderUnit {
+            expect_revision: None,
+            row: OrderUnitRow {
+                stream,
+                position,
+                label,
+                revision: 1,
+                facts: Vec::new(),
+                grouped: false,
+                commit: None,
+                run: None,
+                task: None,
+                accepted_at_ms: None,
+                changed_at_ms: now_ms,
+            },
+        })
+    });
+    let streams = streams
+        .into_iter()
+        .map(|(stream, start)| new_stream(stream, Some(start), now_ms));
+    members.into_iter().chain(units).chain(streams).collect()
+}
+
+/// Insert `stream` with `start` if it is absent; a stored stream keeps its
+/// start (operator state).
+pub fn new_stream(stream: String, start: Option<String>, now_ms: i64) -> Mutation {
+    Mutation::Orders(OrderMutation::PutOrderStream {
+        expect_revision: None,
+        row: OrderStreamRow {
+            stream,
+            start,
+            revision: 1,
+            created_at_ms: now_ms,
+            changed_at_ms: now_ms,
+        },
+    })
+}
+
+/// The interval position of an instant in milliseconds.
+pub fn position_at(at_ms: i64) -> String {
+    tick::key(at_ms.div_euclid(1000))
+}
+
+fn to_fact(fact: OrderFact) -> Option<Fact> {
+    Fact::parse(fact.as_str())
+}
+
+fn of_fact(fact: Fact) -> Option<OrderFact> {
+    OrderFact::parse(fact.as_str())
 }
 
 /// Why the gate `declared` of `task` is not admissible in `plan`.
@@ -133,28 +679,38 @@ pub fn problem(plan: &PlanSpec, task: &TaskSpec, declared: &Json) -> Option<Diag
     None
 }
 
-/// The stored gate of the claim's invocation; `None` without one.
-pub fn stored(ctx: &ClaimContext) -> Result<Option<Gate>, StoreError> {
+/// The stored gate of the claim's invocation; `None` without a gate or an
+/// order.
+pub fn stored(ctx: &ClaimContext) -> Result<Option<GateSpec>, StoreError> {
     if ctx.invocation.gate == "{}" {
         return Ok(None);
     }
-    Ok(GateSpec::parse(&ctx.invocation.gate)?.requires)
+    Ok(Some(GateSpec::parse(&ctx.invocation.gate)?))
 }
 
-/// What [`flow_store_api::Tx::load_gate`] is asked for `gate`: one
-/// whole-asset leaf per asset subject, in subject order.
-pub fn query(gate: &Gate) -> GateQuery {
+/// What [`flow_store_api::Tx::load_gate`] is asked for `spec`: the order's
+/// stream leaf, then one whole-asset leaf per asset subject, in subject
+/// order.
+pub fn query(spec: &GateSpec) -> GateQuery {
     GateQuery {
-        streams: Vec::new(),
-        assets: gate
-            .subjects()
-            .into_iter()
+        streams: spec
+            .order
+            .iter()
+            .map(|order| StreamLeaf {
+                stream: order.stream.clone(),
+                unit: order.lookup(),
+            })
+            .collect(),
+        assets: spec
+            .requires
+            .iter()
+            .flat_map(Gate::subjects)
             .filter_map(|subject| match subject {
                 Subject::Asset(asset) => Some(AssetLeaf {
                     asset,
                     partition: None,
                 }),
-                Subject::Task(_) => None,
+                Subject::Task(_) | Subject::Previous(_) => None,
             })
             .collect(),
     }
@@ -162,9 +718,9 @@ pub fn query(gate: &Gate) -> GateQuery {
 
 /// The accepted commits of the gate's task subjects whose records
 /// ([`flow_store_api::Tx::load_asset_records`]) the claim reads.
-pub fn commits(gate: &Gate, ctx: &ClaimContext) -> Vec<String> {
+pub fn commits(spec: &GateSpec, ctx: &ClaimContext) -> Vec<String> {
     let mut out = BTreeSet::new();
-    for subject in gate.subjects() {
+    for subject in spec.requires.iter().flat_map(Gate::subjects) {
         if let Subject::Task(name) = subject
             && let Some(accepted) = predecessor(ctx, &name).and_then(|p| p.acceptance.as_ref())
         {
@@ -268,14 +824,74 @@ fn asset_standing(read: &AssetStanding) -> Standing {
     standing
 }
 
-/// The standing of every subject of `gate` at the claim's cut.
-pub fn subjects(gate: &Gate, ctx: &ClaimContext) -> GateSubjects {
+/// The standing of the previous unit of `order`'s stream at the cut
+/// `read` (what [`flow_store_api::Tx::load_gate`] answered for its leaf).
+pub fn standing(order: &OrderGate, read: &StreamStanding) -> Standing {
+    let mut standing = Standing::default();
+    let evidence = &mut standing.evidence;
+    evidence.insert("stream".into(), json!(order.stream));
+    evidence.insert("position".into(), json!(order.position));
+    let Some(start) = read.stream.as_ref().and_then(|row| row.start.clone()) else {
+        standing.pending = true;
+        standing.reason = Some("no_start_boundary");
+        return standing;
+    };
+    evidence.insert("start".into(), json!(start));
+    let predecessor = match order.relation {
+        Relation::Previous => order.previous.clone(),
+        Relation::Recorded => read.unit.as_ref().map(|unit| unit.position.clone()),
+    };
+    evidence.insert("predecessor".into(), json!(predecessor));
+    let Some(predecessor) = predecessor.filter(|position| *position >= start) else {
+        standing.boundary = true;
+        return standing;
+    };
+    if let Some(unit) = read
+        .unit
+        .as_ref()
+        .filter(|unit| unit.position == predecessor)
+    {
+        standing.facts = unit.facts.iter().copied().filter_map(to_fact).collect();
+        evidence.insert("revision".into(), json!(unit.revision));
+        if let Some(commit) = &unit.commit {
+            evidence.insert("commit".into(), json!(commit));
+            evidence.insert("run".into(), json!(unit.run));
+        }
+    }
+    // True wins over live: satisfying facts stand while a unit re-runs.
+    if order.requires.satisfied(&standing.facts) {
+        return standing;
+    }
+    if read.occupancy.iter().any(|(state, _)| !state.is_terminal()) {
+        standing.pending = true;
+        standing.held = read
+            .occupancy
+            .iter()
+            .any(|(state, _)| *state == InvocationState::Held);
+    } else if read.occupancy.is_empty() {
+        // Nobody requested it (or retention removed every occupant): a
+        // position never attempted has not failed, so it always waits.
+        standing.pending = true;
+        standing.reason = Some("missing");
+    }
+    standing
+}
+
+/// The standing of every subject of `spec`'s gate at the claim's cut.
+pub fn subjects(spec: &GateSpec, ctx: &ClaimContext) -> GateSubjects {
     let mut out = GateSubjects::default();
+    if let (Some(order), Some(read)) = (&spec.order, ctx.gate.context.streams.first()) {
+        out.standings.insert(
+            Subject::Previous(order.stream.clone()),
+            standing(order, read),
+        );
+    }
     let mut assets = ctx.gate.context.assets.iter();
-    for subject in gate.subjects() {
+    for subject in spec.requires.iter().flat_map(Gate::subjects) {
         let standing = match &subject {
             Subject::Task(task) => task_standing(ctx, task),
             Subject::Asset(_) => assets.next().map(asset_standing),
+            Subject::Previous(_) => None,
         };
         if let Some(standing) = standing {
             out.standings.insert(subject, standing);
@@ -285,13 +901,117 @@ pub fn subjects(gate: &Gate, ctx: &ClaimContext) -> GateSubjects {
 }
 
 /// The stored gate and its evaluation at the claim's cut; `None` without
-/// a gate.
+/// a gate or an order.
 pub fn evaluate(ctx: &ClaimContext) -> Result<Option<(Gate, Node)>, StoreError> {
-    let Some(gate) = stored(ctx)? else {
+    let Some(spec) = stored(ctx)? else {
         return Ok(None);
     };
-    let node = evidence::evaluate_gate(&gate, &subjects(&gate, ctx));
+    let Some(gate) = spec.gate() else {
+        return Ok(None);
+    };
+    let node = evidence::evaluate_gate(&gate, &subjects(&spec, ctx));
     Ok(Some((gate, node)))
+}
+
+/// The unit writes of every accepted success in `mutations` (a completion,
+/// or a resolution that reconciles one): on each unit the invocation
+/// occupies, the facts of that acceptance when it is newer by
+/// `(accepted_at_ms, commit)` than the one that owns them, keeping marks;
+/// then a wake of the ready occupants of later positions. The units are
+/// locked ascending (lock 9), after every lock the caller already holds.
+/// `known` is the invocation row the caller loaded: its stored gate says
+/// whether it is ordered, so an unordered completion reads nothing more.
+pub fn accept<T: Tx + ?Sized>(
+    tx: &mut T,
+    mutations: &[Mutation],
+    known: Option<&InvocationRow>,
+    now_ms: i64,
+) -> Result<Vec<Mutation>, StoreError> {
+    let mut writes: BTreeMap<(String, String), (BTreeSet<Fact>, &flow_store_api::AcceptanceRow)> =
+        BTreeMap::new();
+    for mutation in mutations {
+        let Mutation::InsertAcceptance(accepted) = mutation else {
+            continue;
+        };
+        if accepted.status != OutcomeStatus::Succeeded {
+            continue;
+        }
+        let id = &accepted.invocation;
+        if let Some(row) = known.filter(|row| row.id == *id)
+            && GateSpec::parse(&row.gate)?.order.is_none()
+        {
+            continue;
+        }
+        let members = tx.load_order_members(&id.run, Some(&id.task))?;
+        if members.is_empty() {
+            continue;
+        }
+        let own: Vec<&MaterializationRow> = mutations
+            .iter()
+            .filter_map(|mutation| match mutation {
+                Mutation::InsertMaterialization(row) if row.commit == accepted.commit => Some(row),
+                _ => None,
+            })
+            .collect();
+        let checks: Vec<CheckResultRow> = mutations
+            .iter()
+            .filter_map(|mutation| match mutation {
+                Mutation::InsertCheckResult(row) if row.commit == accepted.commit => {
+                    Some(row.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let mut facts = BTreeSet::from([Fact::Succeeded]);
+        judge_checks(&own, &checks, &mut facts, &mut serde_json::Map::new());
+        for member in members {
+            writes.insert((member.stream, member.position), (facts.clone(), accepted));
+        }
+    }
+    let mut out = Vec::new();
+    let mut wakes = BTreeMap::new();
+    for ((stream, position), (facts, accepted)) in writes {
+        let unit = tx.lock_order_unit(&stream, &position)?.ok_or_else(|| {
+            StoreError::Corrupt(format!(
+                "an occupied order unit {stream}/{position} has no row"
+            ))
+        })?;
+        let owned = unit.accepted_at_ms.zip(unit.commit.as_ref());
+        if owned.is_some_and(|owned| owned >= (accepted.accepted_at_ms, &accepted.commit)) {
+            continue;
+        }
+        let mut kept: BTreeSet<OrderFact> = facts.into_iter().filter_map(of_fact).collect();
+        kept.extend(
+            unit.facts
+                .iter()
+                .copied()
+                .filter(|fact| to_fact(*fact).is_some_and(Fact::is_mark)),
+        );
+        out.push(Mutation::Orders(OrderMutation::PutOrderUnit {
+            expect_revision: Some(unit.revision),
+            row: OrderUnitRow {
+                revision: unit.revision + 1,
+                facts: kept.into_iter().collect(),
+                grouped: false,
+                commit: Some(accepted.commit.clone()),
+                run: Some(accepted.invocation.run.clone()),
+                task: Some(accepted.invocation.task.clone()),
+                accepted_at_ms: Some(accepted.accepted_at_ms),
+                changed_at_ms: now_ms,
+                ..unit
+            },
+        }));
+        wakes.entry(stream).or_insert(position);
+    }
+    out.extend(wakes.into_iter().map(|(stream, after)| {
+        Mutation::Orders(OrderMutation::WakeGated {
+            stream,
+            after,
+            limit: WAKE_LIMIT,
+            now_ms,
+        })
+    }));
+    Ok(out)
 }
 
 /// The retained text of an evaluated tree, at most [`MAX_GATE_DECISION`]
@@ -418,6 +1138,7 @@ mod tests {
                 assets: "{}".into(),
                 gate: GateSpec {
                     requires: Some(gate.clone()),
+                    order: None,
                 }
                 .text(),
             },
@@ -443,7 +1164,8 @@ mod tests {
             run_limit: None,
             gate: Default::default(),
         };
-        for commit in commits(gate, &ctx) {
+        let spec = GateSpec::parse(&ctx.invocation.gate).unwrap();
+        for commit in commits(&spec, &ctx) {
             let records = if materialized {
                 vec![MaterializationRow {
                     commit: commit.clone(),
@@ -558,6 +1280,7 @@ mod tests {
         assert_eq!(GateSpec::default().text(), "{}");
         let spec = GateSpec {
             requires: Some(gate(json!({"task": "extract", "is": "materialized"}))),
+            order: None,
         };
         let text = spec.text();
         assert_eq!(
@@ -601,5 +1324,151 @@ mod tests {
         assert_eq!(kept["value"], "false");
         assert_eq!(kept["decisive"]["asset"], "a03");
         assert_eq!(kept["decisive"]["lacking"], "checked");
+    }
+
+    #[test]
+    fn an_order_resolves_its_unit_and_round_trips_in_the_stored_gate() {
+        let spec = OrderSpec::parse(&json!({"after": "previous"})).unwrap();
+        assert_eq!(
+            (
+                spec.source,
+                spec.relation,
+                spec.otherwise,
+                spec.stream.as_deref()
+            ),
+            (Source::Interval, Relation::Previous, Response::Wait, None)
+        );
+        assert_eq!(spec.requires, Requirement::Fact(Fact::Succeeded));
+        let context = json!({"key": "x", "scheduled_at": "2026-01-02T00:00:00Z",
+            "interval": {"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"}})
+        .to_string();
+        let unit = resolve(&spec, Some("etl"), "load", Some(&context)).unwrap();
+        assert_eq!(
+            unit,
+            Unit {
+                stream: "task:etl.load".into(),
+                position: "20260102T000000Z".into(),
+                label: "2026-01-02T00:00:00Z".into(),
+                previous: Some("20260101T000000Z".into()),
+            }
+        );
+        let stored = GateSpec {
+            requires: None,
+            order: Some(OrderGate::of(&spec, &unit)),
+        };
+        let text = stored.text();
+        assert_eq!(GateSpec::parse(&text).unwrap(), stored);
+        // A linked run inherits the unit, not the run's own context.
+        assert_eq!(
+            inherit(&spec, &text),
+            Some(Unit {
+                label: unit.position.clone(),
+                ..unit.clone()
+            })
+        );
+        let elsewhere = OrderSpec {
+            stream: Some("other".into()),
+            ..spec.clone()
+        };
+        assert_eq!(inherit(&elsewhere, &text), None);
+        assert_eq!(inherit(&spec, "{}"), None);
+        // The first tick has no previous position.
+        let first = json!({"scheduled_at": "2026-01-01T00:00:00Z", "interval": {"start": null}})
+            .to_string();
+        assert_eq!(
+            resolve(&spec, Some("etl"), "load", Some(&first))
+                .unwrap()
+                .previous,
+            None
+        );
+        assert_eq!(
+            resolve(&spec, None, "load", Some(&context))
+                .unwrap_err()
+                .code,
+            ORDER_STREAM_REQUIRED
+        );
+        assert_eq!(
+            resolve(&spec, Some("etl"), "load", None).unwrap_err().code,
+            ORDER_POSITION_MISSING
+        );
+    }
+
+    #[test]
+    fn a_previous_unit_stands_by_start_facts_and_occupancy() {
+        let gate = OrderGate {
+            stream: "s".into(),
+            position: "20260103T000000Z".into(),
+            previous: Some("20260102T000000Z".into()),
+            relation: Relation::Previous,
+            requires: Requirement::Fact(Fact::Succeeded),
+            otherwise: Response::Skip,
+        };
+        let started = |start: &str| OrderStreamRow {
+            stream: "s".into(),
+            start: Some(start.into()),
+            revision: 1,
+            created_at_ms: 0,
+            changed_at_ms: 0,
+        };
+        let unit = |facts: Vec<OrderFact>| OrderUnitRow {
+            stream: "s".into(),
+            position: "20260102T000000Z".into(),
+            label: "l".into(),
+            revision: 2,
+            facts,
+            grouped: false,
+            commit: Some("c".into()),
+            run: Some("r".into()),
+            task: Some("t".into()),
+            accepted_at_ms: Some(1),
+            changed_at_ms: 1,
+        };
+        let read = |stream, unit, occupancy| StreamStanding {
+            stream,
+            unit,
+            occupancy,
+        };
+        let none = standing(&gate, &read(None, None, Vec::new()));
+        assert_eq!(
+            (none.pending, none.reason),
+            (true, Some("no_start_boundary"))
+        );
+        let early = standing(
+            &gate,
+            &read(Some(started("20260103T000000Z")), None, Vec::new()),
+        );
+        assert!(early.boundary);
+        let start = || Some(started("20260101T000000Z"));
+        let missing = standing(&gate, &read(start(), None, Vec::new()));
+        assert_eq!((missing.pending, missing.reason), (true, Some("missing")));
+        // True wins over live.
+        let live = vec![(InvocationState::Running, 1)];
+        let satisfied = standing(
+            &gate,
+            &read(
+                start(),
+                Some(unit(vec![OrderFact::Succeeded])),
+                live.clone(),
+            ),
+        );
+        assert!(!satisfied.pending && satisfied.facts.contains(&Fact::Succeeded));
+        let held = standing(
+            &gate,
+            &read(
+                start(),
+                Some(unit(Vec::new())),
+                vec![(InvocationState::Held, 1)],
+            ),
+        );
+        assert!(held.pending && held.held && held.reason.is_none());
+        let failed = standing(
+            &gate,
+            &read(
+                start(),
+                Some(unit(Vec::new())),
+                vec![(InvocationState::Failed, 1)],
+            ),
+        );
+        assert!(!failed.pending && !failed.boundary && failed.facts.is_empty());
     }
 }

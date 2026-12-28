@@ -193,6 +193,7 @@ fn plan(tasks: &[&str]) -> PlanSpec {
         assets: Default::default(),
         evaluator: None,
         requires: Default::default(),
+        order: Default::default(),
     }
 }
 

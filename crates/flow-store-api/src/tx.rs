@@ -1292,6 +1292,15 @@ pub trait Tx {
         limit: u32,
     ) -> StoreResult<Vec<crate::orders::OrderUnitRow>>;
 
+    /// One unit, row-locked (lock 9: PostgreSQL `FOR UPDATE`; SQLite's
+    /// writer lock) for a writer that replaces its facts expecting its
+    /// revision. Take several in ascending `(stream, position)`.
+    fn lock_order_unit(
+        &mut self,
+        stream: &str,
+        position: &str,
+    ) -> StoreResult<Option<crate::orders::OrderUnitRow>>;
+
     /// Every mark of `stream`, by `(at_ms, position, action, digest)`.
     fn load_order_marks(&mut self, stream: &str) -> StoreResult<Vec<crate::orders::OrderMarkRow>>;
 

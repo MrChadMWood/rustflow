@@ -172,9 +172,9 @@ producers:
 ```
 
 `rflow plan` and `rflow project show` print the resolved values (see
-[Ordered tasks and gates](../formats/project-file.md#ordered-tasks-and-gates));
-running a flow with either is refused with `ORDER_NOT_ADMITTED` until
-ordered admission is available.
+[Ordered tasks and gates](../formats/project-file.md#ordered-tasks-and-gates)).
+An ordered producer runs from a schedule or a backfill, each run after the
+previous position of its stream.
 
 ## Reference
 

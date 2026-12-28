@@ -243,6 +243,13 @@ pub struct PlanSpec {
     /// one, so a plan without gates keeps its revision.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub requires: BTreeMap<String, serde_json::Value>,
+    /// Ordered tasks: each task's order, the wire's resolved
+    /// `order` with every field filled ([`crate::order::OrderSpec`]); an
+    /// absent `stream` is `task:FLOW.TASK` of the run's registered flow.
+    /// Guard 9 admits the task only after the previous unit of its stream.
+    /// Absent when no task is ordered, so other plans keep their revision.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub order: BTreeMap<String, serde_json::Value>,
 }
 
 /// The kinds of evaluator plan. A sensor's body reads its cursor and
@@ -287,6 +294,7 @@ impl PlanSpec {
             assets: BTreeMap::new(),
             evaluator: None,
             requires: BTreeMap::new(),
+            order: BTreeMap::new(),
         }
     }
 
@@ -339,7 +347,8 @@ pub struct RunRequest {
     /// [`CONTEXT_BYTES`] ([`context_document`]), stored immutably as
     /// `run.context` and handed to every admission of the run. `None` for
     /// a run without one. The engine reads only its `exclude`
-    /// ([`RunRequest::excluded`]).
+    /// ([`RunRequest::excluded`]) and an ordered task's position
+    /// (`scheduled_at`, `interval.start` or `key`, [`crate::order::resolve`]).
     pub context: Option<String>,
 }
 
@@ -560,13 +569,14 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
                 .iter()
                 .any(|task| !task.after.is_empty() || !task.outputs.is_empty())
             || !plan.assets.is_empty()
-            || !plan.requires.is_empty())
+            || !plan.requires.is_empty()
+            || !plan.order.is_empty())
     {
         found.push(diagnostic(
             INVALID_EVALUATOR_PLAN,
             None,
             format!(
-                "a {} evaluator plan is one task without edges, outputs, assets or gates",
+                "a {} evaluator plan is one task without edges, outputs, assets, gates or order",
                 evaluator.as_str()
             ),
         ));
@@ -861,6 +871,17 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
                 "a gate is declared for a task that is not in this plan",
             )),
             Some(at) => crate::order::problem(plan, &plan.tasks[*at], declared),
+        };
+        found.extend(problem);
+    }
+    for (task, declared) in &plan.order {
+        let problem = match index.get(task.as_str()) {
+            None => Some(diagnostic(
+                crate::order::ORDER_INVALID,
+                Some(task),
+                "an order is declared for a task that is not in this plan",
+            )),
+            Some(_) => crate::order::order_problem(task, declared),
         };
         found.extend(problem);
     }

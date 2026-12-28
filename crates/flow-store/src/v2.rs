@@ -2176,6 +2176,14 @@ impl Tx for SqliteTx<'_> {
         flow_store_api::orders::units(&mut self.session(), stream, after, limit)
     }
 
+    fn lock_order_unit(
+        &mut self,
+        stream: &str,
+        position: &str,
+    ) -> StoreResult<Option<flow_store_api::orders::OrderUnitRow>> {
+        flow_store_api::orders::unit_locked(&mut self.session(), stream, position)
+    }
+
     fn load_order_marks(
         &mut self,
         stream: &str,

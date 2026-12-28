@@ -101,7 +101,12 @@ pub(super) fn repeat() -> Resolve {
 }
 
 /// Admit, lose the lease and recover to `held`. Returns the lost admission.
-fn lose<B: Backend>(h: &Harness<B>, e: &mut E<B>, worker: &str, id: &InvocationId) -> Admission {
+pub(super) fn lose<B: Backend>(
+    h: &Harness<B>,
+    e: &mut E<B>,
+    worker: &str,
+    id: &InvocationId,
+) -> Admission {
     let admission = admit(e, worker, id);
     h.controls.advance(i64::from(LEASE) + SLACK);
     assert_eq!(e.recover_expired(id).unwrap(), Recovery::Held);

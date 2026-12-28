@@ -737,7 +737,7 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
     // invalid configured limit (the configured-limit tests). It reads only
     // old-route frames, so the rows added with the stage 2 dispatcher and
     // the stage 3 code references are covered by `engine::tests` instead.
-    // Ordered tasks are covered by `order_and_gate_are_not_admitted_yet`.
+    // Ordered tasks are covered by `order_and_gate_are_admitted_only_on_the_engine`.
     assert_eq!(
         unexercised,
         [
@@ -1225,8 +1225,8 @@ const OLD_SITES: &[(&str, &[&str])] = &[
 ];
 
 /// Rows the stage 2 dispatcher and the stage 3 code references added; no
-/// old refusal site precedes them. `ORDER_NOT_ADMITTED` (ordered tasks) has
-/// none either.
+/// old refusal site precedes them. `ORDER_NOT_ADMITTED` (ordered tasks on an
+/// old route) has none either.
 const DISPATCHER_ROWS: &[&str] = &[
     "ORDER_NOT_ADMITTED",
     "ENGINE_RUN_REQUIRED",
@@ -1323,12 +1323,12 @@ fn structure_on_an_old_route_is_refused() {
 /// A task's `order` or `gate` is carried by the wire plan but admitted by no
 /// route until claim guard 9 evaluates it.
 #[test]
-fn order_and_gate_are_not_admitted_yet() {
-    let codes = |task: &str| -> Vec<&str> {
+fn order_and_gate_are_admitted_only_on_the_engine() {
+    let codes = |task: &str, engine: bool| -> Vec<&str> {
         let frame = format!(
             r#"{{"version":1,"source":"...","tasks":[{{"name":"a","inputs":{{}}}},{task}]}}"#
         );
-        Plan::check_request(frame.as_bytes(), &requests()[0], |_| None, |_| false)
+        Plan::check_request(frame.as_bytes(), &requests()[0], |_| None, |_| engine)
             .iter()
             .map(|diagnostic| diagnostic.code)
             .collect()
@@ -1337,9 +1337,11 @@ fn order_and_gate_are_not_admitted_yet() {
         "otherwise":"wait","requires":"succeeded","unit":"strict"}}"#;
     let gated = r#"{"name":"b","inputs":{},"after":["a"],
         "gate":{"task":"a","is":"checked","otherwise":"wait"}}"#;
-    assert_eq!(codes(ordered), ["ORDER_NOT_ADMITTED"]);
-    assert_eq!(codes(gated), ["ORDER_NOT_ADMITTED"]);
-    assert!(codes(r#"{"name":"b","inputs":{}}"#).is_empty());
+    assert_eq!(codes(ordered, false), ["ORDER_NOT_ADMITTED"]);
+    assert_eq!(codes(gated, false), ["ORDER_NOT_ADMITTED"]);
+    assert!(codes(ordered, true).is_empty());
+    assert!(codes(gated, true).is_empty());
+    assert!(codes(r#"{"name":"b","inputs":{}}"#, false).is_empty());
 }
 
 /// The SDK request corpus (`tools/tests/fixtures/plan_request_corpus.json`,

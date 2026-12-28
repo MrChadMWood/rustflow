@@ -531,6 +531,35 @@ impl<S: Store> Engine<S> {
                 return Err(retention::expired(name));
             }
         }
+        // The unit of each ordered task, resolved once: a linked run's task
+        // inherits its parent's unit; any other from the run's flow and
+        // context. Every page and every replay resolves the same units.
+        let units = if plan.order.is_empty() {
+            BTreeMap::new()
+        } else {
+            let mut parents = BTreeMap::new();
+            let mut parent_flow = None;
+            if let Some(rerun) = rerun {
+                let mut tx = self.store.begin(Intent::Read)?;
+                if let Some(summary) = tx.load_run_summary(&rerun.parent)? {
+                    parent_flow = summary.run.flow.clone();
+                    for task in plan.order.keys() {
+                        let id = InvocationId {
+                            run: rerun.parent.clone(),
+                            revision: summary.run.revision.clone(),
+                            task: task.clone(),
+                        };
+                        if let Some(row) = tx.load_settle_context(&id)?.invocation {
+                            parents.insert(task.clone(), row.gate);
+                        }
+                    }
+                }
+            }
+            // A linked run's derived stream is named by its parent's flow.
+            let named = flow.or(parent_flow.as_deref());
+            order::units(plan, named, request.context.as_deref(), &parents)
+                .map_err(Error::Invalid)?
+        };
         let mut wrote = false;
         loop {
             let mut tx = self.store.begin(Intent::Write)?;
@@ -689,7 +718,14 @@ impl<S: Store> Engine<S> {
                     placement: plan.placement_text(&task.task),
                     checkpoint: task.checkpoint.clone(),
                     assets: plan.assets_text(&task.task),
-                    gate: plan.gate_text(&task.task),
+                    gate: match units.get(&task.task) {
+                        None => plan.gate_text(&task.task),
+                        Some((spec, unit)) => order::GateSpec {
+                            order: Some(order::OrderGate::of(spec, unit)),
+                            ..order::GateSpec::of(plan, &task.task)
+                        }
+                        .text(),
+                    },
                 }));
                 mutations.extend(task.after.iter().map(|edge| {
                     Mutation::InsertEdge(EdgeRow {
@@ -716,6 +752,16 @@ impl<S: Store> Engine<S> {
                     }));
                 }
             }
+            // Lock 9 last: the page's members, its absent units, then the
+            // absent streams a declared start names.
+            mutations.extend(order::submission(
+                &name,
+                plan.tasks[start..end].iter().filter_map(|task| {
+                    let (spec, unit) = units.get(&task.task)?;
+                    Some((task.task.clone(), spec.clone(), unit.clone()))
+                }),
+                ctx.now_ms,
+            ));
             if end == plan.tasks.len() {
                 mutations.push(Mutation::SealRun { run: name.clone() });
             }
@@ -901,18 +947,19 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
-    /// Fill what guard 9 reads: for an invocation with a gate, the
-    /// standing of its asset subjects (one `load_gate` statement) and the
+    /// Fill what guard 9 reads: for an invocation with a gate or an order,
+    /// the standing of its previous unit and asset subjects (one
+    /// `load_gate` statement) and the
     /// records its task subjects' accepted commits wrote.
     fn load_gate(tx: &mut S::Tx<'_>, ctx: &mut ClaimContext) -> Result<()> {
-        let Some(gate) = order::stored(ctx)? else {
+        let Some(spec) = order::stored(ctx)? else {
             return Ok(());
         };
-        let query = order::query(&gate);
-        if !query.assets.is_empty() {
+        let query = order::query(&spec);
+        if !query.assets.is_empty() || !query.streams.is_empty() {
             ctx.gate.context = tx.load_gate(&query)?;
         }
-        for commit in order::commits(&gate, ctx) {
+        for commit in order::commits(&spec, ctx) {
             let records = tx.load_asset_records(&commit)?;
             ctx.gate.records.insert(commit, records);
         }
@@ -1004,6 +1051,11 @@ impl<S: Store> Engine<S> {
                     )?);
                     // AU-11 recovery evaluators: end
                 }
+                // Unit facts of each accepted success: the completion's, and
+                // a reconciliation an evaluator's action applied.
+                let facts =
+                    order::accept(&mut tx, &mutations, ctx.invocation.as_ref(), ctx.now_ms)?;
+                mutations.extend(facts);
                 tx.apply(mutations)?;
                 committed(tx)?;
                 Ok(receipt)
@@ -1345,7 +1397,16 @@ impl<S: Store> Engine<S> {
                 record,
                 replayed: true,
             }),
-            protect::ResolveDecision::Record(record, mutations) => {
+            protect::ResolveDecision::Record(record, mut mutations) => {
+                // A reconciled completion writes its unit facts as a
+                // completion does.
+                let facts = order::accept(
+                    &mut tx,
+                    &mutations,
+                    settle.invocation.as_ref(),
+                    settle.now_ms,
+                )?;
+                mutations.extend(facts);
                 tx.apply(mutations)?;
                 committed(tx)?;
                 Ok(Resolved {

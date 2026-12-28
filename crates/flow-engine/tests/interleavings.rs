@@ -1192,3 +1192,282 @@ mod gates {
         assert!(SKIPPED.load(Ordering::Relaxed) > 0);
     }
 }
+
+/// Guard 9 across runs: `load` of day 1 and day 2, each its own run, ordered
+/// on one stream that starts at day 1, with `otherwise: skip`. Two workers
+/// claim, complete with success or failure (without retry), let leases
+/// expire, and the controller propagates and moves the clock past the park
+/// recheck, in every order up to a fixed depth. After every step day 2 ran
+/// only after an accepted success of day 1, citing it in an `admitted`
+/// decision of that epoch; it was skipped only over a day 1 that failed for
+/// good, with no dispatch; and day 1's unit is owned by an accepted success
+/// exactly when one was accepted.
+mod ordered {
+    use flow_engine::*;
+    use flow_model::identity::blob_digest;
+    use flow_model::native_task::{InvocationId, LossPolicy, OutcomeStatus, Rejection};
+    use flow_store_api::memory::MemoryStore;
+    use flow_store_api::orders::{OrderDecisionKind, OrderFact};
+    use flow_store_api::*;
+    use serde_json::{Value as Json, json};
+    use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static ADMITTED: AtomicU64 = AtomicU64::new(0);
+    static SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+    const LEASE: u32 = 1_000;
+    const RECHECK: u32 = 500;
+    const OPS: usize = 8;
+    const DAY1: &str = "20260101T000000Z";
+
+    #[derive(Clone)]
+    struct World {
+        store: MemoryStore,
+        days: [Submitted; 2],
+        workers: [String; 2],
+        holding: [Option<Admission>; 2],
+        /// Accepted successes of day 1.
+        successes: BTreeSet<String>,
+        commits: u32,
+    }
+
+    fn limits() -> Limits {
+        Limits {
+            gate_recheck_ms: RECHECK,
+            ..Limits::default()
+        }
+    }
+
+    fn day(run: &str, at: &str, start: &str) -> RunRequest {
+        let context = json!({"kind": "schedule", "scheduled_at": at,
+            "interval": {"start": start, "end": at}});
+        RunRequest::with_context(Some(run.into()), context_document(&context).unwrap())
+    }
+
+    impl World {
+        fn new() -> Self {
+            let store = MemoryStore::initialize("deployment");
+            let mut engine = Engine::open_with(store.clone(), limits()).unwrap();
+            let load = TaskSpec {
+                task: "load".into(),
+                definition: blob_digest(b"load"),
+                inputs: blob_digest(b"inputs"),
+                outputs: Vec::new(),
+                loss_policy: LossPolicy::RetrySafe,
+                queue: "default".into(),
+                trigger_rule: TriggerRule::AllSuccess,
+                retry: None,
+                deadline_at_ms: None,
+                attempt_timeout_ms: None,
+                after: Vec::new(),
+                writes: Vec::new(),
+                once: false,
+                checkpoint: None,
+            };
+            let mut plan = PlanSpec::new(vec![load]);
+            plan.order.insert(
+                "load".into(),
+                json!({"by": "interval", "after": "previous", "requires": "succeeded",
+                    "otherwise": "skip", "unit": "strict", "stream": "daily", "start": DAY1}),
+            );
+            let days = [
+                day("day1", "2026-01-01T00:00:00Z", "2025-12-31T00:00:00Z"),
+                day("day2", "2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z"),
+            ]
+            .map(|request| engine.submit(&plan, &request).unwrap());
+            let workers = [
+                engine.register_worker("a", "host").unwrap(),
+                engine.register_worker("b", "host").unwrap(),
+            ];
+            Self {
+                store,
+                days,
+                workers,
+                holding: [None, None],
+                successes: BTreeSet::new(),
+                commits: 0,
+            }
+        }
+
+        fn fork(&self) -> Self {
+            Self {
+                store: self.store.fork(),
+                ..self.clone()
+            }
+        }
+
+        fn id(&self, day: usize) -> InvocationId {
+            InvocationId {
+                run: self.days[day].run.clone(),
+                revision: self.days[day].revision.clone(),
+                task: "load".into(),
+            }
+        }
+
+        fn row(&self, engine: &mut Engine<MemoryStore>, day: usize) -> InvocationRow {
+            engine
+                .explain(&self.id(day), "observer")
+                .unwrap()
+                .unwrap()
+                .invocation
+        }
+
+        fn decisions(&self) -> Vec<orders::OrderDecisionRow> {
+            let mut store = self.store.clone();
+            let mut tx = store.begin(Intent::Read).unwrap();
+            tx.load_order_decisions(&self.days[1].run, Some("load"))
+                .unwrap()
+        }
+
+        fn unit(&self) -> orders::OrderUnitRow {
+            let mut store = self.store.clone();
+            let mut tx = store.begin(Intent::Read).unwrap();
+            tx.load_order_units("daily", None, 4)
+                .unwrap()
+                .into_iter()
+                .find(|unit| unit.position == DAY1)
+                .expect("day 1's unit was written at submission")
+        }
+
+        fn claim(&mut self, engine: &mut Engine<MemoryStore>, worker: usize) {
+            let Some(admission) = engine
+                .claim(&self.workers[worker], &Selector::default(), LEASE)
+                .unwrap()
+            else {
+                return;
+            };
+            if admission.invocation.id.run == self.days[1].run {
+                let admitted: Vec<Json> = self
+                    .decisions()
+                    .iter()
+                    .filter(|row| {
+                        row.kind == OrderDecisionKind::Admitted
+                            && row.epoch == admission.fence.epoch
+                    })
+                    .map(|row| serde_json::from_str(&row.gates).unwrap())
+                    .collect();
+                assert_eq!(admitted.len(), 1, "an admission without its decision");
+                let commit = admitted[0]["commit"].as_str().unwrap_or_default();
+                assert!(
+                    self.successes.contains(commit),
+                    "day 2 ran without an accepted success of day 1"
+                );
+            }
+            self.holding[worker] = Some(admission);
+        }
+
+        fn complete(&mut self, engine: &mut Engine<MemoryStore>, worker: usize, ok: bool) {
+            let Some(admission) = self.holding[worker].clone() else {
+                return;
+            };
+            self.commits += 1;
+            let commit = format!("commit-{}", self.commits);
+            let envelope = Envelope {
+                fence: admission.fence.clone(),
+                commit: commit.clone(),
+                status: if ok {
+                    Status::Succeeded
+                } else {
+                    Status::Failed {
+                        class: "error".into(),
+                        body_started: BodyStarted::Yes,
+                    }
+                },
+                outputs: Vec::new(),
+                report: Vec::new(),
+                checks: Vec::new(),
+                evaluation: None,
+            };
+            match engine.complete(&envelope) {
+                Ok(receipt) => {
+                    if admission.invocation.id.run == self.days[0].run
+                        && receipt.completion.status == OutcomeStatus::Succeeded
+                    {
+                        self.successes.insert(commit);
+                    }
+                }
+                Err(Error::Rejected(Rejection::Stale)) => {}
+                Err(other) => panic!("unexpected completion result: {other}"),
+            }
+        }
+
+        fn step(&mut self, op: usize) {
+            let mut engine = Engine::open_with(self.store.clone(), limits()).unwrap();
+            match op {
+                0 | 1 => self.claim(&mut engine, op),
+                2 => self.complete(&mut engine, 0, true),
+                3 => self.complete(&mut engine, 1, true),
+                4 => self.complete(&mut engine, 0, false),
+                5 => {
+                    self.store.advance(i64::from(LEASE) + 1);
+                    for id in engine.expired(8).unwrap() {
+                        engine.recover_expired(&id).unwrap();
+                    }
+                }
+                6 => while engine.propagate(4).unwrap() {},
+                _ => self.store.advance(i64::from(RECHECK) + 1),
+            }
+            self.check(&mut engine);
+        }
+
+        fn check(&self, engine: &mut Engine<MemoryStore>) {
+            let (first, second) = (self.row(engine, 0), self.row(engine, 1));
+            let unit = self.unit();
+            match unit.commit.as_deref() {
+                Some(commit) => {
+                    assert!(
+                        self.successes.contains(commit),
+                        "facts of an unaccepted commit"
+                    );
+                    assert_eq!(unit.facts, [OrderFact::Succeeded]);
+                }
+                None => assert!(
+                    self.successes.is_empty(),
+                    "an accepted success lost its facts"
+                ),
+            }
+            let decisions = self.decisions();
+            if decisions
+                .iter()
+                .any(|row| row.kind == OrderDecisionKind::Skipped)
+            {
+                SKIPPED.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(second.state, InvocationState::Skipped);
+                assert_eq!(second.epoch, 0, "a gate skip after a dispatch");
+                assert_eq!(first.state, InvocationState::Failed);
+                assert!(self.successes.is_empty());
+            }
+            assert!(
+                decisions
+                    .iter()
+                    .all(|row| row.kind != OrderDecisionKind::Failed),
+                "no order of this world fails"
+            );
+            if second.epoch > 0 {
+                ADMITTED.fetch_add(1, Ordering::Relaxed);
+                assert!(!self.successes.is_empty());
+            }
+        }
+    }
+
+    fn explore(world: &World, depth: u32, visited: &mut u64) {
+        for op in 0..OPS {
+            let mut next = world.fork();
+            next.step(op);
+            *visited += 1;
+            if depth > 1 {
+                explore(&next, depth - 1, visited);
+            }
+        }
+    }
+
+    #[test]
+    fn every_short_interleaving_admits_or_skips_a_later_day_only_on_the_earlier_days_outcome() {
+        let mut visited = 0;
+        explore(&World::new(), 5, &mut visited);
+        assert_eq!(visited, 8 + 64 + 512 + 4096 + 32_768);
+        assert!(ADMITTED.load(Ordering::Relaxed) > 0);
+        assert!(SKIPPED.load(Ordering::Relaxed) > 0);
+    }
+}

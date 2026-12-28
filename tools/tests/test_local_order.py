@@ -5,8 +5,8 @@ the YAML ``order:``/``gate:`` of a producer and ``order:`` of an asset are
 read statically and lowered into the plan document; the project file shows
 each ordered task's values with their origins, may set ``requires``,
 ``otherwise`` and ``start``, and warns about the hazards of an ordered flow.
-Every execution request with ``order`` or ``gate`` is refused natively
-(``ORDER_NOT_ADMITTED``) until ordered admission exists. Cases that need the
+A gated run is admitted on the execution engine; an ordered run needs a
+named stream (or its applied flow's) and a tick. Cases that need the
 bundled parser use a built ``flow-local`` (``RUSTFLOW_LOCAL_ENGINE`` or the
 current debug build).
 """
@@ -17,7 +17,7 @@ import textwrap
 import unittest
 
 from rflow import _order, _project, local
-from local_plan_check import assert_refused, use_engine
+from local_plan_check import use_engine
 
 
 def _tasks(plan):
@@ -373,16 +373,30 @@ class Project(unittest.TestCase):
 
 
 class Execution(unittest.TestCase):
-    def test_runs_with_order_or_gate_are_refused_natively(self):
-        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for decorator in ("@task(order=True)", '@task(gate={"task": "a", "is": "checked"})'):
+    def setUp(self):
+        use_engine(self)
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def flow(self, decorator):
+        path = self.folder / "flow.py"
+        path.write_text("from rflow.local import task\n@task()\ndef a(): return 1\n"
+                        f"{decorator}\ndef b(): return 2\n", encoding="utf-8")
+        return path
+
+    def test_a_gated_run_is_admitted_on_the_execution_engine(self):
+        path = self.flow('@task(gate={"task": "a", "is": "succeeded"})')
+        submitted = local.submit(path, self.folder / "x.db", run_id="r1")
+        self.assertEqual((submitted["route"], submitted["counts"]),
+                         ("engine", {"ready": 1, "waiting": 1}))
+
+    def test_an_ordered_run_needs_a_named_stream_and_a_tick(self):
+        for decorator, code in (("@task(order=True)", "ORDER_STREAM_REQUIRED"),
+                                ('@task(order={"stream": "daily"})', "ORDER_POSITION_MISSING")):
             with self.subTest(decorator=decorator):
-                path = folder / "flow.py"
-                path.write_text("from rflow.local import task\n@task()\ndef a(): return 1\n"
-                                f"{decorator}\ndef b(): return 2\n", encoding="utf-8")
-                assert_refused(self, ["ORDER_NOT_ADMITTED"], local.run, path, folder / "x.db",
-                               artifact_root=folder / "cas")
-        self.assertFalse((folder / "x.db").exists())
+                with self.assertRaisesRegex(local.LocalCommandError, code):
+                    local.submit(self.flow(decorator), self.folder / "x.db", run_id="r1")
+        self.assertFalse((self.folder / "x.db").exists() and
+                         local.runs(self.folder / "x.db")["runs"])
 
 
 if __name__ == "__main__":
