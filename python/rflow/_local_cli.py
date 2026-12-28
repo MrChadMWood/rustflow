@@ -59,7 +59,7 @@ DELEGATED = (
     (("sensors",), "_local_deployment",
      "list, show, pause, resume, reset or dry-run the sensors a project applied"),
     (("partitions",), "_local_deployment",
-     "list or show partition domains, or add and retire dynamic keys"),
+     "list or show partition domains, add and retire dynamic keys, or show an asset's status"),
     (("streams",), "_local_deployment",
      "list or show ordered streams, or start a stream and pass a unit"),
     (("recovery",), "native",
@@ -953,6 +953,11 @@ def build_parser():
             run.add_argument(
                 "--partitions", metavar="[DOMAIN=]FIRST..LAST|all", action="append",
                 help="run the partitions from FIRST to LAST (inclusive), or all of them",
+            )
+            run.add_argument(
+                "--asset", dest="select_assets", metavar="KEY", action="append",
+                help="run only the tasks that materialize asset KEY and the tasks they need "
+                "(repeatable); the rest are skipped, and inputs are read from stored records",
             )
             run.add_argument(
                 "--dry-run", action="store_true",
@@ -2064,6 +2069,7 @@ def _main(argv, deployments):
                 new_run=getattr(options, "new_run", False),
                 partition=getattr(options, "partition", None) or (),
                 partitions=getattr(options, "partitions", None) or (),
+                select_assets=getattr(options, "select_assets", None) or (),
                 dry_run=getattr(options, "dry_run", False),
             )
         elif options.command == "resume-linked":

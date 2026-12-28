@@ -430,6 +430,7 @@ fn linked_digest<B: Backend>(h: &mut Harness<B>) {
         seeds: vec!["report".into()],
         downstream: false,
         upstream: false,
+        partitions: None,
     };
     let (child, decision) = e
         .rerun(&plan, &selecting("child", &["eu", "us"]), &rerun)

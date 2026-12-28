@@ -47,6 +47,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "materialized_and_checked_read_the_newest_materializations_own_commit",
             materialized_and_checked,
         ),
+        (
+            "an_accepted_empty_record_satisfies_no_materialization_predicate",
+            empty_record,
+        ),
     ]
 }
 
@@ -205,6 +209,29 @@ fn materialize_part<B2: Backend>(
         digest: blob_digest(b"1"),
         accepted_at_ms: at_ms,
         coverage: flow_store_api::partitions::Coverage::Value,
+        order_key: 0,
+    })])
+    .unwrap();
+    assert_eq!(tx.commit().unwrap(), CommitOutcome::Committed);
+}
+
+/// Accepted evidence, written by `run`, that the whole `asset` is empty.
+fn materialize_empty<B2: Backend>(h: &mut Harness<B2>, asset: &str, commit: &str, at_ms: i64) {
+    let mut store = h.connect();
+    let mut tx = store.begin(Intent::Write).unwrap();
+    tx.apply(vec![Mutation::InsertMaterialization(MaterializationRow {
+        commit: commit.into(),
+        asset: asset.into(),
+        partition: None,
+        run: commit.into(),
+        task: "a".into(),
+        epoch: 1,
+        attempt: blob_digest(commit.as_bytes()),
+        slot: String::new(),
+        size: 0,
+        digest: blob_digest(b""),
+        accepted_at_ms: at_ms,
+        coverage: flow_store_api::partitions::Coverage::Empty,
         order_key: 0,
     })])
     .unwrap();
@@ -707,4 +734,52 @@ fn materialized_and_checked<B2: Backend>(h: &mut Harness<B2>) {
     evaluate(&mut e);
     assert_eq!(keys(&requests(&mut e, T)), ["a1"]);
     assert_eq!(tree(&mut e, T)["all"][1]["reason"], "checks_passed");
+}
+
+/// Decision 9.3 at AU-06: the newest record of an asset being accepted
+/// evidence that it is empty makes `materialized`, `checked` and `updated`
+/// false and `missing` false too (reason `empty`), so nothing is
+/// requested; a later value makes `materialized` true again.
+fn empty_record<B2: Backend>(h: &mut Harness<B2>) {
+    let every = [("every", json!("1s"))];
+    let present = trigger(
+        "present",
+        json!({"asset": ORDERS, "is": "materialized"}),
+        &every,
+    );
+    let checked = trigger("checked", json!({"asset": ORDERS, "is": "checked"}), &every);
+    let absent = trigger("absent", json!({"asset": ORDERS, "is": "missing"}), &every);
+    let changed = trigger("changed", json!({"asset": ORDERS, "is": "updated"}), &every);
+    let mut e = start(h, vec![present, checked, absent, changed]);
+    let now = e.now_ms().unwrap();
+    let tree = |e: &mut E<B2>, name: &str| {
+        let rows = evaluations(e, name);
+        explanation(rows.last().unwrap())["tree"].clone()
+    };
+    // Nothing recorded: only `missing` holds.
+    assert_eq!(evaluate(&mut e).requested, 1);
+    assert_eq!(keys(&requests(&mut e, "absent")).len(), 1);
+    h.controls.advance(1_000);
+    materialize_empty(h, ORDERS, "blank", now + 1);
+    assert_eq!(
+        evaluate(&mut e).requested,
+        0,
+        "an empty record requests nothing"
+    );
+    for name in ["present", "checked", "absent", "changed"] {
+        let node = tree(&mut e, name);
+        assert_eq!(
+            (node["value"].clone(), node["reason"].clone()),
+            (json!("false"), json!("empty")),
+            "{name}"
+        );
+        assert_eq!(node["version"], json!([now + 1, "blank"]), "{name}");
+    }
+    // A value accepted after it is a materialization.
+    h.controls.advance(1_000);
+    materialize_part(h, ORDERS, None, "v1", "v1", now + 2_000);
+    evaluate(&mut e);
+    assert_eq!(tree(&mut e, "present")["reason"], "materialized");
+    assert_eq!(keys(&requests(&mut e, "present")).len(), 1);
+    assert_eq!(tree(&mut e, "absent")["reason"], "materialized");
 }

@@ -57,6 +57,7 @@ Rerun selected tasks of an execution-engine run as a new linked run.
 ```text
 usage: rflow rerun SOURCE --parent RUN (--run-id NEW | --dry-run)
                   --from TASK [--from TASK ...] [--downstream] [--upstream]
+                  [--partition [DOMAIN=]KEY ... | --partitions [DOMAIN=]FIRST..LAST]
                   (--db PATH | --postgres | --target T [--project DIR])
                   [--slots N] [--yaml DAG.yaml] [--assets FILE]
 
@@ -75,6 +76,12 @@ options:
   --from TASK           a task to re-execute (repeat for more)
   --downstream          also re-execute the selected tasks' dependants
   --upstream            also re-execute the selected tasks' predecessors
+  --partition [DOMAIN=]KEY
+                        re-execute only this partition of the parent's
+                        selection (repeatable)
+  --partitions [DOMAIN=]FIRST..LAST
+                        re-execute only these partitions of the parent's
+                        selection
   --dry-run             print the decision without writing anything
   --db PATH             execution-engine SQLite database
   --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN

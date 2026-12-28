@@ -1678,6 +1678,7 @@ impl<S: Store> Engine<S> {
             seeds,
             downstream: true,
             upstream: true,
+            partitions: None,
         };
         let (submitted, _) = self.rerun(
             &plan,

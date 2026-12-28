@@ -1,6 +1,7 @@
-//! `rflow partitions list|show|add|retire`: a deployment's partition
-//! domains and the membership of its dynamic ones (PT-05). Every answer is
-//! one JSON document; `--json` says so explicitly.
+//! `rflow partitions list|show|add|retire|status`: a deployment's
+//! partition domains, the membership of its dynamic ones (PT-05) and the
+//! status of an asset's slices (PT-07). Every answer is one JSON document;
+//! `--json` says so explicitly.
 //!
 //! ```text
 //! rflow partitions list [--after NAME] [--limit N]
@@ -8,11 +9,14 @@
 //! rflow partitions show DOMAIN [--revision N]
 //! rflow partitions add DOMAIN KEY...
 //! rflow partitions retire DOMAIN KEY... --reason TEXT
+//! rflow partitions status ASSET [--partition KEY | --partitions FIRST..LAST | --last N]
+//!     [--only missing|empty|current|stale|in-progress|unknown] [--after KEY] [--limit N]
 //! ```
 
 use super::{Backend, PostgresStore, store_error};
 use super::{Error, Profile, Result, engine_error, project_error, refused, write_response};
 use flow_engine::Engine;
+use flow_engine::partition::status::{AssetStatus, Span, Status, StatusQuery};
 use flow_engine::partition_domains::{
     DomainKeys, DomainView, MAX_MEMBERSHIP_KEYS, MembershipChanged, PARTITION_DOMAIN_UNKNOWN,
 };
@@ -180,6 +184,102 @@ fn changed_json(changed: &MembershipChanged, deployment: Json, reason: Option<&s
     out
 }
 
+/// The span `--partition`, `--partitions` or `--last` names (at most one),
+/// else every member.
+fn span(args: &mut Args) -> Result<Span> {
+    let key = args.values.remove("--partition");
+    let range = args.values.remove("--partitions");
+    let last = args.number::<u32>("--last")?;
+    Ok(match (key, range, last) {
+        (None, None, None) => Span::All,
+        (Some(key), None, None) => Span::Keys(vec![key]),
+        (None, Some(range), None) => {
+            let (first, last) = range.split_once("..").ok_or(Error::Usage)?;
+            if first.is_empty() || last.is_empty() {
+                return Err(Error::Usage);
+            }
+            Span::Range {
+                first: first.to_owned(),
+                last: last.to_owned(),
+            }
+        }
+        (None, None, Some(n)) => Span::Last(n),
+        _ => return Err(Error::Usage),
+    })
+}
+
+fn status_json(found: &AssetStatus, deployment: Json) -> Json {
+    let slices: Vec<Json> = found
+        .slices
+        .iter()
+        .map(|slice| {
+            let mut out = json!({
+                "key": slice.key,
+                "status": slice.status.as_str(),
+                "standing": slice.standing.as_str(),
+                "state": slice.state.as_str(),
+            });
+            if let Some(reason) = slice.reason {
+                out["reason"] = json!(reason);
+            }
+            if let Some(window) = &slice.window {
+                out["window"] = json!({"start_s": window.start_s, "end_s": window.end_s});
+            }
+            if let Some(record) = &slice.record {
+                out["record"] = json!({
+                    "commit": record.commit,
+                    "run": record.run,
+                    "task": record.task,
+                    "coverage": record.coverage.as_str(),
+                    "accepted_at_ms": record.accepted_at_ms,
+                    "size": record.size,
+                    "digest": record.digest,
+                });
+            }
+            if !slice.changed.is_empty() {
+                out["changed"] = slice
+                    .changed
+                    .iter()
+                    .map(|change| {
+                        json!({
+                            "parameter": change.parameter,
+                            "asset": change.asset,
+                            "key": change.key,
+                            "pinned": change.pinned,
+                            "current": change.current,
+                        })
+                    })
+                    .collect();
+            }
+            if !slice.producers.is_empty() {
+                out["producers"] = slice
+                    .producers
+                    .iter()
+                    .map(|p| json!({"run": p.run, "task": p.task, "reserved": p.reserved}))
+                    .collect();
+            }
+            out
+        })
+        .collect();
+    let counts: serde_json::Map<String, Json> = found
+        .counts
+        .iter()
+        .map(|(status, count)| (status.as_str().to_owned(), json!(count)))
+        .collect();
+    json!({
+        "version": 1,
+        "deployment": deployment,
+        "asset": found.asset,
+        "domain": domain_json(&found.domain),
+        "revision": found.revision,
+        "slices": slices,
+        "counts": counts,
+        "next_after": found.next_after,
+        "open_runs_truncated": found.open_runs_truncated,
+        "now_ms": found.now_ms,
+    })
+}
+
 pub(super) fn command(args: Vec<OsString>) -> Result<u8> {
     let (chosen, mut args) = super::profile_args(args)?;
     if args.is_empty() {
@@ -270,6 +370,44 @@ pub(super) fn command(args: Vec<OsString>) -> Result<u8> {
                 .map_err(project_error))?;
             changed_json(&changed, profile.describe(), reason.as_deref())
         }
+        "status" => {
+            let mut args = split(
+                args,
+                &[
+                    "--partition",
+                    "--partitions",
+                    "--last",
+                    "--only",
+                    "--after",
+                    "--limit",
+                ],
+                1,
+                1,
+            )?;
+            let asset = args.positional.remove(0);
+            let span = span(&mut args)?;
+            let only = match args.values.remove("--only") {
+                Some(text) => Some(Status::parse(&text).ok_or(Error::Usage)?),
+                None => None,
+            };
+            let after = args.values.remove("--after");
+            let limit = args.number("--limit")?.unwrap_or(MAX_DISCOVERY_PAGE);
+            if after.is_some() && matches!(span, Span::Last(_) | Span::Keys(_)) {
+                return Err(Error::Usage);
+            }
+            let profile = profile(chosen)?;
+            let query = StatusQuery {
+                asset: &asset,
+                span,
+                only,
+                after: after.as_deref(),
+                limit,
+            };
+            let found = with_profile!(profile, |engine| engine
+                .partition_status(&query)
+                .map_err(project_error))?;
+            status_json(&found, profile.describe())
+        }
         _ => return Err(Error::Usage),
     };
     write_response(&response)?;
@@ -299,5 +437,26 @@ mod tests {
         assert!(split(args(&["d", "a", "--limit", "3"]), &[], 2, 4).is_err());
         assert!(split(args(&["d", "a", "b", "c"]), &[], 2, 3).is_err());
         assert!(split(args(&["d", "a", "--json", "--json"]), &[], 2, 3).is_err());
+    }
+
+    #[test]
+    fn status_takes_one_span() {
+        let allowed = &["--partition", "--partitions", "--last"];
+        let spanned = |list: &[&str]| span(&mut split(args(list), allowed, 1, 1).unwrap());
+        assert_eq!(spanned(&["a"]).unwrap(), Span::All);
+        assert_eq!(
+            spanned(&["a", "--partitions", "2026-01-01..2026-01-03"]).unwrap(),
+            Span::Range {
+                first: "2026-01-01".into(),
+                last: "2026-01-03".into()
+            }
+        );
+        assert_eq!(spanned(&["a", "--last", "3"]).unwrap(), Span::Last(3));
+        assert_eq!(
+            spanned(&["a", "--partition", "eu"]).unwrap(),
+            Span::Keys(vec!["eu".into()])
+        );
+        assert!(spanned(&["a", "--partitions", "x"]).is_err());
+        assert!(spanned(&["a", "--last", "3", "--partition", "eu"]).is_err());
     }
 }

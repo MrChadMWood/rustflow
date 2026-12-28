@@ -259,6 +259,7 @@ fn across_starts<B: Backend>(h: &mut Harness<B>) {
                 seeds: vec!["a".into()],
                 downstream: false,
                 upstream: false,
+                partitions: None,
             },
         )
         .unwrap();
@@ -486,6 +487,7 @@ fn run_limit_hazard<B: Backend>(h: &mut Harness<B>) {
                 seeds: vec!["a".into()],
                 downstream: false,
                 upstream: false,
+                partitions: None,
             },
         )
         .unwrap();

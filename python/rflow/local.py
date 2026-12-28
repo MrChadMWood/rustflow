@@ -4634,6 +4634,7 @@ def _run_request(
     new_run=False,
     partition=(),
     partitions=(),
+    select_assets=(),
     dry_run=False,
 ):
     if type(trust_codecs) is not bool:
@@ -4672,6 +4673,9 @@ def _run_request(
         args.extend(("--partition", key))
     for span in partitions:
         args.extend(("--partitions", span))
+    # A fresh run restricted to the producers of these assets.
+    for asset in select_assets:
+        args.extend(("--asset", asset))
     if dry_run:
         args.append("--dry-run")
     return request

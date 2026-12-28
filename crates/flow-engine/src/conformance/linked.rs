@@ -83,6 +83,7 @@ fn rerun(parent: &str, seeds: &[&str], downstream: bool, upstream: bool) -> Reru
         seeds: seeds.iter().map(|s| (*s).into()).collect(),
         downstream,
         upstream,
+        partitions: None,
     }
 }
 

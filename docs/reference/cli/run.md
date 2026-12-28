@@ -9,9 +9,9 @@ usage: rflow run [-h] [--yaml DAG.yaml] [--assets FILE] (--db PATH |
                  --postgres | --retained NAME) [--check]
                  [--expect-incarnation ID] [--target T] [--new-run]
                  [--partition [DOMAIN=]KEY]
-                 [--partitions [DOMAIN=]FIRST..LAST|all] [--dry-run]
-                 [--artifact-root PATH] [--object-store FILE] [--trust-codecs]
-                 [--keyed-child FUNCTION] [--config FILE]
+                 [--partitions [DOMAIN=]FIRST..LAST|all] [--asset KEY]
+                 [--dry-run] [--artifact-root PATH] [--object-store FILE]
+                 [--trust-codecs] [--keyed-child FUNCTION] [--config FILE]
                  [--max-attempts MAX_ATTEMPTS] [--slots N] [--run-id RUN]
                  [--workers N]
                  [SOURCE]
@@ -65,6 +65,9 @@ options:
   --partitions [DOMAIN=]FIRST..LAST|all
                         run the partitions from FIRST to LAST (inclusive), or
                         all of them
+  --asset KEY           run only the tasks that materialize asset KEY and the
+                        tasks they need (repeatable); the rest are skipped,
+                        and inputs are read from stored records
   --dry-run             show the partitions each task would run (its port
                         slices) and write nothing
   --artifact-root PATH  existing private local artifact store for bytes or

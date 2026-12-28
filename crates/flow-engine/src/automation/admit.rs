@@ -382,8 +382,17 @@ pub fn coverage<T: Tx>(
     }
 }
 
-/// Whether `run`'s accepted successes recorded a materialization, and a
-/// check result.
+/// Whether an acceptance's records materialized something: an accepted
+/// empty slice satisfies the task's success but is no materialization
+/// (decision 9.3).
+fn holds_value(records: &[MaterializationRow]) -> bool {
+    records
+        .iter()
+        .any(|record| record.coverage == flow_store_api::partitions::Coverage::Value)
+}
+
+/// Whether `run`'s accepted successes recorded a materialization (a value,
+/// not an empty slice), and a check result.
 fn recorded<T: Tx>(tx: &mut T, run: &str) -> Result<(bool, bool)> {
     let (mut materialized, mut checked) = (false, false);
     let mut after: Option<String> = None;
@@ -397,7 +406,7 @@ fn recorded<T: Tx>(tx: &mut T, run: &str) -> Result<(bool, bool)> {
                 .and_then(|attempt| attempt.commit.as_deref());
             if let (InvocationState::Succeeded, Some(commit)) = (row.state, commit) {
                 let (materializations, checks) = tx.load_asset_records(commit)?;
-                materialized |= !materializations.is_empty();
+                materialized |= holds_value(&materializations);
                 checked |= !checks.is_empty();
             }
         }
@@ -410,6 +419,29 @@ fn recorded<T: Tx>(tx: &mut T, run: &str) -> Result<(bool, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_record_is_no_materialization() {
+        let record = |coverage| MaterializationRow {
+            commit: "c".into(),
+            asset: "a".into(),
+            partition: Some("k".into()),
+            run: "r".into(),
+            task: "t".into(),
+            epoch: 0,
+            attempt: "a".into(),
+            slot: String::new(),
+            size: 0,
+            digest: String::new(),
+            accepted_at_ms: 1,
+            coverage,
+            order_key: 0,
+        };
+        use flow_store_api::partitions::Coverage::{Empty, Value};
+        assert!(!holds_value(&[]));
+        assert!(!holds_value(&[record(Empty)]));
+        assert!(holds_value(&[record(Empty), record(Value)]));
+    }
 
     fn members(keys: &[&str]) -> Vec<std::result::Result<Member, ()>> {
         keys.iter()

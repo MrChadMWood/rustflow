@@ -47,6 +47,14 @@ pub struct Rerun {
     /// Also re-execute the upstream tasks a selected task needs that the
     /// parent has no retained success for.
     pub upstream: bool,
+    /// The slices to re-execute: a selection document
+    /// (`{DOMAIN: {"keys": [..]} | {"range": [F, L]} | "all"}`) naming a
+    /// subset of the parent's selection, or `None` for the parent's. It
+    /// becomes the child's `context.partitions`; a task whose port slices
+    /// it narrows re-executes on them and the rest bind, so a slice it
+    /// leaves out keeps the parent's record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partitions: Option<serde_json::Value>,
 }
 
 impl Rerun {
@@ -561,6 +569,10 @@ pub fn initial_state(
     }
 }
 
+/// A rerun's `partitions` names a slice, or a domain, its parent's
+/// selection does not.
+pub const RERUN_PARTITION_OUTSIDE_PARENT: &str = "RERUN_PARTITION_OUTSIDE_PARENT";
+
 /// The failure recorded on an invocation a linked run skips.
 pub const NOT_SELECTED: &str = "not_selected";
 
@@ -663,6 +675,116 @@ pub fn restrict(
     Ok(())
 }
 
+/// The run context key restricting a fresh run to some tasks
+/// (`run.context.select`, part of the run's identity): `{"tasks": [..],
+/// "assets": [..]}`. The selected tasks and the producers of the selected
+/// assets run, with every task they need by an `after` edge; the rest are
+/// skipped (`not_selected`). A task's asset inputs are not followed: guard
+/// 8 reads the records that exist. A linked run ignores it (its rerun
+/// selects).
+pub const SELECT: &str = "select";
+/// A selection names a task the plan does not have.
+pub const SELECT_UNKNOWN_TASK: &str = "SELECT_UNKNOWN_TASK";
+/// A selection names an asset no task of the plan materializes.
+pub const SELECT_UNKNOWN_ASSET: &str = "SELECT_UNKNOWN_ASSET";
+/// A selection names no task and no asset.
+pub const SELECT_EMPTY: &str = "SELECT_EMPTY";
+
+/// A fresh run's selection (`run.context.select`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Select {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<String>,
+}
+
+/// The decision of a fresh run restricted to `select`: the seeds (selected
+/// tasks and the producers of selected assets) run (`selected`), with their
+/// transitive `after` predecessors (`upstream`); every other task is
+/// skipped (`not_selected`). Pure, so every page and replay recomputes it.
+pub fn select(plan: &PlanSpec, select: &Select) -> Result<Vec<TaskDecision>, Vec<Diagnostic>> {
+    let known: BTreeSet<&str> = plan.tasks.iter().map(|t| t.task.as_str()).collect();
+    let mut found = Vec::new();
+    if select.tasks.is_empty() && select.assets.is_empty() {
+        found.push(diagnostic(
+            SELECT_EMPTY,
+            None,
+            "a run selection names at least one task or asset",
+        ));
+    }
+    let mut run: BTreeMap<&str, Reason> = BTreeMap::new();
+    for task in &select.tasks {
+        match known.get(task.as_str()) {
+            Some(name) => {
+                run.insert(name, Reason::Selected);
+            }
+            None => found.push(diagnostic(
+                SELECT_UNKNOWN_TASK,
+                Some(task),
+                "the run selection names a task the plan does not have",
+            )),
+        }
+    }
+    for asset in &select.assets {
+        let producers: Vec<&str> = plan
+            .tasks
+            .iter()
+            .filter(|spec| {
+                plan.assets
+                    .get(&spec.task)
+                    .is_some_and(|assets| assets.outputs.contains_key(asset))
+            })
+            .map(|spec| spec.task.as_str())
+            .collect();
+        if producers.is_empty() {
+            found.push(diagnostic(
+                SELECT_UNKNOWN_ASSET,
+                None,
+                format!(
+                    "the run selection names asset {asset}, which no task of the plan materializes"
+                ),
+            ));
+        }
+        for producer in producers {
+            run.insert(producer, Reason::Selected);
+        }
+    }
+    if !found.is_empty() {
+        return Err(found);
+    }
+    let mut predecessors: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for spec in &plan.tasks {
+        for edge in &spec.after {
+            predecessors
+                .entry(spec.task.as_str())
+                .or_default()
+                .push(edge.predecessor.as_str());
+        }
+    }
+    let start = run.keys().copied().collect();
+    closure(&predecessors, &mut run, start, Reason::Upstream);
+    Ok(plan
+        .tasks
+        .iter()
+        .map(|spec| {
+            let reason = run.get(spec.task.as_str()).copied();
+            TaskDecision {
+                task: spec.task.clone(),
+                action: if reason.is_some() {
+                    Action::Run
+                } else {
+                    Action::Skip
+                },
+                reason: reason.unwrap_or(Reason::NotSelected),
+                source_run: None,
+                commit: None,
+            }
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -755,6 +877,58 @@ mod tests {
         assert_eq!(
             actions,
             vec![Action::Run, Action::Skip, Action::Skip, Action::Run]
+        );
+    }
+
+    #[test]
+    fn a_selection_runs_its_seeds_and_what_they_need() {
+        let mut plan = plan();
+        plan.assets.insert(
+            "c".into(),
+            crate::assets::TaskAssets {
+                outputs: [("report".to_string(), "out".to_string())].into(),
+                ..Default::default()
+            },
+        );
+        let decided = |chosen: &Select| -> Vec<(String, Action, Reason)> {
+            select(&plan, chosen)
+                .unwrap()
+                .into_iter()
+                .map(|t| (t.task, t.action, t.reason))
+                .collect()
+        };
+        assert_eq!(
+            decided(&Select {
+                tasks: names(&["b"]),
+                assets: Vec::new()
+            }),
+            vec![
+                ("a".into(), Action::Run, Reason::Upstream),
+                ("b".into(), Action::Run, Reason::Selected),
+                ("c".into(), Action::Skip, Reason::NotSelected),
+                ("d".into(), Action::Skip, Reason::NotSelected),
+            ]
+        );
+        let by_asset = decided(&Select {
+            tasks: Vec::new(),
+            assets: names(&["report"]),
+        });
+        assert_eq!(by_asset[2], ("c".into(), Action::Run, Reason::Selected));
+        assert_eq!(by_asset[3].1, Action::Skip);
+        let codes = |chosen: Select| -> Vec<&'static str> {
+            select(&plan, &chosen)
+                .unwrap_err()
+                .into_iter()
+                .map(|found| found.code)
+                .collect()
+        };
+        assert_eq!(codes(Select::default()), vec![SELECT_EMPTY]);
+        assert_eq!(
+            codes(Select {
+                tasks: names(&["z"]),
+                assets: names(&["nothing"])
+            }),
+            vec![SELECT_UNKNOWN_TASK, SELECT_UNKNOWN_ASSET]
         );
     }
 }

@@ -423,6 +423,29 @@ impl RunRequest {
     }
 }
 
+impl RunRequest {
+    /// The fresh-run selection of the context (`context.select`; see
+    /// [`crate::link::select`]), or `None` without one.
+    pub fn selected(&self) -> Result<Option<crate::link::Select>, Diagnostic> {
+        let Some(context) = &self.context else {
+            return Ok(None);
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(context) else {
+            return Ok(None);
+        };
+        match value.get(crate::link::SELECT) {
+            None => Ok(None),
+            Some(select) => serde_json::from_value(select.clone()).map(Some).map_err(|error| {
+                diagnostic(
+                    INVALID_RUN_CONTEXT,
+                    None,
+                    format!("the run context's select is not {{\"tasks\": [..], \"assets\": [..]}}: {error}"),
+                )
+            }),
+        }
+    }
+}
+
 /// Largest run context document, in bytes (`run.context`).
 pub const CONTEXT_BYTES: usize = 4096;
 /// A run context that is not a canonical JSON object, or whose digest is

@@ -36,7 +36,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings; `project/automation.rs` the automation actions and the timezone pin, `project/partitions.rs` the `partition_domain` actions (PT-05) |
 | `src/partition_domains.rs` | Partition domains as deployment state (PT-05): the definition document and its parse into `flow_core::slices::Domain`, `Engine::change_membership` with the shared in-transaction `membership_mutations`, and the domain reads (`list_partition_domains`, `show_partition_domain`) |
 | `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/partition_completion.rs` the completion-with-partitions cases, `conformance/streams.rs` the stream operator cases and `conformance/faults.rs` the fault corpus |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/partition_completion.rs` the completion-with-partitions cases, `conformance/partition_status.rs` the partition status, slice rerun and fresh-run selection cases, `conformance/streams.rs` the stream operator cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -395,15 +395,33 @@ tasks are `skipped: not_selected`, the rest run; `submit_linked` writes that dec
 through the same initial-state path as a rerun's, without a `run_link`. A rerun whose
 context carries one is narrowed by `link::restrict`: an excluded task (or dependant) it
 would re-execute is skipped instead. Only automatic backfill (AU-10) writes it, for
-`backfill: false` tasks; there is no fresh-run task selection (a task cannot opt in on
-its own; task-level fill comes with partitions, AU-12).
+`backfill: false` tasks.
+
+**Selection** (`run.context.select`, `{"tasks": [..], "assets": [..]}`, part of the run's
+identity; PT-07, the design's fresh-run `selection`): `RunRequest::selected` parses it
+(`INVALID_RUN_CONTEXT` when malformed). A fresh run with one is decided by `link::select`
+(pure): the seeds (named tasks and the producers of named assets) run (`selected`) with
+their transitive `after` predecessors (`upstream`); every other task is `skipped:
+not_selected`. An asset input is not followed: guard 8 reads the stored records, and a
+skipped in-run producer does not hold its consumer (`link::initial_state`). An exclusion
+then narrows it (`link::restrict`). Refusals: `SELECT_UNKNOWN_TASK`,
+`SELECT_UNKNOWN_ASSET`, `SELECT_EMPTY`. A linked run ignores a carried `select` (its rerun
+selects). `rflow run --asset KEY` writes it.
+
+**Partition reruns** (`Rerun.partitions`, PT-07): a selection document that becomes the
+child's `context.partitions` (`Engine::rerun`, which canonicalizes it and recomputes the
+digest; part of the canonical `run_link.request`). The child is pinned at the parent's
+revisions, and `partition::check_within` refuses a domain or slice outside the parent's
+selection with `RERUN_PARTITION_OUTSIDE_PARENT` (also `preview_rerun`). `link::decide`
+compares each task's slice digest, so a narrowed task re-executes on the subset, a task
+whose slices do not change binds, and a slice left out keeps the parent's record.
 
 ## Run context
 
 `RunRequest.context` is an optional document stored as `run.context`, immutable: what a
 schedule, sensor or manual submission says about why the run exists (design: automation
 key, interval, upstream event, parameters, cursor). The engine never interprets its
-fields, except `exclude` (above) and `partitions` (the run's selection, see "Partitions"). Rules (`plan::context_diagnostic`, checked by `validate` before anything is
+fields, except `exclude` and `select` (above) and `partitions` (the run's selection, see "Partitions"). Rules (`plan::context_diagnostic`, checked by `validate` before anything is
 written):
 
 - it is canonical JSON of an object (keys sorted, no whitespace, `crate::project::canonical`
@@ -519,6 +537,21 @@ task never orders after itself. Declared and derived edges together must be acyc
 (`DEPENDENCY_CYCLE`). Submission inserts them (`EdgeKind::Asset`, no slot or parameter)
 and starts such a task `waiting`; in a linked run it starts `ready` only when each producer
 is bound or skipped (`link::initial_state`).
+
+### Partition status (PT-07)
+
+`Engine::partition_status` (`partition/status.rs`, one passive read) pages an asset's
+slices at its domain's current revision and the database time (`Span`: all, keys, a range
+or the last N members) and gives each a `Status`: `missing` (no record), `empty` (the
+current record is accepted empty), `current`, `stale`, `in_progress` (an active
+reservation of the slice, or an unfinished invocation of one of at most `OPEN_RUNS`
+unfinished runs selecting in the domain requests it; `standing` keeps the status below)
+or `unknown` (retired domain, the producing run or a record it pinned gone, its stored
+ports no longer computing). Stale is per slice: the producing invocation's stored ports
+map the slice to the input slices it read (`map_slices` at the invocation's pins), and
+an `asset_input` row among them whose commit is not that slice's current record now
+makes it stale (`changed` names each). A port mapping from the run's selection or a
+`reported` output counts every slice it pinned. `rflow partitions status` prints it.
 
 ### Completion with partitions (PT-04b)
 
@@ -808,7 +841,11 @@ A worker following one run (`execute`, `resume`) does not.
   `error`-severity verdict of the newest materialization's own commit is `pass`),
   `missing`; `updated` compares with the `(accepted_at_ms,
   commit)` the cursor (canonical JSON `{from_ms, seen, explained}`) keeps per asset, and
-  an update by the trigger's own run is absorbed. A partitioned asset is unknown and a
+  an update by the trigger's own run is absorbed. A newest record that is accepted
+  evidence of an empty asset (`Coverage::Empty`, `AssetEvidence::Empty`) makes every
+  asset predicate false with reason `empty`, `missing` included (decision 9.3), and a
+  fill's `materialized` count (`automation::admit::coverage`) counts value records only.
+  A partitioned asset is unknown and a
   partition key is refused at plan (part b waits for R32-M4-01). The evaluation row (tree
   with values and reasons, cut) is written only when requests are created or the digest
   of result and explanation changes; due again after `every` (default 30 s), within 1 s
@@ -1160,6 +1197,13 @@ and an evaluator group second.
   unfilled, an empty poll (W23) and a reported port adding new and retired dynamic keys;
   `flow-store-postgres` `completions_adding_one_dynamic_key_together_add_it_once` races
   two completions on lock 10.
+- `conformance/partition_status.rs`: partition status, slice reruns and selection
+  (PT-07) on every store: missing, in progress (requested and reserved), current, empty
+  and stale after an upstream rerun with the changed input named; a rerun narrowed to one
+  slice re-executing it and binding the rest, the other slice keeping the parent's
+  record, and `RERUN_PARTITION_OUTSIDE_PARENT`; a fresh run selecting a task or asset and
+  its refusals. `conformance/conditions.rs` covers an accepted empty record against every
+  asset predicate.
 - Unit tests in `trigger.rs` and `retry.rs` for the rule and timing tables.
 - `tests/fault_corpus.rs`: `conformance::faults::scenarios()` enumerates every crash point
   between admission, dispatch, completion and resolution, every truthful order of

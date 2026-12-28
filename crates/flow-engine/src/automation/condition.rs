@@ -57,6 +57,7 @@ use crate::project::{canonical, duration_ms, stored_values};
 use crate::*;
 use flow_core::tick;
 use flow_store_api::automation::{run_key, sha256_hex};
+use flow_store_api::partitions::Coverage;
 use serde_json::{Map, Value as Json, json};
 use std::collections::BTreeMap;
 
@@ -295,6 +296,10 @@ fn evidence(cut: &Cut) -> Json {
                     ..
                 } => json!([at, commit]),
                 AssetEvidence::Partitioned => json!("partitioned"),
+                AssetEvidence::Empty {
+                    version: (at, commit),
+                    ..
+                } => json!({"empty": [at, commit]}),
             };
             (asset.clone(), value)
         })
@@ -311,6 +316,12 @@ fn read_cut<T: Tx>(tx: &mut T, expr: &Expr) -> Result<Cut> {
         let fact = match tx.load_latest_materialization(&asset)? {
             None => AssetEvidence::Missing,
             Some(row) if row.partition.is_some() => AssetEvidence::Partitioned,
+            // An accepted empty record satisfies no materialization
+            // predicate (decision 9.3).
+            Some(row) if row.coverage == Coverage::Empty => AssetEvidence::Empty {
+                version: (row.accepted_at_ms, row.commit),
+                run: row.run,
+            },
             Some(row) => {
                 let checks = if checked.contains(&asset) {
                     let (_, rows) = tx.load_asset_records(&row.commit)?;

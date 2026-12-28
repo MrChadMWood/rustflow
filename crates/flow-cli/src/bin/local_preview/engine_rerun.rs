@@ -2,10 +2,13 @@
 //! execution engine.
 //!
 //! `rerun --parent PARENT --run RUN --from TASK [--from TASK ...]
-//! [--downstream] [--upstream] [--dry-run] (--db PATH | --postgres)
+//! [--downstream] [--upstream] [--partition [DOMAIN=]KEY ... |
+//! --partitions [DOMAIN=]FIRST..LAST] [--dry-run] (--db PATH | --postgres)
 //! --python ABS [--slots N] [--max-attempts N] < plan frame` submits a linked
 //! run of the plan (lowered exactly as `run` lowers it) and drives it; with
-//! `--dry-run` it prints the decision and writes nothing. Every rule about
+//! `--dry-run` it prints the decision and writes nothing. The partition
+//! flags narrow the rerun to a subset of the parent's selection
+//! (`Rerun.partitions`): only those slices re-execute. Every rule about
 //! selection, reuse and refusal is `flow_engine::link`.
 //!
 //! `restore status | deactivate | copy | validate | activate` operate one
@@ -259,7 +262,11 @@ impl EngineJob for ReportOf<'_> {
 
 fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -> Result<Outcome> {
     let selection = rerun_options(args)?;
-    let (profile, rest) = profile_args(selection.rest)?;
+    let (partitions, rest) = super::partitions::Selection::take(selection.rest)?;
+    if !partitions.assets().is_empty() || partitions.dry_run {
+        return Err(Error::Usage);
+    }
+    let (profile, rest) = profile_args(rest)?;
     let options = match &profile {
         Some(_) => {
             let flags: Vec<&str> = EXECUTE_FLAGS
@@ -306,6 +313,7 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
         seeds: selection.seeds,
         downstream: selection.downstream,
         upstream: selection.upstream,
+        partitions: partitions.context(plan.partitions.as_ref())?,
     };
     // The wire declarations must be exactly the source's, as on every route.
     let python = options.python.as_deref().ok_or(Error::Usage)?;

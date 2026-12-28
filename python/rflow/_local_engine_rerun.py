@@ -2,8 +2,10 @@
 
 A linked rerun submits a new run of SOURCE that re-executes the selected
 tasks (``--from``, with ``--downstream``/``--upstream`` closures) and binds
-the parent run's retained successes for the rest. ``--dry-run`` prints the
-decision and writes nothing. Every selection, reuse and refusal rule is the
+the parent run's retained successes for the rest. ``--partition`` and
+``--partitions`` narrow the rerun to a subset of the parent's partitions:
+only those slices re-execute, and the rest keep the parent's records.
+``--dry-run`` prints the decision and writes nothing. Every selection, reuse and refusal rule is the
 engine's (``flow_engine::link``); this module only compiles the plan frame
 exactly as ``rflow run --slots`` does and passes the request to ``flow-local``.
 On ``--target T`` the linked run is submitted to the target's deployment and,
@@ -24,6 +26,7 @@ from . import local
 
 _RERUN_USAGE = """rflow rerun SOURCE --parent RUN (--run-id NEW | --dry-run)
                   --from TASK [--from TASK ...] [--downstream] [--upstream]
+                  [--partition [DOMAIN=]KEY ... | --partitions [DOMAIN=]FIRST..LAST]
                   (--db PATH | --postgres | --target T [--project DIR])
                   [--slots N] [--yaml DAG.yaml] [--assets FILE]"""
 
@@ -85,7 +88,7 @@ def _deployment(db, postgres, target, project):
 
 def _request(source, parent, tasks, *, run_id, backend, check, postgres, downstream, upstream,
              dry_run, slots, yaml, assets=None, artifact_root=None, object_store=None,
-             trust_codecs=False):
+             trust_codecs=False, partition=(), partitions=()):
     if not local._native_key(parent):
         raise ValueError("parent must be a native run key")
     if not tasks or any(not local._identifier(task) for task in tasks) or len(set(tasks)) != len(tasks):
@@ -118,6 +121,10 @@ def _request(source, parent, tasks, *, run_id, backend, check, postgres, downstr
         selection.append("--downstream")
     if upstream:
         selection.append("--upstream")
+    for key in partition:
+        selection.extend(("--partition", key))
+    for span in partitions:
+        selection.extend(("--partitions", span))
     if dry_run:
         selection.append("--dry-run")
     return ["rerun", *selection, *args[1:]], frame
@@ -125,7 +132,8 @@ def _request(source, parent, tasks, *, run_id, backend, check, postgres, downstr
 
 def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, target=None,
           project=None, downstream=False, upstream=False, dry_run=False, slots=1, yaml=None,
-          assets=None, artifact_root=None, object_store=None, trust_codecs=False):
+          assets=None, artifact_root=None, object_store=None, trust_codecs=False,
+          partition=(), partitions=()):
     """Re-execute ``tasks`` of run ``parent`` as the new linked run ``run_id``.
 
     Unselected tasks whose declaration is unchanged and whose parent outcome
@@ -144,6 +152,12 @@ def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, target
     does the work available after the submission (``slots=0`` only submits)
     and the report is read after it.
 
+    ``partition`` (``[DOMAIN=]KEY`` strings) or ``partitions``
+    (``[DOMAIN=]FIRST..LAST``) narrow the rerun to a subset of the parent's
+    partitions: the tasks of those slices re-execute on them only, a slice
+    left out keeps the parent's record, and a slice outside the parent's
+    selection is refused (``RERUN_PARTITION_OUTSIDE_PARENT``).
+
     Pass the parent run's ``artifact_root`` and ``object_store`` so reused
     values are read and new ones stored, and ``trust_codecs=True`` when the
     plan declares a pickle or custom codec.
@@ -152,7 +166,7 @@ def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, target
         source, parent, list(tasks), run_id=run_id, db=db, postgres=postgres, target=target,
         project=project, downstream=downstream, upstream=upstream, dry_run=dry_run, slots=slots,
         yaml=yaml, assets=assets, artifact_root=artifact_root, object_store=object_store,
-        trust_codecs=trust_codecs,
+        trust_codecs=trust_codecs, partition=tuple(partition), partitions=tuple(partitions),
     ))
 
 
@@ -273,6 +287,14 @@ def main(argv):
         "--upstream", action="store_true", help="also re-execute the selected tasks' predecessors",
     )
     parser.add_argument(
+        "--partition", action="append", default=[], metavar="[DOMAIN=]KEY",
+        help="re-execute only this partition of the parent's selection (repeatable)",
+    )
+    parser.add_argument(
+        "--partitions", action="append", default=[], metavar="[DOMAIN=]FIRST..LAST",
+        help="re-execute only these partitions of the parent's selection",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true", help="print the decision without writing anything",
     )
     from ._local_cli import _add_backend, _add_target, _target_options
@@ -310,7 +332,8 @@ def main(argv):
             downstream=options.downstream, upstream=options.upstream, dry_run=options.dry_run,
             slots=options.slots, yaml=options.yaml, assets=options.assets,
             artifact_root=options.artifact_root, object_store=options.object_store,
-            trust_codecs=options.trust_codecs,
+            trust_codecs=options.trust_codecs, partition=options.partition,
+            partitions=options.partitions,
         )
         if result.returncode < 0:
             # The engine died by a signal: report it as a shell does.

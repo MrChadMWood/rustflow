@@ -15,7 +15,8 @@ usage:
   rflow deploy check (--backend NAME | --profile FILE | --target T)
   rflow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN [--param KEY=VALUE]...
                      [--partition [DOMAIN=]KEY]... [--partitions [DOMAIN=]FIRST..LAST|all]
-                     [--dry-run] (--backend NAME | --profile FILE | --target T)
+                     [--asset KEY]... [--dry-run]
+                     (--backend NAME | --profile FILE | --target T)
   rflow deploy submit --flow NAME --run-id RUN [--param KEY=VALUE]...
                      [--schedule S --tick INSTANT] [partition options]
                      (--backend NAME | --profile FILE | --target T)
@@ -30,7 +31,7 @@ usage:
               [--profile-name P] [--no-maintenance] [--once]
   rflow run --target T [FLOW] [--run-id RUN] [--param KEY=VALUE]...
            [--partition [DOMAIN=]KEY]... [--partitions [DOMAIN=]FIRST..LAST|all]
-           [--dry-run] [--schedule S --tick INSTANT] [--project DIR] [--apply]
+           [--asset KEY]... [--dry-run] [--schedule S --tick INSTANT] [--project DIR] [--apply]
            [worker options]
   rflow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]
@@ -98,6 +99,10 @@ usage:
                     (--backend NAME | --profile FILE | --target T)
   rflow partitions add DOMAIN KEY... (--backend NAME | --profile FILE | --target T)
   rflow partitions retire DOMAIN KEY... --reason TEXT
+                    (--backend NAME | --profile FILE | --target T)
+  rflow partitions status ASSET [--partition KEY | --partitions FIRST..LAST | --last N]
+                    [--only missing|empty|current|stale|in-progress|unknown]
+                    [--after KEY] [--limit N]
                     (--backend NAME | --profile FILE | --target T)
   rflow streams list [--waiting] [--after NAME] [--limit N]
                     (--backend NAME | --profile FILE | --target T)
@@ -263,6 +268,11 @@ commands:
                         unchanged, so repeating the command writes nothing
   partitions retire     retire keys of a dynamic domain at a new revision;
                         runs pinned to an earlier revision still see them
+  partitions status     a page of an asset's partitions, each missing (no
+                        record), empty (accepted empty), current, stale (an
+                        input it read has a newer record), in_progress (an
+                        unfinished run will write it) or unknown, with the
+                        current record and the inputs that changed
   streams list          list the deployment's ordered streams: start
                         boundary, latest unit with facts, and how many
                         unfinished tasks occupy the stream (live) and can be

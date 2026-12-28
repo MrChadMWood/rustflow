@@ -2,7 +2,9 @@
 //! [DOMAIN=]KEY` (repeatable), `--partitions [DOMAIN=]FIRST..LAST` or
 //! `--partitions [DOMAIN=]all`, and `--dry-run`, which shows the port
 //! slices the run would have ([`flow_engine::Engine::plan_slices`]) and
-//! writes nothing.
+//! writes nothing. `--asset KEY` (repeatable) restricts a fresh run to the
+//! tasks that materialize those assets and what they need (the run
+//! context's `select`, [`flow_engine::link::select`]).
 //!
 //! The selection becomes the run context's `partitions` field, so it is
 //! part of the run's identity. `DOMAIN` may be left out when the plan's
@@ -23,6 +25,8 @@ pub struct Selection {
     keys: Vec<(Option<String>, String)>,
     /// `(domain, range or "all")` of each `--partitions`.
     spans: Vec<(Option<String>, Span)>,
+    /// Each `--asset`, in order.
+    assets: Vec<String>,
     /// `--dry-run`.
     pub dry_run: bool,
 }
@@ -47,6 +51,17 @@ impl Selection {
                         return Err(Error::Usage);
                     }
                     selection.dry_run = true;
+                }
+                Some("--asset") => {
+                    let value = args
+                        .next()
+                        .and_then(|value| value.into_string().ok())
+                        .filter(|value| !value.is_empty())
+                        .ok_or(Error::Usage)?;
+                    if selection.assets.contains(&value) {
+                        return Err(Error::Usage);
+                    }
+                    selection.assets.push(value);
                 }
                 Some(flag @ ("--partition" | "--partitions")) => {
                     let value = args
@@ -80,9 +95,14 @@ impl Selection {
         Ok((selection, rest))
     }
 
-    /// Whether any partition was named.
+    /// Whether no partition and no asset was named.
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty() && self.spans.is_empty()
+        self.keys.is_empty() && self.spans.is_empty() && self.assets.is_empty()
+    }
+
+    /// The `--asset` keys, in order.
+    pub fn assets(&self) -> &[String] {
+        &self.assets
     }
 
     /// The run context's `partitions` value for a plan with `partitions`,
@@ -91,7 +111,7 @@ impl Selection {
     /// without partitioned assets, of a domain the plan does not use, or
     /// keys and a range of one domain is refused.
     pub fn context(&self, partitions: Option<&PlanPartitions>) -> Result<Option<Value>> {
-        if self.is_empty() {
+        if self.keys.is_empty() && self.spans.is_empty() {
             return Ok(None);
         }
         let Some(partitions) = partitions.filter(|found| !found.assets.is_empty()) else {
@@ -166,21 +186,28 @@ pub fn dry_run_json(slices: &BTreeMap<String, flow_engine::partition::TaskSlices
 }
 
 /// `request` with the selection of `selection` added to its run context
-/// (beside, for example, a flow's `params`); unchanged without one.
+/// (beside, for example, a flow's `params`): the partitions, and the
+/// `--asset` keys as `select.assets`; unchanged without either.
 pub fn with_selection(
     request: flow_engine::RunRequest,
     partitions: Option<&PlanPartitions>,
     selection: &Selection,
 ) -> Result<flow_engine::RunRequest> {
-    let Some(chosen) = selection.context(partitions)? else {
+    let chosen = selection.context(partitions)?;
+    if chosen.is_none() && selection.assets.is_empty() {
         return Ok(request);
-    };
+    }
     let mut context = request
         .context
         .as_deref()
         .and_then(|context| serde_json::from_str::<Value>(context).ok())
         .unwrap_or_else(|| json!({}));
-    context[flow_engine::partition::CONTEXT_FIELD] = chosen;
+    if let Some(chosen) = chosen {
+        context[flow_engine::partition::CONTEXT_FIELD] = chosen;
+    }
+    if !selection.assets.is_empty() {
+        context[flow_engine::link::SELECT] = json!({"assets": selection.assets});
+    }
     let context = flow_engine::context_document(&context)
         .map_err(|found| Error::Engine(format!("{}: {}", found.code, found.message)))?;
     Ok(flow_engine::RunRequest {
@@ -247,6 +274,41 @@ mod tests {
             selection.context(Some(&one_domain())).unwrap(),
             Some(json!({"region": {"keys": ["eu", "us"]}}))
         );
+    }
+
+    #[test]
+    fn assets_select_beside_the_partitions() {
+        let (selection, rest) = Selection::take(args(&[
+            "--asset",
+            "sales:regional",
+            "--partition",
+            "eu",
+            "--slots",
+            "0",
+        ]))
+        .unwrap();
+        assert_eq!(rest, args(&["--slots", "0"]));
+        assert_eq!(selection.assets(), ["sales:regional"]);
+        let request = with_selection(
+            flow_engine::RunRequest::with_context(None, "{}".into()),
+            Some(&one_domain()),
+            &selection,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(request.context.as_deref().unwrap()).unwrap(),
+            json!({
+                "partitions": {"region": {"keys": ["eu"]}},
+                "select": {"assets": ["sales:regional"]},
+            })
+        );
+        let (assets_only, _) = Selection::take(args(&["--asset", "a:b"])).unwrap();
+        assert!(!assets_only.is_empty());
+        assert_eq!(assets_only.context(None).unwrap(), None);
+        assert!(matches!(
+            Selection::take(args(&["--asset", "a:b", "--asset", "a:b"])),
+            Err(Error::Usage)
+        ));
     }
 
     #[test]
