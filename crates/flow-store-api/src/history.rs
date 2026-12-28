@@ -44,10 +44,11 @@ pub use evaluations::*;
 const HISTORY_RUNS_LOCK: &str = "rustflow/history-runs";
 /// Most runs one batch reserves.
 pub const MAX_RUNS_BATCH: u32 = 256;
-/// A batch stops taking runs once it holds this many invocations; it always
-/// takes at least one run. Bounds the file one batch writes and one
-/// `inspect` of a removed run reads.
-pub const RUNS_BATCH_INVOCATIONS: i64 = 4096;
+/// A batch stops taking runs once it holds this many rows (invocations,
+/// pinned input slices and per-slice records); it always takes at least
+/// one run. Bounds the file one batch writes and one `inspect` of a
+/// removed run reads.
+pub const RUNS_BATCH_ROWS: i64 = 4096;
 
 /// One invocation of a run manifest: its final state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +93,44 @@ pub struct RunGateDecision {
     pub decided_at_ms: i64,
 }
 
+/// One record (`materialization` row) a run manifest holds: a slice an
+/// acceptance of the run wrote, a value or accepted empty evidence, with
+/// the verdicts of the checks over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRecord {
+    pub task: String,
+    pub asset: String,
+    /// The partition key; `None` for the whole asset.
+    pub partition: Option<String>,
+    pub coverage: crate::partitions::Coverage,
+    pub commit: String,
+    /// `""` for an empty slice.
+    pub slot: String,
+    pub order_key: i64,
+    pub accepted_at_ms: i64,
+    /// `(check, severity, verdict)`, by check name.
+    pub checks: Vec<(String, CheckSeverity, CheckVerdict)>,
+}
+
+/// One domain at a revision a batch's runs pinned: the definition in force
+/// then, and for a static or dynamic domain its members at that revision,
+/// in order. A revision's membership never changes, so the same rows give
+/// the same bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainAtRevision {
+    pub domain: String,
+    pub kind: crate::partitions::DomainKind,
+    pub revision: i64,
+    /// The definition revision in force at `revision`.
+    pub definition_revision: i64,
+    pub digest: String,
+    /// The definition, canonical JSON as stored.
+    pub document: String,
+    /// Keys in member order; `None` for a time or multi domain (computed,
+    /// never stored).
+    pub members: Option<Vec<String>>,
+}
+
 /// What a history batch records of one finished run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunManifest {
@@ -114,6 +153,14 @@ pub struct RunManifest {
     pub order_units: Vec<RunOrderUnit>,
     /// Guard 9's retained decisions, by `(task, epoch, kind)`.
     pub gate_decisions: Vec<RunGateDecision>,
+    /// The selection the run pinned in each domain, by domain.
+    pub partitions: Vec<crate::partitions::RunPartitionRow>,
+    /// Every input slice its invocations pinned, by `(task, parameter,
+    /// partition key)`.
+    pub asset_inputs: Vec<crate::partitions::AssetInputRow>,
+    /// Every record its acceptances wrote, by `(task, asset, partition,
+    /// commit)`.
+    pub records: Vec<RunRecord>,
 }
 
 /// Length-prefixed fields: no value can be read as another field.
@@ -198,6 +245,49 @@ impl RunManifest {
                 d.text(&g.gates);
                 d.int(g.cut_ms);
                 d.int(g.decided_at_ms);
+            }
+        }
+        // Likewise appended only for a run that pinned a selection or an
+        // input slice, or wrote a record.
+        if !self.partitions.is_empty() || !self.asset_inputs.is_empty() || !self.records.is_empty()
+        {
+            d.text("partitions");
+            d.int(self.partitions.len() as i64);
+            for p in &self.partitions {
+                d.text(&p.domain);
+                d.int(p.revision);
+                d.text(&p.selection);
+                d.int(p.count);
+            }
+            d.int(self.asset_inputs.len() as i64);
+            for i in &self.asset_inputs {
+                d.text(&i.task);
+                d.text(&i.parameter);
+                d.text(&i.partition_key);
+                d.text(&i.asset);
+                d.text(i.state.as_str());
+                d.opt(i.commit.as_deref());
+                d.opt(i.slot.as_deref());
+                d.opt(i.source_run.as_deref());
+                d.int(i.epoch);
+                d.int(i.resolved_at_ms);
+            }
+            d.int(self.records.len() as i64);
+            for r in &self.records {
+                d.text(&r.task);
+                d.text(&r.asset);
+                d.opt(r.partition.as_deref());
+                d.text(r.coverage.as_str());
+                d.text(&r.commit);
+                d.text(&r.slot);
+                d.int(r.order_key);
+                d.int(r.accepted_at_ms);
+                d.int(r.checks.len() as i64);
+                for (check, severity, verdict) in &r.checks {
+                    d.text(check);
+                    d.text(severity.as_str());
+                    d.text(verdict.as_str());
+                }
             }
         }
         d.finish()
@@ -418,6 +508,10 @@ pub fn run_manifest(session: &mut dyn Session, run: &str) -> StoreResult<Option<
             decided_at_ms: d.decided_at_ms,
         })
         .collect();
+    // Pins and records are immutable once written.
+    let partitions = crate::partitions::run_partitions(session, run)?;
+    let asset_inputs = crate::partitions::asset_inputs(session, run, None)?;
+    let records = run_records(session, run)?;
     Ok(Some(RunManifest {
         run: row.run,
         flow: row.flow,
@@ -431,7 +525,120 @@ pub fn run_manifest(session: &mut dyn Session, run: &str) -> StoreResult<Option<
         context: row.context,
         order_units,
         gate_decisions,
+        partitions,
+        asset_inputs,
+        records,
     }))
+}
+
+/// The records `run`'s acceptances wrote, with their check verdicts.
+fn run_records(session: &mut dyn Session, run: &str) -> StoreResult<Vec<RunRecord>> {
+    let dialect = session.dialect();
+    let query = select(
+        &dialect,
+        "materialization",
+        "WHERE \"run\" = ?1 ORDER BY \"task\", \"asset\", \"partition_key\", \"commit_id\"",
+    );
+    let materializations = session
+        .query(&query, &[Param::Text(run)])?
+        .into_iter()
+        .map(crate::read::materialization_row)
+        .collect::<StoreResult<Vec<_>>>()?;
+    let query = select(
+        &dialect,
+        "check_result",
+        "WHERE \"run\" = ?1 ORDER BY \"commit_id\", \"check_name\", \"partition_key\"",
+    );
+    let checks = session
+        .query(&query, &[Param::Text(run)])?
+        .into_iter()
+        .map(crate::read::check_result_row)
+        .collect::<StoreResult<Vec<_>>>()?;
+    let mut records: Vec<RunRecord> = materializations
+        .into_iter()
+        .map(|m| RunRecord {
+            checks: checks
+                .iter()
+                .filter(|c| {
+                    c.commit == m.commit && c.asset == m.asset && c.partition == m.partition
+                })
+                .map(|c| (c.check.clone(), c.severity, c.verdict))
+                .collect(),
+            task: m.task,
+            asset: m.asset,
+            partition: m.partition,
+            coverage: m.coverage,
+            commit: m.commit,
+            slot: m.slot,
+            order_key: m.order_key,
+            accepted_at_ms: m.accepted_at_ms,
+        })
+        .collect();
+    records.sort_by(|a, b| {
+        (&a.task, &a.asset, &a.partition, &a.commit).cmp(&(
+            &b.task,
+            &b.asset,
+            &b.partition,
+            &b.commit,
+        ))
+    });
+    for r in &mut records {
+        r.checks.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    Ok(records)
+}
+
+/// Members read per page while a domain's membership is listed.
+const MEMBER_PAGE: u32 = 4096;
+
+/// Every `(domain, revision)` the runs of `manifests` pinned, in that
+/// order, as [`DomainAtRevision`]: what a run batch file states so its
+/// selections can be read without the database.
+pub fn batch_domains(
+    session: &mut dyn Session,
+    manifests: &[RunManifest],
+) -> StoreResult<Vec<DomainAtRevision>> {
+    let mut pinned: Vec<(&str, i64)> = manifests
+        .iter()
+        .flat_map(|m| m.partitions.iter().map(|p| (p.domain.as_str(), p.revision)))
+        .collect();
+    pinned.sort_unstable();
+    pinned.dedup();
+    let mut out = Vec::with_capacity(pinned.len());
+    for (domain, revision) in pinned {
+        let row = crate::partitions::domain(session, domain, false)?
+            .ok_or_else(|| corrupt("pinned domain is missing"))?;
+        let definition = crate::partitions::domain_revision(session, domain, revision)?
+            .ok_or_else(|| corrupt("pinned domain revision has no definition"))?;
+        let members = match row.kind {
+            crate::partitions::DomainKind::Static | crate::partitions::DomainKind::Dynamic => {
+                let mut keys = Vec::new();
+                let mut after = None;
+                loop {
+                    let page =
+                        crate::partitions::members(session, domain, revision, after, MEMBER_PAGE)?;
+                    let full = page.len() == MEMBER_PAGE as usize;
+                    after = page.last().map(|m| m.ordinal);
+                    keys.extend(page.into_iter().map(|m| m.key));
+                    if !full {
+                        break;
+                    }
+                }
+                Some(keys)
+            }
+            _ => None,
+        };
+        out.push(DomainAtRevision {
+            domain: domain.to_owned(),
+            kind: row.kind,
+            revision,
+            definition_revision: definition.revision,
+            digest: definition.digest,
+            document: definition.document,
+            members,
+        });
+    }
+    Ok(out)
 }
 
 fn open_batch(session: &mut dyn Session) -> StoreResult<Option<String>> {
@@ -515,8 +722,7 @@ pub fn pending_runs(session: &mut dyn Session) -> StoreResult<bool> {
 
 /// In a write session: resume the one unacknowledged batch, or reserve the
 /// manifests of at most `limit` archivable runs, in key order, under a new
-/// batch (stopping once the batch holds [`RUNS_BATCH_INVOCATIONS`]
-/// invocations). `Ok(None)` when there is nothing to reserve.
+/// batch (stopping once the batch holds [`RUNS_BATCH_ROWS`] rows). `Ok(None)` when there is nothing to reserve.
 pub fn reserve_runs(session: &mut dyn Session, limit: u32) -> StoreResult<Option<RunsBatch>> {
     if !(1..=MAX_RUNS_BATCH).contains(&limit) {
         return Err(corrupt("batch limit out of range"));
@@ -527,14 +733,18 @@ pub fn reserve_runs(session: &mut dyn Session, limit: u32) -> StoreResult<Option
         return load_batch(session, &open);
     }
     let mut members = Vec::new();
-    let mut invocations = 0;
+    let mut rows = 0;
     for (run, tasks) in archivable(session, limit)? {
-        if !members.is_empty() && invocations + tasks > RUNS_BATCH_INVOCATIONS {
+        if !members.is_empty() && rows + tasks > RUNS_BATCH_ROWS {
             break;
         }
         let manifest =
             run_manifest(session, &run)?.ok_or_else(|| corrupt("archivable run vanished"))?;
-        invocations += tasks;
+        let weight = tasks + (manifest.asset_inputs.len() + manifest.records.len()) as i64;
+        if !members.is_empty() && rows + weight > RUNS_BATCH_ROWS {
+            break;
+        }
+        rows += weight;
         members.push(RunsMember {
             run,
             digest: manifest.digest(),
@@ -743,6 +953,9 @@ mod tests {
             context: None,
             order_units: Vec::new(),
             gate_decisions: Vec::new(),
+            partitions: Vec::new(),
+            asset_inputs: Vec::new(),
+            records: Vec::new(),
         }
     }
 
@@ -778,6 +991,52 @@ mod tests {
             assert_ne!(other.digest(), base.digest());
         }
         assert_ne!(changed[9].digest(), changed[7].digest());
+        // A pinned selection, a pinned input slice and a record each
+        // change it, as does a record's key or check verdict.
+        let mut pinned = base.clone();
+        pinned.partitions = vec![crate::partitions::RunPartitionRow {
+            run: "r".into(),
+            domain: "regions".into(),
+            revision: 2,
+            selection: r#"{"keys":["eu"]}"#.into(),
+            count: 1,
+        }];
+        let mut input = base.clone();
+        input.asset_inputs = vec![crate::partitions::AssetInputRow {
+            run: "r".into(),
+            task: "t".into(),
+            parameter: "orders".into(),
+            partition_key: "eu".into(),
+            asset: "sales:orders".into(),
+            state: crate::partitions::AssetInputState::Bound,
+            commit: Some("c".into()),
+            slot: Some("asset.0@eu".into()),
+            source_run: Some("q".into()),
+            epoch: 1,
+            resolved_at_ms: 1,
+        }];
+        let mut recorded = base.clone();
+        recorded.records = vec![RunRecord {
+            task: "t".into(),
+            asset: "sales:orders".into(),
+            partition: Some("eu".into()),
+            coverage: crate::partitions::Coverage::Value,
+            commit: "c".into(),
+            slot: "asset.0@eu".into(),
+            order_key: 0,
+            accepted_at_ms: 1,
+            checks: vec![("positive".into(), CheckSeverity::Error, CheckVerdict::Pass)],
+        }];
+        let mut rekeyed = recorded.clone();
+        rekeyed.records[0].partition = Some("us".into());
+        let mut failed = recorded.clone();
+        failed.records[0].checks[0].2 = CheckVerdict::Fail;
+        let digests: std::collections::BTreeSet<String> =
+            [&base, &pinned, &input, &recorded, &rekeyed, &failed]
+                .iter()
+                .map(|m| m.digest())
+                .collect();
+        assert_eq!(digests.len(), 6);
         assert_eq!(base.clone().digest(), base.digest());
         let a = RunsMember {
             run: "a".into(),

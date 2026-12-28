@@ -57,17 +57,18 @@ mod workspace;
 pub use workspace::{
     CatalogWorkspaceAttempt, CatalogWorkspaceAutomation, CatalogWorkspaceAutomationEvaluation,
     CatalogWorkspaceAutomationRequest, CatalogWorkspaceBinding, CatalogWorkspaceCheck,
-    CatalogWorkspaceCode, CatalogWorkspaceDecision, CatalogWorkspaceEdge,
+    CatalogWorkspaceCode, CatalogWorkspaceDecision, CatalogWorkspaceDomain, CatalogWorkspaceEdge,
     CatalogWorkspaceEvaluation, CatalogWorkspaceFacts, CatalogWorkspaceGate, CatalogWorkspaceHold,
     CatalogWorkspaceHoldRelease, CatalogWorkspaceInput, CatalogWorkspaceInvocation,
     CatalogWorkspaceLifecycle, CatalogWorkspaceMark, CatalogWorkspaceOutput,
     CatalogWorkspacePartition, CatalogWorkspacePlanBudgets, CatalogWorkspaceReceipt,
-    CatalogWorkspaceSchema, CatalogWorkspaceSource, CatalogWorkspaceStartedBy,
-    CatalogWorkspaceStream, CatalogWorkspaceStructure, CatalogWorkspaceTask,
-    CatalogWorkspaceTrigger, CatalogWorkspaceUnit, CatalogWorkspaceValue, CatalogWorkspaceWorker,
-    MAX_WORKSPACE_ATTEMPTS, MAX_WORKSPACE_EVALUATIONS, MAX_WORKSPACE_HOLDS,
-    MAX_WORKSPACE_INVOCATIONS, MAX_WORKSPACE_OUTPUTS, MAX_WORKSPACE_WORKERS, WorkspaceAttemptState,
-    WorkspaceInvocationState, WorkspaceOutputKind,
+    CatalogWorkspaceSchema, CatalogWorkspaceSelection, CatalogWorkspaceSlicePin,
+    CatalogWorkspaceSource, CatalogWorkspaceStartedBy, CatalogWorkspaceStream,
+    CatalogWorkspaceStructure, CatalogWorkspaceTask, CatalogWorkspaceTrigger, CatalogWorkspaceUnit,
+    CatalogWorkspaceValue, CatalogWorkspaceWorker, MAX_WORKSPACE_ATTEMPTS,
+    MAX_WORKSPACE_EVALUATIONS, MAX_WORKSPACE_HOLDS, MAX_WORKSPACE_INVOCATIONS,
+    MAX_WORKSPACE_OUTPUTS, MAX_WORKSPACE_WORKERS, WorkspaceAttemptState, WorkspaceInvocationState,
+    WorkspaceOutputKind,
 };
 
 pub const MAX_CATALOG_BATCHES: usize = 8;

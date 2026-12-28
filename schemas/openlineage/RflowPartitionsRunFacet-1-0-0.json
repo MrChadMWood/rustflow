@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:openlineage:facet:rflow_partitions:1-0-0",
+  "$defs": {
+    "RflowPartitionsRunFacet": {
+      "description": "The partition selection a RustFlow run pinned at submission: per partition domain its plan uses, the domain revision the selection was read at, the selection as stored and the number of keys it selects. A run's selection never moves; nominalTime stays the schedule tick.",
+      "allOf": [
+        {
+          "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunFacet"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "description": "Evidence level: the deployment pinned the selection in the submission transaction.",
+              "type": "string",
+              "const": "pinned"
+            },
+            "selections": {
+              "description": "One per domain, by domain name.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "domain": {"description": "The partition domain's name.", "type": "string"},
+                  "kind": {"description": "static, dynamic, time or multi.", "type": "string"},
+                  "revision": {"description": "The domain revision the selection was read at.", "type": "integer", "minimum": 0},
+                  "selection": {"description": "As stored: {\"keys\": [...]}, {\"range\": [FIRST, LAST]}, \"all\", or null for a domain the plan uses but the run does not select."},
+                  "count": {"description": "Number of selected keys.", "type": "integer", "minimum": 0}
+                },
+                "required": ["domain", "revision", "selection", "count"]
+              }
+            }
+          },
+          "required": ["level", "selections"]
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "rflow_partitions": {
+      "$ref": "#/$defs/RflowPartitionsRunFacet"
+    }
+  }
+}

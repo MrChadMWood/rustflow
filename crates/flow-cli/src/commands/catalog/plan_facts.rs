@@ -5,7 +5,8 @@
 //! retry policy and declared inputs and outputs, and each run's job; and
 //! the automations with what started each run ([`automation`]); and the
 //! ordered streams and each gated invocation's units and decisions
-//! ([`order`]).
+//! ([`order`]); and the partition domains, asset bindings, run selections
+//! and pinned input slices ([`partitions`]).
 //! [`plans`] and [`module_description`] give the parsed plans and a plan
 //! module's docstring to the readers of its declared structure.
 //!
@@ -31,6 +32,7 @@ use std::collections::BTreeMap;
 
 pub(crate) mod automation;
 mod order;
+mod partitions;
 mod python;
 
 const UNAVAILABLE: flow_model::Error = flow_model::Error("CATALOG_SELECTION_UNAVAILABLE");
@@ -156,6 +158,10 @@ pub(crate) fn facts(snapshot: &Snapshot) -> Result<CatalogWorkspaceFacts, flow_m
         run_started: automation::run_started(snapshot),
         streams: order::streams(snapshot),
         gates: order::gates(snapshot),
+        domains: partitions::domains(snapshot),
+        asset_domains: partitions::asset_domains(snapshot),
+        selections: partitions::selections(snapshot),
+        slice_pins: partitions::slice_pins(snapshot),
     })
 }
 

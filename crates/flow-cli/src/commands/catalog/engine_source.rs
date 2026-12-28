@@ -338,10 +338,16 @@ fn asset_records(
     };
     let mut partitions = Vec::with_capacity(snapshot.materializations.len());
     for m in &snapshot.materializations {
+        // Accepted empty evidence is coverage, never a value.
+        let empty = m.coverage == flow_store_api::partitions::Coverage::Empty;
         partitions.push(CatalogWorkspacePartition {
             asset: Some(m.asset.clone()),
             partition: m.partition.clone(),
-            kind: WorkspaceOutputKind::Materialized,
+            kind: if empty {
+                WorkspaceOutputKind::CompletedEmpty
+            } else {
+                WorkspaceOutputKind::Materialized
+            },
             materialization: flow_engine::assets::materialization_id(
                 namespace,
                 &m.commit,
@@ -353,8 +359,12 @@ fn asset_records(
             coordinate: m.slot.clone(),
             producer: producer(&m.run, &m.task)?,
             // Keyed, never the content digest.
-            version: Some(snapshot.versions.id(&m.digest)),
-            bytes: Some(u64::try_from(m.size).map_err(|_| UNAVAILABLE)?),
+            version: (!empty).then(|| snapshot.versions.id(&m.digest)),
+            bytes: if empty {
+                None
+            } else {
+                Some(u64::try_from(m.size).map_err(|_| UNAVAILABLE)?)
+            },
             calendar_contract: None,
         });
     }

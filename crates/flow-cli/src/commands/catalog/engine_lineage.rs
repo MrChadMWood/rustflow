@@ -73,6 +73,7 @@ use flow_store_api::{AttemptState, EdgeKind, InvocationState};
 use serde_json::{Map, Value, json};
 
 mod declared;
+mod slices;
 
 const UNAVAILABLE: flow_model::Error = flow_model::Error("CATALOG_SELECTION_UNAVAILABLE");
 /// The producer of every event and facet, versioned with the product.
@@ -688,7 +689,10 @@ pub(crate) fn events(
     {
         let dag = dag(&facts, r);
         let parent_id = run_id(&[&ns.id, &r.run]);
-        let parent_run = trigger_run(&parent_id, started.as_ref());
+        let mut parent_run = trigger_run(&parent_id, started.as_ref());
+        if let Some(facet) = slices::partitions_facet(snapshot, &r.run) {
+            parent_run["facets"]["rflow_partitions"] = facet;
+        }
         let parent_job = json!({"namespace":namespace,"name":dag.0});
         let invocations: Vec<_> = snapshot
             .invocations
@@ -788,6 +792,8 @@ pub(crate) fn events(
                     .map(|v| v.version.as_str());
                 inputs.push(value_dataset(&datasets, name, digest));
             }
+            // Then the asset input slices its admission pinned.
+            inputs.extend(slices::pinned_inputs(snapshot, &ns.assets(), &r.run, task));
             let inputs = if inputs.is_empty() {
                 Value::Null
             } else {
@@ -849,15 +855,18 @@ pub(crate) fn events(
                 let this = accepted.filter(|c| c.attempt == a.id);
                 let (kind, extra, outputs, commit) = match (a.state, this) {
                     (AttemptState::Succeeded, Some(c)) => {
-                        let slots: Vec<Value> = facts
+                        // A slice of a partitioned asset is one record of
+                        // that asset's output dataset, after the others.
+                        let mut slots: Vec<Value> = facts
                             .values_of(&c.commit)
                             .iter()
-                            .map(|v| {
+                            .filter_map(|v| {
                                 let dataset = match snapshot
                                     .materializations
                                     .iter()
                                     .find(|m| m.commit == c.commit && m.slot == v.slot)
                                 {
+                                    Some(m) if m.partition.is_some() => return None,
                                     Some(m) => asset_dataset(snapshot, &ns.assets(), m),
                                     None => value_dataset(
                                         &datasets,
@@ -865,9 +874,10 @@ pub(crate) fn events(
                                         Some(&v.version),
                                     ),
                                 };
-                                with_schema(dataset, v.schema.as_ref(), v.bytes)
+                                Some(with_schema(dataset, v.schema.as_ref(), v.bytes))
                             })
                             .collect();
+                        slots.extend(slices::accepted_outputs(snapshot, &ns.assets(), &c.commit));
                         (
                             "COMPLETE",
                             None,

@@ -146,3 +146,32 @@ In this release a partitioned task's body runs once per run, and its
 recorded asset does not name its partitions yet (`"partition": null` in the
 run report). Running a body per partition and reading a selected
 partition's data are not in the SDK yet.
+
+## Inspect partitions after a run
+
+The static catalog, the OpenLineage export and the history archive read
+what the run stored; they never recompute it.
+
+```sh
+rflow catalog export-engine catalog/ --db run.db
+rflow catalog openlineage-engine --db run.db --run-id RUN
+```
+
+- In the catalog, a partitioned asset's **Partitions** tab names its domain
+  and the revision read, and shows each key: a static domain lists every
+  declared key, a key without a record as missing; an accepted empty
+  partition is *completed empty*. The run page shows the partitions
+  selected at submission, and an invocation's receipt the input partitions
+  its admission pinned, with the record each one read.
+- In OpenLineage, the run's DAG event carries `rflow_partitions` (the
+  pinned selection), and a partitioned asset is one dataset whose
+  `rflow_slices` facet lists the partitions written or pinned (above 64,
+  the first, the last and a digest of the full list). Each task's declared
+  event lists its partitioned inputs and outputs with their mappings.
+- In the history archive, each run states its selection, its pinned input
+  partitions and every partition it wrote with its checks, and each batch
+  the domain revisions its runs pinned, so a removed run's partitions stay
+  readable after the domain changes.
+
+While a body runs once per run (above), its record is whole: the catalog
+shows the selection and the domain, with no per-partition record yet.

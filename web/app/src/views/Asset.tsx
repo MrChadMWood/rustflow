@@ -214,19 +214,27 @@ function Partitions({ d, selected }: { d: Loaded; selected: string | null }) {
   const pick = (k: string) => { location.hash = href.asset(asset.id, "partitions", { p: k }); };
   const dims = asset.partitioning.dimensions;
   const two = dims.length === 2 && dims[1].values?.length;
+  // An engine domain states its revision; its values are its declared keys.
+  const domain = dims.length === 1 && dims[0].revision != null ? dims[0] : null;
   let body;
   if (two) {
     const cols = dims[1].values!;
     const byKey = new Map(d.partitions.map(p => [p.key, p]));
     const rows = [...new Set(d.partitions.map(p => p.key.split("|")[0]))].sort().reverse().slice(0, 60);
     body = <PartitionMatrix rows={rows} cols={cols} selected={selected} onPick={pick} cell={(r, c) => { const p = byKey.get(`${r}|${c}`); return p ? { key: p.key, state: p.state, consumption: p.consumption } as PCell : null; }} />;
+  } else if (domain?.values?.length) {
+    // A declared key list: every key, in domain order; a key without a
+    // record is missing.
+    const byKey = new Map(d.partitions.map(p => [p.key, p]));
+    body = <PartitionGrid cells={domain.values.slice(0, 2000).map(k => { const p = byKey.get(k); return { key: k, state: p?.state ?? "missing", consumption: p?.consumption }; })} onPick={pick} selected={selected} />;
   } else {
     body = <PartitionGrid cells={d.partitions.slice(0, 2000).map(p => ({ key: p.key, state: p.state, consumption: p.consumption }))} onPick={pick} selected={selected} />;
   }
-  const sel = selected ? d.partitions.find(p => p.key === selected) ?? null : null;
+  const sel = selected ? d.partitions.find(p => p.key === selected) ?? (domain?.values?.includes(selected) ? { type: "partition", asset: { type: "asset", id: asset.id }, key: selected, state: "missing" } as PRow : null) : null;
   return (
     <div class="grid g-main">
-      <Card title={`Partitions · ${count(d.partitions.length)}`} aside={<PartitionLegend />}>
+      <Card title={`Partitions · ${count(domain?.values?.length ?? d.partitions.length)}`} aside={<PartitionLegend />}>
+        {domain && <p class="muted" data-testid="partition-domain">Domain <span class="mono">{domain.name}</span>{domain.kind ? ` (${humanize(domain.kind)})` : ""} at revision {domain.revision}{domain.state && domain.state !== "active" ? ` · ${humanize(domain.state)}` : ""}</p>}
         {body}
         {d.partitions.length > 2000 && !two && <p class="muted">Showing the newest 2,000 of {count(d.partitions.length)} partitions.</p>}
         {d.partitionsDerived && <p class="gap-note">Only accepted materializations are exported; failed, running and missing partitions are not evaluated.</p>}

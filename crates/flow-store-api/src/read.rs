@@ -435,6 +435,17 @@ pub struct Snapshot {
     pub order_members: Vec<OrderMemberRow>,
     /// Guard 9's retained decisions, by `(run, task, epoch, kind)`.
     pub order_decisions: Vec<OrderDecisionRow>,
+    /// Each run's pinned selection per domain, by `(run, domain)`.
+    pub run_partitions: Vec<crate::partitions::RunPartitionRow>,
+    /// Each invocation's pinned asset input slices, by `(run, task,
+    /// parameter, partition key)`.
+    pub asset_inputs: Vec<crate::partitions::AssetInputRow>,
+    /// Partition domains, by name: every domain, or in a run scope those
+    /// the run pins and those its assets bind.
+    pub partition_domains: Vec<crate::partitions::PartitionDomainRow>,
+    /// Asset bindings to domains, by asset: every binding, or in a run
+    /// scope those of the assets its records and inputs name.
+    pub asset_partitions: Vec<crate::partitions::AssetPartitionRow>,
 }
 
 impl Snapshot {
@@ -536,6 +547,48 @@ impl Snapshot {
             .order_units
             .partition_point(|row| row.stream.as_str() <= stream);
         &self.order_units[start..end]
+    }
+
+    /// One run's pinned selections, ascending by domain.
+    pub fn run_partitions_of(&self, run: &str) -> &[crate::partitions::RunPartitionRow] {
+        let start = self
+            .run_partitions
+            .partition_point(|row| row.run.as_str() < run);
+        let end = self
+            .run_partitions
+            .partition_point(|row| row.run.as_str() <= run);
+        &self.run_partitions[start..end]
+    }
+
+    /// One invocation's pinned asset input slices, ascending by
+    /// `(parameter, partition key)`.
+    pub fn asset_inputs_of(&self, run: &str, task: &str) -> &[crate::partitions::AssetInputRow] {
+        fn key(row: &crate::partitions::AssetInputRow) -> (&str, &str) {
+            (&row.run, &row.task)
+        }
+        let start = self
+            .asset_inputs
+            .partition_point(|row| key(row) < (run, task));
+        let end = self
+            .asset_inputs
+            .partition_point(|row| key(row) <= (run, task));
+        &self.asset_inputs[start..end]
+    }
+
+    /// One domain.
+    pub fn partition_domain(&self, name: &str) -> Option<&crate::partitions::PartitionDomainRow> {
+        self.partition_domains
+            .binary_search_by(|row| row.name.as_str().cmp(name))
+            .ok()
+            .map(|at| &self.partition_domains[at])
+    }
+
+    /// One asset's binding to its domain.
+    pub fn asset_partition(&self, asset: &str) -> Option<&crate::partitions::AssetPartitionRow> {
+        self.asset_partitions
+            .binary_search_by(|row| row.asset.as_str().cmp(asset))
+            .ok()
+            .map(|at| &self.asset_partitions[at])
     }
 
     pub fn outputs_of(&self, commit: &str) -> &[OutputMeta] {
@@ -680,6 +733,32 @@ pub fn snapshot(
         .into_iter()
         .map(crate::orders::decision_row)
         .collect::<StoreResult<Vec<_>>>()?;
+    // Partitions: the run-keyed pins by scope; domains and bindings are
+    // the deployment's (a run scope reads those it names below).
+    let mut run_partitions = load!("run_partition", "\"run\", \"domain\"")
+        .into_iter()
+        .map(crate::partitions::run_partition_row)
+        .collect::<StoreResult<Vec<_>>>()?;
+    let mut asset_inputs = load!(
+        "asset_input",
+        "\"run\", \"task\", \"parameter\", \"partition_key\""
+    )
+    .into_iter()
+    .map(crate::partitions::asset_input_row)
+    .collect::<StoreResult<Vec<_>>>()?;
+    let (mut partition_domains, mut asset_partitions) = if run.is_none() {
+        let domains = load!("partition_domain", "\"name\"")
+            .into_iter()
+            .map(crate::partitions::domain_row)
+            .collect::<StoreResult<Vec<_>>>()?;
+        let bindings = load!("asset_partition", "\"asset\"")
+            .into_iter()
+            .map(crate::partitions::asset_partition_row)
+            .collect::<StoreResult<Vec<_>>>()?;
+        (domains, bindings)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let (mut order_streams, mut order_units, order_marks) = if run.is_none() {
         let streams = load!("order_stream", "\"stream\"")
             .into_iter()
@@ -795,6 +874,8 @@ pub fn snapshot(
         invocations.retain(|row| !gone(&row.id.run));
         order_members.retain(|row| !gone(&row.run));
         order_decisions.retain(|row| !gone(&row.run));
+        run_partitions.retain(|row| !gone(&row.run));
+        asset_inputs.retain(|row| !gone(&row.run));
         edges.retain(|row| !gone(&row.run));
         attempts.retain(|row| !gone(&row.invocation.run));
         acceptances.retain(|row| !gone(&row.invocation.run));
@@ -866,6 +947,44 @@ pub fn snapshot(
             );
         }
     }
+    // A run scope's bindings (of the assets its records and inputs name)
+    // and domains (those it pins and those the bindings name).
+    if run.is_some() {
+        let binding_statement = select(&dialect, "asset_partition", "WHERE \"asset\" = ?1");
+        let mut assets: Vec<&str> = materializations
+            .iter()
+            .map(|m| m.asset.as_str())
+            .chain(asset_inputs.iter().map(|i| i.asset.as_str()))
+            .collect();
+        assets.sort_unstable();
+        assets.dedup();
+        for asset in assets {
+            asset_partitions.extend(
+                session
+                    .query(&binding_statement, &[Param::Text(asset)])?
+                    .into_iter()
+                    .map(crate::partitions::asset_partition_row)
+                    .collect::<StoreResult<Vec<_>>>()?,
+            );
+        }
+        let domain_statement = select(&dialect, "partition_domain", "WHERE \"name\" = ?1");
+        let mut named: Vec<&str> = run_partitions
+            .iter()
+            .map(|p| p.domain.as_str())
+            .chain(asset_partitions.iter().map(|b| b.domain.as_str()))
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        for name in named {
+            partition_domains.extend(
+                session
+                    .query(&domain_statement, &[Param::Text(name)])?
+                    .into_iter()
+                    .map(crate::partitions::domain_row)
+                    .collect::<StoreResult<Vec<_>>>()?,
+            );
+        }
+    }
     // Plans are immutable rows keyed by revision; one per revision in scope.
     let plan_statement = select(&dialect, "plan", "WHERE \"revision\" = ?1");
     let mut plans = BTreeMap::new();
@@ -924,6 +1043,10 @@ pub fn snapshot(
         order_marks,
         order_members,
         order_decisions,
+        run_partitions,
+        asset_inputs,
+        partition_domains,
+        asset_partitions,
     }))
 }
 

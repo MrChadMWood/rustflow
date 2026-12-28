@@ -45,7 +45,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
 const ORDERS: &str = "sales:orders";
 const REGIONS: &str = "regions";
 
-fn selecting(run: &str, keys: &[&str]) -> RunRequest {
+pub(super) fn selecting(run: &str, keys: &[&str]) -> RunRequest {
     let context =
         plan::context_document(&json!({ "partitions": { REGIONS: { "keys": keys } } })).unwrap();
     RunRequest::with_context(Some(run.into()), context)
@@ -66,7 +66,7 @@ fn port(missing: Missing) -> TaskPorts {
 
 /// `report` reads `sales:orders` (static domain `regions`: eu, fr, us) through
 /// input `orders` under `missing`; nothing in the plan writes it.
-fn consumer(missing: Missing) -> PlanSpec {
+pub(super) fn consumer(missing: Missing) -> PlanSpec {
     let mut plan = plan_of(vec![task("report")]);
     plan.partitions.domains.insert(
         REGIONS.into(),

@@ -123,10 +123,12 @@
             "required": ["name"],
             "properties": {
               "name": {"$ref": "#/$defs/native_id"},
-              "kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["civil_day", "iso_week", "static", "sparse", "time_window"]},
+              "kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["civil_day", "iso_week", "static", "sparse", "time_window", "dynamic", "time", "multi"]},
               "calendar_contract": {"type": ["string", "null"]},
               "timezone": {"type": ["string", "null"]},
-              "values": {"type": ["array", "null"], "items": {"type": "string"}}
+              "values": {"type": ["array", "null"], "items": {"type": "string"}},
+              "revision": {"description": "since 2.3, engine source: the partition domain's revision the source was read at (name is the domain; values a static domain's keys).", "type": "integer", "minimum": 0},
+              "state": {"description": "since 2.3, engine source: the domain's state.", "$ref": "#/$defs/snake", "x-open": true, "x-known": ["active", "retired"]}
             }
           }
         }
@@ -549,6 +551,23 @@
             }
           }
         },
+        "asset_inputs": {
+          "description": "since 2.3, engine source: each asset input slice the invocation pinned at its first admission, by parameter and key: bound (a record with a value: record is its materialization), empty (accepted empty evidence: record is its coverage), missing or out_of_range (no record), with the run that wrote the record and the epoch that pinned it. Pins never move; they are what was delivered, not what the body read. Absent when it has no asset input port.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["parameter", "asset", "partition_key", "state", "record", "source_run", "epoch"],
+            "properties": {
+              "parameter": {"type": "string"},
+              "asset": {"$ref": "#/$defs/ref"},
+              "partition_key": {"type": ["string", "null"]},
+              "state": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["bound", "empty", "missing", "out_of_range"]},
+              "record": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+              "source_run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+              "epoch": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
         "links": {"description": "attempts, inputs (lineage edges into this invocation), consumers (since 2.1: lineage edges out of it, the receipts that read its outcome) and materializations, the first page each; an empty relation is omitted and counted zero.", "$ref": "#/$defs/links"}
       }
     },
@@ -570,6 +589,21 @@
         "counts": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
         "revisions": {"description": "native revisions whose invocations share this run ID.", "type": ["array", "null"], "items": {"$ref": "#/$defs/native_id"}},
         "by_status": {"description": "invocation count per public status.", "type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
+        "partitions": {
+          "description": "since 2.3, engine source: the selection the run pinned at submission in each partition domain its plan uses, by domain: the domain's kind, the domain revision the selection was read at, the selection as stored ({keys}, {range}, \"all\", or null for a domain the plan uses but the run does not select) and the number of selected keys. Absent for a run with none.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["domain", "revision", "selection", "count"],
+            "properties": {
+              "domain": {"type": "string"},
+              "kind": {"type": ["string", "null"], "x-open": true, "x-known": ["static", "dynamic", "time", "multi"]},
+              "revision": {"type": "integer", "minimum": 0},
+              "selection": {},
+              "count": {"$ref": "#/$defs/count"}
+            }
+          }
+        },
         "plan_budgets": {"description": "The task, exchange and staging budgets (milliseconds) recorded beside the run's plan revision; null when none was recorded or the store keeps them outside the exported schema.", "oneOf": [{"type": "null"}, {"type": "object", "required": ["revision", "task_ms", "exchange_ms", "staging_ms"], "properties": {"revision": {"$ref": "#/$defs/native_id"}, "task_ms": {"$ref": "#/$defs/count"}, "exchange_ms": {"$ref": "#/$defs/count"}, "staging_ms": {"$ref": "#/$defs/count"}}}]},
         "links": {"description": "attempts and invocations (the first page each); invocation_pages when the invocations relation has more than one page.", "$ref": "#/$defs/links"}
       }

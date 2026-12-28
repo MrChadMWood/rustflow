@@ -38,6 +38,10 @@ journey checks that:
   the catalog shows the same owners as declared; the undescribed asset has
   no declared catalog object and its `DatasetEvent` only `rflow_asset`
   (R32-G07-2);
+- a static-domain run for two of three keys: its DAG run carries the
+  pinned selection (`rflow_partitions`) and its declared task the
+  partitioned output (`rflow_slices`), validated against the RustFlow
+  1-0-0 schemas (R32-M4-01 PT-10);
 - the export's `declared` section states each plan as static JobEvents (the
   DAG with `rflow_structure`, each task with its declared inputs and
   outputs, both with `documentation` from the docstrings) and a DatasetEvent
@@ -95,7 +99,8 @@ RFLOW_SCHEMAS = ROOT / "schemas" / "openlineage"
 RFLOW = ("RflowAttemptRunFacet-1-0-0.json", "RflowTaskJobFacet-1-0-0.json",
          "RflowStructureJobFacet-1-0-0.json", "RflowAssetDatasetFacet-1-0-0.json",
          "RflowMaterializationDatasetFacet-1-0-0.json", "RflowSchemaDatasetFacet-1-0-0.json",
-         "RflowTriggerRunFacet-1-0-0.json")
+         "RflowTriggerRunFacet-1-0-0.json", "RflowGateRunFacet-1-0-0.json",
+         "RflowPartitionsRunFacet-1-0-0.json", "RflowSlicesDatasetFacet-1-0-0.json")
 PRODUCER = re.compile(r"urn:rustflow:flow-engine:[0-9]+\.[0-9]+\.[0-9]+\S*")
 SSN = "{'ssn': '123-45-6789'}"
 LONG = "load_quarterly_customer_revenue_into_finance_warehouse"
@@ -171,6 +176,17 @@ def load(orders: AssetView, plain: AssetView):
     return len(orders.roles) + len(plain.roles)
 """
 OWNERS = [{"name": "team:sales"}, {"name": "user:jdoe", "type": "MAINTAINER"}]
+# R32-M4-01 PT-10: a static-domain asset, run for two of its three keys.
+REGIONAL = """\
+from rflow.local import asset, static, task
+
+regional_asset = asset("dw:regional", partitions=static(["eu", "us", "fr"], name="regions"))
+
+
+@task(assets=["dw:regional"], record_assets=True)
+def regional():
+    return {"dw:regional": 1}
+"""
 
 
 def require(condition, message):
@@ -181,7 +197,7 @@ def require(condition, message):
 def flow(env, cwd, *args, code=0):
     result = subprocess.run(["rflow", *map(str, args)], cwd=cwd, env=env,
                             capture_output=True, text=True, check=False)
-    require(result.returncode == code,
+    require(result.returncode in (code if isinstance(code, tuple) else (code,)),
             f"flow {' '.join(map(str, args))}: exit {result.returncode}, expected {code}\n"
             f"stdout: {result.stdout[-2000:]}\nstderr: {result.stderr[-2000:]}")
     return result.stdout
@@ -578,6 +594,34 @@ def journey(work, env):
     require(coverage == "redacted" and error["class"] == "ValueError"
             and error["message"].startswith("bad row") and SSN in error["message"],
             f"opted-in catalog error: {coverage} {error}")
+
+    # PT-10: a partitioned run's DAG run states its pinned selection
+    # (`rflow_partitions`) and the declared task its partitioned output
+    # (`rflow_slices`, level declared); every facet validates. The body
+    # does not yet return per-partition outputs (PT-06b: until then the
+    # run fails its output contract), so the run's outcome is not asserted
+    # and the run event's per-slice `rflow_slices` is covered by the
+    # engine-level tests.
+    (work / "regional.py").write_text(REGIONAL, encoding="utf-8")
+    flow(env, work, "run", "regional.py", "--db", "regions.sqlite", "--run-id", "regional",
+         "--partition", "eu", "--partition", "us", code=(0, 1))
+    regional = exported(env, work, db="regions.sqlite")
+    validate(schemas, regional["declared"] + regional["events"])
+    dag_runs = [e for e in regional["events"] if e["job"]["name"] == "regional"]
+    require(dag_runs, "the DAG run's events")
+    for e in dag_runs:
+        partitions = e["run"]["facets"]["rflow_partitions"]
+        require(partitions["level"] == "pinned" and partitions["selections"] == [
+            {"domain": "regions", "kind": "static", "revision": partitions["selections"][0]["revision"],
+             "selection": {"keys": ["eu", "us"]}, "count": 2}], f"rflow_partitions: {partitions}")
+    [task_job] = [e for e in regional["declared"] if e.get("job", {}).get("name") == "regional.regional"]
+    [output] = [d for d in task_job["outputs"] if d["name"] == "dw:regional"]
+    slices = output["facets"]["rflow_slices"]
+    require((slices["level"], slices["domain"], slices["ports"]) == ("declared", "regions", [{"mapping": "inferred"}]),
+            f"declared rflow_slices: {slices}")
+    require(flow(env, work, "catalog", "openlineage-engine", "--db", "regions.sqlite")
+            == flow(env, work, "catalog", "openlineage-engine", "--db", "regions.sqlite"),
+            "partitioned replay differs")
 
     # The deployment itself still shows the message to its operator.
     inspected = flow(env, work, "inspect", "--run-id", "descriptive", "--attempts", "--db", "runs.sqlite")
