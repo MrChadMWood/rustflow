@@ -24,8 +24,11 @@
 //!   every partition. `failed` reads the members of the earlier campaigns
 //!   of the flow over the same domain (`prior`, latest first, as a `--keys`
 //!   campaign does): a partition whose newest member run failed or was
-//!   cancelled runs, one whose newest member run succeeded does not
-//!   (`succeeded`), and one no earlier member ran falls back to `missing`.
+//!   cancelled runs, unless every one of the campaign's assets has a
+//!   record of it accepted after that run ended (written since by another
+//!   run, as `rflow partitions status` shows it); one whose newest member
+//!   run succeeded, or that was so written since, does not (`succeeded`);
+//!   and one no earlier member ran falls back to `missing`.
 //!   A partition in progress elsewhere (by its status, or an earlier
 //!   member still open) is passed over, as is one the rule does not run;
 //!   each is counted by why in the cursor (`kept`).
@@ -747,6 +750,8 @@ fn decide<T: Tx>(
         _ => BTreeMap::new(),
     };
     let mut seen: BTreeMap<String, Vec<(Status, Status)>> = BTreeMap::new();
+    // Per key, the acceptance time of each asset's current record.
+    let mut accepted: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     for asset in &campaign.assets {
         let read = status::read(
             tx,
@@ -763,6 +768,12 @@ fn decide<T: Tx>(
         match read {
             Ok(found) => {
                 for slice in found.slices {
+                    if let Some(record) = &slice.record {
+                        accepted
+                            .entry(slice.key.clone())
+                            .or_default()
+                            .push(record.accepted_at_ms);
+                    }
                     seen.entry(slice.key)
                         .or_default()
                         .push((slice.status, slice.standing));
@@ -783,10 +794,12 @@ fn decide<T: Tx>(
         .iter()
         .map(|key| {
             let found = seen.get(key).map(Vec::as_slice).unwrap_or(&[]);
-            (
-                key.clone(),
-                judge(reprocess, found, earlier.get(key).copied()),
-            )
+            let times = accepted.get(key).map(Vec::as_slice).unwrap_or(&[]);
+            let earlier = earlier
+                .get(key)
+                .copied()
+                .map(|earlier| since(earlier, times, campaign.assets.len()));
+            (key.clone(), judge(reprocess, found, earlier))
         })
         .collect())
 }
@@ -795,8 +808,28 @@ fn decide<T: Tx>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Earlier {
     Succeeded,
-    Failed,
+    /// It failed or was cancelled; its run ended then.
+    Failed {
+        ended_ms: i64,
+    },
     Open,
+}
+
+/// A failed `earlier` member's partition is written since when each of the
+/// campaign's `assets` outputs has a current record (its acceptance times
+/// in `accepted`) accepted after the member's run ended: it then counts as
+/// succeeded.
+pub(crate) fn since(earlier: Earlier, accepted: &[i64], assets: usize) -> Earlier {
+    match earlier {
+        Earlier::Failed { ended_ms }
+            if assets > 0
+                && accepted.len() == assets
+                && accepted.iter().all(|at| *at > ended_ms) =>
+        {
+            Earlier::Succeeded
+        }
+        other => other,
+    }
 }
 
 /// Why `reprocess failed` does not run a partition whose newest earlier
@@ -820,7 +853,7 @@ pub(crate) fn judge(
     }
     let wanted = match (reprocess, earlier) {
         (Reprocess::All, _) => return None,
-        (Reprocess::Failed, Some(Earlier::Failed)) => return None,
+        (Reprocess::Failed, Some(Earlier::Failed { .. })) => return None,
         (Reprocess::Failed, Some(Earlier::Succeeded)) => return Some(SUCCEEDED),
         (Reprocess::Failed, Some(Earlier::Open)) => return Some(Status::InProgress.as_str()),
         (Reprocess::Stale, _) => Status::Stale,
@@ -855,6 +888,7 @@ fn earlier<T: Tx>(
     now_ms: i64,
 ) -> Result<BTreeMap<String, Earlier>> {
     let mut out: BTreeMap<String, Earlier> = BTreeMap::new();
+    let mut ends: BTreeMap<String, i64> = BTreeMap::new();
     let wanted: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
     for name in prior {
         if out.len() == wanted.len() {
@@ -907,9 +941,9 @@ fn earlier<T: Tx>(
             let outcome = match (request.state, &request.run, request.outcome) {
                 (RequestState::Skipped, ..) => continue,
                 (RequestState::Pending, ..) => Earlier::Open,
-                (_, _, Some(outcome)) => of(outcome),
+                (_, run, Some(outcome)) => of(tx, &mut ends, run.as_deref(), outcome)?,
                 (_, Some(run), None) => match super::admit::run_outcome(tx, run, now_ms)? {
-                    Some((outcome, _)) => of(outcome),
+                    Some((outcome, _)) => of(tx, &mut ends, Some(run), outcome)?,
                     None => Earlier::Open,
                 },
                 (_, None, None) => Earlier::Open,
@@ -924,11 +958,65 @@ fn earlier<T: Tx>(
     Ok(out)
 }
 
-fn of(outcome: RunOutcome) -> Earlier {
-    match outcome {
-        RunOutcome::Succeeded => Earlier::Succeeded,
-        RunOutcome::Failed | RunOutcome::Cancelled => Earlier::Failed,
+/// Where a member run with `outcome` leaves its partitions; a failed one
+/// carries when its run ended (`ends` caches it by run).
+fn of<T: Tx>(
+    tx: &mut T,
+    ends: &mut BTreeMap<String, i64>,
+    run: Option<&str>,
+    outcome: RunOutcome,
+) -> Result<Earlier> {
+    if outcome == RunOutcome::Succeeded {
+        return Ok(Earlier::Succeeded);
     }
+    let ended_ms = match run {
+        // A failed member without a run: nothing written since can be
+        // told apart from it, so nothing is.
+        None => i64::MAX,
+        Some(run) => match ends.get(run) {
+            Some(ended) => *ended,
+            None => {
+                let ended = run_ended(tx, run)?;
+                ends.insert(run.to_owned(), ended);
+                ended
+            }
+        },
+    };
+    Ok(Earlier::Failed { ended_ms })
+}
+
+/// When finished run `run` ended: its last attempt's end (or start), its
+/// cancellation or its creation, whichever is latest; a removed run's
+/// tombstone time; `i64::MAX` when neither is stored.
+fn run_ended<T: Tx>(tx: &mut T, run: &str) -> Result<i64> {
+    let mut ended: Option<i64> = None;
+    let mut after: Option<String> = None;
+    loop {
+        let page = tx.load_run_page(run, after.as_deref(), MAX_DISCOVERY_PAGE)?;
+        let Some(row) = &page.run else {
+            break;
+        };
+        let mut latest = ended.unwrap_or(row.created_at_ms);
+        latest = latest.max(row.cancel_requested_at_ms.unwrap_or(latest));
+        for (_, attempt) in &page.tasks {
+            if let Some(attempt) = attempt {
+                latest = latest.max(attempt.ended_at_ms.unwrap_or(attempt.started_at_ms));
+            }
+        }
+        ended = Some(latest);
+        let full = page.tasks.len() == MAX_DISCOVERY_PAGE as usize;
+        after = page.tasks.last().map(|(row, _)| row.id.task.clone());
+        if !full {
+            break;
+        }
+    }
+    if let Some(ended) = ended {
+        return Ok(ended);
+    }
+    Ok(tx
+        .load_tombstone(run)?
+        .map(|tombstone| tombstone.finished_at_ms)
+        .unwrap_or(i64::MAX))
 }
 
 /// The partitions of `domain` a member request's run selects.
@@ -1131,7 +1219,7 @@ mod tests {
     fn failed_runs_a_partition_whose_newest_earlier_member_failed() {
         use Status::*;
         let current = [(Current, Current)];
-        let failed = Some(Earlier::Failed);
+        let failed = Some(Earlier::Failed { ended_ms: 10 });
         assert_eq!(judge(Reprocess::Failed, &current, failed), None);
         assert_eq!(
             judge(
@@ -1154,6 +1242,17 @@ mod tests {
         assert_eq!(judge(Reprocess::Failed, &current, None), Some("current"));
         // Only `failed` reads earlier members.
         assert_eq!(judge(Reprocess::Missing, &current, failed), Some("current"));
+    }
+
+    #[test]
+    fn a_failed_partition_written_since_by_every_asset_counts_as_succeeded() {
+        let failed = Earlier::Failed { ended_ms: 10 };
+        assert_eq!(since(failed, &[11, 12], 2), Earlier::Succeeded);
+        // One asset not rewritten, or a record from before the end: it runs.
+        assert_eq!(since(failed, &[11], 2), failed);
+        assert_eq!(since(failed, &[11, 10], 2), failed);
+        assert_eq!(since(failed, &[], 1), failed);
+        assert_eq!(since(Earlier::Open, &[11], 1), Earlier::Open);
     }
 
     #[test]
