@@ -99,7 +99,7 @@ Each of these commands operates one route that its own profile, workspace or reg
 | --- | --- |
 | [`rflow capture`](capture.md) | poll sources and retain accepted batches locally |
 | [`rflow observation`](observation.md) | record or inspect immutable OpenLineage segments and sealed S3 objects |
-| [`rflow mapped`](mapped.md) | inspect mapped inputs or operate an owner-approved SQLite projection |
+| [`rflow mapped`](mapped.md) | bind and run a SQLite DAG over a registered weekly or monthly window |
 | [`rflow check`](check.md) | run one owner-approved SQLite text check |
 | [`rflow backfill`](backfill.md) | operate one owner-provisioned daily campaign profile |
 | [`rflow schedule`](schedule.md) | provision or operate one owner-provisioned SQLite schedule profile |

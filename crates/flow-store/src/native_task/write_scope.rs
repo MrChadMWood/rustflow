@@ -77,40 +77,6 @@ fn scoped(conn: &Connection, id: &InvocationId) -> Result<bool> {
     Ok(expected != 0)
 }
 
-pub(super) fn check_claim(conn: &Connection, id: &InvocationId) -> Result<Option<bool>> {
-    check_claim_except(conn, id, None)
-}
-
-/// Admission-only check for another queued declaration, including a guarded
-/// mapped invocation. Running and held scopes use the common reservation
-/// check instead. Uses the same whole-scope/explicit-slice overlap relation.
-#[cfg(target_os = "linux")]
-pub(super) fn has_queued_overlap(conn: &Connection, id: &InvocationId) -> Result<bool> {
-    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM declared_write d
-        JOIN declared_write p ON p.kind = d.kind AND p.name = d.name
-            AND (p.slice = d.slice OR p.slice = '' OR d.slice = '')
-        JOIN invocation i ON (i.run,i.revision,i.task) = (p.run,p.revision,p.task) AND i.state = 'ready'
-        WHERE (d.run,d.revision,d.task) = (?1,?2,?3)
-            AND (p.run,p.revision,p.task) <> (d.run,d.revision,d.task))",
-        params![id.run, id.revision, id.task], |r| r.get(0))?)
-}
-
-/// Current activity for a trusted explicit slice before its root is declared.
-/// Whole-asset declarations overlap it; accepted failures and holds continue
-/// to count for as long as the native reservation is unreleased.
-#[cfg(target_os = "linux")]
-pub(super) fn asset_slice_in_flight(conn: &Connection, asset: &str, slice: &str) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM declared_write d
-         JOIN invocation i USING (run, revision, task)
-         LEFT JOIN write_reservation r USING (run, revision, task)
-         WHERE d.kind = 'asset' AND d.name = ?1 AND d.slice IN ('', ?2)
-           AND (i.state = 'ready' OR r.released = 0))",
-        params![asset, slice],
-        |row| row.get(0),
-    )?)
-}
-
 pub(super) fn check_claim_except(
     conn: &Connection,
     id: &InvocationId,

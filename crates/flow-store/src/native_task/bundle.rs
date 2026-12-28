@@ -31,8 +31,6 @@ pub(super) struct LocalEvidence<'a> {
     freshness: Option<FreshnessEvidence<'a>>,
     #[cfg(target_os = "linux")]
     sensor: Option<SensorEvidence<'a>>,
-    #[cfg(target_os = "linux")]
-    monthly: Option<&'a super::preview_materialization::monthly::MonthlyMaterializationAttempt<'a>>,
 }
 
 impl From<bool> for LocalEvidence<'_> {
@@ -46,22 +44,6 @@ impl From<bool> for LocalEvidence<'_> {
             freshness: None,
             #[cfg(target_os = "linux")]
             sensor: None,
-            #[cfg(target_os = "linux")]
-            monthly: None,
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl<'a> From<&'a super::preview_materialization::monthly::MonthlyMaterializationAttempt<'a>>
-    for LocalEvidence<'a>
-{
-    fn from(
-        attempt: &'a super::preview_materialization::monthly::MonthlyMaterializationAttempt<'a>,
-    ) -> Self {
-        Self {
-            monthly: Some(attempt),
-            ..true.into()
         }
     }
 }
@@ -95,7 +77,6 @@ impl<'a> From<FreshnessEvidence<'a>> for LocalEvidence<'a> {
             capture_prefix: None,
             freshness: Some(freshness),
             sensor: None,
-            monthly: None,
         }
     }
 }
@@ -109,7 +90,6 @@ impl<'a> From<SensorEvidence<'a>> for LocalEvidence<'a> {
             capture_prefix: None,
             freshness: None,
             sensor: Some(sensor),
-            monthly: None,
         }
     }
 }
@@ -196,7 +176,6 @@ impl SqliteTaskStore {
                 && bundle.outcome_digest() == completion.outcome,
         )?;
         let reference = artifact_return(bundle).ok_or(Rejection::Invalid)?;
-        require(completion.fence.invocation.run != super::preview_materialization::monthly::RUN)?;
         if super::named_returns::private_task(&self.conn, &completion.fence.invocation)? {
             return Err(Rejection::Conflict.into());
         }
@@ -423,8 +402,6 @@ impl SqliteTaskStore {
             freshness,
             #[cfg(target_os = "linux")]
             sensor,
-            #[cfg(target_os = "linux")]
-            monthly,
         } = local.into();
         #[cfg(all(test, target_os = "linux"))]
         let freshness_fixture = matches!(self.schema, super::NativeSchema::FreshnessFixture);
@@ -482,19 +459,6 @@ impl SqliteTaskStore {
             let consumed = confirmation.map(|value| value.canonical_json());
             let fence = &completion.fence;
             #[cfg(target_os = "linux")]
-            let monthly_route = stock && fence.invocation.run == super::preview_materialization::monthly::RUN;
-            #[cfg(not(target_os = "linux"))]
-            let monthly_route = false;
-            #[cfg(target_os = "linux")]
-            {
-                require(monthly_route == monthly.is_some())?;
-                if let Some(attempt) = monthly {
-                    require(capture.is_none() && confirmation.is_none() && named.is_none()
-                        && private.is_none() && preview_check.is_none() && sensor.is_none())?;
-                    attempt.validate_completion(tx, completion, bundle.ok_or(Rejection::Invalid)?)?;
-                }
-            }
-            #[cfg(target_os = "linux")]
             let campaign_stage = stock
                 && super::backfill_campaign::validate_stage_completion(tx, completion, bundle, local_artifact)?;
             #[cfg(not(target_os = "linux"))]
@@ -532,13 +496,9 @@ impl SqliteTaskStore {
             let managed_named_consumer = false;
             #[cfg(not(target_os = "linux"))]
             let consumer_origin = false;
-            #[cfg(target_os = "linux")]
-            let mapped = matches!(private, Some(PrivateAuthority::MappedResult(_)));
-            #[cfg(not(target_os = "linux"))]
-            let mapped = false;
-            let origin = scalar_origin || named_origin || consumer_origin || mapped;
-            if private_task != (private.is_some() && !scalar_origin && !mapped)
-                || super::executable_origin::guarded(tx, &fence.invocation)? != (origin || monthly_route)
+            let origin = scalar_origin || named_origin || consumer_origin;
+            if private_task != (private.is_some() && !scalar_origin)
+                || super::executable_origin::guarded(tx, &fence.invocation)? != origin
                 || (origin && (capture.is_some() || confirmation.is_some() || local_artifact != managed_named_consumer))
             {
                 return Err(Rejection::Conflict.into());
@@ -737,9 +697,7 @@ impl SqliteTaskStore {
             }
             let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
             super::checkpoint::validate_advance(tx, completion, capture, batch_digest.as_deref())?;
-            if !mapped {
-                super::write_scope::finish(tx, completion)?;
-            }
+            super::write_scope::finish(tx, completion)?;
             let id = &fence.invocation;
             let cutoff_accepted_at_ms = if lease.cutoff.is_some() {
                 let at = now(tx)?;
@@ -753,7 +711,7 @@ impl SqliteTaskStore {
             if let (Some(contract), Some(named)) = (&named_contract, &named) {
                 named.check_verified(contract).map_err(CommandError::Artifact)?;
             }
-            if named.is_some() || consumer_origin || mapped || mapped_sink {
+            if named.is_some() || consumer_origin || mapped_sink {
                 active_deadline(tx, deployment, fence, now(tx)?)?;
             }
             #[cfg(all(test, target_os = "linux"))]
@@ -809,12 +767,6 @@ impl SqliteTaskStore {
             #[cfg(target_os = "linux")]
             if let Some(evidence) = &sensor {
                 evidence.bind(tx, completion)?;
-            }
-            // The private mapped format cannot release with no terminal row.
-            // Keep both operations (and their structural joins) in this same
-            // native acceptance transaction; all other routes keep their order.
-            if mapped {
-                super::write_scope::finish(tx, completion)?;
             }
             if let Some(confirmation) = confirmation {
                 super::consumption::record(tx, &completion.commit, confirmation)?;

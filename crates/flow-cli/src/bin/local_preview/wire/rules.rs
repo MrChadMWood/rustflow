@@ -18,7 +18,7 @@
 //!   attempts, workers, authoring). `flow-local plan check` evaluates it; the
 //!   SDK calls that check before launching any execution command.
 //! - `Wire`: the plan reader (`Plan::read*`), for every command.
-//! - `Mapping`, `Window`, `Admission`: the ordinary run/resume command after
+//! - `Window`, `Admission`: the ordinary run/resume command after
 //!   the plan reader and before any state is opened.
 
 use super::{
@@ -33,7 +33,6 @@ use serde::Serialize;
 pub enum Phase {
     Request,
     Wire,
-    Mapping,
     Window,
     Admission,
 }
@@ -43,7 +42,6 @@ impl Phase {
         match self {
             Self::Request => "request",
             Self::Wire => "wire",
-            Self::Mapping => "mapping",
             Self::Window => "window",
             Self::Admission => "admission",
         }
@@ -1005,28 +1003,9 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(6),
-        message: "monthly windows and all-partition mappings require SQLite run or resume",
+        message: "monthly windows require SQLite run or resume",
         hint: "run the mapped plan on SQLite",
-        check: |i| {
-            at(
-                (i.plan.monthly_window.is_some() || i.plan.all_mapping.is_some()) && !sqlite(i),
-                "",
-            )
-        },
-    },
-    Rule {
-        code: "MONTHLY_WINDOW_WITH_ALL_MAPPING",
-        phase: Phase::Wire,
-        kind: Kind::Contract,
-        removal: Removal::Stage(6),
-        message: "a plan binds at most one of a monthly window and an all-partition mapping",
-        hint: "bind one mapping",
-        check: |i| {
-            at(
-                i.plan.monthly_window.is_some() && i.plan.all_mapping.is_some(),
-                "",
-            )
-        },
+        check: |i| at(i.plan.monthly_window.is_some() && !sqlite(i), ""),
     },
     // Checkpoint deferral (the former `validate_deferral`).
     Rule {
@@ -1220,8 +1199,7 @@ pub static RULES: &[Rule] = &[
                     || plan.artifacts
                     || plan.repair_source.is_some()
                     || plan.keyed_child.is_some()
-                    || plan.monthly_window.is_some()
-                    || plan.all_mapping.is_some(),
+                    || plan.monthly_window.is_some(),
                 "",
             )
         },
@@ -1315,7 +1293,6 @@ pub static RULES: &[Rule] = &[
                 !sqlite(i)
                     || !plan.artifacts
                     || plan.monthly_window.is_some()
-                    || plan.all_mapping.is_some()
                     || plan.repair_source.is_some(),
                 "/keyed_child",
             )
@@ -1376,7 +1353,6 @@ pub static RULES: &[Rule] = &[
                     || plan.repair_source.is_some()
                     || plan.keyed_child.is_some()
                     || plan.monthly_window.is_some()
-                    || plan.all_mapping.is_some()
                     || plan.has_named()
                     || plan.has_deferral()
                     || plan.has_all_done()
@@ -2083,22 +2059,6 @@ pub static RULES: &[Rule] = &[
             })
         },
     },
-    // --------------------------------------------------------------- Mapping
-    Rule {
-        code: "ALL_MAPPING_WITH_ARTIFACT_ROOT",
-        phase: Phase::Mapping,
-        kind: Kind::Contract,
-        removal: Removal::Stage(6),
-        message: "an all-partition mapping run takes no artifact root",
-        hint: "remove the artifact root",
-        check: |i| {
-            let r = i.request?;
-            at(
-                i.plan.all_mapping.is_some() && r.artifact_root,
-                "/all_mapping",
-            )
-        },
-    },
     // ---------------------------------------------------------------- Window
     Rule {
         code: "MONTHLY_WINDOW_WORKERS",
@@ -2150,7 +2110,6 @@ pub static RULES: &[Rule] = &[
                         || plan.has_deferral()
                         || plan.keyed_child.is_some()
                         || plan.monthly_window.is_some()
-                        || plan.all_mapping.is_some()
                         || a.r.expected_incarnation),
                 "",
             )
@@ -2198,10 +2157,7 @@ pub static RULES: &[Rule] = &[
             let plan = a.plan;
             at(
                 a.r.max_attempts
-                    && (!(plan.has_objects()
-                        || plan.has_named()
-                        || plan.monthly_window.is_some()
-                        || plan.all_mapping.is_some())
+                    && (!(plan.has_objects() || plan.has_named() || plan.monthly_window.is_some())
                         || a.r.workers != 1),
                 "",
             )

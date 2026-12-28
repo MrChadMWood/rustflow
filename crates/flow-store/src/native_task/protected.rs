@@ -52,15 +52,9 @@ pub(super) enum ClaimRoute<'a> {
     #[cfg(target_os = "linux")]
     PreviewTextCheck(&'a super::materialization::local_text_check::PreviewCheckAuthority<'a>),
     #[cfg(target_os = "linux")]
-    Mapped(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
-    #[cfg(target_os = "linux")]
     DeferredOrdinary(&'a mut Option<Vec<u8>>),
     #[cfg(target_os = "linux")]
     LocalExecutable(&'a ExecutableOriginPin),
-    #[cfg(target_os = "linux")]
-    MonthlyMaterialization(
-        &'a super::preview_materialization::monthly::StagedMonthlyMaterialization,
-    ),
     #[cfg(target_os = "linux")]
     LocalNamedOrigin(super::executable_origin::NamedProducerOrigin<'a>),
     #[cfg(target_os = "linux")]
@@ -94,12 +88,6 @@ pub(super) enum ClaimRoute<'a> {
 
 enum AttemptOrigin<'a> {
     Scalar(&'a ExecutableOriginPin),
-    #[cfg(target_os = "linux")]
-    MonthlyMaterialization(
-        &'a super::preview_materialization::monthly::StagedMonthlyMaterialization,
-    ),
-    #[cfg(target_os = "linux")]
-    Mapped(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
     #[cfg(target_os = "linux")]
     Named(super::executable_origin::NamedProducerOrigin<'a>),
     #[cfg(target_os = "linux")]
@@ -292,11 +280,7 @@ impl SqliteTaskStore {
             let ordinary = ordinary || deferred.is_some() || matches!(route, ClaimRoute::ScheduledSealedJson(_));
             let origin = match &route {
                 #[cfg(target_os = "linux")]
-                ClaimRoute::Mapped(binding) => Some(AttemptOrigin::Mapped(binding)),
-                #[cfg(target_os = "linux")]
                 ClaimRoute::LocalExecutable(pin) => Some(AttemptOrigin::Scalar(pin)),
-                #[cfg(target_os = "linux")]
-                ClaimRoute::MonthlyMaterialization(plan) => Some(AttemptOrigin::MonthlyMaterialization(plan)),
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalNamedOrigin(pin) => Some(AttemptOrigin::Named(*pin)),
                 #[cfg(target_os = "linux")]
@@ -691,25 +675,11 @@ fn begin_attempt_until(
 ) -> Result<(Fence, i64)> {
     // All attempt inserts, including recovery replacements, use this seam.
     match origin {
-        #[cfg(target_os = "linux")]
-        Some(AttemptOrigin::Mapped(binding)) => {
-            if epoch != 1 || private_admitted || gate.is_some() {
-                return Err(Rejection::Conflict.into());
-            }
-            binding.check_first_claim(conn, deployment, id, worker)?;
-        }
         Some(AttemptOrigin::Scalar(pin)) => {
             if pin.invocation().id != *id || epoch != 1 || private_admitted || gate.is_some() {
                 return Err(Rejection::Conflict.into());
             }
             super::executable_origin::check_first_claim(conn, pin)?;
-        }
-        #[cfg(target_os = "linux")]
-        Some(AttemptOrigin::MonthlyMaterialization(plan)) => {
-            if epoch != 1 || private_admitted || gate.is_some() {
-                return Err(Rejection::Conflict.into());
-            }
-            plan.check_first_claim(conn, id)?;
         }
         #[cfg(target_os = "linux")]
         Some(AttemptOrigin::Named(pin)) => {

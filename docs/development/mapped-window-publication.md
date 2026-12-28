@@ -8,13 +8,6 @@ scalar-only and single-output profiles with unchanged pins and receipt
 projections. `rflow materialize` is not a substitute for the mapped civil
 output coordinate.
 
-The [registered sparse time×region input](../runbooks/local-windows.md#bind-a-registered-hourly-week-for-one-renamed-region)
-composes native sparse TimeWindow selection with an exact registered
-singleton static rename. It can run without publication or feed the existing
-v3 slots with the independent publication month below. It does not open
-legacy publication versions. The output contracts and native claim
-boundary do not change.
-
 ## Implemented native boundary
 
 `SqliteTaskStore::submit_mapped_window_sink` accepts a trusted planner
@@ -115,19 +108,6 @@ checks the exact profile/graph pins and incarnation against this cut.
    derived from the accepted bundle, not from task success or the request.
    No graph, worker, CAS read, or latest-materialization lookup is necessary.
 
-The focused `ordinary_monthly_window` installed selector uses two distinct New York fall-fold instants and a
-scalar unpartitioned side input in the existing installed monthly fixture.
-Select November 3, 2024 as the one civil output day and assert its exact
-25-hour UTC span. Stop before the sink acceptance and inspect one requested
-slot and no accepted coverage. Resume and inspect the accepted slot with graph
-and CAS offline; repeat inspection and verify receipt identity. A terminal
-input failure keeps actual coverage empty. A different day/profile/revision,
-stale fence, and a whole-asset or same-day conflicting writer must fail
-without granting a second publication or changing the original history
-(stale fence and conflicting writer controls are exercised natively).
-Other days, multiple/mixed outputs, PostgreSQL and broader R32-D are not
-covered by that first proof.
-
 ## Installed version 2: civil day and unpartitioned sibling
 
 Use profile `version: 2` and replace `selected_publication` with:
@@ -166,8 +146,6 @@ failed staging attempt may remain as unaccepted CAS objects, not coverage.
 The v2 route remains ordinary owner-private SQLite only. It does not open
 PostgreSQL, protected or standalone sliced publication, inactive restore,
 arbitrary output shapes, multiple selected days, or optional/empty slots.
-Run `tests/installed/ordinary_monthly_window.py <exact-wheel> --mixed-output`
-for the scalar, v1 civil and v2 mixed journeys in one fresh installation.
 
 ## Installed version 3: two civil days and an unpartitioned sibling
 
@@ -238,12 +216,6 @@ coordinate, materialization ID and artifact. Interrupted staging can leave
 unaccepted CAS bytes, but cannot publish a subset, release the native
 reservation or authorize a repeat. Expiry leaves the original hold.
 
-Run `tests/installed/ordinary_monthly_window.py <exact-wheel> --two-day-output`
-for the Nov 3 (25h), Nov 5 (24h), whole sibling and offline receipt proof,
-including malformed-slot and partial-staging controls and all earlier routes.
-Use `--registered-v3 candidate` to exercise the registered version, including
-addition/retirement, a fresh selection, and crossed and unavailable evidence.
-
 ### Registered weekly input and an independent publication month
 
 For v3 only, use the registered weekly scalar input profile (including the
@@ -277,28 +249,7 @@ Run `tests/installed/ordinary_weekly_window.py <exact-wheel> --publication candi
 for the registered New York 169-hour fall-fold week, unchanged v3 slot
 identities, original stopped and accepted receipts, and the partial-staging
 hold. The November v3 outputs are the same two slots and whole sibling as
-above, not a new output contract. Use
-`tests/installed/ordinary_sparse_region_window.py <exact-wheel> --publication candidate`
-to exercise the same v3 slots with the exact sparse time×region inputs,
-including the same-hour wrong-region, crossed-rename and partial-staging
-controls. Omit `--publication candidate` for the sparse scalar journey.
-
-### Composed R32-D journey
-
-`tests/installed/project_d_mixed_partitions.py <exact-wheel>` composes these
-pieces in one stock SQLite installation. A registered sparse time×region space
-on a DYNAMIC hourly axis supplies 31 hourly tuples of one renamed region
-inside the Wednesday-start New York week, including every hour of the
-25-hour Nov 3 day (both 01:00 instants are distinct inputs) and none from the
-second region. One consumer also reads an unpartitioned input and returns
-five November days of `daily:total` (Nov 2, 3, 4, 5 and 29, via
-`further_day_start_local_seconds`) and the whole `summary:total`, bounded by
-the November publication month. A monthly input profile binds the same
-day coordinates and slices. Requested coverage is read before execution;
-actual coverage is empty until the single bundle is accepted, and an
-interrupted publication leaves it empty under the original hold. A later
-membership revision that retires one hour and adds another binds a fresh
-selection with new pins and cannot open the original run.
+above, not a new output contract.
 
 ### Native authority for version 3
 

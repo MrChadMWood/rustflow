@@ -7,20 +7,17 @@ use super::{
 use crate::private_operator_config::{
     read_private_config, read_private_file, validate_private_database,
 };
-use crate::runner::mapped::operator::{ConditionExplanation, PREPARED_WORKSPACE_PROFILE};
 use flow_model::{
     Error,
     identity::{blob_digest, is_event_id},
     native_task::{Completion, Invocation, OutcomeStatus, Receipt, Rejection, TaskCommands},
     native_trigger::TriggerCursor,
-    profile,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        CommandError, MAX_CATALOG_SENSOR_TARGETS, MappedSensorTarget, SensorEvaluationOrigin,
-        SensorTargetSlice, SqliteTaskStore,
+        CommandError, MAX_CATALOG_SENSOR_TARGETS, SensorEvaluationOrigin, SqliteTaskStore,
     },
 };
 use serde::Deserialize;
@@ -57,15 +54,6 @@ struct Config {
     target_task: Option<String>,
     target_inputs: Option<PathBuf>,
     targets: Option<Vec<TargetConfig>>,
-    mapped_condition: Option<PathBuf>,
-    target_slice: Option<TargetSliceConfig>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TargetSliceConfig {
-    asset: String,
-    partition: String,
 }
 
 #[derive(Deserialize)]
@@ -155,15 +143,11 @@ fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
         config.target_task,
         config.target_inputs,
         config.targets,
-        config.mapped_condition.as_ref(),
-        config.target_slice.as_ref(),
     ) {
-        (1, Some(plan), Some(task), Some(inputs), None, None, None)
-        | (3, Some(plan), Some(task), Some(inputs), None, Some(_), None)
-        | (4, Some(plan), Some(task), Some(inputs), None, Some(_), Some(_)) => {
+        (1, Some(plan), Some(task), Some(inputs), None) => {
             vec![TargetConfig { plan, task, inputs }]
         }
-        (2, None, None, None, Some(targets), None, None)
+        (2, None, None, None, Some(targets))
             if (2..=MAX_CATALOG_SENSOR_TARGETS).contains(&targets.len()) =>
         {
             targets
@@ -221,43 +205,6 @@ fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
     let source = read(&config.source, 2048)?;
     let source = std::str::from_utf8(&source).map_err(|_| CONFIG)?;
     let source_pin = blob_digest(source.as_bytes());
-    let scope = config
-        .target_slice
-        .as_ref()
-        .map(|scope| SensorTargetSlice::new(&scope.asset, &scope.partition))
-        .transpose()
-        .map_err(|_| CONFIG)?;
-
-    let selection = config
-        .mapped_condition
-        .as_deref()
-        .map(|path| -> Result<_, Error> {
-            Ok((
-                read_private_config::<ConditionExplanation>(path, uid, 4096).map_err(|_| CONFIG)?,
-                profile::parse(PREPARED_WORKSPACE_PROFILE, true)?,
-            ))
-        })
-        .transpose()?;
-    // Use short readers at the two trust boundaries. Do not hold the
-    // workspace reader's guard or consume its lifetime during user code or
-    // the durable native commit: completion consumes the second reader and
-    // closes it once its cut-pinned evidence is read.
-    let open_mapped = || {
-        selection
-            .as_ref()
-            .map(|(selection, profile)| -> Result<_, Error> {
-                let [target] = cuts.as_slice() else {
-                    return Err(CONFIG);
-                };
-                let target = scope.as_ref().map_or_else(
-                    || MappedSensorTarget::from(*target),
-                    |scope| MappedSensorTarget::from((*target, scope)),
-                );
-                Ok((selection.open(uid, profile)?, selection.query()?, target))
-            })
-            .transpose()
-    };
-
     let mut store = SqliteTaskStore::open(&config.database).map_err(|_| NATIVE)?;
     let deployment = store.deployment().clone();
     if deployment.namespace != config.namespace || deployment.incarnation != config.incarnation {
@@ -275,42 +222,16 @@ fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
     };
     let task = &config.evaluator_task;
     let definition = &entry.invocation.definition;
-    let (invocation, permitted) = if let Some((snapshot, query, target)) = open_mapped()? {
-        origin
-            .mapped_catalog_invocation(task, definition, &snapshot, query, target)
-            .map_err(native_error)?
-    } else {
-        (
-            origin
-                .catalog_invocation(task, definition, &cuts)
-                .map_err(native_error)?,
-            None,
-        )
-    };
-    let accept = |store: &mut SqliteTaskStore,
-                  completion: &Completion,
-                  bundle: &ResultBundle,
-                  verified| {
-        let (receipt, condition) = if let Some((snapshot, query, target)) = open_mapped()? {
-            let (receipt, report) = store
-                .complete_mapped_catalog_sensor(
-                    &origin,
-                    (snapshot, query, target),
-                    &invocation,
-                    completion,
-                    bundle,
-                    verified,
-                )
-                .map_err(native_error)?;
-            (receipt, Some(report))
-        } else {
+    let invocation = origin
+        .catalog_invocation(task, definition, &cuts)
+        .map_err(native_error)?;
+    let accept =
+        |store: &mut SqliteTaskStore, completion: &Completion, bundle: &ResultBundle, verified| {
             let receipt = store
                 .complete_catalog_sensor(&origin, &cuts, &invocation, completion, bundle, verified)
                 .map_err(native_error)?;
-            (receipt, None)
+            accepted_report(store, &origin, &receipt)
         };
-        accepted_report(store, &origin, &receipt, condition)
-    };
     if let Some(receipt) = retained {
         let bundle = store
             .lookup_bundle(&receipt.completion.commit)
@@ -332,15 +253,6 @@ fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
         packet["catalog_cut"] = json!(pin);
     } else {
         packet["catalog_cuts"] = json!(pins);
-    }
-    if selection.is_some() {
-        packet["mapped_request"] = match permitted {
-            Some(request) => {
-                let cut = request.catalog_cut().map_err(|_| NATIVE)?.ok_or(NATIVE)?;
-                json!({"key":request.key,"catalog_cut":cut})
-            }
-            None => Value::Null,
-        };
     }
     let packet = serde_json::to_vec(&packet).map_err(|_| CONFIG)?;
     let poll = WireValue::bytes(&packet).map_err(|_| CONFIG)?;
@@ -370,7 +282,6 @@ fn accepted_report(
     store: &SqliteTaskStore,
     origin: &SensorEvaluationOrigin<'_>,
     receipt: &Receipt,
-    condition: Option<Value>,
 ) -> Result<Value, Error> {
     // The successful receipt has already been bound to this evaluation by
     // the native writer. Read the immutable requests, including after ACK.
@@ -386,11 +297,7 @@ fn accepted_report(
             Ok(json!({"key":request.key,"catalog_cut":cut}))
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    let mut report = json!({"status":"accepted","receipt":receipt,"requests":requests});
-    if let Some(condition) = condition {
-        report["condition"] = condition;
-    }
-    Ok(report)
+    Ok(json!({"status":"accepted","receipt":receipt,"requests":requests}))
 }
 
 fn run(

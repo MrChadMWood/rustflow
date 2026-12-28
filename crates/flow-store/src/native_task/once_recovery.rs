@@ -277,10 +277,6 @@ pub(super) fn can_release_without_repeat(conn: &Connection, hold: &HoldDetails) 
     if !matches!(dispatch, OnceDispatch::Ungated) {
         return Ok(false);
     }
-    #[cfg(target_os = "linux")]
-    if id.run.starts_with(super::mapped_admission::RUN_PREFIX) {
-        return Ok(false);
-    }
     let binding: Option<String> = conn.query_row(
         "SELECT CASE WHEN protected_consumption IS NULL THEN protected_binding END
          FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",

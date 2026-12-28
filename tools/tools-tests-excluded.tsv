@@ -19,7 +19,7 @@ test_layered_config_worker.py	real failure, not fixed: a repeated-task run refus
 test_m7_cost.py	real failure, not fixed: the explicit continuation allocation reports UNFINISHED_LAUNCH; its other class is historical
 test_m7_frontier.py	needs COLLECTION_PREPARED_BINARIES
 test_m7_generations.py	real failure, not fixed: two cohort workers refuse with RESOURCE_LIMIT
-test_monthly_calendars.py	four cases need an installed flow console; skips otherwise
+test_monthly_calendars.py	two cases need a retained predecessor executable in RUSTFLOW_MONTHLY_PREDECESSOR
 test_named_codec_definition.py	needs the private build, a reviewed CPython and the original review-cut builder; skips otherwise
 test_named_installed_operator.py	needs RF_NAMED_OPERATOR_WHEEL and RF_NAMED_PLAN_PYTHON; skips otherwise
 test_named_plan_construction.py	needs RF_NAMED_PLAN_PYTHON and RF_NAMED_STATUS_SOURCE_BIN_DIR; skips otherwise

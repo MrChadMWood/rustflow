@@ -126,10 +126,7 @@ LATEST_JOURNEYS = {
         "postgres-ordered-merge-sensor-race",
     ),
     "schedules, sensors, windows and backfills": (
-        "ordinary_daily_schedule", "ordinary_monthly_window", "project_d_mixed_partitions",
-        "ordinary_dynamic_membership", "ordinary_all_mapping", "ordinary_object_schedule",
-        "ordinary_sparse_region_window", "daily_backfill_campaign",
-        "daily_backfill_registered_membership",
+        "ordinary_daily_schedule", "ordinary_object_schedule", "daily_backfill_campaign",
         "daily_backfill_stage_restart", "ordinary_sensor_atomic", "ordinary-sensor-cursor-reset",
         "ordinary-sensor-multiple-targets", "ordinary-sensor-dispatch", "ordinary-sensor-rounds",
         "ordinary-sensor-exact-cut",
@@ -198,8 +195,6 @@ LATEST_JOURNEYS = {
 # Wheel-installed native consumers: cargo tests that drive one lane's
 # installed flow, flow-local or Python.
 CONSUMERS = {
-    # The mapped sensor stages the lane's installed Python and SDK.
-    "wheel-installed-mapped-sensor": RELEASE_LANES,
     # These drive only the installed CLI and engine, whose native binary is
     # shared; every oldest-lane journey already runs the lane's console entry point.
     "wheel_installed_schedule_timer_restart": LATEST_ONLY,

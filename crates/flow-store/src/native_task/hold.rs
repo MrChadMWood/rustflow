@@ -390,10 +390,8 @@ fn match_release(
 /// Routes that never take an assessed release, checked before the exact hold.
 fn route_refused_before_hold(conn: &Connection, id: &InvocationId) -> Result<bool> {
     #[cfg(target_os = "linux")]
-    if id.run.starts_with(super::mapped_admission::RUN_PREFIX)
-        || id.run == super::preview_materialization::monthly::RUN
-        || (id.run == super::preview_materialization::RUN
-            && super::preview_materialization::closed(conn)?)
+    if id.run == super::preview_materialization::RUN
+        && super::preview_materialization::closed(conn)?
     {
         return Ok(true);
     }

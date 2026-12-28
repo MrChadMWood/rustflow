@@ -570,14 +570,6 @@ stock SQLite with a fenced producer and continuation on the existing claim
 path. Explicit classified retry and RetrySafe replacement checkpoints retain
 their separate contracts.
 
-### Stock SQLite mapped lifecycle
-
-The [bounded native mapped lifecycle](../mapped-claim-contract.md) binds an
-owner-approved checked handoff to one operation, one native attempt and its
-fixed managed scalar result. Exact replay is passive; an unresolved hold
-retains the original exclusion. The native API exposes no ordinary discovery
-or claim path for mapped work. Historical formats 73–75 are refused.
-
 ### SQLite shared resource admission (R32-S24)
 
 For a native ordinary task requiring exclusion, a trusted submitter uses

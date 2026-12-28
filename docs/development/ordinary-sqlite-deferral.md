@@ -42,7 +42,7 @@ after runner exit is ordinary resume.
 ## Native boundary
 
 Stock Linux SQLite composes the shared native base DDL with ordinary
-deferral and [mapped admission, claim and result](mapped-claim-contract.md).
+deferral.
 Creation and exact schema validation use the same composition. Stock rejects
 historical schemas without migration. Private freshness 76 and sensor 77
 install the unchanged base with their own deltas.

@@ -1187,11 +1187,6 @@ mod collection_controls;
 #[path = "declared_expansion_controls.rs"]
 mod declared_expansion_controls;
 
-#[path = "sparse_port_planner_tests.rs"]
-mod sparse_port_planner_tests;
-pub(super) use sparse_port_planner_tests::mapped_plan_record::{
-    FIELDS as TEST_MAPPED_ATTACHMENT_FIELDS, OPERATION as TEST_MAPPED_ATTACHMENT_OPERATION,
-};
 #[path = "weekly_planner_tests.rs"]
 mod weekly_planner_tests;
 
@@ -1258,9 +1253,6 @@ enum PortOriginFixture {
 enum PartitionPlannerFixture {
     Weekly,
     Backfill(Option<weekly_planner_tests::Handoff>),
-    SparseRegions { executable: bool },
-    SparseRecordAuthority { durable: bool },
-    MappedNativeOrigin,
 }
 
 fn port_origin_fixture(fixture: PortOriginFixture) {
@@ -1690,35 +1682,8 @@ fn genuine_fixture_with_lineage(
     // fixture profile that raises only the reader/owner wall-clock lifetimes,
     // so host load cannot expire a long-lived reader or writer before an oracle
     // is reached. Deadline oracles below use explicit expiry anchors.
-    //
-    // A workspace that a shipped binary opens out of process (the installed
-    // mapped sensor/condition journeys and the exported native origin fixture)
-    // must instead keep the exact candidate identity that binary embeds: the
-    // binary correctly refuses any other profile_id with PROFILE_CONFLICT. Such
-    // a fixture raises only the reader lifetime on its in-process profile
-    // values, under the candidate's own identity (see test_profiles); the
-    // binary applies its genuine embedded lifetimes to its own commands.
-    let shipped_consumer = match partition_planner {
-        Some(PartitionPlannerFixture::SparseRegions { executable: false }) => {
-            sparse_port_planner_tests::hands_workspace_to_shipped_binary()
-        }
-        Some(PartitionPlannerFixture::MappedNativeOrigin) => true,
-        _ => false,
-    };
-    let reidentified;
-    let profile_bytes = if shipped_consumer {
-        profile_bytes
-    } else {
-        reidentified = crate::test_profiles::fixture_profile_bytes(profile_bytes);
-        &reidentified[..]
-    };
-    let parse_profile = || {
-        let mut profile = flow_model::profile::parse(profile_bytes, true).unwrap();
-        if shipped_consumer {
-            crate::test_profiles::raise_reader_lifetime_in_process(&mut profile);
-        }
-        profile
-    };
+    let profile_bytes = &crate::test_profiles::fixture_profile_bytes(profile_bytes)[..];
+    let parse_profile = || flow_model::profile::parse(profile_bytes, true).unwrap();
     let p = parse_profile();
     let mut cleanup_short = parse_profile();
     cleanup_short.payload["limits"]["transaction_batch_events"] = "1".into();
@@ -1753,14 +1718,7 @@ fn genuine_fixture_with_lineage(
     let mut proposal_exact_response = parse_profile();
     let scratch = Scratch::new("dependency-budget");
     let path = scratch.path().join("workspace");
-    if matches!(
-        partition_planner,
-        Some(PartitionPlannerFixture::SparseRecordAuthority { durable: true })
-    ) {
-        sparse_port_planner_tests::mapped_plan_record::initialize_fixture(&path, &p).unwrap();
-    } else {
-        initialize(&path, &event("command", 1), &p).unwrap();
-    }
+    initialize(&path, &event("command", 1), &p).unwrap();
     'native_fixture: {
         let mut store = Store::open(&path, &p).unwrap();
         let owner = store.stamp();
@@ -1770,10 +1728,6 @@ fn genuine_fixture_with_lineage(
         declared_expansion_controls::configure(&mut store);
         let mut assignments = None;
         let mut relations = None;
-        let native_mapped = matches!(
-            partition_planner,
-            Some(PartitionPlannerFixture::MappedNativeOrigin)
-        );
         #[cfg(target_os = "linux")]
         let backfill_admission = matches!(
             partition_planner,
@@ -1792,7 +1746,6 @@ fn genuine_fixture_with_lineage(
         .then(weekly_planner_tests::observe_backfill_runtime);
         #[cfg(not(target_os = "linux"))]
         let backfill_runtime: Option<Value> = None;
-        let native_environment = native_mapped.then(sparse_port_planner_tests::observe_interpreter);
         let weekly = match partition_planner {
             Some(PartitionPlannerFixture::Weekly) => {
                 Some(weekly_planner_tests::register(&mut store, &owner))
@@ -1802,22 +1755,7 @@ fn genuine_fixture_with_lineage(
             ),
             _ => None,
         };
-        let sparse = match partition_planner {
-            Some(PartitionPlannerFixture::SparseRegions { executable }) => Some(
-                sparse_port_planner_tests::register(&mut store, &owner, executable),
-            ),
-            Some(PartitionPlannerFixture::SparseRecordAuthority { .. }) => Some(
-                sparse_port_planner_tests::register(&mut store, &owner, false),
-            ),
-            Some(PartitionPlannerFixture::MappedNativeOrigin) => Some(
-                sparse_port_planner_tests::register(&mut store, &owner, true),
-            ),
-            _ => None,
-        };
-        if let Some(sparse) = &sparse {
-            assignments = Some(sparse.assignments());
-            relations = Some((sparse.mapping.clone(), sparse.excluded.clone()));
-        } else if let Some(weekly) = &weekly {
+        if let Some(weekly) = &weekly {
             assignments = Some(weekly.assignments());
             relations = Some((weekly.mapping.clone(), weekly.excluded.clone()));
         } else if mapped {
@@ -1866,7 +1804,6 @@ fn genuine_fixture_with_lineage(
 def up(): return {"left": False, "right": 20}
 def down(payload): return payload + 22
 "#,
-                None if native_mapped => sparse_port_planner_tests::NATIVE_SOURCE.as_bytes(),
                 None if backfill_admission => weekly_planner_tests::BACKFILL_SOURCE.as_bytes(),
                 None if exact_lineage => exact_upstream_tests::SOURCE,
                 None => b"def up(context): return None\ndef down(context): return None\n",
@@ -1895,30 +1832,23 @@ def down(payload): return payload + 22
             "fingerprint",
             &backfill_runtime
                 .as_ref()
-                .or(native_environment.as_ref())
                 .cloned()
                 .unwrap_or_else(|| object!({"fixture":"native interpreter observation"})),
             p.limits,
         )
         .unwrap();
-        let interpreter_digest = backfill_runtime
-            .as_ref()
-            .or(native_environment.as_ref())
-            .map_or_else(
-                || identity::blob_digest(b"native fixture interpreter"),
-                |observed| observed["image"].as_str().unwrap().to_owned(),
-            );
-        let abi = backfill_runtime
-            .as_ref()
-            .or(native_environment.as_ref())
-            .map_or(
-                if port_origin {
-                    "cpython-313-fixture"
-                } else {
-                    "fixture-abi"
-                },
-                |observed| observed["abi"].as_str().unwrap(),
-            );
+        let interpreter_digest = backfill_runtime.as_ref().map_or_else(
+            || identity::blob_digest(b"native fixture interpreter"),
+            |observed| observed["image"].as_str().unwrap().to_owned(),
+        );
+        let abi = backfill_runtime.as_ref().map_or(
+            if port_origin {
+                "cpython-313-fixture"
+            } else {
+                "fixture-abi"
+            },
+            |observed| observed["abi"].as_str().unwrap(),
+        );
         let bootstrap = include_bytes!("../../../python/rflow/_worker/bootstrap.py");
         let executor = [
             include_bytes!("../../../python/rflow/_worker/values.py").as_slice(),
@@ -1932,12 +1862,6 @@ def down(payload): return payload + 22
             {"path":"builtin:rflow/_worker/bootstrap.py","digest":identity::blob_digest(bootstrap),"size_bytes":bootstrap.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
             {"path":"builtin:rflow/_worker/task.py","digest":identity::blob_digest(&executor),"size_bytes":executor.len().to_string(),"role":"TRUSTED_TASK_EXECUTOR"}],
             "editable_source_ids":[],"relevant_context_fields":[],"preparation":{"tag":"map","entries":{}},"closure_status":"OPAQUE_NONCACHEABLE"});
-        if native_mapped {
-            let authoring = include_bytes!("../../../python/rflow/authoring.py");
-            environment_payload["dependency_files"].as_array_mut().unwrap().push(
-                object!({"path":"builtin:rflow/authoring.py","digest":identity::blob_digest(authoring),
-                    "size_bytes":authoring.len().to_string(),"role":"TRUSTED_BOOTSTRAP"}));
-        }
         if let Some(observed) = &backfill_runtime {
             environment_payload["dependency_files"].as_array_mut().unwrap().push(
                 object!({"path":"builtin:private-backfill/checkout-sdk","digest":observed["sdk"],
@@ -2091,21 +2015,10 @@ def down(payload): return payload + 22
         if partition_planner.is_some() {
             data_bindings["x"]["output_name"] = "other".into();
         }
-        if sparse.is_some() {
-            data_bindings["y"] = data_bindings["x"].clone();
-        }
-        let mut edges = object!([
+        let edges = object!([
             {"from_task":"up","to_task":"down","kind":"DATA","output_name":data_bindings["x"]["output_name"],"input_name":"x"},
             {"from_task":data_bindings["y"]["task_path"],"to_task":"down","kind":"DATA","output_name":data_bindings["y"]["output_name"],"input_name":"y"}
         ]);
-        if sparse.is_some() {
-            // Preserve the shared fixture's three-task workflow scope. The
-            // sparse proof reads only the two DATA ports, not this control edge.
-            edges.as_array_mut().unwrap().push(object!({
-                "from_task":"unused","to_task":"down","kind":"CONTROL",
-                "output_name":null,"input_name":null
-            }));
-        }
         let mut definition = record(
             "definition",
             object!({"dag_id":"native-dependency-fixture","tasks":[task("down",data_bindings),task("unused",object!({})),task("up",object!({}))],
@@ -2984,13 +2897,6 @@ def down(payload): return payload + 22
                 .unwrap()
                 .authorize(&binding, &process)
                 .unwrap();
-            // The sparse condition fixture needs the registered asset and
-            // exact durable launch together, before completion is accepted.
-            let sparse_active = sparse.as_ref().map(|sparse| {
-                let binding = sparse.register_binding(&mut store, &path, &definition, &environment);
-                let active_cut = Snapshot::open(&path, &p).unwrap().cut;
-                (binding, active_cut)
-            });
             if mapped && name == "down" {
                 mapped_permit_preparation_controls(&store, &admitted);
             }
@@ -3277,42 +3183,6 @@ def down(payload): return payload + 22
             let completed = store
                 .commit_task_completion(&admitted, &proposal, &exit)
                 .unwrap();
-            if let Some(sparse) = &sparse {
-                assert_eq!(name, "up");
-                let (binding, active_cut) = sparse_active.unwrap();
-                if let Some(PartitionPlannerFixture::SparseRecordAuthority { durable }) =
-                    partition_planner
-                {
-                    drop(prior_completion);
-                    sparse.check_record_authority(
-                        store,
-                        &path,
-                        &workflow_id,
-                        &completed,
-                        &binding,
-                        durable,
-                    );
-                    return;
-                }
-                sparse.check(
-                    &mut store,
-                    &path,
-                    &workflow_id,
-                    &completed,
-                    (&binding, active_cut),
-                    native_environment.as_ref(),
-                );
-                if native_mapped {
-                    drop(prior_completion);
-                    drop(store);
-                    let destination = std::path::PathBuf::from(
-                        std::env::var_os("RF_MAPPED_ORIGIN_FIXTURE").unwrap(),
-                    );
-                    assert!(!destination.exists());
-                    fs::rename(&path, destination).unwrap();
-                }
-                return;
-            }
             if let Some(weekly) = &weekly {
                 assert_eq!(name, "up");
                 weekly.check(

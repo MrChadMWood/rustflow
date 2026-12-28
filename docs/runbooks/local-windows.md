@@ -154,57 +154,6 @@ For scalar execution do not set any `selected_*publication` fields. To publish
 with a registered weekly input, use the v3 route below and explicitly select
 the publication month separately from the input week.
 
-### Bind a registered hourly week for one renamed region
-
-Use the scalar weekly profile and the independent unpartitioned `exact_input`.
-In the [owner-private registry](#bind-a-month-to-registered-dynamic-membership),
-register a source space with `axes: ["region", "utc_seconds"]` and list the
-actual tuples. For example:
-
-```json
-{"region":{"tag":"text","value":"raw-harbor"},"utc_seconds":{"tag":"int","decimal":"1730260800"}}
-```
-
-Use the exact source space in `registered_source`. Match every registered
-tuple with one profile member **in registered member order**: the example
-tuple could use `{"region":"raw-harbor","utc_seconds":1730260800,"input":"opening","producer":"a_open"}`.
-Two tuples may have the same UTC second and different regions. Do not add
-rows for missing combinations, even when both axis values occur elsewhere.
-
-Register two static `partition_space` records with `axes: ["region"]`, each
-with one tagged text member: the source label (for example `raw-harbor`) and
-the renamed target label (for example `service-coast`). Then use
-`rflow mapped register-partition` to register this owner-private declaration:
-
-```json
-{
-  "kind": "partition_mapping",
-  "payload": {
-    "source_space_revision_id": "<source label space record_id>",
-    "target_space_revision_id": "<target label space record_id>",
-    "pairs": [[0, 0]]
-  }
-}
-```
-
-Set `"registered_region_mapping": "<mapping record_id>"` in the window profile.
-The planner selects only actual tuples in the pinned civil week whose region
-matches the source label of the rename. It refuses an empty window-region
-intersection; the whole side input alone does not authorize this run. The DAG
-must contain only the selected scalar producers, the whole input producer,
-and their consumer with exactly those DATA edges. It must not contain the
-unselected producers, even as disconnected tasks. Version 1 of this weekly
-profile runs without publishing. Only version 3 can publish with these
-inputs, as described below. Neither supports codecs or PostgreSQL.
-
-Use `bind-window`, `run-window`, `resume-window` and `inspect-window` with the
-same pins as the scalar weekly route. `bind-window` reports the mapping
-revision, both labels, exact source member indices and the composed relation
-revision. A different rename changes the window and plan pins even when the
-edges are unchanged. Stopped inspection still needs the exact
-registered evidence; it reports the original named producer receipts without
-running Python task bodies or reading an artifact store.
-
 ### Publish one mapped civil day on SQLite
 
 With inline sparse monthly members and one `unpartitioned` side input, add
@@ -288,15 +237,6 @@ original window and exact input pins. Monthly profiles do not set the extra
 field or pin. Changing the month requires a new bind and a new run; it cannot
 relocate or replay the retained receipt.
 
-For a [registered hourly week with a region rename](#bind-a-registered-hourly-week-for-one-renamed-region),
-keep the exact `registered_source`, `registered_region_mapping`, tuple rows
-and whole input when switching to v3. The regional window pin and exact-input
-pin do not change. Declare the two output assets on the sink and re-bind to
-get the new graph and plan revisions and the independent publication pin.
-Another region at the same hour cannot replace selected DATA. Changing the
-week or rename cannot reopen the original run, even when the requested output
-coordinates are unchanged. Inspection still needs the original registry.
-
 ### Bind a month to registered dynamic membership
 
 Use an owner-private local partition registry when the sparse source membership
@@ -352,68 +292,3 @@ that revision does not claim its producer. To reintroduce it, register another
 successor with the same coordinate active and include the tuple in its sparse
 space. Bind that revision for a fresh run; the prior runs keep their original
 selection and receipts.
-
-### Bind All upstream members to a SQLite DAG
-
-Register the sparse source space and the target space, then use
-`rflow mapped register-partition` with an owner-private declaration:
-
-```json
-{
-  "kind": "partition_mapping",
-  "payload": {
-    "policy": "ALL",
-    "source_space_revision_id": "<source space record_id>",
-    "target_space_revision_id": "<target space record_id>"
-  }
-}
-```
-
-An All declaration has no `pairs`. Every valid target anchor selects the
-actual registered tuples in the exact source revision, in member-index order.
-Static axis values and active dynamic keys do not imply additional tuples.
-The source space pins any dynamic membership revisions it uses.
-
-Create an owner-private profile (mode `0600`) with `version: 1`, an absolute
-`registry` path, its `workspace_id`, `read_cut` as a decimal string (for
-example the mapping registration receipt's `committed_sequence`),
-`mapping_revision`, zero-based `anchor_index` in the target space, and
-the `consumer` task name. Its `inputs` list has one row per source member
-in order. For example:
-
-```json
-{
-  "member_index": 0,
-  "coordinate": {"region": {"tag": "text", "value": "coast"}},
-  "input": "coast",
-  "producer": "load_coast"
-}
-```
-
-The DAG must contain exactly those distinct scalar root producers and the one
-consumer, with the declared DATA arguments (`coast` comes from `load_coast`
-in this example). Bind it and keep the returned `pin` and `plan_revision`:
-
-```sh
-rflow mapped bind-all all.json dag.py
-rflow mapped run-all all.json dag.py --db run.db --all-pin "$PIN" --plan-revision "$REV"
-rflow mapped resume-all all.json dag.py --db run.db --all-pin "$PIN" --plan-revision "$REV"
-```
-
-On run and resume, the native runner resolves the exact registry cut again
-before dispatch and commits the pin into the DAG revision. Keep the
-original profile, graph, and readable registry history to reopen the run.
-Discovery, retirement, and reintroduction do not change the original
-requirements; to include a different membership, register a fresh space and
-mapping, bind the matching graph, and use a fresh run database. Even a later
-cut that resolves to the same members cannot resume the original run.
-
-A registered empty source is `NO_DEPENDENCIES`: use `inputs: []` and a
-consumer with no prerequisites. Missing records, a relation not yet born at
-the supplied cut, a wrong anchor, or crossed coordinate bindings are refusals,
-not empty membership. The route uses the existing SQLite task
-and predecessor bounds (at most 63 source tasks plus one consumer), along
-with the registry reader and planner limits. It does not expand products of
-axis values or accept partial results when a limit is exceeded. This route
-does not select a civil window, publish mapped outputs, or support
-PostgreSQL, rerun selection or linked repair.

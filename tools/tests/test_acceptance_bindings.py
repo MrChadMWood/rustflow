@@ -232,14 +232,7 @@ _SCHEDULED = ('the scheduled-job contract that one repeated plain `rflow run` co
 # behaviour the lane proves (an installed journey's own summary) without a
 # case binding it. A new blocking lane must be bound by a case or added here,
 # and a lane that becomes bound must leave the list.
-_SUPERSEDED_PARTITIONS = ('old-route partition lowering superseded by engine_partitions_d, which '
-                          'binds R32-D, R32-S09 and R32-S11; deletable once that lane passes '
-                          'in a maintained gate')
-
 UNBOUND_LANES = {
-    'installed/project_d_mixed_partitions': _SUPERSEDED_PARTITIONS,
-    'installed/ordinary_monthly_window': _SUPERSEDED_PARTITIONS,
-    'installed/ordinary_sparse_region_window': _SUPERSEDED_PARTITIONS,
     'installed/ordinary_scheduled_reentry': _SCHEDULED,
     'installed/postgres-ordinary_scheduled_reentry': _SCHEDULED,
     'native/format': _LINT,
@@ -440,7 +433,6 @@ UNBOUND_LANES = {
         'verify ambiguous ordinary body loss across installed CLI processes',
     'installed/postgres-control_dag':
         'verify static plans and required-success control edges in an installed wheel',
-    'installed-mapped-sensor/wheel-installed-mapped-sensor': _FOCUSED,
 }
 
 
@@ -466,7 +458,6 @@ def _gate_lanes():
         *qualify.NATIVE, ('source', qualify.SOURCE), *qualify.JOURNEYS,
         ('installed-timer', qualify.INSTALLED_TIMER),
         ('installed-history', qualify.INSTALLED_HISTORY),
-        ('installed-mapped-sensor', (qualify.INSTALLED_MAPPED_SENSOR,)),
         ('workspace', (qualify.WORKSPACE,)),
     ):
         for check in checks:
