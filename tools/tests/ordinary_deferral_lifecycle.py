@@ -770,7 +770,8 @@ producers:
                 '    assert answer == also_answer',
             ),
         )
-        # `-I` alone would still execute a venv .pth on every worker spawn.
+        # A venv .pth runs in every ordinary interpreter, the task's included:
+        # refused re-entries start no worker, an accepted one does.
         marker = self.db.with_name("substitution-ran")
         hook = _SITE / "substitution-test.pth"
         self.addCleanup(hook.unlink, missing_ok=True)
@@ -843,7 +844,8 @@ producers:
                          [(1, "deferred"), (2, "accepted")])
         self.assertEqual(self.read("SELECT checkpoint FROM ordinary_deferral"), [(_CHECKPOINT,)])
         self.assertEqual(self.read("SELECT 1 FROM preview_retry_failure"), [])
-        self.assertFalse(marker.exists())
+        # The re-entered body ran in an ordinary interpreter with site enabled.
+        self.assertTrue(marker.exists())
 
 
 def sha256(path):

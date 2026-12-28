@@ -119,7 +119,8 @@ def check_worker_origin(root, flow, python, env):
     wrapper = root / "python-at-worker-boundary"
     wrapper.write_text(
         '#!/bin/sh\n'
-        'if [ "$3" = rflow._engine_worker ]; then\n'
+        # The interpreter is started as `-P -c BOOTSTRAP MODULE`.
+        'if [ "$4" = rflow._engine_worker ]; then\n'
         f'  /bin/cp {quote(str(alternate))} {quote(str(model))} || exit 2\n'
         '  : > worker-started\n'
         'fi\n'
