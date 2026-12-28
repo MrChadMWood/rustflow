@@ -736,8 +736,8 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
     // envelopes (covered by the mapped-window and all-mapping tests) or an
     // invalid configured limit (the configured-limit tests). It reads only
     // old-route frames, so the rows added with the stage 2 dispatcher and
-    // the stage 3 code references are covered by `engine::tests` instead,
-    // and ordered tasks by `order_and_gate_are_not_admitted_yet`.
+    // the stage 3 code references are covered by `engine::tests` instead.
+    // Ordered tasks are covered by `order_and_gate_are_not_admitted_yet`.
     assert_eq!(
         unexercised,
         [
@@ -1224,8 +1224,9 @@ const OLD_SITES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Rows the stage 2 dispatcher, the stage 3 code references and ordered
-/// tasks (R32-M4-04) added; no old refusal site precedes them.
+/// Rows the stage 2 dispatcher and the stage 3 code references added; no
+/// old refusal site precedes them. `ORDER_NOT_ADMITTED` (ordered tasks) has
+/// none either.
 const DISPATCHER_ROWS: &[&str] = &[
     "ORDER_NOT_ADMITTED",
     "ENGINE_RUN_REQUIRED",
@@ -1320,7 +1321,7 @@ fn structure_on_an_old_route_is_refused() {
 }
 
 /// A task's `order` or `gate` is carried by the wire plan but admitted by no
-/// route until claim guard 9 evaluates it (R32-M4-04).
+/// route until claim guard 9 evaluates it.
 #[test]
 fn order_and_gate_are_not_admitted_yet() {
     let codes = |task: &str| -> Vec<&str> {

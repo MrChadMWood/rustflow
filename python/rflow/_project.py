@@ -263,7 +263,7 @@ TASK_FIELDS = (
     ("deadline_at_ms", "int", None, "absolute task deadline, Unix milliseconds"),
     ("attempt_timeout_ms", "int", None, "per-attempt timeout"),
 )
-# The values of an ordered task (R32-M4-04), shown under `tasks.T.order`:
+# The values of an ordered task, shown under `tasks.T.order`:
 # declared with the task or its asset; `requires`, `otherwise` and `start`
 # may also be set by `flows.settings.F.tasks.T.order`.
 ORDER_FIELDS = (

@@ -832,7 +832,7 @@ pub(crate) fn render(
         if let Some(bind) = properties.get("bind") {
             producer["bind"] = crate::structure_yaml::bind(&bind.node)?;
         }
-        // Ordered admission and evidence gates (R32-M4-04) pass through as
+        // Ordered admission and evidence gates pass through as
         // written: the Python planner checks them as it checks
         // `@task(order=..., gate=...)`.
         for field in ["order", "gate"] {

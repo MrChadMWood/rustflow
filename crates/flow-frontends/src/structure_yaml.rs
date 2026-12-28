@@ -162,7 +162,7 @@ pub(crate) fn assets(node: &Node) -> Result<Map<String, Value>, Error> {
             "line": entry.key_origin.line.to_string(),
             "column": entry.key_origin.column.to_string(),
         });
-        // `order` (R32-M4-04) passes through as written, like the
+        // `order` passes through as written, like the
         // descriptive fields; the Python planner checks it.
         for name in METADATA.iter().chain(&["order"]) {
             if let Some(value) = declaration.get(*name) {

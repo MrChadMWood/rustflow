@@ -196,7 +196,7 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bind: BTreeMap<String, Bind>,
     /// The task's resolved order (`rflow._order.resolve`): what makes it
-    /// wait for the previous unit of its stream (R32-M4-04).
+    /// wait for the previous unit of its stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<serde_json::Value>,
     /// The task's evidence gate (`rflow._order.gate`), canonical JSON.
