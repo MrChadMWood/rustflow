@@ -162,6 +162,7 @@ impl World {
             report: Vec::new(),
             checks: Vec::new(),
             evaluation: None,
+            empty: Vec::new(),
         };
         let task = admission.invocation.id.task.clone();
         match engine.complete(&envelope) {
@@ -470,6 +471,7 @@ mod schedules {
                             report: Vec::new(),
                             checks: Vec::new(),
                             evaluation: None,
+                            empty: Vec::new(),
                         };
                         engine.complete(&envelope).unwrap();
                     }
@@ -743,6 +745,7 @@ mod sensors {
                 report: Vec::new(),
                 checks: Vec::new(),
                 evaluation,
+                empty: Vec::new(),
             };
             if let Some(fault) = fault {
                 engine.store_mut().controls.fail_next_commit(fault);
@@ -977,6 +980,7 @@ mod gates {
                 slot: "asset.0".into(),
                 codec_contract: blob_digest(b"codec"),
                 required: false,
+                keyed: false,
             }];
             let mut loads = task("loads");
             loads.after = vec![EdgeSpec::control("poll")];
@@ -1102,6 +1106,7 @@ mod gates {
                 report: Vec::new(),
                 checks: Vec::new(),
                 evaluation: None,
+                empty: Vec::new(),
             };
             match engine.complete(&envelope) {
                 Ok(receipt) => {
@@ -1379,6 +1384,7 @@ mod ordered {
                 report: Vec::new(),
                 checks: Vec::new(),
                 evaluation: None,
+                empty: Vec::new(),
             };
             match engine.complete(&envelope) {
                 Ok(receipt) => {
@@ -1682,6 +1688,7 @@ mod grouped {
                 report: Vec::new(),
                 checks: Vec::new(),
                 evaluation: None,
+                empty: Vec::new(),
             };
             match engine.complete(&envelope) {
                 Ok(receipt) => {

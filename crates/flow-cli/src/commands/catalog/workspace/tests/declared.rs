@@ -20,6 +20,7 @@ fn task(name: &str) -> TaskSpec {
             slot: "return".into(),
             codec_contract: identity::blob_digest(b"codec"),
             required: false,
+            keyed: false,
         }],
         loss_policy: LossPolicy::Hold,
         queue: "default".into(),

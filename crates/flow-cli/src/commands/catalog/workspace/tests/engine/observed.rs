@@ -25,6 +25,7 @@ fn observed_run(db: &Path) {
         slot: "return".into(),
         codec_contract: default.clone(),
         required: true,
+        keyed: false,
     };
     let mut loads = spec("loads", TriggerRule::AllSuccess, Vec::new());
     loads.outputs = vec![slot.clone()];

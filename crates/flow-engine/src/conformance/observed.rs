@@ -53,6 +53,7 @@ fn plan() -> PlanSpec {
             slot: (*slot).into(),
             codec_contract: codec(),
             required: true,
+            keyed: false,
         })
         .collect();
     plan_of(vec![spec])

@@ -984,7 +984,11 @@ fn task_standing(ctx: &ClaimContext, task: &str) -> Option<Standing> {
                 .insert("commit".into(), json!(accepted.commit));
             // Records not read leave the leaf unknown, never false.
             let (materializations, checks) = ctx.gate.records.get(&accepted.commit)?;
-            let own: Vec<&MaterializationRow> = materializations.iter().collect();
+            // An accepted empty slice is not a materialization.
+            let own: Vec<&MaterializationRow> = materializations
+                .iter()
+                .filter(|row| row.coverage == flow_store_api::partitions::Coverage::Value)
+                .collect();
             judge_checks(&own, checks, &mut standing.facts, &mut standing.evidence);
         }
         _ => {}
@@ -1143,10 +1147,17 @@ pub fn accept<T: Tx + ?Sized>(
         if members.is_empty() {
             continue;
         }
+        // An accepted empty slice is a success's evidence, not a
+        // materialization (R32-M4-01).
         let own: Vec<&MaterializationRow> = mutations
             .iter()
             .filter_map(|mutation| match mutation {
-                Mutation::InsertMaterialization(row) if row.commit == accepted.commit => Some(row),
+                Mutation::InsertMaterialization(row)
+                    if row.commit == accepted.commit
+                        && row.coverage == flow_store_api::partitions::Coverage::Value =>
+                {
+                    Some(row)
+                }
                 _ => None,
             })
             .collect();

@@ -73,6 +73,7 @@ fn task(name: &str, input: Option<&str>) -> TaskSpec {
             slot: "return".into(),
             codec_contract: codec(),
             required: true,
+            keyed: false,
         }],
         loss_policy: LossPolicy::RetrySafe,
         queue: flow_engine::plan::DEFAULT_QUEUE.into(),
@@ -157,6 +158,7 @@ fn envelope(
         report: Vec::new(),
         checks: Vec::new(),
         evaluation: None,
+        empty: Vec::new(),
     })
 }
 

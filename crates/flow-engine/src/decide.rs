@@ -1004,10 +1004,13 @@ pub enum CompleteDecision {
     Accept(Receipt, Vec<Mutation>),
 }
 
+/// `recording` is what the engine prepared for an invocation with
+/// partitions ([`crate::partition::completion::prepare`]).
 pub fn decide_complete(
     ctx: &CompletionContext,
     pinned: &Deployment,
     envelope: &Envelope,
+    recording: Option<&crate::partition::completion::Recording>,
 ) -> Result<CompleteDecision, crate::Error> {
     let completion = envelope.completion();
     if let Some(prior) = &ctx.prior {
@@ -1068,7 +1071,8 @@ pub fn decide_complete(
             let Mutation::InsertAcceptance(acceptance) = accept() else {
                 unreachable!("accept inserts an acceptance")
             };
-            let Some(recorded) = crate::assets::records(&assets, &acceptance, envelope) else {
+            let Some(recorded) = crate::assets::records(&assets, &acceptance, envelope, recording)
+            else {
                 return Err(Rejection::Conflict.into());
             };
             let observed = if settings.observed_schema {

@@ -322,6 +322,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
                         slot,
                         codec_contract: default_codec_contract(),
                         required: true,
+                        keyed: false,
                     })
                     .collect()
             } else if task.named_outputs.is_empty() {
@@ -329,6 +330,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
                     slot: RETURN_SLOT.to_owned(),
                     codec_contract: slot(task.output_codec.as_ref()),
                     required: true,
+                    keyed: false,
                 }]
             } else {
                 task.named_outputs
@@ -337,6 +339,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
                         slot: name.clone(),
                         codec_contract: slot(Some(codec)),
                         required: true,
+                        keyed: false,
                     })
                     .collect()
             },

@@ -294,6 +294,7 @@ fn poll(name: &str) -> TaskSpec {
         slot: "asset.0".into(),
         codec_contract: codec(),
         required: false,
+        keyed: false,
     }];
     poll
 }

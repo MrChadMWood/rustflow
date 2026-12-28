@@ -257,6 +257,7 @@ fn returned(admission: &Admission, commit: &str, evaluation: Evaluation) -> Enve
         report: Vec::new(),
         checks: Vec::new(),
         evaluation: Some(evaluation),
+        empty: Vec::new(),
     }
 }
 

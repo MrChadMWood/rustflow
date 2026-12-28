@@ -40,6 +40,7 @@ fn slot(name: &str) -> SlotContract {
         slot: name.into(),
         codec_contract: codec(),
         required: true,
+        keyed: false,
     }
 }
 
@@ -83,6 +84,7 @@ fn reported(name: &str, verdict: CheckVerdict) -> ReportedCheck {
     ReportedCheck {
         name: name.into(),
         verdict,
+        partition: None,
     }
 }
 

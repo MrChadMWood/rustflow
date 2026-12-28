@@ -79,6 +79,7 @@ fn task(name: &str) -> TaskSpec {
             slot: "return".into(),
             codec_contract: blob_digest(b"codec"),
             required: false,
+            keyed: false,
         }],
         loss_policy: LossPolicy::Hold,
         queue: "default".into(),
@@ -131,6 +132,7 @@ fn success(engine: &mut Engine<PostgresStore>, worker: &str, id: &InvocationId) 
         report: Vec::new(),
         checks: Vec::new(),
         evaluation: None,
+        empty: Vec::new(),
     }
 }
 

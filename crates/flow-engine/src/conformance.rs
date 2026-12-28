@@ -33,6 +33,7 @@ mod maintenance;
 mod observed;
 mod order;
 mod order_automation;
+mod partition_completion;
 mod partitions;
 mod partitions_orders;
 mod project;
@@ -236,6 +237,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(grouped::cases::<B>());
     cases.extend(streams::cases::<B>());
     cases.extend(partitions::cases::<B>());
+    cases.extend(partition_completion::cases::<B>());
     cases
 }
 
@@ -336,6 +338,7 @@ fn task(name: &str) -> TaskSpec {
             slot: "return".into(),
             codec_contract: codec(),
             required: true,
+            keyed: false,
         }],
         loss_policy: LossPolicy::Hold,
         queue: plan::DEFAULT_QUEUE.into(),
@@ -390,6 +393,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         report: Vec::new(),
         checks: Vec::new(),
         evaluation: None,
+        empty: Vec::new(),
     }
 }
 
@@ -405,6 +409,7 @@ fn fail(admission: &Admission, commit: &str, class: &str) -> Envelope {
         report: Vec::new(),
         checks: Vec::new(),
         evaluation: None,
+        empty: Vec::new(),
     }
 }
 
@@ -1851,11 +1856,13 @@ fn output_contract<B: Backend>(h: &mut Harness<B>) {
             slot: "extra".into(),
             codec_contract: codec(),
             required: false,
+            keyed: false,
         },
         SlotContract {
             slot: "return".into(),
             codec_contract: codec(),
             required: true,
+            keyed: false,
         },
     ];
     let mut silent = task("b");

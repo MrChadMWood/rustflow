@@ -11,9 +11,38 @@
 //! Nothing is inferred from task code or a value's bytes: a materialization
 //! is exactly an accepted value in a declared asset slot, and a verdict is
 //! exactly what the task reported. A verdict never decides the outcome.
+//!
+//! Partitions (R32-M4-01, PT-04b). A slot holding a partitioned asset is
+//! keyed ([`crate::plan::SlotContract::keyed`]): a success carries one
+//! instance `SLOT@KEY` per slice it reports. Each reported slice is one
+//! record, `(asset, key)`, with the slice's `order_key`:
+//!
+//! - `coverage = value` for an instance carried as a value;
+//! - `coverage = empty` for an instance the envelope reports empty
+//!   ([`Envelope::empty`]): accepted evidence that the slice has no value
+//!   (no output row, slot `""`, size 0). A plain asset slot may be reported
+//!   empty too, a whole-asset record of key `""`.
+//!
+//! Requested coverage is the invocation's required output slices (fixed at
+//! submission, [`crate::partition::TaskSlices`]); actual coverage is the
+//! records an acceptance wrote. A required keyed slot must report every
+//! requested slice, as a value or empty; an optional one any subset, the
+//! rest staying requested and unfilled. A key outside the requested slices
+//! is a contract violation, except on a `reported` output port (sparse
+//! landing), where the body names its slices: a key of the domain inside
+//! the asset's extent, and for a dynamic domain a key that is not a member
+//! becomes one in the same transaction
+//! ([`crate::partition::completion::register_keys`]).
+//!
+//! Checks over a partitioned asset are per slice: a verdict names its key
+//! ([`ReportedCheck::partition`]), and each declared check gets one
+//! `check_result` per slice materialized with a value. An empty slice has
+//! no value to examine: it records no verdict and none may be reported.
 
-use crate::envelope::Envelope;
+use crate::envelope::{Envelope, instance};
+use crate::partition::completion::Recording;
 use flow_model::native_task::valid_key;
+use flow_store_api::partitions::Coverage;
 use flow_store_api::{
     AcceptanceRow, CheckResultRow, CheckSeverity, CheckVerdict, MaterializationRow, Mutation,
 };
@@ -104,6 +133,20 @@ fn severity_in<'de, D: Deserializer<'de>>(from: D) -> Result<CheckSeverity, D::E
 pub struct ReportedCheck {
     pub name: String,
     pub verdict: CheckVerdict,
+    /// The slice of a partitioned asset the verdict is over; `None` for
+    /// an unpartitioned asset.
+    pub partition: Option<String>,
+}
+
+impl ReportedCheck {
+    /// A verdict over an unpartitioned asset.
+    pub fn whole(name: &str, verdict: CheckVerdict) -> Self {
+        Self {
+            name: name.to_owned(),
+            verdict,
+            partition: None,
+        }
+    }
 }
 
 /// Whether a check name is well formed.
@@ -153,78 +196,151 @@ pub fn problem(assets: &TaskAssets, slots: &[&str]) -> Option<String> {
 }
 
 /// The materializations and check results an accepted success records,
-/// or `None` when the envelope's verdicts contradict the declaration (an
-/// undeclared check, a repeated one, `not_run` reported, or a verdict over
-/// an asset the success did not store). Nothing for a failure.
+/// or `None` when the envelope contradicts the declaration: a value or
+/// empty report in a slot that materializes no asset, a keyed instance of
+/// an unpartitioned asset or a plain one of a partitioned asset, a key
+/// outside the requested slices (or, on a reported port, outside the
+/// domain and extent), a required keyed slot missing a requested slice, or
+/// a verdict that is undeclared, repeated, `not_run`, or over a slice the
+/// success did not store a value for. Nothing for a failure.
+///
+/// `recording` is the invocation's requested slices and the order keys of
+/// the slices the envelope names; the engine prepares it for every
+/// invocation with partitions
+/// ([`crate::partition::completion::prepare`]).
 pub fn records(
     declared: &TaskAssets,
     acceptance: &AcceptanceRow,
     envelope: &Envelope,
+    recording: Option<&Recording>,
 ) -> Option<Vec<Mutation>> {
     let mut mutations = Vec::new();
-    let mut materialized: Vec<&str> = Vec::new();
-    for (asset, slot) in &declared.outputs {
-        let Some(output) = envelope.outputs.iter().find(|o| &o.slot == slot) else {
-            continue;
-        };
-        materialized.push(asset);
-        mutations.push(Mutation::InsertMaterialization(MaterializationRow {
-            commit: acceptance.commit.clone(),
-            asset: asset.clone(),
-            partition: None,
-            run: acceptance.invocation.run.clone(),
-            task: acceptance.invocation.task.clone(),
-            epoch: acceptance.epoch,
-            attempt: acceptance.attempt.clone(),
-            slot: slot.clone(),
-            size: output.size(),
-            digest: output.digest(),
-            accepted_at_ms: acceptance.accepted_at_ms,
-            coverage: flow_store_api::partitions::Coverage::Value,
-            order_key: 0,
-        }));
+    // Slices stored with a value, which checks examine.
+    let mut materialized: Vec<(&str, Option<&str>)> = Vec::new();
+    let reported = || {
+        envelope
+            .outputs
+            .iter()
+            .map(|output| (output.slot.as_str(), Some(output)))
+            .chain(envelope.empty.iter().map(|name| (name.as_str(), None)))
+    };
+    // A value or empty report names a slot of a declared asset.
+    for (name, output) in reported() {
+        let (slot, _) = instance(name);
+        if declared.asset_of(slot).is_none() && output.is_none() {
+            return None;
+        }
     }
-    let mut seen: Vec<&str> = Vec::new();
-    for reported in &envelope.checks {
-        let check = declared.checks.get(&reported.name)?;
-        if reported.verdict == CheckVerdict::NotRun
-            || seen.contains(&reported.name.as_str())
-            || !materialized.contains(&check.asset.as_str())
+    for (asset, slot) in &declared.outputs {
+        let bound = declared
+            .partitions
+            .as_ref()
+            .is_some_and(|partitions| partitions.bindings.contains_key(asset));
+        let requested = match (bound, recording) {
+            (false, _) => None,
+            (true, Some(recording)) => Some(recording.outputs.get(asset)?),
+            (true, None) => return None,
+        };
+        let mut covered: Vec<&str> = Vec::new();
+        for (name, output) in reported() {
+            let (base, key) = instance(name);
+            if base != slot {
+                continue;
+            }
+            let order_key = match (requested, key) {
+                (None, None) => 0,
+                (Some(requested), Some(key)) => {
+                    if !requested.reported && !requested.requested.contains(key) {
+                        return None;
+                    }
+                    covered.push(key);
+                    *requested.order.get(key)?
+                }
+                _ => return None,
+            };
+            if output.is_some() {
+                materialized.push((asset, key));
+            }
+            mutations.push(Mutation::InsertMaterialization(MaterializationRow {
+                commit: acceptance.commit.clone(),
+                asset: asset.clone(),
+                partition: key.map(str::to_owned),
+                run: acceptance.invocation.run.clone(),
+                task: acceptance.invocation.task.clone(),
+                epoch: acceptance.epoch,
+                attempt: acceptance.attempt.clone(),
+                slot: output.map_or_else(String::new, |output| output.slot.clone()),
+                size: output.map_or(0, |output| output.size()),
+                digest: output.map_or_else(String::new, |output| output.digest()),
+                accepted_at_ms: acceptance.accepted_at_ms,
+                coverage: if output.is_some() {
+                    Coverage::Value
+                } else {
+                    Coverage::Empty
+                },
+                order_key,
+            }));
+        }
+        if let Some(requested) = requested
+            && requested.required
+            && !requested.reported
+            && requested
+                .requested
+                .iter()
+                .any(|key| !covered.contains(&key.as_str()))
         {
             return None;
         }
-        seen.push(&reported.name);
+    }
+    let mut seen: Vec<(&str, Option<&str>)> = Vec::new();
+    for reported in &envelope.checks {
+        let check = declared.checks.get(&reported.name)?;
+        let at = (reported.name.as_str(), reported.partition.as_deref());
+        if reported.verdict == CheckVerdict::NotRun
+            || seen.contains(&at)
+            || !materialized.contains(&(check.asset.as_str(), reported.partition.as_deref()))
+        {
+            return None;
+        }
+        seen.push(at);
     }
     for (name, check) in &declared.checks {
-        if !materialized.contains(&check.asset.as_str()) {
-            continue;
+        for (asset, key) in &materialized {
+            if *asset != check.asset {
+                continue;
+            }
+            let verdict = envelope
+                .checks
+                .iter()
+                .find(|reported| &reported.name == name && reported.partition.as_deref() == *key)
+                .map_or(CheckVerdict::NotRun, |reported| reported.verdict);
+            mutations.push(Mutation::InsertCheckResult(CheckResultRow {
+                commit: acceptance.commit.clone(),
+                check: name.clone(),
+                asset: check.asset.clone(),
+                partition: key.map(str::to_owned),
+                run: acceptance.invocation.run.clone(),
+                task: acceptance.invocation.task.clone(),
+                severity: check.severity,
+                verdict,
+                accepted_at_ms: acceptance.accepted_at_ms,
+            }));
         }
-        let verdict = envelope
-            .checks
-            .iter()
-            .find(|reported| &reported.name == name)
-            .map_or(CheckVerdict::NotRun, |reported| reported.verdict);
-        mutations.push(Mutation::InsertCheckResult(CheckResultRow {
-            commit: acceptance.commit.clone(),
-            check: name.clone(),
-            asset: check.asset.clone(),
-            partition: None,
-            run: acceptance.invocation.run.clone(),
-            task: acceptance.invocation.task.clone(),
-            severity: check.severity,
-            verdict,
-            accepted_at_ms: acceptance.accepted_at_ms,
-        }));
     }
     Some(mutations)
 }
 
 /// Whether every reported check is well formed on its own.
-pub(crate) fn reported_well_formed(checks: &[ReportedCheck]) -> bool {
-    checks.len() <= MAX_CHECKS
-        && checks
-            .iter()
-            .all(|check| valid_check_name(&check.name) && check.verdict != CheckVerdict::NotRun)
+pub(crate) fn reported_well_formed(checks: &[ReportedCheck], limits: &crate::Limits) -> bool {
+    checks.len() <= MAX_CHECKS.saturating_mul(limits.port_slices)
+        && checks.iter().all(|check| {
+            valid_check_name(&check.name)
+                && check.verdict != CheckVerdict::NotRun
+                && check
+                    .partition
+                    .as_deref()
+                    .is_none_or(flow_core::slices::key::valid_slice)
+        })
 }
 
 /// The published identity of one engine materialization:

@@ -57,6 +57,7 @@ fn plan(domain: DomainSpec) -> PlanSpec {
         slot: "asset.0".into(),
         codec_contract: codec(),
         required: true,
+        keyed: false,
     }];
     let mut plan = plan_of(vec![
         loads,

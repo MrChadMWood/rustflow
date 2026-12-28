@@ -873,7 +873,11 @@ fn reported_checks(
             declared?
                 .checks
                 .contains_key(&name)
-                .then_some(ReportedCheck { name, verdict })
+                .then_some(ReportedCheck {
+                    name,
+                    verdict,
+                    partition: None,
+                })
         })
         .collect()
 }

@@ -322,7 +322,7 @@ pub fn decide(
             before.row.checkpoint != spec.checkpoint
                 || before.row.definition != spec.definition
                 || before.row.inputs != spec.inputs
-                || before.row.output_contract != plan::output_contract(&spec.outputs).1
+                || before.row.output_contract != plan::output_contract(&plan.stored_slots(spec)).1
                 || declared.after != spec.after
                 || stored_digest(&before.row) != slices.get(&spec.task).cloned()
         }

@@ -100,6 +100,7 @@ fn poll() -> TaskSpec {
         slot: "asset.0".into(),
         codec_contract: codec(),
         required: false,
+        keyed: false,
     }];
     poll
 }
@@ -266,6 +267,7 @@ fn loads_plan() -> PlanSpec {
         slot: "asset.0".into(),
         codec_contract: codec(),
         required: true,
+        keyed: false,
     }];
     let mut plan = plan_of(vec![loads]);
     plan.assets.insert(
@@ -299,6 +301,7 @@ fn produce<S: Store>(
         .map(|verdict| ReportedCheck {
             name: "positive".into(),
             verdict,
+            partition: None,
         })
         .into_iter()
         .collect();
@@ -400,6 +403,7 @@ fn versioned_checks<B: Backend>(h: &mut Harness<B>) {
     envelope.checks = vec![ReportedCheck {
         name: "positive".into(),
         verdict: CheckVerdict::Pass,
+        partition: None,
     }];
     e.complete(&envelope).unwrap();
     h.controls.advance(i64::from(RECHECK) + SLACK);

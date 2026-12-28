@@ -1033,11 +1033,13 @@ fn python_values_travel_through_codecs_and_the_artifact_store() {
             slot: "left".into(),
             codec_contract: codec_contract(json_codec),
             required: true,
+            keyed: false,
         },
         SlotContract {
             slot: "right".into(),
             codec_contract: codec_contract(pickle_codec),
             required: true,
+            keyed: false,
         },
     ];
     let mut using = task("use");
