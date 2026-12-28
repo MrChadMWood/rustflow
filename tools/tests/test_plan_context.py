@@ -9,10 +9,14 @@ import subprocess
 import tempfile
 import unittest
 from test_environment_store import content_id, PROFILE
+from wall_clock_profile import wall_clock_incidental, write_wall_clock_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# No case here is about elapsed time: each proves plan-context identity,
+# selection or refusal, so a loaded host must not end it on a candidate deadline.
+@wall_clock_incidental
 class PlanContext(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -41,19 +45,21 @@ class PlanContext(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='plan-context-',dir=ROOT/'target')
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name); self.workspace = self.root/'workspace'; self.input = self.root/'input.json'
+        self.root = Path(self.temp.name)
+        self.profile = write_wall_clock_profile(PROFILE, self.root/'wall-clock-profile.json')
+        self.workspace = self.root/'workspace'; self.input = self.root/'input.json'
         self.marker = self.root/'unexpected-import'
         (self.root/'must_not_import.py').write_text(f'open({str(self.marker)!r},"w").write("imported")\n')
-        initialized = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
+        initialized = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
             '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stdout+initialized.stderr)
-        inspected = subprocess.run([str(self.flow),'inspect','--workspace',str(self.workspace),'--profile',str(PROFILE),
+        inspected = subprocess.run([str(self.flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),
             '--candidate-profile','--json'],capture_output=True,text=True)
         self.assertEqual(inspected.returncode,0,inspected.stdout+inspected.stderr)
         self.summary = json.loads(inspected.stdout)['data']
         ref = lambda domain: domain+':sha256:'+'1'*64
         env_payload = {'interpreter_identity':ref('fingerprint'),'interpreter_digest':'sha256:'+'2'*64,'abi':'fixture-abi',
-            'platform_profile_id':json.loads(PROFILE.read_text())['profile_id'],'dependency_files':[],
+            'platform_profile_id':json.loads(self.profile.read_text())['profile_id'],'dependency_files':[],
             'editable_source_ids':[],'relevant_context_fields':[],'preparation':{'tag':'map','entries':{}},'closure_status':'OPAQUE_NONCACHEABLE'}
         self.env = self.record('environment',env_payload)
         self.register_environment(self.env,'b')
@@ -71,7 +77,7 @@ class PlanContext(unittest.TestCase):
         self.register_definition(self.definition,'d')
         config = {'source_path':str(self.root/'must_not_import.py'),'language':'python','capture_policy_id':ref('policy')}
         self.input.write_text(json.dumps(config))
-        captured = subprocess.run([str(self.source_driver),'capture',str(self.workspace),str(PROFILE),'command:r128:'+'6'*32,str(self.input)],capture_output=True,text=True)
+        captured = subprocess.run([str(self.source_driver),'capture',str(self.workspace),str(self.profile),'command:r128:'+'6'*32,str(self.input)],capture_output=True,text=True)
         self.assertEqual(captured.returncode,0,captured.stderr)
         source = json.loads(captured.stdout)['record']
         self.captured_source = source
@@ -79,7 +85,7 @@ class PlanContext(unittest.TestCase):
             'semantic_pointer':'/dag_id','span':{'source_id':source['record_id'],'byte_start':'0',
                 'byte_end':source['payload']['byte_count'],'line':'1','column':'1','expansion_sites':[]}}]})
         self.input.write_text(json.dumps({'record':mapping}))
-        mapped = subprocess.run([str(self.source_driver),'register-map',str(self.workspace),str(PROFILE),'command:r128:'+'7'*32,str(self.input)],capture_output=True,text=True)
+        mapped = subprocess.run([str(self.source_driver),'register-map',str(self.workspace),str(self.profile),'command:r128:'+'7'*32,str(self.input)],capture_output=True,text=True)
         self.assertEqual(mapped.returncode,0,mapped.stderr)
         unit = {'task_path':'group/task','output_name':'result','mapped_key':None,'partition_key':None}
         self.plan = self.record('plan',{'workspace_id':self.summary['workspace_id'],'incarnation':self.summary['incarnation'],
@@ -95,7 +101,7 @@ class PlanContext(unittest.TestCase):
 
     def register_environment(self, record, intent):
         path = self.root/'environment.json'; path.write_text(json.dumps(record))
-        result = subprocess.run([str(self.environment),'register',str(self.workspace),str(PROFILE),'command:r128:'+intent*32,str(path)],capture_output=True,text=True)
+        result = subprocess.run([str(self.environment),'register',str(self.workspace),str(self.profile),'command:r128:'+intent*32,str(path)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
 
     def register_definition(self, record, intent):
@@ -114,7 +120,7 @@ class PlanContext(unittest.TestCase):
 
     def call(self, mode, value):
         self.input.write_text(json.dumps(value)); before = self.input.read_bytes()
-        result = subprocess.run([str(self.driver),mode,str(self.workspace),str(PROFILE),str(self.input)],
+        result = subprocess.run([str(self.driver),mode,str(self.workspace),str(self.profile),str(self.input)],
             cwd=self.root,env={'PATH':'/nonexistent'},capture_output=True,text=True)
         self.assertEqual(self.input.read_bytes(),before)
         self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
@@ -210,7 +216,7 @@ class PlanContext(unittest.TestCase):
         return process,json.loads(line)
 
     def test_inspection_works_while_another_process_holds_metadata_ownership(self):
-        process,ready = self.pause([str(self.owner),'hold-owner',str(self.workspace),str(PROFILE)])
+        process,ready = self.pause([str(self.owner),'hold-owner',str(self.workspace),str(self.profile)])
         self.assertIsNone(process.poll())
         before = self.counters()
         result = self.call('inspect',self.request())
@@ -232,7 +238,7 @@ class PlanContext(unittest.TestCase):
         payload = json.loads(json.dumps(self.plan['payload'])); payload['environment_id'] = newer_env['record_id']; payload['definition_id'] = newer_def['record_id']
         request = self.request(self.record('plan',payload))
         held = self.root/'held.json'; held.write_text(json.dumps(request))
-        process,ready = self.pause([str(self.driver),'hold-snapshot',str(self.workspace),str(PROFILE),str(held)])
+        process,ready = self.pause([str(self.driver),'hold-snapshot',str(self.workspace),str(self.profile),str(held)])
         self.register_environment(newer_env,'e'); self.register_definition(newer_def,'f')
         _,error = process.communicate(input='release\n')
         self.assertNotEqual(process.returncode,0)
@@ -301,7 +307,7 @@ class PlanContext(unittest.TestCase):
     def test_owner_review_rechecks_actual_generation_after_pause(self):
         self.assertEqual(self.call('register-request',self.planning_intent()).returncode,0)
         self.input.write_text(json.dumps(self.request()))
-        process,ready = self.pause([str(self.driver),'hold-before-owner-review',str(self.workspace),str(PROFILE),str(self.input)])
+        process,ready = self.pause([str(self.driver),'hold-before-owner-review',str(self.workspace),str(self.profile),str(self.input)])
         with closing(sqlite3.connect(self.workspace/'metadata.sqlite')) as connection:
             connection.execute('UPDATE workspace_header SET generation=generation+1'); connection.commit()
         _,error = process.communicate(input='release\n')
@@ -315,7 +321,7 @@ class PlanContext(unittest.TestCase):
         old = json.loads(old.stdout)
         self.assertEqual(old['request_binding']['status'],'NOT_REGISTERED_AT_CUT')
         self.input.write_text(json.dumps(self.request()))
-        process,ready = self.pause([str(self.driver),'hold-snapshot',str(self.workspace),str(PROFILE),str(self.input)])
+        process,ready = self.pause([str(self.driver),'hold-snapshot',str(self.workspace),str(self.profile),str(self.input)])
         self.assertEqual(self.call('register-request',self.planning_intent()).returncode,0)
         output,error = process.communicate(input='release\n')
         self.assertEqual(process.returncode,0,error)
@@ -344,7 +350,7 @@ class PlanContext(unittest.TestCase):
 
     def test_lost_request_ack_replays_original_binding_once(self):
         command = self.planning_intent(); self.input.write_text(json.dumps(command))
-        process,ready = self.pause([str(self.driver),'register-request-drop-ack',str(self.workspace),str(PROFILE),str(self.input)])
+        process,ready = self.pause([str(self.driver),'register-request-drop-ack',str(self.workspace),str(self.profile),str(self.input)])
         self.assertEqual(ready['state'],'REQUEST_BOUND')
         with closing(sqlite3.connect(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True)) as connection:
             original = json.loads(connection.execute('SELECT receipt_body FROM intents WHERE intent_id=?',(command['command_id'],)).fetchone()[0])
@@ -374,14 +380,14 @@ class PlanContext(unittest.TestCase):
 
     def approval_call(self, mode, value, intent='5'):
         self.input.write_text(json.dumps(value))
-        result = subprocess.run([str(self.approval_driver),mode,str(self.workspace),str(PROFILE),
+        result = subprocess.run([str(self.approval_driver),mode,str(self.workspace),str(self.profile),
             'command:r128:'+intent*32,str(self.input)],capture_output=True,text=True)
         self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
     def approval_pause(self, mode):
         self.input.write_text(json.dumps(self.compile_scope()))
-        return self.pause([str(self.approval_driver),mode,str(self.workspace),str(PROFILE),
+        return self.pause([str(self.approval_driver),mode,str(self.workspace),str(self.profile),
             'command:r128:'+'5'*32,str(self.input)])
 
     def test_compile_approval_is_specific_and_does_not_execute_source(self):
