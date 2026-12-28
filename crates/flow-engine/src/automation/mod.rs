@@ -28,6 +28,7 @@ pub mod partitions;
 pub mod retention;
 pub mod schedule;
 pub mod sensor;
+pub mod slice_condition;
 pub mod slices;
 pub mod started;
 
@@ -165,6 +166,21 @@ impl<S: Store> Engine<S> {
         name: &str,
         items: u32,
     ) -> Result<Option<(Option<EvaluationResult>, u32)>> {
+        // A trigger over slices reads their statuses in a transaction of
+        // its own first, so no automation transaction locks an invocation,
+        // a run or a scope.
+        let prefetch = {
+            let mut tx = self.store.begin(Intent::Read)?;
+            let (_, now_ms) = tx.load_deployment()?;
+            match tx.load_automation(name)? {
+                Some(row) if row.kind == AutomationKind::Condition && !fill::is_policy(&row) => {
+                    let read =
+                        slice_condition::read(&mut tx, &row, now_ms, self.limits.port_slices)?;
+                    Some((row, read))
+                }
+                _ => None,
+            }
+        };
         let mut tx = self.store.begin(Intent::Write)?;
         let (deployment, now_ms) = tx.load_deployment()?;
         Self::active(&self.deployment, &deployment)?;
@@ -174,13 +190,22 @@ impl<S: Store> Engine<S> {
         if row.state != AutomationState::Active || row.due_at_ms.is_none_or(|due| due > now_ms) {
             return Ok(None);
         }
+        let prefetch = match prefetch {
+            // Another evaluator moved it since the read: the next pass
+            // reads the new row.
+            Some((read, _)) if read != row => return Ok(None),
+            Some((_, prefetch)) => Some(prefetch),
+            None => None,
+        };
         let step = match row.kind {
             AutomationKind::Schedule => schedule::evaluate(&mut tx, &row, now_ms, items)?,
             // An automatic backfill policy is a project condition (AU-10).
             AutomationKind::Condition if fill::is_policy(&row) => {
                 fill::evaluate(&mut tx, &row, now_ms, items)?
             }
-            AutomationKind::Condition => condition::evaluate(&mut tx, &row, now_ms, items)?,
+            AutomationKind::Condition => {
+                condition::evaluate(&mut tx, &row, now_ms, items, prefetch)?
+            }
             AutomationKind::Backfill => backfill::evaluate(&mut tx, &row, now_ms, items)?,
             AutomationKind::Sensor => sensor::evaluate(&mut tx, &row, now_ms, items)?,
             // AU-11 recovery evaluators: begin

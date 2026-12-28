@@ -466,9 +466,10 @@ or `-`) and is unique among the deployment's automations.
 | Field | Accepts | Default | Meaning |
 | --- | --- | --- | --- |
 | `flow` | name | `null` | the flow the trigger starts; required |
-| `when` | condition mapping | `null` | the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: STATE}` (`missing`, `updated`, `materialized` or `checked`), or `all`, `any` and `not` of them; required |
+| `when` | condition mapping | `null` | the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: STATE}` (`missing`, `updated`, `materialized`, `checked`, `stale` or `in-progress`), `{deps: KEY, all: STATE}` or `{deps: KEY, any: STATE}` (the upstream slices of a partitioned asset), or `all`, `any` and `not` of them; a partitioned asset's leaf may name the slices it evaluates, `partitions: latest`, `all`, `{last: N}`, `{range: [FIRST, LAST]}` or `{keys: [...]}`; required |
 | `every` | an interval such as `30s` (at least `1s`) | `"30s"` | how often the condition is evaluated (at least `1s`); a throttle, not a latency promise |
 | `max-backlog` | positive integer | `16` | most requests of the trigger outstanding at once; it waits beyond it |
+| `max-candidates` | positive integer | `256` | most slices one evaluation of a partitioned condition reads (1 to 256) |
 | `paused` | true or false | `null` | `true` pauses and `false` resumes; unset, pausing is the operator's |
 | `protect` | true or false | `false` | a plan that would retire the trigger fails |
 
@@ -485,6 +486,14 @@ triggers:
         - {asset: "sales:orders", is: updated}
         - not: {asset: "sales:fx", is: missing}
     every: 1m
+  regional-report:
+    flow: report
+    when:
+      all:
+        - {deps: "sales:regional", all: materialized, partitions: all}
+        - any:
+            - {asset: "sales:regional", is: missing, partitions: all}
+            - {asset: "sales:regional", is: stale, partitions: all}
 ```
 
 The condition:
@@ -513,15 +522,37 @@ The condition:
   use `updated` to react to changes, or gate a run predicate with them.
 - `all`, `any` and `not` combine at most 32 nodes, 8 deep. A part is
   `unknown` when the engine cannot judge it (the run predicate's flow is not
-  registered, or the asset is materialized by partition); `unknown` never
-  starts a run.
+  registered, a whole-asset condition reads an asset materialized by
+  partition, or a slice's status is unknown); `unknown` never starts a run.
 - Without a run predicate, a true condition starts one run per distinct
   set of evidence, and none while a run the trigger started is still
   outstanding.
-- Partitions (`partition`, `partitions`, `mapping`, `slice`, `slices`) are
-  not supported yet and are refused with `CONDITION_PARTITIONED`; another
-  malformed condition, or a run predicate on the trigger's own flow, with
-  `CONDITION_INVALID`, both with the file and line.
+- Partition slices: when the condition's assets are bound to a partition
+  domain, it is evaluated once per slice of that domain, with
+  the slice statuses `rflow partitions status` reports. `missing` is true
+  for a slice with no record (an empty slice is not missing, and is no
+  materialization: an empty newest record satisfies neither `materialized`
+  nor `checked`), `materialized`, `checked` and `updated` read the slice's
+  newest record, `stale` is true for a slice whose inputs changed after it
+  was written, and `in-progress` while an unfinished run selects it.
+  `{deps: KEY, all: STATE}` (or `any`) is true when all (any) of the
+  upstream slices the trigger's flow reads to produce that slice of `KEY`
+  satisfy `STATE`. A leaf may name the slices to evaluate: `partitions:
+  latest` (the default for a time domain: the newest closed one), `all`,
+  `{last: N}`, `{range: [FIRST, LAST]}` or `{keys: [...]}` (at most 256);
+  a condition names one scope, which a static or dynamic domain requires.
+  At most `max-candidates` slices are read per evaluation, in domain order.
+  Each true slice starts one run of the trigger's flow selecting it (its
+  `context.partitions`); a slice with an open request is suppressed
+  (`in_flight`), and the same slice with the same evidence is never
+  requested twice, so a slice whose run failed is requested again only
+  when its evidence changes. The condition's assets are bound to one
+  domain, which the trigger's flow selects, and each `deps` asset is
+  produced by that flow; a run predicate reads whole assets and takes no
+  `partitions` or `deps`.
+- A malformed condition, a run predicate on the trigger's own flow, or a
+  partitioned condition the engine cannot evaluate is refused with
+  `CONDITION_INVALID`, with the file and line.
 
 Triggers are planned and applied with the project like schedules
 (`create`, `update`, `reactivate`, `adopt`, ownership and `protect` as
@@ -530,8 +561,11 @@ not apply to triggers. Each evaluation that changes the outcome or its
 explanation is stored with the value and reason of every part (for
 example `no_finished_run`, `no_materialization`, `not_updated`,
 `checks_passed`, `check_failed`, `check_not_run` with the check's name,
-`flow_not_registered`, `partitioned`); polling an unchanged state stores
-nothing.
+`flow_not_registered`, `partitioned`, `stale`, `empty`, `in_progress`);
+a partitioned condition's evaluation also stores the domain revision, the
+slices evaluated, the count per value and reason, the first 16 slices of each
+value with their trees, and the slices suppressed or already recorded.
+Polling an unchanged state stores nothing.
 
 `rflow triggers list --target T`, `rflow triggers show --target T NAME`,
 `rflow triggers pause --target T NAME` and `rflow triggers resume --target

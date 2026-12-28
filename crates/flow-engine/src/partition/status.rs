@@ -172,7 +172,7 @@ fn library(error: slices::Error) -> Error {
 
 /// The domains to build `domain` from at their current revisions: it and,
 /// for a multi domain, its dimensions.
-fn current_domains<T: Tx + ?Sized>(
+pub(crate) fn current_domains<T: Tx + ?Sized>(
     tx: &mut T,
     root: &flow_store_api::partitions::PartitionDomainRow,
 ) -> Result<(BTreeMap<String, i64>, BTreeMap<String, String>)> {
@@ -574,8 +574,9 @@ impl<S: Store> Engine<S> {
 }
 
 /// [`Engine::partition_status`] inside an open transaction at database
-/// time `now_ms` (a backfill's reprocess rule reads it under its row
-/// lock). `query` is already checked.
+/// time `now_ms`: the one status computation, which a backfill's reprocess
+/// rule (under its row lock) and trigger conditions over slices
+/// ([`crate::automation::condition`]) read too. `query` is already checked.
 pub(crate) fn read<T: Tx + ?Sized>(
     tx: &mut T,
     query: &StatusQuery<'_>,

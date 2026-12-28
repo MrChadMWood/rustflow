@@ -20,6 +20,7 @@ mod automation_retention;
 mod backfills;
 mod catalog;
 mod checkpoints;
+mod condition_slices;
 mod conditions;
 mod context;
 mod eligibility;
@@ -228,6 +229,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(context::cases::<B>());
     cases.extend(schedules::cases::<B>());
     cases.extend(conditions::cases::<B>());
+    cases.extend(condition_slices::cases::<B>());
     cases.extend(backfills::cases::<B>());
     cases.extend(sensors::cases::<B>());
     cases.extend(automation_partitions::cases::<B>());

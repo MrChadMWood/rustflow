@@ -117,7 +117,7 @@ impl Spec {
 /// assets that make it so: an asset a task materializes through a port
 /// that is not `reported`, or reads through an input port. Ascending,
 /// without repeats.
-fn selecting_assets(plan: &PlanSpec) -> BTreeMap<String, BTreeSet<String>> {
+pub(crate) fn selecting_assets(plan: &PlanSpec) -> BTreeMap<String, BTreeSet<String>> {
     let facet = &plan.partitions;
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (task, assets) in &plan.assets {
