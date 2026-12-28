@@ -10,7 +10,8 @@ use flow_engine::{
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{InvocationId, LossPolicy};
 use flow_store::v2::SqliteStore;
-use flow_store_api::{StoreError, TriggerRule, schema};
+use flow_store_api::read::{Dialect, Param};
+use flow_store_api::{RunOrder, RunQuery, StoreError, TriggerRule, run_list, schema};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
@@ -405,6 +406,47 @@ fn rendered_schema_guards_its_own_invariants_and_serves_claims_from_the_index() 
         "SELECT a.task FROM attempt a WHERE a.state IN ('running') ORDER BY a.lease_until_ms LIMIT 1",
         "attempt_lease",
     );
+    // `rflow runs list --newest` (with `--flow NAME`), first and later
+    // pages, walks its creation-order index: no sort, no scan of the runs.
+    for (flow, before, index) in [
+        (None, None, "run_created"),
+        (None, Some((1, "run")), "run_created"),
+        (Some("daily"), None, "run_flow_created"),
+        (Some("daily"), Some((1, "run")), "run_flow_created"),
+    ] {
+        let query = RunQuery {
+            flow,
+            state: None,
+            order: RunOrder::Newest { before },
+            limit: 10,
+        };
+        let (statement, params) = run_list::statement(&Dialect::Sqlite, &query);
+        let sql = params
+            .iter()
+            .enumerate()
+            .rev()
+            .fold(statement.sql, |sql, (at, param)| {
+                let literal = match param {
+                    Param::Text(text) => format!("'{text}'"),
+                    Param::Int(number) => number.to_string(),
+                    other => panic!("unexpected parameter {other:?}"),
+                };
+                sql.replace(&format!("?{}", at + 1), &literal)
+            });
+        uses(&sql, index);
+        let steps: Vec<String> = raw
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            !steps.iter().any(|step| step.contains("TEMP B-TREE")
+                || step.starts_with("SCAN r") && !step.contains("INDEX")),
+            "{index}: {steps:?}"
+        );
+    }
     assert_eq!(admitted.invocation.id.run, run.run);
 }
 

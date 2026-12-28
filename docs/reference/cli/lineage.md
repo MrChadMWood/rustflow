@@ -22,8 +22,9 @@ Write every pending OpenLineage batch as one immutable segment and manifest.
 
 ```text
 usage: rflow lineage emit [-h] --to DEST [--object-store FILE] (--db PATH |
-                          --postgres) [--events FAMILIES] [--limit N]
-                          [--failure-messages] [--include-evaluations]
+                          --postgres | --target T) [--project DIR]
+                          [--events FAMILIES] [--limit N] [--failure-messages]
+                          [--include-evaluations]
 
 options:
   -h, --help            show this help message and exit
@@ -33,6 +34,10 @@ options:
                         keys) for an s3:// destination
   --db PATH             existing execution-engine SQLite database
   --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --target T            target T of the project (rflow_project.yml) instead of
+                        --db or --postgres
+  --project DIR         with --target, the project directory (default: found
+                        from the current one)
   --events FAMILIES     comma-separated event families to reserve: run, job,
                         dataset (default all)
   --limit N             most events per batch (default and most 1024)

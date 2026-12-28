@@ -123,7 +123,9 @@ target=None, project=None)` (`rflow runs list`),
 `inspect_run(run_id, db)` (`rflow inspect --run-id`), `explain_run(run_id,
 task, db, worker=None)` (`rflow explain --run-id R --task T`), `cancel(task,
 db, run_id=R)` and `cancel_run(db, run_id=R)` (`rflow cancel --run-id R
-[TASK]`) read and control engine runs. `resume(..., run_id=R, slots=N)`
+[TASK]`) read and control engine runs; each, and `inspect(db)`, also takes
+`target=T, project=None` (a project target) in place of `db` or
+`postgres=True`. `resume(..., run_id=R, slots=N)`
 continues one run. Engine refusals raise `LocalCommandError` whose message
 starts with the stable `ENGINE_*` code. YAML authoring still takes joins
 without inputs or retry.

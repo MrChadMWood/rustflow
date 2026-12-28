@@ -16,8 +16,11 @@ use flow_engine::{
 };
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{Cancellation, InvocationId, LossPolicy, Recovery, Rejection};
+use flow_store_api::read::{Dialect, Param};
 use flow_store_api::testkit::{Controlled, Controls};
-use flow_store_api::{EventKind, InvocationState, StoreError, TriggerRule, schema};
+use flow_store_api::{
+    EventKind, InvocationState, RunOrder, RunQuery, StoreError, TriggerRule, run_list, schema,
+};
 use flow_store_postgres::v2::PostgresStore;
 use postgres::config::{Host, SslMode};
 use postgres::{Client, Config, NoTls};
@@ -716,6 +719,46 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
     let plan_text = plan_text.join("\n");
     assert!(plan_text.contains("invocation_claimable"), "{plan_text}");
     assert!(!plan_text.contains("Sort"), "{plan_text}");
+    // `rflow runs list --newest` (with `--flow NAME`), first and later
+    // pages, walks its creation-order index in order: no sort.
+    for (flow, before, index) in [
+        (None, None, "run_created"),
+        (None, Some((1, "run")), "run_created"),
+        (Some("daily"), None, "run_flow_created"),
+        (Some("daily"), Some((1, "run")), "run_flow_created"),
+    ] {
+        let query = RunQuery {
+            flow,
+            state: None,
+            order: RunOrder::Newest { before },
+            limit: 10,
+        };
+        let (statement, params) = run_list::statement(&Dialect::Postgres(schema.clone()), &query);
+        let params: Vec<Box<dyn postgres::types::ToSql + Sync>> = params
+            .iter()
+            .map(|param| -> Box<dyn postgres::types::ToSql + Sync> {
+                match *param {
+                    Param::Text(text) => Box::new(text.to_owned()),
+                    Param::Int(number) => Box::new(number),
+                    other => panic!("unexpected parameter {other:?}"),
+                }
+            })
+            .collect();
+        let params: Vec<&(dyn postgres::types::ToSql + Sync)> =
+            params.iter().map(|param| param.as_ref()).collect();
+        let plan_text: Vec<String> = raw
+            .query(&format!("EXPLAIN {}", statement.sql), &params)
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        let plan_text = plan_text.join("\n");
+        assert!(
+            plan_text.contains(&format!("using {index} ")),
+            "{index}: {plan_text}"
+        );
+        assert!(!plan_text.contains("Sort"), "{index}: {plan_text}");
+    }
     raw.batch_execute("RESET enable_seqscan; RESET enable_bitmapscan")
         .unwrap();
 

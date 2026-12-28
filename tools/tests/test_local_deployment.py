@@ -532,6 +532,128 @@ def report(): return 1
                                        "nobody")[0], 2)
         self.assertIn("ENGINE_RUN_NOT_FOUND", err.getvalue())
 
+    def test_run_commands_read_and_cancel_on_a_project_target(self):
+        """Trial feedback: `--target T [--project DIR]` on inspect (also with
+        --run-id and --attempts), explain, catalog openlineage-engine and
+        export-engine, history export-engine, lineage emit and cancel (a
+        task, or the whole run), with the SDK's `target=`."""
+        project = self.directory / "read"
+        (project / "flows").mkdir(parents=True)
+        (project / "rflow_project.yml").write_text(
+            "version: 1\nname: team\ntargets:\n  lite:\n    backend: {sqlite: lite.db}\n")
+        (project / "flows" / "daily.py").write_text(_DAG, encoding="utf-8")
+        database = project / "lite.db"
+        on_target = ("--target", "lite", "--project", str(project))
+        code, _, err = self.run_target(project, "daily", "--apply", "--run-id", "done")
+        self.assertEqual(code, 0, err)
+
+        def quiet(*args):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                code, reply = self.flow(*args)
+            self.assertIn(code, (0, 1), (args, err.getvalue()))
+            return code, reply
+
+        # The forms without --run-id address the deployment's one run.
+        code, shown = quiet("inspect", *on_target)
+        self.assertEqual((code, shown["run"], shown["state"]), (0, "done", "succeeded"))
+        code, history = quiet("inspect", "--attempts", *on_target)
+        self.assertEqual((history["schema"], history["run"]["id"]),
+                         ("rustflow.engine-inspect/1", "done"))
+        self.assertEqual(local.inspect(target="lite", project=project)["run"], "done")
+        code, cancelled = quiet("cancel", "b", *on_target)
+        self.assertEqual((code, cancelled["run"], cancelled["found"]), (0, "done", True))
+        code, cancelled = quiet("cancel", "--run", *on_target)
+        self.assertEqual((cancelled["run"], cancelled["found"]), ("done", True))
+        # A second, unclaimed run, named by --run-id.
+        code, submitted = quiet("deploy", "submit", "--flow", "daily", "--run-id", "open",
+                                *on_target)
+        self.assertEqual(submitted["state"], "active")
+        code, shown = quiet("inspect", "--run-id", "open", *on_target)
+        self.assertEqual((shown["run"], shown["state"]), ("open", "active"))
+        self.assertEqual(local.inspect_run("open", target="lite", project=project)["state"],
+                         "active")
+        code, history = quiet("inspect", "--run-id", "open", "--attempts", *on_target)
+        self.assertEqual(history["run"]["id"], "open")
+        code, explained = quiet("explain", "--run-id", "open", "--task", "a", *on_target)
+        self.assertEqual((explained["run"], explained["task"], explained["state"]),
+                         ("open", "a", "ready"))
+        self.assertEqual(
+            local.explain_run("open", "b", target="lite", project=project)["state"], "waiting")
+        code, lineage = quiet("catalog", "openlineage-engine", "--run-id", "open", *on_target)
+        self.assertEqual(lineage["schema"], "rustflow.openlineage-export/1")
+        self.assertTrue(lineage["events"])
+        catalog = self.directory / "catalog"
+        catalog.mkdir(mode=0o700)
+        code, _ = quiet("catalog", "export-engine", str(catalog), *on_target)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(catalog.iterdir()))
+        archive = self.directory / "archive"
+        code, _ = quiet("history", "export-engine", str(archive), *on_target)
+        self.assertEqual(code, 0)
+        self.assertTrue(archive.is_dir())
+        emitted = self.directory / "emitted"
+        code, _ = quiet("lineage", "emit", "--to", str(emitted), *on_target)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(emitted.iterdir()))
+        # --target with another way to name the deployment, or --project
+        # alone, is a usage error that writes nothing.
+        before = database.read_bytes()
+        refused = [
+            ("inspect", *on_target, "--db", str(database)),
+            ("inspect", "--run-id", "open", *on_target, "--postgres"),
+            ("inspect", "--run-id", "open", "--attempts", "--db", str(database),
+             "--project", str(project)),
+            ("inspect", *on_target, "--retained", "x"),
+            ("inspect", "--db", str(database), "--project", str(project)),
+            ("explain", "--run-id", "open", "--task", "a", *on_target, "--db", str(database)),
+            ("explain", "--run-id", "open", "--task", "a", "--db", str(database),
+             "--project", str(project)),
+            ("catalog", "openlineage-engine", *on_target, "--postgres"),
+            ("catalog", "openlineage-engine", "--db", str(database), "--project", str(project)),
+            ("catalog", "export-engine", str(catalog), *on_target, "--db", str(database)),
+            ("catalog", "export-engine", str(catalog), "--db", str(database),
+             "--project", str(project)),
+            ("history", "export-engine", str(archive), *on_target, "--db", str(database)),
+            ("history", "export-engine", str(archive), "--db", str(database),
+             "--project", str(project)),
+            ("lineage", "emit", "--to", str(emitted), *on_target, "--postgres"),
+            ("lineage", "emit", "--to", str(emitted), "--db", str(database),
+             "--project", str(project)),
+            ("cancel", "a", "--run-id", "open", *on_target, "--db", str(database)),
+            ("cancel", "--run-id", "open", *on_target, "--backend", "team"),
+            ("cancel", "--run", *on_target, "--profile", str(self.profiles / "team.json")),
+            ("cancel", "a", "--run-id", "open", "--db", str(database), "--project", str(project)),
+            ("cancel", "--run", "--db", str(database), "--project", str(project)),
+        ]
+        for args in refused:
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    code = self.flow(*args)[0]
+                except SystemExit as exited:  # argparse's usage error
+                    code = exited.code
+                self.assertEqual(code, 2)
+        self.assertEqual(database.read_bytes(), before)
+        for call in (lambda: local.inspect_run("open", database, target="lite"),
+                     lambda: local.explain_run("open", "a", postgres=True, target="lite"),
+                     lambda: local.cancel("a", database, run_id="open", target="lite"),
+                     lambda: local.cancel_run(database, run_id="open", target="lite"),
+                     lambda: local.inspect(database, target="lite")):
+            with self.subTest(call=call), self.assertRaisesRegex(
+                    ValueError, "one of db, postgres=True and target"):
+                call()
+        with self.assertRaisesRegex(ValueError, "project requires target"):
+            local.cancel_run(database, run_id="open", project=project)
+        self.assertEqual(database.read_bytes(), before)
+        # Cancellation by --run-id, of one task and of the whole run.
+        code, cancelled = quiet("cancel", "a", "--run-id", "open", *on_target)
+        self.assertEqual((code, cancelled["run"], cancelled["found"]), (0, "open", True))
+        reply = local.cancel_run(run_id="open", target="lite", project=project)
+        self.assertEqual((reply["run"], reply["found"]), ("open", True))
+        code, cancelled = quiet("cancel", "--run-id", "missing", *on_target)
+        self.assertEqual((code, cancelled["found"]), (1, False))
+        code, shown = quiet("inspect", "--run-id", "open", *on_target)
+        self.assertEqual(shown["state"], "cancelled")
+
     def test_a_retry_name_is_refused_with_why(self):
         source = self.directory / "named.py"
         source.write_text('from rflow.local import task\nR = {"delay_ms": 100}\n'

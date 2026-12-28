@@ -5,18 +5,23 @@
 Request cancellation of one stored task or the whole run.
 
 ```text
-usage: rflow cancel [-h] [--run] [--run-id RUN] (--db PATH | --postgres)
+usage: rflow cancel [-h] [--run] [--run-id RUN] (--db PATH | --postgres |
+                    --target T) [--project DIR]
                     [TASK]
 
 positional arguments:
-  TASK          exact task name
+  TASK           exact task name
 
 options:
-  -h, --help    show this help message and exit
-  --run         record a run-wide cancellation intent and report each task's
-                winner (with --run-id, of that run)
-  --run-id RUN  cancel TASK, or with no TASK the whole run, of this execution-
-                engine run
-  --db PATH     existing SQLite database
-  --postgres    PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  -h, --help     show this help message and exit
+  --run          record a run-wide cancellation intent and report each task's
+                 winner (with --run-id, of that run)
+  --run-id RUN   cancel TASK, or with no TASK the whole run, of this
+                 execution-engine run
+  --db PATH      existing SQLite database
+  --postgres     PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --target T     target T of the project (rflow_project.yml) instead of --db
+                 or --postgres
+  --project DIR  with --target, the project directory (default: found from the
+                 current one)
 ```

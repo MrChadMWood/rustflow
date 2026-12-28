@@ -5,12 +5,17 @@
 Explain which workers may run one task of a run, as JSON.
 
 ```text
-usage: rflow explain [-h] --run-id RUN (--db PATH | --postgres) --task NAME
+usage: rflow explain [-h] --run-id RUN (--db PATH | --postgres | --target T)
+                     [--project DIR] --task NAME
 
 options:
-  -h, --help    show this help message and exit
-  --run-id RUN  execution-engine run
-  --db PATH     existing execution-engine SQLite database
-  --postgres    PostgreSQL via RUSTFLOW_POSTGRES_DSN
-  --task NAME   exact task name
+  -h, --help     show this help message and exit
+  --run-id RUN   execution-engine run
+  --db PATH      existing execution-engine SQLite database
+  --postgres     PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --target T     target T of the project (rflow_project.yml) instead of --db
+                 or --postgres
+  --project DIR  with --target, the project directory (default: found from the
+                 current one)
+  --task NAME    exact task name
 ```

@@ -234,7 +234,8 @@ Export every accepted execution-engine outcome to Parquet batches, every finishe
 
 ```text
 usage: rflow history export-engine [-h] [--object-store FILE] (--db PATH |
-                                   --postgres) [--limit N]
+                                   --postgres | --target T) [--project DIR]
+                                   [--limit N]
                                    ARCHIVE
 
 positional arguments:
@@ -247,6 +248,10 @@ options:
                        keys) for an s3:// archive
   --db PATH            existing execution-engine SQLite database
   --postgres           PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --target T           target T of the project (rflow_project.yml) instead of
+                       --db or --postgres
+  --project DIR        with --target, the project directory (default: found
+                       from the current one)
   --limit N            most outcomes, or evaluations of one automation, per
                        batch (default and most 256)
 ```

@@ -54,6 +54,17 @@ rflow catalog openlineage-engine --db runs.sqlite --run-id etl > etl.openlineage
 rflow inspect --run-id etl --attempts --db runs.sqlite
 ```
 
+In a [project](projects.md), name a target's deployment with `--target T`
+(and `--project DIR` from outside the project) instead of `--db` or
+`--postgres`, on these commands and on `rflow lineage emit`:
+
+```sh
+rflow catalog export-engine "$SNAPSHOT" --target prod
+rflow history export-engine "$HISTORY" --target prod
+rflow catalog openlineage-engine --target prod --run-id etl > etl.openlineage.json
+rflow inspect --run-id etl --attempts --target prod
+```
+
 `history export-engine` resumes a batch whose acknowledgement was lost and
 can run while engines commit; OpenLineage events replay byte-identically.
 An event larger than the export's 256 KiB limit is listed under `skipped` in

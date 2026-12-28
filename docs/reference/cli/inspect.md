@@ -5,13 +5,18 @@
 Read the stored report.
 
 ```text
-usage: rflow inspect [-h] (--db PATH | --postgres | --retained NAME)
-                     [--attempts] [--run-id RUN]
+usage: rflow inspect [-h] (--db PATH | --postgres | --target T |
+                     --retained NAME) [--project DIR] [--attempts]
+                     [--run-id RUN]
 
 options:
   -h, --help       show this help message and exit
   --db PATH        existing SQLite database
   --postgres       PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --target T       target T of the project (rflow_project.yml) instead of --db
+                   or --postgres
+  --project DIR    with --target, the project directory (default: found from
+                   the current one)
   --retained NAME  read one owner-provisioned retained named execution (Linux
                    SQLite)
   --attempts       read recorded run, worker and attempt lifecycle instants

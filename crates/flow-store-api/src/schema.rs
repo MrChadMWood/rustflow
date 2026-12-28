@@ -256,6 +256,8 @@ pub const TABLES: &[Table] = &[
             index("run_revision", &["revision"]),
             // Newest-first listing (`rflow runs list --newest`).
             index("run_created", &["created_at_ms", "run"]),
+            // One flow's runs newest first (`rflow runs list --flow NAME --newest`).
+            index("run_flow_created", &["flow", "created_at_ms", "run"]).where_present("flow"),
         ],
         checks: &["tasks >= 0"],
         deletable: OF_RUN,

@@ -4269,31 +4269,36 @@ def runs(db=None, *, postgres=False, after=None, limit=None, flow=None, state=No
     return report
 
 
-def inspect_run(run_id, db=None, *, postgres=False):
-    """Read one execution-engine run: its state, counts and every task."""
-    return _engine_report(
-        _engine_read(["inspect", *_engine_run_id(run_id, required=True), *_backend_args(db, postgres)]),
-        running=False,
-    )
+def inspect_run(run_id, db=None, *, postgres=False, target=None, project=None):
+    """Read one execution-engine run: its state, counts and every task.
+
+    Name the deployment with ``db``, ``postgres=True`` or ``target`` (a target
+    of the project found from ``project``, default the current directory).
+    """
+    args = ["inspect", *_engine_run_id(run_id, required=True)]
+    with _deployment_args(db, postgres, target, project) as backend:
+        result = _engine_read([*args, *backend])
+    return _engine_report(result, running=False)
 
 
-def explain_run(run_id, task, db=None, *, postgres=False, worker=None):
+def explain_run(run_id, task, db=None, *, postgres=False, worker=None, target=None,
+                project=None):
     """Why one task of an execution-engine run is or is not running.
 
     Return the claim guards' own verdicts in guard order and the decisive one.
     Without ``worker`` (a registered worker incarnation) guard 1 is not evaluated.
+    Name the deployment with ``db``, ``postgres=True`` or ``target`` (a target
+    of the project found from ``project``, default the current directory).
     """
     if not _identifier(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
-    args = [
-        "explain", *_engine_run_id(run_id, required=True), "--task", task,
-        *_backend_args(db, postgres),
-    ]
+    args = ["explain", *_engine_run_id(run_id, required=True), "--task", task]
     if worker is not None:
         if not _native_key(worker):
             raise ValueError("worker must be a native worker incarnation")
         args.extend(("--worker", worker))
-    result = _engine_read(args)
+    with _deployment_args(db, postgres, target, project) as backend:
+        result = _engine_read([*args, *backend])
     if result.returncode != 0:
         raise _engine_failure(result, "explanation")
     try:
@@ -4314,13 +4319,15 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None):
     return report
 
 
-def _engine_cancel(run_id, task, db, postgres):
+def _engine_cancel(run_id, task, db, postgres, target=None, project=None):
     args = ["cancel", *_engine_run_id(run_id, required=True)]
     if task is not None:
         if not _identifier(task):
             raise ValueError("task must be an ASCII identifier up to 64 characters")
         args.append(task)
-    return _engine_cancel_reply(_engine_read([*args, *_backend_args(db, postgres)]), run_id)
+    with _deployment_args(db, postgres, target, project) as backend:
+        result = _engine_read([*args, *backend])
+    return _engine_cancel_reply(result, run_id)
 
 
 def _engine_cancel_reply(result, run_id):
@@ -4553,22 +4560,24 @@ def _rerun_request(
     )
 
 
-def _inspect_request(db, *, postgres=False):
-    return ["inspect", *_backend_args(db, postgres)], None
+# `backend`: the native backend arguments already resolved (a project
+# target's profile), instead of ``db`` or ``postgres``.
+def _inspect_request(db, *, postgres=False, backend=None):
+    return ["inspect", *(backend or _backend_args(db, postgres))], None
 
 
-def _inspect_attempts_request(db, *, postgres=False):
-    return ["inspect-attempts", *_backend_args(db, postgres)], None
+def _inspect_attempts_request(db, *, postgres=False, backend=None):
+    return ["inspect-attempts", *(backend or _backend_args(db, postgres))], None
 
 
-def _cancel_request(task, db, *, postgres=False):
+def _cancel_request(task, db, *, postgres=False, backend=None):
     if not _identifier(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
-    return ["cancel", task, *_backend_args(db, postgres)], None
+    return ["cancel", task, *(backend or _backend_args(db, postgres))], None
 
 
-def _cancel_run_request(db, *, postgres=False):
-    return ["cancel-run", *_backend_args(db, postgres)], None
+def _cancel_run_request(db, *, postgres=False, backend=None):
+    return ["cancel-run", *(backend or _backend_args(db, postgres))], None
 
 
 def _check_run_cancellation(value):
@@ -5242,8 +5251,12 @@ def run(
     )
 
 
-def inspect(db=None, *, postgres=False):
+def inspect(db=None, *, postgres=False, target=None, project=None):
     """Read a stored report without executing tasks or loading source.
+
+    Name the store with ``db``, ``postgres=True`` or ``target`` (a target of
+    the project found from ``project``, default the current directory, whose
+    execution deployment must hold one run; ``inspect_run`` names one).
 
     SQLite and PostgreSQL reports may include the bounded lineage object
     described by rerun(). Local artifact references are reported without
@@ -5255,7 +5268,11 @@ def inspect(db=None, *, postgres=False):
     Keyed runs include the original producer receipt and the sealed key-to-ID
     map (``None`` before admission), without opening the artifact store.
     """
-    result = _native(_inspect_request(db, postgres=postgres), capture=True, diagnostic=True)
+    with _deployment_args(db, postgres, target, project) as backend:
+        result = _native(
+            _inspect_request(db, postgres=postgres, backend=backend), capture=True,
+            diagnostic=True,
+        )
     if _engine_reply(result):
         # An execution deployment: its one run (or ENGINE_RUN_REQUIRED).
         return _engine_report(result, running=False)
@@ -6040,18 +6057,24 @@ def inspect_materialization(asset, db=None, *, postgres=False, target=None, proj
     )
 
 
-def cancel(task, db=None, *, postgres=False, run_id=None):
+def cancel(task, db=None, *, postgres=False, run_id=None, target=None, project=None):
     """Request cancellation of one exact task in an existing local run.
 
     Return the native acknowledgement without stopping a running task body,
     releasing a hold, or authorizing repeat. On LocalCommandError, inspect the
     stored report; a missing acknowledgement does not establish non-commit.
     With ``run_id``, cancel the task in that execution-engine run; the reply's
-    ``found`` is False for an unknown run or task.
+    ``found`` is False for an unknown run or task. Name the store with
+    ``db``, ``postgres=True`` or ``target`` (a target of the project found
+    from ``project``, default the current directory).
     """
     if run_id is not None:
-        return _engine_cancel(run_id, task, db, postgres)
-    result = _native(_cancel_request(task, db, postgres=postgres), capture=True, diagnostic=True)
+        return _engine_cancel(run_id, task, db, postgres, target, project)
+    with _deployment_args(db, postgres, target, project) as backend:
+        result = _native(
+            _cancel_request(task, db, postgres=postgres, backend=backend), capture=True,
+            diagnostic=True,
+        )
     if _engine_reply(result):
         return _engine_cancel_reply(result, None)
     if result.returncode != 0:
@@ -6072,7 +6095,7 @@ def cancel(task, db=None, *, postgres=False, run_id=None):
     return reply
 
 
-def cancel_run(db=None, *, postgres=False, run_id=None):
+def cancel_run(db=None, *, postgres=False, run_id=None, target=None, project=None):
     """Request run-wide cancellation of an existing local run.
 
     The native engine durably records the intent and applies the per-task
@@ -6085,11 +6108,17 @@ def cancel_run(db=None, *, postgres=False, run_id=None):
     release a hold or authorize repeat. Repeating returns the same report. On
     LocalCommandError, inspect the stored report; a missing acknowledgement
     does not establish non-commit. With ``run_id``, record the intent on that
-    execution-engine run and report each task's resolution.
+    execution-engine run and report each task's resolution. Name the store
+    with ``db``, ``postgres=True`` or ``target`` (a target of the project
+    found from ``project``, default the current directory).
     """
     if run_id is not None:
-        return _engine_cancel(run_id, None, db, postgres)
-    result = _native(_cancel_run_request(db, postgres=postgres), capture=True, diagnostic=True)
+        return _engine_cancel(run_id, None, db, postgres, target, project)
+    with _deployment_args(db, postgres, target, project) as backend:
+        result = _native(
+            _cancel_run_request(db, postgres=postgres, backend=backend), capture=True,
+            diagnostic=True,
+        )
     if _engine_reply(result):
         return _engine_cancel_reply(result, None)
     if result.returncode != 0:

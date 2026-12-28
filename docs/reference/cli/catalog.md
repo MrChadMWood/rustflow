@@ -197,9 +197,10 @@ options:
 Publish every run of up to eight execution-engine deployments as one catalog.
 
 ```text
-usage: rflow catalog export-engine [-h] (--db PATH | --postgres)
-                                   [--failure-messages] [--runs-per-flow N]
-                                   [--days N] [--keep-generations N]
+usage: rflow catalog export-engine [-h] (--db PATH | --postgres | --target T)
+                                   [--project DIR] [--failure-messages]
+                                   [--runs-per-flow N] [--days N]
+                                   [--keep-generations N]
                                    DIRECTORY
 
 positional arguments:
@@ -210,6 +211,10 @@ options:
   --db PATH             execution-engine SQLite database (repeatable)
   --postgres            the execution-engine deployment of
                         RUSTFLOW_POSTGRES_DSN
+  --target T            target T of the project (rflow_project.yml) instead of
+                        --db or --postgres
+  --project DIR         with --target, the project directory (default: found
+                        from the current one)
   --failure-messages    also publish each failed attempt's redacted failure
                         message (by default only its failure class)
   --runs-per-flow N     export the newest N runs of each flow whatever their
@@ -226,7 +231,8 @@ options:
 Write execution-engine plans and runs as replayable OpenLineage events.
 
 ```text
-usage: rflow catalog openlineage-engine [-h] (--db PATH | --postgres)
+usage: rflow catalog openlineage-engine [-h] (--db PATH | --postgres |
+                                        --target T) [--project DIR]
                                         [--run-id RUN] [--failure-messages]
                                         [--include-evaluations]
 
@@ -234,6 +240,10 @@ options:
   -h, --help            show this help message and exit
   --db PATH             existing execution-engine SQLite database
   --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --target T            target T of the project (rflow_project.yml) instead of
+                        --db or --postgres
+  --project DIR         with --target, the project directory (default: found
+                        from the current one)
   --run-id RUN          one execution-engine run
   --failure-messages    also publish each failed attempt's redacted failure
                         message (by default only its failure class)

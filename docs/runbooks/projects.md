@@ -274,15 +274,22 @@ from CI as above and schedule `rflow run --target prod FLOW` without
 A run of a file, `rflow run tasks.py`, names no target and does not read the
 project file. `rflow worker` takes a backend profile, not a target, and reads
 only what the deployment applied. `rflow deploy submit --flow NAME`, `rflow
-runs list` and `rflow inspect-materialization` accept `--target T` (with
-`--project DIR` from outside the project) in place of a backend profile or
+runs list`, `rflow inspect-materialization`, `rflow inspect` (also with
+`--run-id` and `--attempts`), `rflow explain`, `rflow cancel`, `rflow
+catalog openlineage-engine`, `rflow catalog export-engine`, `rflow history
+export-engine` and `rflow lineage emit` accept `--target T` (with `--project
+DIR` from outside the project) in place of a backend profile or
 `--db`/`--postgres`; they too read only what the deployment applied, and
 naming the deployment twice (`--target` with `--backend`, `--profile`, `--db`
-or `--postgres`) is a usage error.
+or `--postgres`), or `--project` without `--target`, is a usage error.
 
 ```console
 $ rflow deploy submit --flow etl.orders --run-id orders-2026-12-25 --target dev
 $ rflow runs list --target dev --newest --limit 5
+$ rflow inspect --run-id orders-2026-12-25 --target dev
+$ rflow explain --run-id orders-2026-12-25 --task load --target dev
+$ rflow cancel --run-id orders-2026-12-25 --target dev
+$ rflow lineage emit --to "$PWD/lineage" --target dev
 ```
 
 ## Start a flow after another

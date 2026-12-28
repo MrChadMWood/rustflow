@@ -8,7 +8,7 @@
 //! next page starts after the last of them.
 
 use crate::StoreResult;
-use crate::read::{Cell, Param, Session, Statement, columns, deployment, render, run_row};
+use crate::read::{Cell, Dialect, Param, Session, Statement, columns, deployment, render, run_row};
 use crate::rows::*;
 use crate::schema::Type;
 
@@ -64,6 +64,28 @@ fn state_sql() -> String {
 /// `Tx::list_runs`.
 pub fn list(session: &mut dyn Session, query: &RunQuery<'_>) -> StoreResult<Vec<ListedRun>> {
     deployment(session)?;
+    let (statement, params) = statement(&session.dialect(), query);
+    session
+        .query(&statement, &params)?
+        .into_iter()
+        .map(|mut row| {
+            let state = match row.pop() {
+                Some(Cell::Text(state)) => RunState::parse(&state),
+                _ => None,
+            }
+            .ok_or_else(|| crate::StoreError::Corrupt("unknown run state".into()))?;
+            Ok(ListedRun {
+                run: run_row(row)?,
+                state,
+            })
+        })
+        .collect()
+}
+
+/// The statement [`list`] runs for `query` in `dialect`, and its
+/// parameters: `?1` is the limit. Public so that the backends' tests can
+/// check which index serves it.
+pub fn statement<'a>(dialect: &Dialect, query: &RunQuery<'a>) -> (Statement, Vec<Param<'a>>) {
     let (names, mut types) = columns("run");
     let run_columns = names
         .split(", ")
@@ -116,24 +138,10 @@ pub fn list(session: &mut dyn Session, query: &RunQuery<'_>) -> StoreResult<Vec<
     );
     types.push(Type::Text);
     let statement = Statement {
-        sql: render(&session.dialect(), &sql),
+        sql: render(dialect, &sql),
         columns: types,
     };
-    session
-        .query(&statement, &params)?
-        .into_iter()
-        .map(|mut row| {
-            let state = match row.pop() {
-                Some(Cell::Text(state)) => RunState::parse(&state),
-                _ => None,
-            }
-            .ok_or_else(|| crate::StoreError::Corrupt("unknown run state".into()))?;
-            Ok(ListedRun {
-                run: run_row(row)?,
-                state,
-            })
-        })
-        .collect()
+    (statement, params)
 }
 
 #[cfg(test)]

@@ -306,8 +306,8 @@ The run report's `state` is `active` or `cancelling` while work can still
 start, `blocked` when only a hold keeps it open, and once settled `cancelled`
 (a run cancellation cancelled at least one task), `failed` or `succeeded`: a
 run cancellation that reached only settled tasks leaves the outcome alone.
-`inspect-attempts` (`rflow inspect --attempts`) with only `--db PATH` or
-`--postgres` serves the attempt history of the deployment's only run through
+`inspect-attempts` (`rflow inspect --attempts`) with only `--db PATH`,
+`--postgres` or a profile serves the attempt history of the deployment's only run through
 the shared reader (`rustflow.engine-inspect/1`, as `__engine_read inspect`);
 with several runs it refuses with `ENGINE_RUN_REQUIRED`. Old-route commands do
 not address an engine deployment: any other command naming an engine SQLite
@@ -320,7 +320,12 @@ their own forms: `rerun --parent RUN`, `restore` and `recovery`.
 The engine path evaluates only the wire rows of the admission table; rows
 that stages 0-2 removed (trigger rule, retry and deadline scope pins) still
 guard the old facet routes (`flow-local plan rules
---tsv --all`). Engine verbs, all with `--db PATH` or `--postgres`:
+--tsv --all`). Engine verbs, all with `--db PATH` or `--postgres`; `runs
+list`, `inspect`, `inspect-attempts`, `inspect-materialization`, `explain`,
+`cancel` and `cancel-run` also take `--profile FILE` or `--backend NAME`
+(what `rflow ... --target T` resolves to) in their place, as does the
+shared reader `__engine_read` (`export-workspace`, `history`, `openlineage`,
+`lineage-emit`, `inspect`), and naming the deployment twice is a usage error:
 
 | Command | Reply |
 | --- | --- |

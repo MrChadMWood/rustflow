@@ -382,7 +382,8 @@ pub enum RunOrder<'a> {
     /// Ascending by run key, after this key.
     Key { after: Option<&'a str> },
     /// Newest first: descending by `(created_at_ms, run)`, strictly before
-    /// this position (index `run_created`). A position is fixed when its
+    /// this position (index `run_created`, or `run_flow_created` for one
+    /// flow's runs). A position is fixed when its
     /// run was created, so a page never repeats or skips a run because
     /// others were created or removed meanwhile.
     Newest { before: Option<(i64, &'a str)> },

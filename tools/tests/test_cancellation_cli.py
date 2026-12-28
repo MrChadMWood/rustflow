@@ -38,7 +38,8 @@ class CancellationCLI(unittest.TestCase):
             _local_cli.main(["cancel", "--help"])
         self.assertEqual(help_exit.exception.code, 0)
         self.assertIn("TASK", stdout.getvalue())
-        self.assertIn("(--db PATH | --postgres)", stdout.getvalue())
+        self.assertIn("(--db PATH | --postgres |", stdout.getvalue())
+        self.assertIn("--target T", stdout.getvalue())
         self.assertNotIn("SOURCE", stdout.getvalue())
 
     def test_invalid_arguments_are_redacted_before_request_or_native_dispatch(self):

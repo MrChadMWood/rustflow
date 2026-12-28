@@ -820,9 +820,12 @@ _JOURNEY_GROUPS = (
             # --param stored as run.context, shown by submit, inspect and
             # runs list, a changed one refused under the same run id, and
             # read in a task body with rflow.local.run_context(); then runs
-            # list --newest/--state, deploy submit and inspect-materialization
-            # on the project target (--target), and --target with another
-            # deployment flag refused as a usage error.
+            # list --newest/--state, deploy submit, inspect-materialization,
+            # inspect (--run-id, --attempts), explain, catalog
+            # openlineage-engine/export-engine, history export-engine,
+            # lineage emit and cancel on the project target (--target), and
+            # --target with another deployment flag, or --project alone,
+            # refused as a usage error.
             journey("engine_run_context"),
             postgres("engine_run_context"),
             # Triggers (AU-06) on SQLite and socket-only PostgreSQL: run B

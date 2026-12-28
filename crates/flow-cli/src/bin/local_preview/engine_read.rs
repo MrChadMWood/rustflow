@@ -1,6 +1,8 @@
 //! `flow-local __engine_read`: the shared v2 reader over an execution-engine
-//! deployment, on SQLite (`--db PATH`, repeatable for a workspace) or the
-//! PostgreSQL deployment named by `RUSTFLOW_POSTGRES_DSN` (`--postgres`).
+//! deployment, on SQLite (`--db PATH`, repeatable for a workspace), the
+//! PostgreSQL deployment named by `RUSTFLOW_POSTGRES_DSN` (`--postgres`), or
+//! the deployment of a backend profile (`--profile FILE` or `--backend NAME`,
+//! as `rflow ... --target T` resolves to; the only source when given).
 //!
 //! ```text
 //! __engine_read export-workspace DEST  SOURCE...   static rustflow.read/2 catalog
@@ -96,6 +98,7 @@ const NOT_FOUND: Error = Error("ENGINE_RUN_NOT_FOUND");
 enum Source {
     Sqlite(PathBuf),
     Postgres,
+    Profile(Box<super::deployment::Profile>),
 }
 
 enum Opened {
@@ -143,7 +146,26 @@ fn open(source: &Source, write: bool) -> Result<Opened, Error> {
                 .map(|store| Opened::Postgres(Box::new(store)))
                 .map_err(store_error)
         }
+        Source::Profile(profile) => match profile.open_store() {
+            Ok(super::deployment::ProfileStore::Sqlite(store)) => Ok(Opened::Sqlite(store)),
+            Ok(super::deployment::ProfileStore::Postgres(store)) => Ok(Opened::Postgres(store)),
+            Err(_) => Err(SOURCE),
+        },
     }
+}
+
+/// `--profile FILE` or `--backend NAME` off `args`, as the source of a
+/// command that names no other.
+fn profile_source(args: &[OsString]) -> Result<(Option<Source>, Vec<OsString>), Error> {
+    let (profile, rest) =
+        super::deployment::profile_args(args.to_vec()).map_err(|error| match error {
+            super::Error::Usage => USAGE,
+            _ => SOURCE,
+        })?;
+    Ok((
+        profile.map(|profile| Source::Profile(Box::new(profile))),
+        rest,
+    ))
 }
 
 fn snapshot(opened: &mut Opened, scope: Scope<'_>, max_rows: usize) -> Result<Snapshot, Error> {
@@ -172,6 +194,7 @@ struct Args {
 
 fn parse(args: &[OsString]) -> Result<Args, Error> {
     let mut out = Args::default();
+    let (profile, args) = profile_source(args)?;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let text = |value: Option<&OsString>| {
@@ -216,8 +239,11 @@ fn parse(args: &[OsString]) -> Result<Args, Error> {
             _ => out.operands.push(arg.clone()),
         }
     }
-    if out.sources.is_empty() {
-        return Err(USAGE);
+    match profile {
+        Some(_) if !out.sources.is_empty() => return Err(USAGE),
+        Some(profile) => out.sources.push(profile),
+        None if out.sources.is_empty() => return Err(USAGE),
+        None => {}
     }
     Ok(out)
 }
@@ -328,11 +354,13 @@ pub(crate) fn inspect_run(source: &[OsString], run: &str) -> Result<Value, Error
 }
 
 /// `lineage-emit --to DEST... [--object-store FILE] [--events F,..]
-/// [--failure-messages] [--limit N] (--db PATH | --postgres)`.
+/// [--failure-messages] [--limit N] (--db PATH | --postgres | --profile FILE
+/// | --backend NAME)`.
 fn emit_lineage(args: &[OsString], exporters: &Exporters) -> Result<Value, Error> {
     let mut destinations = Vec::new();
     let mut object_store = None;
-    let mut source = None;
+    let (mut source, args) = profile_source(args)?;
+    let profiled = source.is_some();
     let mut options = Vec::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -341,10 +369,12 @@ fn emit_lineage(args: &[OsString], exporters: &Exporters) -> Result<Value, Error
             Some("--object-store") if object_store.is_none() => {
                 object_store = Some(PathBuf::from(rest.next().ok_or(USAGE)?));
             }
-            Some("--db") if source.is_none() => {
+            Some("--db") if source.is_none() && !profiled => {
                 source = Some(Source::Sqlite(PathBuf::from(rest.next().ok_or(USAGE)?)));
             }
-            Some("--postgres") if source.is_none() => source = Some(Source::Postgres),
+            Some("--postgres") if source.is_none() && !profiled => {
+                source = Some(Source::Postgres);
+            }
             Some(flag @ ("--events" | "--limit")) => {
                 options.push(OsString::from(flag));
                 options.push(rest.next().ok_or(USAGE)?.clone());

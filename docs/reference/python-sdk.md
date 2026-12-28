@@ -651,10 +651,14 @@ yet is refused with `slots` or `run_id`.
 ### inspect
 
 ```python
-def inspect(db=None, *, postgres=False)
+def inspect(db=None, *, postgres=False, target=None, project=None)
 ```
 
 Read a stored report without executing tasks or loading source.
+
+Name the store with `db`, `postgres=True` or `target` (a target of
+the project found from `project`, default the current directory, whose
+execution deployment must hold one run; `inspect_run` names one).
 
 SQLite and PostgreSQL reports may include the bounded lineage object
 described by rerun(). Local artifact references are reported without
@@ -779,21 +783,35 @@ project found from `project`, default the current directory).
 ### inspect_run
 
 ```python
-def inspect_run(run_id, db=None, *, postgres=False)
+def inspect_run(run_id, db=None, *, postgres=False, target=None, project=None)
 ```
 
 Read one execution-engine run: its state, counts and every task.
 
+Name the deployment with `db`, `postgres=True` or `target` (a target
+of the project found from `project`, default the current directory).
+
 ### explain_run
 
 ```python
-def explain_run(run_id, task, db=None, *, postgres=False, worker=None)
+def explain_run(
+    run_id,
+    task,
+    db=None,
+    *,
+    postgres=False,
+    worker=None,
+    target=None,
+    project=None,
+)
 ```
 
 Why one task of an execution-engine run is or is not running.
 
 Return the claim guards' own verdicts in guard order and the decisive one.
 Without `worker` (a registered worker incarnation) guard 1 is not evaluated.
+Name the deployment with `db`, `postgres=True` or `target` (a target
+of the project found from `project`, default the current directory).
 
 ### rerun
 
@@ -958,7 +976,7 @@ inspect the target rather than assume that nothing ran.
 ### cancel
 
 ```python
-def cancel(task, db=None, *, postgres=False, run_id=None)
+def cancel(task, db=None, *, postgres=False, run_id=None, target=None, project=None)
 ```
 
 Request cancellation of one exact task in an existing local run.
@@ -967,12 +985,14 @@ Return the native acknowledgement without stopping a running task body,
 releasing a hold, or authorizing repeat. On LocalCommandError, inspect the
 stored report; a missing acknowledgement does not establish non-commit.
 With `run_id`, cancel the task in that execution-engine run; the reply's
-`found` is False for an unknown run or task.
+`found` is False for an unknown run or task. Name the store with
+`db`, `postgres=True` or `target` (a target of the project found
+from `project`, default the current directory).
 
 ### cancel_run
 
 ```python
-def cancel_run(db=None, *, postgres=False, run_id=None)
+def cancel_run(db=None, *, postgres=False, run_id=None, target=None, project=None)
 ```
 
 Request run-wide cancellation of an existing local run.
@@ -986,7 +1006,9 @@ otherwise it is `partially_completed`, `already_completed` or
 release a hold or authorize repeat. Repeating returns the same report. On
 LocalCommandError, inspect the stored report; a missing acknowledgement
 does not establish non-commit. With `run_id`, record the intent on that
-execution-engine run and report each task's resolution.
+execution-engine run and report each task's resolution. Name the store
+with `db`, `postgres=True` or `target` (a target of the project
+found from `project`, default the current directory).
 
 ## Materialize assets
 
