@@ -11,7 +11,7 @@ import unittest
 
 from store_fixtures import database
 from test_source_finalization_repeat import SourceFinalizationRepeat
-from wall_clock_profile import is_wall_clock_incidental, wall_clock_incidental, write_wall_clock_profile
+from wall_clock_profile import WALL_CLOCK_POLICY, is_wall_clock_incidental, wall_clock_incidental, write_wall_clock_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / os.environ.get('FOUNDATION_BUILD', os.environ.get('CARGO_TARGET_DIR', 'target'))
@@ -19,7 +19,6 @@ PROFILE = ROOT / 'profiles/candidates/builder-linux.json'
 POLICY = dict(version=2, clock_kind='LINUX_BOOTTIME_TIME_NAMESPACE_CS:2',
               recovery='QUIESCENT_NEVER_ADMITTED:1', maximum_segments='3',
               overall_deadline_ms='30000', segment_deadline_ms='9000')
-WALL_CLOCK_POLICY = dict(overall_deadline_ms='2700000', segment_deadline_ms='900000')
 INTENT = 'command:r128:' + 'b' * 32
 
 

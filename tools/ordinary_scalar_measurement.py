@@ -565,7 +565,7 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
         require(image == IMAGE_ID, "the retained PostgreSQL 16.4 image is required")
         sqlite_mount = host_storage(root, journey.env)
         start = perf_counter_ns()
-        with redirect_stdout(sys.stderr), journey.server(image, persistent=True, expected_major=16) as version:
+        with redirect_stdout(sys.stderr), journey.server(image, persistent=True, on_disk=True, expected_major=16) as version:
             server_ns = perf_counter_ns() - start
             fixture = fixture_settings(journey, image, version)
             pg_mount = postgres_storage(journey, fixture, sqlite_mount)

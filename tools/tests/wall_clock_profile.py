@@ -34,6 +34,16 @@ WALL_CLOCK_LIMITS = {
     'invocation_deadline_ms': '900000',
 }
 
+# A command's own invocation policy also bounds its segments and the whole
+# invocation on the wall clock. A marked test that declares one raises both
+# deadlines within the raised owner deadline (the policy's segment may not
+# exceed the profile's `invocation_deadline_ms`); maximum_segments, the clock
+# kind and the recovery rule are unchanged.
+WALL_CLOCK_POLICY = {
+    'overall_deadline_ms': '2700000',
+    'segment_deadline_ms': WALL_CLOCK_LIMITS['invocation_deadline_ms'],
+}
+
 
 def wall_clock_incidental(test):
     """Mark a test (or TestCase class) whose oracle is not elapsed time."""
@@ -57,6 +67,11 @@ def is_wall_clock_incidental(case):
     if marked is not None:
         return marked
     return bool(getattr(case, 'wall_clock_incidental', False))
+
+
+def wall_clock_policy(case, policy):
+    """`policy` for `case`: with its deadlines raised when the case is marked."""
+    return dict(policy, **WALL_CLOCK_POLICY) if is_wall_clock_incidental(case) else policy
 
 
 def raise_wall_clock_limits(document):

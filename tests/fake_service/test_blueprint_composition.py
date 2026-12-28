@@ -17,7 +17,7 @@ from current_cli import build_current_lib_tests
 from fake_service_diagnostics import preserve_transcript
 from rflow.prepare import prepare, prepare_yaml
 from store_fixtures import database
-from wall_clock_profile import wall_clock_incidental
+from wall_clock_profile import wall_clock_incidental, wall_clock_policy
 
 
 # These tests prove validation, effect exactly-once, permission rollback and
@@ -213,14 +213,16 @@ def build(config, inputs, construction_inputs):
         if retained:
             import test_python_file_workflow as file_fixtures
 
-            command["arguments"]["invocation_policy"] = {
+            # The policy's segment and overall deadlines are wall-clock
+            # lifetimes too; a marked case raises them (wall_clock_profile.py).
+            command["arguments"]["invocation_policy"] = wall_clock_policy(self, {
                 "version": 2,
                 "clock_kind": "LINUX_BOOTTIME_TIME_NAMESPACE_CS:2",
                 "maximum_segments": "3",
                 "overall_deadline_ms": "30000",
                 "segment_deadline_ms": "10000",
                 "recovery": "QUIESCENT_NEVER_ADMITTED:1",
-            }
+            })
             file_fixtures.FileWorkflow.enable_keyed_capabilities(
                 self,
                 family=True,

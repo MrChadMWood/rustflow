@@ -460,7 +460,7 @@ def main():
                 encoding="utf-8",
             )
             journey.flow.chmod(0o700)
-        with journey.server(image, persistent=True, expected_major=16):
+        with journey.server(image, persistent=True, on_disk=True, expected_major=16):
             for name in ("json_run", "json_exact", "json_corrupt", "json_stale", "json_shared"):
                 journey.sql("postgres", f"CREATE DATABASE {name}")
             if args.source_native:

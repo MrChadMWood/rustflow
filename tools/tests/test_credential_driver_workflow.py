@@ -249,6 +249,8 @@ with DAG('mixed') as workflow:
         self.assertNotEqual(result.returncode,0)
         # Whichever native lifetime bounds the drip first stops it: on a loaded
         # host the owner's (10 s) can expire before the task's 3 s are spent.
+        # The named deadline code is the oracle; how long the host took to
+        # report it is not.
         self.assertIn(json.loads(result.stdout)['error']['code'],('IPC_DEADLINE','TASK_DEADLINE','INVOCATION_DEADLINE'))
         # The deadline code is the observation: no elapsed-time bound.
         self.assert_not_persisted(result)

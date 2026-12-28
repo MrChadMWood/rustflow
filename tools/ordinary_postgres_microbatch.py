@@ -348,7 +348,7 @@ def collect(wheel, manifest, parent):
         ).strip()
         require(re.fullmatch(r"sha256:[0-9a-f]{64}", image_id), "invalid local image ID")
         with redirect_stdout(sys.stderr), journey.server(
-            image_id, persistent=True, expected_major=16
+            image_id, persistent=True, on_disk=True, expected_major=16
         ) as version:
             fixture = fixture_settings(journey, image_id, version)
             refusal = check_refusal(journey, graph)

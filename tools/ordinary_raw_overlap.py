@@ -164,7 +164,7 @@ def collect_postgres(root, wheel, work, expected_install):
         "resolve cached image", [*journey.docker, "image", "inspect", "--format={{.Id}}", IMAGE],
     ).strip()
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", image_id), "invalid local image ID")
-    with redirect_stdout(sys.stderr), journey.server(image_id, persistent=True, expected_major=16) as version:
+    with redirect_stdout(sys.stderr), journey.server(image_id, persistent=True, on_disk=True, expected_major=16) as version:
         settings = fixture_settings(journey, image_id, version)
         settings["writer_synchronous_commit_from_pinned_source"] = "SET LOCAL synchronous_commit TO on"
         settings["data_filesystem"] = journey.command(
