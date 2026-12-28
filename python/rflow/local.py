@@ -26,6 +26,7 @@ from collections.abc import Callable
 from typing import Any, overload
 
 from ._dependency import attach as _attach_markers
+from . import _order
 from . import _structure
 from ._structure import AssetView, UndeclaredRole, Uses, asset
 from ._dependency import P as _P, R as _R, TaskFunction
@@ -766,6 +767,8 @@ def task(
     requires=None,
     groups=None,
     bind=None,
+    order=None,
+    gate=None,
 ):
     """Mark a task with optional inputs, retry, control and asset declarations.
 
@@ -911,6 +914,37 @@ def task(
     names an ``asset(...)`` declaration binds the same way:
     ``def load(target: AssetView = dim_customer)``.
 
+    ``order=True`` says this task depends on the previous unit of its
+    stream: a run's task waits until the task (or any producer of the same
+    asset) succeeded for the previous position, which for a scheduled run is
+    the previous tick. Everything else is derived or defaulted, and a literal
+    mapping sets only what differs: ``by`` (``"interval"``), ``after``
+    (``"previous"``, every position, or ``"recorded"``, the nearest earlier
+    recorded one), ``requires`` (the evidence: ``"succeeded"``,
+    ``"materialized"``, ``"checked"``, or ``{"any": [...]}`` /
+    ``{"all": [...]}`` of them; default ``"succeeded"``), ``otherwise``
+    (``"wait"``, ``"skip"`` or ``"fail"`` when the predecessor is
+    definitively unsatisfied; default ``"wait"``), ``stream`` (default
+    ``asset:KEY`` for a task producing one asset, else ``task:FLOW.TASK``),
+    ``unit`` (``"strict"`` or ``"group"``) and ``start`` (a date or UTC
+    instant; default derived when the stream is created). An ``order`` on
+    ``asset(...)`` makes every producer of that asset ordered. A predecessor
+    nobody requested always waits. ``rflow project show`` prints each value
+    with its origin; the project file may set ``requires``, ``otherwise`` and
+    ``start``.
+
+    ``gate=`` makes the task wait for stored evidence before it runs:
+    ``{"task": "extract", "is": "materialized"}`` (a task of this flow:
+    ``succeeded``, ``materialized`` or ``checked``; the task need not also
+    be in ``after``), ``{"asset": "sales:fx", "is": "checked"}`` (the newest
+    whole-asset materialization: ``materialized`` or ``checked``), combined
+    with ``{"all": [...]}``, ``{"any": [...]}`` and ``{"not": ...}``. Each
+    leaf's ``otherwise`` (default ``"wait"``) says what a definitively false
+    leaf does; on an ``all`` the first false leaf's applies. Declarations of
+    ``order`` and ``gate`` are literal and read without running the module. ``rflow plan``
+    shows them; a run, submission or project apply of a task with either is
+    refused with ``ORDER_NOT_ADMITTED`` until ordered admission is available.
+
     One function can back several tasks, each with its own bindings:
     ``customer_keys = count_keys.bind(source=customers)`` is a task named
     ``customer_keys`` that runs ``count_keys`` with ``source`` bound to the
@@ -943,6 +977,11 @@ def task(
         _once_scopes(once)
         if loss_policy is not None or deadline_at_ms is not _DEADLINE_OMITTED:
             raise ValueError("once cannot be combined with loss_policy or deadline_at_ms")
+    if order is not None:
+        if _order.fields(order).get("unit") == "group" and once is not None:
+            raise ValueError(_ORDER_WITH_ONCE_GROUP)
+    if gate is not None:
+        _order.gate(gate)
     if loss_policy is not None and (type(loss_policy) is not str or loss_policy != "retry_safe"):
         raise ValueError('loss_policy must be "retry_safe"')
     if loss_policy is not None and deadline_at_ms is not _DEADLINE_OMITTED:
@@ -1114,6 +1153,24 @@ def _task_options(
             if names:
                 options[option] = names
             continue
+        if option in ("order", "gate"):
+            if option in seen:
+                raise _declaration_error(value, f"{option} may be declared at most once")
+            seen.add(option)
+            literal = _structure._literal(value, (
+                f"{option} must be literal: True or a mapping of strings, lists and mappings, "
+                "written in the decorator (declarations are read without running the module)"
+            ) if option == "order" else (
+                "gate must be a literal mapping written in the decorator (declarations are "
+                "read without running the module)"
+            ))
+            try:
+                options[option] = (
+                    _order.fields(literal) if option == "order" else _order.gate(literal)
+                )
+            except ValueError as exc:
+                raise _declaration_error(value, str(exc)) from None
+            continue
         if option == "bind":
             if option in seen:
                 raise _declaration_error(value, "bind may be declared at most once")
@@ -1145,7 +1202,7 @@ def _task_options(
                 node,
                 "@task accepts only inputs, resources, retry, loss_policy, deadline_at_ms, after, "
                 "trigger_rule, assets, subsettable, output_codec, outputs, infer_inputs, once, "
-                "record_assets, checks and bind, each at most once",
+                "record_assets, checks, bind, order and gate, each at most once",
             )
         seen.add(option)
         if option == "infer_inputs":
@@ -1281,6 +1338,10 @@ def _task_options(
     return options
 
 
+_ORDER_WITH_ONCE_GROUP = (
+    "ORDER_WITH_ONCE_GROUP: an ordered task with unit group cannot be once-only: one "
+    "admission cannot cover several positions honestly; use unit strict"
+)
 _RECORDED_ASSET_LIMIT = 16
 _CHECK_LIMIT = 16
 _RECORDED_ASSET_EXCLUSIONS = (
@@ -1903,16 +1964,20 @@ def _without_bind(tasks):
 def _structure_declarations(tree, assets_in):
     """Asset roles declared in the module and outside it, and ``Uses`` aliases.
 
-    Returns ``(names, roles, aliases, described)``: declaration name -> key,
-    key -> roles, alias name -> ``(uses, node)``, and key -> its declared
-    descriptive fields (only keys that declare some). A key declared twice
-    anywhere is ``DUPLICATE_ASSET_STRUCTURE``, naming both places, even when
-    the two declarations are equal.
+    Returns ``(names, roles, aliases, described, ordered)``: declaration name
+    -> key, key -> roles, alias name -> ``(uses, node)``, key -> its declared
+    descriptive fields (only keys that declare some), and key -> the
+    ``order`` fields an asset declares for its producers. A key declared
+    twice anywhere is ``DUPLICATE_ASSET_STRUCTURE``, naming both places, even
+    when the two declarations are equal.
     """
-    names, roles, aliases, where, described = {}, {}, {}, {}, {}
+    names, roles, aliases, where, described, ordered = {}, {}, {}, {}, {}, {}
     for key, declared, place, metadata in assets_in:
         roles[key] = declared
         where[key] = place
+        metadata = dict(metadata)
+        if "order" in metadata:
+            ordered[key] = metadata.pop("order")
         if metadata:
             described[key] = metadata
     for node in tree.body:
@@ -1932,13 +1997,15 @@ def _structure_declarations(tree, assets_in):
             names[node.targets[0].id] = key
             roles[key] = declared
             where[key] = f"Python line {node.lineno}"
+            if "order" in metadata:
+                ordered[key] = metadata.pop("order")
             if metadata:
                 described[key] = metadata
             continue
         alias = _structure.alias_declaration(node.value)
         if alias is not None:
             aliases[node.targets[0].id] = alias
-    return names, roles, aliases, described
+    return names, roles, aliases, described, ordered
 
 
 def _structure_assignment(node, names, aliases):
@@ -2047,7 +2114,7 @@ def _plan(
     """
     tree, code = _parse_source(source)
     _check_entry_calls(tree)
-    asset_names, roles, aliases, described = _structure_declarations(tree, assets_in)
+    asset_names, roles, aliases, described, ordered = _structure_declarations(tree, assets_in)
     task_limit = _plan_task_limit()
     generators = {
         body.co_name for body in code.co_consts
@@ -2374,6 +2441,7 @@ def _plan(
         raise ValueError("resource bindings require a task plan without asset outputs or checkpoints")
     if declared_tasks is not None and _without_bind(tasks) != _without_bind(declared_tasks):
         raise LocalCommandError("lowered Python does not match the local YAML authoring projection")
+    _lower_order(tasks, task_nodes, ordered)
     if structure_out is not None:
         for options in tasks.values():
             for binding in options.get("bind", {}).values():
@@ -2524,6 +2592,46 @@ def _plan(
     return code, tasks
 
 
+def _lower_order(tasks, task_nodes, ordered):
+    """Resolve each task's ``order`` (its own fields over those of an asset
+    it produces) and give each ``gate`` task subject its control edge."""
+    for name, options in tasks.items():
+        where = task_nodes[name][1]
+        own = options.pop("order", None)
+        assets = options.get("assets", ())
+        sources = [key for key in assets if key in ordered]
+        if own is None and not sources:
+            pass
+        elif len(sources) > 1 and "stream" not in (own or {}):
+            raise _declaration_error(where, (
+                f"ORDER_STREAM_REQUIRED: task {name} produces {', '.join(sources)}, each "
+                "declaring an order; name the one stream with order={\"stream\": ...}"
+            ))
+        else:
+            declared = {**(ordered[sources[0]] if sources else {}), **(own or {})}
+            resolved = _order.resolve(declared, assets, sources[0] if sources else None)
+            if resolved["unit"] == "group" and "once" in options:
+                raise _declaration_error(where, _ORDER_WITH_ONCE_GROUP)
+            options["order"] = resolved
+        if "gate" not in options:
+            continue
+        subjects = _order.gate_tasks(options["gate"])
+        unknown = [subject for subject in subjects if subject not in tasks or subject == name]
+        if unknown:
+            raise _declaration_error(where, (
+                f"GATE_UNKNOWN_TASK: the gate of {name} names {', '.join(unknown)}, which is "
+                + ("the task itself" if unknown == [name] else "not a task of this flow")
+            ))
+        if options.get("trigger_rule") in _HOOK_RULES:
+            raise _declaration_error(where, (
+                f"GATE_INVALID: {options['trigger_rule']} runs after its after list settles; "
+                "a hook takes no gate"
+            ))
+        edges = set(subjects) - set(options["inputs"].values()) - set(options.get("after", ()))
+        if edges:
+            options["after"] = sorted(set(options.get("after", ())) | edges)
+
+
 def _validate_resources(factories):
     pending = {}
     for name, (node, dependencies) in factories.items():
@@ -2629,6 +2737,7 @@ def _yaml_projection(report, raw, digest):
                 "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
                 "output_codec", "deferral", "named_outputs", "input_slots", "infer_inputs", "once",
                 "assets", "record_assets", "subsettable", "checks", "bind", "function",
+                "order", "gate",
             }
         ):
             raise invalid
@@ -2746,9 +2855,23 @@ def _yaml_projection(report, raw, digest):
         if not (set(task["inputs"].values()) | set(task.get("after", ()))) <= tasks.keys():
             raise invalid
 
+    locations = _yaml_locations(report["task_origins"], raw, tasks)
+    # A producer's `order:` and `gate:` are passed through as written; they
+    # are checked here, as `@task(order=..., gate=...)` checks them.
+    for entry in entries:
+        for field in ("order", "gate"):
+            if field in entry:
+                try:
+                    tasks[entry["name"]][field] = (
+                        _order.fields(entry[field]) if field == "order"
+                        else _order.gate(entry[field])
+                    )
+                except ValueError as exc:
+                    line, column = locations[entry["name"]]
+                    raise ValueError(f"YAML line {line}, column {column}: {exc}") from None
     return (
         tasks,
-        _yaml_locations(report["task_origins"], raw, tasks),
+        locations,
         _yaml_assets(report.get("assets", {}), "YAML", invalid),
     )
 
@@ -2791,7 +2914,7 @@ def _yaml_assets(assets, label, invalid):
         if (
             type(entry) is not dict
             or not {"roles", "line", "column"} <= entry.keys()
-            <= {"roles", "line", "column", *_structure.METADATA_KEYS}
+            <= {"roles", "line", "column", "order", *_structure.METADATA_KEYS}
             or not all(
                 type(entry[part]) is str and re.fullmatch(r"[1-9][0-9]{0,4}", entry[part])
                 for part in ("line", "column")
@@ -2809,6 +2932,11 @@ def _yaml_assets(assets, label, invalid):
             )
         except ValueError as exc:
             raise ValueError(f"{place}: {exc}") from None
+        if "order" in entry:
+            try:
+                metadata["order"] = _order.fields(entry["order"])
+            except ValueError as exc:
+                raise ValueError(f"{place}: asset {key}: {exc}") from None
         found.append((key, roles, place, metadata))
     return found
 
@@ -3061,6 +3189,10 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
             arguments.append(f"loss_policy={options['loss_policy']!r}")
         if "once" in options:
             arguments.append(f"once={options['once']!r}")
+        if "order" in options:
+            arguments.append(f"order={options['order'] or True!r}")
+        if "gate" in options:
+            arguments.append(f"gate={options['gate']!r}")
         if "deadline_at_ms" in options:
             arguments.append(f"deadline_at_ms={options['deadline_at_ms']}")
         if "output_codec" in options:

@@ -479,6 +479,8 @@ pub(crate) fn render(
                     "subsettable",
                     "checks",
                     "bind",
+                    "order",
+                    "gate",
                 ]
             } else {
                 &[
@@ -829,6 +831,14 @@ pub(crate) fn render(
         }
         if let Some(bind) = properties.get("bind") {
             producer["bind"] = crate::structure_yaml::bind(&bind.node)?;
+        }
+        // Ordered admission and evidence gates pass through as
+        // written: the Python planner checks them as it checks
+        // `@task(order=..., gate=...)`.
+        for field in ["order", "gate"] {
+            if let Some(entry) = properties.get(field) {
+                producer[field] = crate::structure_yaml::plain(&entry.node);
+            }
         }
         if let Some(recorded) = properties.get("record_assets") {
             let (assets, checks) = crate::ordinary_yaml::recorded_assets(

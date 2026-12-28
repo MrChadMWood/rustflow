@@ -152,6 +152,30 @@ A manifest can declare the column roles of an asset in a top-level `assets:`
 map and give a task parameter a view of them with `bind:`. See
 [Declare asset roles](asset-roles.md).
 
+## Order a task by its previous run
+
+A producer's `order:` and `gate:` take the values `@task(order=...,
+gate=...)` takes, and an asset in `assets:` may carry `order:` for every
+producer of it:
+
+```yaml
+assets:
+  sales:daily:
+    order: {otherwise: skip}
+producers:
+  load:
+    callable: tasks.load
+    record_assets: [sales:daily]
+  publish:
+    callable: tasks.publish
+    gate: {task: load, is: checked}
+```
+
+`rflow plan` and `rflow project show` print the resolved values (see
+[Ordered tasks and gates](../formats/project-file.md#ordered-tasks-and-gates));
+running a flow with either is refused with `ORDER_NOT_ADMITTED` until
+ordered admission is available.
+
 ## Reference
 
 - [`rflow run`](../reference/cli/run.md) and the other commands accept

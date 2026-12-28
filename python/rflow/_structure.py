@@ -275,6 +275,7 @@ def asset(
     description: str | None = None,
     owners: Sequence[Union[str, Mapping[str, str]]] | None = None,
     tags: Sequence[Union[str, Mapping[str, str]]] | None = None,
+    order: Union[bool, Mapping[str, object], None] = None,
 ) -> AssetView:
     """Declare the roles of one asset and return its view.
 
@@ -290,8 +291,18 @@ def asset(
     tag is a key such as ``"pii"`` or a pair such as ``{"tier": "gold"}``.
     An omitted field is absent everywhere. The view a task receives holds
     the key and roles only.
+
+    ``order=True`` (or an ``order`` mapping, as ``@task(order=...)`` takes)
+    makes every task that produces this asset (``assets=[key]``) ordered on
+    the stream ``asset:KEY``: each waits for the previous position's
+    evidence. It is declared once here; no producer restates it, and a
+    producer's own ``order`` fields refine it.
     """
     normalize_metadata(key, description, owners, tags)
+    if order is not None:
+        from . import _order
+
+        _order.fields(order)
     return AssetView(key, roles)
 
 
@@ -381,17 +392,18 @@ def _call_of(node, name):
 
 def asset_declaration(node):
     """``(key, roles, metadata)`` for ``asset("ns:key", roles={...},
-    description=..., owners=[...], tags=[...])``, else ``None``.
+    description=..., owners=[...], tags=[...], order=...)``, else ``None``.
     ``metadata`` holds only the declared descriptive fields
-    (``normalize_metadata``)."""
+    (``normalize_metadata``) and, when declared, the asset's ``order``
+    fields (``_order.fields``)."""
     if not _call_of(node, "asset"):
         return None
     message = (
         "asset(...) takes a literal key and optional literal roles=, description=, "
-        "owners= and tags="
+        "owners=, tags= and order="
     )
     names = [keyword.arg for keyword in node.keywords]
-    unknown = sorted(str(name) for name in set(names) - {"roles", *METADATA_KEYS})
+    unknown = sorted(str(name) for name in set(names) - {"roles", "order", *METADATA_KEYS})
     if unknown:
         raise _error(node, f"{message}, not {', '.join(unknown)}")
     if len(node.args) != 1 or len(set(names)) != len(names):
@@ -400,7 +412,14 @@ def asset_declaration(node):
     given = {keyword.arg: _literal(keyword.value, message) for keyword in node.keywords}
     try:
         roles = normalize_roles(key, given.pop("roles", None))
-        return key, roles, normalize_metadata(key, **given)
+        order = given.pop("order", None)
+        metadata = normalize_metadata(key, **given)
+        if order is not None:
+            from . import _order
+
+            # Not descriptive: the planner takes it out of the metadata.
+            metadata["order"] = _order.fields(order)
+        return key, roles, metadata
     except ValueError as exc:
         raise _error(node, str(exc)) from None
 

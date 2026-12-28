@@ -333,7 +333,8 @@ group and destination these name must exist.
 `flows.settings.FLOW`, for a discovered flow. A flow's typed configuration is
 `config/FLOW.json` in a config directory, or `flows.settings.FLOW.config`;
 setting both is refused. The `backfill` block and `tasks.TASK.backfill`
-are described in [Automatic backfill](#automatic-backfill).
+are described in [Automatic backfill](#automatic-backfill), and
+`tasks.TASK.order` in [Ordered tasks and gates](#ordered-tasks-and-gates).
 
 | Field | Accepts | Default | Meaning |
 | --- | --- | --- | --- |
@@ -736,6 +737,62 @@ the YAML producer field); otherwise the source is `builtin`.
 | `retry` | mapping | `null` | `{delay_ms, max_retries, backoff}` |
 | `deadline_at_ms` | positive integer | `null` | absolute task deadline, Unix milliseconds |
 | `attempt_timeout_ms` | positive integer | `null` | per-attempt timeout |
+
+### Ordered tasks and gates
+
+A task whose code says it depends on the previous unit of a stream is
+*ordered*: `@task(order=True)`, an `order` mapping on the task or YAML
+producer, or `order` on an asset it produces (`asset("sales:daily",
+order=True)`, or `order:` under the asset in `assets:`). An ordered task also
+shows `order.FIELD` for every field below, and a task with
+`@task(gate=...)` (or a producer's `gate:`) shows `gate`. Nothing else
+needs declaring: each field is explicit where the code or the project file
+sets it (the task's own value wins over its asset's), `derived` for a stream
+or start computed from the flow, and `default` otherwise.
+
+| Value | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `by` | `interval` | `"interval"` | what a position is: the run's tick (`scheduled_at` of its schedule) |
+| `after` | `previous` or `recorded` | `"previous"` | `previous`: the position just before is required; `recorded`: the nearest earlier position work was submitted for |
+| `requires` | `succeeded`, `materialized`, `checked`, `{any: [...]}` or `{all: [...]}` | `"succeeded"` | the evidence the predecessor's accepted success must show |
+| `otherwise` | `wait`, `skip` or `fail` | `"wait"` | what a definitively unsatisfied predecessor does to this task; a position nobody requested always waits |
+| `stream` | name | `derived` | the chain: `asset:KEY` for a task producing one asset or ordered by its asset, else `task:FLOW.TASK` |
+| `unit` | `strict` or `group` | `"strict"` | `strict`: each run's task occupies one position; `group`: one run covers several |
+| `start` | a date `YYYY-MM-DD` or a UTC instant | `derived` | the stream's first position; derived from the earliest `start` of the flow's schedules, else set by the apply that creates the stream |
+
+Whether a task is ordered is its code's: the project file cannot turn
+ordering on. It may set the operating choices `requires`, `otherwise` and
+`start` of an ordered task:
+
+```yaml
+flows:
+  settings:
+    orders:
+      tasks:
+        load:
+          order: {otherwise: skip, start: "2026-12-01"}
+```
+
+`otherwise` decides only a predecessor that is definitively unsatisfied
+(its run finished without the required evidence). A predecessor that is
+still pending, held or retrying, and a position nobody ever requested,
+always wait. A stream's start is stored when an apply creates the stream; a
+later apply never moves it.
+
+Two plan warnings name the hazards of an ordered flow:
+
+- `ORDER_WAIT_WITH_RUN_LIMIT`: the flow sets `max-active-runs` and an
+  ordered task waits (`otherwise: wait`). A later run waiting for a failed
+  position holds a slot, so the repair run of that position queues behind
+  it.
+- `ORDER_EVALUATOR_MAY_ABANDON`: a recovery evaluator whose `allow` lists
+  `abandon` selects an ordered task that skips or fails. Abandoning a held
+  position then skips or fails each later position until a repair.
+
+The project plan, apply and run of a flow with `order` or `gate` are
+refused with `ORDER_NOT_ADMITTED` until ordered admission is available on
+the execution engine; `rflow project show` and `rflow plan` print the
+declarations.
 
 ## Output: `rflow.project/1`
 

@@ -79,7 +79,7 @@ const METADATA: [&str; 3] = ["description", "owners", "tags"];
 
 /// A node as plain JSON: texts, lists and mappings as read, other scalars
 /// as their JSON values, so the SDK can say which entry has the wrong shape.
-fn plain(node: &Node) -> Value {
+pub(crate) fn plain(node: &Node) -> Value {
     use crate::typed_scalar::Scalar;
     match &node.kind {
         Kind::Scalar(Scalar::Text(text)) => json!(text),
@@ -131,7 +131,7 @@ pub(crate) fn assets(node: &Node) -> Result<Map<String, Value>, Error> {
         }
         let declaration = fields(
             &entry.node,
-            &["roles", "description", "owners", "tags"],
+            &["roles", "description", "owners", "tags", "order"],
             &[],
         )?;
         let empty = BTreeMap::new();
@@ -162,9 +162,11 @@ pub(crate) fn assets(node: &Node) -> Result<Map<String, Value>, Error> {
             "line": entry.key_origin.line.to_string(),
             "column": entry.key_origin.column.to_string(),
         });
-        for name in METADATA {
-            if let Some(value) = declaration.get(name) {
-                reported[name] = plain(&value.node);
+        // `order` passes through as written, like the
+        // descriptive fields; the Python planner checks it.
+        for name in METADATA.iter().chain(&["order"]) {
+            if let Some(value) = declaration.get(*name) {
+                reported[*name] = plain(&value.node);
             }
         }
         out.insert(key.clone(), reported);

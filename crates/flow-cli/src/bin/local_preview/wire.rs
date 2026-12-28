@@ -195,6 +195,13 @@ pub struct Task {
     /// receives. The asset's roles are in the plan's `assets`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bind: BTreeMap<String, Bind>,
+    /// The task's resolved order (`rflow._order.resolve`): what makes it
+    /// wait for the previous unit of its stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<serde_json::Value>,
+    /// The task's evidence gate (`rflow._order.gate`), canonical JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<serde_json::Value>,
     /// The function this task runs, when it is not the function of the
     /// task's own name: one function backs several tasks
     /// (`name = function.bind(...)`, or several YAML producers naming one

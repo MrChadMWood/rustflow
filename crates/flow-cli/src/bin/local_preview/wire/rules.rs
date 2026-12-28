@@ -1182,6 +1182,21 @@ pub static RULES: &[Rule] = &[
         },
     },
     Rule {
+        code: "ORDER_NOT_ADMITTED",
+        phase: Phase::Wire,
+        kind: Kind::Contract,
+        // Lifted when the claim decides ordered admission and gates (guard
+        // 9); running the task without them would ignore its code.
+        removal: Removal::Stage(9),
+        message: "a task declares order or gate, which no run, submission or project apply admits yet",
+        hint: "See the declarations with rflow plan or rflow project show; remove order and gate to run the flow",
+        check: |i| {
+            task_at(i.plan, "", |task| {
+                task.order.is_some() || task.gate.is_some()
+            })
+        },
+    },
+    Rule {
         code: "ONCE_ROUTE",
         phase: Phase::Wire,
         kind: Kind::Contract,
