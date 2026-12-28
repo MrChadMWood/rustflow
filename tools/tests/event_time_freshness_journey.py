@@ -46,7 +46,7 @@ class Fixture(PartitionCompleteness):
             path = self.root / f"grant-{len(self.observations)}.json"
             path.write_text(json.dumps(grant, indent=2) + "\n")
             argv += ["--event-time-freshness-grant", str(path)]
-        run = subprocess.run(argv + list(extra), text=True, capture_output=True, timeout=20)
+        run = subprocess.run(argv + list(extra), text=True, capture_output=True)
         self.observations.append(dict(argv=run.args, exit_code=run.returncode, stdout=run.stdout, stderr=run.stderr))
         data = json.loads(run.stdout)
         if expected is None:

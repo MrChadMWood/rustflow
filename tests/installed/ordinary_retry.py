@@ -523,7 +523,6 @@ def check_native_policy_preflight(root, flow, env):
             [python, "-I", "-c", "from rflow.local import _NATIVE; print(_NATIVE)"],
             env=env,
             text=True,
-            timeout=10,
         ).strip()
     )
     policy = exponential_policy(SHORT_DELAY_MS)
@@ -554,7 +553,7 @@ def check_native_policy_preflight(root, flow, env):
         })
         result = subprocess.run(
             [native, "run", "--db", "run.sqlite", "--python", python, "--workers", "1", *options],
-            input=frame, cwd=cwd, env=env, text=True, capture_output=True, timeout=10,
+            input=frame, cwd=cwd, env=env, text=True, capture_output=True,
             check=False,
         )
         if error is None:
@@ -644,7 +643,7 @@ def main():
                 check_postgres(root, wheel, args.image)
             else:
                 check_sqlite(root, wheel, extended=args.extended)
-    except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed ordinary retry ({backend}): {error}", file=sys.stderr)
         return 1
 

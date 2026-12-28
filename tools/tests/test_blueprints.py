@@ -566,7 +566,6 @@ class NativeBlueprints(unittest.TestCase):
                 [str(self.flow), "asset", action, str(operand), *options, *flags],
                 capture_output=True,
                 text=True,
-                timeout=15,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return json.loads(result.stdout)["data"]
@@ -906,7 +905,7 @@ def build_definition(context):
                     human = self.argv("compile", intent="command:r128:" + "5" * 32)
                     human.remove("--json")
                     refused_human = subprocess.run(
-                        human, capture_output=True, text=True, timeout=20
+                        human, capture_output=True, text=True
                     )
                     self.assertEqual(refused_human.returncode, 2, refused_human.stderr)
                     self.assertEqual(refused_human.stdout, "")

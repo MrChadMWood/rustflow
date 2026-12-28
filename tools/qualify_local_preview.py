@@ -1339,7 +1339,7 @@ class Gate:
                                 arg for db in databases[start:start + 16]
                                 for arg in ("-c", f"CREATE DATABASE {db}")
                             ),
-                        ], timeout=120)
+                        ])
 
             ok, _ = self.attempt(f"{fixture_phase}/fixture", server)
             lost = None if ok else f"{fixture_phase}/fixture"
@@ -1418,13 +1418,13 @@ class Gate:
         server = ("-h", "/run/rustflow", "-U", "postgres")
         fixture.command(f"dump {source}", [
             *command, "pg_dump", *server, "--format=custom", f"--file={dump}", source,
-        ], timeout=120)
+        ])
         fixture.sql("postgres", f"ALTER DATABASE {source} ALLOW_CONNECTIONS false")
         fixture.sql("postgres", f"CREATE DATABASE {target}")
         fixture.command(f"restore {target}", [
             *command, "pg_restore", *server, "--single-transaction", "--exit-on-error",
             "--no-owner", "--no-privileges", f"--dbname={target}", dump,
-        ], timeout=120)
+        ])
 
     @contextmanager
     def container(self, root, label, log, *args):

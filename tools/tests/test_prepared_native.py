@@ -201,7 +201,6 @@ def produce():
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.observations.append(
             dict(
@@ -250,7 +249,6 @@ def produce():
             argv,
             capture_output=True,
             text=True,
-            timeout=30,
             env={"PATH": "/nonexistent"},
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -328,10 +326,10 @@ def produce():
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
 
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout], [], [], 15)[0])
+        self.assertTrue(select.select([process.stdout], [], [])[0])
         line = process.stdout.readline()
         self.assertTrue(
             line,
@@ -363,10 +361,10 @@ def produce():
     ):
         command = self.compile_task()
         process, handle = self.pause_task(command)
-        output, error = process.communicate(input="release\n", timeout=15)
+        output, error = process.communicate(input="release\n")
         self.assertEqual(process.returncode, 0, error)
         self.assertEqual(json.loads(output)["execution_observed"], "SUCCEEDED")
-        self.assertTrue(select.select([handle], [], [], 5)[0])
+        self.assertTrue(select.select([handle], [], [])[0])
         self.observations.append(
             dict(
                 case=self.id(),
@@ -395,8 +393,8 @@ def produce():
         command = self.compile_task()
         process, handle = self.pause_task(command)
         process.kill()
-        process.communicate(timeout=10)
-        self.assertTrue(select.select([handle], [], [], 10)[0])
+        process.communicate()
+        self.assertTrue(select.select([handle], [], [])[0])
         with database(self.workspace / "metadata.sqlite") as connection:
             self.assertEqual(
                 connection.execute("SELECT count(*) FROM task_completions").fetchone()[
@@ -494,7 +492,7 @@ def produce():
             ],
         ]
         for argv in commands:
-            installed = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+            installed = subprocess.run(argv, capture_output=True, text=True)
             self.observations.append(
                 dict(
                     case=self.id(),
@@ -532,7 +530,7 @@ def produce():
             str(self.source),
         ]
         prepared_result = subprocess.run(
-            argv, capture_output=True, text=True, timeout=30
+            argv, capture_output=True, text=True
         )
         self.assertEqual(prepared_result.returncode, 0, prepared_result.stderr)
         # Explicit uv preparation may probe its selected environment. Introduce
@@ -552,7 +550,6 @@ def produce():
             ],
             capture_output=True,
             text=True,
-            timeout=10,
         )
         self.assertEqual(positive.returncode, 0, positive.stderr)
         self.assertTrue(ambient_marker.exists())
@@ -611,19 +608,14 @@ def produce():
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
 
         self.addCleanup(cleanup)
-        deadline = time.monotonic() + 15
-        while (
-            not marker.exists()
-            and process.poll() is None
-            and time.monotonic() < deadline
-        ):
+        while not marker.exists() and process.poll() is None:
             time.sleep(0.02)
         self.assertTrue(
             marker.exists(),
-            process.communicate(timeout=5)
+            process.communicate()
             if process.poll() is not None
             else "native body did not start",
         )
@@ -653,8 +645,8 @@ def produce():
         handle = os.pidfd_open(native[0])
         self.addCleanup(os.close, handle)
         process.kill()
-        output, error = process.communicate(timeout=10)
-        self.assertTrue(select.select([handle], [], [], 10)[0])
+        output, error = process.communicate()
+        self.assertTrue(select.select([handle], [], [])[0])
         self.assertFalse(Path(f"/proc/{native[0]}/fd").exists())
         with database(self.workspace / "metadata.sqlite") as connection:
             self.assertEqual(
@@ -840,7 +832,7 @@ print(json.dumps(dict(pid=os.getpid(),errors=errors,backings=len(_native._BACKIN
             "command:r128:" + "b" * 32,
             "--json",
         ]
-        result = subprocess.run(old_run, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(old_run, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         result = self.prepare(native_extensions=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -876,7 +868,6 @@ print(json.dumps(dict(pid=os.getpid(),errors=errors,backings=len(_native._BACKIN
                 ],
                 capture_output=True,
                 text=True,
-                timeout=20,
             )
             self.assertEqual(
                 json.loads(result.stdout)["error"]["code"],

@@ -96,7 +96,7 @@ def race(flow, source, storage, cwd, env, read_attempts, read_workers, *, hold_w
             sleep(0.01)
         if hold_writer is not None:
             hold_writer(deadline, runners)
-        outputs = [runner.communicate(timeout=60) for runner in runners]
+        outputs = [runner.communicate() for runner in runners]
     finally:
         for runner in runners:
             if runner.poll() is None:
@@ -176,7 +176,7 @@ def kill_engine(cli, flow):
         signal.pidfd_send_signal(fd, signal.SIGKILL)
     finally:
         os.close(fd)
-    require(cli.wait(timeout=8) != 0, "native engine survived SIGKILL")
+    require(cli.wait() != 0, "native engine survived SIGKILL")
 
 
 def check_sqlite(root, wheel):
@@ -238,7 +238,7 @@ def main():
                 check_postgres(root, wheel, args.image)
             else:
                 check_sqlite(root, wheel)
-    except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed concurrent claim ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed concurrent claim ({backend}): {wheel}")

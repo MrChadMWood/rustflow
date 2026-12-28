@@ -137,7 +137,7 @@ class Case:
     def run(self, label, args, *, cwd=None, env=None, code=0, error=None):
         """One installed command: (stdout, stderr)."""
         result = subprocess.run(args, cwd=cwd or self.project, env=env or self.journey.env,
-                                capture_output=True, timeout=600, check=False)
+                                capture_output=True, check=False)
         stdout, stderr = (data.decode("utf-8", "replace")
                           for data in (result.stdout, result.stderr))
         require(result.returncode == code,
@@ -159,7 +159,7 @@ class Case:
         result = subprocess.run(
             [*self.journey.docker, "exec", self.journey.name, "psql", "-h", "/run/rustflow",
              "-U", login, "-d", db, "-XAt", "-v", "ON_ERROR_STOP=1", "-c", statement],
-            capture_output=True, timeout=60, check=False)
+            capture_output=True, check=False)
         stderr = result.stderr.decode("utf-8", "replace")
         require(result.returncode == code,
                 f"psql as {login}: {statement}: exit {result.returncode}: {stderr}")
@@ -375,11 +375,11 @@ def restore(case):
     dump = subprocess.run(
         [*case.journey.docker, "exec", case.journey.name, "pg_dump", "-h", "/run/rustflow",
          "-U", "postgres", "-d", "roles", "--schema", SCHEMA, "--no-owner", "--no-privileges"],
-        capture_output=True, timeout=120, check=True).stdout
+        capture_output=True, check=True).stdout
     subprocess.run(
         [*case.journey.docker, "exec", "-i", case.journey.name, "psql", "-h", "/run/rustflow",
          "-U", "rf_owner", "-d", "restored", "-X", "-q", "-v", "ON_ERROR_STOP=1"],
-        input=dump, capture_output=True, timeout=120, check=True)
+        input=dump, capture_output=True, check=True)
     require(case.privileges("restored") == [], "the restored schema has grants")
     restored = case.profiles["rf_owner", "restored"]
     node = case.profiles["rf_node", "restored"]
@@ -444,7 +444,7 @@ def main():
             with journey.server(args.image):
                 run(journey)
     except (AssertionError, KeyError, OSError, ValueError, StopIteration,
-            subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            subprocess.CalledProcessError) as error:
         print(f"FAIL installed deployment roles (PostgreSQL): {error!r}", file=sys.stderr)
         return 1
     print(f"PASS installed deployment roles (PostgreSQL): {wheel}")

@@ -34,7 +34,7 @@ class ColdNativePrefix(unittest.TestCase):
         command = [str(BUILD / 'debug/examples/python_workflow'), 'read-expansion-seal',
             str(self.workspace), str(ROOT / 'profiles/candidates/builder-linux-dx008.json'),
             str(self.fixture / 'cold-input.json')]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        result = subprocess.run(command, capture_output=True, text=True)
         self.calls.append({'command': command, 'returncode': result.returncode,
             'stdout': result.stdout, 'stderr': result.stderr})
         return result
@@ -100,7 +100,7 @@ class FirstAllocation(generations.GenerationWorkers):
         request = self.root / 'cost-allocation.json'
         request.write_text(json.dumps({'command': self.command, 'seal_intent': rows[0][0]}))
         allocated = subprocess.run([str(build_current_example(ROOT, 'flow-store', 'm7_cost_allocate')),
-            str(self.workspace), str(self.profile), str(request)], capture_output=True, text=True, timeout=15)
+            str(self.workspace), str(self.profile), str(request)], capture_output=True, text=True)
         (self.root / 'cost-allocation-output.json').write_text(json.dumps({
             'returncode': allocated.returncode, 'stdout': allocated.stdout, 'stderr': allocated.stderr}, indent=2))
         self.assertEqual(allocated.returncode, 0, allocated.stdout + allocated.stderr)

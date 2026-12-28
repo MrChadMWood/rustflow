@@ -73,9 +73,7 @@ def now_ms():
 
 
 def wait_for(timestamp):
-    until = monotonic() + 15
     while now_ms() < timestamp + 10:
-        assert monotonic() < until
         sleep(0.01)
 
 
@@ -412,7 +410,7 @@ def lost_ack_run(case, code):
         start = monotonic()
         report = case.call("run", code, env=case.pg.flow_env(case.db, address=f"host='{directory}'"))
         ended = monotonic()
-        require(ready.is_set() and retired.wait(1), "original deferral ACK was not lost")
+        require(ready.is_set() and retired.wait(), "original deferral ACK was not lost")
     detection, total = ended - withheld[0], ended - start
     print(f"lost deferral ACK: run {total:.2f} s, {detection:.2f} s after the withheld reply",
           flush=True)

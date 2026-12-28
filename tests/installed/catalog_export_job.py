@@ -73,13 +73,11 @@ import hashlib
 import hmac
 import json
 import sqlite3
-import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
-from local_preview import ROOT, require
+from local_preview import ROOT, require, wait_past
 from postgres_preview import Journey
 
 sys.path.insert(0, str(ROOT / "web" / "app" / "tests"))
@@ -233,7 +231,7 @@ class Case:
 
     def command(self, label, *args, cwd=None, env=None, code=0, error=None):
         return self.journey.command(label, [self.journey.flow, *args], cwd=cwd or self.empty,
-                                    env=env or self.env, code=code, error=error, timeout=600)
+                                    env=env or self.env, code=code, error=error)
 
     def setup(self):
         self.command("deploy init", "deploy", "init", "--profile", self.profile)
@@ -500,10 +498,9 @@ def interrupted(case, previous):
     require(generations(case.root / "site") == kept["site"], "site was written before mirror")
     leftover = [g for g in generations(case.root / "mirror") if g not in kept["mirror"]]
     require(len(leftover) == 1, f"mirror after the stop: {generations(case.root / 'mirror')}")
-    deadline = time.monotonic() + 60
-    while (lease := case.job()["lease"]) is not None and not lease["expired"]:
-        require(time.monotonic() < deadline, f"the stopped step's lease did not end: {lease}")
-        time.sleep(0.2)
+    # The stopped step's 2 s lease ends at a fixed instant.
+    wait_past(lambda: (lease := case.job()["lease"]) is None or lease["expired"],
+              "the stopped step's lease to end", 60)
     resumed = case.worker("--role", "catalog")
     [step] = steps(resumed)
     require(not step["refused"] and step["items"] == leftover, f"restaged: {resumed} {leftover}")
@@ -673,8 +670,7 @@ def main():
             journey = Journey(root, "docker")
             journey.install(wheel)
             run(journey)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
         print(f"FAIL installed catalog export: {error!r}", file=sys.stderr)
         return 1
     print(f"PASS installed catalog export: {wheel}")

@@ -133,7 +133,7 @@ class Case:
     def call(self, label, argv, *, code=0, error=None, backend=True):
         result = subprocess.run(
             [*argv, *(self.backend if backend else ())],
-            cwd=self.dir, env=self.env, capture_output=True, timeout=300, check=False,
+            cwd=self.dir, env=self.env, capture_output=True, check=False,
         )
         stdout = result.stdout.decode("utf-8", errors="replace")
         stderr = result.stderr.decode("utf-8", errors="replace")
@@ -261,7 +261,7 @@ def check_concurrent(journey, postgres):
         (case.dir / "release").touch()
     outputs = []
     for runner in runners:
-        stdout, stderr = runner.communicate(timeout=300)
+        stdout, stderr = runner.communicate()
         require(runner.returncode == 0, f"runner exit {runner.returncode}: {stderr!r}")
         outputs.append((json.loads(stdout), stderr.decode()))
     run = outputs[0][0]["run"]
@@ -317,7 +317,7 @@ def check_held(journey, postgres):
         require(ack.get("outcome") == "held_for_recovery", f"cancel: {ack}")
     finally:
         (case.dir / "release").touch()
-    stdout, stderr = live.communicate(timeout=300)
+    stdout, stderr = live.communicate()
     require(live.returncode == 1, f"held run exit {live.returncode}: {stderr!r}")
     held = json.loads(stdout)
     require(held["state"] == "blocked" and held["tasks"]["lost"]["state"] == "held",
@@ -367,7 +367,7 @@ def main():
                 check_held(journey, args.postgres)
             # Let bodies that outlived a runner finish before cleanup.
             sleep(0.5)
-    except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed scheduled re-entry ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed scheduled re-entry ({backend}): {wheel}")

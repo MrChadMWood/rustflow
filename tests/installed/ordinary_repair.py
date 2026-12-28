@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -282,7 +281,7 @@ frame['source'] = source.read_text(encoding='utf-8')
 common = ['--python', sys.executable, '--workers', '1']
 def native(args):
     return subprocess.run([_NATIVE, *args, *common], input=json.dumps(frame).encode(),
-                          capture_output=True, timeout=15)
+                          capture_output=True)
 seed = native(['run', '--db', db, '--run', 'parent'])
 assert seed.returncode == 1
 assert json.loads(seed.stdout)['tasks']['D']['state'] == 'succeeded'
@@ -337,7 +336,6 @@ def main():
         KeyError,
         OSError,
         sqlite3.Error,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as error:
         print(f"FAIL installed ordinary repair (SQLite): {error}", file=sys.stderr)

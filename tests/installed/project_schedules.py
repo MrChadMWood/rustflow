@@ -109,8 +109,7 @@ class Case:
 
     def command(self, label, *args, code=0, error=None, cwd=None):
         return self.journey.command(label, [self.journey.flow, *args],
-                                    cwd=cwd or self.project, code=code, error=error,
-                                    timeout=300)
+                                    cwd=cwd or self.project, code=code, error=error)
 
     def plan(self, label, *flags, code=0, error=None, cwd=None):
         out = self.root / "plan.json"
@@ -136,7 +135,7 @@ class Case:
     def run(self, label, *args, code=0, error=None):
         result = subprocess.run(
             [self.journey.flow, "run", "--target", "shared", *args], cwd=self.project,
-            env=self.journey.env, capture_output=True, timeout=300, check=False)
+            env=self.journey.env, capture_output=True, check=False)
         stdout, stderr = (data.decode("utf-8", errors="replace")
                           for data in (result.stdout, result.stderr))
         require(result.returncode == code,
@@ -319,8 +318,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 run(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
         print(f"FAIL installed project schedules ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed project schedules ({backend}): {wheel}")

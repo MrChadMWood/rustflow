@@ -69,7 +69,7 @@ def exercise(root, flow, environment):
     def invoke(*args, status=0):
         result = subprocess.run(
             [str(flow), *map(str, args)], cwd=root, env=environment, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=20, check=False,
+            capture_output=True, text=True, check=False,
         )
         require(result.returncode == status if status is not None else result.returncode != 0,
                 f"{args}: {result.stdout}{result.stderr}")

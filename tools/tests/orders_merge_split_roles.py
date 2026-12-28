@@ -520,7 +520,6 @@ def run(detached):
             env=env,
             preexec_fn=enter,
             close_fds=True,
-            timeout=60,
             check=True,
         )
         if static:
@@ -571,7 +570,6 @@ def run(detached):
         browser_test = Path(__file__).resolve().parents[2] / "web/catalog/reconciled_sensor_browser_test.py"
         subprocess.run(
             [browser_python, "-B", browser_test, host, "--removed-source", removed],
-            timeout=60,
             check=True,
         )
     if detached_catalog:

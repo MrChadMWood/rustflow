@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -171,7 +170,7 @@ def main():
             root = Path(temp).resolve()
             env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
             journey(root, wheel, env)
-    except (AssertionError, KeyError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed stock landing schema (SQLite): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed stock landing schema (SQLite): {wheel}")

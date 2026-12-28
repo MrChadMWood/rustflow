@@ -350,7 +350,7 @@ def check_postgres_preflight(pg, db, cwd, source, cas, python, sdk, flow, empty)
             [*sdk, "inspect", ASSET, "--postgres"],
         ):
             require(
-                not pg.command(label, route, cwd=cwd, env=env, code=2, timeout=10),
+                not pg.command(label, route, cwd=cwd, env=env, code=2),
                 f"{label}: unexpected report",
             )
             untouched()
@@ -402,7 +402,6 @@ def check_postgres_preflight(pg, db, cwd, source, cas, python, sdk, flow, empty)
             capture_output=True,
             cwd=cwd,
             env=env,
-            timeout=10,
             check=False,
         )
         require(
@@ -801,7 +800,6 @@ def main():
         KeyError,
         OSError,
         sqlite3.Error,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as exc:
         print(

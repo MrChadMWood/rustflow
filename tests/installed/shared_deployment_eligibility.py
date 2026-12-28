@@ -34,7 +34,7 @@ from pathlib import Path
 
 from local_preview import ROOT, require
 from shared_deployment_workers import (
-    TIMEOUT, Node, env_var, flow_json, wait_for, write_profile,
+    Node, env_var, flow_json, wait_for, write_profile,
 )
 
 SOURCE = """\
@@ -93,11 +93,11 @@ def ran_in(marks, task, run_marks):
 
 def journey(root, wheel):
     venv = root / "venv"
-    subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True, timeout=TIMEOUT)
+    subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True)
     subprocess.run(
         [venv / "bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
          "install", "--no-index", "--quiet", "--find-links", Path(wheel).parent, f"{wheel}[all]"],
-        check=True, timeout=TIMEOUT,
+        check=True,
     )
     flow = str(venv / "bin/rflow")
     profiles = root / "profiles"

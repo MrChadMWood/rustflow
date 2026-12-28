@@ -38,7 +38,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import nullcontext
@@ -133,7 +132,7 @@ class Case:
 
     def flow(self, label, *args, code=0, error=None, cwd=None):
         return self.journey.command(label, [self.journey.flow, *args], cwd=cwd or self.project,
-                                    code=code, error=error, timeout=600)
+                                    code=code, error=error)
 
     def plan(self, name, *extra, code=0, error=None, cwd=None):
         out = self.root / f"{name}.json"
@@ -150,14 +149,14 @@ class Case:
     def deploy(self, label, *args, code=0, error=None):
         stdout = self.journey.command(
             label, [self.journey.flow, *args, "--profile", self.profile],
-            cwd=self.empty, code=code, error=error, timeout=600)
+            cwd=self.empty, code=code, error=error)
         return json.loads(stdout) if code == 0 and stdout.strip() else None
 
     def worker(self, *extra):
         stdout = self.journey.command(
             "worker", [self.journey.flow, "worker", "--profile", self.profile, "--idle-exit", "1",
                        *extra],
-            cwd=self.empty, timeout=600)
+            cwd=self.empty)
         events = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
         exited = [event for event in events if event.get("event") == "exited"]
         require(len(exited) == 1, f"worker events: {events}")
@@ -350,8 +349,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 run(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
         print(f"FAIL installed project prune ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed project prune ({backend}): {wheel}")

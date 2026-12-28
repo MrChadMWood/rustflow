@@ -159,12 +159,12 @@ def journey(root, wheel, pg, *, reconcile=False, mixed=False):
         """)
         require(attempt and delivery.poll() is None, "lost the original authorized attempt")
         os.killpg(delivery.pid, signal.SIGKILL)
-        stdout, _ = delivery.communicate(timeout=5)
+        stdout, _ = delivery.communicate()
         require(not stdout, "interrupted delivery returned a native acceptance")
     finally:
         if delivery is not None and delivery.poll() is None:
             os.killpg(delivery.pid, signal.SIGKILL)
-            delivery.communicate(timeout=5)
+            delivery.communicate()
         native("""
             SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid()
               AND query LIKE 'BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE;%'
@@ -425,7 +425,7 @@ def main():
             with pg.server(options.image):
                 journey(root, wheel, pg, reconcile=options.reconcile or options.mixed_schemas,
                         mixed=options.mixed_schemas)
-    except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error) as error:
         print(f"FAIL installed ordered PostgreSQL inbox: {error}", file=sys.stderr)
         return 1
     operation = "mixed schemas" if options.mixed_schemas else ("reconciliation" if options.reconcile else "delivery")

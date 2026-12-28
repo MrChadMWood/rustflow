@@ -164,7 +164,7 @@ def check_journey(root, flow, python, env, pg=None):
         passive(label)
 
     def refuse(label, argv, expected_error, *, db=parent):
-        result = subprocess.run(argv, cwd=cwd, env=db_env(db), capture_output=True, timeout=120)
+        result = subprocess.run(argv, cwd=cwd, env=db_env(db), capture_output=True)
         for token in (pg.sentinels if pg else SENTINELS):
             require(
                 token.encode() not in result.stdout and token.encode() not in result.stderr,
@@ -360,7 +360,7 @@ def main():
                 flow, python = install(root, wheel, env)
                 check_journey(root, flow, python, env)
     except (
-        AssertionError, KeyError, OSError, sqlite3.Error, subprocess.TimeoutExpired, ValueError,
+        AssertionError, KeyError, OSError, sqlite3.Error, ValueError,
     ) as error:
         print(f"FAIL installed ordinary asset selection ({backend}): {error}", file=sys.stderr)
         return 1

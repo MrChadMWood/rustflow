@@ -59,11 +59,11 @@ with DAG('configured') as workflow:
 
     def proposal_control(self,mode):
         input_path=self.root/'input.json'
-        description=subprocess.run([str(self.policy_driver),'describe-capture',str(self.workspace),str(PROFILE),'command:r128:'+'0'*32,str(input_path)],capture_output=True,text=True,timeout=10)
+        description=subprocess.run([str(self.policy_driver),'describe-capture',str(self.workspace),str(PROFILE),'command:r128:'+'0'*32,str(input_path)],capture_output=True,text=True)
         self.assertEqual(description.returncode,0,description.stderr)
         input_path.write_text(json.dumps(dict(interpreter=sys.executable,source_path=str(self.source),cwd=str(self.root),capture_policy_id=json.loads(description.stdout)['record_id'])))
         argv=[str(self.builder_driver),mode,str(self.workspace),str(PROFILE),str(input_path),'--trust-project']
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=15)
+        result=subprocess.run(argv,capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         return result
 

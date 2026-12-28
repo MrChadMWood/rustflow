@@ -287,7 +287,7 @@ def check_progress(cwd, flow, storage, env, invoke, facts, states, *, backend):
                         pass
                 else:
                     cli.kill()
-                cli.wait(timeout=30)
+                cli.wait()
             for fd in (engine_fd, body_fd):
                 if fd is not None:
                     os.close(fd)
@@ -404,7 +404,7 @@ def main():
             else:
                 check_sqlite(root, wheel)
     except (
-        AssertionError, OSError, sqlite3.Error, subprocess.TimeoutExpired, ValueError
+        AssertionError, OSError, sqlite3.Error, ValueError
     ) as error:
         print(f"FAIL installed durable progress ({backend}): {error}", file=sys.stderr)
         return 1

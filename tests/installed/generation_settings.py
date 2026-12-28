@@ -140,7 +140,7 @@ class Case:
 
     def command(self, label, *args, cwd=None, code=0, error=None):
         return self.journey.command(label, [self.journey.flow, *args], cwd=cwd or self.empty,
-                                    env=self.env, code=code, error=error, timeout=600)
+                                    env=self.env, code=code, error=error)
 
     def write(self, phase, extra=""):
         for flow, (directory, name) in FLOWS.items():
@@ -197,7 +197,7 @@ class Case:
             found = subprocess.run(
                 [*self.journey.docker, "exec", self.journey.name, "sh", "-c",
                  f'grep -rlaF -- "{text}" "$PGDATA" || true'],
-                capture_output=True, text=True, timeout=120, check=True)
+                capture_output=True, text=True, check=True)
             return bool(found.stdout.strip())
         files = sorted(self.db.parent.glob(self.db.name + "*"))
         require(files, "no database files")

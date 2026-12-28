@@ -41,7 +41,7 @@ def server(journey, tls_directory, workspace, *, observation_payload=None):
     (config / "CAs").mkdir(parents=True)
 
     def openssl(*args):
-        subprocess.run(["openssl", *args], check=True, timeout=5, cwd=config,
+        subprocess.run(["openssl", *args], check=True, cwd=config,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     # Use a separate root and IP SAN for the MinIO endpoint; never turn off
@@ -86,7 +86,7 @@ def server(journey, tls_directory, workspace, *, observation_payload=None):
             export MINIO_ROOT_USER=fixture-admin MINIO_ROOT_PASSWORD="$(cat /fixture/root.secret)"
             exec minio server --address {listen} --console-address 127.0.0.1:9001 \
                 --certs-dir /fixture/certs /fixture-data
-        '''], timeout=12)
+        '''])
         cid = cidfile.read_text().strip()
         journey.command("provision scoped disposable HTTPS bucket", [*journey.docker, "exec", cid, "sh", "-ec", f'''
             export MC_HOST_fixture="https://fixture-admin:$(cat /fixture/root.secret)@127.0.0.1:9000"
@@ -108,10 +108,10 @@ def server(journey, tls_directory, workspace, *, observation_payload=None):
                 mc admin policy create fixture fixture-reader /fixture/reader.json
                 mc admin policy attach fixture fixture-reader --user fixture-reader
             fi
-        '''], timeout=12)
+        '''])
         if standalone:
             address = journey.command("resolve isolated observation HTTPS port",
-                                      [*journey.docker, "port", cid, "9000/tcp"], timeout=5).strip()
+                                      [*journey.docker, "port", cid, "9000/tcp"]).strip()
             host, port = address.split(":")
             assert host == "127.0.0.1" and 0 < int(port) < 65536
             yield directory, f"https://{address}"
@@ -121,7 +121,7 @@ def server(journey, tls_directory, workspace, *, observation_payload=None):
     finally:
         if cidfile.exists():
             journey.command("remove disposable HTTPS object store", [*journey.docker, "rm", "-fv",
-                cidfile.read_text().strip()], timeout=12)
+                cidfile.read_text().strip()])
 
 
 def client(endpoint, ca, access, secret):

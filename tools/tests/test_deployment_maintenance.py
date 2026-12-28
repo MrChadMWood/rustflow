@@ -64,17 +64,19 @@ class DockerEpochFixture:
         self.name = f"rf-sql-epoch-{uuid4().hex}"
         self.control = root / "fixture-control"
         self.control.mkdir(mode=0o755)
-        self.cid = self.call(deadline(25), "create", "--pull=never", "--network=none", "--name", self.name,
+        self.cid = self.call(None, "create", "--pull=never", "--network=none", "--name", self.name,
                               "--restart=no", "--cpus=1", "--memory=320m",
                               "--mount", f"type=bind,src={self.control},dst=/fixture,readonly",
                               *mounts, "--entrypoint=sh", "postgres:16.4", "-ec", entrypoint)
 
     def call(self, cutoff, *args, check=True, input_text=None):
-        left = (cutoff - monotonic_ns()) / 10**9
-        if left <= 0:
+        # A control the maintenance code calls honours its cutoff_ns (the
+        # product's bound); fixture setup and removal pass None and run to exit.
+        left = None if cutoff is None else (cutoff - monotonic_ns()) / 10**9
+        if left is not None and left <= 0:
             raise TimeoutError("disposable service observation expired")
-        result = subprocess.run([*self.command, *args], input=input_text, capture_output=True, text=True, timeout=left,
-                                check=False)
+        result = subprocess.run([*self.command, *args], input=input_text, capture_output=True, text=True,
+                                timeout=left, check=False)
         if not check:
             return result
         if result.returncode:
@@ -82,7 +84,7 @@ class DockerEpochFixture:
         return result.stdout.strip()
 
     def remove(self):
-        self.call(deadline(15), "rm", "-fv", self.cid)
+        self.call(None, "rm", "-fv", self.cid)
 
 
 class DisposableService(DockerEpochFixture):
@@ -197,7 +199,7 @@ class PersistentMaintenance(unittest.TestCase):
         def reap_client():
             if client.poll() is None:
                 client.kill()
-            client.wait(timeout=5)
+            client.wait()
         self.addCleanup(reap_client)
         grant.bind_acknowledged(namespace=policy.namespace, incarnation=policy.incarnation,
                                 attempt="original-attempt", commit=grant.commit)
@@ -218,7 +220,7 @@ class PersistentMaintenance(unittest.TestCase):
         fresh = reopened.maintain(service, cutoff_ns=deadline(20))
         self.assertNotEqual(fresh.generation, initial.generation)
         self.assertEqual(fresh.cluster, initial.cluster)
-        client.wait(timeout=5)
+        client.wait()
         self.assertEqual(reopened.read_binding(0, 0),
                          (policy.namespace, policy.incarnation, "original-attempt", grant.commit))
         held = service.sql(deadline(), "SELECT commit_key, outcome FROM retained")

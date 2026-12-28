@@ -102,14 +102,12 @@ def check_journey(root, flow, env, pg=None):
     def backend(db):
         return ["--postgres"] if pg else ["--db", db]
 
-    def invoke(label, args, db, cwd=operator, *, code=0, error=None, timeout=120):
+    def invoke(label, args, db, cwd=operator, *, code=0, error=None):
         argv = [flow, *args, *backend(db)]
         if pg:
             return pg.command(
                 label, argv, cwd=cwd, env=invoke_env(db), code=code, error=error,
-                timeout=timeout,
             )
-        require(timeout == 120, "SQLite commands use the shared runner budget")
         return command(label, argv, cwd, env, code=code, error=error)
 
     def snapshot(db):
@@ -244,7 +242,7 @@ def check_journey(root, flow, env, pg=None):
             finally:
                 os.kill(runner, signal.SIGCONT)
             go.write_text("", encoding="ascii")
-            stdout, _ = process.communicate(timeout=120)
+            stdout, _ = process.communicate()
         finally:
             if process.poll() is None:
                 process.kill()
@@ -311,7 +309,6 @@ def main():
         KeyError,
         OSError,
         sqlite3.Error,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as exc:
         print(

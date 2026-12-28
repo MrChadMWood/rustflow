@@ -43,7 +43,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import nullcontext
@@ -115,7 +114,7 @@ class Case:
 
     def flow(self, label, *args, code=0):
         return self.journey.command(label, [self.journey.flow, *map(str, args)], cwd=self.root,
-                                    env=self.env, code=code, timeout=600)
+                                    env=self.env, code=code)
 
     def rows(self, statement):
         """Every row of one query on the engine's tables; `@` is the schema prefix."""
@@ -291,8 +290,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 steps(Case(journey, args.postgres), schemas)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
         print(f"FAIL installed engine assets ({backend}): {error!r}", file=sys.stderr)
         return 1
     print(f"PASS installed engine assets ({backend}): {wheel}")

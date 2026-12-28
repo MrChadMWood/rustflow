@@ -61,7 +61,7 @@ class FrontendIdentity(unittest.TestCase):
 
     def invoke(self, argv, raw=None, passive=False, environment=None):
         result = subprocess.run([str(arg) for arg in argv], input=raw, text=True,
-                                capture_output=True, timeout=40,
+                                capture_output=True,
                                 env=environment if environment is not None else
                                 ({'PATH': '/nonexistent', 'HOME': str(self.root)} if passive else None))
         self.sequence += 1
@@ -551,7 +551,7 @@ class FrontendIdentity(unittest.TestCase):
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 def ready(expected):
-                    self.assertTrue(select.select([process.stdout], [], [], 40)[0], 'missing pause')
+                    self.assertTrue(select.select([process.stdout], [], [])[0], 'missing pause')
                     line = process.stdout.readline()
                     self.assertTrue(line, process.stderr.read() if process.poll() is not None else 'empty pause')
                     value = json.loads(line)
@@ -566,7 +566,7 @@ class FrontendIdentity(unittest.TestCase):
                 self.assertEqual(before, after)
                 process.stdin.write('release\n')
                 process.stdin.flush()
-                stdout, stderr = process.communicate(timeout=15)
+                stdout, stderr = process.communicate()
                 self.assertEqual(process.returncode, 0, stdout + stderr)
                 result = json.loads(stdout)
                 expected = ({'missing-capability': 'UNSUPPORTED_STORE_CONTRACT'} if not selected else {

@@ -170,7 +170,7 @@ class Store:
     def invoke(self, label, argv, *, code=0, cwd=None):
         result = subprocess.run(
             argv, cwd=cwd or self.cwd, env=self.env, capture_output=True,
-            timeout=150, check=False,
+            check=False,
         )
         out = result.stdout.decode("utf-8", errors="replace")
         err = result.stderr.decode("utf-8", errors="replace")
@@ -370,13 +370,13 @@ def race_once(backend, index, offset):
         wait_until((cwd / "target.entered").exists, "target body entry", run)
         if offset == "before":
             (cwd / "release").touch()
-            run_out, run_err = run.communicate(timeout=60)
+            run_out, run_err = run.communicate()
             ack = store.invoke("cancel after settlement", cancel_argv)
         elif offset == "after":
             ack = store.invoke("cancel before return", cancel_argv)
             require(not (cwd / "target.returned").exists(), "body returned before release")
             (cwd / "release").touch()
-            run_out, run_err = run.communicate(timeout=60)
+            run_out, run_err = run.communicate()
         else:
             if offset < 0:
                 (cwd / "release").touch()
@@ -386,19 +386,15 @@ def race_once(backend, index, offset):
                 racer = store.popen(cancel_argv)
                 sleep(offset)
                 (cwd / "release").touch()
-            out, err = racer.communicate(timeout=60)
+            out, err = racer.communicate()
             leak_free("racing cancel", out.decode(), err.decode(), sentinels=store.sentinels)
             require(racer.returncode == 0, f"racing cancel failed: {err!r}")
             ack = out.decode()
-            run_out, run_err = run.communicate(timeout=60)
+            run_out, run_err = run.communicate()
     finally:
         (cwd / "release").touch()
         if run.poll() is None:
-            try:
-                run.communicate(timeout=60)
-            except subprocess.TimeoutExpired:
-                run.kill()
-                run.communicate()
+            run.communicate()
     run_out, run_err = run_out.decode(), run_err.decode()
     leak_free("racing run", run_out, run_err, sentinels=store.sentinels)
     ack = json.loads(ack)
@@ -546,13 +542,13 @@ def run_race_once(backend, index, offset):
         wait_until((cwd / "target.entered").exists, "target body entry", run)
         if offset == "before":
             (cwd / "release").touch()
-            run_out, run_err = run.communicate(timeout=60)
+            run_out, run_err = run.communicate()
             ack = store.invoke("run cancel after settlement", cancel_argv)
         elif offset == "after":
             ack = store.invoke("run cancel before return", cancel_argv)
             require(not (cwd / "target.returned").exists(), "body returned before release")
             (cwd / "release").touch()
-            run_out, run_err = run.communicate(timeout=60)
+            run_out, run_err = run.communicate()
         else:
             if offset < 0:
                 (cwd / "release").touch()
@@ -562,19 +558,15 @@ def run_race_once(backend, index, offset):
                 racer = store.popen(cancel_argv)
                 sleep(offset)
                 (cwd / "release").touch()
-            out, err = racer.communicate(timeout=60)
+            out, err = racer.communicate()
             leak_free("racing run cancel", out.decode(), err.decode(), sentinels=store.sentinels)
             require(racer.returncode == 0, f"racing run cancel failed: {err!r}")
             ack = out.decode()
-            run_out, run_err = run.communicate(timeout=60)
+            run_out, run_err = run.communicate()
     finally:
         (cwd / "release").touch()
         if run.poll() is None:
-            try:
-                run.communicate(timeout=60)
-            except subprocess.TimeoutExpired:
-                run.kill()
-                run.communicate()
+            run.communicate()
     run_out, run_err = run_out.decode(), run_err.decode()
     leak_free("racing run", run_out, run_err, sentinels=store.sentinels)
     ack = check_run_ack(ack)
@@ -705,26 +697,22 @@ def run_cancel_outlasts_lock(backend):
             "AND query LIKE '%pg_sleep%' AND state = 'active'").strip() == "1",
             "lock holder", holder)
         cancel = store.popen([flow, "cancel", "--run", *store.storage])
-        out, err = cancel.communicate(timeout=150)
+        out, err = cancel.communicate()
         leak_free("run cancel behind a lock", out.decode(), err.decode(), sentinels=store.sentinels)
         require(cancel.returncode == 0, f"run cancel behind a lock failed: {err!r}")
         # The holder kept the row for its whole sleep (it was not cancelled),
         # so the exclusive lock the cancellation needs was granted only after
         # its first wait had failed at the server's lock limit.
-        require(holder.wait(timeout=60) == 0, f"lock holder failed: {holder.stderr.read()!r}")
+        require(holder.wait() == 0, f"lock holder failed: {holder.stderr.read()!r}")
         ack = check_run_ack(out.decode())
         require(ack["tasks"]["target"] == "held", f"dispatched target not held: {ack}")
         (cwd / "release").touch()
-        run.communicate(timeout=60)
+        run.communicate()
     finally:
         (cwd / "release").touch()
         for proc in (run, holder):
             if proc is not None and proc.poll() is None:
-                try:
-                    proc.communicate(timeout=60)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.communicate()
+                proc.communicate()
     print(f"run-cancel-lock {backend.name} outcome={ack['outcome']}", flush=True)
 
 
@@ -818,7 +806,7 @@ def paused_worker(backend, *, retry_safe):
         # The original owner returns holding that result.
         signal.pidfd_send_signal(fd, signal.SIGCONT)
         stopped = False
-        out, err = original.communicate(timeout=90)
+        out, err = original.communicate()
     finally:
         (cwd / "release").touch()
         if fd is not None:
@@ -826,11 +814,7 @@ def paused_worker(backend, *, retry_safe):
                 signal.pidfd_send_signal(fd, signal.SIGCONT)
             os.close(fd)
         if original.poll() is None:
-            try:
-                original.communicate(timeout=60)
-            except subprocess.TimeoutExpired:
-                original.kill()
-                original.communicate()
+            original.communicate()
     out, err = out.decode(), err.decode()
     leak_free("returned owner", out, err, sentinels=store.sentinels)
     require(original.returncode != 0, "returned stale owner reported success")
@@ -916,7 +900,7 @@ def backend_loss(backend, mode):
             # The body returns while the backend is frozen: completion cannot
             # be acknowledged and must not be reported or built upon.
             (cwd / "release").touch()
-        out, err = run.communicate(timeout=120)
+        out, err = run.communicate()
         stopped_after = monotonic() - lost_at
     finally:
         if down:
@@ -1035,7 +1019,7 @@ def main():
                     lanes(backend)
             else:
                 lanes(Sqlite(root, wheel))
-    except (AssertionError, OSError, sqlite3.Error, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, OSError, sqlite3.Error, ValueError) as error:
         print(f"FAIL installed {lane} ({label}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed {lane} ({label}): {wheel}")

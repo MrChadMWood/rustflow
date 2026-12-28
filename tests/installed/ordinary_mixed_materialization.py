@@ -431,7 +431,6 @@ def check_journey(root, flow, python, env, pg=None):
                 cwd=cwd,
                 env=settings or pg.flow_env(db),
                 code=code,
-                timeout=20,
             )
         return command(label, argv, cwd, settings or env, code=code)
 
@@ -472,7 +471,6 @@ def check_journey(root, flow, python, env, pg=None):
             input=json.dumps(plan),
             text=True,
             capture_output=True,
-            timeout=20,
             check=False,
         )
         require(

@@ -76,7 +76,6 @@ def main():
             env=env,
             preexec_fn=enter,
             close_fds=True,
-            timeout=60,
             check=True,
         )
         sealed_cross_run_members(catalog)

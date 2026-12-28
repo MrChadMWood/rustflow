@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 MINIO_IMAGE = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
 _VERSION_BLOCK = re.compile(rb"<Version>(.*?)</Version>", re.S)
@@ -66,19 +66,19 @@ class Minio:
                  *(["--name", self.name] if self.name else []), "-p",
                  f"127.0.0.1:{self.host_port or ''}:9000",
                  "--env-file", str(env_file), self.image, "server", "/data"],
-                check=True, capture_output=True, text=True, timeout=60,
+                check=True, capture_output=True, text=True,
             ).stdout.strip()
         finally:
             env_file.unlink()
         port = subprocess.run(
             [*self.docker, "port", self.cid, "9000/tcp"],
-            check=True, capture_output=True, text=True, timeout=15,
+            check=True, capture_output=True, text=True,
         ).stdout.split()[0]
         self.endpoint = f"http://{port}"
         self._await_ready("MinIO did not become ready")
         version = subprocess.run(
             [*self.docker, "inspect", "--format", "{{.Image}}", self.cid],
-            check=True, capture_output=True, text=True, timeout=15,
+            check=True, capture_output=True, text=True,
         ).stdout.strip()
         print(f"MinIO fixture: image={self.image} id={version} endpoint={self.endpoint}", flush=True)
         return self
@@ -89,12 +89,12 @@ class Minio:
 
     def stop(self):
         subprocess.run([*self.docker, "stop", "-t", "1", self.cid], check=True,
-                       capture_output=True, timeout=60)
+                       capture_output=True)
 
     def start(self):
         subprocess.run([*self.docker, "start", self.cid], check=True, capture_output=True)
         port = subprocess.run([*self.docker, "port", self.cid, "9000/tcp"], check=True,
-                              capture_output=True, text=True, timeout=15).stdout.split()[0]
+                              capture_output=True, text=True).stdout.split()[0]
         self.endpoint = f"http://{port}"
         self._await_ready("MinIO did not restart")
 
@@ -106,12 +106,15 @@ class Minio:
         503 ``XMinioServerNotInitialized``. A signed bucket listing that
         succeeds shows the layer is serving.
         """
-        until = monotonic() + 60
         while not (
             self.request("GET", "/minio/health/ready", sign=False, check=False)[0] == 200
             and self.request("GET", "/", check=False)[0] == 200
         ):
-            require(monotonic() < until, message)
+            state = subprocess.run(
+                [*self.docker, "inspect", "--format", "{{.State.Running}}", self.cid],
+                capture_output=True, text=True,
+            ).stdout.strip()
+            require(state == "true", f"{message}: the container is not running")
             sleep(0.2)
 
     def request(self, method, path, data=None, *, sign=True, check=True, endpoint=None):
@@ -119,7 +122,7 @@ class Minio:
         with tempfile.TemporaryDirectory(dir=self.root) as scratch:
             body = Path(scratch) / "body"
             config = f'user = "{self.user}:{self.password}"\n' if sign else ""
-            args = ["curl", "-q", "--silent", "--noproxy", "*", "--max-time", "30", "--http1.1",
+            args = ["curl", "-q", "--silent", "--noproxy", "*", "--http1.1",
                     "--include", "--config", "-", "--request", method]
             if sign:
                 args += ["--aws-sigv4", "aws:amz:us-east-1:s3"]
@@ -130,7 +133,7 @@ class Minio:
                 args += ["--data-binary", f"@{body}", "-H", "Content-Type: application/octet-stream"]
             result = subprocess.run(
                 [*args, f"{endpoint or self.endpoint}{path}"], input=config.encode(),
-                capture_output=True, timeout=60, check=False,
+                capture_output=True, check=False,
             )
         if result.returncode != 0:
             if check:

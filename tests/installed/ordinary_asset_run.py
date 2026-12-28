@@ -31,7 +31,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -456,7 +455,6 @@ def main():
                 check_story(Sqlite(work, install(root, wheel, env), env))
     except (
         AssertionError, KeyError, OSError, ValueError, sqlite3.Error,
-        subprocess.TimeoutExpired,
     ) as error:
         print(f"FAIL installed ordinary asset run ({label}): {error}", file=sys.stderr)
         return 1

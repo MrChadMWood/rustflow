@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -436,7 +435,6 @@ def main():
         AssertionError,
         OSError,
         ImportError,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as error:
         print(f"FAIL installed ordinary hold ({backend}): {error}", file=sys.stderr)

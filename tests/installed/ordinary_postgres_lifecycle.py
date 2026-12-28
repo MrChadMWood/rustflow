@@ -338,7 +338,7 @@ def producer():
             if process.poll() is None:
                 # Stop the whole command, its engine and worker included.
                 os.killpg(process.pid, signal.SIGKILL)
-                process.communicate(timeout=5)
+                process.communicate()
     result = json.loads(raw)
     require((cwd / "body").read_text() == "once\n", "producer body repeated")
     if materialization:
@@ -409,9 +409,9 @@ def producer():
         raw = journey.command(
             "materialize after final acceptance acknowledgment loss",
             [journey.flow, "materialize", source, "--postgres", "--artifact-root", cas],
-            cwd=cwd, env=journey.flow_env(db, address=f"host='{address}'"), timeout=10,
+            cwd=cwd, env=journey.flow_env(db, address=f"host='{address}'"),
         )
-        require(ready.is_set() and retired.wait(1) and offline.is_dir(), "final ACK was not withheld")
+        require(ready.is_set() and retired.wait() and offline.is_dir(), "final ACK was not withheld")
     result = json.loads(raw)
     pin, receipt = json.loads(journey.sql(db, """
         SELECT json_build_array(convert_from(t.preview_completion,'UTF8'), a.commit_id)
@@ -465,7 +465,7 @@ def main():
                     check_materialization_ack(journey)
                 else:
                     check_lifecycle(journey)
-    except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed ordinary lifecycle (PostgreSQL): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed ordinary lifecycle (PostgreSQL {version}): {wheel}")

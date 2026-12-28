@@ -145,7 +145,7 @@ def bodies_in(directory):
 
 def command(label, args, cwd, env, *, code=0, error=None):
     result = subprocess.run(
-        args, cwd=cwd, env=env, capture_output=True, timeout=120, check=False
+        args, cwd=cwd, env=env, capture_output=True, check=False
     )
     stdout = result.stdout.decode("utf-8", errors="replace")
     stderr = result.stderr.decode("utf-8", errors="replace")
@@ -501,7 +501,7 @@ def main():
             check_failure(root, flow, env)
             check_unsupported(root, flow, env)
             check_sdk(root, python, env)
-    except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed local preview: {error}", file=sys.stderr)
         return 1
 

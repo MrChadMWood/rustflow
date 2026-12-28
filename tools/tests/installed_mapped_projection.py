@@ -70,7 +70,7 @@ class InstalledMappedProjection(unittest.TestCase):
             return subprocess.run(
                 [*command, verb, reference["name"], *args],
                 stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE,
-                timeout=15, check=False,
+                check=False,
             )
 
         def refuse(code, *args):

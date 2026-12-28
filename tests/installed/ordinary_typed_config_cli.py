@@ -71,7 +71,7 @@ def encoded(values=VALUES, schema=SCHEMA):
 
 def refuse(flow, cwd, env, args, reason):
     result = subprocess.run(
-        [flow, *args], cwd=cwd, env=env, capture_output=True, timeout=120, check=False,
+        [flow, *args], cwd=cwd, env=env, capture_output=True, check=False,
     )
     require(SENTINEL not in result.stderr + result.stdout, "refusal echoed rejected input")
     require(

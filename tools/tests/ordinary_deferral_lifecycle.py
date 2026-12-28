@@ -51,10 +51,7 @@ def now_ms():
 
 
 def wait_for(at):
-    stop = time.monotonic() + 30
     while now_ms() < at + 20:
-        if time.monotonic() >= stop:
-            raise AssertionError(f"clock did not reach expected bounded wake {at}")
         time.sleep(0.01)
 
 

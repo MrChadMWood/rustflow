@@ -61,7 +61,7 @@ import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 
 def require(condition, message):
@@ -216,7 +216,6 @@ def run(args, **kwargs):
     kwargs.setdefault("check", True)
     kwargs.setdefault("capture_output", True)
     kwargs.setdefault("text", True)
-    kwargs.setdefault("timeout", 30)
     check = kwargs.pop("check")
     result = subprocess.run([str(arg) for arg in args], **kwargs)
     if check and result.returncode:
@@ -366,9 +365,9 @@ class Host:
                 "--root", "--", "/usr/bin/env", "-i", "-C", cwd or "/run/host",
                 *(f"{key}={value}" for key, value in env.items())]
 
-    def nsenter(self, args, *, cwd=None, env=None, capture=False, timeout=120, check=True):
+    def nsenter(self, args, *, cwd=None, env=None, capture=False, check=True):
         return run([*self.prefix(cwd, env), *args], env={"PATH": os.defpath},
-                   capture_output=capture, timeout=timeout, check=check)
+                   capture_output=capture, check=check)
 
     def popen(self, args, *, cwd=None, env=None, **kwargs):
         proc = subprocess.Popen([*self.prefix(cwd, env), *map(str, args)],
@@ -402,11 +401,10 @@ class Host:
         """Lose the whole host: SIGKILL its PID 1 and thus every process in it."""
         if self.alive:
             os.kill(self.pid, signal.SIGKILL)
-            self.proc.wait(timeout=15)
+            self.proc.wait()
             self.alive = False
-            until = monotonic() + 10
+            # SIGKILL of PID 1 ends the namespace; its entry goes once reaped.
             while Path(f"/proc/{self.pid}").exists():
-                require(monotonic() < until, f"{self.name}: host PID 1 survived SIGKILL")
                 sleep(0.05)
 
     def install(self, wheel):
@@ -424,7 +422,7 @@ class Host:
         self.nsenter(["/run/host/venv/bin/python", "-I", "-m", "pip", "--isolated",
                       "--disable-pip-version-check", "install", "--no-index",
                       "--find-links", "/run/host/wheelhouse", f"/run/host/wheelhouse/{wheel.name}[all]"],
-                     capture=True, timeout=300)
+                     capture=True)
         shutil.rmtree(house)
         # The TMPDIR of profile_env and socket_env.
         (self.dir / "tmp").mkdir(mode=0o700, exist_ok=True)

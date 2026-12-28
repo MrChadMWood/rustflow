@@ -137,7 +137,7 @@ def loss_journey(pg, *, opted_in, yaml, ready_sweep):
     args = [source, "--postgres", "--workers", "1", *options]
 
     def call(*argv, code=0):
-        return pg.command(str(argv[0]), [pg.flow, *argv], cwd=cwd, env=env, code=code, timeout=55)
+        return pg.command(str(argv[0]), [pg.flow, *argv], cwd=cwd, env=env, code=code)
 
     lost = None
 

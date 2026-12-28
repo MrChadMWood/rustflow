@@ -202,7 +202,7 @@ def cancelled():
         finally:
             if runner.poll() is None:
                 runner.kill()
-                runner.communicate(timeout=5)
+                runner.communicate()
     observed = report(stdout, expected, timed=timed)
     retained = case.history()
     assert set(retained["attempts"]) == {"timely"}

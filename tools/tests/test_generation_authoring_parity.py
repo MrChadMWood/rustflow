@@ -92,7 +92,7 @@ class GenerationAuthoringParity(unittest.TestCase):
             str(self.flow), "init", "--workspace", str(self.workspace),
             "--profile", str(self.profile), "--candidate-profile",
             "--intent", "command:r128:" + "a" * 32, "--json",
-        ], capture_output=True, text=True, timeout=30)
+        ], capture_output=True, text=True)
         self.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
 
     def native_report(self, version, dependent=True):
@@ -101,7 +101,7 @@ class GenerationAuthoringParity(unittest.TestCase):
         result = subprocess.run([
             str(self.flow), "validate-yaml", str(path), "--asset-workflow",
             "--profile", str(self.profile), "--candidate-profile", "--json",
-        ], capture_output=True, text=True, timeout=30)
+        ], capture_output=True, text=True)
         (self.root / f"report-{version}.json").write_text(result.stdout)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = json.loads(result.stdout)["data"]
@@ -119,7 +119,7 @@ class GenerationAuthoringParity(unittest.TestCase):
 
     def compile_source(self):
         argv = source_argv(self, operation="compile") + ["--prepared-project"]
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=40)
+        result = subprocess.run(argv, capture_output=True, text=True)
         (self.root / "compile-result.json").write_text(json.dumps(dict(
             argv=argv, exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr,
         ), indent=2))

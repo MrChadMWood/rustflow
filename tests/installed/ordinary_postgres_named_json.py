@@ -387,7 +387,7 @@ def check_acknowledgment(journey, *, committed):
         raw = journey.command(
             "lose the named producer's acceptance acknowledgment",
             [journey.flow, "run", *case.execution], cwd=case.cwd,
-            env={**case.env, "RUSTFLOW_POSTGRES_DSN": url}, timeout=60,
+            env={**case.env, "RUSTFLOW_POSTGRES_DSN": url},
         )
         assert proxy.dropped == 1, "the acceptance acknowledgment was not lost"
     finally:

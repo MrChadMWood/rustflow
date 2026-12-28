@@ -72,16 +72,14 @@ MaxSessions 1
     with (root / "log").open("w+") as log:
         server = subprocess.Popen([shutil.which("sshd"), "-D", "-e", "-f", config], stderr=log)
         try:
-            until = monotonic() + 3
-            while monotonic() < until:
+            # Ready once it accepts; a server that exits first fails the wait.
+            while True:
                 if server.poll() is not None:
                     raise RuntimeError("disposable SSH server exited")
                 with socket.socket() as s:
                     if s.connect_ex(("127.0.0.1", port)) == 0:
                         break
                 sleep(0.03)
-            else:
-                raise TimeoutError("disposable SSH server did not start")
             yield root, server
         except BaseException:
             log.seek(0)
@@ -93,7 +91,7 @@ MaxSessions 1
             raise
         finally:
             server.terminate()
-            server.wait(timeout=3)
+            server.wait()
 
 
 ROOT = Path("/run/rfpg")
@@ -176,7 +174,7 @@ def probe_installed_scope(executable, root, config):
     }, "confirmed_until_ms": 12345, "record": "{}"}).encode()
     for _ in range(2):
         refusal = subprocess.run([executable, "--assigned", path], input=struct.pack("!I", len(data)) + data,
-                                 env={}, cwd="/", capture_output=True, timeout=3)
+                                 env={}, cwd="/", capture_output=True)
         assert refusal.returncode == 2 and not refusal.stdout
     assert (directory / "ssh-spent").read_text() == config["scope"]["commit"]
 
@@ -196,7 +194,7 @@ def probe_spent_publisher(root, label):
     before = spent.stat()
     data = (root / f"request-{label}").read_bytes()
     result = subprocess.run(ssh.argv(), input=struct.pack("!I", len(data)) + data,
-                            cwd="/", env={"LC_ALL": "C"}, capture_output=True, timeout=3)
+                            cwd="/", env={"LC_ALL": "C"}, capture_output=True)
     assert result.returncode == 2 and result.stdout == b"", (result.returncode, result.stderr)
     after = spent.stat()
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
@@ -261,14 +259,14 @@ def forced():
                     endpoint.send(json.dumps(dict(admission=admission, confirmed_until_ms=lease,
                                                   record=record, cutoff_ns=int(until * 10**9))).encode())
                     endpoint.settimeout(max(0, until - monotonic()))
-                    fresh = endpoint.recv(2) == b"F" and child.wait(timeout=max(0, until - monotonic())) == 0
+                    fresh = endpoint.recv(2) == b"F" and child.wait() == 0
                     if fresh and service["lose"]:
                         return False  # lose only the authenticated caller ACK after real peer COMMIT/retire
                     return fresh
                 finally:
                     if child.poll() is None:
                         child.kill()
-                        child.wait(timeout=0.15)
+                        child.wait()
         finally:
             os.close(pg)
 

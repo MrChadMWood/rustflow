@@ -379,7 +379,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 run(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed maintenance jobs ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed maintenance jobs ({backend}): {wheel}")

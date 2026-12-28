@@ -5,7 +5,6 @@ from contextlib import nullcontext
 import json
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -296,7 +295,7 @@ def main():
                     retry_parent(journey, args.postgres, yaml, recovers=False)
                     retry_parent(journey, args.postgres, yaml, recovers=True)
                     crash_after_hook(journey, args.postgres, yaml)
-    except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed ordinary hooks: {error}", file=sys.stderr)
         return 1
     print(f"PASS installed ordinary hooks ({'PostgreSQL Python' if args.postgres else 'SQLite Python/YAML'}): {wheel}")

@@ -120,7 +120,7 @@ class Case:
 
     def command(self, label, *args, code=0, error=None):
         return self.journey.command(label, [self.journey.flow, *args], cwd=self.project,
-                                    code=code, error=error, timeout=300)
+                                    code=code, error=error)
 
     def sensors(self, *args, code=0, error=None):
         stdout = self.command(f"sensors {' '.join(args)}", "sensors", *args, "--target",
@@ -173,7 +173,7 @@ class Case:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        process.wait(timeout=60)
+        process.wait()
 
     def lines(self, path):
         return path.read_text().split() if path.exists() else []
@@ -264,7 +264,7 @@ def before_dispatch(case):
     require(all(r["state"] == "pending" for r in pending), f"dispatched early: {pending}")
     first, second = (case.background("--role", "automation") for _ in range(2))
     for process in (first, second):
-        require(process.wait(timeout=300) == 0, "an evaluator process failed")
+        require(process.wait() == 0, "an evaluator process failed")
     shown = case.show()["requests"]
     runs = {r["key"]: r["run"] for r in shown if not r["key"].startswith("eval-")}
     require(runs == {"a1": f"{SENSOR}:a1", "a2": f"{SENSOR}:a2"}, f"runs: {shown}")
@@ -344,8 +344,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 run(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
         print(f"FAIL installed sensors ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed sensors ({backend}): {wheel}")

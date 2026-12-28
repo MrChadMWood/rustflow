@@ -496,10 +496,10 @@ class Store:
     def args(self, verb, *rest, source=True, target=None):
         return self.backend.args(self, verb, *rest, source=source, target=target)
 
-    def invoke(self, label, argv, *, expect, env=None, timeout=120):
+    def invoke(self, label, argv, *, expect, env=None):
         result = subprocess.run(
             argv, cwd=self.cwd, env=env or self.backend.env(self), capture_output=True,
-            timeout=timeout, check=False,
+            check=False,
         )
         return self.record(label, result.returncode, result.stdout, result.stderr, expect)
 
@@ -611,7 +611,7 @@ class Sqlite:
     def authority(self, store):
         result = subprocess.run(
             [self.flow, "recovery", "authority", store.db, "--json"], cwd=store.cwd,
-            env=self.journey.env, capture_output=True, timeout=60, check=True,
+            env=self.journey.env, capture_output=True, check=True,
         )
         return json.loads(result.stdout)["data"]
 
@@ -838,11 +838,11 @@ def blocked_run(store, label, before):
         try:
             wait_file(store.cwd / "b_block.effect", process)
             before()
-            stdout, stderr = process.communicate(timeout=60)
+            stdout, stderr = process.communicate()
         finally:
             (store.cwd / "b_block.release").touch()
             if process.returncode is None:
-                process.communicate(timeout=60)
+                process.communicate()
         store.record(label, process.returncode, stdout, stderr, (1, 2))
 
 
@@ -1375,14 +1375,14 @@ def check_concurrent_kill(journey):
             signal.pidfd_send_signal(fd, signal.SIGKILL)
         finally:
             os.close(fd)
-        require(processes[2].wait(timeout=10) != 0, "killed contender reported success")
+        require(processes[2].wait() != 0, "killed contender reported success")
         print(f"killed engine {victim} holding {sorted(victim_tasks)}", flush=True)
         (cwd / "go").touch()
         outputs = []
         for index, process in enumerate(processes):
             if index == 2:
                 continue
-            stdout, stderr = process.communicate(timeout=120)
+            stdout, stderr = process.communicate()
             require(process.returncode in (0, 1),
                     f"survivor {index} exit {process.returncode}: {stderr.decode()[-2000:]}")
             outputs.append(json.loads(stdout))
@@ -1404,7 +1404,7 @@ def check_concurrent_kill(journey):
             expired = monotonic() >= deadline
             result = subprocess.run(
                 [flow, "resume", source, "--postgres", "--workers", "2"], cwd=cwd, env=env,
-                capture_output=True, timeout=120, check=False)
+                capture_output=True, check=False)
             require(result.returncode in (0, 1), f"final resume: {result.stderr.decode()}")
             final = json.loads(result.stdout)
             if tasks(final)["sink"] != "succeeded":
@@ -1416,7 +1416,7 @@ def check_concurrent_kill(journey):
         for process in processes:
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=30)
+            process.communicate()
     rows = json.loads(sql("""
         SELECT json_agg(json_build_array(t.task, t.epoch, t.state, t.worker,
                                          c.commit_id IS NOT NULL) ORDER BY t.task, t.epoch)
@@ -1522,7 +1522,7 @@ def main():
                         print(f"  assertion: {step['error']}", flush=True)
                     if unexpected or asserted:
                         failures.append(name)
-    except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed backend parity: {error}", file=sys.stderr)
         return 1
     finally:

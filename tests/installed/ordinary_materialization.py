@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -71,7 +70,7 @@ def postgres_expected_failure(pg, label, argv, cwd, db):
                     WHERE i.task IN ('a_left', 'z_right', 'producer', 'follower')
                     """,
                 ))
-            except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError):
+            except (AssertionError, OSError, ValueError):
                 pass  # Keep the original assertion and unknown disposition.
             print(f"{label}: no-report evidence {json.dumps(evidence)}", file=sys.stderr)
         raise
@@ -569,7 +568,6 @@ def main():
         KeyError,
         OSError,
         sqlite3.Error,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as exc:
         print(

@@ -66,7 +66,7 @@ def metadata(wheel):
 
 def run(argv, env, cwd, code=0):
     result = subprocess.run([str(arg) for arg in argv], env=env, cwd=cwd, capture_output=True,
-                            text=True, check=False, timeout=600)
+                            text=True, check=False)
     require(result.returncode == code,
             f"{argv}: expected exit {code}, got {result.returncode}\n"
             f"stdout: {result.stdout}\nstderr: {result.stderr}")

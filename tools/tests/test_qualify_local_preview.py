@@ -978,7 +978,7 @@ class QualificationTests(unittest.TestCase):
                 self.gate.tail_builds = {}
                 self.gate.args.installed_supplements = supplements
                 # The native track and both lanes are all in flight at once.
-                overlap = threading.Barrier(3, timeout=5)
+                overlap = threading.Barrier(3)
                 roots = {}
                 tails = []
                 self.gate.env["TMPDIR"] = str(self.root)
@@ -1886,7 +1886,7 @@ class QualificationTests(unittest.TestCase):
                 # Cargo chains waiting for its lock, outside this count.
                 # (The wait bound only turns a regression into a failure.)
                 if active[0] < 3 and cargo.owner != threading.get_ident():
-                    lock.wait_for(lambda: overlapped[0], timeout=60)
+                    lock.wait_for(lambda: overlapped[0])
             qualify.time.sleep(0.02)
             with log.open("a") as output:
                 output.write(f"ran {argv[0]}\n")

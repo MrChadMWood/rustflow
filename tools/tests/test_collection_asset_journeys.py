@@ -201,7 +201,7 @@ with DAG('collection_assets') as workflow:
                 str(self.flow), "asset", "output-impact", command_id, "--output", "result",
                 "--workspace", str(self.workspace), "--profile", str(self.profile),
                 "--candidate-profile", "--json",
-            ], capture_output=True, text=True, timeout=20)
+            ], capture_output=True, text=True)
             self.assertEqual(response.returncode, 0, response.stdout + response.stderr)
             impact = json.loads(response.stdout)["data"]
             self.assertEqual(impact["producer_command_id"], command_id)
@@ -221,7 +221,7 @@ with DAG('collection_assets') as workflow:
                 str(self.flow), "asset", "output-impact", tasks["produce"]["command_id"],
                 "--output", "result", "--workspace", str(self.workspace),
                 "--profile", str(self.profile), "--candidate-profile", "--json",
-            ], capture_output=True, text=True, timeout=20)
+            ], capture_output=True, text=True)
             self.assertEqual(response.returncode, 0, response.stdout + response.stderr)
             self.assertEqual(json.loads(response.stdout)["data"]["consumers"], [])
         self.assertEqual(self.image(), query_before)
@@ -265,7 +265,7 @@ with DAG('collection_assets') as workflow:
         process, observed = self.paused("before-workflow-prepare")
         self.assertEqual(observed["state"], "BEFORE_WORKFLOW_PREPARE")
         before = self.image()
-        stdout, stderr = process.communicate("release\n", timeout=20)
+        stdout, stderr = process.communicate("release\n")
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn("UNSUPPORTED_COLLECTION_ASSET_OUTPUT", stderr)
         self.assertFalse(self.task_marker.exists())
@@ -290,7 +290,7 @@ with DAG('collection_assets') as workflow:
             str(readers["flow"]), "inspect", "--workspace", str(self.workspace),
             "--profile", str(self.profile), "--candidate-profile", "--json",
         ], env={"PATH": "/nonexistent", "HOME": str(self.root)},
-            capture_output=True, text=True, timeout=20)
+            capture_output=True, text=True)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("UNSUPPORTED_STORE_CONTRACT", refused.stdout + refused.stderr)
         self.assertEqual(self.image(), before)

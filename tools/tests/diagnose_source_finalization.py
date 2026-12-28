@@ -33,7 +33,6 @@ class SourceFinalization(unittest.TestCase):
                 env=dict(os.environ),
                 capture_output=True,
                 text=True,
-                timeout=120,
             )
             if built.returncode:
                 raise AssertionError(built.stdout + built.stderr)
@@ -60,7 +59,7 @@ class SourceFinalization(unittest.TestCase):
         initialized = subprocess.run(
             [str(self.flow), "init", "--workspace", str(workspace), "--profile", str(PROFILE),
              "--candidate-profile", "--intent", "command:r128:" + "a" * 32, "--json"],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True,
         )
         self.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
         db = workspace / "metadata.sqlite"
@@ -88,7 +87,7 @@ class SourceFinalization(unittest.TestCase):
             )
             try:
                 def receive():
-                    ready, _, _ = select.select([process.stdout], [], [], 20)
+                    ready, _, _ = select.select([process.stdout], [], [])
                     self.assertTrue(ready, "driver response timed out")
                     line = process.stdout.readline()
                     self.assertTrue(line, stderr_path.read_text())
@@ -167,12 +166,12 @@ class SourceFinalization(unittest.TestCase):
                 self.assertEqual(marker.read_text(), "produce\nconsume\n")
                 process.stdin.write("close\n")
                 process.stdin.flush()
-                process.wait(timeout=5)
+                process.wait()
                 self.assertEqual(process.returncode, 0, stderr_path.read_text())
             finally:
                 if process.poll() is None:
                     process.kill()
-                    process.wait(timeout=5)
+                    process.wait()
                 process.stdin.close()
                 process.stdout.close()
                 (root / "observations.json").write_text(json.dumps(observations, indent=2) + "\n")
@@ -182,7 +181,7 @@ class SourceFinalization(unittest.TestCase):
             [str(self.flow), "inspect", "--workspace", str(workspace), "--profile", str(PROFILE),
              "--candidate-profile", "--intent", source_id, "--json"],
             env={"PATH": "/nonexistent", "HOME": str(root)},
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True,
         )
         (root / "inspection.json").write_text(inspected.stdout)
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)

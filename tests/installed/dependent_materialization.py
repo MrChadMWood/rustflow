@@ -34,7 +34,7 @@ def journey(work, flow, _python, env, pg=None):
                 assert not stdout
                 return
             return json.loads(stdout)
-        result = subprocess.run(argv, cwd=work, env=env, capture_output=True, timeout=30)
+        result = subprocess.run(argv, cwd=work, env=env, capture_output=True)
         assert result.returncode == code, result
         if error is not None:
             assert not result.stdout and error in result.stderr, result

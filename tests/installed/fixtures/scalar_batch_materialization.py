@@ -26,7 +26,6 @@ def rows(sqlite, postgres):
             check=True,
             capture_output=True,
             text=True,
-            timeout=5,
         )
         return [json.loads(row) for row in result.stdout.splitlines()]
     with closing(

@@ -104,7 +104,7 @@ class Host:
     def invoke(self, label, action, case, *, code=0, error=None, extra=()):
         out = self.journey.command(
             f"{self.name}: {label}", self.args(action, case, extra), cwd=case.cwd(self),
-            env=self.env(case.db), code=code, error=error, timeout=180,
+            env=self.env(case.db), code=code, error=error,
         )
         if code == 2:
             require(not out, f"{label}: refusal emitted a report")
@@ -415,7 +415,6 @@ def main():
         image = journey.command(
             "require cached PostgreSQL image",
             [*journey.docker, "image", "inspect", "--format", "{{.Id}}", "--", args.image],
-            timeout=30,
         ).strip()
         with journey.server(image, expected_major=expected_postgres_major()) as version, \
                 Minio(root, docker, image=args.minio_image) as minio:

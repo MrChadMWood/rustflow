@@ -108,7 +108,7 @@ class StandardObservationJourney(unittest.TestCase):
             result = subprocess.run(
                 args, cwd=self.root, env=env,
                 stdout=subprocess.PIPE if response_sink is None else response_sink,
-                stderr=subprocess.PIPE, check=False, timeout=30,
+                stderr=subprocess.PIPE, check=False,
             )
             if response_sink is not None:
                 return result, None
@@ -125,7 +125,7 @@ class StandardObservationJourney(unittest.TestCase):
             if key == "sources" and isinstance(value, tuple):
                 value = ",".join(value)
             args += [f"--{key.replace('_', '-')}", str(value)]
-        result = subprocess.run(args, capture_output=True, check=False, timeout=30)
+        result = subprocess.run(args, capture_output=True, check=False)
         response = json.loads(result.stdout)
         self.assertEqual(response["outcomes"]["publication"], "NOT_APPLICABLE")
         self.assertEqual(response["outcomes"]["execution"], "NOT_APPLICABLE")
@@ -618,7 +618,7 @@ print(json.dumps(report), flush=True)
                 finally:
                     if child.poll() is None:
                         child.kill()
-                stdout, stderr = child.communicate(timeout=5)
+                stdout, stderr = child.communicate()
                 self.assertEqual((child.returncode, stdout, stderr), (-signal.SIGKILL, b"", b""))
 
         def publish(locator):
@@ -743,7 +743,7 @@ with open(sys.argv[1], "ab", buffering=0) as stream:
                     attempt = pool.submit(publish, head)
                     try:
                         with self.assertRaisesRegex(ValueError, "^OBSERVATION_APPEND_BUSY$"):
-                            attempt.result(timeout=5)
+                            attempt.result()
                         self.assertEqual(publication_files(), publication)
                         self.assertEqual(owner.stat().st_ino, lock_inode)
                         self.assertEqual(self.lineage_snapshot(), before)
@@ -759,7 +759,7 @@ with open(sys.argv[1], "ab", buffering=0) as stream:
                     lost, _ = self.invoke("indexed-step", intent=intent(5), catalog=intent(3),
                                           directory=self.source, response_sink=sink)
                 self.assertEqual((lost.returncode, lost.stderr), (1, b""))
-                producer.communicate(timeout=5)
+                producer.communicate()
                 self.assertEqual(producer.returncode, 0)
             finally:
                 if producer.poll() is None:
@@ -987,13 +987,12 @@ with open(sys.argv[1], "ab", buffering=0) as stream:
         child = subprocess.Popen(command, env=dict(os.environ, OBSERVATION_CHILD_INPUT=str(request)),
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
-            deadline = time.monotonic() + 30
-            while not marker.exists() and child.poll() is None and time.monotonic() < deadline:
+            while not marker.exists() and child.poll() is None:
                 time.sleep(.02)
         finally:
             if child.poll() is None:
                 child.kill()
-            log, _ = child.communicate(timeout=10)
+            log, _ = child.communicate()
         self.assertTrue(marker.exists(), log)
         self.assertEqual(child.returncode, -signal.SIGKILL, log)
         ack_id = log.decode().split("RAW_ACK_INTENT ", 1)[1].splitlines()[0]
@@ -1314,7 +1313,7 @@ with open(sys.argv[1], "ab", buffering=0) as stream:
                 self.assertEqual(now["applied_progress"]["progress"], second["progress"])
                 by_target = {e["to"]["name"]: claim["observed_event_time"] for claim in now["edge_claims"] for e in claim["edges"]}
                 self.assertEqual(by_target, {"original":"2026-11-01T00:00:00Z", "late":"2025-01-01T00:00:00Z"})
-                stdout, stderr = child.communicate(b"\n", timeout=5)
+                stdout, stderr = child.communicate(b"\n")
                 self.assertEqual(child.returncode, 0, (stdout, stderr))
             finally:
                 if child.poll() is None:

@@ -16,7 +16,6 @@ import argparse
 import json
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -437,7 +436,7 @@ def main():
                 result = {**check_join(journey, backend), **check_deadlines(journey, backend),
                           **check_combined(journey, backend)}
                 check_assets_refused(journey, backend)
-    except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed object schedule ({label}): {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))

@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -95,7 +94,6 @@ def main():
         KeyError,
         OSError,
         ValueError,
-        subprocess.TimeoutExpired,
     ) as error:
         print(f"FAIL installed ordinary rerun (PostgreSQL): {error}", file=sys.stderr)
         return 1

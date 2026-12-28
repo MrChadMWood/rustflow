@@ -28,7 +28,7 @@ def exercise(root, flow, environment):
     def run(*args, refused=False):
         result = subprocess.run(
             [flow, *map(str, args)], cwd=root, env=environment, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=30, check=False,
+            capture_output=True, text=True, check=False,
         )
         if refused:
             require(result.returncode != 0 and not result.stdout, (args, result.stdout, result.stderr))

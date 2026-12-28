@@ -65,7 +65,7 @@ def journey(flow, work, *, managed_json):
     env.pop("PYTHONPATH", None)
 
     def call(*args, error=None):
-        result = subprocess.run([flow, *args], cwd=work, env=env, capture_output=True, timeout=30)
+        result = subprocess.run([flow, *args], cwd=work, env=env, capture_output=True)
         if error is not None:
             assert result.returncode and not result.stdout and error in result.stderr, result
             return
@@ -233,7 +233,7 @@ def postgres_journey(pg, work, lane):
         if reader:
             env[DSN] = env[DSN].replace("user=postgres", "user=ancestry_reader")
         out = pg.command(str(args[:2]), [pg.flow, *args], cwd=work, env=env,
-                         code=0 if error is None else 2, error=error, timeout=30)
+                         code=0 if error is None else 2, error=error)
         if error is not None:
             assert not out
             return None

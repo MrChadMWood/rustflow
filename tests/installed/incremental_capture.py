@@ -210,7 +210,6 @@ class Capture:
             cwd=self.root,
             env=self.env,
             capture_output=True,
-            timeout=120,
             check=False,
         )
         expected_code = 2 if expected_bytes is None else 0
@@ -575,7 +574,7 @@ def typed_capture_journey(root, flow, env):
         lost = subprocess.run(
             [flow, "capture", "poll", capture.workspace, *first_args],
             cwd=root, env=env, stdout=broken_reply, stderr=subprocess.PIPE,
-            timeout=120, check=False,
+            check=False,
         )
     require(lost.returncode != 0, "broken reply unexpectedly acknowledged")
     checkpoint(1, 4)
@@ -789,7 +788,7 @@ def event_time_journey(root, flow, env, catalog_output=None, inactive_catalog_ou
         lost = subprocess.run(
             [flow, "capture", "poll", capture.workspace, *arguments],
             cwd=root, env=env, stdout=broken_reply, stderr=subprocess.PIPE,
-            timeout=120, check=False,
+            check=False,
         )
     require(lost.returncode != 0, "broken reply unexpectedly acknowledged attested capture")
     cursor = digest(f"{TIMESTAMPED_SOURCE}\0{1}".encode())
@@ -1227,7 +1226,6 @@ def main():
         AssertionError,
         KeyError,
         OSError,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as error:
         print(f"FAIL installed incremental capture (SQLite): {error}", file=sys.stderr)

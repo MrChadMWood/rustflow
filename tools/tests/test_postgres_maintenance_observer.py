@@ -469,7 +469,7 @@ class NativeTlsObservations(NativePeerObservations):
                 stream.write(self.password + "\n")
         except OSError:
             client.kill()
-            client.wait(timeout=5)
+            client.wait()
             raise AssignmentError("fixture TLS client did not receive its startup input") from None
         return client
 
@@ -550,7 +550,7 @@ class ObservationDecisions(unittest.TestCase):
             def verify(name):
                 return subprocess.run(["openssl", "verify", "-CAfile", "ca.pem", "-purpose", "sslserver",
                                        "-verify_hostname", name, "server.pem"], cwd=path,
-                                      capture_output=True, text=True, timeout=5, check=False)
+                                      capture_output=True, text=True, check=False)
             self.assertEqual(verify(SERVER_NAME).returncode, 0)
             wrong = verify(WRONG_SERVER_NAME)
             self.assertNotEqual(wrong.returncode, 0)
@@ -783,7 +783,7 @@ class PostgresMaintenanceObserver(unittest.TestCase):
         def reap(process):
             if process.poll() is None:
                 process.kill()
-            process.wait(timeout=5)
+            process.wait()
 
         self.addCleanup(reap, client)
         limit = deadline()
@@ -822,9 +822,9 @@ class PostgresMaintenanceObserver(unittest.TestCase):
         original_debit = debit.read_bytes()
         fresh = barrier.maintain(PostgresMaintenanceControl(scope, fixture), cutoff_ns=deadline(30))
         self.assertNotEqual(fresh.generation, old.run.generation)
-        self.assertNotEqual(client.wait(timeout=5), 0)
+        self.assertNotEqual(client.wait(), 0)
         if tls:
-            self.assertNotEqual(tls_client.wait(timeout=5), 0)
+            self.assertNotEqual(tls_client.wait(), 0)
         self.assertEqual(debit.read_bytes(), original_debit)
         with self.assertRaisesRegex(AssignmentError, "closed"):
             unused.start_caller(lambda: self.fail("old assignment released"))

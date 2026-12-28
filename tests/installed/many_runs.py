@@ -21,7 +21,6 @@ import argparse
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -90,14 +89,14 @@ class Case:
             self.env = journey.env
             self.backend = ["--db", str(self.dir / "runs.sqlite")]
 
-    def flow(self, label, *argv, code=0, error=None, timeout=120):
+    def flow(self, label, *argv, code=0, error=None):
         return self.journey.command(
             label, [self.journey.flow, *argv, *self.backend],
-            cwd=self.dir, env=self.env, code=code, error=error, timeout=timeout,
+            cwd=self.dir, env=self.env, code=code, error=error,
         )
 
-    def report(self, label, *argv, code=0, timeout=120):
-        report = json.loads(self.flow(label, *argv, code=code, timeout=timeout))
+    def report(self, label, *argv, code=0):
+        report = json.loads(self.flow(label, *argv, code=code))
         require(report.get("route") == "engine" and report.get("version") == 1,
                 f"{label}: not an engine reply: {report}")
         return report
@@ -223,7 +222,7 @@ def check_wide(journey, postgres, count, name="wide_plan"):
     case = Case(journey, name, postgres)
     (case.dir / "dag.py").write_text(wide(count))
     started = time.monotonic()
-    report = case.report(f"run {count} tasks", "run", "dag.py", "--workers", "4", timeout=36000)
+    report = case.report(f"run {count} tasks", "run", "dag.py", "--workers", "4")
     elapsed = time.monotonic() - started
     require(report["state"] == "succeeded" and report["task_count"] == count
             and report["counts"] == {"succeeded": count}, f"wide plan: {report['counts']}")
@@ -237,23 +236,21 @@ def check_limit_boundary(journey):
     """Admit, read and settle a plan at the default limit; refuse one more task."""
     case = Case(journey, "limit_boundary", False)
     (case.dir / "dag.py").write_text(wide(PLAN_LIMIT))
-    submitted = case.report(f"submit {PLAN_LIMIT} tasks", "run", "dag.py", "--slots", "0",
-                            timeout=None)
+    submitted = case.report(f"submit {PLAN_LIMIT} tasks", "run", "dag.py", "--slots", "0")
     run = submitted["run"]
     require(submitted["state"] == "active" and submitted["task_count"] == PLAN_LIMIT
             and submitted["counts"] == {"ready": PLAN_LIMIT} and len(submitted["tasks"]) == PLAN_LIMIT,
             f"a plan at the limit must be admitted with every task ready: {submitted['counts']}")
-    inspected = case.report("inspect the run at the limit", "inspect", "--run-id", run, timeout=None)
+    inspected = case.report("inspect the run at the limit", "inspect", "--run-id", run)
     require(inspected == submitted, "inspect differs from the submission report")
 
-    cancel = json.loads(case.flow("cancel the run at the limit", "cancel", "--run-id", run,
-                                  timeout=None))
+    cancel = json.loads(case.flow("cancel the run at the limit", "cancel", "--run-id", run))
     outcomes = cancel.get("tasks", {})
     require(cancel.get("run") == run and len(outcomes) == PLAN_LIMIT
             and set(outcomes.values()) == {"cancelled_before_dispatch"},
             f"run cancel must cancel every task before dispatch: {cancel.get('run')} "
             f"{len(outcomes)} {set(outcomes.values())}")
-    cancelled = case.report("inspect the cancelled run", "inspect", "--run-id", run, timeout=None)
+    cancelled = case.report("inspect the cancelled run", "inspect", "--run-id", run)
     require(cancelled["state"] == "cancelled" and cancelled["task_count"] == PLAN_LIMIT
             and sum(cancelled["counts"].values()) == PLAN_LIMIT
             and set(cancelled["counts"]) == {"cancelled"},
@@ -266,7 +263,7 @@ def check_limit_boundary(journey):
     (case.dir / "over.py").write_text(wide(PLAN_LIMIT + 1))
     refusal = f"PLAN_TOO_LARGE: the plan has more than {PLAN_LIMIT} tasks"
     stdout = case.flow("refuse one task over the limit", "run", "over.py", "--slots", "0",
-                       code=2, error=refusal, timeout=None)
+                       code=2, error=refusal)
     require(not stdout.strip(), f"a refused plan printed a report: {stdout[:200]}")
     require(case.report("runs list after refusal", "runs", "list") == listing,
             "the refused plan changed the deployment")
@@ -275,7 +272,7 @@ def check_limit_boundary(journey):
     (fresh / "over.py").write_text((case.dir / "over.py").read_text())
     journey.command("refuse one task over the limit in a fresh directory",
                     [journey.flow, "run", "over.py", "--slots", "0", "--db", str(fresh / "runs.sqlite")],
-                    cwd=fresh, env=case.env, code=2, error=refusal, timeout=None)
+                    cwd=fresh, env=case.env, code=2, error=refusal)
     require(sorted(path.name for path in fresh.iterdir()) == ["over.py"],
             f"the refused plan wrote state: {sorted(path.name for path in fresh.iterdir())}")
 
@@ -323,7 +320,7 @@ def main():
                     check_many(journey, args.postgres)
                 else:
                     check_wide(journey, args.postgres, args.tasks)
-    except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed many runs ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed many runs ({backend}): {wheel}")

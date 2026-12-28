@@ -167,17 +167,15 @@ class Case:
         self.plans += 1
         out = self.root / f"plan-{self.plans}.json"
         self.journey.command("project plan", [self.journey.flow, "project", "plan", "--out",
-                                              out, "--json"], cwd=self.project, env=self.env,
-                             timeout=600)
+                                              out, "--json"], cwd=self.project, env=self.env)
         self.journey.command("project apply", [self.journey.flow, "project", "apply", out,
-                                               "--json"], cwd=self.project, env=self.env,
-                             timeout=600)
+                                               "--json"], cwd=self.project, env=self.env)
 
     def flow(self, *args, code=0, error=None, cwd=None):
         stdout = self.journey.command(
             f"rflow {' '.join(str(a) for a in args[:3])}",
             [self.journey.flow, *args, "--profile", self.profile],
-            cwd=cwd or self.empty, env=self.env, code=code, error=error, timeout=600)
+            cwd=cwd or self.empty, env=self.env, code=code, error=error)
         return json.loads(stdout) if code == 0 and stdout.strip() else None
 
     def backfills(self, *args, code=0, error=None, cwd=None):
@@ -384,8 +382,7 @@ def execute(args, name, body):
             journey.install(args.wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 body(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration, TypeError,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration, TypeError) as error:
         print(f"FAIL installed {name} ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed {name} ({backend}): {args.wheel}")

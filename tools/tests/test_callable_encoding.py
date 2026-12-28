@@ -168,7 +168,7 @@ class CallableEncoding(frontend.FrontendIdentity):
                 return {name: hashlib.sha256(repr(sorted(map(repr, connection.execute(
                     'SELECT * FROM "' + name.replace('"', '""') + '"').fetchall()))).encode()).hexdigest() for name in names}
         def ready(expected):
-            self.assertTrue(select.select([process.stdout], [], [], 40)[0], 'missing native pause')
+            self.assertTrue(select.select([process.stdout], [], [])[0], 'missing native pause')
             line = process.stdout.readline()
             self.assertTrue(line)
             self.assertEqual(json.loads(line)['state'], expected)
@@ -182,7 +182,7 @@ class CallableEncoding(frontend.FrontendIdentity):
             self.assertEqual(before, after)
             process.stdin.write('release\n')
             process.stdin.flush()
-            stdout, stderr = process.communicate(timeout=20)
+            stdout, stderr = process.communicate()
             self.assertEqual(process.returncode, 0, stdout + stderr)
             result = json.loads(stdout)
             self.assertEqual(result['errors'], {'encoding-cookie': 'IMPLEMENTATION_BINDING_MISMATCH'})

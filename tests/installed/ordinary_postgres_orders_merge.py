@@ -651,13 +651,13 @@ def interrupt_confirmation(pg, env, command, committed):
         """)
         require(attempt and delivery.poll() is None, "no original authorized attempt to interrupt")
         os.killpg(delivery.pid, signal.SIGKILL)
-        stdout, _ = delivery.communicate(timeout=5)
+        stdout, _ = delivery.communicate()
         require(not stdout, "interrupted command returned a native receipt")
         return attempt
     finally:
         if delivery is not None and delivery.poll() is None:
             os.killpg(delivery.pid, signal.SIGKILL)
-            delivery.communicate(timeout=5)
+            delivery.communicate()
         native("""
             SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid()
               AND query LIKE 'BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE;%'
@@ -767,7 +767,7 @@ def pause_delivery(pg, env, command, destination, *, recover, status, redeliver,
         if delivery is not None and delivery.poll() is None:
             os.killpg(delivery.pid, signal.SIGKILL)
             os.killpg(delivery.pid, signal.SIGCONT)
-            delivery.communicate(timeout=5)
+            delivery.communicate()
 
 
 def main():
@@ -809,7 +809,7 @@ def main():
                         scheduled=options.scheduled or sensor, sensor=sensor, sensor_paged=options.sensor_paged,
                         restart_held=restart_held, paused_held=options.paused_held,
                         once_cases=options.once_cases, sensor_race=options.sensor_race)
-    except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error) as error:
         print(f"FAIL installed ordered PostgreSQL orders merge: {error}", file=sys.stderr)
         return 1
     variant = " with late receipt-trigger refusal" if options.late_receipt_trigger else ""

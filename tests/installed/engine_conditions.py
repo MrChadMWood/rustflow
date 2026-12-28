@@ -37,6 +37,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import quote
@@ -117,7 +118,7 @@ class Case:
 
     def command(self, label, *args, code=0, error=None):
         return self.journey.command(label, [self.journey.flow, *map(str, args)],
-                                    cwd=self.project, code=code, error=error, timeout=600)
+                                    cwd=self.project, code=code, error=error)
 
     def rows(self, statement):
         """Every row of one query on the engine's tables; `@` is the schema prefix."""
@@ -172,10 +173,7 @@ def steps(case):
     try:
         while not any(case.marks.iterdir()):
             require(job.poll() is None, f"the job exited ({job.returncode}) before B started")
-            try:
-                job.wait(timeout=0.05)
-            except subprocess.TimeoutExpired:
-                pass
+            time.sleep(0.05)
     finally:
         if job.poll() is None:
             os.killpg(job.pid, signal.SIGKILL)

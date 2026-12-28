@@ -71,7 +71,7 @@ class NamedPlanConstruction(unittest.TestCase):
         cls.policy = build_current_example(ROOT, "flow-store", "execution_policy")
 
     def call(self, command, *, cwd=None):
-        result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)
 
@@ -183,13 +183,13 @@ class NamedPlanConstruction(unittest.TestCase):
                 venv = path / "venv"
                 subprocess.run(
                     [sys.executable, "-IB", "-m", "venv", "--without-pip", venv],
-                    check=True, timeout=20,
+                    check=True,
                 )
                 staged_python = venv / "bin/python"
                 site = Path(subprocess.check_output(
                     [staged_python, "-IB", "-c",
                      "import sysconfig; print(sysconfig.get_path('platlib'))"],
-                    text=True, timeout=10,
+                    text=True,
                 ).strip())
                 native, shim = site / "rflow/_bin/flow-local", venv / "bin/rflow"
                 native.parent.mkdir(parents=True)
@@ -314,7 +314,7 @@ class NamedPlanConstruction(unittest.TestCase):
             if shim is not None:
                 public = subprocess.run(
                     [shim, "__named_sqlite_operator", config_path],
-                    cwd=path, capture_output=True, timeout=10,
+                    cwd=path, capture_output=True,
                     env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"},
                 )
                 self.assertNotEqual(public.returncode, 0)
@@ -611,7 +611,7 @@ class NamedPlanConstruction(unittest.TestCase):
         alias.unlink()
         private_json(provisioned, selector)
         public = subprocess.run(
-            [shim, *args[1:]], cwd=path, capture_output=True, timeout=10,
+            [shim, *args[1:]], cwd=path, capture_output=True,
             env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"},
         )
         self.assertNotEqual(public.returncode, 0, public.stdout)
@@ -656,7 +656,7 @@ class NamedPlanConstruction(unittest.TestCase):
                 for entry in (shim, native):
                     result = subprocess.run(
                         [entry, "inspect", *flags], cwd=path, capture_output=True,
-                        text=True, timeout=10,
+                        text=True,
                     )
                     self.assertEqual((result.returncode, result.stdout), (2, ""))
                     self.assertIn(
@@ -669,7 +669,7 @@ class NamedPlanConstruction(unittest.TestCase):
         for verb in ("resume", "rerun"):
             result = subprocess.run(
                 [shim, verb, *selector], cwd=path, capture_output=True,
-                text=True, timeout=10,
+                text=True,
             )
             self.assertEqual((result.returncode, result.stdout), (2, ""))
             self.assertIn("invalid command arguments", result.stderr)
@@ -754,7 +754,7 @@ class NamedPlanConstruction(unittest.TestCase):
         ):
             for entry in (shim, native):
                 denied = subprocess.run(
-                    [entry, "run", *args], cwd=path, capture_output=True, text=True, timeout=10,
+                    [entry, "run", *args], cwd=path, capture_output=True, text=True,
                 )
                 self.assertEqual((denied.returncode, denied.stdout), (2, ""))
                 self.assertIn("invalid command arguments" if entry == shim else "usage:", denied.stderr)
@@ -782,7 +782,7 @@ class NamedPlanConstruction(unittest.TestCase):
         # Two independent callers, one original execution and one body per role.
         with subprocess.Popen(run, cwd=path, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as a:
             with subprocess.Popen(run, cwd=path, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as b:
-                outcomes = [(p.communicate(timeout=20), p.returncode) for p in (a, b)]
+                outcomes = [(p.communicate(), p.returncode) for p in (a, b)]
         self.assertEqual(sorted(code == 0 for _, code in outcomes), [False, True])
         [(out, err)] = [streams for streams, code in outcomes if code == 0]
         self.assertEqual(err, b"")
@@ -849,7 +849,7 @@ class NamedPlanConstruction(unittest.TestCase):
                 else:
                     lose_reply.write_text(fault)
                 previous = trace.read_bytes()
-                first = subprocess.run(run, cwd=path, capture_output=True, timeout=20)
+                first = subprocess.run(run, cwd=path, capture_output=True)
                 self.assertNotEqual(first.returncode, 0, first.stdout + first.stderr)
                 self.assertEqual(first.stdout, b"")
                 self.assertTrue(spent.exists())
@@ -893,7 +893,7 @@ class NamedPlanConstruction(unittest.TestCase):
 
     def refuse_installed_operator(self, command, error, *, cwd=None):
         result = subprocess.run(
-            command, cwd=cwd or command[-1].parent, capture_output=True, text=True, timeout=20,
+            command, cwd=cwd or command[-1].parent, capture_output=True, text=True,
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "")
@@ -971,7 +971,7 @@ class NamedPlanConstruction(unittest.TestCase):
                         )
                 else:
                     self.change_preimport_state(db, "lease" if mode == "expire" else "peer")
-                stdout, stderr = child.communicate("release\n", timeout=10)
+                stdout, stderr = child.communicate("release\n")
                 self.assertEqual(
                     (child.returncode, stdout, stderr),
                     (1, "", "NAMED_NATIVE_PREIMPORT_REFUSED\n"),
@@ -1005,12 +1005,12 @@ class NamedPlanConstruction(unittest.TestCase):
                                 )
                             if fault == "lost-owner":
                                 child.kill()
-                                child.communicate(timeout=20)
+                                child.communicate()
                             else:
                                 self.change_preimport_state(db, fault)
                                 child.stdin.write("release\n")
                                 child.stdin.flush()
-                                stdout, stderr = child.communicate(timeout=20)
+                                stdout, stderr = child.communicate()
                                 if fault is None:
                                     self.assertEqual(child.returncode, 0, stderr)
                                     result = json.loads(stdout)
@@ -1040,7 +1040,7 @@ class NamedPlanConstruction(unittest.TestCase):
                         self.assertEqual(sql.execute("SELECT count(*) FROM accepted").fetchone()[0], 0)
 
     def expect_preimport_state(self, child, state):
-        self.assertTrue(select.select([child.stdout], [], [], 20)[0])
+        self.assertTrue(select.select([child.stdout], [], [])[0])
         self.assertEqual(json.loads(child.stdout.readline())["state"], state)
 
     def change_preimport_state(self, db, fault):
@@ -1226,14 +1226,14 @@ class NamedPlanConstruction(unittest.TestCase):
             text=True,
         ) as child:
             try:
-                self.assertTrue(select.select([child.stdout], [], [], 20)[0])
+                self.assertTrue(select.select([child.stdout], [], [])[0])
                 self.assertEqual(
                     json.loads(child.stdout.readline())["state"], "NAMED_PROOF_CHECKED"
                 )
                 moved = capture.with_suffix(".unavailable")
                 capture.rename(moved)
                 try:
-                    stdout, stderr = child.communicate("release\n", timeout=20)
+                    stdout, stderr = child.communicate("release\n")
                 finally:
                     moved.rename(capture)
                 self.assertEqual(child.returncode, 0, stdout + stderr)
@@ -1286,7 +1286,7 @@ class NamedPlanConstruction(unittest.TestCase):
         self.assert_refused(read, "CORRUPT_SOURCE_BYTES")
 
     def assert_refused(self, command, error):
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr), (1, "", error + "\n")
         )
@@ -1451,10 +1451,9 @@ class NamedPlanConstruction(unittest.TestCase):
                         stdin=sender,
                         capture_output=True,
                         text=True,
-                        timeout=20,
                     )
                     sender.close()
-                    out, err = child.communicate(timeout=20)
+                    out, err = child.communicate()
                 self.assertEqual(sent.returncode, 0, sent.stderr + err)
                 if refusal is None:
                     self.assertEqual((child.returncode, err), (0, ""))

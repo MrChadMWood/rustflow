@@ -63,7 +63,7 @@ class Paused:
 
     def resume(self):
         os.killpg(self.process.pid, signal.SIGCONT)
-        stdout, stderr = self.process.communicate(timeout=60)
+        stdout, stderr = self.process.communicate()
         require(self.process.returncode == 0,
                 f"the continued original failed: {self.process.returncode} {stderr!r}")
         return json.loads(stdout)
@@ -72,7 +72,7 @@ class Paused:
         if self.process.poll() is None:
             os.killpg(self.process.pid, signal.SIGKILL)
             os.killpg(self.process.pid, signal.SIGCONT)
-            self.process.communicate(timeout=10)
+            self.process.communicate()
         if self.lock.in_transaction:
             self.lock.execute("ROLLBACK")
         self.lock.close()

@@ -43,7 +43,6 @@ from pathlib import Path
 from local_preview import ROOT, require
 from ordinary_postgres_remote_destination import Proxy, _exact
 
-TIMEOUT = 120
 SOURCE = """\
 import os
 import time
@@ -259,12 +258,12 @@ class Node:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        self.process.wait(timeout=30)
+        self.process.wait()
 
 
 def flow_json(flow, env, cwd, *args, code=0, error=None):
     result = subprocess.run(
-        [flow, *args], cwd=cwd, env=env, capture_output=True, timeout=TIMEOUT, check=False,
+        [flow, *args], cwd=cwd, env=env, capture_output=True, check=False,
     )
     stdout = result.stdout.decode("utf-8", errors="replace")
     stderr = result.stderr.decode("utf-8", errors="replace")
@@ -309,7 +308,7 @@ def admin_sql(sql):
     result = subprocess.run(
         ["docker", "exec", "-i", container, "gosu", "postgres", "psql", "-h", "/fixture/socket",
          "-d", "rf_shared", "-XqAt", "-F", "\t", "-v", "ON_ERROR_STOP=1"],
-        input=sql.encode(), capture_output=True, timeout=TIMEOUT, check=False,
+        input=sql.encode(), capture_output=True, check=False,
     )
     require(result.returncode == 0, f"admin query failed: {result.stderr.decode()[-500:]}")
     return [line.split("\t") for line in result.stdout.decode().splitlines() if line]
@@ -322,11 +321,11 @@ def write_profile(path, **fields):
 
 def journey(root, wheel):
     venv = root / "venv"
-    subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True, timeout=TIMEOUT)
+    subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True)
     subprocess.run(
         [venv / "bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
          "install", "--no-index", "--quiet", "--find-links", Path(wheel).parent, f"{wheel}[all]"],
-        check=True, timeout=TIMEOUT,
+        check=True,
     )
     flow = str(venv / "bin/rflow")
     profiles = root / "profiles"

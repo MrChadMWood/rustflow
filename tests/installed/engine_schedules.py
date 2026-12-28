@@ -195,7 +195,7 @@ class Case:
 
     def command(self, label, *args, code=0, error=None):
         return self.journey.command(label, [self.journey.flow, *args], cwd=self.project,
-                                    code=code, error=error, timeout=300)
+                                    code=code, error=error)
 
     def schedules(self, *args, code=0, error=None):
         stdout = self.command(f"schedules {' '.join(args)}", "schedules", *args, "--target",
@@ -207,7 +207,7 @@ class Case:
         evaluates and dispatches due schedules and runs their ticks."""
         result = subprocess.run(
             [self.journey.flow, "run", "--target", "shared"], cwd=self.project,
-            env=self.journey.env, capture_output=True, timeout=300, check=False)
+            env=self.journey.env, capture_output=True, check=False)
         stderr = result.stderr.decode("utf-8", errors="replace")
         require(result.returncode == 0, f"{label}: exit {result.returncode}\n{stderr}")
 
@@ -406,8 +406,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 run(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
         print(f"FAIL installed engine schedules ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed engine schedules ({backend}): {wheel}")

@@ -89,7 +89,7 @@ def kill_at_seal(gdb, python, engine, symbols, directory, env, *, cut):
     # cannot accidentally mask or signal the wrong process.
     frame = directory / "resume.frame"
     args = json.loads(subprocess.check_output(
-        [python, "-I", "-B", "-c", REQUEST], cwd=directory, env=env, timeout=15,
+        [python, "-I", "-B", "-c", REQUEST], cwd=directory, env=env,
     ))
     # The separate debug objfile GDB loaded for the engine (by build ID).
     script = """python

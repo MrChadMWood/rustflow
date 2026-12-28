@@ -77,7 +77,7 @@ class S3ProviderIPCTests(unittest.TestCase):
                 try:
                     yield caller, deadline
                 finally:
-                    result.result(timeout=3)
+                    result.result()
                     self.assertEqual(server.fileno(), -1)
 
     def put(self, *, digest=None):
@@ -267,7 +267,6 @@ class S3ProviderIPCTests(unittest.TestCase):
         with server, caller:
             # Queue a valid read without the client-side auth gate, so the
             # server itself must refuse the real kernel peer even with data.
-            caller.settimeout(2)
             packet = ipc._REQUEST.pack(
                 b"RFG1", bytes.fromhex(reference().blob_digest[7:]), len(DATA)
             )

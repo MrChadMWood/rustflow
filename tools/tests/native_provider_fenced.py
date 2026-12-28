@@ -14,7 +14,7 @@ from tools.tests.native_provider_read_subprocess import ATTEMPT_FENCED_CASES, FE
 def peer_auth(journey, namespace, ssh):
     """Map kernel identities, never a password, in the disposable cluster."""
     mapping = subprocess.check_output([*namespace, "cat", "/proc/self/uid_map"],
-                                      text=True, timeout=5)
+                                      text=True)
     def outside(uid):
         return next(host + uid - inner for inner, host, count in
                     (map(int, line.split()) for line in mapping.splitlines())
@@ -39,7 +39,7 @@ def peer_auth(journey, namespace, ssh):
         printf 'local all all peer map=rf_peer\n' > "$PGDATA/pg_hba.conf"
         gosu postgres pg_ctl -D "$PGDATA" reload
         ''', "roles", str(owner), str(caller), str(publisher),
-    ], timeout=5)
+    ])
 
 
 def main(binary, workspace, mode="fenced"):
@@ -88,7 +88,7 @@ def main(binary, workspace, mode="fenced"):
                 journey.command("cap disposable PostgreSQL", [
                     *journey.docker, "update", "--cpus=1", "--memory=320m",
                     "--memory-swap=320m", journey.name,
-                ], timeout=5)
+                ])
                 peer_auth(journey, namespace, ssh)
             if tls:
                 from tools.tests.publication_tls_fixture import configure
@@ -112,7 +112,7 @@ def main(binary, workspace, mode="fenced"):
                     ]
                     env = {**os.environ, **https_env, **({"RF_M201_SSH_SOCKET": str(journey.socket)} if ssh else {}),
                            **({"RF_M201_TLS_DIRECTORY": str(tls_directory)} if tls else {})}
-                    subprocess.run(command, cwd=root, pass_fds=(fd,), check=True, timeout=55, env=env)
+                    subprocess.run(command, cwd=root, pass_fds=(fd,), check=True, env=env)
             finally:
                 os.close(fd)
 

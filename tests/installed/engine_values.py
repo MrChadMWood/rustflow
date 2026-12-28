@@ -22,7 +22,6 @@ S3-compatible MinIO bucket, or both:
 import argparse
 import json
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -265,7 +264,7 @@ def main():
                 else:
                     for stores in combinations:
                         check_combination(journey, backend, stores, minio, False)
-    except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed engine values ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed engine values ({backend}): {wheel}")

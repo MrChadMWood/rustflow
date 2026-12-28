@@ -36,7 +36,7 @@ class FrontierAllocation(generations.GenerationWorkers):
         executable = Path(os.environ['COLLECTION_PREPARED_BINARIES']) / 'examples/m7_frontier_read'
         command = [str(executable), str(self.workspace), str(self.profile),
                    expected['workflow_id'], expected['command_id']]
-        cold = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        cold = subprocess.run(command, capture_output=True, text=True)
         (self.root / 'frontier-cold.json').write_text(json.dumps({
             'command': command, 'returncode': cold.returncode,
             'stdout': cold.stdout, 'stderr': cold.stderr, 'expected': expected}, indent=2) + '\n')

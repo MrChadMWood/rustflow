@@ -42,7 +42,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import nullcontext
@@ -154,7 +153,7 @@ class Case:
 
     def flow(self, label, *args, code=0, error=None, cwd=None):
         return self.journey.command(label, [self.journey.flow, *args], cwd=cwd or self.project,
-                                    env=self.env, code=code, error=error, timeout=600)
+                                    env=self.env, code=code, error=error)
 
     def plan(self, name, *extra, code=0):
         out = self.root / f"{name}.json"
@@ -176,14 +175,14 @@ class Case:
     def deploy(self, label, *args, code=0, error=None, cwd=None):
         stdout = self.journey.command(
             label, [self.journey.flow, *args, "--profile", self.profile],
-            cwd=cwd or self.empty, env=self.env, code=code, error=error, timeout=600)
+            cwd=cwd or self.empty, env=self.env, code=code, error=error)
         return json.loads(stdout) if code == 0 and stdout.strip() else None
 
     def worker(self, *extra, code=0, error=None):
         stdout = self.journey.command(
             "worker", [self.journey.flow, "worker", "--profile", self.profile, "--idle-exit", "1",
                        *extra],
-            cwd=self.empty, env=self.env, timeout=600, code=code, error=error)
+            cwd=self.empty, env=self.env, code=code, error=error)
         if code:
             return None
         events = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
@@ -422,7 +421,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 run(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed project apply ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed project apply ({backend}): {wheel}")

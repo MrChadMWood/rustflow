@@ -50,7 +50,6 @@ def copy_postgres(journey, source, target):
             source,
             target,
         ],
-        timeout=30,
     )
 
 
@@ -628,7 +627,6 @@ def reload_in_place(journey, name):
             "--exit-on-error --single-transaction -d \"$1\" \"$dump\"",
             "sh", name,
         ],
-        timeout=30,
     )
 
 
@@ -793,7 +791,6 @@ def main():
         KeyError,
         OSError,
         sqlite3.Error,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as error:
         print(f"FAIL installed ordinary recovery ({backend}): {error}", file=sys.stderr)
