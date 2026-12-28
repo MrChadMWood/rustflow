@@ -40,7 +40,7 @@ REQUEST_BUILDERS = {
 # (module, enclosing function) -> (route-naming raises, removing stage).
 ALLOWED = {
     ("_local_cli.py", "_configured_execution"): (1, "stage 3: typed configuration on every route"),
-    ("_local_cli.py", "main"): (6, "stage 7: landing and civil publication options"),
+    ("_local_cli.py", "_main"): (6, "stage 7: landing and civil publication options"),
     ("_local_worker.py", "_request_message"): (4, "stage 6: worker materialization protocol"),
     ("local.py", "_task_options"): (1, "stage 5: once scopes"),
     ("local.py", "_plan"): (1, "stage 5: loss_policy authoring"),
