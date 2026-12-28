@@ -28,6 +28,18 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    holds the members after it back; ``rflow backfills repair`` reruns only
    that member as a linked rerun of its failed run; the members behind it
    then run and the campaign completes.
+4. (PT-09: the S10 and S12 campaign clauses, R32-M4-01 section 6.3)
+   partition campaigns: ``rflow backfills create stores --partitions all``
+   over a dynamic domain pins its revision; while its first member's body
+   is held, ``rflow partitions retire`` and ``add`` retire ``bolt``,
+   discover ``dana`` and reintroduce ``bolt``: the campaign still runs
+   acme, bolt and cole, each body seeing only its own key, and never dana.
+   ``rflow backfills create days --partitions FIRST..LAST --chunk 2`` runs
+   five days as three members selecting two, two and one days;
+   ``--reprocess missing`` then runs nothing (every day current); after
+   ``loads`` alone reruns one day (``rflow run --partition --asset``),
+   ``--reprocess stale --asset sales:report`` runs only that day and only
+   ``report``. ``rflow backfills show`` reports coverage by slice.
 """
 
 import argparse
@@ -100,6 +112,60 @@ def load():
     if run_context().key == "bad" and not FIXED.exists():
         raise ValueError("the bad day is broken")
     return 1
+"""
+# A dynamic domain; the body of acme waits, the first time only, until
+# the journey has changed the membership.
+STORES = """\
+import time
+from pathlib import Path
+
+from rflow.local import asset, dynamic, partition_keys, task
+
+HELD = Path({held!r})
+RELEASE = Path({release!r})
+SEEN = Path({seen!r})
+stores = asset("geo:stores", partitions=dynamic("stores"))
+
+
+@task(assets=["geo:stores"], record_assets=True)
+def per_store():
+    keys = partition_keys(stores)
+    with SEEN.open("a", encoding="utf-8") as seen:
+        seen.write(",".join(keys) + "\\n")
+    if "acme" in keys and not HELD.exists():
+        HELD.write_text("held")
+        while not RELEASE.exists():
+            time.sleep(0.05)
+    return {{key: key.upper() for key in keys}}
+"""
+# Two daily assets: ``report`` reads ``orders`` of the same day.
+DAYS = """\
+from pathlib import Path
+
+from rflow.local import asset, daily, partition_keys, task
+
+SEEN = Path({seen!r})
+orders = asset("sales:orders", partitions=daily(), start="2026-11-01")
+report = asset("sales:report", partitions=daily(), start="2026-11-01")
+
+
+def saw(task, keys):
+    with SEEN.open("a", encoding="utf-8") as seen:
+        seen.write(task + ":" + ",".join(keys) + "\\n")
+
+
+@task(assets=["sales:orders"], record_assets=True)
+def loads():
+    keys = partition_keys(orders)
+    saw("loads", keys)
+    return {{key: 1 for key in keys}}
+
+
+@task(assets=["sales:report"], record_assets=True)
+def build(rows=orders.data()):
+    keys = partition_keys(report)
+    saw("build", keys)
+    return {{key: len(rows) for key in keys}}
 """
 DAY = "2026-12-01"
 DAY_S = calendar.timegm((2026, 12, 1, 0, 0, 0))
@@ -339,12 +405,103 @@ def repaired(case):
           "campaign completed")
 
 
+def lines(path):
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def partitioned(case):
+    # 4. Partition campaigns: a pinned dynamic revision, chunks, status.
+    held, release = case.root / "held", case.root / "release"
+    stores_seen, days_seen = case.root / "stores.seen", case.root / "days.seen"
+    case.flow_file("stores", STORES.format(held=str(held), release=str(release),
+                                           seen=str(stores_seen)))
+    case.flow_file("days", DAYS.format(seen=str(days_seen)))
+    case.apply()
+
+    def project(*args, code=0, error=None):
+        return case.journey.command(
+            f"rflow {' '.join(str(a) for a in args[:2])}",
+            [case.journey.flow, *args, "--target", "shared"],
+            cwd=case.project, env=case.env, code=code, error=error)
+
+    project("partitions", "add", "stores", "acme", "bolt", "cole")
+    created = case.backfills("create", "stores", "--partitions", "all", "--max-active", "1",
+                             "--name", "stores-all")["backfill"]
+    pinned_revision = created["values"]["membership.revisions"]["stores"]
+    worker = Worker(case, "stores", "--idle-exit", "15")
+    case.wait("the held body", held.exists, worker)
+    project("partitions", "retire", "stores", "bolt", "--reason", "closed for the journey")
+    project("partitions", "add", "stores", "dana")
+    project("partitions", "add", "stores", "bolt")
+    release.touch()
+    worker.exited()
+    shown = case.show("stores-all")
+    require(shown["backfill"]["state"] == "completed", f"stores-all: {shown['backfill']}")
+    require([r["key"] for r in shown["requests"]] == ["acme", "bolt", "cole"],
+            f"members: {shown['requests']}")
+    for request in shown["requests"]:
+        context = request["context"]
+        require(context["partitions"] == {"stores": {"keys": [request["key"]]}}
+                and context["partition_revisions"]["stores"] == pinned_revision
+                and request["outcome"] == "succeeded", f"member: {request}")
+    require(sorted(lines(stores_seen)) == ["acme", "bolt", "cole"],
+            f"bodies saw: {lines(stores_seen)}")
+    slices = shown["slices"]
+    require(slices["domain"] == "stores" and slices["revision"] == pinned_revision
+            and slices["succeeded"] == 3 and slices["materialized"] == 3, f"slices: {slices}")
+    later = case.backfills("create", "stores", "--partitions", "all", "--name", "stores-now")
+    require(later["backfill"]["values"]["membership.revisions"]["stores"] > pinned_revision,
+            f"a later campaign: {later}")
+    case.backfills("cancel", "stores-now", "--reason", "only its revision is checked")
+
+    days = [f"2026-11-0{n}" for n in range(1, 6)]
+    span = f"{days[0]}..{days[-1]}"
+    case.backfills("create", "days", "--partitions", span, "--chunk", "2", "--name", "chunked")
+    Worker(case, "chunked", "--idle-exit", "15").exited()
+    shown = case.show("chunked")
+    require(shown["backfill"]["state"] == "completed", f"chunked: {shown['backfill']}")
+    selections = [(r["key"], next(iter(r["context"]["partitions"].values())))
+                  for r in shown["requests"]]
+    require(selections == [(days[0], {"range": days[0:2]}), (days[2], {"range": days[2:4]}),
+                           (days[4], {"keys": [days[4]]})], f"chunks: {selections}")
+    slices = shown["slices"]
+    require((slices["chunk"], slices["requested"], slices["succeeded"], slices["materialized"])
+            == (2, 5, 5, 5), f"slices: {slices}")
+    require(sorted(lines(days_seen)) == sorted(
+        [f"{task}:{','.join(days[i:i + 2])}" for task in ("build", "loads") for i in (0, 2)]
+        + [f"build:{days[4]}", f"loads:{days[4]}"]), f"bodies saw: {lines(days_seen)}")
+    case.backfills("create", "days", "--partitions", span, "--name", "again")
+    Worker(case, "again", "--idle-exit", "15").exited()
+    shown = case.show("again")
+    require(shown["backfill"]["state"] == "completed" and not shown["requests"]
+            and shown["slices"]["not_run"] == {"current": 5}, f"again: {shown}")
+    project("run", "days", "--run-id", "loads-again", "--partition", days[2],
+            "--asset", "sales:orders")
+    case.backfills("create", "days", "--partitions", span, "--reprocess", "stale",
+                   "--asset", "sales:report", "--chunk", "4", "--name", "stale-report")
+    before = len(lines(days_seen))
+    Worker(case, "stale-report", "--idle-exit", "15").exited()
+    shown = case.show("stale-report")
+    require([r["key"] for r in shown["requests"]] == [days[2]]
+            and shown["requests"][0]["context"]["select"] == {"assets": ["sales:report"]}
+            and shown["slices"]["not_run"] == {"current": 4}
+            and shown["slices"]["succeeded"] == 1, f"stale-report: {shown}")
+    require(lines(days_seen)[before:] == [f"build:{days[2]}"],
+            f"the stale member ran: {lines(days_seen)[before:]}")
+    case.backfills("create", "days", "--partitions", span, "--reprocess", "failed",
+                   code=2, error="BACKFILL_INVALID")
+    print("partitioned: a campaign kept its pinned dynamic revision through retire, discovery "
+          "and reintroduction; five days ran as three chunks; missing ran nothing and stale "
+          "only the rerun day's report, with coverage by slice")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres, "backfill")
     try:
         pinned(case)
         resumed(case)
         repaired(case)
+        partitioned(case)
     finally:
         case.stop_all()
 

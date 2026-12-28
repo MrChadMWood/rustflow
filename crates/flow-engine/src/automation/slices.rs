@@ -1,0 +1,996 @@
+//! Partition backfills (R32-M4-01 section 6.3, PT-09): a backfill whose
+//! membership is a span of one partition domain, run `chunk` partitions
+//! per member.
+//!
+//! - **Membership kind `partitions`:** `(domain, pinned revisions, range |
+//!   all | keys)`. Creation pins every domain the flow's plan uses at its
+//!   current revision, and the campaign's cut (its creation second, which
+//!   closes a time domain's `all`). The membership is paged lazily from
+//!   those pins (calendar arithmetic, or member rows by ordinal), so it
+//!   stores no row per member and a key retired or reintroduced later does
+//!   not change it (R32-S10). Each member's run carries the pins in its
+//!   context (`partition_revisions`), so the run reads the membership the
+//!   campaign pinned, including an `all` mapping's upstream keys
+//!   (R32-S12).
+//! - **`chunk`:** at most this many partitions per member run, taken in
+//!   domain order from the partitions the reprocess rule runs. A member's
+//!   key is its first partition's key; its run selects its partitions
+//!   (`context.partitions`: a range when they are consecutive windows of a
+//!   time domain, else keys).
+//! - **Reprocess rule, per partition, at admission:** read from the status
+//!   of the flow's partitioned outputs in the domain
+//!   ([`crate::partition::status`], PT-07): `missing` runs a partition one
+//!   of them has no record of, `stale` one some of them is stale at, `all`
+//!   every partition. A partition in progress elsewhere is passed over, as
+//!   is one the rule does not run; each is counted by why in the cursor
+//!   (`kept`).
+//! - **Coverage by slice** ([`slice_coverage`]): the partitions of the
+//!   campaign's requests by state and outcome, and those whose member run
+//!   recorded a value or an accepted empty slice.
+
+use super::admit::{Admitted, Member, Policy, Standing};
+use super::backfill::{Cursor, Definition, Reprocess};
+use crate::partition::status::{self, Span, Status, StatusQuery};
+use crate::partition::{DomainSpec, StoreMembership, document};
+use crate::project::{Value as Setting, refusal};
+use crate::*;
+use flow_core::slices::{
+    self, Domain, Domains, Extent, Pinned as SlicePin, Selection, Selections, SliceState,
+};
+use flow_model::identity::blob_digest;
+use serde_json::{Value as Json, json};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// The default `chunk`.
+pub const DEFAULT_CHUNK: u32 = 1;
+/// The largest `chunk`: partitions one member runs.
+pub const MAX_CHUNK: u32 = 1024;
+/// Partitions one evaluation examines at most.
+pub const SLICE_SCAN: usize = 1024;
+/// The most keys a `keys` membership names.
+pub const MAX_PARTITION_KEYS: usize = 4096;
+/// Partitions read per page (and per status read).
+const PAGE: usize = MAX_DISCOVERY_PAGE as usize;
+/// The longest member key: a key above it is named by its digest.
+const MAX_MEMBER_KEY: usize = 64;
+
+/// A partition campaign, as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Campaign {
+    pub domain: String,
+    pub selection: Selection,
+    /// Every domain of the pinned plan at its revision at creation.
+    pub revisions: BTreeMap<String, i64>,
+    /// The creation second: a time domain's `all` ends at the last window
+    /// closed by it.
+    pub cut_s: i64,
+    pub chunk: u32,
+    /// The partitioned outputs the reprocess rule reads.
+    pub assets: Vec<String>,
+    /// The assets named by `--asset`: each member's run selects them
+    /// (`context.select`); empty, the whole flow runs.
+    pub select: Vec<String>,
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    refusal(super::backfill::BACKFILL_INVALID, message)
+}
+
+fn library(error: slices::Error) -> Error {
+    match error {
+        slices::Error::Diagnostic(why) => refusal(why.code.as_str(), why.message),
+        slices::Error::Membership(why) => StoreError::Corrupt(why).into(),
+    }
+}
+
+fn derived(path: &str, value: Json) -> Setting {
+    Setting {
+        path: path.to_owned(),
+        value,
+        origin: "derived".to_owned(),
+        source: "rflow backfills create".to_owned(),
+    }
+}
+
+/// Check a selection's shape before the store: keys are slice keys, at
+/// most [`MAX_PARTITION_KEYS`].
+pub(crate) fn check_selection(selection: &Selection) -> Result<()> {
+    let bad = match selection {
+        Selection::Keys(keys) => {
+            if keys.is_empty() || keys.len() > MAX_PARTITION_KEYS {
+                return Err(invalid(format!(
+                    "a partition list holds 1 to {MAX_PARTITION_KEYS} keys, not {}",
+                    keys.len()
+                )));
+            }
+            keys.iter().find(|key| !slices::key::valid_slice(key))
+        }
+        Selection::Range { first, last } => [first, last]
+            .into_iter()
+            .find(|key| !slices::key::valid_slice(key)),
+        Selection::All => None,
+    };
+    match bad {
+        Some(key) => Err(invalid(format!("{key:?} is not a partition key"))),
+        None => Ok(()),
+    }
+}
+
+/// The partitioned outputs of `plan` bound to `domain`: assets a task
+/// materializes through a port that is not `reported`, ascending.
+pub(crate) fn outputs(plan: &PlanSpec, domain: &str) -> Vec<String> {
+    let facet = &plan.partitions;
+    let mut out = BTreeSet::new();
+    for (task, assets) in &plan.assets {
+        for asset in assets.outputs.keys() {
+            let bound = facet
+                .assets
+                .get(asset)
+                .is_some_and(|binding| binding.domain == domain);
+            let reported = facet
+                .ports
+                .get(task)
+                .and_then(|ports| ports.outputs.get(asset))
+                .is_some_and(|port| port.reported);
+            if bound && !reported {
+                out.insert(asset.clone());
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// The pinned domains of `revisions`, built from their definitions.
+pub(crate) fn domains_at<T: Tx + ?Sized>(
+    tx: &mut T,
+    revisions: &BTreeMap<String, i64>,
+) -> Result<Domains> {
+    let mut documents = BTreeMap::new();
+    for (domain, revision) in revisions {
+        let stored = tx
+            .load_partition_domain_revision(domain, *revision)?
+            .ok_or_else(|| {
+                StoreError::Corrupt(format!(
+                    "partition domain {domain} has no definition at revision {revision}"
+                ))
+            })?;
+        documents.insert(domain.clone(), stored.document);
+    }
+    document::build(&documents).map_err(|why| StoreError::Corrupt(why.message).into())
+}
+
+/// The extent of `asset` in its domain from `plan` (the default when it
+/// declares none).
+fn extent_of(plan: &PlanSpec, asset: &str, domains: &Domains, domain: &str) -> Result<Extent> {
+    let spec = plan
+        .partitions
+        .assets
+        .get(asset)
+        .map(|binding| binding.extent.clone())
+        .unwrap_or_default();
+    spec.extent(domains, domain).map_err(library)
+}
+
+/// Read in `tx` what a new partition campaign of `revision` (the flow's
+/// current plan) pins, adding it to `values`: the domain (when not named),
+/// each domain's revision, the cut and the outputs the reprocess rule
+/// reads. `select` (`--asset`) narrows those outputs and must name some of
+/// them.
+pub(crate) fn pin<T: Tx>(
+    tx: &mut T,
+    revision: &str,
+    named: Option<&str>,
+    selection: &Selection,
+    select: &[String],
+    values: &mut Vec<Setting>,
+) -> Result<()> {
+    let plan = tx
+        .load_plan(revision)?
+        .and_then(|document| PlanSpec::parse(&document))
+        .ok_or_else(|| StoreError::Corrupt(format!("plan {revision}")))?;
+    let bound: BTreeSet<&str> = plan
+        .partitions
+        .assets
+        .values()
+        .map(|binding| binding.domain.as_str())
+        .collect();
+    let domain = match named {
+        Some(domain) => domain.to_owned(),
+        None => match bound.iter().collect::<Vec<_>>().as_slice() {
+            [domain] => (**domain).to_owned(),
+            [] => return Err(invalid("the flow has no partitioned assets")),
+            several => {
+                return Err(invalid(format!(
+                    "the flow's assets use domains {}; name one as --partitions DOMAIN=...",
+                    several.iter().map(|d| **d).collect::<Vec<_>>().join(", ")
+                )));
+            }
+        },
+    };
+    match plan.partitions.domains.get(&domain) {
+        None => {
+            return Err(invalid(format!(
+                "the flow uses no partition domain {domain}"
+            )));
+        }
+        Some(DomainSpec::Multi { .. }) => {
+            return Err(invalid(format!(
+                "{domain} is a multi domain; a backfill spans one time, static or dynamic \
+                 domain"
+            )));
+        }
+        Some(_) => {}
+    }
+    let mut assets = outputs(&plan, &domain);
+    if !select.is_empty() {
+        if let Some(other) = select.iter().find(|asset| !assets.contains(asset)) {
+            return Err(invalid(format!(
+                "--asset {other} is not a partitioned output of domain {domain} in the flow"
+            )));
+        }
+        assets = select.to_vec();
+    }
+    if assets.is_empty() {
+        return Err(invalid(format!(
+            "the flow materializes no asset of domain {domain}"
+        )));
+    }
+    let mut revisions = BTreeMap::new();
+    for name in plan.partitions.domains.keys() {
+        match tx.load_partition_domain(name)? {
+            Some(row) if row.state == flow_store_api::partitions::DomainState::Active => {
+                revisions.insert(name.clone(), row.revision);
+            }
+            Some(_) => {
+                return Err(invalid(format!("partition domain {name} is retired")));
+            }
+            None => {
+                return Err(invalid(format!(
+                    "partition domain {name} is not registered; apply the project"
+                )));
+            }
+        }
+    }
+    let (_, now_ms) = tx.load_deployment()?;
+    let cut_s = now_ms.div_euclid(1000);
+    // The span must page at the pins: its keys are keys of the domain and
+    // a time domain's `all` has a start.
+    let domains = domains_at(tx, &revisions)?;
+    Selections::new()
+        .with(&domain, selection.clone())
+        .validate(&domains)
+        .map_err(library)?;
+    let extent = extent_of(&plan, &assets[0], &domains, &domain)?;
+    {
+        let membership = StoreMembership::new(&mut *tx, &revisions);
+        let none = Selections::new();
+        let pinned = SlicePin {
+            cut_s,
+            membership: &membership,
+            selections: &none,
+        };
+        let paged = slices::page(&domains, &domain, selection, &extent, &pinned, None, 1);
+        if let Some(error) = membership.finish() {
+            return Err(error.into());
+        }
+        paged.map_err(library)?;
+    }
+    if named.is_none() {
+        values.push(derived("membership.domain", json!(domain)));
+    }
+    values.push(derived("membership.revisions", json!(revisions)));
+    values.push(derived("membership.cut", json!(cut_s)));
+    values.push(derived("membership.assets", json!(assets)));
+    Ok(())
+}
+
+/// Read a stored partition membership.
+pub(crate) fn campaign(
+    get: &dyn Fn(&str) -> Option<Json>,
+) -> std::result::Result<Campaign, String> {
+    let domain = get("membership.domain")
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .ok_or("membership.domain is missing")?;
+    let selection = get("membership.selection").ok_or("membership.selection is missing")?;
+    let selection = Selections::parse(&json!({ domain.clone(): selection }))
+        .ok()
+        .and_then(|parsed| parsed.get(&domain).cloned())
+        .ok_or("membership.selection is not a selection")?;
+    let revisions: BTreeMap<String, i64> = get("membership.revisions")
+        .and_then(|v| serde_json::from_value(v).ok())
+        .ok_or("membership.revisions is not a map of revisions")?;
+    let assets: Vec<String> = get("membership.assets")
+        .and_then(|v| serde_json::from_value(v).ok())
+        .filter(|assets: &Vec<String>| !assets.is_empty())
+        .ok_or("membership.assets is not a list of assets")?;
+    let chunk = get("chunk")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| (1..=MAX_CHUNK).contains(n))
+        .ok_or("chunk is out of range")?;
+    let select: Vec<String> = match get("membership.select") {
+        None => Vec::new(),
+        Some(v) => serde_json::from_value(v).map_err(|_| "membership.select is not a list")?,
+    };
+    Ok(Campaign {
+        select,
+        cut_s: get("membership.cut")
+            .and_then(|v| v.as_i64())
+            .ok_or("membership.cut is missing")?,
+        domain,
+        selection,
+        revisions,
+        chunk,
+        assets,
+    })
+}
+
+/// The run context of a member over `keys` of the campaign.
+fn member_context(
+    name: &str,
+    definition: &Definition,
+    campaign: &Campaign,
+    key: &str,
+    selection: &Selection,
+) -> Result<String> {
+    let mut document = json!({
+        "automation": name,
+        "kind": "backfill",
+        "key": key,
+        crate::partition::CONTEXT_FIELD: { campaign.domain.clone(): selection.to_json() },
+        crate::partition::REVISIONS_FIELD: campaign.revisions,
+    });
+    if !definition.exclude.is_empty() {
+        document[crate::link::EXCLUDE] = json!(definition.exclude);
+    }
+    if !campaign.select.is_empty() {
+        document[crate::link::SELECT] = json!({"assets": campaign.select});
+    }
+    crate::context_document(&document).map_err(|found| Error::Invalid(vec![found]))
+}
+
+/// The member key of a chunk starting at `first`.
+fn member_key(first: &str) -> String {
+    if valid_key(first) && first.len() <= MAX_MEMBER_KEY {
+        return first.to_owned();
+    }
+    let digest = blob_digest(first.as_bytes());
+    let hex = digest.strip_prefix("sha256:").unwrap_or(&digest);
+    format!("p-{}", &hex[..16])
+}
+
+/// One partition read from the membership: its position, key and, when
+/// it is not run, why.
+#[derive(Debug, Clone)]
+struct Scanned {
+    at: i64,
+    key: String,
+    not_run: Option<&'static str>,
+}
+
+/// A member: its first and last position, key, partitions and context.
+#[derive(Debug, Clone)]
+pub(crate) struct Chunk {
+    pub first: i64,
+    pub last: i64,
+    pub key: String,
+    pub context: String,
+}
+
+/// The lazy page reader of a campaign after a cursor.
+pub(crate) struct Scan {
+    domains: Domains,
+    extent: Extent,
+    buffer: VecDeque<Scanned>,
+    /// The last key read from the membership.
+    page_after: Option<String>,
+    /// The membership has no partition after `page_after`.
+    exhausted: bool,
+    /// The position of the last partition read.
+    at: i64,
+    /// The position of the last partition taken into a chunk or passed.
+    pub consumed: i64,
+    /// Partitions read in this evaluation.
+    pub scanned: usize,
+    /// Keys read, by position.
+    pub keys: BTreeMap<i64, String>,
+    /// Partitions not run: position, key and why.
+    pub passed: Vec<(i64, String, &'static str)>,
+}
+
+impl Scan {
+    /// Open the campaign of `definition` (stored on `revision`, its pinned
+    /// plan) after position `after`, the cursor's `slice`.
+    pub(crate) fn open<T: Tx>(
+        tx: &mut T,
+        revision: &str,
+        campaign: &Campaign,
+        after: i64,
+        slice: Option<&str>,
+    ) -> Result<Self> {
+        let plan = tx
+            .load_plan(revision)?
+            .and_then(|document| PlanSpec::parse(&document))
+            .ok_or_else(|| StoreError::Corrupt(format!("plan {revision}")))?;
+        let domains = domains_at(tx, &campaign.revisions)?;
+        let extent = extent_of(&plan, &campaign.assets[0], &domains, &campaign.domain)?;
+        Ok(Self {
+            domains,
+            extent,
+            buffer: VecDeque::new(),
+            page_after: slice.map(str::to_owned),
+            exhausted: false,
+            at: after,
+            consumed: after,
+            scanned: 0,
+            keys: BTreeMap::new(),
+            passed: Vec::new(),
+        })
+    }
+
+    /// Read the next page of the membership into the buffer, deciding
+    /// each partition by the reprocess rule.
+    fn fill<T: Tx>(
+        &mut self,
+        tx: &mut T,
+        campaign: &Campaign,
+        reprocess: Reprocess,
+        now_ms: i64,
+        limit: usize,
+    ) -> Result<()> {
+        let room = PAGE.min(SLICE_SCAN - self.scanned);
+        let page = {
+            let membership = StoreMembership::new(&mut *tx, &campaign.revisions);
+            let none = Selections::new();
+            let pinned = SlicePin {
+                cut_s: campaign.cut_s,
+                membership: &membership,
+                selections: &none,
+            };
+            let page = slices::page(
+                &self.domains,
+                &campaign.domain,
+                &campaign.selection,
+                &self.extent,
+                &pinned,
+                self.page_after.as_deref(),
+                room,
+            );
+            if let Some(error) = membership.finish() {
+                return Err(error.into());
+            }
+            page.map_err(library)?
+        };
+        if page.next.is_none() {
+            self.exhausted = true;
+        }
+        let candidates: Vec<String> = page
+            .slices
+            .iter()
+            .filter(|slice| slice.state == SliceState::Required)
+            .map(|slice| slice.key.clone())
+            .collect();
+        let decided = if reprocess == Reprocess::All || candidates.is_empty() {
+            BTreeMap::new()
+        } else {
+            decide(tx, campaign, reprocess, &candidates, now_ms, limit)?
+        };
+        for slice in page.slices {
+            self.at += 1;
+            self.scanned += 1;
+            self.page_after = Some(slice.key.clone());
+            self.keys.insert(self.at, slice.key.clone());
+            let not_run = match slice.state {
+                SliceState::Required => decided.get(&slice.key).copied().flatten(),
+                SliceState::Nonexistent => Some("nonexistent"),
+                SliceState::OutOfRange => Some("out_of_range"),
+            };
+            self.buffer.push_back(Scanned {
+                at: self.at,
+                key: slice.key,
+                not_run,
+            });
+        }
+        Ok(())
+    }
+
+    /// The next member after what was taken: at most `chunk` partitions
+    /// the rule runs, fewer at the end of the membership, at the scan
+    /// bound, or when their keys would not fit a run context. `None`: no
+    /// partition to run is left in this evaluation; [`Self::ended`] says
+    /// whether the membership is.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn next_chunk<T: Tx>(
+        &mut self,
+        tx: &mut T,
+        name: &str,
+        definition: &Definition,
+        campaign: &Campaign,
+        now_ms: i64,
+        limit: usize,
+    ) -> Result<Option<Chunk>> {
+        let time = match self.domains.get(&campaign.domain) {
+            Ok(Domain::Time(time)) => Some(time.clone()),
+            _ => None,
+        };
+        let budget = {
+            let empty = member_context(
+                name,
+                definition,
+                campaign,
+                &"k".repeat(MAX_MEMBER_KEY),
+                &Selection::Keys(Vec::new()),
+            )?;
+            CONTEXT_BYTES.saturating_sub(empty.len() + 16)
+        };
+        let mut keys: Vec<String> = Vec::new();
+        let (mut first, mut last) = (0, 0);
+        let mut contiguous = true;
+        let mut bytes = 0usize;
+        loop {
+            if self.buffer.is_empty() {
+                if self.exhausted || self.scanned >= SLICE_SCAN {
+                    break;
+                }
+                self.fill(tx, campaign, definition.reprocess, now_ms, limit)?;
+                continue;
+            }
+            let scanned = self.buffer.pop_front().expect("not empty");
+            if let Some(why) = scanned.not_run {
+                // A gap ends a run of consecutive windows.
+                contiguous &= keys.is_empty();
+                self.consumed = scanned.at;
+                self.passed.push((scanned.at, scanned.key, why));
+                continue;
+            }
+            let follows = match (&time, keys.last()) {
+                (Some(time), Some(previous)) => time
+                    .next(previous)
+                    .is_ok_and(|(next, _)| next == scanned.key),
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            let ranged = contiguous && follows;
+            let grown = bytes + scanned.key.len() + 3;
+            if !keys.is_empty() && !ranged && grown > budget {
+                self.buffer.push_front(scanned);
+                break;
+            }
+            if keys.is_empty() {
+                first = scanned.at;
+            }
+            contiguous = ranged;
+            bytes = grown;
+            self.consumed = scanned.at;
+            last = scanned.at;
+            keys.push(scanned.key);
+            if keys.len() >= campaign.chunk as usize {
+                break;
+            }
+        }
+        if keys.is_empty() {
+            return Ok(None);
+        }
+        let selection = match (keys.as_slice(), contiguous && time.is_some()) {
+            ([one], _) => Selection::keys([one.clone()]),
+            ([head, .., tail], true) => Selection::range(head, tail),
+            _ => Selection::keys(keys.iter().cloned()),
+        };
+        let key = member_key(&keys[0]);
+        let context = member_context(name, definition, campaign, &key, &selection)?;
+        Ok(Some(Chunk {
+            first,
+            last,
+            key,
+            context,
+        }))
+    }
+
+    /// Whether the membership has no partition left after what was read,
+    /// and nothing read is left unconsumed.
+    pub(crate) fn ended(&self) -> bool {
+        self.exhausted && self.buffer.is_empty()
+    }
+}
+
+/// The members of one evaluation, as [`super::admit::admit`] pulls them.
+struct Members<'a, T: Tx> {
+    tx: &'a mut T,
+    scan: Scan,
+    name: &'a str,
+    definition: &'a Definition,
+    campaign: &'a Campaign,
+    now_ms: i64,
+    limit: usize,
+    /// Chunks yielded: first and last position.
+    yielded: Vec<(i64, i64)>,
+}
+
+impl<T: Tx> Iterator for Members<'_, T> {
+    type Item = Result<Member>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let chunk = self.scan.next_chunk(
+            self.tx,
+            self.name,
+            self.definition,
+            self.campaign,
+            self.now_ms,
+            self.limit,
+        );
+        match chunk {
+            Err(error) => Some(Err(error)),
+            Ok(None) => None,
+            Ok(Some(chunk)) => {
+                self.yielded.push((chunk.first, chunk.last));
+                Some(Ok(Member {
+                    key: chunk.key,
+                    flow: self.definition.flow.clone(),
+                    context: chunk.context,
+                    ordinal: Some(chunk.first),
+                    skip: None,
+                }))
+            }
+        }
+    }
+}
+
+/// Admit the next members of partition campaign `name` (pinned plan
+/// `revision`) after `cursor`: the requests, the cursor they leave,
+/// whether the membership is consumed, and the partitions passed over.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn admit_chunks<T: Tx>(
+    tx: &mut T,
+    name: &str,
+    revision: &str,
+    definition: &Definition,
+    campaign: &Campaign,
+    cursor: &Cursor,
+    now_ms: i64,
+    policy: &Policy,
+    standing: Standing,
+    evaluation: i64,
+) -> Result<(Admitted, Cursor, bool, Vec<Json>)> {
+    let scan = Scan::open(
+        tx,
+        revision,
+        campaign,
+        cursor.after,
+        cursor.slice.as_deref(),
+    )?;
+    let mut members = Members {
+        tx,
+        scan,
+        name,
+        definition,
+        campaign,
+        now_ms,
+        limit: MAX_DISCOVERY_PAGE as usize,
+        yielded: Vec::new(),
+    };
+    let admitted = super::admit::admit(name, evaluation, now_ms, policy, standing, &mut members)?;
+    let Members { scan, yielded, .. } = members;
+    // Consumed: everything before the first chunk admit did not take;
+    // with every chunk taken, everything taken or passed.
+    let taken = admitted.requests.len();
+    let (through, all_taken) = match yielded.get(taken) {
+        Some((first, _)) => (*first - 1, false),
+        None => (scan.consumed, true),
+    };
+    let passed: Vec<_> = scan
+        .passed
+        .iter()
+        .filter(|(at, ..)| *at <= through)
+        .collect();
+    let mut next = cursor.clone();
+    if through > cursor.after {
+        let partitions = taken
+            .checked_sub(1)
+            .map(|i| {
+                yielded[..=i]
+                    .iter()
+                    .map(|(f, l)| (l - f + 1) as u64)
+                    .sum::<u64>()
+            })
+            .unwrap_or(0);
+        next.after = through;
+        next.slice = Some(
+            scan.keys
+                .get(&through)
+                .cloned()
+                .ok_or_else(|| StoreError::Corrupt(format!("backfill {name}: lost position")))?,
+        );
+        next.consumed += partitions;
+        for (_, _, why) in &passed {
+            *next.kept.entry((*why).to_owned()).or_default() += 1;
+        }
+        if let Some(last) = &admitted.last {
+            next.last = Some(last.key.clone());
+        }
+    }
+    let done = scan.ended() && all_taken;
+    let passed = passed
+        .iter()
+        .map(|(_, key, why)| json!({"key": key, "status": why}))
+        .collect();
+    Ok((admitted, next, done, passed))
+}
+
+/// Why each of `keys` is not run under `reprocess` (`None`: it runs), from
+/// the status of the campaign's outputs now.
+fn decide<T: Tx>(
+    tx: &mut T,
+    campaign: &Campaign,
+    reprocess: Reprocess,
+    keys: &[String],
+    now_ms: i64,
+    limit: usize,
+) -> Result<BTreeMap<String, Option<&'static str>>> {
+    let mut seen: BTreeMap<String, Vec<(Status, Status)>> = BTreeMap::new();
+    for asset in &campaign.assets {
+        let read = status::read(
+            tx,
+            &StatusQuery {
+                asset,
+                span: Span::Keys(keys.to_vec()),
+                only: None,
+                after: None,
+                limit: keys.len() as u32,
+            },
+            limit,
+            now_ms,
+        );
+        match read {
+            Ok(found) => {
+                for slice in found.slices {
+                    seen.entry(slice.key)
+                        .or_default()
+                        .push((slice.status, slice.standing));
+                }
+            }
+            // A binding or domain the status read refuses: unknown.
+            Err(Error::Invalid(_)) => {
+                for key in keys {
+                    seen.entry(key.clone())
+                        .or_default()
+                        .push((Status::Unknown, Status::Unknown));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(keys
+        .iter()
+        .map(|key| {
+            let found = seen.get(key).map(Vec::as_slice).unwrap_or(&[]);
+            (key.clone(), judge(reprocess, found))
+        })
+        .collect())
+}
+
+/// Whether a partition with the outputs' `(status, standing)` runs under
+/// `reprocess`: `None` runs it, else why not.
+pub(crate) fn judge(reprocess: Reprocess, found: &[(Status, Status)]) -> Option<&'static str> {
+    if found
+        .iter()
+        .any(|(status, _)| *status == Status::InProgress)
+    {
+        return Some(Status::InProgress.as_str());
+    }
+    let wanted = match reprocess {
+        Reprocess::All => return None,
+        Reprocess::Stale => Status::Stale,
+        // `failed` is refused at creation for a partition campaign.
+        Reprocess::Missing | Reprocess::Failed => Status::Missing,
+    };
+    if found.iter().any(|(_, standing)| *standing == wanted) {
+        return None;
+    }
+    [
+        Status::Unknown,
+        Status::Missing,
+        Status::Stale,
+        Status::Empty,
+        Status::Current,
+    ]
+    .into_iter()
+    .find(|status| found.iter().any(|(_, standing)| standing == status))
+    .map(Status::as_str)
+    .or(Some(Status::Unknown.as_str()))
+}
+
+/// A partition campaign's coverage by slice (`rflow backfills show`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SliceCoverage {
+    pub domain: String,
+    /// The domain's pinned revision.
+    pub revision: i64,
+    pub chunk: u32,
+    /// Partitions of requests that run or ran.
+    pub requested: u64,
+    pub pending: u64,
+    pub running: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    /// Partitions of requests recorded skipped.
+    pub skipped: u64,
+    /// Partitions of succeeded members whose run recorded a value of an
+    /// output, and those it recorded only as accepted empty slices.
+    pub materialized: u64,
+    pub empty: u64,
+    /// Partitions consumed without a run, by why (the cursor's `kept`).
+    pub not_run: BTreeMap<String, u64>,
+}
+
+/// The keys `selection` of a member names (a range has at most
+/// [`MAX_CHUNK`] consecutive windows).
+pub(crate) fn member_keys(domains: &Domains, domain: &str, selection: &Selection) -> Vec<String> {
+    match (selection, domains.get(domain)) {
+        (Selection::Keys(keys), _) => keys.clone(),
+        (Selection::Range { first, last }, Ok(Domain::Time(time))) => {
+            let mut out = vec![first.clone()];
+            let mut current = first.clone();
+            while current != *last && out.len() < MAX_CHUNK as usize {
+                match time.next(&current) {
+                    Ok((next, _)) => {
+                        out.push(next.clone());
+                        current = next;
+                    }
+                    Err(_) => break,
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The coverage by slice of partition campaign `automation`.
+pub(crate) fn slice_coverage<T: Tx>(
+    tx: &mut T,
+    automation: &str,
+    campaign: &Campaign,
+    kept: &BTreeMap<String, u64>,
+    now_ms: i64,
+) -> Result<SliceCoverage> {
+    let domains = domains_at(tx, &campaign.revisions)?;
+    let mut out = SliceCoverage {
+        domain: campaign.domain.clone(),
+        revision: campaign
+            .revisions
+            .get(&campaign.domain)
+            .copied()
+            .unwrap_or(0),
+        chunk: campaign.chunk,
+        not_run: kept.clone(),
+        ..SliceCoverage::default()
+    };
+    let mut after: Option<String> = None;
+    loop {
+        let page = tx.load_requests(automation, after.as_deref(), MAX_DISCOVERY_PAGE)?;
+        let full = page.len() == MAX_DISCOVERY_PAGE as usize;
+        after = page.last().map(|request| request.key.clone());
+        for request in page {
+            let context: Json = serde_json::from_str(&request.context).unwrap_or(Json::Null);
+            let selection = context
+                .get(crate::partition::CONTEXT_FIELD)
+                .and_then(|value| Selections::parse(value).ok())
+                .and_then(|parsed| parsed.get(&campaign.domain).cloned());
+            let Some(selection) = selection else {
+                continue;
+            };
+            let keys = member_keys(&domains, &campaign.domain, &selection);
+            let n = keys.len() as u64;
+            let outcome = match (request.state, &request.run, request.outcome) {
+                (RequestState::Skipped, ..) => {
+                    out.skipped += n;
+                    continue;
+                }
+                (RequestState::Pending, ..) => {
+                    out.requested += n;
+                    out.pending += n;
+                    continue;
+                }
+                (_, _, Some(outcome)) => Some(outcome),
+                (_, Some(run), None) => super::admit::run_outcome(tx, run, now_ms)?.map(|(o, _)| o),
+                (_, None, None) => None,
+            };
+            out.requested += n;
+            match outcome {
+                None => out.running += n,
+                Some(RunOutcome::Failed) => out.failed += n,
+                Some(RunOutcome::Cancelled) => out.cancelled += n,
+                Some(RunOutcome::Succeeded) => {
+                    out.succeeded += n;
+                    if let Some(run) = &request.run {
+                        let (values, empty) = recorded(tx, run, &campaign.assets, &keys)?;
+                        out.materialized += values;
+                        out.empty += empty;
+                    }
+                }
+            }
+        }
+        if !full {
+            return Ok(out);
+        }
+    }
+}
+
+/// Of `keys`, how many `run`'s accepted successes recorded a value of one
+/// of `assets`, and how many only accepted empty slices.
+fn recorded<T: Tx>(
+    tx: &mut T,
+    run: &str,
+    assets: &[String],
+    keys: &[String],
+) -> Result<(u64, u64)> {
+    let wanted: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+    let mut value: BTreeSet<String> = BTreeSet::new();
+    let mut empty: BTreeSet<String> = BTreeSet::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = tx.load_run_page(run, after.as_deref(), MAX_DISCOVERY_PAGE)?;
+        let full = page.tasks.len() == MAX_DISCOVERY_PAGE as usize;
+        after = page.tasks.last().map(|(row, _)| row.id.task.clone());
+        for (row, attempt) in &page.tasks {
+            let commit = attempt
+                .as_ref()
+                .and_then(|attempt| attempt.commit.as_deref());
+            let (InvocationState::Succeeded, Some(commit)) = (row.state, commit) else {
+                continue;
+            };
+            let (records, _) = tx.load_asset_records(commit)?;
+            for record in records {
+                let Some(key) = record.partition.as_deref() else {
+                    continue;
+                };
+                if !assets.contains(&record.asset) || !wanted.contains(key) {
+                    continue;
+                }
+                match record.coverage {
+                    flow_store_api::partitions::Coverage::Value => {
+                        value.insert(key.to_owned());
+                    }
+                    flow_store_api::partitions::Coverage::Empty => {
+                        empty.insert(key.to_owned());
+                    }
+                }
+            }
+        }
+        if !full {
+            break;
+        }
+    }
+    let empty_only = empty.difference(&value).count() as u64;
+    Ok((value.len() as u64, empty_only))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rule_runs_missing_or_stale_partitions_and_passes_work_in_progress() {
+        use Status::*;
+        let missing = [(Missing, Missing), (Current, Current)];
+        assert_eq!(judge(Reprocess::Missing, &missing), None);
+        assert_eq!(judge(Reprocess::Stale, &missing), Some("missing"));
+        assert_eq!(judge(Reprocess::Stale, &[(Stale, Stale)]), None);
+        assert_eq!(judge(Reprocess::Missing, &[(Empty, Empty)]), Some("empty"));
+        assert_eq!(
+            judge(Reprocess::Missing, &[(InProgress, Missing)]),
+            Some("in_progress")
+        );
+        assert_eq!(judge(Reprocess::All, &[(Current, Current)]), None);
+        assert_eq!(judge(Reprocess::Missing, &[]), Some("unknown"));
+    }
+
+    #[test]
+    fn a_long_first_key_is_named_by_its_digest() {
+        assert_eq!(member_key("2024-11-03"), "2024-11-03");
+        let long = member_key(&"k".repeat(100));
+        assert!(long.starts_with("p-") && long.len() == 18 && valid_key(&long));
+        assert!(member_key("2024-11-03|us").starts_with("p-"));
+    }
+}

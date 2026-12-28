@@ -39,15 +39,35 @@
 //! `max-active`, holds and once-only admission as for any run. The cursor
 //! is canonical JSON `{"through": S, "open": NAME, "started": N}`; a bare
 //! number (what apply writes) is a policy that has considered nothing.
+//!
+//! **Partition necessity (AU-12, R32-M4-01 section 6.3).** When the flow's
+//! current plan materializes assets of a partition domain, steps 3 to 5
+//! read partitions instead of ticks ([`partition_gaps`]): within
+//! `[lookback, latest partition the schedule's cursor has closed]` for a
+//! time domain, and every member after the cursor for a static or dynamic
+//! one, a partition is a gap when one of those outputs has no record of
+//! it (status `missing`, PT-07), no run is producing it and no request of
+//! the schedule that selected it failed (a failed partition is never
+//! filled by policy). The scan stops before the first partition in
+//! progress or selected by an open request of the schedule. The gaps start
+//! one partition backfill (`SCHEDULE.fill-H`, `H` from its spec's digest)
+//! of those keys with `reprocess: missing`. The cursor then also records
+//! the domain and the partition considered through (`domain`, `slice`,
+//! `at`, its position in domain order), and moves only forward. `stale` is
+//! never offered to a policy: reacting to an upstream change is a
+//! trigger's (`deps any-updated`).
 
 use super::admit;
 use super::backfill::{self, BackfillSpec, Membership, Reprocess, StartedBy};
 use super::schedule::{self, Step};
 use crate::link;
+use crate::partition::status::{self, Span, Status, StatusQuery};
 use crate::project::{Value as Setting, canonical, duration_ms, start_ms, stored_values};
 use crate::*;
+use flow_core::slices::SliceState;
 use flow_core::tick;
 use serde_json::{Value as Json, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The `policy` value of an automatic backfill policy.
 pub const POLICY: &str = "backfill";
@@ -264,6 +284,12 @@ pub struct Cursor {
     pub open: Option<String>,
     /// Backfills started.
     pub started: u64,
+    /// AU-12: the partition domain considered, the partition considered
+    /// through and its position in domain order (a time window's start, a
+    /// static key's index, a dynamic member's ordinal).
+    pub domain: Option<String>,
+    pub slice: Option<String>,
+    pub at: Option<i64>,
 }
 
 impl Cursor {
@@ -287,11 +313,24 @@ impl Cursor {
             },
             open: name("open")?,
             started: value.get("started").and_then(Json::as_u64).unwrap_or(0),
+            domain: name("domain")?,
+            slice: name("slice")?,
+            at: match value.get("at") {
+                None | Some(Json::Null) => None,
+                Some(at) => Some(at.as_i64()?),
+            },
         })
     }
 
     pub fn text(&self) -> String {
-        canonical(&json!({"through": self.through, "open": self.open, "started": self.started}))
+        let mut value =
+            json!({"through": self.through, "open": self.open, "started": self.started});
+        if let Some(domain) = &self.domain {
+            value["domain"] = json!(domain);
+            value["slice"] = json!(self.slice);
+            value["at"] = json!(self.at);
+        }
+        canonical(&value)
     }
 }
 
@@ -485,6 +524,41 @@ pub(crate) fn evaluate<T: Tx>(
     if let Some(start) = start {
         from_s = from_s.max(start.div_euclid(1000));
     }
+    // AU-12: a flow of partitioned outputs fills partitions.
+    match necessity(tx, &definition.flow)? {
+        Ok(None) => {}
+        Ok(Some(necessity)) => {
+            let filled = partition_gaps(
+                tx,
+                &definition,
+                &necessity,
+                &cursor,
+                from_s,
+                through_s,
+                now_ms,
+            )?;
+            let scanned = match filled {
+                Ok(scanned) => scanned,
+                Err(why) => return Ok(failed(next, why)),
+            };
+            return fill_partitions(
+                tx,
+                row,
+                &definition,
+                &calendar,
+                necessity,
+                scanned,
+                cursor,
+                next,
+                FillAt {
+                    now_ms,
+                    from_s,
+                    through_s,
+                },
+            );
+        }
+        Err(why) => return Ok(failed(next, why)),
+    }
     let after_s = cursor.through.map_or(from_s - 1, |at| at.max(from_s - 1));
     let mut scanned = 0u32;
     let mut considered: Option<i64> = None;
@@ -631,6 +705,467 @@ pub(crate) fn evaluate<T: Tx>(
     ))
 }
 
+/// What AU-12 fills: one domain the flow's outputs use, and the outputs.
+struct Necessity {
+    domain: String,
+    revision: i64,
+    assets: Vec<String>,
+}
+
+/// The domain whose partitions a policy of `flow` fills: `Ok(None)` when
+/// the flow's current plan materializes no partitioned asset (ticks are
+/// filled), `Err` when its outputs use several domains or a multi one.
+fn necessity<T: Tx>(
+    tx: &mut T,
+    flow: &str,
+) -> Result<std::result::Result<Option<Necessity>, String>> {
+    let Some(row) = tx.load_flow(flow)? else {
+        return Ok(Ok(None));
+    };
+    let Some(plan) = tx
+        .load_plan(&row.revision)?
+        .and_then(|document| PlanSpec::parse(&document))
+    else {
+        return Ok(Err("the flow's plan cannot be read".to_owned()));
+    };
+    let used: Vec<(&String, Vec<String>)> = plan
+        .partitions
+        .domains
+        .keys()
+        .map(|domain| (domain, super::slices::outputs(&plan, domain)))
+        .filter(|(_, assets)| !assets.is_empty())
+        .collect();
+    let (domain, assets) = match used.as_slice() {
+        [] => return Ok(Ok(None)),
+        [(domain, assets)] => ((*domain).clone(), assets.clone()),
+        several => {
+            let names: Vec<&str> = several.iter().map(|(d, _)| d.as_str()).collect();
+            return Ok(Err(format!(
+                "the flow's outputs use partition domains {}; automatic backfill fills \
+                 one domain",
+                names.join(", ")
+            )));
+        }
+    };
+    if matches!(
+        plan.partitions.domains.get(&domain),
+        Some(crate::partition::DomainSpec::Multi { .. })
+    ) {
+        return Ok(Err(format!(
+            "the flow's outputs use multi domain {domain}; automatic backfill fills a time, \
+             static or dynamic domain"
+        )));
+    }
+    let revision = match tx.load_partition_domain(&domain)? {
+        Some(found) => found.revision,
+        None => return Ok(Err(format!("partition domain {domain} is not registered"))),
+    };
+    Ok(Ok(Some(Necessity {
+        domain,
+        revision,
+        assets,
+    })))
+}
+
+/// What one partition scan found.
+#[derive(Debug, Default)]
+struct PartitionScan {
+    /// The partition considered through and its position.
+    considered: Option<(String, i64)>,
+    gaps: Vec<String>,
+    /// The partition the scan stopped before: in progress, or selected by
+    /// an open request of the schedule.
+    outstanding: Option<String>,
+    /// More partitions follow within the window.
+    more: bool,
+    examined: u32,
+    /// Missing partitions not filled because a scheduled run of them failed.
+    failed: u32,
+}
+
+/// The keys of `domain` the requests of `schedule` select (from their
+/// context), split into open requests' and failed requests', among the
+/// requests from tick `from_s` on (at most [`MAX_MEMBERS`] read).
+fn scheduled_selections<T: Tx>(
+    tx: &mut T,
+    schedule: &str,
+    domains: &flow_core::slices::Domains,
+    domain: &str,
+    from_s: i64,
+    now_ms: i64,
+) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
+    let selected = |request: &AutomationRequestRow| -> Vec<String> {
+        serde_json::from_str::<Json>(&request.context)
+            .ok()
+            .and_then(|context| context.get(crate::partition::CONTEXT_FIELD).cloned())
+            .and_then(|value| flow_core::slices::Selections::parse(&value).ok())
+            .and_then(|parsed| parsed.get(domain).cloned())
+            .map(|selection| super::slices::member_keys(domains, domain, &selection))
+            .unwrap_or_default()
+    };
+    let mut open = BTreeSet::new();
+    for request in tx.load_open_requests(schedule, MAX_DISCOVERY_PAGE)? {
+        open.extend(selected(&request));
+    }
+    let mut failed = BTreeSet::new();
+    let mut after = Some(tick::key(from_s - 1));
+    let mut read = 0u32;
+    while read < MAX_MEMBERS {
+        let page = tx.load_requests(schedule, after.as_deref(), MAX_DISCOVERY_PAGE)?;
+        let full = page.len() == MAX_DISCOVERY_PAGE as usize;
+        after = page.last().map(|request| request.key.clone());
+        read += page.len() as u32;
+        for request in page {
+            if request.state != RequestState::Dispatched {
+                continue;
+            }
+            let outcome = match (request.outcome, &request.run) {
+                (Some(outcome), _) => Some(outcome),
+                (None, Some(run)) => admit::run_outcome(tx, run, now_ms)?.map(|(o, _)| o),
+                (None, None) => None,
+            };
+            if matches!(outcome, Some(RunOutcome::Failed | RunOutcome::Cancelled)) {
+                failed.extend(selected(&request));
+            }
+        }
+        if !full {
+            break;
+        }
+    }
+    Ok((open, failed))
+}
+
+/// The partitions of `necessity` after the policy's cursor, within the
+/// window, at most `max-members`: which are gaps, and where the scan
+/// stopped. `Err`: the evaluation fails with this reason.
+fn partition_gaps<T: Tx>(
+    tx: &mut T,
+    definition: &Definition,
+    necessity: &Necessity,
+    cursor: &Cursor,
+    from_s: i64,
+    through_s: i64,
+    now_ms: i64,
+) -> Result<std::result::Result<PartitionScan, String>> {
+    use flow_core::slices::Domain;
+    let domain = necessity.domain.as_str();
+    let revisions = BTreeMap::from([(domain.to_owned(), necessity.revision)]);
+    let domains = match super::slices::domains_at(tx, &revisions) {
+        Ok(domains) => domains,
+        Err(Error::Store(StoreError::Corrupt(why))) => return Ok(Err(why)),
+        Err(error) => return Err(error),
+    };
+    let same = cursor.domain.as_deref() == Some(domain);
+    let after_at = if same { cursor.at } else { None };
+    let after_key = if same { cursor.slice.clone() } else { None };
+    let take = definition.max_members as usize + 1;
+    // Candidates in domain order, with their positions.
+    let mut candidates: Vec<(String, i64)> = Vec::new();
+    let bad = |error: flow_core::slices::Error| format!("partitions cannot be read: {error:?}");
+    match domains.get(domain) {
+        Ok(Domain::Time(time)) => {
+            let first = match time.first_at_or_after(from_s) {
+                Ok(first) => first,
+                Err(error) => return Ok(Err(bad(error))),
+            };
+            let mut current = match (&after_key, after_at) {
+                (Some(key), Some(at)) if at >= first.1.start_s => match time.next(key) {
+                    Ok(next) => next,
+                    Err(error) => return Ok(Err(bad(error))),
+                },
+                _ => first,
+            };
+            // Closed by the schedule's cursor: the window has ended.
+            while current.1.end_s <= through_s && candidates.len() < take {
+                candidates.push((current.0.clone(), current.1.start_s));
+                current = match time.next(&current.0) {
+                    Ok(next) => next,
+                    Err(_) => break,
+                };
+            }
+        }
+        Ok(Domain::Static(fixed)) => {
+            let from = after_at.map_or(0, |at| at + 1).max(0) as usize;
+            for (i, key) in fixed.keys().iter().enumerate().skip(from).take(take) {
+                candidates.push((key.clone(), i as i64));
+            }
+        }
+        Ok(Domain::Dynamic) => {
+            let mut after = after_at;
+            while candidates.len() < take {
+                let want = (take - candidates.len()).min(MAX_DISCOVERY_PAGE as usize) as u32;
+                let rows = tx.load_partition_members(domain, necessity.revision, after, want)?;
+                let full = rows.len() == want as usize;
+                after = rows.last().map(|row| row.ordinal).or(after);
+                candidates.extend(rows.into_iter().map(|row| (row.key, row.ordinal)));
+                if !full {
+                    break;
+                }
+            }
+        }
+        Ok(Domain::Multi(_)) => return Ok(Err(format!("{domain} is a multi domain"))),
+        Err(error) => return Ok(Err(bad(error))),
+    }
+    let mut out = PartitionScan::default();
+    if candidates.len() > definition.max_members as usize {
+        candidates.truncate(definition.max_members as usize);
+        out.more = true;
+    }
+    if candidates.is_empty() {
+        return Ok(Ok(out));
+    }
+    let (open, failed) =
+        scheduled_selections(tx, &definition.schedule, &domains, domain, from_s, now_ms)?;
+    for batch in candidates.chunks(MAX_DISCOVERY_PAGE as usize) {
+        let keys: Vec<String> = batch.iter().map(|(key, _)| key.clone()).collect();
+        let mut seen: BTreeMap<String, Vec<(Status, Status, SliceState)>> = BTreeMap::new();
+        for asset in &necessity.assets {
+            let read = status::read(
+                tx,
+                &StatusQuery {
+                    asset,
+                    span: Span::Keys(keys.clone()),
+                    only: None,
+                    after: None,
+                    limit: keys.len() as u32,
+                },
+                MAX_DISCOVERY_PAGE as usize,
+                now_ms,
+            );
+            match read {
+                Ok(found) => {
+                    for slice in found.slices {
+                        seen.entry(slice.key).or_default().push((
+                            slice.status,
+                            slice.standing,
+                            slice.state,
+                        ));
+                    }
+                }
+                Err(Error::Invalid(found)) => {
+                    let why: Vec<String> = found.into_iter().map(|d| d.message).collect();
+                    return Ok(Err(why.join("; ")));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        for (key, at) in batch {
+            let found = seen.get(key).map(Vec::as_slice).unwrap_or(&[]);
+            if open.contains(key) || found.iter().any(|(s, ..)| *s == Status::InProgress) {
+                out.outstanding = Some(key.clone());
+                out.more = false;
+                return Ok(Ok(out));
+            }
+            out.examined += 1;
+            out.considered = Some((key.clone(), *at));
+            let missing = found.iter().any(|(_, standing, state)| {
+                *standing == Status::Missing && *state == SliceState::Required
+            });
+            if missing && failed.contains(key) {
+                out.failed += 1;
+            } else if missing {
+                out.gaps.push(key.clone());
+            }
+        }
+    }
+    Ok(Ok(out))
+}
+
+/// The instants of one policy evaluation.
+struct FillAt {
+    now_ms: i64,
+    from_s: i64,
+    through_s: i64,
+}
+
+/// Steps 4 and 5 over partitions: start one backfill of the gaps and move
+/// the cursor past what was considered.
+#[allow(clippy::too_many_arguments)]
+fn fill_partitions<T: Tx>(
+    tx: &mut T,
+    row: &AutomationRow,
+    definition: &Definition,
+    calendar: &tick::Schedule,
+    necessity: Necessity,
+    scan: PartitionScan,
+    mut cursor: Cursor,
+    mut next: AutomationRow,
+    at: FillAt,
+) -> Result<Step> {
+    let name = row.name.as_str();
+    let now_ms = at.now_ms;
+    let mut explanation = json!({
+        "schedule": definition.schedule,
+        "domain": necessity.domain,
+        "revision": necessity.revision,
+        "from": tick::rfc3339(at.from_s),
+        "after": if cursor.domain.as_deref() == Some(necessity.domain.as_str()) {
+            json!(cursor.slice)
+        } else {
+            Json::Null
+        },
+        "through": scan.considered.as_ref().map(|(key, _)| key.clone()),
+        "examined": scan.examined,
+    });
+    if let Some(key) = &scan.outstanding {
+        explanation["outstanding"] = json!(key);
+    }
+    if scan.failed > 0 {
+        explanation["failed_not_filled"] = json!(scan.failed);
+    }
+    let mut mutations = Vec::new();
+    let mut result = EvaluationResult::Advanced;
+    if let (Some(first), Some(last)) = (scan.gaps.first(), scan.gaps.last()) {
+        let mut spec = BackfillSpec {
+            reprocess: Some(Reprocess::Missing),
+            order: Some(definition.order),
+            on_failure: Some(definition.on_failure),
+            max_active: Some(definition.max_active),
+            started_by: StartedBy::Policy(name.to_owned()),
+            exclude: definition.exclude.clone(),
+            ..BackfillSpec::operator(
+                &definition.flow,
+                Membership::Partitions {
+                    domain: Some(necessity.domain.clone()),
+                    selection: flow_core::slices::Selection::keys(scan.gaps.iter().cloned()),
+                    chunk: None,
+                    assets: Vec::new(),
+                },
+            )
+        };
+        spec.name = Some(digest_name(name, &spec));
+        if !definition.exclude.is_empty() {
+            let plan = match tx.load_flow(&definition.flow)? {
+                Some(flow) => tx
+                    .load_plan(&flow.revision)?
+                    .and_then(|d| PlanSpec::parse(&d)),
+                None => None,
+            };
+            let refused = match plan {
+                None => Some("the flow's plan cannot be read".to_owned()),
+                Some(plan) => link::excluded(&plan, &definition.exclude)
+                    .err()
+                    .map(|found| {
+                        found
+                            .iter()
+                            .map(|d| d.message.clone())
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    }),
+            };
+            if let Some(why) = refused {
+                next.due_at_ms = Some(now_ms + FAILURE_RETRY_MS);
+                return Ok(failed_step(row, next, now_ms, format!("exclude: {why}")));
+            }
+        }
+        match backfill::create_in(tx, &spec, now_ms) {
+            Ok(Some(created)) => mutations.push(Mutation::InsertAutomation(created)),
+            Ok(None) => {}
+            Err(Error::Invalid(found)) => {
+                let why = found.iter().map(|d| d.message.clone()).collect::<Vec<_>>();
+                next.due_at_ms = Some(now_ms + FAILURE_RETRY_MS);
+                return Ok(failed_step(row, next, now_ms, why.join("; ")));
+            }
+            Err(error) => return Err(error),
+        }
+        let started = spec.name.clone().expect("named above");
+        cursor.open = Some(started.clone());
+        cursor.started += 1;
+        result = EvaluationResult::Requested;
+        explanation["started"] = json!(started);
+        explanation["gaps"] = json!(scan.gaps.len());
+        explanation["range"] = json!({"first": first, "last": last});
+    }
+    if cursor.domain.as_deref() != Some(necessity.domain.as_str()) {
+        cursor.domain = Some(necessity.domain.clone());
+        cursor.slice = None;
+        cursor.at = None;
+    }
+    if let Some((key, position)) = &scan.considered {
+        cursor.slice = Some(key.clone());
+        cursor.at = Some(*position);
+    }
+    let text = cursor.text();
+    let moved = row.cursor.as_deref() != Some(text.as_str());
+    next.cursor = Some(text);
+    next.revision = row.revision + i64::from(moved);
+    next.due_at_ms = Some(if cursor.open.is_some() || scan.outstanding.is_some() {
+        now_ms + RETRY_MS
+    } else if scan.more {
+        now_ms
+    } else {
+        let upcoming = calendar
+            .next_after(at.through_s)
+            .ok()
+            .flatten()
+            .map_or(now_ms + FAILURE_RETRY_MS, |tick| tick.at_s * 1000);
+        upcoming.max(now_ms + RETRY_MS)
+    });
+    if result == EvaluationResult::Requested || (moved && row.last_result != Some(result)) {
+        next.evaluation = row.evaluation + 1;
+        mutations.push(evaluation_row(row, &next, now_ms, result, &explanation));
+    }
+    next.last_result = Some(result);
+    mutations.push(Mutation::UpdateAutomation {
+        expect_revision: row.revision,
+        expect_evaluation: row.evaluation,
+        row: next,
+    });
+    Ok(Step {
+        mutations,
+        result: Some(result),
+        requested: 0,
+    })
+}
+
+fn evaluation_row(
+    row: &AutomationRow,
+    next: &AutomationRow,
+    now_ms: i64,
+    result: EvaluationResult,
+    explanation: &Json,
+) -> Mutation {
+    Mutation::InsertEvaluation(AutomationEvaluationRow {
+        automation: row.name.clone(),
+        evaluation: next.evaluation,
+        at_ms: now_ms,
+        result,
+        revision_before: row.revision,
+        revision_after: next.revision,
+        requests: 0,
+        cut: Some(canonical(&json!({"at_ms": now_ms, "cursor": row.cursor}))),
+        explanation: canonical(explanation),
+        run: None,
+    })
+}
+
+/// A failed evaluation over partitions (recorded when the result changes).
+fn failed_step(row: &AutomationRow, mut next: AutomationRow, now_ms: i64, why: String) -> Step {
+    let result = EvaluationResult::Failed;
+    let mut mutations = Vec::new();
+    if row.last_result != Some(result) {
+        next.evaluation = row.evaluation + 1;
+        mutations.push(evaluation_row(
+            row,
+            &next,
+            now_ms,
+            result,
+            &json!({"failed": why}),
+        ));
+    }
+    next.last_result = Some(result);
+    mutations.push(Mutation::UpdateAutomation {
+        expect_revision: row.revision,
+        expect_evaluation: row.evaluation,
+        row: next,
+    });
+    Step {
+        mutations,
+        result: Some(result),
+        requested: 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,6 +1195,14 @@ mod tests {
             through: Some(7),
             open: Some("s.fill-x".into()),
             started: 2,
+            ..Cursor::default()
+        };
+        assert_eq!(Cursor::parse(Some(&cursor.text())), Some(cursor));
+        let cursor = Cursor {
+            domain: Some("days".into()),
+            slice: Some("2024-11-03".into()),
+            at: Some(1_730_592_000),
+            ..Cursor::default()
         };
         assert_eq!(Cursor::parse(Some(&cursor.text())), Some(cursor));
         assert_eq!(

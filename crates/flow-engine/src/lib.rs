@@ -710,12 +710,13 @@ impl<S: Store> Engine<S> {
             }
             None
         } else {
+            let revisions = partition::context_revisions(request.context.as_deref())
+                .map_err(|found| Error::Invalid(vec![found]))?;
             let mut tx = self.store.begin(Intent::Read)?;
-            Some(partition::Snapshot::read(
-                &mut tx,
-                plan,
-                rerun.map(|rerun| rerun.parent.as_str()),
-            )?)
+            let mut snapshot =
+                partition::Snapshot::read(&mut tx, plan, rerun.map(|rerun| rerun.parent.as_str()))?;
+            snapshot.pin_revisions(&revisions);
+            Some(snapshot)
         };
         let mut planned: Option<BTreeMap<String, partition::Planned>> = None;
         let mut run = request.run.clone();
@@ -2091,9 +2092,12 @@ impl<S: Store> Engine<S> {
         }
         let selections = partition::selections(request.context.as_deref())
             .map_err(|found| Error::Invalid(vec![found]))?;
+        let revisions = partition::context_revisions(request.context.as_deref())
+            .map_err(|found| Error::Invalid(vec![found]))?;
         let mut tx = self.store.begin(Intent::Read)?;
         let now_ms = tx.load_deployment()?.1;
-        let snapshot = partition::Snapshot::read(&mut tx, plan, None)?;
+        let mut snapshot = partition::Snapshot::read(&mut tx, plan, None)?;
+        snapshot.pin_revisions(&revisions);
         let partition::Pinned { pins, .. } = partition::pin(
             &mut tx,
             plan,
