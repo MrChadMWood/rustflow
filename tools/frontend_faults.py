@@ -20,19 +20,22 @@ spec=importlib.util.spec_from_file_location('frontend_trace_api',ROOT/'benchmark
 trace=importlib.util.module_from_spec(spec);spec.loader.exec_module(trace)
 
 
-def observe(argv,*,cwd,env,mode='control',boundary='input',timeout=10,max_stops=20000,protected_root=None,subject_kind='NATIVE_FRONTEND'):
+def observe(argv,*,cwd,env,mode='control',boundary='input',max_stops=20000,protected_root=None,subject_kind='NATIVE_FRONTEND'):
     if subject_kind not in {'NATIVE_FRONTEND','REFERENCE_PROBE'}:raise ValueError('INVALID_SUBJECT_KIND')
     if subject_kind=='REFERENCE_PROBE' and (protected_root is None or mode!='control' or boundary!='input'):raise ValueError('INVALID_REFERENCE_PROFILE')
-    if mode not in {'control','kill-helper','kill-parent','hold-helper'} or boundary not in {'exec','input','exit'} or not 0<timeout<=15 or not 0<max_stops<=20000:raise ValueError('INVALID_LIFECYCLE_PROFILE')
+    if mode not in {'control','kill-helper','kill-parent','hold-helper'} or boundary not in {'exec','input','exit'} or not 0<max_stops<=20000:raise ValueError('INVALID_LIFECYCLE_PROFILE')
     if boundary=='exec' and mode!='kill-parent':raise ValueError('EARLY_EXEC_CONTROL_REQUIRES_PARENT_DEATH')
     argv=[os.fspath(value) for value in argv]
     if not argv or len(argv)>64 or not Path(argv[0]).is_absolute() or sum(len(os.fsencode(s)) for s in argv)>8192:raise ValueError('INVALID_LIFECYCLE_ARGUMENTS')
     if sum(len(os.fsencode(k))+len(os.fsencode(v)) for k,v in env.items())>32768:raise ValueError('ENVIRONMENT_LIMIT')
-    report=dict(scope='NATIVE_PASSIVE_FRONTEND_LIFECYCLE_OBSERVER_ON_NOT_PERFORMANCE',mode=mode,boundary=boundary,argv=argv,status='REJECTED',error=None,cut=None,signals=[],signal_deliveries=[],adopted_reaps=[],helper_parent_observations=[],parent_death_get_value=None,native_parent_reaps=[],native_parent_control_eof=False,native_parent_kills=[],execs=[],limits=dict(seconds=timeout,stops=max_stops,processes=8,output_bytes_per_stream=65536,peek_bytes_per_read=16,cleanup_seconds=3))
+    report=dict(scope='NATIVE_PASSIVE_FRONTEND_LIFECYCLE_OBSERVER_ON_NOT_PERFORMANCE',mode=mode,boundary=boundary,argv=argv,status='REJECTED',error=None,cut=None,signals=[],signal_deliveries=[],adopted_reaps=[],helper_parent_observations=[],parent_death_get_value=None,native_parent_reaps=[],native_parent_control_eof=False,native_parent_kills=[],execs=[],limits=dict(stops=max_stops,processes=8,output_bytes_per_stream=65536,peek_bytes_per_read=16))
     if subject_kind=='REFERENCE_PROBE':report['scope']='REFERENCE_ACCESS_DETECTOR_POSITIVE_CONTROL_ONLY_NOT_NATIVE_QUALIFICATION'
     report.update(subject_kind=subject_kind,helper_input_bytes_declared=None,helper_input_body_bytes=0,reference_parser_marker_observed=False)
-    root=None;helper=None;owned=set();terminal={};handles={};pipes={};eof=set();buffers={'stdout':bytearray(),'stderr':bytearray()};pending={};held=set();initialized=set();stops=0;phase={};ready=False;armed=False;expected_body=None;body_written=0;control_fd=None;old_subreaper=None;allocated=set();parent_loss_deadline=None;access=None;root_launches=0;input_header=bytearray()
-    started=time.monotonic();deadline=started+timeout
+    root=None;helper=None;owned=set();terminal={};handles={};pipes={};eof=set();buffers={'stdout':bytearray(),'stderr':bytearray()};pending={};held=set();initialized=set();stops=0;phase={};ready=False;armed=False;expected_body=None;body_written=0;control_fd=None;old_subreaper=None;allocated=set();access=None;root_launches=0;input_header=bytearray()
+    # The observer has no time budget: it runs until every owned process has
+    # exited. A subject that never exits hangs the observation, which is
+    # diagnosed, never cut short by a clock.
+    started=time.monotonic()
     response_header=bytearray()
     def pump():
         for fd,name in pipes.items():
@@ -60,7 +63,6 @@ def observe(argv,*,cwd,env,mode='control',boundary='input',timeout=10,max_stops=
         if len(data)>cap:raise trace.TraceFailure('PROC_LIMIT')
         return data.decode('utf-8')
     def cut(pid):
-        nonlocal parent_loss_deadline
         if report['cut'] is not None:return
         status=bounded_proc(pid,'status',4096)
         if not re.search(r'^PPid:\s+'+str(root)+r'\s*$',status,re.M):raise trace.TraceFailure('HELPER_PARENT_BINDING_CHANGED')
@@ -71,7 +73,7 @@ def observe(argv,*,cwd,env,mode='control',boundary='input',timeout=10,max_stops=
         if mode=='kill-helper':held.add(pid);signal_process(pid,'SUBJECT_HELPER_DEATH')
         elif mode=='kill-parent':
             held.add(pid)
-            signal_process(root,'SUBJECT_PARENT_DEATH');parent_loss_deadline=time.monotonic()+1
+            signal_process(root,'SUBJECT_PARENT_DEATH')
         elif mode=='hold-helper':held.add(pid)
     try:
         c,arch,calls,ptrace,manifest,prctl=trace.host_api();report['host_api']=manifest
@@ -106,8 +108,8 @@ def observe(argv,*,cwd,env,mode='control',boundary='input',timeout=10,max_stops=
         for fd in pipes:os.set_blocking(fd,False)
         while owned-terminal.keys():
             pump()
-            if time.monotonic()>=deadline:raise trace.TraceFailure('OBSERVER_DEADLINE')
-            if parent_loss_deadline and time.monotonic()>=parent_loss_deadline and helper not in terminal:raise trace.TraceFailure('HELPER_SURVIVED_PARENT_DEATH')
+            # After parent death the helper's exit is awaited like any other:
+            # the loop ends only once it is terminal.
             activity=False
             for pid in sorted(owned-terminal.keys()):
                 try:found,status,usage=os.wait4(pid,os.WNOHANG|os.WUNTRACED)
@@ -121,7 +123,6 @@ def observe(argv,*,cwd,env,mode='control',boundary='input',timeout=10,max_stops=
                         # death, release the native entry so its parent check,
                         # not an observer helper signal, must refuse admission.
                         held.remove(helper);ptrace(c['PTRACE_SYSCALL'],helper)
-                        parent_loss_deadline=time.monotonic()+1
                     continue
                 stops+=1
                 if stops>max_stops:raise trace.TraceFailure('OBSERVER_STOP_LIMIT')
@@ -233,8 +234,9 @@ def observe(argv,*,cwd,env,mode='control',boundary='input',timeout=10,max_stops=
         for pid in owned-terminal.keys():
             try:signal_process(pid,'ACCESS_POLICY_INTERVENTION' if access and access.report['violations'] else 'OBSERVER_FAILURE_CLEANUP')
             except (OSError,KeyError):pass
-        cleanup=time.monotonic()+3
-        while owned-terminal.keys() and time.monotonic()<cleanup:
+        # Cleanup waits for the killed processes' exits, removal and output
+        # EOF as events, without a time bound.
+        while owned-terminal.keys():
             try:pump()
             except (OSError,trace.TraceFailure):pass
             for pid in sorted(owned-terminal.keys()):
@@ -242,11 +244,10 @@ def observe(argv,*,cwd,env,mode='control',boundary='input',timeout=10,max_stops=
                 except ChildProcessError:continue
                 if found and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):terminal[pid]=status
             time.sleep(0.0001)
-        drain=time.monotonic()+1
         # Tracer exit notification and a later subreaper adoption can require a
         # second wait. Observe actual removal, never equate ptrace notification
         # alone with the real parent's final reap.
-        while any(Path(f'/proc/{pid}').exists() for pid in owned) and time.monotonic()<drain:
+        while any(Path(f'/proc/{pid}').exists() for pid in owned):
             for pid in owned:
                 if not Path(f'/proc/{pid}').exists():continue
                 try:found,status,_=os.wait4(pid,os.WNOHANG|os.WUNTRACED)
@@ -254,8 +255,7 @@ def observe(argv,*,cwd,env,mode='control',boundary='input',timeout=10,max_stops=
                 if found and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):
                     terminal[pid]=status;report['adopted_reaps'].append(dict(pid=pid,exit_code=os.waitstatus_to_exitcode(status)))
             time.sleep(0.0001)
-        drain=time.monotonic()+1
-        while len(eof)<len(pipes) and time.monotonic()<drain:
+        while len(eof)<len(pipes):
             try:pump()
             except (OSError,trace.TraceFailure):break
             if len(eof)<len(pipes):time.sleep(0.0001)

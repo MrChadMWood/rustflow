@@ -39,7 +39,6 @@ CONTROL_MANIFEST_SHA256 = "c91b0acc94acb65b973a87cb1e0fa2fa7f08f22498bf7f4e7a93b
 CONTROL_ORDER = ((1, 2), (2, 1), (1, 2), (2, 1))
 WORKERS = 2
 REPETITIONS = 3
-COMMAND_TIMEOUT_S = 90
 SQLITE_FORMAT = 70
 WIDTH = 6
 PAYLOAD_BYTES = (4096, 65536, 655360, 2097152, 16384, 1048576)
@@ -99,16 +98,16 @@ def sample(case, flow, env, index, graph, source, expected, *, workers=WORKERS, 
         # The same standalone startup/import probe used by ordinary_object_workload.
         _, startup_import_ns = command(
             flow.with_name("python"), ("-I", "-B", "-c", "from flow_sdk.local import task"),
-            case, env, COMMAND_TIMEOUT_S, "installed Python startup/import probe",
+            case, env, "installed Python startup/import probe",
         )
     run, run_ns = command(
         flow, ("run", dag, "--db", db, "--artifact-root", cas, "--workers", str(workers)),
-        case, env, COMMAND_TIMEOUT_S, "installed flow run",
+        case, env, "installed flow run",
     )
     storage = storage_snapshot(db, cas)
     # Fresh CLI, with no DAG or CAS path in the request and no coordinator left running.
     inspection, inspect_ns = command(flow, ("inspect", "--db", db), case, env,
-                                    COMMAND_TIMEOUT_S, "installed flow inspect")
+                                    "installed flow inspect")
     report = json.loads(inspection)
     require(canonical(json.loads(run)) == canonical(report), "reopen changed report")
     artifacts = verify_report(report, cas, graph, expected)
@@ -199,7 +198,7 @@ def collect(wheel, manifest, parent, *, worker_control=False):
         flow, env = install_sqlite_venv(root, wheel)
         python = flow.with_name("python")
         probe, _ = command(python, ("-I", "-B", "-c", PROBE), root, env,
-                           COMMAND_TIMEOUT_S, "installed runtime probe")
+                           "installed runtime probe")
         runtime = json.loads(probe)
         identity = verify_install(wheel, root / "venv", runtime)
         require(identity["source_commit"] == cut and identity["wheel_sha256"] == wheel_sha,
@@ -207,7 +206,7 @@ def collect(wheel, manifest, parent, *, worker_control=False):
         del runtime["site"], runtime["prefix"]
         filesystem = subprocess.check_output(
             ["findmnt", "--json", "--target", tmp, "--output", "FSTYPE,FS-OPTIONS"],
-            env=env, timeout=5,
+            env=env,
         )
         mount, = json.loads(filesystem)["filesystems"]
         options = [o for o in mount["fs-options"].split(",") if o.startswith("compress")]
@@ -239,7 +238,7 @@ def collect(wheel, manifest, parent, *, worker_control=False):
         "runtime": runtime,
         "policy": {
             "workers": WORKERS, "repetitions": REPETITIONS,
-            "command_timeout_seconds": COMMAND_TIMEOUT_S,
+            "command_timeout_seconds": None,
             "task_retry_policy": "none", "task_deadline_override": None,
             "initial_claim_lease_ms_from_pinned_source": 35000,
             "claim_renewal_interval_seconds_from_pinned_source": 10,

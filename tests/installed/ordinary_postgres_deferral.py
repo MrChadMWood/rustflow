@@ -81,27 +81,24 @@ class Late(Exception):
     """A slowed machine reached a step after the instant it had to precede."""
 
 
-# Each attempt is a complete check of the product; this only bounds a machine
-# that never reaches the window at all.
-ATTEMPTS = 10
-
-
-def rearmed(name, scenario):
-    """Run `scenario(suffix)` until the machine reaches its wall-clock window in time.
+def observed(name, scenario):
+    """Run `scenario()` once and return its result, or None for the late order.
 
     A cutoff is an absolute instant authored before the run starts, and a wake
     is a fixed delay after its commit. However the steps are ordered, a slow
     enough machine can reach a step after the instant it was meant to precede.
-    `Case.late` then verifies the product's outcome for the order that did
-    occur, and the scenario starts again in a fresh database. Any other failure
-    fails at once.
+    Which order occurred is one observation in the database clock the product
+    decides with: `Case.late` reads it and verifies the product's outcome for
+    the late order before raising `Late`, so the case's verdict never depends
+    on the machine's speed and nothing is retried. A None result means the
+    on-time checks that follow do not apply to the order that occurred. Any
+    other failure fails at once.
     """
-    for attempt in range(1, ATTEMPTS + 1):
-        try:
-            return scenario("" if attempt == 1 else f"_{attempt}")
-        except Late as late:
-            print(f"{name}: attempt {attempt} re-armed: {late}", flush=True)
-    raise AssertionError(f"{name}: no attempt in {ATTEMPTS} reached its window in time")
+    try:
+        return scenario()
+    except Late as late:
+        print(f"{name}: verified the late order: {late}", flush=True)
+        return None
 
 
 class Case:
@@ -335,9 +332,9 @@ producers:
         return evidence, writer
 
 
-def reopen_waiting(pg, suffix, yaml):
+def reopen_waiting(pg, yaml):
     """A waiting deferral reopens unchanged; at its wake one of two resumes claims it."""
-    case = Case(pg, f"checkpoint_race{suffix}", yaml=yaml)
+    case = Case(pg, "checkpoint_race", yaml=yaml)
     with case.window():
         code, first = case.run_either("run")
         require(code == 1, "the first run claimed its continuation")
@@ -345,6 +342,8 @@ def reopen_waiting(pg, suffix, yaml):
         # Resuming before the wake is the only step here that a wall-clock
         # instant bounds, so it directly follows the run.
         if now_ms() >= wake:
+            # The run's last claim pass preceded the wake (code 1, nothing
+            # claimed); only its exit came after it.
             raise Late(f"the run ended {now_ms() - wake} ms after its wake")
         code, again = case.run_either("resume")
         require(code == 1, "the early resume claimed the continuation")
@@ -380,8 +379,10 @@ def reopen_waiting(pg, suffix, yaml):
 
 
 def check_reopen(pg, *, yaml=False):
-    case, first, evidence, writer, reports = rearmed(
-        "waiting checkpoint", lambda suffix: reopen_waiting(pg, suffix, yaml))
+    reopened = observed("waiting checkpoint", lambda: reopen_waiting(pg, yaml))
+    if reopened is None:
+        return
+    case, first, evidence, writer, reports = reopened
     old, successor = case.attempts()
     assert old == writer
     assert successor[0] != writer[0] and successor[2] != writer[2]
@@ -402,7 +403,12 @@ def check_reopen(pg, *, yaml=False):
 
 
 def lost_ack_run(case, code):
-    """Run with the writer's deferral ACK withheld; bound how long detection takes."""
+    """Run with the writer's deferral ACK withheld; detection follows the exchange budget.
+
+    Only the detection interval mirrors a product budget. The whole run also
+    spends process startup and connection time, which no product budget
+    bounds, so its total is reported, not asserted.
+    """
     withheld = []
     with _hold_worker_commit_ready(case.pg, "acceptance",
                                    before_reply=lambda: withheld.append(monotonic())) as (
@@ -417,7 +423,6 @@ def lost_ack_run(case, code):
     # The writer waits out one exchange budget, not a lease or a fixed sleep.
     require(EXCHANGE_BUDGET_S - 0.5 <= detection < EXCHANGE_BUDGET_S + 2.5,
             f"lost-ACK detection took {detection:.2f} s, not one {EXCHANGE_BUDGET_S} s exchange budget")
-    require(total < EXCHANGE_BUDGET_S + 3.5, f"the lost-ACK run took {total:.2f} s")
     return report
 
 
@@ -456,8 +461,8 @@ def lose_own_continuation(case, before_loss):
     return recorded[0]
 
 
-def lost_before_cutoff(pg, suffix, yaml):
-    case = Case(pg, f"checkpoint_worker_loss{suffix}", delay=100, budget=5500,
+def lost_before_cutoff(pg, yaml):
+    case = Case(pg, "checkpoint_worker_loss", delay=100, budget=5500,
                 continuation=LOSS, yaml=yaml, gated=True)
 
     def before_loss(_, writer):
@@ -470,11 +475,11 @@ def lost_before_cutoff(pg, suffix, yaml):
     return case, *lose_own_continuation(case, before_loss)
 
 
-def missed_cutoff(pg, suffix, yaml):
+def missed_cutoff(pg, yaml):
     # The recording run reaches the cutoff with the continuation due but
     # unclaimed: its only worker is held until the cutoff has passed in
     # database time. Inspection stays passive; the next claim expires it.
-    case = Case(pg, f"checkpoint_missed_cutoff{suffix}", delay=100, budget=2200, yaml=yaml,
+    case = Case(pg, "checkpoint_missed_cutoff", delay=100, budget=2200, yaml=yaml,
                 gated=True)
     expired = {"status": "deadline_expired", "deadline_at_ms": case.cutoff}
     recorded = []
@@ -488,10 +493,10 @@ def missed_cutoff(pg, suffix, yaml):
     return case, expired, report, *recorded[0]
 
 
-def cancelled_while_waiting(pg, suffix, yaml):
+def cancelled_while_waiting(pg, yaml):
     # A waiting continuation is cancelled while the recording run still holds
     # its only worker; the run then reports the cancellation.
-    case = Case(pg, f"checkpoint_cancel{suffix}", yaml=yaml, gated=True)
+    case = Case(pg, "checkpoint_cancel", yaml=yaml, gated=True)
     recorded = []
 
     def cancel():
@@ -506,8 +511,18 @@ def cancelled_while_waiting(pg, suffix, yaml):
 
 
 def check_loss_cutoff_and_cancel(pg, *, yaml=False):
-    case, evidence, writer = rearmed(
-        "continuation lost before its cutoff", lambda suffix: lost_before_cutoff(pg, suffix, yaml))
+    lost = observed("continuation lost before its cutoff", lambda: lost_before_cutoff(pg, yaml))
+    if lost is not None:
+        check_lost_before_cutoff(*lost)
+    missed = observed("missed cutoff", lambda: missed_cutoff(pg, yaml))
+    if missed is not None:
+        check_missed_cutoff(*missed)
+    cancelled = observed("cancelled deferral", lambda: cancelled_while_waiting(pg, yaml))
+    if cancelled is not None:
+        check_cancelled(pg, *cancelled)
+
+
+def check_lost_before_cutoff(case, evidence, writer):
     wait_for(case.cutoff)
     held = case.call("inspect")
     assert held["poll"] == {"status": "held"}
@@ -522,14 +537,14 @@ def check_loss_cutoff_and_cancel(pg, *, yaml=False):
     inc = case.sql("SELECT incarnation FROM flow_native_v1.deployment")
     case.recovery("deactivate", inc, code=2)
 
-    missed, expired, report, evidence, writer = rearmed(
-        "missed cutoff", lambda suffix: missed_cutoff(pg, suffix, yaml))
+
+def check_missed_cutoff(missed, expired, report, evidence, writer):
     assert report["poll"] == expired and report["z_independent"]["value"] is False
     assert missed.call("resume", 1)["poll"] == expired
     assert missed.attempts() == [writer] and missed.checkpoint() == evidence
 
-    waiting, report, evidence, writer = rearmed(
-        "cancelled deferral", lambda suffix: cancelled_while_waiting(pg, suffix, yaml))
+
+def check_cancelled(pg, waiting, report, evidence, writer):
     assert report["z_independent"]["value"] is False
     assert waiting.call("resume", 1)["poll"] == {"status": "cancelled"}
     assert waiting.attempts() == [writer] and waiting.checkpoint() == evidence

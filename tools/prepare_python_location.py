@@ -56,7 +56,7 @@ def main():
         raise SystemExit('Fixed pin does not reconstruct the historical observation')
     result = subprocess.run([expected['executable'], '-I', '-S', '-B', '-c',
         'import json,sys; print(json.dumps(dict(prefix=sys.prefix,exec_prefix=sys.exec_prefix,paths=sys.path)))'],
-        capture_output=True, text=True, timeout=10, check=True, env={})
+        capture_output=True, text=True, check=True, env={})
     if result.stderr or json.loads(result.stdout) != {key: expected[key] for key in ('prefix', 'exec_prefix', 'paths')}:
         raise SystemExit('Isolated startup differs from the historical observation')
     print('Fixed pin and isolated startup match the retained observation')

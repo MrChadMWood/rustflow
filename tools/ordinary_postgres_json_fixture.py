@@ -48,7 +48,7 @@ def consumer(value):
 
 RESUME_SOURCE = """\
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from rflow.local import task
 
@@ -67,10 +67,9 @@ def a_producer():
 @task(after=["a_producer"], output_codec="json")
 def b_held():
     record("b_held")
-    deadline = monotonic() + 20
+    # The lost body waits for the journey's release; lose_runner always
+    # releases it, so the barrier has no expiry.
     while not Path("release").is_file():
-        if monotonic() >= deadline:
-            raise RuntimeError("fixture barrier timed out")
         sleep(0.01)
     record("late_return")
     return "not accepted"
@@ -477,7 +476,6 @@ def main():
                     "RF_PG_JSON_FIXTURE_ROOT": os.fspath(root),
                 },
                 check=True,
-                timeout=90,
             )
             if args.source_native:
                 public_wrong_provider(journey)

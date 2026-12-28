@@ -594,8 +594,10 @@ def check_scalar_renewal(journey):
         + """
 @task
 def independent():
-    # This bound detects a serialized producer (the behaviour under test);
-    # the marker lets the test fail at once instead of waiting on the run.
+    # Rendezvous expiry, not a time budget: a serialized producer cannot
+    # enter until this body ends, so the expiry is what turns that
+    # serialization (the behaviour under test) into a failure instead of a
+    # hang. The marker lets the test fail at once instead of waiting on the run.
     from time import monotonic
 
     until = monotonic() + 8

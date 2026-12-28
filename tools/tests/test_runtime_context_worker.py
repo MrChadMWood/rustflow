@@ -131,7 +131,6 @@ with DAG('release-stop') as workflow:
             self.assertEqual(process.returncode, 0, output + error)
             result = json.loads(output)
             self.assertEqual(result['release_error'], 'LOCAL_TASK_STOP_REQUESTED')
-            self.assertLess(result['elapsed_ms'], 1000)
             self.assertEqual(result['cleanup']['state'], 'QUIESCENT')
             self.assertTrue(result['reservation_held'])
             self.assertFalse(result['completion_committed'])

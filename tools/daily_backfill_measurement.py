@@ -97,7 +97,7 @@ class Command:
 def invoke(flow, env, work, *args, parse=True):
     start = perf_counter()
     result = subprocess.run(
-        [flow, *map(str, args)], cwd=work, env=env, capture_output=True, timeout=120, check=False,
+        [flow, *map(str, args)], cwd=work, env=env, capture_output=True, check=False,
     )
     end = perf_counter()
     require(result.returncode == 0, f"{args[0]} {args[1:2]}: {result.stderr.decode()}")

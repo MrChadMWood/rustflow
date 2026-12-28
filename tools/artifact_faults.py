@@ -62,9 +62,9 @@ def api():
     return constants,arch,calls,ptrace,manifest
 
 
-def release_with_fault(process,workspace,boundary,*,intervention='error',observe_reads=False,observe_lock_close=False,observe_stage_create=False,quarantine_destination=None,initialization_descriptor=False,timeout=10,max_stops=12000):
+def release_with_fault(process,workspace,boundary,*,intervention='error',observe_reads=False,observe_lock_close=False,observe_stage_create=False,quarantine_destination=None,initialization_descriptor=False,max_stops=12000):
     """Release an existing Popen child pause; retain bounded observation and cleanup."""
-    if boundary not in {'control','stage-create','verify-read','file-sync','install','existing-file-sync','stage-unlink','directory-sync'} or not 0<timeout<=15 or not 0<max_stops<=20000:
+    if boundary not in {'control','stage-create','verify-read','file-sync','install','existing-file-sync','stage-unlink','directory-sync'} or not 0<max_stops<=20000:
         raise ValueError('INVALID_FAULT_PROFILE')
     if type(observe_reads) is not bool:raise ValueError('INVALID_READ_OBSERVATION')
     if type(observe_lock_close) is not bool:raise ValueError('INVALID_LOCK_OBSERVATION')
@@ -87,14 +87,16 @@ def release_with_fault(process,workspace,boundary,*,intervention='error',observe
         'observe_lock_close':observe_lock_close,'lock_release_observations':[],
         'observe_stage_create':observe_stage_create,
         'quarantine_destination':quarantine_destination,'operation_scope':'INITIALIZATION_FORMAT_DESCRIPTOR' if initialization_descriptor else 'STAGE_QUARANTINE' if quarantine_destination else 'ARTIFACT_BOUNDARIES_DEFAULT',
-        'limits':{'seconds':timeout,'trace_stops':max_stops,'output_bytes_per_stream':16384},
+        'limits':{'trace_stops':max_stops,'output_bytes_per_stream':16384},
         'qualification':'EXPLORATORY_PROCESS_DEATH_NOT_POWER_LOSS' if intervention=='kill-after' else 'EXPLORATORY_SYSCALL_ERROR_NOT_DEVICE_OR_POWER_LOSS'}
     if observe_lock_close:report['limits'].update(lock_descriptor_scan=128,lock_fdinfo_bytes=4096,lock_release_events=4)
     streams={'stdout':bytearray(),'stderr':bytearray()};pipes={process.stdout.fileno():'stdout',process.stderr.fileno():'stderr'}
     eof=set();pidfd=None;reaped=False;attached=False;stops=0;installed=False;directory_seen=False;pending=None
     existing=None;existing_synced=False;read_seen=False
     held_locks={}
-    deadline=time.monotonic()+timeout
+    # The trace has no time budget: each wait ends at the child's next stop
+    # or exit, and a child that never stops hangs the observation instead
+    # of being cut short by a clock.
     stage_name='format.json.pending' if initialization_descriptor else 'artifact.stage.pending'
     def pump():
         for fd,name in pipes.items():
@@ -106,11 +108,10 @@ def release_with_fault(process,workspace,boundary,*,intervention='error',observe
                 if len(streams[name])+len(data)>16384:raise trace.TraceFailure('OUTPUT_LIMIT')
                 streams[name].extend(data)
     def wait():
-        while time.monotonic()<deadline:
+        while True:
             pump();found,status=os.waitpid(pid,os.WNOHANG|os.WUNTRACED)
             if found:return status
             time.sleep(0.0001)
-        raise trace.TraceFailure('FAULT_TRACE_DEADLINE')
     def registers(value=None):
         registers=Registers() if value is None else value
         vector=Iovec(ctypes.addressof(registers),ctypes.sizeof(registers))
@@ -295,15 +296,14 @@ def release_with_fault(process,workspace,boundary,*,intervention='error',observe
                 if pidfd is not None:signal.pidfd_send_signal(pidfd,signal.SIGKILL)
                 else:process.kill()
             except ProcessLookupError:pass
-            end=time.monotonic()+3
-            while time.monotonic()<end:
+            # SIGKILL ends the child; await its exit as an event.
+            while True:
                 try:found,status=os.waitpid(pid,os.WNOHANG|os.WUNTRACED)
                 except ChildProcessError:break
                 if found and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):
                     process.returncode=os.waitstatus_to_exitcode(status);reaped=True;break
                 time.sleep(0.0001)
-        end=time.monotonic()+1
-        while len(eof)<len(pipes) and time.monotonic()<end:
+        while len(eof)<len(pipes):
             try:pump()
             except (OSError,trace.TraceFailure):break
             time.sleep(0.0001)

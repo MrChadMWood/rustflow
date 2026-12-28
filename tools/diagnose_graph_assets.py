@@ -90,7 +90,6 @@ def main():
         ],
         capture_output=True,
         text=True,
-        timeout=20,
     )
     case.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
     try:

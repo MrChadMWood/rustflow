@@ -7,6 +7,10 @@ from rflow.local import task
 
 
 def rendezvous(own, peer):
+    # Rendezvous expiry, not a time budget: if the two roots were serialized,
+    # the peer could enter only after this body ended, so an unbounded wait
+    # would hang the run. The expiry turns that serialization (the behaviour
+    # under test) into a task failure; overlapping roots meet at once.
     Path(own).touch(exist_ok=False)
     deadline = monotonic() + 20
     while not Path(peer).exists():

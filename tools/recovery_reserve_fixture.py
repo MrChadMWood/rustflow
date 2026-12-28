@@ -12,7 +12,6 @@ import subprocess
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from time import monotonic
 
 
 IMAGE = "postgres:16.4"
@@ -20,7 +19,6 @@ SERVER_VERSION = 160004
 DATABASE = "postgres"
 SOCKET = "/fixture/socket"
 PGDATA = "/var/lib/postgresql/data/reserve"
-STEP_TIMEOUT = 10
 MARKER = b"__fixture_sqlstate__ "
 CONTROL_SLOTS = 1
 RECOVERY_SLOTS = 2
@@ -178,13 +176,15 @@ class Psql:
         except BrokenPipeError:
             pass  # Read the exit and bounded startup diagnostic below.
         buffer = b""
-        deadline = monotonic() + STEP_TIMEOUT
+        # Wait for the acknowledgement or psql's exit, whichever comes: the
+        # exchange has no time budget, and a dead server or client ends it
+        # with EOF.
         with selectors.DefaultSelector() as selector:
             selector.register(proc.stdout, selectors.EVENT_READ)
-            while monotonic() < deadline and selector.select(max(0, deadline - monotonic())):
+            while selector.select():
                 data = os.read(proc.stdout.fileno(), 4096)
                 if not data:
-                    status = proc.wait(timeout=max(0, deadline - monotonic()))
+                    status = proc.wait()
                     self.stderr.seek(0)
                     raise SessionExit(status, self.stderr.read(8192).decode(errors="replace"))
                 buffer += data
@@ -193,18 +193,18 @@ class Psql:
                 match = re.search(rb"(?m)^" + MARKER + rb"([0-9A-Z]{5})\n$", buffer)
                 if match:
                     return match[1].decode(), buffer[:match.start()].decode().rstrip("\n")
-        raise TimeoutError("fixture SQL acknowledgement timed out")
+        raise ValueError("fixture SQL acknowledgement selector ended without input")
 
     def finish(self):
         self.process.stdin.close()
-        if self.process.wait(timeout=STEP_TIMEOUT):
+        if self.process.wait():
             raise ValueError("fixture psql did not exit cleanly")
 
     def reap(self):
         try:
             if self.process.poll() is None:
                 self.process.kill()
-            self.process.wait(timeout=STEP_TIMEOUT)
+            self.process.wait()
         finally:
             # Broken pipes are possible after a refused startup.
             try:
@@ -288,7 +288,7 @@ def container_commands(plan, docker, root):
     profile = plan["container"]
     cidfile = root / "container-id"
     image = subprocess.run([*docker, "image", "inspect", "--format", "{{.Id}}", plan["image"]], check=True,
-                           capture_output=True, text=True, timeout=STEP_TIMEOUT).stdout.strip()
+                           capture_output=True, text=True).stdout.strip()
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise ValueError("expected a single local stock image ID")
     print(f"fixture allocation: {root}; image: {image}", flush=True)
@@ -324,23 +324,23 @@ def run_live(plan):
 
     def remove():
         subprocess.run([*docker, "rm", "-fv", cid or owned_id(cidfile, root.name)],
-                       check=True, timeout=STEP_TIMEOUT)
+                       check=True)
 
     with cleanup_scope() as defer:
         defer(remove)
-        subprocess.run(start, check=True, timeout=30, stdout=subprocess.DEVNULL)
+        subprocess.run(start, check=True, stdout=subprocess.DEVNULL)
         cid = owned_id(cidfile, root.name)
 
         def exec_cmd(*args):
             return [*docker, "exec", "-i", cid, *args]
 
         subprocess.run(exec_cmd("sh", "-ec", """
-for i in $(seq 100); do
-    if test -S "$2/.s.PGSQL.5432" && grep -qx 'ready *' "$1/postmaster.pid"; then exit 0; fi
+# Wait for the ready server, not for a number of tries: a stopped container
+# ends this exec with an error.
+until test -S "$2/.s.PGSQL.5432" && grep -qx 'ready *' "$1/postmaster.pid" 2>/dev/null; do
     sleep .2
 done
-exit 1
-""", "sh", PGDATA, plan["socket"]), check=True, timeout=25)
+""", "sh", PGDATA, plan["socket"]), check=True)
         uids = {role: str(20001 + i) for i, role in enumerate(plan["roles"]) if role != "admin"}
 
         def psql(role, *, stop):
@@ -360,10 +360,10 @@ exit 1
             password_line = f"*:5432:{plan['database']}:{plan['roles'][role]['name']}:{secret}\n"
             subprocess.run(exec_cmd("sh", "-ec", 'umask 077; cat > "$1"; chown "$2" "$1"',
                                     "sh", f"/fixture/credentials/{role}", uid),
-                           input=password_line, text=True, check=True, timeout=STEP_TIMEOUT)
+                           input=password_line, text=True, check=True)
         setup.extend(plan["setup"])
         result = subprocess.run(psql(plan["setup_role"], stop="on"), input="\n".join(setup) + "\n",
-                                text=True, capture_output=True, timeout=STEP_TIMEOUT)
+                                text=True, capture_output=True)
         if result.returncode:
             raise ValueError("fixture PostgreSQL setup failed (secret-bearing output not shown)")
         execute_steps(plan, lambda role: Psql(psql(role, stop="off")), defer)

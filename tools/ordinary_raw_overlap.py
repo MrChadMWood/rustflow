@@ -23,7 +23,7 @@ from ordinary_postgres_microbatch import (
     sample as postgres_sample, verify_artifact, verify_results,
 )
 from ordinary_sqlite_microbatch import (
-    COMMAND_TIMEOUT_S, REPETITIONS, SQLITE_FORMAT, WORKERS, storage_snapshot, workload,
+    REPETITIONS, SQLITE_FORMAT, WORKERS, storage_snapshot, workload,
 )
 
 SQLITE_RETAINED = {
@@ -92,14 +92,14 @@ def sqlite_sample(case, flow, env, index, graph, source, expected):
     cas.mkdir(mode=0o700)
     output, run_ns = command(
         flow, ("run", dag, "--db", db, "--artifact-root", cas, "--workers", str(WORKERS)),
-        case, env, COMMAND_TIMEOUT_S, "installed SQLite run",
+        case, env, "installed SQLite run",
     )
     storage = storage_snapshot(db, cas)
     rows = sqlite_retained(db)
     dag.unlink()
     hidden_cas = cas.rename(case / "unavailable-cas")
     reopened, inspect_ns = command(
-        flow, ("inspect", "--db", db), case, env, COMMAND_TIMEOUT_S, "installed SQLite inspect",
+        flow, ("inspect", "--db", db), case, env, "installed SQLite inspect",
     )
     report = json.loads(reopened)
     require(canonical(json.loads(output)) == canonical(report) and not cas.exists() and not dag.exists(),
@@ -139,7 +139,7 @@ def semantics(sample):
 
 def installed_identity(wheel, root, flow, env):
     probe, _ = command(flow.with_name("python"), ("-I", "-B", "-c", PROBE),
-                       root, env, COMMAND_TIMEOUT_S, "installed runtime probe")
+                       root, env, "installed runtime probe")
     runtime = json.loads(probe)
     identity = verify_install(wheel, root / "venv", runtime)
     require(identity["source_commit"] == CUT and identity["wheel_sha256"] == WHEEL_SHA256,
@@ -197,7 +197,7 @@ def collect(wheel, manifest, parent, postgres):
         install = installed_identity(wheel, root, flow, env)
         mount, = json.loads(subprocess.check_output(
             ["findmnt", "--json", "--target", tmp, "--output", "FSTYPE,FS-OPTIONS"],
-            env=env, timeout=5,
+            env=env,
         ))["filesystems"]
         sqlite_samples = []
         for i in range(REPETITIONS):
@@ -237,7 +237,7 @@ def collect(wheel, manifest, parent, postgres):
         },
         "workload": {
             "graph": graph, "dag_sha256": sha(source), "workers": WORKERS,
-            "repetitions_per_backend": REPETITIONS, "command_timeout_seconds": COMMAND_TIMEOUT_S,
+            "repetitions_per_backend": REPETITIONS, "command_timeout_seconds": None,
             "task_retry": "none", "task_deadline_override": None, "cache_flush": False,
             "prior_json_or_raw_timings_used": False,
             "match_check": "all executed samples matched these logical outcomes",

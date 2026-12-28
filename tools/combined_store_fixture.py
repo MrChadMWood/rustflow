@@ -31,7 +31,8 @@ CASES = {
 
 
 def check_output(args, **kwargs):
-    return subprocess.check_output(args, text=True, timeout=10, **kwargs).strip()
+    # Local git, Docker and curl queries run to exit; none has a budget.
+    return subprocess.check_output(args, text=True, **kwargs).strip()
 
 
 def verify_source(repo, source=SOURCE):
@@ -82,11 +83,12 @@ def run_env(root):
             "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
 
 
-def run_bounded(args, repo, env, timeout, *, stdout=None):
+def run_to_exit(args, repo, env, *, stdout=None):
+    """Run a build or test command to its exit; it has no time budget."""
     with subprocess.Popen(args, cwd=repo, env=env, start_new_session=True, stdout=stdout) as process:
         try:
-            code = process.wait(timeout=timeout)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            code = process.wait()
+        except KeyboardInterrupt:
             # Cargo and fixture tests can have subprocesses of their own.
             try:
                 os.killpg(process.pid, signal.SIGKILL)
@@ -202,13 +204,11 @@ def completion_postgres(journey, image):
         version = journey.command("wait for completion PostgreSQL", [*journey.docker, "exec", cid,
                         "sh", "-ec", '''
 export PGPASSWORD=fixture-only
-for i in $(seq 40); do
-    if psql -XAtw -h 127.0.0.1 -U postgres -d postgres -c 'SHOW server_version_num' 2>/dev/null; then
-        exit 0
-    fi
+# Wait for the TCP server, not for a number of tries: a stopped container
+# ends this exec with an error.
+until psql -XAtw -h 127.0.0.1 -U postgres -d postgres -c 'SHOW server_version_num' 2>/dev/null; do
     sleep .25
 done
-exit 1
 ''']).strip()
         if version != "160004":
             raise ValueError(f"expected PostgreSQL 16.4, got {version}")
@@ -239,14 +239,17 @@ def minio(journey, image, curl):
             image, "server", "/data",
         ]) as cid:
             endpoint = f"http://{loopback_address(journey, cid, '9000/tcp')}"
-            for _ in range(30):
-                if subprocess.run([curl, "-q", "-fsS", "--noproxy", "*", "--max-time", "1",
-                                   endpoint + "/minio/health/ready"], env=journey.env, timeout=2,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-                    yield endpoint
-                    return
+            # Wait for readiness while the container lives; each probe runs to
+            # its exit and nothing bounds the number of probes.
+            while subprocess.run([curl, "-q", "-fsS", "--noproxy", "*",
+                                  endpoint + "/minio/health/ready"], env=journey.env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+                running = journey.command("check private MinIO", [
+                    *journey.docker, "inspect", "--format", "{{.State.Running}}", cid]).strip()
+                if running != "true":
+                    raise ValueError("private MinIO stopped before it became ready")
                 sleep(0.2)
-            raise ValueError("private MinIO did not become ready")
+            yield endpoint
 
 
 def run(repo, case, source):
@@ -280,7 +283,7 @@ def run(repo, case, source):
     build, runner = execution_args(case)
     build_log = root / "cargo-build.jsonl"
     with build_log.open("w") as messages:
-        run_bounded(build, repo, env, timeout=600, stdout=messages)
+        run_to_exit(build, repo, env, stdout=messages)
     with build_log.open() as messages:
         binary = compiled_test(messages, CASES[case][0], root / "target")
     command = [binary, *runner]
@@ -290,7 +293,7 @@ def run(repo, case, source):
         journey = Journey(root, docker)
         with completion_postgres(journey, identity[PG]) as address:
             env[CASES[case][2]] = address
-            run_bounded(command, repo, env, timeout=180)
+            run_to_exit(command, repo, env)
         return
     # Journey's PostgreSQL server has no published port and uses a tmpfs.
     journey = socket_journey(Journey, root, docker)
@@ -307,7 +310,7 @@ def run(repo, case, source):
                 inbox = root / "inbox"
                 inbox.mkdir(mode=0o700)
                 env.update(RUSTFLOW_TEST_MINIO=endpoint, RUSTFLOW_TEST_ORDERED_SCRATCH=str(inbox))
-            run_bounded(command, repo, env, timeout=180)
+            run_to_exit(command, repo, env)
 
 
 def main():

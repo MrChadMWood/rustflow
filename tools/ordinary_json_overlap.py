@@ -25,7 +25,7 @@ from ordinary_postgres_microbatch import (
 )
 from ordinary_raw_overlap import sqlite_retained, verify_sqlite_retained
 from ordinary_sqlite_microbatch import (
-    COMMAND_TIMEOUT_S, REPETITIONS, SQLITE_FORMAT, WIDTH, WORKERS, storage_snapshot, workload,
+    REPETITIONS, SQLITE_FORMAT, WIDTH, WORKERS, storage_snapshot, workload,
 )
 
 CUT = "e996b11f106188fd75e52e1137a1c0a8303e5269"
@@ -261,7 +261,7 @@ def collect(wheel, manifest, parent):
         "workload": {
             "graph": graph, "width": WIDTH, "workers": WORKERS, "repetitions_per_backend": REPETITIONS,
             "dag_sha256": sha(source), "expected_outcomes_sha256": sha(canonical(expected)),
-            "command_timeout_seconds": COMMAND_TIMEOUT_S, "object_codec": CODEC,
+            "command_timeout_seconds": None, "object_codec": CODEC,
             "task_retry": "none", "task_deadline_override": None, "cache_flush": False,
             "common_outcomes": common,
         },

@@ -26,7 +26,6 @@ from ordinary_object_workload import (
     verify_install,
 )
 from ordinary_sqlite_microbatch import (
-    COMMAND_TIMEOUT_S,
     PAYLOAD_BYTES,
     REPETITIONS,
     WORKERS,
@@ -359,7 +358,7 @@ def collect(wheel, manifest, parent):
             ]
         mount, = json.loads(subprocess.check_output(
             ["findmnt", "--json", "--target", tmp, "--output", "FSTYPE,FS-OPTIONS"],
-            env=journey.env, timeout=5,
+            env=journey.env,
         ))["filesystems"]
     verify_artifact(wheel, manifest)
     return {
@@ -385,7 +384,7 @@ def collect(wheel, manifest, parent):
         "runtime": runtime, "postgres": fixture, "codec_managed_json_refusal": refusal,
         "raw_bytes_control": {
             "workers": WORKERS, "repetitions": REPETITIONS,
-            "command_timeout_seconds": COMMAND_TIMEOUT_S,
+            "command_timeout_seconds": None,
             "graph": control, "dag_sha256": sha(source), "max_artifact_payload_bytes": 2048,
             "samples": samples,
         },

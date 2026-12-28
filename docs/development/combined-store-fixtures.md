@@ -29,7 +29,7 @@ runner while services are live. It rechecks source and puts target, temporary fi
 container IDs, and any inboxes under a fresh private `/tmp/opencode/rf-combined-*`
 directory. Keep the toolchain and its existing stock Cargo inputs available;
 do not point Cargo configuration at a prior target, custom runner, or registry
-requiring network. Build and test timeouts are 600 and 180 seconds, respectively.
+requiring network. The build and the test run to exit; neither has a time budget.
 
 | Case | Fresh allocation / test contract |
 | --- | --- |

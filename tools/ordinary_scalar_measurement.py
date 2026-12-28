@@ -432,7 +432,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
 def host_storage(root, env):
     data = subprocess.check_output(
         ["findmnt", "--json", "--target", root, "--output", "SOURCE,FSTYPE,MAJ:MIN,FS-OPTIONS"],
-        env=env, timeout=5,
+        env=env,
     )
     mount, = json.loads(data)["filesystems"]
     return mount
@@ -601,7 +601,7 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
             "tests/installed/preview_matrix.py",
         )},
         "journey_source_git": subprocess.check_output(
-            ["git", "-C", ROOT, "rev-parse", "HEAD"], text=True, timeout=5,
+            ["git", "-C", ROOT, "rev-parse", "HEAD"], text=True,
         ).strip(),
         "platform": {
             "machine": platform.machine(), "kernel": platform.release(), "libc": platform.libc_ver(),
