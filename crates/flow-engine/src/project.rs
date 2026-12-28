@@ -1314,7 +1314,28 @@ impl<S: Store> Engine<S> {
             return Ok(None);
         };
         let requests = tx.load_requests(name, after, limit)?;
-        let open = tx.load_open_requests(name, MAX_DISCOVERY_PAGE)?.len();
+        let outstanding = tx.load_open_requests(name, MAX_DISCOVERY_PAGE)?;
+        let open = outstanding.len();
+        // Why the first `limit` outstanding runs of a schedule or a backfill
+        // wait: their flow's run limit, or an order or a gate.
+        let mut waiting = Vec::new();
+        if matches!(
+            row.kind,
+            AutomationKind::Schedule | AutomationKind::Backfill
+        ) {
+            for request in outstanding.iter().take(limit as usize) {
+                let Some(run) = &request.run else {
+                    continue;
+                };
+                for wait in Self::run_waits(&mut tx, run)? {
+                    waiting.push(RequestWait {
+                        key: request.key.clone(),
+                        run: run.clone(),
+                        wait,
+                    });
+                }
+            }
+        }
         let evaluations =
             tx.load_evaluations(name, Some(row.evaluation - i64::from(limit)), limit)?;
         let (_, now_ms) = tx.load_deployment()?;
@@ -1366,6 +1387,7 @@ impl<S: Store> Engine<S> {
             recent,
             ahead,
             upcoming,
+            waiting,
             now_ms,
         }))
     }
@@ -1495,8 +1517,20 @@ pub struct AutomationView {
     /// A schedule's next ticks after the later of now and its cursor, or
     /// why they cannot be computed.
     pub upcoming: std::result::Result<Vec<flow_core::tick::Tick>, String>,
+    /// A schedule's or a backfill's outstanding runs (the first `limit` by
+    /// key) whose ready tasks wait: for the flow's active-run limit, or for
+    /// an order or a gate (guard 9), each with its reason.
+    pub waiting: Vec<RequestWait>,
     /// The database time of the read.
     pub now_ms: i64,
+}
+
+/// One waiting task of an outstanding request's run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestWait {
+    pub key: String,
+    pub run: String,
+    pub wait: crate::TaskWait,
 }
 
 /// The refusal of a new run of the retired flow `flow`.

@@ -1116,7 +1116,10 @@ runs that revision, whatever a later `project apply` registers.
   aligned like `every`; A and B are `YYYY-MM-DD` or RFC 3339 UTC. A range is
   a few values and is never expanded, however large (up to 1000000
   members). `--keys FILE` (one key per line, `#` comments) writes the keys
-  as `automation_member` rows in pages of 256; until the last page is
+  as `automation_member` rows in pages of 256, by position for a flow with
+  ordered tasks (each key a position of every ordered task, else
+  `BACKFILL_KEY_UNORDERED`; interval positions then carry their instant as
+  `scheduled_at`, the derived value `membership.positions: interval`); until the last page is
   written the campaign is unsealed: never due, refusing other commands with
   `BACKFILL_UNSEALED`, and the same command continues it from the first
   missing page. A sealed campaign is never regenerated.
@@ -1307,8 +1310,10 @@ removed `@recovery` is always retired).
 Evaluation (`flow_engine::automation::recovery`; see "Recovery evaluators"
 in `crates/flow-engine/ARCHITECTURE.md`): an automation worker scans the
 open holds after the row's cursor, offers each matching hold once as the
-request `hold-DIGEST` (run `NAME:hold-DIGEST`) with a bounded hold context,
-and the transaction that accepts the body's result locks the row and the
+request `hold-DIGEST` (run `NAME:hold-DIGEST`) with a bounded hold context
+(for an ordered task it names the order the hold blocks: `order: {stream,
+position, waiting}`, `waiting` counting the unfinished runs at the stream's
+next recorded position), and the transaction that accepts the body's result locks the row and the
 request and then decides the action with `protect::decide_resolve`, the
 operator's rules, as `evaluator:NAME`. The evaluator's own refusals come
 first: `not_allowed`, `superseded` (any resolution since the context was

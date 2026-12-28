@@ -280,7 +280,7 @@ fn guard_domain(ctx: &ClaimContext) -> Verdict {
     }
 }
 
-fn guard_budget(ctx: &ClaimContext) -> Verdict {
+pub(crate) fn guard_budget(ctx: &ClaimContext) -> Verdict {
     // The flow's active-run limit: a run that has started keeps running; a
     // run that has not starts once fewer than the limit are ahead of it.
     if let Some(limit) = &ctx.run_limit {
@@ -396,7 +396,7 @@ fn guard_inputs(ctx: &ClaimContext) -> Verdict {
 /// definitively false gate follows its decisive leaf's `otherwise`. A
 /// stored gate that does not parse waits here; the claim refuses it as
 /// corrupt.
-fn guard_gate(ctx: &ClaimContext) -> Verdict {
+pub(crate) fn guard_gate(ctx: &ClaimContext) -> Verdict {
     let Ok(Some((gate, node))) = crate::order::evaluate(ctx) else {
         return match crate::order::stored(ctx) {
             Ok(None) => Verdict::Admit,

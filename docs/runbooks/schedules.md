@@ -106,6 +106,7 @@ evaluated through), next due time and last result. `show` adds:
 | `evaluations` | each evaluation's result and explanation: what it requested, coalesced, missed or skipped, and why it stopped |
 | `skipped_ahead` | ticks an operator skipped that the schedule has not reached |
 | `requests` | a page of requests by tick key (`--after KEY`, `--limit N`) |
+| `waiting` | the outstanding runs (up to `--limit`) whose ready tasks wait, each `{key, run, task, guard, reason, hazard}`: guard `7 budgets` with reason `run_limit` (and `flow`, `active`, `limit`), or guard `9 evidence and order` with `subject` (`previous:STREAM` for an order), `held` and reason `pending`, `unsatisfied`, `no_start_boundary`, `missing` or `unreadable`; `hazard` is `ORDER_WAIT_WITH_RUN_LIMIT` when the run waits for the limit behind a run waiting on its order |
 
 The run of a tick is `NAME:KEY`, for example `nightly:20270327T013000Z`;
 inspect it with `rflow deploy inspect --run-id nightly:20270327T013000Z
@@ -211,7 +212,10 @@ rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
   instant; `--schedule S` takes the ticks of the flow's schedule S, `--every`
   aligned instants. `--keys FILE` lists one key per line (`#` starts a
   comment). Each member is the run `NAME:KEY`; a body reads its key with
-  `rflow.local.run_context().key`.
+  `rflow.local.run_context().key`. For a flow with ordered tasks the keys
+  are admitted by position, and a key that is not a position of each
+  ordered task is refused `BACKFILL_KEY_UNORDERED` (see
+  [ordering](../formats/project-file.md)).
 - `--reprocess missing` (the default) skips keys that already succeeded
   under the schedule or an earlier backfill of the flow and passes over the
   ones that failed or are still running; `failed` re-runs the failed keys;
@@ -234,3 +238,7 @@ rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
 - A member whose worker was lost is held like any task (see
   [held tasks](held-task.md)); the campaign never passes it, and
   `rflow recovery` resolves it.
+- A member of an ordered flow waits for its stream's earlier position like
+  any run, whoever started that one; `show` lists it under `waiting` with
+  the order and its reason (`held: true` while the earlier position is
+  held).

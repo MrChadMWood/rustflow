@@ -2721,6 +2721,15 @@ fn explain<S: Store>(
     if let Some(gate) = explanation.gate {
         found["gate"] = gate.json;
     }
+    if let Some(code) = explanation.hazard {
+        found["hazard"] = json!({
+            "code": code,
+            "message": "this run waits for its flow's max-active-runs while an active run \
+                of the flow waits on an order or a gate: a repair run queues behind it; \
+                repair with `rflow rerun` (a linked rerun is not limited), cancel the \
+                waiting run, or raise max-active-runs",
+        });
+    }
     Ok(found)
 }
 

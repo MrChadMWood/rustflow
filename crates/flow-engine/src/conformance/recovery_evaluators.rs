@@ -48,9 +48,9 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     ]
 }
 
-const EVALUATOR: &str = "fix.unlock";
-const HELD_FLOW: &str = "orders";
-const MINUTE: i64 = 60_000;
+pub(super) const EVALUATOR: &str = "fix.unlock";
+pub(super) const HELD_FLOW: &str = "orders";
+pub(super) const MINUTE: i64 = 60_000;
 
 fn value(path: &str, value: Json) -> Value {
     Value {
@@ -77,7 +77,7 @@ fn held_plan() -> PlanSpec {
     plan_of(vec![task("load"), task("other")])
 }
 
-fn settings(allow: &[&str], extra: &[(&str, Json)]) -> Vec<Value> {
+pub(super) fn settings(allow: &[&str], extra: &[(&str, Json)]) -> Vec<Value> {
     let mut values = vec![
         value("allow", json!(allow)),
         value("every", json!("1m")),
@@ -96,6 +96,11 @@ fn settings(allow: &[&str], extra: &[(&str, Json)]) -> Vec<Value> {
 }
 
 fn desired(values: Vec<Value>) -> Desired {
+    desired_with(values, held_plan())
+}
+
+/// The project of [`desired`] with `held` as the held flow's plan.
+pub(super) fn desired_with(values: Vec<Value>, held: PlanSpec) -> Desired {
     let flow = |name: &str, plan: PlanSpec| DesiredFlow {
         name: name.into(),
         plan,
@@ -105,10 +110,7 @@ fn desired(values: Vec<Value>) -> Desired {
         project: "sales".into(),
         target: "prod".into(),
         namespace: "deployment".into(),
-        flows: vec![
-            flow(HELD_FLOW, held_plan()),
-            flow(EVALUATOR, evaluator_plan()),
-        ],
+        flows: vec![flow(HELD_FLOW, held), flow(EVALUATOR, evaluator_plan())],
         policy: PolicySpec::parse(b"{}").unwrap(),
         policy_values: Vec::new(),
         resources: Vec::new(),
@@ -199,7 +201,11 @@ fn hold_state<S: Store>(e: &mut Engine<S>, load: &InvocationId, epoch: i64) -> H
         .state
 }
 
-fn resolutions<S: Store>(e: &mut Engine<S>, load: &InvocationId, epoch: i64) -> Vec<ResolutionRow> {
+pub(super) fn resolutions<S: Store>(
+    e: &mut Engine<S>,
+    load: &InvocationId,
+    epoch: i64,
+) -> Vec<ResolutionRow> {
     e.hold(load, Some(epoch))
         .unwrap()
         .unwrap()
@@ -208,7 +214,7 @@ fn resolutions<S: Store>(e: &mut Engine<S>, load: &InvocationId, epoch: i64) -> 
 }
 
 /// One scan and one dispatch: the evaluator runs dispatched by this pass.
-fn scan<B: Backend>(h: &Harness<B>, e: &mut E<B>) -> Vec<String> {
+pub(super) fn scan<B: Backend>(h: &Harness<B>, e: &mut E<B>) -> Vec<String> {
     let before: Vec<String> = requests(e).into_iter().filter_map(|row| row.run).collect();
     h.controls.advance(MINUTE);
     e.evaluate_automations(16).unwrap();
@@ -229,7 +235,7 @@ fn evaluator_id<S: Store>(e: &mut Engine<S>, run: &str) -> InvocationId {
     }
 }
 
-fn decision(action: Option<ResolutionAction>, evidence: bool) -> Evaluation {
+pub(super) fn decision(action: Option<ResolutionAction>, evidence: bool) -> Evaluation {
     Evaluation {
         recovery: Some(RecoveryDecision {
             action,
@@ -255,7 +261,7 @@ fn returned(admission: &Admission, commit: &str, evaluation: Evaluation) -> Enve
 }
 
 /// Run evaluator run `run` to success with `evaluation`.
-fn answer<S: Store>(e: &mut Engine<S>, worker: &str, run: &str, evaluation: Evaluation) {
+pub(super) fn answer<S: Store>(e: &mut Engine<S>, worker: &str, run: &str, evaluation: Evaluation) {
     let id = evaluator_id(e, run);
     let admission = admit(e, worker, &id);
     e.complete(&returned(&admission, &format!("{run}-c"), evaluation))
