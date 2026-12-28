@@ -16,7 +16,13 @@
 //!    the plan on any diagnostic, and writes each invocation's partition
 //!    document (`invocation.assets`) and one asset write scope per
 //!    required output slice (`invocation.writes`).
+//!
+//! Completion ([`completion`]) recomputes the same slices from the pins,
+//! writes one record per reported slice (a value or an accepted empty
+//! slice), and makes the new keys of a reported port on a dynamic domain
+//! members.
 
+pub mod completion;
 pub mod document;
 pub mod pins;
 pub mod ports;
@@ -260,6 +266,62 @@ pub fn validate(plan: &PlanSpec) -> Vec<Diagnostic> {
                     INVALID_PARTITIONS,
                     name,
                     format!("output port {asset} is not a partitioned asset the task materializes"),
+                ));
+            }
+        }
+    }
+    out.extend(keyed_slots(plan));
+    out
+}
+
+/// The keyed-slot rules: only a slot holding a partitioned asset is keyed
+/// (submission derives it, so a plan need not say so), and a data edge
+/// never binds one, because its value is one instance per slice: a
+/// consumer reads the asset through an input port.
+fn keyed_slots(plan: &PlanSpec) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    let mut keyed: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for task in &plan.tasks {
+        let stored = plan.stored_slots(task);
+        for (declared, stored) in task.outputs.iter().zip(&stored) {
+            let bound = plan
+                .assets
+                .get(&task.task)
+                .and_then(|assets| assets.asset_of(&declared.slot))
+                .is_some_and(|asset| plan.partitions.assets.contains_key(asset));
+            if declared.keyed && !bound {
+                out.push(found(
+                    INVALID_PARTITIONS,
+                    Some(&task.task),
+                    format!(
+                        "slot {} is keyed but holds no partitioned asset",
+                        declared.slot
+                    ),
+                ));
+            }
+            if stored.keyed {
+                keyed
+                    .entry(task.task.as_str())
+                    .or_default()
+                    .insert(stored.slot.clone());
+            }
+        }
+    }
+    for task in &plan.tasks {
+        for edge in &task.after {
+            if let Some(slot) = &edge.slot
+                && keyed
+                    .get(edge.predecessor.as_str())
+                    .is_some_and(|slots| slots.contains(slot))
+            {
+                out.push(found(
+                    INVALID_PARTITIONS,
+                    Some(&task.task),
+                    format!(
+                        "a data edge binds slot {slot} of {}, which holds a partitioned asset; \
+                         read the asset through an input port",
+                        edge.predecessor
+                    ),
                 ));
             }
         }

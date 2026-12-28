@@ -255,6 +255,7 @@ SOCKET = (
             "completion_and_expiry_recovery_have_one_winner",
             "concurrent_identical_completions_accept_once_and_replay_the_receipt",
             "two_predecessors_completing_together_make_their_dependant_ready",
+            "completions_adding_one_dynamic_key_together_add_it_once",
             "a_lost_session_reconnects_and_the_same_engine_decides_its_unknown_commit",
             "commit_lost_on_the_wire_is_unknown_and_resolved_by_lookup",
             "exchanges_and_latency_per_command_stay_within_the_claim_budget",

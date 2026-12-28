@@ -384,6 +384,7 @@ fn task(name: &str) -> TaskSpec {
             slot: "return".into(),
             codec_contract: blob_digest(b"codec"),
             required: false,
+            keyed: false,
         }],
         loss_policy: LossPolicy::Hold,
         queue: "default".into(),
@@ -436,6 +437,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         report: Vec::new(),
         checks: Vec::new(),
         evaluation: None,
+        empty: Vec::new(),
     }
 }
 
@@ -969,6 +971,136 @@ fn concurrent_identical_completions_accept_once_and_replay_the_receipt() {
         b.complete(&changed),
         Err(Error::Rejected(Rejection::Conflict))
     ));
+}
+
+/// Two completions land slices of the same new dynamic key at once (two
+/// assets bound to `regions`, each on a reported port, so their write
+/// scopes do not overlap). The second waits on the domain row (lock 10)
+/// until the first commits, then finds `ap` already a member and adds only
+/// `sa`: one member row per key, consecutive ordinals, one revision per
+/// completion that added a key, and every record carries its member's
+/// ordinal.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn completions_adding_one_dynamic_key_together_add_it_once() {
+    use flow_engine::partition::{
+        AssetPartitionSpec, DomainSpec, ExtentSpec, OutputPort, TaskPorts,
+    };
+    use std::collections::BTreeMap;
+    let schema = fresh_schema("landing");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let codec = blob_digest(b"codec");
+    let mut tasks = Vec::new();
+    let mut plan_assets = BTreeMap::new();
+    let mut ports = BTreeMap::new();
+    let mut bound = BTreeMap::new();
+    for (name, asset) in [("orders", "sales:orders"), ("refunds", "sales:refunds")] {
+        let mut spec = task(name);
+        spec.outputs = vec![SlotContract {
+            slot: "asset.0".into(),
+            codec_contract: codec.clone(),
+            required: true,
+            keyed: false,
+        }];
+        tasks.push(spec);
+        plan_assets.insert(
+            name.to_owned(),
+            flow_engine::TaskAssets {
+                outputs: BTreeMap::from([(asset.to_owned(), "asset.0".to_owned())]),
+                ..Default::default()
+            },
+        );
+        ports.insert(
+            name.to_owned(),
+            TaskPorts {
+                inputs: Vec::new(),
+                outputs: BTreeMap::from([(
+                    asset.to_owned(),
+                    OutputPort {
+                        mapping: None,
+                        reported: true,
+                    },
+                )]),
+            },
+        );
+        bound.insert(
+            asset.to_owned(),
+            AssetPartitionSpec {
+                domain: "regions".into(),
+                extent: ExtentSpec::default(),
+            },
+        );
+    }
+    let mut landing = plan(tasks);
+    landing.assets = plan_assets;
+    landing
+        .partitions
+        .domains
+        .insert("regions".into(), DomainSpec::Dynamic {});
+    landing.partitions.assets = bound;
+    landing.partitions.ports = ports;
+    let run = a.submit(&landing, &request("landing")).unwrap();
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+    let lands = |engine: &mut E, worker: &str, name: &str, keys: &[&str]| {
+        let mut envelope = succeed(&admit(engine, worker, &id(&run, name)), name);
+        envelope.outputs = keys
+            .iter()
+            .map(|key| Output::inline(&format!("asset.0@{key}"), &codec, *b"1"))
+            .collect();
+        envelope
+    };
+    let orders = lands(&mut a, &wa, "orders", &["ap"]);
+    let refunds = lands(&mut b, &wb, "refunds", &["ap", "sa"]);
+    let (first, second) = race(
+        &mut a,
+        |e| e.complete(&orders),
+        &mut b,
+        |e| e.complete(&refunds),
+        Meets::Waits,
+    );
+    first.unwrap();
+    second.unwrap();
+    let members: Vec<(String, i64, i64)> = session()
+        .query(
+            &format!(
+                "SELECT key, ordinal, added_revision FROM \"{schema}\".partition_member
+                 WHERE domain = 'regions' ORDER BY key, added_revision"
+            ),
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    assert_eq!(members, [("ap".into(), 0, 2), ("sa".into(), 1, 3)]);
+    let revision: i64 = session()
+        .query_one(
+            &format!("SELECT revision FROM \"{schema}\".partition_domain WHERE name = 'regions'"),
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(revision, 3);
+    let mut records = Vec::new();
+    for commit in ["orders", "refunds"] {
+        for row in a.asset_records(commit).unwrap().0 {
+            records.push((row.asset, row.partition.unwrap(), row.order_key));
+        }
+    }
+    records.sort();
+    assert_eq!(
+        records,
+        [
+            ("sales:orders".into(), "ap".into(), 0),
+            ("sales:refunds".into(), "ap".into(), 0),
+            ("sales:refunds".into(), "sa".into(), 1),
+        ]
+    );
 }
 
 /// The lost-readiness case: two predecessors of one dependant complete at
@@ -1613,6 +1745,7 @@ fn a_gate_never_skips_on_a_completion_paused_in_its_commit() {
         slot: "asset.0".into(),
         codec_contract: blob_digest(b"codec"),
         required: true,
+        keyed: false,
     }];
     let mut producer = plan(vec![writes]);
     producer.assets.insert(
@@ -1648,6 +1781,7 @@ fn a_gate_never_skips_on_a_completion_paused_in_its_commit() {
     envelope.checks = vec![flow_engine::ReportedCheck {
         name: "positive".into(),
         verdict: flow_store_api::CheckVerdict::Pass,
+        partition: None,
     }];
     let (done, claimed) = race(
         &mut a,

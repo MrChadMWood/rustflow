@@ -174,6 +174,7 @@ fn plan(tasks: &[&str]) -> PlanSpec {
                     slot: "return".into(),
                     codec_contract: blob_digest(b"codec"),
                     required: false,
+                    keyed: false,
                 }],
                 loss_policy: LossPolicy::Hold,
                 queue: "default".into(),
@@ -585,6 +586,7 @@ fn measure_submit_claim_and_complete_on_a_large_ready_queue() {
             report: Vec::new(),
             checks: Vec::new(),
             evaluation: None,
+            empty: Vec::new(),
         };
         let started = Instant::now();
         engine.complete(&envelope).unwrap();

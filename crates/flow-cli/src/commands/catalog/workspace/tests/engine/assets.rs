@@ -28,6 +28,7 @@ fn assets_run(db: &Path, runs: usize) {
             slot: slot.into(),
             codec_contract: identity::blob_digest(b"codec"),
             required: true,
+            keyed: false,
         })
         .collect();
     let mut plan = PlanSpec::new(vec![
@@ -98,13 +99,16 @@ fn assets_run(db: &Path, runs: usize) {
                     ReportedCheck {
                         name: "positive".into(),
                         verdict: CheckVerdict::Pass,
+                        partition: None,
                     },
                     ReportedCheck {
                         name: "balanced".into(),
                         verdict: balanced,
+                        partition: None,
                     },
                 ],
                 evaluation: None,
+                empty: Vec::new(),
             })
             .unwrap();
         while engine.propagate(16).unwrap() {}

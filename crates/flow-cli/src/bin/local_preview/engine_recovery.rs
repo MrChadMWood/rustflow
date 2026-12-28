@@ -400,6 +400,7 @@ fn retained(path: &std::path::Path) -> Result<Envelope> {
         report: Vec::new(),
         checks: Vec::new(),
         evaluation: None,
+        empty: Vec::new(),
     })
 }
 

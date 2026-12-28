@@ -158,6 +158,7 @@ fn place_checkpoint(artifacts: &Stores, limits: &Limits, contract: &str, bytes: 
         slot: CHECKPOINT_SLOT.into(),
         codec_contract: contract.to_owned(),
         required: true,
+        keyed: false,
     }];
     let outputs = vec![(CHECKPOINT_SLOT.to_owned(), bytes)];
     match place_outputs(artifacts, limits, &declared, outputs, false) {
@@ -1841,6 +1842,7 @@ impl<S: Store> Worker<'_, S> {
             report: encode_report(&running.generation.report(report), limits.report_bytes),
             checks,
             evaluation,
+            empty: Vec::new(),
         };
         if !envelope.satisfies(&running.outputs) {
             // A required slot is missing: a failure of the body, not a
@@ -1983,6 +1985,7 @@ impl<S: Store> Worker<'_, S> {
             report: encode_report(&worker_note(why), limits.report_bytes),
             checks: Vec::new(),
             evaluation: None,
+            empty: Vec::new(),
         };
         if let Completed::Unknown = self.complete(&envelope)? {
             self.pending.push(envelope);
@@ -2015,6 +2018,7 @@ impl<S: Store> Worker<'_, S> {
                     ),
                     checks: Vec::new(),
                     evaluation: None,
+                    empty: Vec::new(),
                 };
                 result = self.engine.complete(&failure);
                 break;

@@ -102,6 +102,7 @@ fn task(name: &str) -> TaskSpec {
             slot: "return".into(),
             codec_contract: blob_digest(b"codec"),
             required: false,
+            keyed: false,
         }],
         loss_policy: LossPolicy::Hold,
         queue: "default".into(),
@@ -252,6 +253,7 @@ fn neither_role_can_remove_a_guard_and_the_guard_binds_runtime() {
             report: Vec::new(),
             checks: Vec::new(),
             evaluation: None,
+            empty: Vec::new(),
         })
         .unwrap();
     drop(engine);

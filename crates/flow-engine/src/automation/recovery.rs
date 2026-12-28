@@ -1023,6 +1023,8 @@ pub(crate) fn accept<T: Tx>(
         tx.load_scopes(&declared, true)?
     };
     let ctx = protect::ResolveContext {
+        // A recovery evaluator never reconciles a completion.
+        recording: None,
         pinned,
         settle: &settle,
         detail: &detail,

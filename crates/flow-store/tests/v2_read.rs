@@ -72,6 +72,7 @@ fn task(name: &str) -> TaskSpec {
             slot: "return".into(),
             codec_contract: blob_digest(b"codec"),
             required: false,
+            keyed: false,
         }],
         loss_policy: LossPolicy::Hold,
         queue: "default".into(),
@@ -121,6 +122,7 @@ fn run_tasks(engine: &mut Engine<SqliteStore>, run: &str, tasks: &[&str]) {
                 report: Vec::new(),
                 checks: Vec::new(),
                 evaluation: None,
+                empty: Vec::new(),
             })
             .unwrap();
     }

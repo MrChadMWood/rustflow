@@ -22,7 +22,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/trigger.rs` | The five trigger rules over predecessor states |
 | `src/retry.rs` | Retry policy: classification, backoff, jitter, maximum delay |
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
-| `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
+| `src/envelope.rs` | The outcome envelope, its digest, keyed instances (`SLOT@KEY`), empty slices and the output contract check |
 | `src/assets.rs` | Recorded assets (G-04): a task's asset declaration (`TaskAssets`: asset to slot, declared checks), its validation, and the `materialization` and `check_result` rows an accepted success writes in its own transaction |
 | `src/order.rs` | Claim guard 9: the stored gate (`GateSpec`), plan validation of `requires`, the subjects' standings from one claim's context, evaluation, settlements and the `order_decision` row; `decide_mark`, the pure decision of an operator mark |
 | `src/streams.rs` | The ordered streams' operator commands: `list_streams`, `show_stream` (units, live occupants with the order leaf a claim would evaluate, marks), `mark_stream` (`start`, `pass`) and `schedule_tick_context`, the run context of a manual run at one tick |
@@ -36,7 +36,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings; `project/automation.rs` the automation actions and the timezone pin, `project/partitions.rs` the `partition_domain` actions (PT-05) |
 | `src/partition_domains.rs` | Partition domains as deployment state (PT-05): the definition document and its parse into `flow_core::slices::Domain`, `Engine::change_membership` with the shared in-transaction `membership_mutations`, and the domain reads (`list_partition_domains`, `show_partition_domain`) |
 | `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/streams.rs` the stream operator cases and `conformance/faults.rs` the fault corpus |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/partition_completion.rs` the completion-with-partitions cases, `conformance/streams.rs` the stream operator cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -468,6 +468,43 @@ added later is seen by a fresh run only. `explain` recomputes `Explanation.parti
 from the stored rows; `plan_slices` is the dry run (nothing written). A linked run
 re-executes a task whose port-slices digest differs from the one its parent invocation
 stored.
+
+### Completion with partitions (PT-04b)
+
+A plan slot holding a partitioned asset is keyed: submission derives
+`SlotContract.keyed` (`PlanSpec::stored_slots`), so authoring never declares it, and the
+admission delivers it. `partition::validate` refuses a slot that says `keyed` without a
+partitioned asset and a data edge binding a keyed slot (read the asset through an input
+port). An envelope names a keyed value as the instance `SLOT@KEY`
+(`envelope::instance_name`; `@` is in neither key charset) and lists slices it proves
+empty in `Envelope.empty` (instances, `SLOT` or `SLOT@KEY`); a reported check carries
+`partition` for a partitioned asset. The outcome digest covers both, and an envelope
+without them keeps its earlier digest.
+
+`partition::completion::prepare` (reads only) recomputes the invocation's slices from the
+stored pins (`stored`, the same as `stored_slices`) and gives `assets::records` each
+bound output's requested keys and order keys (`Recording`). Records then write one
+`materialization` per reported slice, coverage `value` or `empty` (empty: slot `""`,
+size 0, no output row), and one `check_result` per declared check per slice stored with a
+value. Refused with nothing written (`Conflict`): a key outside the requested slices, a
+requested slice of a required keyed slot reported neither as a value nor empty, a plain
+instance of a keyed slot or a keyed one of a plain slot, an empty report of a slot holding
+no asset, a verdict without its slice, over an empty slice or repeated. A `reported`
+output port requests nothing: every key the body names must be in the domain at the
+completion instant (a dynamic key may be new); `register_keys`, after claim guard 9's
+order units (lock 9), locks each such dynamic domain (lock 10, ascending), makes the new
+and retired keys members (`membership_mutations`, source `completion`, one revision per
+completion) and patches the records' order keys to the members' ordinals, all in the
+completion's transaction. At most `MAX_MEMBERSHIP_KEYS` new keys per domain per completion.
+An empty record satisfies a task-success predicate, never a materialization one
+(decision 9.3): claim guard 9 counts only `value` records. `slice_coverage(id)` reads
+requested coverage (the stored slices) and actual coverage (the commit's records) apart;
+`SliceCoverage::unfilled` lists requested keys without a record.
+
+Worker wire (PT-06): the worker must accept `SLOT@KEY` outputs for a keyed admission
+contract and fill `Envelope.empty` and `ReportedCheck.partition` from the child reply;
+the SDK needs an explicit empty sentinel so a recording task can complete a slice (or a
+whole asset) empty instead of always materializing every declared key.
 
 ## Restore
 
@@ -1064,6 +1101,12 @@ and an evaluator group second.
   continuation after a lost commit while membership grows (S12 at the engine), a fresh
   run at the new revision, replay with another selection conflicting, explanation and dry
   run; direct registration once; refusals before anything is written; slice write scopes.
+- `conformance/partition_completion.rs`: completion with partitions (PT-04b) on every
+  store: value and empty slices with per-slice checks and requested versus actual
+  coverage, every contradiction refused with nothing written, an optional keyed slot left
+  unfilled, an empty poll (W23) and a reported port adding new and retired dynamic keys;
+  `flow-store-postgres` `completions_adding_one_dynamic_key_together_add_it_once` races
+  two completions on lock 10.
 - Unit tests in `trigger.rs` and `retry.rs` for the rule and timing tables.
 - `tests/fault_corpus.rs`: `conformance::faults::scenarios()` enumerates every crash point
   between admission, dispatch, completion and resolution, every truthful order of

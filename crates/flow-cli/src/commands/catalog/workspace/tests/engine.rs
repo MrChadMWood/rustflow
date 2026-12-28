@@ -23,6 +23,7 @@ fn spec(name: &str, rule: TriggerRule, after: Vec<EdgeSpec>) -> TaskSpec {
             slot: "return".into(),
             codec_contract: identity::blob_digest(b"codec"),
             required: false,
+            keyed: false,
         }],
         loss_policy: LossPolicy::Hold,
         queue: "default".into(),
@@ -84,6 +85,7 @@ fn finish(engine: &mut Engine<SqliteStore>, worker: &str, id: &InvocationId, ok:
             report: serde_json::to_vec(&report).unwrap(),
             checks: Vec::new(),
             evaluation: None,
+            empty: Vec::new(),
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}
@@ -889,6 +891,7 @@ fn complete(
             report: b"{}".to_vec(),
             checks: Vec::new(),
             evaluation: None,
+            empty: Vec::new(),
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}
@@ -912,6 +915,7 @@ fn facts_runs(db: &Path, namespace: &str, runs: &[&str]) {
         slot: "return".into(),
         codec_contract: codec.into(),
         required: true,
+        keyed: false,
     };
     let mut extract = spec("extract", TriggerRule::AllSuccess, Vec::new());
     extract.outputs = vec![slot(&default)];

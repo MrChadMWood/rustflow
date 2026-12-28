@@ -322,6 +322,9 @@ pub struct ResolveContext<'a> {
     pub scopes: &'a ScopeContext,
     /// The attempt that already carries the reconciled commit id, if any.
     pub commit_owner: Option<&'a AttemptRow>,
+    /// A reconciled success's slices, for an invocation with partitions
+    /// ([`crate::partition::completion::prepare`]).
+    pub recording: Option<&'a crate::partition::completion::Recording>,
 }
 
 pub enum ResolveDecision {
@@ -592,7 +595,9 @@ pub fn decide_resolve(
                     StoreError::Corrupt("stored asset declarations do not parse".into()).into(),
                 );
             };
-            let Some(recorded) = crate::assets::records(&assets, &acceptance, envelope) else {
+            let Some(recorded) =
+                crate::assets::records(&assets, &acceptance, envelope, ctx.recording)
+            else {
                 return Err(Rejection::Conflict.into());
             };
             let settings = crate::generation::GenerationSettings::of_record(&attempt.placement);

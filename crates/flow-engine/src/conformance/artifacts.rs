@@ -60,6 +60,7 @@ fn slot(name: &str, required: bool) -> SlotContract {
         slot: name.into(),
         codec_contract: codec(),
         required,
+        keyed: false,
     }
 }
 

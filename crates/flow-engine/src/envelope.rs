@@ -153,7 +153,7 @@ impl Output {
     }
 
     fn is_well_formed(&self, limits: &Limits) -> bool {
-        valid_key(&self.slot)
+        valid_instance(&self.slot)
             && valid_digest(&self.codec_contract)
             && self.value.is_well_formed(limits)
             && self.observed.as_ref().is_none_or(Observed::is_well_formed)
@@ -251,11 +251,45 @@ pub struct Envelope {
     /// The check verdicts a success reports over its declared assets
     /// ([`crate::assets`]); empty for a failure. Recorded, never deciding.
     pub checks: Vec<ReportedCheck>,
+    /// The slot instances (`SLOT`, or `SLOT@KEY` of a keyed slot) a success
+    /// reports intentionally empty: accepted evidence that the asset slice
+    /// the slot holds has no value (`coverage = empty`). Only a slot that
+    /// materializes an asset may be reported empty, and never one that also
+    /// carries a value. Empty for a failure.
+    pub empty: Vec<String>,
     /// What an evaluator task's success decided (a sensor's requests and
     /// cursor); `None` for every other task and for a failure. Part of the
     /// outcome digest, so a replay compares it; the completion transaction
     /// that accepts the outcome applies it to its automation.
     pub evaluation: Option<Evaluation>,
+}
+
+/// The separator of a keyed slot instance, `SLOT@KEY`.
+pub const INSTANCE_SEPARATOR: char = '@';
+
+/// A slot instance's slot and slice key: `asset.0@2024-11-03` is slot
+/// `asset.0`, key `2024-11-03`; a plain slot has no key.
+pub fn instance(name: &str) -> (&str, Option<&str>) {
+    match name.split_once(INSTANCE_SEPARATOR) {
+        Some((slot, key)) => (slot, Some(key)),
+        None => (name, None),
+    }
+}
+
+/// A slot instance's name: the slot, or `SLOT@KEY`.
+pub fn instance_name(slot: &str, key: Option<&str>) -> String {
+    match key {
+        Some(key) => format!("{slot}{INSTANCE_SEPARATOR}{key}"),
+        None => slot.to_owned(),
+    }
+}
+
+/// Whether `name` is a slot, or a slot and a slice key.
+pub fn valid_instance(name: &str) -> bool {
+    match instance(name) {
+        (slot, None) => valid_key(slot),
+        (slot, Some(key)) => valid_key(slot) && flow_core::slices::key::valid_slice(key),
+    }
 }
 
 /// Most requests one evaluation returns.
@@ -431,6 +465,20 @@ impl Envelope {
             text.push_str("\0checks");
             for check in checks {
                 text.push_str(&format!("\0{}\0{}", check.name, check.verdict.as_str()));
+                // A slice verdict names its key; a whole-asset verdict
+                // keeps the text it had before partitions.
+                if let Some(partition) = &check.partition {
+                    text.push_str(&format!("\0@{partition}"));
+                }
+            }
+        }
+        // Likewise an envelope that reports no empty slice.
+        if !self.empty.is_empty() {
+            let mut empty: Vec<&str> = self.empty.iter().map(String::as_str).collect();
+            empty.sort_unstable();
+            text.push_str("\0empty");
+            for name in empty {
+                text.push_str(&format!("\0{name}"));
             }
         }
         // Likewise an envelope without an evaluation.
@@ -456,6 +504,7 @@ impl Envelope {
             .outputs
             .iter()
             .map(|output| output.slot.as_str())
+            .chain(self.empty.iter().map(String::as_str))
             .collect();
         slots.sort_unstable();
         valid_fence(&self.fence)
@@ -467,32 +516,48 @@ impl Envelope {
                 .outputs
                 .iter()
                 .all(|output| output.is_well_formed(limits))
-            && crate::assets::reported_well_formed(&self.checks)
+            && crate::assets::reported_well_formed(&self.checks, limits)
+            && self.empty.len() <= limits.port_slices.saturating_mul(limits.max_output_slots)
+            && self.empty.iter().all(|name| valid_instance(name))
             && self.evaluation.as_ref().is_none_or(|evaluation| {
                 self.status == Status::Succeeded
                     && self.outputs.is_empty()
+                    && self.empty.is_empty()
                     && evaluation.is_well_formed()
             })
     }
 
     /// The contract check of the completion transaction: a failure publishes
-    /// nothing; a success carries every required slot, no undeclared slot,
-    /// and each under its pinned codec contract.
+    /// nothing; a success carries every required plain slot (as a value or
+    /// reported empty), no undeclared slot, each value under its pinned
+    /// codec contract, and instances `SLOT@KEY` of keyed slots only. Which
+    /// keys a keyed slot must and may carry is the asset records' check
+    /// ([`crate::assets::records`]), which knows the requested slices.
     pub fn satisfies(&self, declared: &[SlotContract]) -> bool {
         if matches!(self.status, Status::Failed { .. }) {
-            return self.outputs.is_empty() && self.checks.is_empty();
+            return self.outputs.is_empty() && self.checks.is_empty() && self.empty.is_empty();
         }
-        let produced = |slot: &str| self.outputs.iter().find(|output| output.slot == slot);
-        declared
-            .iter()
-            .all(|contract| match produced(&contract.slot) {
-                Some(output) => output.codec_contract == contract.codec_contract,
-                None => !contract.required,
-            })
-            && self
-                .outputs
+        let contract = |name: &str| {
+            let (slot, key) = instance(name);
+            declared
                 .iter()
-                .all(|output| declared.iter().any(|contract| contract.slot == output.slot))
+                .find(|contract| contract.slot == slot && contract.keyed == key.is_some())
+        };
+        let present = |slot: &str| {
+            self.outputs
+                .iter()
+                .map(|output| output.slot.as_str())
+                .chain(self.empty.iter().map(String::as_str))
+                .any(|name| name == slot)
+        };
+        self.outputs.iter().all(|output| {
+            contract(&output.slot)
+                .is_some_and(|contract| contract.codec_contract == output.codec_contract)
+        }) && self.empty.iter().all(|name| contract(name).is_some())
+            && declared
+                .iter()
+                .filter(|contract| contract.required && !contract.keyed)
+                .all(|contract| present(&contract.slot))
     }
 }
 

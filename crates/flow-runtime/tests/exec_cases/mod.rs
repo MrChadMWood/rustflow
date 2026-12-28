@@ -124,6 +124,7 @@ pub fn task(name: &str) -> TaskSpec {
             slot: RETURN_SLOT.into(),
             codec_contract: flow_runtime::exec::python::default_codec_contract(),
             required: true,
+            keyed: false,
         }],
         loss_policy: LossPolicy::Hold,
         queue: flow_engine::plan::DEFAULT_QUEUE.into(),

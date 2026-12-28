@@ -787,7 +787,8 @@ impl<S: Store> Engine<S> {
                     }
                     None => plan.assets_text(&task.task),
                 };
-                let (output_slots, output_contract) = plan::output_contract(&task.outputs);
+                let (output_slots, output_contract) =
+                    plan::output_contract(&plan.stored_slots(task));
                 let deadline_at_ms = match (task.deadline_at_ms, run_deadline) {
                     (Some(task), Some(run)) => Some(task.min(run)),
                     (task, run) => task.or(run),
@@ -1136,7 +1137,25 @@ impl<S: Store> Engine<S> {
             self.limits.fanout,
         )?;
         Self::active(&self.deployment, &ctx.deployment)?;
-        match decide::decide_complete(&ctx, &self.deployment, envelope)? {
+        // The requested slices and the order keys of the reported ones,
+        // for a success of an invocation with partitions; a replay needs
+        // none.
+        let recording = match (&ctx.run, &ctx.invocation) {
+            (Some(run), Some(invocation))
+                if ctx.prior.is_none() && envelope.status == Status::Succeeded =>
+            {
+                partition::completion::prepare(
+                    &mut tx,
+                    run,
+                    invocation,
+                    envelope,
+                    self.limits.port_slices,
+                    ctx.now_ms,
+                )?
+            }
+            _ => None,
+        };
+        match decide::decide_complete(&ctx, &self.deployment, envelope, recording.as_ref())? {
             CompleteDecision::Replay(receipt) => Ok(receipt),
             CompleteDecision::Accept(receipt, mut mutations) => {
                 let condemned = values::condemned_objects(&mut tx, &mutations)?;
@@ -1172,6 +1191,15 @@ impl<S: Store> Engine<S> {
                 let facts =
                     order::accept(&mut tx, &mutations, ctx.invocation.as_ref(), ctx.now_ms)?;
                 mutations.extend(facts);
+                // New dynamic keys a reported port named: lock 10, last.
+                if let Some(recording) = &recording {
+                    partition::completion::register_keys(
+                        &mut tx,
+                        recording,
+                        &mut mutations,
+                        ctx.now_ms,
+                    )?;
+                }
                 tx.apply(mutations)?;
                 committed(tx)?;
                 Ok(receipt)
@@ -1342,6 +1370,42 @@ impl<S: Store> Engine<S> {
         Ok(self.store.begin(Intent::Read)?.load_asset_records(commit)?)
     }
 
+    /// An invocation's requested coverage (each output port's slices at the
+    /// run's pins) beside its actual coverage (the records its accepted
+    /// success wrote, values and accepted empty slices), or `None` for an
+    /// unknown invocation. They are read separately and never conflated:
+    /// before a success, or for a requested slice an optional slot left
+    /// out, a slice is requested and unfilled. One passive read.
+    pub fn slice_coverage(
+        &mut self,
+        id: &InvocationId,
+    ) -> Result<Option<partition::completion::SliceCoverage>> {
+        require(id.is_valid())?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let settle = tx.load_settle_context(id)?;
+        let (Some(run), Some(invocation)) = (&settle.run, &settle.invocation) else {
+            return Ok(None);
+        };
+        let requested =
+            match Self::stored_slices(&mut tx, run, invocation, self.limits.port_slices)? {
+                Some(slices) => slices.outputs,
+                None => BTreeMap::new(),
+            };
+        let actual = match &settle.attempt {
+            Some(attempt) if invocation.state == InvocationState::Succeeded => {
+                match &attempt.commit {
+                    Some(commit) => tx.load_asset_records(commit)?.0,
+                    None => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        };
+        Ok(Some(partition::completion::SliceCoverage {
+            requested,
+            actual,
+        }))
+    }
+
     /// The unfinished runs, open recovery holds and unresolved once-only
     /// admissions of the runs of `flow`: what an operator reads to see why
     /// a flow at its active-run limit starts nothing. Never a decision input.
@@ -1501,7 +1565,19 @@ impl<S: Store> Engine<S> {
             }
             _ => None,
         };
+        let recording = match (&request.action, &settle.run) {
+            (Resolve::ReconcileCompletion(envelope), Some(run)) => partition::completion::prepare(
+                &mut tx,
+                run,
+                row,
+                envelope,
+                self.limits.port_slices,
+                settle.now_ms,
+            )?,
+            _ => None,
+        };
         let ctx = protect::ResolveContext {
+            recording: recording.as_ref(),
             pinned: &self.deployment,
             settle: &settle,
             detail: &detail,
@@ -1523,6 +1599,14 @@ impl<S: Store> Engine<S> {
                     settle.now_ms,
                 )?;
                 mutations.extend(facts);
+                if let Some(recording) = &recording {
+                    partition::completion::register_keys(
+                        &mut tx,
+                        recording,
+                        &mut mutations,
+                        settle.now_ms,
+                    )?;
+                }
                 tx.apply(mutations)?;
                 committed(tx)?;
                 Ok(Resolved {
@@ -1769,28 +1853,7 @@ impl<S: Store> Engine<S> {
         invocation: &InvocationRow,
         limit: usize,
     ) -> Result<Option<partition::TaskSlices>> {
-        let Some(assets) = TaskAssets::parse(&invocation.assets) else {
-            return Ok(None);
-        };
-        let Some(partitions) = &assets.partitions else {
-            return Ok(None);
-        };
-        let pins = partition::Pins::load(tx, run)?.ok_or_else(|| {
-            StoreError::Corrupt(format!("partitioned run {} has no pins", run.run))
-        })?;
-        let outputs: Vec<&str> = assets.outputs.keys().map(String::as_str).collect();
-        let membership = partition::StoreMembership::new(tx, &pins.revisions);
-        let slices = partition::task_slices(&outputs, partitions, &pins, &membership, limit);
-        if let Some(error) = membership.finish() {
-            return Err(error.into());
-        }
-        slices.map(Some).map_err(|why| {
-            StoreError::Corrupt(format!(
-                "task {} of run {}: its pinned slices no longer compute: {why}",
-                invocation.id.task, run.run
-            ))
-            .into()
-        })
+        Ok(partition::completion::stored(tx, run, invocation, limit)?.map(|stored| stored.slices))
     }
 
     /// The port slices of every partitioned task a run of `plan` with

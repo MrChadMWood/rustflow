@@ -112,7 +112,16 @@ pub const MAX_CODEC_TEXT: usize = 1024;
 pub struct SlotContract {
     pub slot: String,
     pub codec_contract: String,
+    /// A success must carry the slot. For a keyed slot: every requested
+    /// slice, as a value or reported empty.
     pub required: bool,
+    /// The slot holds a partitioned asset: a success carries any number of
+    /// instances `SLOT@KEY`, one per slice it reports
+    /// ([`crate::envelope::instance`]). Derived at submission from the
+    /// plan's partition facet ([`PlanSpec::stored_slots`]); a plan need not
+    /// state it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keyed: bool,
 }
 
 /// Canonical text of a slot list and its digest, the invocation's `output_contract`.
@@ -311,6 +320,22 @@ impl PlanSpec {
     /// The stored `invocation.gate` of a task: `{}` when it declares none.
     pub fn gate_text(&self, task: &str) -> String {
         crate::order::GateSpec::of(self, task).text()
+    }
+
+    /// The output slots an invocation of `task` stores: the declared ones,
+    /// each keyed when it holds an asset the partition facet binds.
+    pub fn stored_slots(&self, task: &TaskSpec) -> Vec<SlotContract> {
+        let assets = self.assets.get(&task.task);
+        task.outputs
+            .iter()
+            .map(|slot| SlotContract {
+                keyed: slot.keyed
+                    || assets
+                        .and_then(|assets| assets.asset_of(&slot.slot))
+                        .is_some_and(|asset| self.partitions.assets.contains_key(asset)),
+                ..slot.clone()
+            })
+            .collect()
     }
 
     /// The stored `invocation.assets` of a task: `{}` when it declares none.
