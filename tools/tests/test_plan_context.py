@@ -9,7 +9,8 @@ import subprocess
 import tempfile
 import unittest
 from test_environment_store import content_id, PROFILE
-from wall_clock_profile import wall_clock_incidental, write_wall_clock_profile
+from wall_clock_profile import (
+    is_wall_clock_incidental, wall_clock_incidental, wall_clock_subject, write_wall_clock_profile)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -46,7 +47,8 @@ class PlanContext(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='plan-context-',dir=ROOT/'target')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.profile = write_wall_clock_profile(PROFILE, self.root/'wall-clock-profile.json')
+        self.profile = (write_wall_clock_profile(PROFILE, self.root/'wall-clock-profile.json')
+                        if is_wall_clock_incidental(self) else PROFILE)
         self.workspace = self.root/'workspace'; self.input = self.root/'input.json'
         self.marker = self.root/'unexpected-import'
         (self.root/'must_not_import.py').write_text(f'open({str(self.marker)!r},"w").write("imported")\n')
@@ -423,6 +425,7 @@ class PlanContext(unittest.TestCase):
         self.assertEqual(fresh.returncode,0,fresh.stderr)
         self.assertNotEqual(json.loads(fresh.stdout)['record']['record_id'],first['record']['record_id'])
 
+    @wall_clock_subject
     def test_held_compile_authorization_obeys_monotonic_owner_budget(self):
         import time
         process,ready = self.approval_pause('hold-token')
