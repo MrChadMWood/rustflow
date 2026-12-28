@@ -8,10 +8,14 @@ import unittest
 
 import test_store_cli as existing
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# Store format and recovery oracles, not elapsed time: setUp binds the candidate
+# with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class InitializationSealPhases(unittest.TestCase):
     setUp = existing.NativeStore.setUp
     argv = existing.NativeStore.argv

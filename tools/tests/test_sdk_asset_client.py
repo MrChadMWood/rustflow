@@ -13,6 +13,7 @@ from unittest import mock
 
 import jsonschema
 import test_alias_declaration as fixture
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = fixture.fixture.fixture.fixture.ROOT
 sys.path.insert(0, str(ROOT / "python"))
@@ -24,6 +25,9 @@ resolve_asset_binding = sdk.resolve_asset_binding
 declare_external_asset = sdk.declare_external_asset
 
 
+# Registry, resolution and declaration oracles, not elapsed time: each workspace
+# binds the candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class SdkAssetClient(unittest.TestCase):
     setUpClass = classmethod(fixture.AliasDeclaration.setUpClass.__func__)
     setUp = fixture.AliasDeclaration.setUp
@@ -40,7 +44,7 @@ class SdkAssetClient(unittest.TestCase):
     def sdk(self, operation, subject, intent=None):
         options = dict(
             workspace=str(self.workspace),
-            profile=str(fixture.fixture.fixture.fixture.PROFILE),
+            profile=str(getattr(self, "profile", fixture.fixture.fixture.fixture.PROFILE)),
             native_executable=str(self.flow),
             candidate_profile=True,
         )

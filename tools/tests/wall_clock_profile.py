@@ -73,3 +73,16 @@ def write_wall_clock_profile(candidate, destination):
     document = raise_wall_clock_limits(json.loads(Path(candidate).read_text()))
     destination.write_text(json.dumps(document))
     return destination
+
+
+def bound_profile(case, candidate, directory):
+    """The profile a fresh workspace of `case` binds.
+
+    `candidate` itself, or for a `wall_clock_incidental` case its raised copy
+    written to `directory`, named after the candidate so that one case can
+    bind several.
+    """
+    candidate = Path(candidate)
+    if not is_wall_clock_incidental(case):
+        return candidate
+    return write_wall_clock_profile(candidate, Path(directory) / f'wall-clock-{candidate.stem}.json')

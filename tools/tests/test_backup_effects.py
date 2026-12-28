@@ -13,11 +13,16 @@ import unittest
 from current_cli import build_current_cli, build_current_example
 import test_native_controls
 from test_native_backup import backup_store_tests, wrapper_variants, file_state
+from wall_clock_profile import bound_profile, wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "profiles/candidates/builder-linux-dx008.json"
 
 
+# Effect, backup and reconciliation oracles, not elapsed time: the native
+# initializer, drivers and commands bind the candidate with only its wall-clock
+# lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class BackupEffects(unittest.TestCase):
     def setUp(self):
         parent = os.environ.get("RUSTFLOW_BACKUP_TEST_OUTPUT")
@@ -26,7 +31,7 @@ class BackupEffects(unittest.TestCase):
         self.native = native
         native.root = self.root
         native.workspace = self.root / "workspace"
-        native.profile = PROFILE
+        native.profile = bound_profile(self, PROFILE, self.root)
         native.source = self.root / "builder.py"
         native.input = self.root / "builder-input.json"
         native.import_marker = self.root / "imported"
@@ -40,19 +45,19 @@ class BackupEffects(unittest.TestCase):
         native.enable_effects = lambda: None  # Already declared by native genesis.
         self.addCleanup(native.doCleanups)
         self.addCleanup(lambda: (self.root / "native-transcript.json").write_text(json.dumps(native.transcript + native.observations, indent=2)))
-        environment = dict(os.environ, FLOW_BACKUP_INIT_WORKSPACE=str(native.workspace), FLOW_BACKUP_INIT_PROFILE=str(PROFILE))
+        environment = dict(os.environ, FLOW_BACKUP_INIT_WORKSPACE=str(native.workspace), FLOW_BACKUP_INIT_PROFILE=str(native.profile))
         command = [str(backup_store_tests()), "--exact", "workspace::backup::tests::initialize_effect_fixture", "--ignored", "--nocapture"]
         initialized = subprocess.run(command, env=environment, capture_output=True, text=True)
         (self.root / "initialization.json").write_text(json.dumps(dict(command=command, exit=initialized.returncode, stdout=initialized.stdout, stderr=initialized.stderr)))
         self.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
         native.source.write_text(native.builder_source())
-        description = subprocess.run([str(native.policy_driver), "describe-capture", str(native.workspace), str(PROFILE), "command:r128:" + "0" * 32, str(native.input)], capture_output=True, text=True)
+        description = subprocess.run([str(native.policy_driver), "describe-capture", str(native.workspace), str(native.profile), "command:r128:" + "0" * 32, str(native.input)], capture_output=True, text=True)
         self.assertEqual(description.returncode, 0, description.stderr)
         import sys
         native.input.write_text(json.dumps(dict(interpreter=sys.executable, source_path=str(native.source), cwd=str(self.root), capture_policy_id=json.loads(description.stdout)["record_id"])))
 
     def command(self, *args):
-        command = [str(self.native.flow), *map(str, args), "--profile", str(PROFILE), "--candidate-profile", "--json"]
+        command = [str(self.native.flow), *map(str, args), "--profile", str(self.native.profile), "--candidate-profile", "--json"]
         result = subprocess.run(command, capture_output=True, text=True)
         self.native.transcript.append(dict(command=command, exit=result.returncode, stdout=result.stdout, stderr=result.stderr))
         self.assertEqual(result.returncode, 0, self.native.transcript[-1])

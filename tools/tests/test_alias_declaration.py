@@ -8,8 +8,13 @@ import unittest
 
 import test_virtual_resolution as fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# These cases prove alias receipts, replay, collision and refusal, not elapsed
+# time, so each workspace binds the candidate with only its wall-clock
+# lifetimes raised (wall_clock_profile.py); the example driver gets the same one.
+@wall_clock_incidental
 class AliasDeclaration(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -66,7 +71,7 @@ class AliasDeclaration(unittest.TestCase):
             "--workspace",
             str(self.workspace),
             "--profile",
-            str(fixture.fixture.fixture.PROFILE),
+            str(getattr(self, "profile", fixture.fixture.fixture.PROFILE)),
             "--candidate-profile",
             "--intent",
             "command:r128:" + f"{number:032x}",
@@ -175,7 +180,7 @@ class AliasDeclaration(unittest.TestCase):
         argv = [
             str(self.prefix_driver),
             str(self.workspace),
-            str(fixture.fixture.fixture.PROFILE),
+            str(getattr(self, "profile", fixture.fixture.fixture.PROFILE)),
             str(request),
             "command:r128:" + f"{number:032x}",
             str(count),

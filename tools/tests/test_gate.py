@@ -11,11 +11,17 @@ import sys
 import tempfile
 import time
 import unittest
+from wall_clock_profile import bound_profile, wall_clock_incidental, wall_clock_subject
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / 'profiles/candidates/gate-linux.json'
 
 
+# Permission, launch, receipt and owner-death oracles, not elapsed time: each
+# workspace binds the candidate with only its wall-clock lifetimes raised
+# (wall_clock_profile.py). The cases whose subject is a task, IPC or owner
+# deadline keep the candidate values (wall_clock_subject).
+@wall_clock_incidental
 class NativeGate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -48,7 +54,8 @@ class NativeGate(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.workspace = self.root / 'workspace'
-        init = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
+        self.profile = bound_profile(self, PROFILE, self.root)
+        init = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
             '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(init.returncode,0,init.stdout+init.stderr)
         self.marker = self.root/'effect.json'
@@ -59,7 +66,7 @@ class NativeGate(unittest.TestCase):
             'cwd':str(self.root),'environment':{}}))
 
     def argv(self, mode):
-        return [str(self.driver),mode,str(self.workspace),str(PROFILE),str(self.request)]
+        return [str(self.driver),mode,str(self.workspace),str(self.profile),str(self.request)]
 
     def paused(self,mode):
         process = subprocess.Popen(self.argv(mode),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
@@ -205,6 +212,7 @@ class NativeGate(unittest.TestCase):
         self.assertTrue(json.loads(output)['quiescent'])
         self.assert_dead(handles)
 
+    @wall_clock_subject
     def test_deadline_stops_live_tree_and_retains_replacement_barrier(self):
         self.tree()
         process,_ = self.paused('after-release')
@@ -308,6 +316,7 @@ class NativeGate(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.observe('unreviewed_interpreter_rejected',exit_code=result.returncode,stderr=result.stderr)
 
+    @wall_clock_subject
     def test_native_python_deadline_is_not_reset_after_accept(self):
         self.prepare_python_worker()
         process,_ = self.paused('after-accept')
@@ -515,6 +524,7 @@ class NativeGate(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.observe('explicit_abort_observed',report=report)
 
+    @wall_clock_subject
     def test_expired_invocation_cannot_release_a_previously_committed_native_permit(self):
         process,ready=self.paused('before-release')
         self.assertEqual(ready['state'],'PERMITTED')
@@ -525,6 +535,7 @@ class NativeGate(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.observe('expired_native_permit_rejected',stderr=error)
 
+    @wall_clock_subject
     def test_native_exit_wait_keeps_original_invocation_deadline(self):
         began=self.root/'began'
         request=json.loads(self.request.read_text())

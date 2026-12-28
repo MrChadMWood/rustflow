@@ -11,6 +11,7 @@ import unittest
 import test_python_file_workflow as files
 from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
 class CollectionData(files.FileWorkflow):
@@ -160,6 +161,11 @@ with DAG('collection_data') as workflow:
             family=True, control_join=True, collection_data=collection_capability
         )
 
+    # Collection, yield and replay oracles, not elapsed time: these cases bind the
+    # candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+    # The compatibility case reopens a pinned store born under the candidate and
+    # keeps it.
+    @wall_clock_incidental
     def test_ordered_collection_reduces_in_python_then_fixed_data_consumes_result(self):
         self.construct_collection()
         result = self.run_workflow("schedule-sealed-family")
@@ -205,6 +211,7 @@ with DAG('collection_data') as workflow:
             )
         self.collection_test_passed = True
 
+    @wall_clock_incidental
     def test_observed_empty_family_delivers_an_empty_collection(self):
         self.construct_collection(rows=b"")
         result = self.run_workflow("schedule-sealed-family")
@@ -229,6 +236,7 @@ with DAG('collection_data') as workflow:
             )
         self.collection_test_passed = True
 
+    @wall_clock_incidental
     def test_failed_child_blocks_collection_and_cannot_become_null_data(self):
         self.construct_collection(failed=True)
         result = self.run_workflow("schedule-sealed-family")
@@ -239,6 +247,7 @@ with DAG('collection_data') as workflow:
         self.assertNotIn("downstream", outcome["tasks"])
         self.collection_test_passed = True
 
+    @wall_clock_incidental
     def test_present_null_and_optional_absence_remain_distinct_slots(self):
         self.construct_collection(presence_cases=True)
         result = self.run_workflow("schedule-sealed-family")
@@ -277,6 +286,7 @@ with DAG('collection_data') as workflow:
         )
         self.collection_test_passed = True
 
+    @wall_clock_incidental
     def test_collection_declaration_requires_native_capability_before_workflow_intention(
         self,
     ):
@@ -297,6 +307,7 @@ with DAG('collection_data') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.collection_test_passed = True
 
+    @wall_clock_incidental
     def test_last_duplicate_collection_row_refuses_before_any_child_allocation(self):
         self.construct_collection(
             rows=b'{"key":"z","inputs":{"label":{"tag":"text","value":"one"}}}\n{"key":"z","inputs":{"label":{"tag":"text","value":"two"}}}\n'
@@ -320,12 +331,14 @@ with DAG('collection_data') as workflow:
             )
         self.collection_test_passed = True
 
+    @wall_clock_incidental
     def test_control_only_capability_still_cannot_coerce_scalar_binding_to_collection(
         self,
     ):
         super().test_candidate_control_join_capability_does_not_enable_collection_data()
         self.collection_test_passed = True
 
+    @wall_clock_incidental
     def test_native_yaml_and_python_select_the_same_collection_binding(self):
         # Declaration parity only; physical family DATA execution is asserted
         # separately above. No dynamic CLI discovery activation is implied.
@@ -351,7 +364,7 @@ producers:
                 str(source),
                 "--asset-workflow",
                 "--profile",
-                str(files.fixtures.PROFILE),
+                str(getattr(self, "profile", files.fixtures.PROFILE)),
                 "--candidate-profile",
                 "--json",
             ],
@@ -373,6 +386,7 @@ producers:
         self.assertEqual(yaml_definition, python_definition)
         self.collection_test_passed = True
 
+    @wall_clock_incidental
     def test_asset_collection_consumer_refuses_before_effects_without_losing_provenance(
         self,
     ):
@@ -415,7 +429,7 @@ producers:
                 "--workspace",
                 str(self.workspace),
                 "--profile",
-                str(files.fixtures.PROFILE),
+                str(getattr(self, "profile", files.fixtures.PROFILE)),
                 "--candidate-profile",
                 "--json",
             ],
@@ -433,6 +447,7 @@ producers:
         )
         self.collection_test_passed = True
 
+    @wall_clock_incidental
     def test_late_mixed_scalar_edge_refuses_before_first_collection_child(self):
         self.construct_collection(mixed_scalar=True)
         result = self.run_workflow("schedule-sealed-family")
@@ -463,9 +478,11 @@ producers:
             )
         self.collection_test_passed = True
 
+    @wall_clock_incidental
     def test_file_collection_refuses_before_first_child(self):
         self.check_file_collection_refusal(None)
 
+    @wall_clock_incidental
     def test_empty_file_collection_refuses_without_cardinality_bypass(self):
         self.check_file_collection_refusal(b"")
 

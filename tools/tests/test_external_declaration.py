@@ -12,11 +12,15 @@ import unittest
 
 import test_alias_declaration as fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = fixture.fixture.fixture.fixture.ROOT
 PROFILE = fixture.fixture.fixture.fixture.PROFILE
 
 
+# Registry, resolution and declaration oracles, not elapsed time: each workspace
+# binds the candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class ExternalDeclaration(unittest.TestCase):
     setUpClass = classmethod(fixture.AliasDeclaration.setUpClass.__func__)
     setUp = fixture.AliasDeclaration.setUp
@@ -138,7 +142,7 @@ class ExternalDeclaration(unittest.TestCase):
                 "--workspace",
                 str(self.workspace),
                 "--profile",
-                str(PROFILE),
+                str(getattr(self, "profile", PROFILE)),
                 "--candidate-profile",
                 "--json",
             ]
@@ -181,7 +185,7 @@ class ExternalDeclaration(unittest.TestCase):
                 "inspect",
                 str(portable),
                 "--profile",
-                str(PROFILE),
+                str(getattr(self, "profile", PROFILE)),
                 "--candidate-profile",
                 "--json",
             ]
@@ -273,7 +277,7 @@ class ExternalDeclaration(unittest.TestCase):
         argv = [
             str(self.prefix_driver),
             str(self.workspace),
-            str(PROFILE),
+            str(getattr(self, "profile", PROFILE)),
             str(request),
             "command:r128:" + f"{number:032x}",
             str(count),

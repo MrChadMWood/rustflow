@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[2]
+from wall_clock_profile import bound_profile, wall_clock_incidental
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 
 
@@ -19,6 +20,10 @@ def tagged(value):
     return {'tag':'map','entries':{key:tagged(item) for key,item in value.items()}}
 
 
+# Resolution and limit oracles, not elapsed time: every profile these cases
+# bind starts from the candidate with only its wall-clock lifetimes raised
+# (wall_clock_profile.py).
+@wall_clock_incidental
 class ConfigCli(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -31,6 +36,7 @@ class ConfigCli(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory(prefix='config-cli-',dir=ROOT/'target');self.addCleanup(temp.cleanup)
         self.root=Path(temp.name);self.input=self.root/'request.json'
+        self.profile=self.candidate=bound_profile(self,PROFILE,self.root)
         self.request={'schema_version':1,'schema':{'type':'object','properties':{
             'count':{'type':'integer'},'names':{'type':'array','items':{'type':'string'}},
             'options':{'type':'object','properties':{'left':{'type':'string'},'right':{'type':'integer'}},'additionalProperties':False},
@@ -43,7 +49,7 @@ class ConfigCli(unittest.TestCase):
 
     def call(self, extra=('--json',)):
         self.input.write_text(json.dumps(self.request))
-        result=subprocess.run([str(self.flow),'config',str(self.input),'--profile',str(getattr(self,'profile',PROFILE)),'--candidate-profile',*extra],
+        result=subprocess.run([str(self.flow),'config',str(self.input),'--profile',str(self.profile),'--candidate-profile',*extra],
             capture_output=True,text=True,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.observations.append({'case':self.id(),'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
@@ -118,10 +124,10 @@ class ConfigCli(unittest.TestCase):
         self.values(0,{key:{'0':'SECRET-value'}})
         for mode in (('--explain',),('--explain','--json')):
             with self.subTest(mode=mode):
-                self.profile=PROFILE
+                self.profile=self.candidate
                 baseline=self.call(mode);self.assertEqual(baseline.returncode,0,baseline.stdout+baseline.stderr)
                 size=len(baseline.stdout.encode());self.assertIn('\\u{202e}',baseline.stdout)
-                profile=json.loads(PROFILE.read_text());profile.pop('profile_id')
+                profile=json.loads(self.candidate.read_text());profile.pop('profile_id')
                 for limit in (size,size-1):
                     profile['limits']['query_bytes']=str(limit)
                     profile['profile_id']=content_id('profile',profile)
@@ -221,7 +227,7 @@ class ConfigCli(unittest.TestCase):
 
     def test_schema_work_budget_exhaustion_is_a_structured_resource_refusal(self):
         from test_environment_store import content_id
-        profile=json.loads(PROFILE.read_text());profile.pop('profile_id');profile['limits']['schema_work']='3'
+        profile=json.loads(self.candidate.read_text());profile.pop('profile_id');profile['limits']['schema_work']='3'
         profile['profile_id']=content_id('profile',profile);self.profile=self.root/'bounded-profile.json';self.profile.write_text(json.dumps(profile))
         self.rejects('RESOURCE_LIMIT')
 

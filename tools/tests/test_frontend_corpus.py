@@ -10,6 +10,7 @@ import sys
 from jsonschema import Draft202012Validator
 from current_cli import build_current_cli
 ROOT=Path(__file__).resolve().parents[2]
+from wall_clock_profile import bound_profile, wall_clock_incidental
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 CORPUS=ROOT/'tests/fixtures/yaml/public-conformance-v1.json'
 CORPUS_SHA='bd9b6d3e2e5b46460607802af19236bf156477231b4554ffd4cfa7dafc8fb69a'
@@ -17,6 +18,9 @@ sys.path.insert(0,str(ROOT/'tools'))
 import frontend_corpus as adapt
 
 
+# Public-gate oracles, not elapsed time: each case starts from the candidate
+# with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class FrontendCorpus(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -44,7 +48,7 @@ class FrontendCorpus(unittest.TestCase):
 
     def invoke(self,family,fixture,payload,operation,overrides=None):
         from test_environment_store import content_id
-        profile=json.loads(PROFILE.read_text());profile.pop('profile_id')
+        profile=json.loads(bound_profile(self,PROFILE,self.root).read_text());profile.pop('profile_id')
         changes={}
         for name,value in (overrides or {}).items():
             self.assertLessEqual(int(value),int(profile['limits'][name]),'No promotion cap widening')

@@ -11,6 +11,7 @@ import test_declared_expansion as declared
 import test_collection_data as collection
 from store_fixtures import database
 from current_cli import build_current_example
+from wall_clock_profile import wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 BUILD=ROOT/os.environ.get('CARGO_TARGET_DIR', 'target')
@@ -27,6 +28,10 @@ def encoded(v):return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_as
 def digest(b):return 'sha256:'+hashlib.sha256(b).hexdigest()
 
 
+# Deny, corruption and registration oracles, not elapsed time: each workspace
+# and example binds the candidate with only its wall-clock lifetimes raised
+# (wall_clock_profile.py).
+@wall_clock_incidental
 class NativeDeny(declared.DeclaredExpansion):
     def setUp(self):
         super().setUp()
@@ -61,7 +66,7 @@ class NativeDeny(declared.DeclaredExpansion):
     def baseline(self,is_declared):
         if is_declared:
             self.construct_declared()
-            self.invoke([BUILD/'debug/examples/cohort_control_declared',self.workspace,PROFILE,self.workflow_input])
+            self.invoke([BUILD/'debug/examples/cohort_control_declared',self.workspace,self.profile,self.workflow_input])
             with database(self.workspace/'metadata.sqlite') as c:
                 intent=c.execute("SELECT entity_id FROM facts WHERE kind='WORKFLOW_KEYED_EXPANSION_SEALED'").fetchone()[0]
             data=json.loads(self.workflow_input.read_text());data['seal_intent']=intent;self.workflow_input.write_text(json.dumps(data))
@@ -88,12 +93,12 @@ class NativeDeny(declared.DeclaredExpansion):
         return native[0],intent
 
     def read(self,intent):
-        return self.invoke([BUILD/'debug/examples/cohort_control_api','read',self.workspace,PROFILE,intent,'unused'])
+        return self.invoke([BUILD/'debug/examples/cohort_control_api','read',self.workspace,self.profile,intent,'unused'])
 
     def convert(self,native,malformed=False):
         source=self.root/'native-v1.json';source.write_bytes(encoded(native['record']))
         target=self.root/'candidate.json'
-        result=self.invoke([BUILD/'debug/examples/cohort_control_api','malform' if malformed else 'convert',self.workspace,PROFILE,source,target])
+        result=self.invoke([BUILD/'debug/examples/cohort_control_api','malform' if malformed else 'convert',self.workspace,self.profile,source,target])
         self.assertEqual(json.loads(target.read_text()),result)
         if malformed:self.assertEqual(result['model_error'],'INVALID_EXPANSION_CONTRACT')
         else:self.assertTrue(result['portable_only'])
@@ -105,7 +110,7 @@ class NativeDeny(declared.DeclaredExpansion):
         old_contract=native['receipt']['contract_id'];new_contract=candidate['contract_id']
         with database(self.workspace/'metadata.sqlite') as c:
             old_request=c.execute('SELECT request_digest FROM intents WHERE intent_id=?',(intent,)).fetchone()[0]
-            profile=json.loads(PROFILE.read_text())['profile_id']
+            profile=json.loads(self.profile.read_text())['profile_id']
             new_request=digest(encoded(dict(operation='seal_workflow_keyed_expansions',record_id=new,profile_id=profile)))
             replacements={old:new,old_contract:new_contract,old_request:new_request}
             def rewrite(value):
@@ -144,9 +149,9 @@ class NativeDeny(declared.DeclaredExpansion):
     def test_idle_public_asset_registration_rejects_same_model_valid_v2_record(self):
         native,intent=self.baseline(False);candidate=self.convert(native)
         idle=self.root/'idle'
-        self.invoke([self.flow,'init','--workspace',idle,'--profile',PROFILE,'--candidate-profile','--intent','command:r128:'+'a'*32,'--json'])
+        self.invoke([self.flow,'init','--workspace',idle,'--profile',self.profile,'--candidate-profile','--intent','command:r128:'+'a'*32,'--json'])
         before=self.snapshot('registration-before',idle)
-        result=self.invoke([BUILD/'debug/examples/cohort_control_api','asset',idle,PROFILE,self.root/'candidate.json','unused'])
+        result=self.invoke([BUILD/'debug/examples/cohort_control_api','asset',idle,self.profile,self.root/'candidate.json','unused'])
         self.assertEqual(result,{'model_valid':True,'error':'UNSUPPORTED_ASSET_RECORD'})
         after=self.snapshot('registration-after',idle)
         self.assertEqual(before[1:],after[1:])

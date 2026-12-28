@@ -11,9 +11,13 @@ from store_fixtures import database
 from test_environment_store import content_id
 
 ROOT = Path(__file__).resolve().parents[2]
+from wall_clock_profile import bound_profile, wall_clock_incidental
 PROFILE = ROOT/'profiles/candidates/builder-linux.json'
 
 
+# Registration and replay oracles, not elapsed time: bind the candidate with
+# only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class ExecutionPolicy(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -35,7 +39,8 @@ class ExecutionPolicy(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix='execution-policy-',dir=ROOT/'target'); self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name); self.workspace=self.root/'workspace'; self.input=self.root/'input.json'
-        result=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
+        self.profile=bound_profile(self,PROFILE,self.root)
+        result=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
             '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         description=self.call('describe',{})
@@ -43,7 +48,7 @@ class ExecutionPolicy(unittest.TestCase):
         self.record=json.loads(description.stdout)
 
     def argv(self, mode, intent='b'):
-        return [str(self.driver),mode,str(self.workspace),str(PROFILE),'command:r128:'+intent*32,str(self.input)]
+        return [str(self.driver),mode,str(self.workspace),str(self.profile),'command:r128:'+intent*32,str(self.input)]
 
     def call(self, mode, value, intent='b'):
         self.input.write_text(json.dumps(value))
@@ -128,7 +133,7 @@ class ExecutionPolicy(unittest.TestCase):
     def test_policy_registered_after_snapshot_cut_stays_unavailable_to_old_reader(self):
         query={'policy_id':self.record['record_id'],'role':'TASK_EXECUTION'}
         held=self.root/'held.json'; held.write_text(json.dumps(query))
-        args=[str(self.driver),'hold-inspect',str(self.workspace),str(PROFILE),'command:r128:'+'c'*32,str(held)]
+        args=[str(self.driver),'hold-inspect',str(self.workspace),str(self.profile),'command:r128:'+'c'*32,str(held)]
         process=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()

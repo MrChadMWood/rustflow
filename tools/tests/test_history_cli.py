@@ -6,9 +6,15 @@ import subprocess
 import tempfile
 import unittest
 
+from wall_clock_profile import bound_profile, wall_clock_incidental
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# History paging oracles, not elapsed time: the native-read candidate bounds a
+# reader, a task and the owner at 1024 ms each; bind it with only those
+# wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class NativeHistory(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -28,6 +34,7 @@ class NativeHistory(unittest.TestCase):
                          'publication': 'NOT_PUBLISHED', 'shutdown': 'QUIESCENT'},
             'events': [{'sequence': str(i), 'kind': 'ATTEMPT_FAILED', 'entity_id': 'attempt:r128:' + '2' * 32,
                         'message': 'retained failure ' + str(i)} for i in range(1, 4)]}
+        self.profile = bound_profile(self, ROOT / 'profiles/candidates/native-read.json', self.temp.name)
         self.write()
 
     def write(self):
@@ -36,7 +43,7 @@ class NativeHistory(unittest.TestCase):
     def call(self, *extra):
         before = self.path.read_bytes()
         result = subprocess.run([str(self.binary), 'history', str(self.path), '--profile',
-                                 str(ROOT / 'profiles/candidates/native-read.json'), '--candidate-profile',
+                                 str(self.profile), '--candidate-profile',
                                  '--limit', '2', '--json', *extra],
                                 cwd=self.temp.name, env={'PATH': '/nonexistent'}, capture_output=True, text=True)
         self.assertEqual(self.path.read_bytes(), before)

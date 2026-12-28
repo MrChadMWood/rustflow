@@ -12,6 +12,7 @@ import unittest
 import test_mapped_execution as mapped
 import test_time_axes as axes
 from reader_fixtures import bind_reader, reader_workspace
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = mapped.ROOT
 
@@ -109,6 +110,11 @@ class FutureCalendars(unittest.TestCase):
         )
         return prefix[:-2] + b"\n" + case["rule"].encode("ascii") + b"\n"
 
+    # Partition, window, selection and replay oracles, not elapsed time: these cases
+    # bind their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_registered_future_fold_gap_sparse_members_and_native_correction(self):
         case = self.calendar_case()
         raw = self.future_bytes(case, prefix_correction=600)
@@ -203,6 +209,7 @@ class FutureCalendars(unittest.TestCase):
             )
         )
 
+    @wall_clock_incidental
     def test_actual_future_fold_workers_persist_exact_coordinates_and_replay_without_source(
         self,
     ):

@@ -6,10 +6,14 @@ from pathlib import Path
 import unittest
 import test_store_cli as stores
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# Store format and recovery oracles, not elapsed time: setUp binds the candidate
+# with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class StorageFormatLayers(unittest.TestCase):
     setUpClass = classmethod(stores.NativeStore.setUpClass.__func__)
     setUp = stores.NativeStore.setUp

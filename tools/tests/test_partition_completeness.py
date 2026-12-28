@@ -12,6 +12,7 @@ import test_asset_authoring as authoring
 import test_time_axes as axes
 import test_publication_journey as publication
 from test_environment_store import content_id
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = axes.ROOT
 
@@ -188,6 +189,11 @@ class PartitionCompleteness(unittest.TestCase):
         accepted = self.native("asset", "accept", prepared["candidate_id"])["data"]
         return prepared, accepted
 
+    # Partition, window, selection and replay oracles, not elapsed time: these cases
+    # bind their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_partitioned_publication_requires_exact_membership_and_full_policy_coverage(
         self,
     ):
@@ -216,6 +222,7 @@ class PartitionCompleteness(unittest.TestCase):
             )
         )
 
+    @wall_clock_incidental
     def test_new_membership_invalidates_old_accepted_completeness_without_rewriting_history(
         self,
     ):
@@ -285,6 +292,7 @@ class PartitionCompleteness(unittest.TestCase):
             )
         )
 
+    @wall_clock_incidental
     def test_only_exact_data_acceptance_supplies_coverage_and_scope_isolation(self):
         _, space = self.space(["a"])
         materializations = self.produce(space, ["a"], 43600)
@@ -386,6 +394,7 @@ class PartitionCompleteness(unittest.TestCase):
             )
         )
 
+    @wall_clock_incidental
     def test_partition_policy_refusals_preserve_full_members_checks_and_producers(self):
         revision, space = self.space(["a", "b"])
         materializations = self.produce(space, ["a", "b"], 43800)
@@ -545,6 +554,7 @@ class PartitionCompleteness(unittest.TestCase):
             )
         )
 
+    @wall_clock_incidental
     def test_empty_expected_membership_and_unpartitioned_evidence_are_distinct(self):
         _, space = self.space(["a"])
         _, empty = self.space([])
@@ -594,6 +604,7 @@ class PartitionCompleteness(unittest.TestCase):
             )
         )
 
+    @wall_clock_incidental
     def test_broken_accepted_evidence_is_corruption_not_missing_coverage(self):
         outcomes = []
         for damage in ("acceptance", "map", "materialization", "result"):

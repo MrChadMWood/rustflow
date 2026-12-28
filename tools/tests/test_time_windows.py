@@ -8,6 +8,7 @@ import unittest
 import test_time_axes as axes
 import test_monthly_calendars as monthly
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = axes.ROOT
 
@@ -45,6 +46,11 @@ class TimeWindows(unittest.TestCase):
             expected=expected,
         )
 
+    # Partition, window, selection and replay oracles, not elapsed time: these cases
+    # bind their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_sparse_fold_gap_trailing_slots_and_source_free_preview(self):
         space, members = self.space([(400, "a"), (400, "b"), (4000, "a"), (7200, "c")])
         raw = axes.tzif(times=(-20000, 0, 3600, 20000))
@@ -90,6 +96,7 @@ class TimeWindows(unittest.TestCase):
             dict(case=self.id(), fold=fold, gap=gap, absent=absent, trailing=trailing)
         )
 
+    @wall_clock_incidental
     def test_day_lengths_and_three_branch_fold_keep_calendar_provenance(self):
         space, _ = self.space([])
         answers = []
@@ -124,6 +131,7 @@ class TimeWindows(unittest.TestCase):
         )
         self.observations.append(dict(case=self.id(), days=answers, triple=triple))
 
+    @wall_clock_incidental
     def test_query_refusals_and_corrupt_retained_binding_are_distinct(self):
         space, _ = self.space([(400, "a")])
         binding = self.register(self.binding(space))
@@ -160,6 +168,7 @@ class TimeWindows(unittest.TestCase):
             dict(case=self.id(), missing_not_gap=True, corruption_not_horizon=True)
         )
 
+    @wall_clock_incidental
     def test_multitransition_whole_day_window_selects_existing_members_only(self):
         times = tuple(index * 86400 for index in range(200))
         raw = axes.tzif(
@@ -175,6 +184,7 @@ class TimeWindows(unittest.TestCase):
         self.assertEqual(self.application_state(), before)
         self.observations.append(dict(case=self.id(), answer=answer, transitions=200))
 
+    @wall_clock_incidental
     def test_window_authenticates_dynamic_membership_ancestors_not_only_selected_tuples(
         self,
     ):
@@ -250,6 +260,7 @@ class MonthlyWindowBoundaries(unittest.TestCase):
             with (Path(root) / "window-boundaries-observations.json").open("x") as stream:
                 json.dump(cls.observations, stream, indent=2)
 
+    @wall_clock_incidental
     def test_leap_year_rollover_half_open_members_and_exact_horizon(self):
         # UTC fixed offset is an independent Gregorian oracle. The binding's
         # exclusive horizon is exactly 2024-03-01; no ambient tzdata is used.

@@ -11,9 +11,13 @@ import unittest
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 from frontend_faults import observe
+from wall_clock_profile import bound_profile, wall_clock_incidental
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 
 
+# Detector oracles, not elapsed time: bind the candidate with only its
+# wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class FrontendIO(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -24,6 +28,7 @@ class FrontendIO(unittest.TestCase):
     def setUp(self):
         temporary=tempfile.TemporaryDirectory(prefix='frontend-io-',dir=ROOT/'target');self.addCleanup(temporary.cleanup)
         self.root=Path(temporary.name);self.protected=self.root/'protected';self.protected.mkdir()
+        self.profile=bound_profile(self,PROFILE,self.root)
         self.canary=self.protected/'canary';self.canary.write_text('SCOPED_FAKE_CANARY')
         self.marker=self.protected/'escaped-marker';self.fifo=self.protected/'credential.fifo';os.mkfifo(self.fifo)
         self.listener=socket.socket();self.addCleanup(self.listener.close)
@@ -58,7 +63,7 @@ class FrontendIO(unittest.TestCase):
 
     def native_case(self,name,operation,source,error=None):
         self.source.write_text(source);before=self.source.read_bytes();descriptors=set(os.listdir('/proc/self/fd'))
-        argv=[str(self.binary),operation,str(self.source),'--profile',str(PROFILE),'--candidate-profile','--json']
+        argv=[str(self.binary),operation,str(self.source),'--profile',str(self.profile),'--candidate-profile','--json']
         report=observe(argv,cwd=self.root,env=self.environment(),protected_root=self.protected)
         self.observations.append(dict(case=self.id(),fixture=name,source_sha256=hashlib.sha256(before).hexdigest(),source_bytes=len(before),report=report))
         self.assertEqual(set(os.listdir('/proc/self/fd')),descriptors);self.clean(report);self.untouched();self.assertEqual(self.source.read_bytes(),before)

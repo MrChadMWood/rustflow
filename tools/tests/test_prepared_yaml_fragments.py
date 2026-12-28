@@ -14,6 +14,7 @@ import source_journey as fixture
 from rflow.prepare import YamlPreparationError, prepare_yaml
 from store_fixtures import database
 from test_environment_store import content_id
+from wall_clock_profile import bound_profile, wall_clock_incidental
 
 
 def mapping(predecessor):
@@ -66,6 +67,9 @@ fragments:
 """
 
 
+# Preparation oracles, not elapsed time: the prepared profile starts from the
+# candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class PreparedYamlFragments(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -86,7 +90,7 @@ class PreparedYamlFragments(unittest.TestCase):
             "@task\ndef seed():\n    marker.touch()\n    return 7\n"
             "@task\ndef advance(previous):\n    marker.touch()\n    return previous + 1\n"
         )
-        profile = json.loads(fixture.PROFILE.read_text())
+        profile = json.loads(bound_profile(self, fixture.PROFILE, self.root).read_text())
         del profile["profile_id"]
         profile["limits"]["source_bytes"] = "131072"
         profile["profile_id"] = content_id("profile", profile)

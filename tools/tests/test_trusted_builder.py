@@ -22,6 +22,11 @@ class TrustedBuilder(TrustedBuilderFixture, unittest.TestCase):
     def tearDownClass(cls):
         write_builder_observations(cls.observations)
 
+    # Builder, worker and receipt oracles, not elapsed time: these cases bind the
+    # candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+    # Builder and task deadline cases, owner death during import, and the
+    # compatibility cases keep it.
+    @wall_clock_incidental
     def test_explicit_trust_is_required_before_any_source_import(self):
         result = self.call(trust=False)
         self.assertIn('TRUST_REQUIRED',result.stderr); self.assertFalse(self.import_marker.exists())
@@ -29,6 +34,7 @@ class TrustedBuilder(TrustedBuilderFixture, unittest.TestCase):
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='approval'").fetchone()[0],0)
             self.assertEqual(connection.execute('SELECT count(*) FROM launches').fetchone()[0],0)
 
+    @wall_clock_incidental
     def test_ordinary_two_task_declarations_build_natively_without_task_bodies_or_custom_manifest(self):
         self.authoring_source();result=self.call();self.assertEqual(result.returncode,0,result.stderr)
         data=json.loads(result.stdout);definition=data['definition']['payload']
@@ -49,9 +55,10 @@ class TrustedBuilder(TrustedBuilderFixture, unittest.TestCase):
         sdk=[item for item in environment['dependency_files'] if item['path']=='builtin:rflow/authoring.py']
         self.assertEqual(len(sdk),1);self.assertEqual(sdk[0]['digest'],'sha256:'+hashlib.sha256((ROOT/'python/rflow/authoring.py').read_bytes()).hexdigest())
         self.source.unlink();inspected=subprocess.run([str(self.flow),'inspect','--workspace',str(self.workspace),
-            '--profile',str(PROFILE),'--candidate-profile','--json'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
+            '--profile',str(self.profile),'--candidate-profile','--json'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.assertEqual(inspected.returncode,0,inspected.stderr);self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_authoring_decorated_dag_records_typed_literals_without_calling_tasks(self):
         self.authoring_source('''from rflow import dag, task
 @task
@@ -67,6 +74,7 @@ workflow=pipeline()
         self.assertEqual(value,{'kind':'literal','value':{'tag':'map','entries':{'none':{'tag':'null'},'flag':{'tag':'bool','value':True},
             'count':{'tag':'int','decimal':'7'},'text':{'tag':'text','value':'${produce.result}'}}}})
 
+    @wall_clock_incidental
     def test_authoring_closure_rejects_with_explicit_diagnostic_without_body(self):
         self.authoring_source('''from rflow import DAG, task
 def make_task():
@@ -79,12 +87,14 @@ with DAG('bad') as workflow:
 ''')
         result=self.call();self.assertIn('UNSUPPORTED_PYTHON_CALLABLE',result.stderr);self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_native_authoring_graph_cycle_rejects_before_definition_commit(self):
         self.authoring_source((ROOT/'tests/fixtures/minimal/two_tasks.py').read_text()+'\nsecond >> first\n')
         result=self.call();self.assertIn('GRAPH_CYCLE',result.stderr);self.assertFalse(self.task_marker.exists())
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='definition'").fetchone()[0],0)
 
+    @wall_clock_incidental
     def test_authoring_duplicate_explicit_task_path_is_not_automatically_renamed(self):
         self.authoring_source('''from rflow import DAG, task
 @task(task_id='same')
@@ -104,18 +114,23 @@ with DAG('bad') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='definition'").fetchone()[0],0)
 
+    @wall_clock_incidental
     def test_native_graph_rejects_forged_unknown_task_reference(self):
         self.forged_authoring_graph("data['edges'][0]['from_task']='missing'; data['tasks'][1]['bindings']['value']['task_path']='missing'",'UNKNOWN_TASK_REFERENCE')
 
+    @wall_clock_incidental
     def test_native_graph_requires_data_edge_for_each_output_binding(self):
         self.forged_authoring_graph("data['edges']=[]",'MISSING_DATA_EDGE')
 
+    @wall_clock_incidental
     def test_native_graph_rejects_duplicate_data_edges(self):
         self.forged_authoring_graph("data['edges']+=data['edges']",'DUPLICATE_EDGE')
 
+    @wall_clock_incidental
     def test_native_graph_rejects_unknown_output_even_with_matching_binding(self):
         self.forged_authoring_graph("data['edges'][0]['output_name']='missing'; data['tasks'][1]['bindings']['value']['output_name']='missing'",'UNKNOWN_OUTPUT_REFERENCE')
 
+    @wall_clock_incidental
     def test_authoring_unknown_codec_has_no_pickle_fallback(self):
         self.authoring_source('''from rflow import DAG, task
 @task(codec='pickle')
@@ -126,6 +141,7 @@ with DAG('bad') as workflow:
 ''')
         result=self.call();self.assertIn('UNSUPPORTED_AUTHORING_CODEC',result.stderr)
 
+    @wall_clock_incidental
     def test_authoring_async_dag_is_not_silently_compiled_as_an_empty_graph(self):
         self.authoring_source('''from rflow import dag
 @dag
@@ -136,6 +152,7 @@ workflow=pipeline()
         result=self.call();self.assertNotEqual(result.returncode,0)
         self.assertIn('UNSUPPORTED_PYTHON_CALLABLE',result.stderr)
 
+    @wall_clock_incidental
     def test_authoring_async_generator_task_is_explicitly_unsupported(self):
         self.authoring_source('''from rflow import DAG,task
 @task
@@ -147,9 +164,10 @@ with DAG('bad') as workflow:
         result=self.call();self.assertNotEqual(result.returncode,0)
         self.assertIn('UNSUPPORTED_PYTHON_CALLABLE',result.stderr)
 
+    @wall_clock_incidental
     def test_native_builder_partial_frame_budget_prevents_source_import(self):
         from test_environment_store import content_id
-        profile=json.loads(PROFILE.read_text());profile.pop('profile_id');profile['limits']['ipc_partial_bytes']='4'
+        profile=json.loads(self.profile.read_text());profile.pop('profile_id');profile['limits']['ipc_partial_bytes']='4'
         profile['profile_id']=content_id('profile',profile)
         selected=self.root/'small-partial-profile.json';selected.write_text(json.dumps(profile))
         workspace=self.root/'small-partial-workspace'
@@ -179,9 +197,10 @@ with DAG('bad') as workflow:
         self.observations.append({'case':self.id(),'event':'rejected_frame_worker_death_observed','process':body['process'],
             'stdout':observed.stdout,'stderr':observed.stderr})
 
+    @wall_clock_incidental
     def test_native_bootstrap_rejects_unsupported_total_budget_before_launch(self):
         from test_environment_store import content_id
-        profile=json.loads(PROFILE.read_text());profile.pop('profile_id');profile['limits']['ipc_total_bytes']='1500'
+        profile=json.loads(self.profile.read_text());profile.pop('profile_id');profile['limits']['ipc_total_bytes']='1500'
         profile['profile_id']=content_id('profile',profile)
         selected=self.root/'small-total-profile.json';selected.write_text(json.dumps(profile));workspace=self.root/'small-total-workspace'
         initialized=subprocess.run([str(self.flow),'init','--workspace',str(workspace),'--profile',str(selected),
@@ -195,6 +214,7 @@ with DAG('bad') as workflow:
         with database(f'file:{workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute('SELECT count(*) FROM launches').fetchone()[0],0)
 
+    @wall_clock_incidental
     def test_identical_interpreter_bytes_under_an_unqualified_prefix_reject(self):
         copied = self.root/'unqualified-python'; shutil.copy2(sys.executable,copied)
         config = json.loads(self.input.read_text()); config['interpreter'] = str(copied)
@@ -202,12 +222,13 @@ with DAG('bad') as workflow:
         result = self.call(); self.assertIn('INTERPRETER_LOCATION_MISMATCH',result.stderr)
         self.assertFalse(self.import_marker.exists())
 
+    @wall_clock_incidental
     def test_comments_change_provenance_but_not_compiled_semantic_identity(self):
         first = self.call(); self.assertEqual(first.returncode,0,first.stderr)
         first = json.loads(first.stdout)
         self.source.write_text('# another comment\n\n'+self.builder_source())
         self.workspace = self.root/'comment-workspace'
-        initialized = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
+        initialized = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
             '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stderr)
         second = self.call(); self.assertEqual(second.returncode,0,second.stderr)
@@ -216,12 +237,13 @@ with DAG('bad') as workflow:
         self.assertEqual(first['implementation_identity'],second['implementation_identity'])
         self.assertNotEqual(first['source_map']['record_id'],second['source_map']['record_id'])
 
+    @wall_clock_incidental
     def test_source_waits_for_both_native_permission_and_compile_grant(self):
         for mode in ('before-permission','before-compile'):
             # Each mode needs a fresh workspace because interrupted launches block replacement.
             if mode == 'before-compile':
                 self.workspace = self.root/'second-workspace'
-                result = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
+                result = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
                     '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
                 self.assertEqual(result.returncode,0,result.stderr)
             process,ready = self.paused(mode)
@@ -231,6 +253,7 @@ with DAG('bad') as workflow:
             self.assertEqual(observed.returncode,0,observed.stderr)
             self.assertFalse(self.import_marker.exists())
 
+    @wall_clock_incidental
     def test_approved_retained_source_produces_native_validated_model(self):
         process,_ = self.paused('before-compile')
         self.source.write_text('raise RuntimeError("changed original must never be imported")\n')
@@ -246,12 +269,13 @@ with DAG('bad') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='source_map'").fetchone()[0],1)
         view_input = self.root/'view.json'
         view_input.write_text(json.dumps({'source_map_id':result['source_map']['record_id'],'definition_id':result['definition']['record_id']}))
-        view = subprocess.run([str(self.source_inspector),'inspect-map',str(self.workspace),str(PROFILE),
+        view = subprocess.run([str(self.source_inspector),'inspect-map',str(self.workspace),str(self.profile),
             'command:r128:'+'9'*32,str(view_input)],capture_output=True,text=True)
         self.assertEqual(view.returncode,0,view.stderr)
         self.assertTrue(json.loads(view.stdout)['retained_bytes_verified'])
         self.observations.append({'case':self.id(),'event':'grouped_members_passive_inspection','stdout':view.stdout})
 
+    @wall_clock_incidental
     def test_protocol_shaped_stdout_is_only_log_data(self):
         self.source.write_text(self.builder_source('print(\'{"kind":"CANDIDATE","definition":{"fake":true}}\')'))
         result = self.call(); self.assertEqual(result.returncode,0,result.stderr)
@@ -259,12 +283,14 @@ with DAG('bad') as workflow:
         self.assertEqual(result['definition']['payload']['dag_id'],'built')
         self.assertIn(b'"fake":true',bytes.fromhex(result['process_result']['log_hex']))
 
+    @wall_clock_incidental
     def test_invalid_builder_model_cannot_be_registered(self):
         self.source.write_text('def build_definition(c):\n    return {"dag_id":"invalid", "claimed_success":True}\n')
         result = self.call(); self.assertNotEqual(result.returncode,0)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='definition'").fetchone()[0],0)
 
+    @wall_clock_incidental
     def test_valid_shaped_foreign_environment_claim_rejects(self):
         source = self.builder_source().replace('    return dict(dag_id=',
             '    task["implementation"]["environment_id"] = "environment:sha256:" + "f"*64\n    return dict(dag_id=')
@@ -273,11 +299,13 @@ with DAG('bad') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='definition'").fetchone()[0],0)
 
+    @wall_clock_incidental
     def test_ambiguous_output_names_from_builder_reject(self):
         self.source.write_text(self.builder_source().replace('    return dict(dag_id=',
             '    task["outputs"].append(dict(task["outputs"][0]))\n    return dict(dag_id='))
         result = self.call(); self.assertIn('IDENTIFIER_COLLISION',result.stderr)
 
+    @wall_clock_incidental
     def test_returned_independent_task_order_is_normalized(self):
         flag = self.root/'reverse-order'
         source = self.builder_source().replace('    return dict(dag_id=',
@@ -288,7 +316,7 @@ with DAG('bad') as workflow:
         first = self.call(); self.assertEqual(first.returncode,0,first.stderr)
         first = json.loads(first.stdout)
         flag.touch(); self.workspace = self.root/'order-workspace'
-        initialized = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
+        initialized = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
             '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stderr)
         second = self.call(); self.assertEqual(second.returncode,0,second.stderr)
@@ -302,17 +330,20 @@ with DAG('bad') as workflow:
         self.assertIn('DEADLINE',result.stderr)
         self.assertIn('UNFINISHED_LAUNCH',self.call().stderr)
 
+    @wall_clock_incidental
     def test_log_backpressure_is_bounded_while_waiting_for_proposal(self):
         self.source.write_text(self.builder_source('import os\nos.write(1,b"x"*1000000)'))
         result = self.call(); self.assertNotEqual(result.returncode,0)
         self.assertIn('RESOURCE_LIMIT',result.stderr)
 
+    @wall_clock_incidental
     def test_source_cannot_claim_success_by_exiting_before_proposal(self):
         self.source.write_text('import os\nos._exit(0)\n')
         result = self.call(); self.assertNotEqual(result.returncode,0)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='definition'").fetchone()[0],0)
 
+    @wall_clock_incidental
     def test_forged_other_attempt_on_real_control_channel_is_rejected(self):
         self.source.write_text(self.builder_source('import sys\nsys._getframe(1).f_locals["initial"]["binding"]["attempt_id"] = "attempt:r128:" + "f"*32'))
         result = self.call(); self.assertNotEqual(result.returncode,0)
@@ -321,6 +352,7 @@ with DAG('bad') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='definition'").fetchone()[0],0)
             self.assertEqual(connection.execute('SELECT state FROM launches').fetchone()[0],'PERMITTED')
 
+    @wall_clock_incidental
     def test_logs_are_drained_during_private_proposal_exchange(self):
         self.source.write_text(self.builder_source('import os, fcntl\nfcntl.fcntl(1, fcntl.F_SETPIPE_SZ, 4096)\nos.write(1, b"x"*50000)'))
         result = self.call(); self.assertEqual(result.returncode,0,result.stderr)
@@ -358,6 +390,7 @@ with DAG('bad') as workflow:
         self.observations.append({'case':self.id(),'event':'live_builder_and_helpers_observed_dead','pids':pids,'owner_returncode':process.returncode})
         self.assertIn('UNFINISHED_LAUNCH',self.call().stderr)
 
+    @wall_clock_incidental
     def test_grouped_outcome_lost_reply_replays_without_original_source(self):
         self.source.write_text(self.builder_source().replace('.write_text("imported")',
             '.open("a").write("effect\\n")'))
@@ -384,6 +417,7 @@ with DAG('bad') as workflow:
                 self.assertEqual(connection.execute('SELECT created_sequence FROM records WHERE domain=?',(domain,)).fetchone()[0],receipt_sequence)
         self.observations.append({'case':self.id(),'event':'grouped_receipt_replayed','receipt':receipt,'source_effects':1})
 
+    @wall_clock_incidental
     def test_before_group_commit_never_publishes_partial_definition_map_pair(self):
         process,ready = self.paused('before-construction-commit')
         self.assertEqual(ready['state'],'CONSTRUCTION_VALIDATED')
@@ -396,12 +430,14 @@ with DAG('bad') as workflow:
         self.assertTrue('UNFINISHED_LAUNCH' in result.stderr or 'CONSTRUCTION_UNRESOLVED' in result.stderr)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_completed_group_cannot_hide_corrupt_members(self):
         result = self.call(); self.assertEqual(result.returncode,0,result.stderr)
         with database(self.workspace/'metadata.sqlite') as connection:
             connection.execute("UPDATE records SET body_digest=? WHERE domain='fingerprint'",('sha256:'+'0'*64,))
         result = self.call(); self.assertIn('CORRUPT_STORE',result.stderr)
 
+    @wall_clock_incidental
     def test_changed_construction_command_rejects_without_reimport(self):
         result = self.call(); self.assertEqual(result.returncode,0,result.stderr)
         self.import_marker.unlink()
@@ -410,6 +446,7 @@ with DAG('bad') as workflow:
         result = self.call(); self.assertIn('INTENT_COLLISION',result.stderr)
         self.assertFalse(self.import_marker.exists())
 
+    @wall_clock_incidental
     def test_mid_transaction_member_validation_failure_rolls_back_entire_group(self):
         result = self.call('invalid-group-proposal')
         self.assertIn('CORRUPT_STORE',result.stderr)
@@ -419,6 +456,7 @@ with DAG('bad') as workflow:
             self.assertEqual(connection.execute('SELECT state FROM constructions').fetchone()[0],'INTENDED')
         self.assertIn('CONSTRUCTION_UNRESOLVED',self.call().stderr)
 
+    @wall_clock_incidental
     def test_repeated_group_commit_is_idempotent_and_changed_outcome_rejects(self):
         result = self.call('repeat-construction-commit'); self.assertEqual(result.returncode,0,result.stderr)
         result = json.loads(result.stdout)
@@ -427,6 +465,7 @@ with DAG('bad') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='CONSTRUCTION_COMMITTED'").fetchone()[0],1)
 
+    @wall_clock_incidental
     def test_deleted_construction_index_cannot_allow_reimport(self):
         result = self.call(); self.assertEqual(result.returncode,0,result.stderr)
         self.import_marker.unlink()
@@ -435,6 +474,7 @@ with DAG('bad') as workflow:
         result = self.call(); self.assertIn('CORRUPT_STORE',result.stderr)
         self.assertFalse(self.import_marker.exists())
 
+    @wall_clock_incidental
     def test_construction_task_context_joins_retained_code_without_import_or_launch(self):
         self.source.write_text(self.builder_source().replace('bindings={}',
             'bindings={"x":{"kind":"literal","value":{"tag":"text","value":"a.b; $(literal)"}}}'))
@@ -459,6 +499,7 @@ with DAG('bad') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM launches').fetchone()[0],1,'review must not start a task')
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='TASK_ADMITTED'").fetchone()[0],0)
 
+    @wall_clock_incidental
     def test_task_context_rejects_wrong_construction_task_and_request_authority(self):
         built = self.call(); self.assertEqual(built.returncode,0,built.stderr)
         command = self.task_command(json.loads(built.stdout)['receipt'])
@@ -475,6 +516,7 @@ with DAG('bad') as workflow:
         self.assertIn('INTENT_COLLISION',self.task_context(altered).stderr)
         self.assertFalse(self.import_marker.exists()); self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_task_context_rejects_stale_owner_and_unreviewed_interpreter(self):
         built = self.call(); self.assertEqual(built.returncode,0,built.stderr)
         command = self.task_command(json.loads(built.stdout)['receipt'])
@@ -482,6 +524,7 @@ with DAG('bad') as workflow:
         self.assertIn('UNREVIEWED_INTERPRETER',self.task_context(command,interpreter='/bin/true').stderr)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_task_context_rechecks_code_bytes_even_after_successful_construction(self):
         built = self.call(); self.assertEqual(built.returncode,0,built.stderr)
         receipt = json.loads(built.stdout)['receipt']
@@ -492,6 +535,7 @@ with DAG('bad') as workflow:
         self.assertIn('CORRUPT_SOURCE_BYTES',self.task_context(self.task_command(receipt)).stderr)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_runtime_admission_commits_plan_attempt_reservations_and_closed_launch(self):
         built=self.call(); self.assertEqual(built.returncode,0,built.stderr)
         command=self.task_command(json.loads(built.stdout)['receipt'])
@@ -515,11 +559,12 @@ with DAG('bad') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='TASK_ADMITTED'").fetchone()[0],1)
         self.observations.append({'case':self.id(),'event':'task_admitted_with_closed_gate','receipt':receipt})
 
+    @wall_clock_incidental
     def test_runtime_admission_owner_death_retains_unfinished_work_barrier(self):
         built=self.call(); self.assertEqual(built.returncode,0,built.stderr)
         command=self.task_command(json.loads(built.stdout)['receipt'])
         path=self.root/'held-admission.json'; path.write_text(json.dumps({'command':command,'interpreter':sys.executable}))
-        process=subprocess.Popen([str(self.task_driver),'after-admission',str(self.workspace),str(PROFILE),str(path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        process=subprocess.Popen([str(self.task_driver),'after-admission',str(self.workspace),str(self.profile),str(path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
             process.communicate()
@@ -534,6 +579,7 @@ with DAG('bad') as workflow:
         self.assertFalse(self.task_marker.exists())
         self.observations.append({'case':self.id(),'event':'admission_owner_reaped','pid':process.pid,'returncode':process.returncode,'retry_error':retried.stderr})
 
+    @wall_clock_incidental
     def test_runtime_admission_replay_is_idempotent_and_capacity_is_not_released(self):
         built=self.call(); self.assertEqual(built.returncode,0,built.stderr)
         command=self.task_command(json.loads(built.stdout)['receipt'])
@@ -547,6 +593,7 @@ with DAG('bad') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM runtime_admissions WHERE state='ADMITTED'").fetchone()[0],1)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_missing_capture_policy_prevents_runtime_admission(self):
         built=self.call(); self.assertEqual(built.returncode,0,built.stderr)
         receipt=json.loads(built.stdout)['receipt']
@@ -559,6 +606,7 @@ with DAG('bad') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0],0)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_mismatched_spawn_binding_does_not_reserve_or_record_a_plan(self):
         built=self.call(); self.assertEqual(built.returncode,0,built.stderr)
         command=self.task_command(json.loads(built.stdout)['receipt'])
@@ -569,6 +617,7 @@ with DAG('bad') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='plan'").fetchone()[0],0)
             self.assertEqual(connection.execute('SELECT count(*) FROM launches').fetchone()[0],1)
 
+    @wall_clock_incidental
     def test_admission_identity_collision_rolls_back_earlier_record_inserts(self):
         built=self.call(); self.assertEqual(built.returncode,0,built.stderr)
         command=self.task_command(json.loads(built.stdout)['receipt'])
@@ -656,6 +705,7 @@ with DAG('chain') as workflow:
         consumer=self.scalar_consumer(construction,producer,receipt['outputs']['result']['result']['record_id'])
         return producer,consumer,receipt,construction
 
+    @wall_clock_incidental
     def test_explicit_scalar_data_input_executes_native_consumer_with_committed_value(self):
         producer,consumer,parent,_=self.committed_scalar_chain();self.import_marker.unlink()
         result=self.task_context(consumer,'run-task');self.assertEqual(result.returncode,0,result.stderr);receipt=json.loads(result.stdout)['receipt']
@@ -672,6 +722,7 @@ with DAG('chain') as workflow:
         self.assertEqual(plan_ref['producer_command_id'],{'tag':'text','value':producer['command_id']})
         self.assertEqual(json.loads(self.task_context(consumer,'inspect-task-completion',interpreter='/nonexistent').stdout),receipt)
 
+    @wall_clock_incidental
     def test_explicit_scalar_data_present_null_is_not_missing(self):
         _,consumer,_,_=self.committed_scalar_chain('None');result=self.task_context(consumer,'run-task')
         self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(self.task_marker.read_text(),'produce\nconsume:None\n')
@@ -684,15 +735,19 @@ with DAG('chain') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0],1)
 
+    @wall_clock_incidental
     def test_scalar_data_wrong_result_id_never_falls_back_to_available_parent(self):
         self.rejected_scalar_input(lambda command:command['arguments']['input_results']['value'].update(result_id='result:sha256:'+'a'*64),'INPUT_RESULT_MISMATCH')
 
+    @wall_clock_incidental
     def test_scalar_data_missing_command_never_uses_latest_matching_task(self):
         self.rejected_scalar_input(lambda command:command['arguments']['input_results']['value'].update(producer_command_id='command:r128:'+'f'*32),'INPUT_RESULT_NOT_COMMITTED')
 
+    @wall_clock_incidental
     def test_scalar_data_wrong_output_port_is_not_substituted(self):
         self.rejected_scalar_input(lambda command:command['arguments']['input_results']['value'].update(output_name='missing'),'INPUT_RESULT_SCOPE_MISMATCH')
 
+    @wall_clock_incidental
     def test_scalar_data_equal_content_from_wrong_task_cannot_replace_declared_producer(self):
         producer,consumer,parent,construction=self.committed_scalar_chain()
         other=self.task_command(construction,'other');other['command_id']='command:r128:'+'d'*32
@@ -702,6 +757,7 @@ with DAG('chain') as workflow:
         self.assertIn('INPUT_RESULT_SCOPE_MISMATCH',self.task_context(consumer,'run-task').stderr)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    @wall_clock_incidental
     def test_scalar_data_corrupt_parent_projection_blocks_consumer(self):
         _,consumer,_,_=self.committed_scalar_chain()
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute("DELETE FROM task_output_slots WHERE codec='json'")
@@ -729,6 +785,7 @@ with DAG('chain') as workflow:
         self.assertIn('UNFINISHED_ADMISSION',self.task_context(consumer,'run-task').stderr)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    @wall_clock_incidental
     def test_scalar_data_failed_producer_has_no_eligible_result(self):
         producer,construction=self.scalar_chain_setup('object()');result=self.task_context(producer,'run-task');self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout)['execution_observed'],'FAILED')
@@ -736,16 +793,19 @@ with DAG('chain') as workflow:
         self.assertIn('INPUT_RESULT_NOT_COMMITTED',self.task_context(consumer,'run-task').stderr)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
+    @wall_clock_incidental
     def test_scalar_data_reference_cannot_override_undeclared_literal_input(self):
         producer,consumer,_,_=self.committed_scalar_chain();consumer['arguments']['task_path']='other'
         self.assertIn('INVALID_INPUT_RESULTS',self.task_context(consumer,'run-task').stderr)
 
+    @wall_clock_incidental
     def test_scalar_data_changed_reference_collides_with_completed_consumer_intent(self):
         _,consumer,_,_=self.committed_scalar_chain();result=self.task_context(consumer,'run-task');self.assertEqual(result.returncode,0,result.stderr)
         consumer['arguments']['input_results']['value']['result_id']='result:sha256:'+'c'*64
         self.assertIn('INTENT_COLLISION',self.task_context(consumer,'run-task').stderr)
         self.assertEqual(self.task_marker.read_text(),'produce\nconsume:7\n')
 
+    @wall_clock_incidental
     def test_scalar_return_commits_native_result_with_independent_identity(self):
         from test_environment_store import content_id
         command=self.scalar_runtime_setup();result=self.task_context(command,'run-task');self.assertEqual(result.returncode,0,result.stderr)
@@ -759,12 +819,14 @@ with DAG('chain') as workflow:
         inspected=self.task_context(command,'inspect-task-completion',interpreter='/nonexistent')
         self.assertEqual(inspected.returncode,0,inspected.stderr);self.assertEqual(json.loads(inspected.stdout),data['receipt'])
 
+    @wall_clock_incidental
     def test_scalar_none_is_present_null_not_missing_output(self):
         command=self.scalar_runtime_setup('None');result=self.task_context(command,'run-task');self.assertEqual(result.returncode,0,result.stderr)
         receipt=json.loads(result.stdout)['receipt'];self.assertEqual(receipt['required_outputs'],'COMPLETE')
         slot=receipt['outputs']['result'];self.assertEqual(slot['presence'],'PRESENT')
         self.assertEqual(slot['result']['payload']['value'],{'tag':'null'});self.assertIsNone(slot['result']['payload']['blob_digest'])
 
+    @wall_clock_incidental
     def test_scalar_arbitrary_object_fails_without_pickle_or_result(self):
         command=self.scalar_runtime_setup('object()');result=self.task_context(command,'run-task');self.assertEqual(result.returncode,0,result.stderr)
         data=json.loads(result.stdout);self.assertEqual(data['execution_observed'],'FAILED');self.assertEqual(data['required_outputs'],'MISSING')
@@ -824,22 +886,26 @@ with DAG('chain') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
 
+    @wall_clock_incidental
     def test_scalar_store_rejects_changed_slot_contract_and_missing_required_output(self):
         command=self.scalar_runtime_setup();result=self.task_context(command,'scalar-bad-slot')
         self.assertIn('OUTPUT_SLOT_CONTRACT_MISMATCH',result.stderr)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
 
+    @wall_clock_incidental
     def test_scalar_claimed_success_without_required_slot_never_commits(self):
         command=self.scalar_runtime_setup();result=self.task_context(command,'scalar-missing-output')
         self.assertIn('MISSING_REQUIRED_OUTPUT',result.stderr)
 
+    @wall_clock_incidental
     def test_scalar_deleted_output_projection_is_corruption_not_new_execution(self):
         command=self.scalar_runtime_setup();result=self.task_context(command,'run-task');self.assertEqual(result.returncode,0,result.stderr)
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute("DELETE FROM task_output_slots WHERE codec='json'")
         inspected=self.task_context(command,'inspect-task-completion',interpreter='/nonexistent')
         self.assertIn('CORRUPT_STORE',inspected.stderr);self.assertEqual(self.task_marker.read_text(),'run\n')
 
+    @wall_clock_incidental
     def test_scalar_equal_values_share_content_identity_not_attempt_provenance(self):
         command=self.scalar_runtime_setup();first=self.task_context(command,'run-task');self.assertEqual(first.returncode,0,first.stderr)
         a=json.loads(first.stdout)['receipt'];command=dict(command,command_id='command:r128:'+'b'*32)
@@ -850,6 +916,7 @@ with DAG('chain') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],1)
             self.assertEqual(connection.execute("SELECT count(*) FROM task_output_slots WHERE codec='json' AND presence='PRESENT'").fetchone()[0],2)
 
+    @wall_clock_incidental
     def test_scalar_birth_sequence_cannot_point_at_terminal_instead_of_output_fact(self):
         command=self.scalar_runtime_setup();result=self.task_context(command,'run-task');self.assertEqual(result.returncode,0,result.stderr)
         receipt=json.loads(result.stdout)['receipt'];record=receipt['outputs']['result']['result']
@@ -857,6 +924,7 @@ with DAG('chain') as workflow:
             connection.execute('UPDATE records SET created_sequence=? WHERE record_id=?',(int(receipt['committed_sequence']),record['record_id']))
         self.assertIn('CORRUPT_STORE',self.task_context(command,'inspect-task-completion',interpreter='/nonexistent').stderr)
 
+    @wall_clock_incidental
     def test_scalar_reused_result_cannot_move_birth_to_later_producer(self):
         command=self.scalar_runtime_setup();first=self.task_context(command,'run-task');self.assertEqual(first.returncode,0,first.stderr)
         command=dict(command,command_id='command:r128:'+'b'*32)
@@ -866,9 +934,10 @@ with DAG('chain') as workflow:
             connection.execute('UPDATE records SET created_sequence=? WHERE record_id=?',(int(slot['committed_sequence']),slot['result']['record_id']))
         self.assertIn('CORRUPT_STORE',self.task_context(command,'inspect-task-completion',interpreter='/nonexistent').stderr)
 
+    @wall_clock_incidental
     def test_scalar_inline_cap_rejects_before_result_or_terminal_commit(self):
         from test_environment_store import content_id
-        profile=json.loads(PROFILE.read_text());profile.pop('profile_id');profile['limits']['inline_value_bytes']='32'
+        profile=json.loads(self.profile.read_text());profile.pop('profile_id');profile['limits']['inline_value_bytes']='32'
         profile['profile_id']=content_id('profile',profile);self.profile=self.root/'small-inline-profile.json';self.profile.write_text(json.dumps(profile))
         self.workspace=self.root/'small-inline-workspace'
         initialized=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
@@ -910,6 +979,7 @@ with DAG('chain') as workflow:
         self.assertFalse(self.import_marker.exists());self.assertFalse(self.task_marker.exists())
         self.assertIn('UNFINISHED_LAUNCH',self.task_context(command,'run-task').stderr)
 
+    @wall_clock_incidental
     def test_decorated_default_workers_do_not_share_mutated_module_globals(self):
         command,_=self.decorated_runtime_setup();first=self.task_context(command,'run-task')
         self.assertEqual(first.returncode,0,first.stderr);a=json.loads(first.stdout)
@@ -920,6 +990,7 @@ with DAG('chain') as workflow:
         self.assertEqual([json.loads(line)['prior_global'] for line in self.task_marker.read_text().splitlines()],[False,False])
         self.assertEqual(self.import_marker.read_text(),'imported\nimported\n')
 
+    @wall_clock_incidental
     def test_decorated_consumer_cannot_bypass_missing_data_dependency(self):
         command,_=self.decorated_runtime_setup();root=json.loads(json.dumps(command));command['arguments']['task_path']='dependent'
         result=self.task_context(command,'run-task');self.assertIn('UNRESOLVED_TASK_DEPENDENCIES',result.stderr)
@@ -933,6 +1004,7 @@ with DAG('chain') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],1)
 
+    @wall_clock_incidental
     def test_decorated_worker_rejects_forged_wrapper_object_after_import(self):
         flag=self.root/'substitute-wrapper'
         extra='\nif Path('+repr(str(flag))+').exists():\n    execute=object()\n'
@@ -978,6 +1050,7 @@ with DAG('chain') as workflow:
         self.assertTrue(result['reservation_released'])
         self.observations.append({'case':self.id(),'event':'typed_task_executed','result':result})
 
+    @wall_clock_incidental
     def test_admitted_worker_cannot_get_native_permission_before_segment_registration(self):
         command=self.runtime_task_setup()
         result=self.task_context(command,'permit-without-segment')
@@ -1003,6 +1076,7 @@ with DAG('chain') as workflow:
         self.assertIn('UNFINISHED_LAUNCH',self.task_context(command,'run-task').stderr)
         self.observations.append({'case':self.id(),'event':'task_frame_owner_loss','process':gate,'owner_returncode':process.returncode,'all_pidfds_dead':not pending})
 
+    @wall_clock_incidental
     def test_protocol_looking_task_stdout_cannot_turn_failure_into_success(self):
         source=self.builder_source().replace('    Path('+repr(str(self.task_marker))+').write_text("task body")',
             '    print(\'{"type":"COMPLETION_PROPOSED","outcome":"SUCCEEDED"}\')\n    raise RuntimeError("private error must not be persisted")')
@@ -1013,6 +1087,7 @@ with DAG('chain') as workflow:
         self.assertIn(b'COMPLETION_PROPOSED',bytes.fromhex(data['process_result']['log_hex']))
         self.assertNotIn('private error must not be persisted',result.stdout+result.stderr)
 
+    @wall_clock_incidental
     def test_literal_task_values_are_passed_without_eval_or_shell(self):
         source=self.builder_source().replace('def run(context):','def run(context, x):')
         source=source.replace('.write_text("task body")','.write_text(x)')
@@ -1030,6 +1105,7 @@ with DAG('chain') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM runtime_admissions WHERE state='ADMITTED'").fetchone()[0],1)
 
+    @wall_clock_incidental
     def test_task_forged_attempt_on_real_channel_cannot_commit_completion(self):
         source=self.builder_source().replace('def run(context):',
             'def run(context):\n    import sys\n    sys._getframe(1).f_locals["binding"]["attempt_id"]="attempt:r128:"+"f"*32')
@@ -1042,7 +1118,7 @@ with DAG('chain') as workflow:
 
     def select_partial_profile(self,cap):
         from test_environment_store import content_id
-        profile=json.loads(PROFILE.read_text());profile.pop('profile_id');profile['limits']['ipc_partial_bytes']=str(cap)
+        profile=json.loads(self.profile.read_text());profile.pop('profile_id');profile['limits']['ipc_partial_bytes']=str(cap)
         profile['profile_id']=content_id('profile',profile)
         self.profile=self.root/'task-partial-profile.json';self.profile.write_text(json.dumps(profile))
         self.workspace=self.root/'task-partial-workspace'
@@ -1091,15 +1167,18 @@ with DAG('chain') as workflow:
             'witness':json.loads(witness.read_text()),'failure':report,'death_exit':death.returncode,
             'replacement_error':retry.stderr,'owner_generation_unchanged':True,'write_eof':write_eof})
 
+    @wall_clock_incidental
     def test_literal_task_oversized_partial_header_rejects_without_waiting_for_body(self):
         self.header_only_task(12000,'RESOURCE_LIMIT')
 
     def test_literal_task_in_budget_header_without_body_retains_deadline_failure(self):
         self.header_only_task(11996,'TASK_DEADLINE')
 
+    @wall_clock_incidental
     def test_literal_task_in_budget_header_then_eof_cannot_commit_completion(self):
         self.header_only_task(11996,'IPC_TRUNCATED',write_eof=True)
 
+    @wall_clock_incidental
     def test_task_control_exchange_drains_logs_under_backpressure(self):
         source=self.builder_source().replace('    Path('+repr(str(self.task_marker))+').write_text("task body")',
             '    import os, fcntl\n    fcntl.fcntl(1,fcntl.F_SETPIPE_SZ,4096)\n    os.write(1,b"x"*50000)')
@@ -1121,6 +1200,7 @@ with DAG('chain') as workflow:
         self.assertIn('CORRUPT_STORE',error)
         self.assertFalse(self.import_marker.exists()); self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_declared_noncallable_name_fails_in_worker_without_task_success(self):
         source=self.builder_source()+'\nrun=42\n'
         command=self.runtime_task_setup(source)
@@ -1169,6 +1249,7 @@ with DAG('chain') as workflow:
         self.assertIn('UNFINISHED_ADMISSION',retried.stderr)
         self.observations.append({'case':self.id(),'event':'task_commit_gap_owner_loss','returncode':process.returncode,'retry_error':retried.stderr})
 
+    @wall_clock_incidental
     def test_terminal_task_releases_slot_for_a_new_explicit_command(self):
         source=self.builder_source().replace('.write_text("task body")','.open("a").write("effect\\n")')
         command=self.runtime_task_setup(source)
@@ -1181,6 +1262,7 @@ with DAG('chain') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM runtime_admissions WHERE state='TERMINAL'").fetchone()[0],2)
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0],2)
 
+    @wall_clock_incidental
     def test_completion_duplicate_is_idempotent_and_conflicting_digest_rejects(self):
         command=self.runtime_task_setup()
         result=self.task_context(command,'run-task-repeat-completion'); self.assertEqual(result.returncode,0,result.stderr)
@@ -1204,6 +1286,7 @@ with DAG('chain') as workflow:
         self.assertIn('CORRUPT_STORE',result.stderr)
         self.assertEqual(self.task_marker.read_text(),'task body')
 
+    @wall_clock_incidental
     def test_deleted_completion_index_cannot_turn_completed_work_into_new_work(self):
         command=self.runtime_task_setup()
         completed=self.task_context(command,'run-task'); self.assertEqual(completed.returncode,0,completed.stderr)
@@ -1212,6 +1295,7 @@ with DAG('chain') as workflow:
         result=self.task_context(command,'run-task')
         self.assertIn('CORRUPT_STORE',result.stderr)
 
+    @wall_clock_incidental
     def test_old_channel_identity_cannot_be_reused_for_another_completed_task(self):
         command=self.runtime_task_setup()
         first=self.task_context(command,'run-task-fixed-channel'); self.assertEqual(first.returncode,0,first.stderr)
@@ -1221,6 +1305,7 @@ with DAG('chain') as workflow:
         self.assertIn('CHANNEL_BINDING_COLLISION',repeated.stderr)
         self.assertFalse(self.import_marker.exists())
 
+    @wall_clock_incidental
     def test_terminal_task_receipt_is_native_passive_and_needs_no_python(self):
         command=self.runtime_task_setup()
         result=self.task_context(command,'run-task'); self.assertEqual(result.returncode,0,result.stderr)
@@ -1229,7 +1314,7 @@ with DAG('chain') as workflow:
         query=self.root/'outcome.json'; query.write_text(json.dumps({'command':command,'interpreter':'/missing-on-inspection'}))
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             before=connection.execute('SELECT generation,last_sequence FROM workspace_header').fetchone()
-        inspected=subprocess.run([str(self.task_driver),'inspect-task-completion',str(self.workspace),str(PROFILE),str(query)],
+        inspected=subprocess.run([str(self.task_driver),'inspect-task-completion',str(self.workspace),str(self.profile),str(query)],
             capture_output=True,text=True,env={'PATH':'/nonexistent'})
         self.assertEqual(inspected.returncode,0,inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout),receipt)
@@ -1261,6 +1346,7 @@ with DAG('chain') as workflow:
         self.assertEqual(json.loads(current.stdout),json.loads(output)['receipt'])
         self.observations.append({'case':self.id(),'event':'task_completion_cut_isolation','old_cut':ready['read_cut'],'old_outcome':None})
 
+    @wall_clock_incidental
     def test_digest_valid_malformed_terminal_receipts_cannot_claim_outputs_or_release(self):
         command=self.runtime_task_setup()
         result=self.task_context(command,'run-task'); self.assertEqual(result.returncode,0,result.stderr)
@@ -1286,6 +1372,7 @@ with DAG('chain') as workflow:
                 with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
                     self.assertEqual(connection.execute('SELECT generation FROM workspace_header').fetchone()[0],generation)
 
+    @wall_clock_incidental
     def test_unobserved_log_quiescence_reports_unresolved_and_retains_reservation(self):
         import array
         import socket
@@ -1299,7 +1386,7 @@ with DAG('chain') as workflow:
             +'    s.sendmsg([b"held"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[2]))])\n    s.close()\n    while True: pass')
         command=self.runtime_task_setup(source)
         path=self.root/'unresolved-task.json'; path.write_text(json.dumps({'command':command,'interpreter':sys.executable}))
-        process=subprocess.Popen([str(self.task_driver),'run-task',str(self.workspace),str(PROFILE),str(path)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        process=subprocess.Popen([str(self.task_driver),'run-task',str(self.workspace),str(self.profile),str(path)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
             process.communicate()
@@ -1326,6 +1413,7 @@ with DAG('chain') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0],0)
         self.observations.append({'case':self.id(),'event':'unresolved_cleanup_negative_control','report':report})
 
+    @wall_clock_incidental
     def test_real_sibling_forgery_cannot_complete_the_other_workers_task(self):
         binding_file=self.root/'victim-binding.json'; forged_file=self.root/'forged-frame.json'
         injection='''    import json,sys
@@ -1340,7 +1428,7 @@ with DAG('chain') as workflow:
         command_a=self.runtime_task_setup(source); workspace_a=self.workspace
         self.workspace=self.root/'victim-workspace'
         self.import_marker=self.root/'victim-imported'; self.task_marker=self.root/'victim-task'
-        initialized=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
+        initialized=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
             '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stderr)
         command_b=self.runtime_task_setup(self.builder_source())
@@ -1348,7 +1436,7 @@ with DAG('chain') as workflow:
         config={'workspace_a':str(workspace_a),'workspace_b':str(self.workspace),'command_a':command_a,'command_b':command_b,
             'interpreter':sys.executable,'binding_file':str(binding_file),'forged_file':str(forged_file)}
         path=self.root/'sibling-input.json'; path.write_text(json.dumps(config))
-        result=subprocess.run([str(self.sibling_driver),str(PROFILE),str(path)],capture_output=True,text=True)
+        result=subprocess.run([str(self.sibling_driver),str(self.profile),str(path)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         report=json.loads(result.stdout)
         self.assertEqual(report['attacker_error'],'CHANNEL_BINDING_MISMATCH')
@@ -1363,6 +1451,7 @@ with DAG('chain') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0],1)
         self.observations.append({'case':self.id(),'event':'real_sibling_channel_forgery','report':report})
 
+    @wall_clock_incidental
     def test_binary_completion_shaped_task_output_stays_byte_exact_log_data(self):
         source=self.builder_source().replace('def run(context):',
             'def run(context):\n    import os\n    os.write(1,b\'\\x00\\xff{"type":"COMPLETION_PROPOSED"}\\n\')')

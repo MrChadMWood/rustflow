@@ -11,11 +11,16 @@ import sys
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 from frontend_faults import observe
+from wall_clock_profile import bound_profile, wall_clock_incidental, wall_clock_subject
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 spec=importlib.util.spec_from_file_location('frontend_startup_observer',ROOT/'benchmarks/startup/linux_trace.py')
 startup=importlib.util.module_from_spec(spec);spec.loader.exec_module(startup)
 
 
+# Helper loss and reap oracles, not elapsed time: bind the candidate with only
+# its wall-clock lifetimes raised (wall_clock_profile.py). The hold-helper
+# cases end at the candidate deadline, so they keep it.
+@wall_clock_incidental
 class FrontendLoss(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -26,8 +31,11 @@ class FrontendLoss(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory(prefix='frontend-loss-',dir=ROOT/'target');self.addCleanup(temp.cleanup)
         self.root=Path(temp.name);self.protected=self.root/'canary';self.protected.mkdir()
+        # Outside the root, whose exact contents the cases check.
+        profiles=tempfile.TemporaryDirectory(prefix='frontend-loss-profile-',dir=ROOT/'target');self.addCleanup(profiles.cleanup)
+        self.profile=bound_profile(self,PROFILE,profiles.name)
         self.source=self.root/'input.yaml';self.source.write_text('schema_version: 1\ndag_id: report\nsteps: {report: {python: unavailable.module:generate}}\n')
-        self.argv=[str(self.binary),'validate-yaml',str(self.source),'--profile',str(PROFILE),'--candidate-profile','--json']
+        self.argv=[str(self.binary),'validate-yaml',str(self.source),'--profile',str(self.profile),'--candidate-profile','--json']
 
     @classmethod
     def tearDownClass(cls):
@@ -74,11 +82,13 @@ class FrontendLoss(unittest.TestCase):
         self.assertIn(report['observer_pid'],report['helper_parent_observations'])
         self.assertFalse(any(row['pid']==report['helper_pid'] for row in report['signals']))
 
+    @wall_clock_subject
     def test_held_helper_deadline_observes_native_reap_and_channel_eof(self):
         report=self.run_case('hold-helper');self.assertEqual(json.loads(report['stdout'])['error']['code'],'DEADLINE_EXCEEDED')
         self.assertTrue(report['native_parent_kills']);self.assertTrue(report['native_parent_reaps'])
         self.assertTrue(report['native_parent_control_eof'],report)
 
+    @wall_clock_subject
     def test_complete_response_is_not_accepted_before_helper_exit(self):
         report=self.run_case('hold-helper','exit')
         self.assertGreater(report['cut']['response_body_bytes_written'],0)
@@ -91,6 +101,7 @@ class FrontendLoss(unittest.TestCase):
         self.assertEqual(report['cleanup']['terminal_waits'][str(report['helper_pid'])],-9)
         self.assertFalse(any(row['pid']==report['helper_pid'] for row in report['signals']))
 
+    @wall_clock_subject
     def test_asset_manifest_uses_the_same_observed_helper_cleanup_and_response_barrier(self):
         self.source.write_text('schema_version: 1\ndag_id: assets\nproducers:\n  produce:\n    callable: retained_tasks.produce\n    assets:\n      result: {namespace: demo, path: [answer]}\n')
         self.argv.append('--asset-workflow')

@@ -10,6 +10,7 @@ import sys
 
 import test_mixed_declarations as mixed
 from reader_fixtures import reader_workspace
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = mixed.ROOT
 
@@ -53,6 +54,11 @@ class ViewDeclarations(unittest.TestCase):
             request["input_binding_ids"] = sorted(inputs)
         return self.asset_record("declare-source", request, number=number, error=error)
 
+    # Partition, window, selection and replay oracles, not elapsed time: these cases
+    # bind their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_view_cycles_failed_prerequisite_correction_and_continued_use(self):
         effects = self.root / "effects"
         canary = self.root / "canary"
@@ -135,6 +141,7 @@ with DAG("cycle", declarations=[v,a]) as workflow: pass
             )
         )
 
+    @wall_clock_incidental
     def test_view_prerequisite_cannot_be_removed_from_a_native_proposal(self):
         program = (ROOT / "tests/fixtures/authoring/view_declarations.py").read_text()
         program += """
@@ -160,6 +167,7 @@ DAG.definition = tampered
             )
         )
 
+    @wall_clock_incidental
     def test_view_constructor_is_atomic_and_keeps_an_unevaluated_dependency_set(self):
         sys.path.insert(0, str(ROOT / "python"))
         try:
@@ -212,6 +220,7 @@ DAG.definition = tampered
             )
         )
 
+    @wall_clock_incidental
     def test_terminal_view_composition_has_matched_meaning_no_view_execution_and_source_free_registry(
         self,
     ):
@@ -374,6 +383,7 @@ DAG.definition = tampered
             )
         )
 
+    @wall_clock_incidental
     def test_view_registration_matches_dependency_keys_scope_expression_and_replays(
         self,
     ):

@@ -9,10 +9,14 @@ import tempfile
 import unittest
 from store_fixtures import database
 from test_environment_store import content_id, PROFILE
+from wall_clock_profile import bound_profile, wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# Capture and recovery oracles, not elapsed time: bind the candidate with only
+# its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class SourceCapture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -39,16 +43,17 @@ class SourceCapture(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='source-capture-',dir=ROOT/'target')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name); self.workspace = self.root/'workspace'; self.input = self.root/'input.json'
+        self.profile=bound_profile(self,PROFILE,self.root)
         self.source = self.root/'input.py'; self.marker = self.root/'must-not-run'
         self.original = ('# é\nfrom pathlib import Path\nPath('+repr(str(self.marker))+').write_text("executed")\n').encode()
         self.source.write_bytes(self.original)
-        init = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
+        init = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
             '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(init.returncode,0,init.stdout+init.stderr)
         self.config = {'source_path':str(self.source),'language':'python','capture_policy_id':'policy:sha256:'+'8'*64}
 
     def argv(self, mode, intent='b'):
-        return [str(self.driver),mode,str(self.workspace),str(PROFILE),'command:r128:'+intent*32,str(self.input)]
+        return [str(self.driver),mode,str(self.workspace),str(self.profile),'command:r128:'+intent*32,str(self.input)]
 
     def call(self, mode, value=None, intent='b'):
         self.input.write_text(json.dumps(value or self.config))
@@ -165,7 +170,7 @@ class SourceCapture(unittest.TestCase):
             'partition_policy_ids':[],'required_outputs':[],'operational_policy_id':'policy:sha256:'+'8'*64}
         definition = {'schema_version':1,'record_type':'definition','record_id':content_id('definition',definition_payload),'payload':definition_payload}
         self.input.write_text(json.dumps({'record':definition,'intent_id':'command:r128:'+'d'*32}))
-        result = subprocess.run([str(self.plan),'register-definition',str(self.workspace),str(PROFILE),str(self.input)],capture_output=True,text=True)
+        result = subprocess.run([str(self.plan),'register-definition',str(self.workspace),str(self.profile),str(self.input)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.source.unlink()
         view = self.call('inspect-map',{'source_map_id':mapping['record_id'],'definition_id':definition['record_id']})

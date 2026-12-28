@@ -11,9 +11,14 @@ import unittest
 from current_cli import build_current_cli
 
 ROOT=Path(__file__).resolve().parents[2]
+from wall_clock_profile import bound_profile, wall_clock_incidental
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 
 
+# Frontend validation oracles, not elapsed time: every profile these cases bind
+# starts from the candidate with only its wall-clock lifetimes raised
+# (wall_clock_profile.py).
+@wall_clock_incidental
 class FrontendCli(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -22,10 +27,12 @@ class FrontendCli(unittest.TestCase):
     def setUp(self):
         temporary=tempfile.TemporaryDirectory(prefix='frontend-cli-');self.addCleanup(temporary.cleanup)
         self.root=Path(temporary.name);self.source=self.root/'input.yaml'
+        profiles=tempfile.TemporaryDirectory(prefix='frontend-cli-profile-');self.addCleanup(profiles.cleanup)
+        self.profile=self.candidate=bound_profile(self,PROFILE,profiles.name)
         self.source.write_text('schema_version: 1\ndag_id: report\nsteps:\n  report:\n    python: unavailable.module:generate\n')
 
     def call(self,operation='validate-yaml',*,asset_workflow=False):
-        argv=[str(self.binary),operation,str(self.source),'--profile',str(getattr(self,'profile',PROFILE)),'--candidate-profile','--json']
+        argv=[str(self.binary),operation,str(self.source),'--profile',str(self.profile),'--candidate-profile','--json']
         if asset_workflow:argv.append('--asset-workflow')
         result=subprocess.run(argv,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
@@ -46,7 +53,7 @@ class FrontendCli(unittest.TestCase):
 
     def bounded(self,**limits):
         from test_environment_store import content_id
-        profile=json.loads(PROFILE.read_text());profile.pop('profile_id');profile['limits'].update({key:str(value) for key,value in limits.items()})
+        profile=json.loads(self.candidate.read_text());profile.pop('profile_id');profile['limits'].update({key:str(value) for key,value in limits.items()})
         profile['profile_id']=content_id('profile',profile);self.profile=self.root/'bounded-profile.json';self.profile.write_text(json.dumps(profile))
 
     def test_public_yaml_validation_is_native_passive_and_creates_no_workspace(self):
@@ -222,7 +229,7 @@ class FrontendCli(unittest.TestCase):
         self.source.symlink_to(PROFILE);self.rejects('READ_FAILED')
 
     def test_profile_requires_explicit_candidate_selection(self):
-        argv=[str(self.binary),'validate-yaml',str(self.source),'--profile',str(PROFILE),'--json']
+        argv=[str(self.binary),'validate-yaml',str(self.source),'--profile',str(self.candidate),'--json']
         result=subprocess.run(argv,capture_output=True,text=True,env={'PATH':'/nonexistent'})
         self.assertEqual(json.loads(result.stdout)['error']['code'],'UNSUPPORTED_PROFILE')
 
@@ -230,10 +237,10 @@ class FrontendCli(unittest.TestCase):
         # The parent CLI must start before it can reject the helper's cap.
         # A much lower inherited limit can stop the ELF in the loader; the
         # optimized build loads below this cap, an unoptimized one does not.
-        required=int(json.loads(PROFILE.read_text())['limits']['parser_memory_bytes'])
+        required=int(json.loads(self.candidate.read_text())['limits']['parser_memory_bytes'])
         cap=required-os.sysconf('SC_PAGE_SIZE')
         def lower():resource.setrlimit(resource.RLIMIT_AS,(cap,cap))
-        argv=[str(self.binary),'validate-yaml',str(self.source),'--profile',str(PROFILE),'--candidate-profile','--json']
+        argv=[str(self.binary),'validate-yaml',str(self.source),'--profile',str(self.candidate),'--candidate-profile','--json']
         result=subprocess.run(argv,capture_output=True,text=True,env={'PATH':'/nonexistent'},preexec_fn=lower)
         self.assertTrue(result.stdout,(result.returncode,result.stderr))
         self.assertEqual(json.loads(result.stdout)['error']['code'],'UNSUPPORTED_PARSER_ENFORCEMENT')
@@ -250,7 +257,7 @@ class FrontendCli(unittest.TestCase):
         self.source.write_bytes(b'key: \xff\n');self.rejects('INVALID_UTF8')
 
     def test_actual_helper_sets_hard_limits_before_reading_body_and_exits_on_eof(self):
-        profile=json.loads(PROFILE.read_text())['limits'];keys=['source_bytes','source_depth','source_tokens','map_key_bytes','inline_value_bytes','parser_work','integer_digits','metadata_document_bytes','graph_nodes']
+        profile=json.loads(self.candidate.read_text())['limits'];keys=['source_bytes','source_depth','source_tokens','map_key_bytes','inline_value_bytes','parser_work','integer_digits','metadata_document_bytes','graph_nodes']
         numbers=[profile[key] for key in keys]+['10000',profile['parser_cpu_ms'],profile['parser_memory_bytes'],profile['schema_work'],profile['query_rows']]
         control,peer=socket.socketpair();self.addCleanup(control.close)
         with self.binary.open('rb') as image:

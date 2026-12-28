@@ -9,8 +9,12 @@ import sys
 
 import test_asset_authoring as authoring
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# Selection, partition and reuse oracles, not elapsed time: each workspace binds
+# the candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class WorkflowReuse(unittest.TestCase):
     setUpClass = classmethod(authoring.AssetAuthoring.setUpClass.__func__)
 
@@ -557,7 +561,7 @@ print(json.dumps(dict(invalid=invalid,responses=responses)))
                 str(authoring.fixture.ROOT / "python"),
                 str(self.source),
                 str(self.workspace),
-                str(authoring.fixture.PROFILE),
+                str(getattr(self, "profile", authoring.fixture.PROFILE)),
                 str(self.flow),
             ],
             capture_output=True,

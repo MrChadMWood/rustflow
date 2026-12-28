@@ -8,6 +8,7 @@ import unittest
 from current_cli import build_current_cli
 
 ROOT=Path(__file__).resolve().parents[2]
+from wall_clock_profile import bound_profile, wall_clock_incidental
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 
 
@@ -15,6 +16,10 @@ def value_map(entries=None):return {'tag':'map','entries':entries or {}}
 def text(value):return {'tag':'text','value':value}
 
 
+# Binding resolution oracles, not elapsed time: every profile these cases bind
+# starts from the candidate with only its wall-clock lifetimes raised
+# (wall_clock_profile.py).
+@wall_clock_incidental
 class BindingCli(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -24,11 +29,13 @@ class BindingCli(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory(prefix='binding-cli-');self.addCleanup(temp.cleanup)
         self.root=Path(temp.name);self.input=self.root/'request.json'
+        profiles=tempfile.TemporaryDirectory(prefix='binding-cli-profile-');self.addCleanup(profiles.cleanup)
+        self.profile=self.candidate=bound_profile(self,PROFILE,profiles.name)
         self.request={'schema_version':1,'phase':'STATIC','bindings':{},'parameters':value_map(),'context':{}}
 
     def call(self):
         self.input.write_text(json.dumps(self.request))
-        result=subprocess.run([str(self.flow),'bindings',str(self.input),'--profile',str(getattr(self,'profile',PROFILE)),'--candidate-profile','--json'],
+        result=subprocess.run([str(self.flow),'bindings',str(self.input),'--profile',str(self.profile),'--candidate-profile','--json'],
             capture_output=True,text=True,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.observations.append({'case':self.id(),'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr});return result
 
@@ -135,7 +142,7 @@ class BindingCli(unittest.TestCase):
 
     def test_binding_work_budget_is_reserved_for_supplied_value_trees(self):
         from test_environment_store import content_id
-        profile=json.loads(PROFILE.read_text());profile.pop('profile_id');profile['limits']['schema_work']='3'
+        profile=json.loads(self.candidate.read_text());profile.pop('profile_id');profile['limits']['schema_work']='3'
         profile['profile_id']=content_id('profile',profile);self.profile=self.root/'bounded-profile.json';self.profile.write_text(json.dumps(profile))
         self.request['phase']='PLAN';self.request['parameters']=value_map({'x':{'tag':'list','items':[text('a'),text('b'),text('c')]}})
         self.rejects('RESOURCE_LIMIT')

@@ -14,7 +14,7 @@ import test_asset_registry as registry
 import test_time_axes as axes
 from store_fixtures import database
 from reader_fixtures import bind_reader, reader_workspace
-from wall_clock_profile import is_wall_clock_incidental, write_wall_clock_profile
+from wall_clock_profile import is_wall_clock_incidental, wall_clock_incidental, write_wall_clock_profile
 
 
 ROOT = authoring.fixture.ROOT
@@ -182,6 +182,10 @@ with DAG('mapped') as workflow:
     day_total(first.mapped({relation!r}),second.mapped({relation!r}),context_ref('partition_key'))
 """)
 
+    # Mapping, replay and refusal oracles, not elapsed time: setUp binds the
+    # candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+    # The populated-reader compatibility case keeps it.
+    @wall_clock_incidental
     def test_two_hourly_workers_feed_one_day_with_actual_coordinates_and_replay(self):
         self.prepare_mapped()
         assignments = self.assignments
@@ -277,6 +281,7 @@ with DAG('mapped') as workflow:
         self.assertEqual(json.loads(replay.stdout)["data"], data)
         self.observations.append(dict(case=self.id(), completed=True))
 
+    @wall_clock_incidental
     def test_excluded_named_pair_refuses_before_workers_and_correction_runs_in_same_workspace(
         self,
     ):
@@ -334,6 +339,7 @@ with DAG('mapped') as workflow:
             )
         self.observations.append(dict(case=self.id(), completed=True))
 
+    @wall_clock_incidental
     def test_failed_hour_is_not_replaced_by_equal_result_from_other_hour(self):
         self.prepare_mapped()
         self.source.write_text(
@@ -361,6 +367,7 @@ with DAG('mapped') as workflow:
         self.assertEqual(json.loads(inspected.stdout)["data"], data)
         self.observations.append(dict(case=self.id(), completed=True))
 
+    @wall_clock_incidental
     def test_substituted_endpoint_time_pin_refuses_before_source_intent(self):
         self.prepare_mapped()
         self.assignments["hour_b"]["time_axis_binding_id"] = self.day_time
@@ -507,6 +514,7 @@ with DAG('legacy') as workflow: legacy()
             )
         )
 
+    @wall_clock_incidental
     def test_python_and_prepared_yaml_execute_same_mapping_through_thin_sdk(self):
         self.prepare_mapped()
         python_run = self.call()

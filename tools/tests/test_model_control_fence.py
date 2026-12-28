@@ -15,6 +15,7 @@ from current_cli import build_current_example
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target')
+from wall_clock_profile import wall_clock_incidental
 PROFILE = ROOT / 'profiles/candidates/builder-linux.json'
 
 
@@ -73,6 +74,10 @@ def semantic_image(workspace):
         return image
 
 
+# Model-control oracles, not elapsed time: the workspace and boundary driver
+# bind the candidate with only its wall-clock lifetimes raised
+# (wall_clock_profile.py).
+@wall_clock_incidental
 class NativeModelFence(declared.DeclaredExpansion):
     def setUp(self):
         super().setUp()
@@ -100,7 +105,7 @@ class NativeModelFence(declared.DeclaredExpansion):
 
     def checked_model(self, register=False):
         argv = [str(BUILD / 'debug/examples/model_control_boundary'), 'register' if register else 'validate',
-                str(self.workspace), str(PROFILE), str(self.payload_path)]
+                str(self.workspace), str(getattr(self, 'profile', PROFILE)), str(self.payload_path)]
         before=hashlib.sha256(self.payload_path.read_bytes()).hexdigest()
         result = subprocess.run(argv,capture_output=True,text=True)
         after=hashlib.sha256(self.payload_path.read_bytes()).hexdigest()

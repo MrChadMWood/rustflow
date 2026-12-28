@@ -10,6 +10,7 @@ import test_asset_authoring as authoring
 import test_time_axes as axes
 from store_fixtures import database
 from reader_fixtures import reader_workspace
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = axes.ROOT
 
@@ -98,6 +99,11 @@ class PartitionMembership(unittest.TestCase):
             ),
         )
 
+    # Partition, window, selection and replay oracles, not elapsed time: these cases
+    # bind their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_retirement_new_sparse_revision_preserves_old_pinned_execution_and_replay(
         self,
     ):
@@ -180,6 +186,7 @@ with DAG('membership') as workflow:
             )
         )
 
+    @wall_clock_incidental
     def test_membership_continuity_retirement_reactivation_and_empty_domains(self):
         first = self.register(self.revision(["a", "b"], ["known-retired"]))
         second = self.register(self.revision(["a", "c"], ["b", "known-retired"], first))
@@ -219,6 +226,7 @@ with DAG('membership') as workflow:
             )
         )
 
+    @wall_clock_incidental
     def test_typed_space_closure_is_checked_by_mapping_time_asset_and_invocation(self):
         revision = self.register(self.revision(["a"]))
         typed = self.register(
@@ -328,6 +336,7 @@ with DAG('membership') as workflow:
             )
         )
 
+    @wall_clock_incidental
     def test_membership_identity_changes_reuse_even_when_tuple_and_result_match(self):
         first = self.register(self.revision(["a", "b"]))
         second = self.register(self.revision(["a", "b", "new-unused"], previous=first))
@@ -373,6 +382,7 @@ with DAG('membership') as workflow:
             )
         )
 
+    @wall_clock_incidental
     def test_native_domain_type_reference_and_shape_refusals_preserve_workspace_use(
         self,
     ):

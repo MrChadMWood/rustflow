@@ -10,6 +10,7 @@ import unittest
 import test_mapped_execution as mapped
 from reader_fixtures import bind_reader, reader_workspace
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = mapped.ROOT
 
@@ -149,6 +150,11 @@ class RequiredWindowExecution(unittest.TestCase):
         )
         return materializations
 
+    # Partition, window, selection and replay oracles, not elapsed time: these cases
+    # bind their candidates with only the wall-clock lifetimes raised
+    # (wall_clock_profile.py). Compatibility cases reopen pinned stores born under
+    # the candidate and keep it.
+    @wall_clock_incidental
     def test_actual_python_yaml_sdk_windows_and_source_free_materializations(self):
         self.prepare_windows()
         python = self.call()
@@ -261,6 +267,7 @@ def day_total(first, second, *, context: TaskContext):
             )
         )
 
+    @wall_clock_incidental
     def test_missing_window_member_refuses_before_workers_and_fresh_correction_replays(
         self,
     ):

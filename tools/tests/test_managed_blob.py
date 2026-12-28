@@ -11,9 +11,14 @@ import unittest
 from store_fixtures import database
 
 ROOT=Path(__file__).resolve().parents[2]
+from wall_clock_profile import bound_profile, wall_clock_incidental, wall_clock_subject
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 
 
+# Install and digest oracles, not elapsed time: bind the candidate with only
+# its wall-clock lifetimes raised (wall_clock_profile.py). The expired
+# snapshot case keeps the candidate deadline.
+@wall_clock_incidental
 class ManagedBlob(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -34,7 +39,8 @@ class ManagedBlob(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix='managed-blob-',dir=ROOT/'target');self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name);self.workspace=self.root/'workspace';self.input=self.root/'input.json'
-        result=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),'--candidate-profile',
+        self.profile=bound_profile(self,PROFILE,self.root)
+        result=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile',
             '--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
@@ -44,7 +50,7 @@ class ManagedBlob(unittest.TestCase):
             'size_bytes':str(size),'mode':mode,'expected_digest':self.expected,'intent_id':'command:r128:'+intent*32}))
 
     def call(self,mode='run'):
-        result=subprocess.run([str(self.driver),mode,str(self.workspace),str(PROFILE),str(self.input)],capture_output=True,text=True)
+        result=subprocess.run([str(self.driver),mode,str(self.workspace),str(self.profile),str(self.input)],capture_output=True,text=True)
         self.observations.append({'test':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -68,7 +74,7 @@ class ManagedBlob(unittest.TestCase):
         self.assertFalse(data['reusable_result']);self.assertFalse((self.workspace/'artifact.stage.pending').exists())
         blob=self.workspace/('blob-'+self.expected[7:]);self.assertEqual(hashlib.sha256(blob.read_bytes()).hexdigest(),self.expected[7:])
         self.input.write_text(json.dumps({'digest':self.expected}))
-        inspected=subprocess.run([str(self.driver),'inspect',str(self.workspace),str(PROFILE),str(self.input)],
+        inspected=subprocess.run([str(self.driver),'inspect',str(self.workspace),str(self.profile),str(self.input)],
             env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.assertEqual(inspected.returncode,0,inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)['integrity'],'VERIFIED_NOW')
@@ -115,7 +121,7 @@ class ManagedBlob(unittest.TestCase):
         self.assertEqual(list(self.workspace.glob('blob-*')),[]);self.no_result_records()
 
     def test_path_symlink_replacement_after_exit_cannot_read_or_install_outside_bytes(self):
-        self.configure();process=subprocess.Popen([str(self.driver),'before-install',str(self.workspace),str(PROFILE),str(self.input)],
+        self.configure();process=subprocess.Popen([str(self.driver),'before-install',str(self.workspace),str(self.profile),str(self.input)],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None:process.kill()
@@ -134,6 +140,7 @@ class ManagedBlob(unittest.TestCase):
         self.configure(size=0);result=self.call();self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout)['blob']['byte_count'],'0');self.no_result_records()
 
+    @wall_clock_subject
     def test_expired_snapshot_cannot_renew_its_artifact_read_window(self):
         self.input.write_text(json.dumps({'digest':'sha256:'+'0'*64}))
         result=self.call('inspect-expired');self.assertNotEqual(result.returncode,0)

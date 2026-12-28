@@ -8,9 +8,13 @@ import unittest
 from jsonschema import Draft202012Validator
 from current_cli import build_current_cli
 ROOT=Path(__file__).resolve().parents[2]
+from wall_clock_profile import bound_profile, wall_clock_incidental
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 
 
+# Reference validation oracles, not elapsed time: bind the candidate with only
+# its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class FrontendRefs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -19,6 +23,8 @@ class FrontendRefs(unittest.TestCase):
     def setUp(self):
         temporary=tempfile.TemporaryDirectory(prefix='frontend-refs-');self.addCleanup(temporary.cleanup)
         self.root=Path(temporary.name);self.source=self.root/'input.yaml'
+        profiles=tempfile.TemporaryDirectory(prefix='frontend-refs-profile-');self.addCleanup(profiles.cleanup)
+        self.profile=self.candidate=bound_profile(self,PROFILE,profiles.name)
 
     @classmethod
     def tearDownClass(cls):
@@ -30,7 +36,7 @@ class FrontendRefs(unittest.TestCase):
 
     def call(self,schema,instance):
         self.source.write_text(json.dumps(dict(schema=schema,instance=instance),ensure_ascii=False))
-        argv=[str(self.binary),'validate-schema',str(self.source),'--profile',str(PROFILE),'--candidate-profile','--json']
+        argv=[str(self.binary),'validate-schema',str(self.source),'--profile',str(self.candidate),'--candidate-profile','--json']
         result=subprocess.run(argv,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),schema=schema,instance=instance,argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         return result,json.loads(result.stdout)
@@ -99,7 +105,7 @@ class FrontendRefs(unittest.TestCase):
         # A decoded dictionary key that happens to name an actual file URI is
         # still local data, never a resolver or filesystem access instruction.
         request={'schema':{'$defs':{key:True},'$ref':'#/%24defs/%66'+escaped[1:]},'instance':7}
-        self.source.write_text(json.dumps(request));argv=[str(self.binary),'validate-schema',str(self.source),'--profile',str(PROFILE),'--candidate-profile','--json']
+        self.source.write_text(json.dumps(request));argv=[str(self.binary),'validate-schema',str(self.source),'--profile',str(self.candidate),'--candidate-profile','--json']
         report=observe(argv,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)},protected_root=protected)
         self.observations.append(dict(case=self.id(),reference_access_observation=report))
         self.assertEqual(report['status'],'OBSERVED',report);self.assertTrue(report['access']['complete']);self.assertEqual(report['access']['violations'],[])
