@@ -10,8 +10,13 @@ Usage: python3.14 -E -s -B tests/installed/engine_rerun_restore.py /abs/path/to/
    (R32-C, S02). The parent's report is unchanged.
 3. ``--from C`` without B is refused with RERUN_MISSING_PREREQUISITE and
    writes nothing; ``--upstream`` approves the expansion (S03).
-4. An edited source changes every task's declaration on this lowering, so a
-   dry run re-executes all tasks (declaration changes are allowed).
+4. An edited source is a new definition run: reuse is decided task by task
+   by code identity (SEMANTIC-DETAILS "New definition run"; engine.rs
+   ``keep_definitions``). Selecting only D, an edit to C's body re-executes
+   C (``changed``) and binds A and B; an edit to B's body re-executes B and
+   C, whose code names B (``_task_changes``); an edit to the shared module
+   bytes changes every task, so all four run. No result is bound across a
+   change to the code that made it.
 5. ``rflow restore``: deactivate the deployment, copy it, validate the
    inactive copy, refuse writes until activation, activate under a new
    incarnation, refuse a second activation with the old expectation, and
@@ -26,6 +31,23 @@ import tempfile
 from pathlib import Path
 
 from local_preview import command, require
+
+# This journey's release-gate lanes (tools/qualify_interpreters.py reads them).
+# Restore copy (`rflow restore copy --target-db`) is SQLite only; the PostgreSQL
+# rerun and restore variants are ordinary_postgres_rerun and
+# postgres-ordinary_restore_activation.
+GATE_LANES = {
+    "family": "linked reruns and restore on the execution engine",
+    "interpreters": "3.14",
+    "summary": (
+        "the rerun decision (bind, run, skip and their reasons), receipt binding, the "
+        "missing-prerequisite refusal, per-task code identity of an edited source and "
+        "restore copy, validation and activation are native engine and store behaviour, "
+        "driven through the installed `rflow rerun --parent` and `rflow restore` on SQLite; "
+        "the task bodies are plain SDK tasks."
+    ),
+    "lanes": {"engine_rerun_restore": ()},
+}
 
 PIPELINE = """\
 from pathlib import Path
@@ -123,14 +145,25 @@ def journey(root, wheel, env):
     ))
     require(decision(expanded)["b"] == ("run", "upstream"), f"upstream: {expanded}")
 
-    (root / "edited.py").write_text(PIPELINE.replace("y * 2", "y * 3"), encoding="utf-8")
-    edited = json.loads(command(
-        "rflow rerun (edited source) --dry-run",
-        [flow, "rerun", "edited.py", "--parent", "resume", "--db", db, "--from", "c",
-         "--dry-run"], root, env,
-    ))
-    require(all(action == "run" for action, _ in decision(edited).values()),
-            f"edited source: {edited}")
+    for label, source, want in (
+        ("C's body", PIPELINE.replace("y * 2", "y * 3"),
+         {"a": ("bind", "reused"), "b": ("bind", "reused"), "c": ("run", "changed"),
+          "d": ("run", "selected")}),
+        ("B's body", PIPELINE.replace("x + 1", "x + 2"),
+         {"a": ("bind", "reused"), "b": ("run", "changed"),
+          "c": ("run", "changed"), "d": ("run", "selected")}),
+        ("the shared module", PIPELINE.replace("from pathlib import Path\n",
+                                               "from pathlib import Path\nLABEL = 1\n", 1),
+         {"a": ("run", "changed"), "b": ("run", "changed"), "c": ("run", "changed"),
+          "d": ("run", "selected")}),
+    ):
+        (root / "edited.py").write_text(source, encoding="utf-8")
+        edited = json.loads(command(
+            f"rflow rerun (edited {label}) --dry-run",
+            [flow, "rerun", "edited.py", "--parent", "resume", "--db", db, "--from", "d",
+             "--dry-run"], root, env,
+        ))
+        require(edited["dry_run"] and decision(edited) == want, f"edited {label}: {edited}")
 
     status = json.loads(command("rflow restore status", [flow, "restore", "status", "--db", db],
                                 root, env))

@@ -575,6 +575,7 @@ Journey families on 3.14 only in the release gate (every lane in the full matrix
 - owner and runtime logins: the group roles, their grants and the permission refusals are PostgreSQL and native engine behaviour, driven through the installed `rflow`. `postgres-deployment_roles`.
 - generation settings: the claim's settings and the stored report are native engine and worker behaviour, driven through the installed `rflow`. `generation_settings`, `postgres-generation_settings`.
 <!-- generated: declared-lanes-3.14 -->
+- linked reruns and restore on the execution engine: the rerun decision (bind, run, skip and their reasons), receipt binding, the missing-prerequisite refusal, per-task code identity of an edited source and restore copy, validation and activation are native engine and store behaviour, driven through the installed `rflow rerun --parent` and `rflow restore` on SQLite; the task bodies are plain SDK tasks. `engine_rerun_restore`.
 - partition domains as project resources: the `partitions:` domains' plan and apply actions, their revisions and dynamic membership are native engine behaviour in the plan, apply and membership transactions on SQLite and PostgreSQL, driven through the installed `rflow partitions` commands. `project_partitions`, `postgres-project_partitions`.
 <!-- end generated: declared-lanes-3.14 -->
 
