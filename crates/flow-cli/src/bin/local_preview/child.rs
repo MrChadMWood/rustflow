@@ -18,7 +18,7 @@ use std::{
     mem::MaybeUninit,
     net::Shutdown,
     os::{
-        fd::{AsFd, AsRawFd, OwnedFd},
+        fd::{AsFd, OwnedFd},
         unix::{net::UnixStream, process::CommandExt},
     },
     path::Path,
@@ -71,11 +71,6 @@ pub(super) enum Launch<'a> {
     AuthoredCheckpoint {
         python: &'a Path,
         package: &'a Path,
-    },
-    PreparedMonthly {
-        python: &'a Path,
-        image: &'a std::fs::File,
-        cwd: &'a Path,
     },
     #[allow(dead_code, reason = "internal launch choice; no public selector")]
     Trusted {
@@ -834,23 +829,6 @@ fn exchange_inner(
                 .stderr(Stdio::null());
             (command, Ownership::Direct)
         }
-        Launch::PreparedMonthly { python, image, cwd } => {
-            if stages.len() != 3 || fixture_arg.is_some() {
-                return Err(Error::Child);
-            }
-            let mut command = Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()));
-            command
-                .arg0(python)
-                .args([
-                    "-ISB",
-                    "-c",
-                    include_str!("../../../../../python/rflow/_worker/monthly.py"),
-                ])
-                .current_dir(cwd)
-                .env_clear()
-                .stderr(Stdio::null());
-            (command, Ownership::Direct)
-        }
         Launch::Trusted {
             provisioned,
             task_python,
@@ -884,30 +862,6 @@ fn exchange_inner(
         live,
         pipe_limit,
         write_until,
-    )
-}
-
-/// Verify retained source before native admission with the existing bounded child transport.
-pub(super) fn mapped_loader(python: &Path, script: &str, frame: &[u8]) -> Result<Vec<u8>> {
-    if frame.len() > MAX_REQUEST_BYTES {
-        return Err(Error::Child);
-    }
-    let mut command = Command::new(python);
-    command
-        .args(["-I", "-S", "-c", script, "check"])
-        .env_clear()
-        .stdin(Stdio::piped())
-        .stderr(Stdio::null());
-    let until = Instant::now() + PIPE_LIMIT;
-    exchange_command(
-        command,
-        Ownership::Direct,
-        None,
-        frame,
-        Vec::new(),
-        || Instant::now() < until,
-        Some(PIPE_LIMIT),
-        Some(until),
     )
 }
 

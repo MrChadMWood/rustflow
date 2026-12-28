@@ -8,8 +8,6 @@ pub(super) enum CompletionPin<'a> {
     NamedPreview(&'a flow_model::result_bundle::NamedReturnContract),
     LateReport,
     #[cfg(target_os = "linux")]
-    MappedAdmission,
-    #[cfg(target_os = "linux")]
     PreviewRetry(RetryPolicy),
     #[cfg(target_os = "linux")]
     FreshPreview(Option<RetryPolicy>),
@@ -17,8 +15,6 @@ pub(super) enum CompletionPin<'a> {
     KeyedChild,
     #[cfg(target_os = "linux")]
     PreviewMaterialization(Option<RetryPolicy>),
-    #[cfg(target_os = "linux")]
-    MonthlyMaterialization,
     #[cfg(target_os = "linux")]
     PreviewMaterializationFollower,
     #[cfg(target_os = "linux")]
@@ -186,24 +182,7 @@ impl SqliteTaskStore {
         )?;
         #[cfg(not(target_os = "linux"))]
         require(!campaign_apply)?;
-        #[cfg(not(target_os = "linux"))]
         let origin_required = false;
-        #[cfg(target_os = "linux")]
-        let origin_required = {
-            let mapped = matches!(pin, Some(CompletionPin::MappedAdmission));
-            require(
-                invocation
-                    .id
-                    .run
-                    .starts_with(super::mapped_admission::RUN_PREFIX)
-                    == mapped,
-            )?;
-            require(
-                !mapped
-                    || (predecessors.is_empty() && writes.is_some() && output_contract.is_none()),
-            )?;
-            mapped
-        };
         let late = matches!(pin, Some(CompletionPin::LateReport));
         require(late == super::late_report::is_pin(&invocation.output_contract))?;
         require(!checkpoint::scheduled_empty_contract(
@@ -233,11 +212,6 @@ impl SqliteTaskStore {
                             | CompletionPin::PreviewMaterializationFollower
                     )
                 ),
-        )?;
-        #[cfg(target_os = "linux")]
-        require(
-            (invocation.id.run == super::preview_materialization::monthly::RUN)
-                == matches!(pin, Some(CompletionPin::MonthlyMaterialization)),
         )?;
         #[cfg(target_os = "linux")]
         require(
@@ -318,14 +292,11 @@ impl SqliteTaskStore {
             ),
             Some(CompletionPin::Once { gated }) => (None, None, None, None, gated, None),
             #[cfg(target_os = "linux")]
-            Some(CompletionPin::MappedAdmission) => (None, None, None, None, false, None),
-            #[cfg(target_os = "linux")]
             Some(
                 CompletionPin::PreviewRetry(_)
                 | CompletionPin::FreshPreview(_)
                 | CompletionPin::KeyedChild
                 | CompletionPin::PreviewMaterialization(_)
-                | CompletionPin::MonthlyMaterialization
                 | CompletionPin::PreviewMaterializationFollower
                 | CompletionPin::PreviewLocalTextCheck,
             ) => (None, None, None, None, false, None),
@@ -352,10 +323,6 @@ impl SqliteTaskStore {
             if deployment.namespace == super::local_preview::NAMESPACE
                 && super::preview_materialization::closed(tx)?
             {
-                return Err(Rejection::Conflict.into());
-            }
-            #[cfg(target_os = "linux")]
-            if super::preview_materialization::monthly::exists(tx)? {
                 return Err(Rejection::Conflict.into());
             }
             if !named_consumer && !keyed_child && predecessors::closed_preview_graph(tx)? {

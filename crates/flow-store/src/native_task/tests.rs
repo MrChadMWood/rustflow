@@ -90,7 +90,6 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
         .unwrap();
     assert_eq!(journal, "wal");
     let schema = ordinary_deferral::schema(SCHEMA.to_owned()).unwrap();
-    let schema = mapped_admission::schema(schema).unwrap();
     let schema = ordered_consumption::checked_scope_schema(schema).unwrap();
     conn.execute_batch(&schema).unwrap();
     conn.pragma_update(None, "application_id", APPLICATION_ID)

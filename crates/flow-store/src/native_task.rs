@@ -177,8 +177,6 @@ mod submission;
 mod test_clock;
 pub use retention_gap::{PendingCapturePage, RetentionDecision, RetentionGap};
 #[cfg(target_os = "linux")]
-pub mod mapped_admission;
-#[cfg(target_os = "linux")]
 mod restore;
 #[cfg(all(
     target_os = "linux",
@@ -302,7 +300,6 @@ fn install_schema(conn: &Connection) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         let schema = ordinary_deferral::schema(SCHEMA.to_owned())?;
-        let schema = mapped_admission::schema(schema)?;
         let schema = ordered_consumption::checked_scope_schema(schema)?;
         let schema = trigger::catalog::disposition::schema(schema)?;
         let schema = preview_materialization::retry::schema(schema)?;
@@ -466,10 +463,6 @@ impl SqliteTaskStore {
             return Err(CommandError::Format);
         }
         restore::validate_schema_for(&tx, schema)?;
-        #[cfg(target_os = "linux")]
-        if matches!(schema, NativeSchema::Configured) {
-            mapped_admission::validate_attachment(&tx)?;
-        }
         tx.commit()?;
         Self::load(conn, schema)
     }
@@ -1029,10 +1022,6 @@ fn cancel_in_transaction(
     deployment: &Deployment,
     id: &InvocationId,
 ) -> Result<Cancellation> {
-    #[cfg(target_os = "linux")]
-    if id.run.starts_with(mapped_admission::RUN_PREFIX) {
-        return Err(Rejection::Conflict.into());
-    }
     if named_returns::private_task(tx, id)? {
         return Err(Rejection::Conflict.into());
     }

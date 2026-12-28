@@ -27,9 +27,8 @@ mod legacy {
         scheduled_root: bool,
     ) -> Result<()> {
         size(plan, limit, materialization)?;
-        if ((plan.monthly_window.is_some() || plan.all_mapping.is_some())
-            && !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite)))
-            || (plan.monthly_window.is_some() && plan.all_mapping.is_some())
+        if plan.monthly_window.is_some()
+            && !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite))
         {
             return Err(Error::Contract);
         }
@@ -52,7 +51,6 @@ mod legacy {
                 || !template.inputs().windows(2).all(|pair| pair[0] < pair[1])
                 || !plan.artifacts
                 || plan.monthly_window.is_some()
-                || plan.all_mapping.is_some()
                 || plan.repair_source.is_some()
                 || !producer.inputs.is_empty()
                 || !producer.resources.is_empty()
@@ -217,7 +215,6 @@ mod legacy {
             || plan.repair_source.is_some()
             || plan.keyed_child.is_some()
             || plan.monthly_window.is_some()
-            || plan.all_mapping.is_some()
             || plan.has_named()
             || plan.has_deferral()
             || plan.has_all_done()
@@ -351,7 +348,6 @@ mod legacy {
             || plan.repair_source.is_some()
             || plan.keyed_child.is_some()
             || plan.monthly_window.is_some()
-            || plan.all_mapping.is_some()
             || plan.has_all_done()
             || plan.has_objects()
             || plan.has_named()
@@ -383,7 +379,6 @@ mod legacy {
                 || plan.has_deferral()
                 || plan.keyed_child.is_some()
                 || plan.monthly_window.is_some()
-                || plan.all_mapping.is_some()
                 || r.expected_incarnation)
         {
             return Err(Error::ObjectStoreUnsupported);
@@ -397,10 +392,7 @@ mod legacy {
         }
         if ((plan.has_objects() || plan.has_named()) && !has_storage)
             || (r.max_attempts
-                && (!(plan.has_objects()
-                    || plan.has_named()
-                    || plan.monthly_window.is_some()
-                    || plan.all_mapping.is_some())
+                && (!(plan.has_objects() || plan.has_named() || plan.monthly_window.is_some())
                     || r.workers != 1))
             || (pg_local_json
                 && (!matches!(r.command, Command::Run | Command::Resume)
@@ -733,7 +725,7 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
         .collect();
     // The random corpus does not build plans past 64 tasks or 64 assets
     // (`large_plans_keep_their_size_refusals` compares those), mapping
-    // envelopes (covered by the mapped-window and all-mapping tests) or an
+    // envelopes (covered by the mapped-window tests) or an
     // invalid configured limit (the configured-limit tests). It reads only
     // old-route frames, so the rows added with the stage 2 dispatcher and
     // the stage 3 code references are covered by `engine::tests` instead.
@@ -744,7 +736,6 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
             "PLAN_LIMIT_INVALID",
             "PLAN_TOO_LARGE_FOR_ROUTE",
             "MAPPING_REQUIRES_SQLITE_RUN",
-            "MONTHLY_WINDOW_WITH_ALL_MAPPING",
             "ORDER_NOT_ADMITTED",
             "OPTIONAL_INPUT_UNBOUND",
             "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
@@ -893,15 +884,16 @@ fn admission_table_refuses_exactly_what_the_run_matrix_refused() {
 }
 
 #[test]
-fn mapping_and_window_rows_keep_their_in_place_refusals() {
+fn window_rows_keep_their_in_place_refusals() {
     let plan =
         Plan::parse(&br#"{"version":1,"source":"...","tasks":[{"name":"a","inputs":{}}]}"#[..])
             .unwrap();
     let mut request = requests()[0];
     request.workers = 2;
     request.artifact_root = true;
-    // Without a mapping or window envelope neither phase refuses.
-    for phase in [rules::Phase::Mapping, rules::Phase::Window] {
+    // Without a window envelope the phase refuses nothing.
+    {
+        let phase = rules::Phase::Window;
         for sink in [None, Some(true), Some(false)] {
             assert!(
                 plan.diagnose(Plan::ordinary_read(false), Some(&request), sink, phase)
@@ -995,11 +987,8 @@ const OLD_SITES: &[(&str, &[&str])] = &[
         &["BUDGETS_UNSUPPORTED"],
     ),
     (
-        "wire.rs read_inner monthly/all mapping",
-        &[
-            "MAPPING_REQUIRES_SQLITE_RUN",
-            "MONTHLY_WINDOW_WITH_ALL_MAPPING",
-        ],
+        "wire.rs read_inner monthly window",
+        &["MAPPING_REQUIRES_SQLITE_RUN"],
     ),
     (
         "wire.rs validate_deferral",
@@ -1105,10 +1094,6 @@ const OLD_SITES: &[(&str, &[&str])] = &[
     (
         "wire.rs asset_producers",
         &["ASSET_PRODUCERS", "OVERLAPPING_PRODUCERS"],
-    ),
-    (
-        "runner.rs all_mapping artifact root",
-        &["ALL_MAPPING_WITH_ARTIFACT_ROOT"],
     ),
     (
         "runner.rs monthly window workers",

@@ -78,15 +78,11 @@ pub(crate) mod mapped;
 mod mapped_window;
 #[path = "materialize.rs"]
 mod materialize;
-#[path = "monthly_materialization.rs"]
-pub(crate) mod monthly_materialization;
 #[path = "named.rs"]
 mod named;
 #[path = "object_io.rs"]
 mod object_io;
 use object_io::{ObjectStore, OwnedObjectStore};
-#[path = "ordinary_all.rs"]
-pub(super) mod ordinary_all;
 #[path = "plan_invocation.rs"]
 mod plan_invocation;
 #[cfg(test)]
@@ -135,7 +131,6 @@ pub(crate) enum Error {
     BudgetsUnsupported,
     RetainedInspection(flow_model::Error),
     RetainedLaunch(flow_model::Error),
-    AllMapping(flow_model::Error),
     Contract,
     /// A plan refused by the admission table: its diagnostics in table order.
     Plan(Vec<wire::rules::Diagnostic>),
@@ -227,7 +222,7 @@ impl Error {
                 "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH [--slot SLOT]"
             }
             Self::Engine(message) => return message.clone().into(),
-            Self::RetainedInspection(error) | Self::RetainedLaunch(error) | Self::AllMapping(error) => {
+            Self::RetainedInspection(error) | Self::RetainedLaunch(error) => {
                 return error.to_string().into();
             }
             Self::Contract => "invalid version-1 DAG request",
@@ -1829,12 +1824,6 @@ fn command() -> Result<u8> {
                 expected_incarnation.is_some(),
                 environment.is_some(),
             );
-            if let Some(all) = &plan.all_mapping {
-                // Keep the ordinary first-run environment observation; it
-                // is diagnostic metadata, not mapping or dispatch authority.
-                admit(&plan, &checked, None, Phase::Mapping)?;
-                all.validate(&plan).map_err(Error::AllMapping)?;
-            }
             if let Some(window) = &plan.monthly_window {
                 if let Some((request, pin)) = window.validate(&plan).map_err(|_| Error::Contract)? {
                     let Backend::Sqlite(db) = backend else {

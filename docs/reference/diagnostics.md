@@ -15,8 +15,7 @@ Most rows are combinations of features that the current release does not run tog
 | <code id="PLAN_TOO_LARGE_FOR_ROUTE">PLAN_<wbr>TOO_<wbr>LARGE_<wbr>FOR_<wbr>ROUTE</code> | named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most 64 tasks | Split the plan | Planned to be lifted |
 | <code id="BUDGETS_INVALID">BUDGETS_<wbr>INVALID</code> | budgets are outside their validated bounds | See `rflow limits` | By design. Budgets outside their bounds cannot be enforced. |
 | <code id="BUDGETS_UNSUPPORTED">BUDGETS_<wbr>UNSUPPORTED</code> | configured budgets apply to unconfigured run and resume without deferral, named returns or materialization | Remove budgets | Planned to be lifted |
-| <code id="MAPPING_REQUIRES_SQLITE_RUN">MAPPING_<wbr>REQUIRES_<wbr>SQLITE_<wbr>RUN</code> | monthly windows and all-partition mappings require SQLite run or resume | Run the mapped plan on SQLite | Planned to be lifted |
-| <code id="MONTHLY_WINDOW_WITH_ALL_MAPPING">MONTHLY_<wbr>WINDOW_<wbr>WITH_<wbr>ALL_<wbr>MAPPING</code> | a plan binds at most one of a monthly window and an all-partition mapping | Bind one mapping | Planned to be lifted |
+| <code id="MAPPING_REQUIRES_SQLITE_RUN">MAPPING_<wbr>REQUIRES_<wbr>SQLITE_<wbr>RUN</code> | monthly windows require SQLite run or resume | Run the mapped plan on SQLite | Planned to be lifted |
 | <code id="DEFERRAL_ROUTE">DEFERRAL_<wbr>ROUTE</code> | checkpoint deferral requires run or resume (on PostgreSQL without classified retry) | Run or resume the plan; on PostgreSQL remove retry | Planned to be lifted |
 | <code id="DEFERRAL_WITH_INPUTS_OR_OBJECTS">DEFERRAL_<wbr>WITH_<wbr>INPUTS_<wbr>OR_<wbr>OBJECTS</code> | a checkpoint root takes no data inputs and the plan no managed objects or artifacts | Make the deferral root a scalar root | Planned to be lifted |
 | <code id="DEFERRAL_ROOT_AFTER">DEFERRAL_<wbr>ROOT_<wbr>AFTER</code> | a checkpoint root has no control predecessors | Remove after from the deferral root | Planned to be lifted |
@@ -94,9 +93,3 @@ Most rows are combinations of features that the current release does not run tog
 | --- | --- | --- | --- |
 | <code id="MONTHLY_WINDOW_WORKERS">MONTHLY_<wbr>WINDOW_<wbr>WORKERS</code> | a mapped monthly window sink runs with one worker | Use one worker | Planned to be lifted |
 | <code id="MONTHLY_WINDOW_ARTIFACT_ROOT">MONTHLY_<wbr>WINDOW_<wbr>ARTIFACT_<wbr>ROOT</code> | a monthly window plan without a mapped sink takes no artifact root | Remove the artifact root | Planned to be lifted |
-
-## Expanding a mapped task
-
-| Code | Message | What to do | Status |
-| --- | --- | --- | --- |
-| <code id="ALL_MAPPING_WITH_ARTIFACT_ROOT">ALL_<wbr>MAPPING_<wbr>WITH_<wbr>ARTIFACT_<wbr>ROOT</code> | an all-partition mapping run takes no artifact root | Remove the artifact root | Planned to be lifted |

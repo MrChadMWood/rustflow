@@ -227,7 +227,6 @@ fn approved_graph<'a>(plan: &'a Plan, run: &str) -> Result<Graph<'a>> {
         || plan.has_deferral()
         || plan.keyed_child.is_some()
         || plan.monthly_window.is_some()
-        || plan.all_mapping.is_some()
         || plan.repair_source.is_some()
         || !plan.codec_origins.is_empty()
         || plan.requested_asset.is_some()

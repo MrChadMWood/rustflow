@@ -19,7 +19,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
     marker::PhantomData,
-    path::PathBuf,
 };
 
 // One complete ordinary plan request: the source (and an optional repair
@@ -494,8 +493,6 @@ pub struct Plan {
     // monthly envelope commits to that digest and its window pin separately.
     #[serde(default, skip_serializing, deserialize_with = "present_monthly_window")]
     pub monthly_window: Option<BoundWindow>,
-    #[serde(default, skip_serializing, deserialize_with = "present_all_mapping")]
-    pub(super) all_mapping: Option<BoundAll>,
     #[serde(
         default,
         deserialize_with = "present_string",
@@ -796,26 +793,6 @@ fn present_monthly_window<'de, D: Deserializer<'de>>(
     Object::deserialize(d).map(|Object(window)| Some(window))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct BoundAll {
-    pub(super) profile: PathBuf,
-    pub(super) pin: String,
-    pub(super) plan_revision: String,
-}
-
-impl BoundAll {
-    pub(super) fn revision(graph: &str, pin: &str) -> String {
-        blob_digest(format!("rustflow/ordinary-all-plan/v1\0{graph}\0{pin}").as_bytes())
-    }
-}
-
-fn present_all_mapping<'de, D: Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<BoundAll>, D::Error> {
-    Object::deserialize(d).map(|Object(all)| Some(all))
-}
-
 fn present_asset_pair<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<[String; 2]>, D::Error> {
@@ -1064,11 +1041,7 @@ impl Plan {
             request.command,
             rules::Command::Run | rules::Command::Resume
         ) {
-            phases.extend([
-                rules::Phase::Mapping,
-                rules::Phase::Window,
-                rules::Phase::Admission,
-            ]);
+            phases.extend([rules::Phase::Window, rules::Phase::Admission]);
         }
         phases
             .into_iter()
@@ -1143,7 +1116,6 @@ impl Plan {
             || self.has_deferral()
             || self.keyed_child.is_some()
             || self.monthly_window.is_some()
-            || self.all_mapping.is_some()
             || self.repair_source.is_some()
             || self.requested_asset.is_some()
             || self.requested_assets.is_some()
@@ -1378,9 +1350,6 @@ impl Plan {
 
     pub fn digest(&self) -> Result<String> {
         let graph_revision = self.graph_revision()?;
-        if let Some(all) = &self.all_mapping {
-            return Ok(BoundAll::revision(&graph_revision, &all.pin));
-        }
         Ok(match &self.monthly_window {
             Some(window) => window.profile.scalar_revision(
                 &graph_revision,

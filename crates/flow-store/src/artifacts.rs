@@ -917,26 +917,6 @@ impl Snapshot<'_> {
         self.check_local_artifact(reference, |_| Ok(()))
     }
 
-    pub(super) fn stage_local_artifact(
-        &self,
-        reference: &ArtifactRef,
-        limit: u64,
-    ) -> Result<Vec<u8>, Error> {
-        let size = usize::try_from(reference.byte_count()).map_err(|_| Error("RESOURCE_LIMIT"))?;
-        if reference.byte_count() > limit {
-            return Err(Error("RESOURCE_LIMIT"));
-        }
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(size)
-            .map_err(|_| Error("RESOURCE_LIMIT"))?;
-        self.check_local_artifact(reference, |chunk| {
-            bytes.extend_from_slice(chunk);
-            Ok(())
-        })?;
-        Ok(bytes)
-    }
-
     fn check_local_artifact(
         &self,
         reference: &ArtifactRef,

@@ -1220,43 +1220,14 @@ def build_parser():
                 help="PostgreSQL only: versioned S3 store configuration holding the objects",
             )
     mapped = commands.add_parser(
-        "mapped", help="inspect mapped inputs or operate an owner-approved SQLite projection",
+        "mapped", help="bind and run a SQLite DAG over a registered weekly or monthly window",
         description=(
-            "Owner-provisioned SQLite mapping and partition routes, each prepared by its own "
-            "profile or registry. A project's partition domains are `rflow partitions`."
+            "Owner-provisioned SQLite window and partition registry routes, each prepared by its "
+            "own profile or registry. A project's partition domains are `rflow partitions`."
         ),
         allow_abbrev=False,
     )
     mapped_commands = mapped.add_subparsers(dest="operation", required=True, metavar="COMMAND")
-    for verb, help_text in (
-        ("project", "project the exact selected text once"),
-        ("inspect", "read the original operation without running its loader"),
-    ):
-        command = mapped_commands.add_parser(verb, help=help_text, allow_abbrev=False)
-        command.add_argument("name", metavar="NAME", help="owner-provisioned logical name")
-    mapped_explain = mapped_commands.add_parser(
-        "explain", help="read one retained monthly or weekly input window", allow_abbrev=False
-    )
-    mapped_explain.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
-    bind_monthly = mapped_commands.add_parser(
-        "bind-monthly", help="verify an exact retained Definition and its monthly input receipts",
-        allow_abbrev=False,
-    )
-    bind_monthly.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
-    bind_monthly.add_argument("--binding-pin", help="compare with the original monthly binding pin")
-    run_monthly = mapped_commands.add_parser(
-        "run-monthly", help="materialize one pinned prepared YAML monthly output",
-        allow_abbrev=False,
-    )
-    run_monthly.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
-    run_monthly.add_argument("--binding-pin", required=True)
-    register_monthly = mapped_commands.add_parser(
-        "register-monthly-partition",
-        help="register one pinned partition space, time axis or mapping in a prepared workspace",
-        allow_abbrev=False,
-    )
-    register_monthly.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
-    register_monthly.add_argument("--record-id", required=True, help="independently selected partition record ID")
     bind_window = mapped_commands.add_parser(
         "bind-window", help="check DAG inputs against a pinned monthly or weekly window",
         allow_abbrev=False,
@@ -1287,18 +1258,6 @@ def build_parser():
         inspect_window.add_argument(f"--{flag}", required=True)
     inspect_window.add_argument("--exact-input-pin", help="required when the profile declares an exact input")
     inspect_window.add_argument("--publication-pin", help="required for an independently selected publication month")
-    for verb, help_text in (
-        ("bind-all", "bind a DAG to one registered All-upstream snapshot"),
-        ("run-all", "start a SQLite DAG with the checked All pin"),
-        ("resume-all", "resume with the original registered All pin"),
-    ):
-        command = mapped_commands.add_parser(verb, help=help_text, allow_abbrev=False)
-        command.add_argument("profile", metavar="PROFILE")
-        command.add_argument("graph", metavar="GRAPH")
-        if verb != "bind-all":
-            for flag in ("db", "all-pin", "plan-revision"):
-                command.add_argument(f"--{flag}", required=True)
-            command.add_argument("--max-attempts", type=int, choices=(1,))
     for verb, help_text in (
         ("init-partitions", "initialize an owner-private partition registry"),
         ("register-partition", "register one immutable partition membership or sparse space"),
@@ -1884,37 +1843,9 @@ def _main(argv, deployments):
             )
             print(json.dumps(report, separators=(",", ":")))
             return 0
-        if options.command == "mapped" and options.operation == "explain":
-            request = ["mapped", "explain", options.profile], None
-        elif options.command == "mapped" and options.operation == "bind-monthly":
-            args = ["mapped", "bind-monthly", options.profile]
-            if options.binding_pin is not None:
-                args.append(options.binding_pin)
-            request = args, None
-        elif options.command == "mapped" and options.operation == "run-monthly":
-            request = ["mapped", "run-monthly", options.profile, options.binding_pin], None
-        elif options.command == "mapped" and options.operation == "register-monthly-partition":
-            request = ["mapped", "register-monthly-partition", options.profile, options.record_id], None
-        elif options.command == "mapped" and options.operation == "bind-window":
+        if options.command == "mapped" and options.operation == "bind-window":
             graph = local._execution_plan(options.graph)
             request = ["mapped", "bind-window", options.profile], local._encode(graph)
-        elif options.command == "mapped" and options.operation == "bind-all":
-            graph = local._execution_plan(options.graph)
-            request = ["mapped", "bind-all", os.path.abspath(options.profile)], local._encode(graph)
-        elif options.command == "mapped" and options.operation in ("run-all", "resume-all"):
-            mode = "run" if options.operation == "run-all" else "resume"
-            checked = local._run_request(options.graph, options.db, 1, command=mode)
-            local._check_plan(local._NATIVE, checked)
-            args, frame = checked
-            graph = json.loads(frame)
-            graph["all_mapping"] = {
-                "profile": os.path.abspath(options.profile),
-                "pin": options.all_pin,
-                "plan_revision": options.plan_revision,
-            }
-            if options.max_attempts is not None:
-                args.extend(("--max-attempts", str(options.max_attempts)))
-            request = args, local._encode(graph)
         elif options.command == "mapped" and options.operation in ("run-window", "resume-window"):
             mode = "run" if options.operation == "run-window" else "resume"
             checked = local._run_request(options.graph, options.db, 1, command=mode)
@@ -1962,7 +1893,7 @@ def _main(argv, deployments):
             if options.operation == "register-partition":
                 args.append(os.path.abspath(options.declaration))
             request = [*args, options.intent], None
-        elif options.command in ("mapped", "check"):
+        elif options.command == "check":
             request = [options.command, options.operation, options.name], None
         elif options.command == "restore-postgres":
             args = [

@@ -144,7 +144,7 @@ pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
 /// no facet; it is a parameter because later stages add backend facets.
 pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
-    let checks: [(bool, Facet); 15] = [
+    let checks: [(bool, Facet); 14] = [
         (plan.budgets.is_some(), facet("budgets", 5)),
         (plan.has_deferral(), facet("deferral", 5)),
         (plan.has_once(), facet("once", 5)),
@@ -155,7 +155,6 @@ pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
         (plan.repair_source.is_some(), facet("repair_source", 5)),
         (plan.keyed_child.is_some(), facet("keyed_child", 6)),
         (plan.monthly_window.is_some(), facet("monthly_window", 6)),
-        (plan.all_mapping.is_some(), facet("all_mapping", 6)),
         // A `record_assets` task records its assets on the engine (G-04);
         // an asset declaration without it, and recording into an artifact
         // root (the ordinary materialization route), stay on the old route.

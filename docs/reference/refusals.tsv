@@ -19,8 +19,7 @@ PLAN_TOO_LARGE	wire	semantic: Every plan stays within the configured task limit.
 PLAN_TOO_LARGE_FOR_ROUTE	wire	stage 6	named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most 64 tasks	split the plan
 BUDGETS_INVALID	wire	semantic: Budgets outside their bounds cannot be enforced.	budgets are outside their validated bounds	see `rflow limits`
 BUDGETS_UNSUPPORTED	wire	stage 5	configured budgets apply to unconfigured run and resume without deferral, named returns or materialization	remove budgets
-MAPPING_REQUIRES_SQLITE_RUN	wire	stage 6	monthly windows and all-partition mappings require SQLite run or resume	run the mapped plan on SQLite
-MONTHLY_WINDOW_WITH_ALL_MAPPING	wire	stage 6	a plan binds at most one of a monthly window and an all-partition mapping	bind one mapping
+MAPPING_REQUIRES_SQLITE_RUN	wire	stage 6	monthly windows require SQLite run or resume	run the mapped plan on SQLite
 DEFERRAL_ROUTE	wire	stage 5	checkpoint deferral requires run or resume (on PostgreSQL without classified retry)	run or resume the plan; on PostgreSQL remove retry
 DEFERRAL_WITH_INPUTS_OR_OBJECTS	wire	stage 5	a checkpoint root takes no data inputs and the plan no managed objects or artifacts	make the deferral root a scalar root
 DEFERRAL_ROOT_AFTER	wire	stage 5	a checkpoint root has no control predecessors	remove after from the deferral root
@@ -68,7 +67,6 @@ RETRY_INVALID	wire	semantic: A retry policy outside its bounds cannot be applied
 ASSETS_PER_TASK	wire	semantic: A task declares at most 16 assets, each with a valid key.	a task declares at most 16 valid asset keys	split the task or correct the asset key
 ASSET_PRODUCERS	wire	stage 6	a plan declares at most 64 assets	split the plan
 OVERLAPPING_PRODUCERS	wire	semantic: Each asset has exactly one producer.	two tasks (or one task twice) declare the same asset	give each asset one producer
-ALL_MAPPING_WITH_ARTIFACT_ROOT	mapping	stage 6	an all-partition mapping run takes no artifact root	remove the artifact root
 MONTHLY_WINDOW_WORKERS	window	stage 6	a mapped monthly window sink runs with one worker	use one worker
 MONTHLY_WINDOW_ARTIFACT_ROOT	window	stage 6	a monthly window plan without a mapped sink takes no artifact root	remove the artifact root
 EXPECTED_INCARNATION_SCOPE	admission	stage 4	--expect-incarnation applies to an unconfigured PostgreSQL managed-object run with artifacts	remove the expected incarnation, or run a managed-object graph on PostgreSQL with artifacts
