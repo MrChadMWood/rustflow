@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from fixture_retention import retain
 import test_m7_generations as generations
 from current_cli import build_current_example
 from store_fixtures import database
@@ -21,14 +22,18 @@ BUILD = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target')
 
 class ColdNativePrefix(unittest.TestCase):
     def setUp(self):
-        parent = ROOT / 'target' / 'cost-controls'
-        parent.mkdir(parents=True, exist_ok=True)
-        self.fixture = Path(tempfile.mkdtemp(prefix=self._testMethodName + '-', dir=parent))
+        temporary = tempfile.TemporaryDirectory(prefix=self._testMethodName + '-',
+            dir=os.environ.get('FLOW_NATIVE_TEST_FIXTURE_ROOT', ROOT / 'target'))
+        self.addCleanup(temporary.cleanup)
+        self.fixture = Path(temporary.name)
         shutil.copytree(ROOT / 'evidence/cold-baseline-fixture', self.fixture, dirs_exist_ok=True)
         self.workspace = self.fixture / 'workspace'
         self.blob = next(self.workspace.glob('blob-*'))
         self.calls = []
-        self.addCleanup(lambda: (self.fixture / 'calls.json').write_text(json.dumps(self.calls, indent=2) + '\n'))
+        def record():
+            (self.fixture / 'calls.json').write_text(json.dumps(self.calls, indent=2) + '\n')
+            retain(self.fixture, 'cost-controls/' + self.fixture.name)
+        self.addCleanup(record)
 
     def read(self):
         command = [str(BUILD / 'debug/examples/python_workflow'), 'read-expansion-seal',

@@ -1,8 +1,8 @@
 """Isolated real-worker collection DATA journeys, not full operator qualification."""
 
 import json
+from fixture_retention import retain
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,12 +21,8 @@ class CollectionData(files.FileWorkflow):
 
         def preserve_failed():
             if not self.collection_test_passed:
-                destination = self.root.parent / ("collection-data-failed-" + self.root.name)
-                shutil.copytree(self.root, destination)
-                print(
-                    "collection_data_failed_evidence=" + str(destination),
-                    file=sys.stderr,
-                )
+                retain(self.root, "collection-data-failed-" + self.root.name,
+                       label="collection_data_failed_evidence")
 
         self.addCleanup(preserve_failed)
 

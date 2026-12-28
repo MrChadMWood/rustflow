@@ -117,6 +117,11 @@ an all-target workspace build still compiles unrelated test binaries. Keep
 historical, fixture-dependent and default tests distinguishable; an ignored
 subprocess entry point may be exercised by its owning parent test, not directly.
 
+Developer-test fixtures remove their own scratch under `target/` (or
+`FLOW_NATIVE_TEST_FIXTURE_ROOT`) whether the test passes or fails. To keep a copy
+for debugging, set `FLOW_NATIVE_TEST_RETAIN_FIXTURES` to a directory; retained
+copies are written only there (`tools/tests/fixture_retention.py`).
+
 ## Integration checks
 
 ```sh

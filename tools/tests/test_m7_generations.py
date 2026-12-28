@@ -1,5 +1,6 @@
 """AUTHOR M7 public-writer/real-worker controls. No positive history SQL."""
 import hashlib
+from fixture_retention import retain
 import json
 import os
 from pathlib import Path
@@ -80,9 +81,7 @@ class GenerationWorkers(declared.DeclaredExpansion):
     def setUp(self):
         super().setUp()
         def preserve():
-            destination = ROOT / 'target' / 'worker-fixtures' / (self._testMethodName + '-' + self.root.name)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(self.root, destination)
+            retain(self.root, 'worker-fixtures/' + self._testMethodName + '-' + self.root.name)
         self.addCleanup(preserve)
 
     def enable_generations(self, generations=True):

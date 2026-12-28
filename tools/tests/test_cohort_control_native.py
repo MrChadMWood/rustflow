@@ -1,9 +1,9 @@
 """Genuine V1 neighbors and adversarial V2 read denial; no V2 publication."""
 import hashlib
+from fixture_retention import retain
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import unittest
 
@@ -37,10 +37,8 @@ class NativeDeny(declared.DeclaredExpansion):
         super().setUp()
         self.calls=[]
         def preserve():
-            out=ROOT/'target'/'native-cases'/(self._testMethodName+'-'+self.root.name)
-            out.parent.mkdir(exist_ok=True)
-            shutil.copytree(self.root,out)
-            (out/'calls.json').write_text(json.dumps(self.calls,indent=2)+'\n')
+            out=retain(self.root,'native-cases/'+self._testMethodName+'-'+self.root.name)
+            if out is not None:(out/'calls.json').write_text(json.dumps(self.calls,indent=2)+'\n')
         self.addCleanup(preserve)
 
     def invoke(self,argv):

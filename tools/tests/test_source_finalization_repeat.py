@@ -1,16 +1,15 @@
 """Native live-owner finalization repeat, distinct from first-write fault controls."""
 
 import json
+from fixture_retention import retain
 import hashlib
 import copy
 import os
 from pathlib import Path
 import select
 import signal
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from jsonschema import Draft202012Validator
@@ -341,9 +340,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
         finally:
             (self.root / 'construction-observations.json').write_text(json.dumps(observations, indent=2) + '\n')
             if not passed:
-                preserved = Path(tempfile.mkdtemp(prefix='source-construction-loss-failed-', dir=ROOT / 'target'))
-                shutil.copytree(self.root, preserved, dirs_exist_ok=True)
-                print(f'source_construction_loss_failed_evidence={preserved}', flush=True)
+                retain(self.root, 'source-construction-loss-failed-' + self.root.name)
 
     def enable_source_recovery(self, invocation=False, successor=False, birth=False):
         # Test-owned matched manifest only; not a product migration/activation.
@@ -572,9 +569,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
         finally:
             (self.root / 'pending-observations.json').write_text(json.dumps(observations, indent=2) + '\n')
             if not passed:
-                preserved = Path(tempfile.mkdtemp(prefix='source-pending-failed-', dir=ROOT / 'target'))
-                shutil.copytree(self.root, preserved / 'evidence')
-                print(f'source_pending_failed_evidence={preserved}', flush=True)
+                retain(self.root, 'source-pending-failed-' + self.root.name)
 
     def check_source_successor(self,command,request,intended,opened,image,failed,stop=None,scope_corrupt=False):
         db=self.workspace / 'metadata.sqlite'
@@ -860,9 +855,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
         passed = [False]
         def preserve_failure():
             if not passed[0]:
-                preserved = Path(tempfile.mkdtemp(prefix='source-budget-expiry-failed-', dir=ROOT / 'target'))
-                shutil.copytree(self.root,preserved / 'evidence')
-                print(f'source_budget_expiry_failed_evidence={preserved}',flush=True)
+                retain(self.root, 'source-budget-expiry-failed-' + self.root.name)
         self.addCleanup(preserve_failure)
         self.enable_source_recovery(invocation=True)
         entered = self.root / 'builder-entered'
@@ -1060,9 +1053,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
         finally:
             (self.root / "observations.json").write_text(json.dumps(observations, indent=2) + "\n")
             if not passed:
-                preserved = Path(tempfile.mkdtemp(prefix="source-finish-repeat-failed-", dir=ROOT / "target"))
-                shutil.copytree(self.root, preserved / "evidence")
-                print(f"source_finalization_failed_evidence={preserved}", flush=True)
+                retain(self.root, "source-finish-repeat-failed-" + self.root.name)
 
     def check_source_budget_origin_corruption(self, source_id, result, image):
         db=self.workspace / 'metadata.sqlite'

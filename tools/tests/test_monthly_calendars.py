@@ -1,9 +1,11 @@
 """Monthly declarations through the ordinary prepared/native consumer.
 
 Build the normal CLI first. RUSTFLOW_MONTHLY_FLOW selects its exact executable;
-FLOW_MONTHLY_EVIDENCE_ROOT retains private fixtures instead of cleaning them up.
+FLOW_MONTHLY_EVIDENCE_ROOT selects where observations.json is written; fixtures are
+removed at cleanup unless FLOW_NATIVE_TEST_RETAIN_FIXTURES names a directory to copy them to.
 """
 import hashlib
+from fixture_retention import retain
 import json
 import os
 from pathlib import Path
@@ -36,7 +38,13 @@ class MonthlyCalendars(unittest.TestCase):
         cls.observations = []
 
     def setUp(self):
-        root = Path(tempfile.mkdtemp(prefix="monthly-", dir=os.environ.get("FLOW_MONTHLY_EVIDENCE_ROOT", ROOT / "target")))
+        temporary = tempfile.TemporaryDirectory(
+            prefix="monthly-",
+            dir=os.environ.get("FLOW_NATIVE_TEST_FIXTURE_ROOT", ROOT / "target"),
+        )
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.addCleanup(lambda: retain(root, "monthly/" + root.name))
         self.profile = bound_profile(self, ROOT / "profiles/candidates/prepared-python-linux-dx008.json", root)
         self.validator = Draft202012Validator(json.loads((ROOT / "schemas/records.schema.json").read_bytes()))
         self.initialize_workspace(root)
