@@ -57,8 +57,8 @@ Rerun selected tasks of an execution-engine run as a new linked run.
 ```text
 usage: rflow rerun SOURCE --parent RUN (--run-id NEW | --dry-run)
                   --from TASK [--from TASK ...] [--downstream] [--upstream]
-                  (--db PATH | --postgres) [--slots N] [--yaml DAG.yaml]
-                  [--assets FILE]
+                  (--db PATH | --postgres | --target T [--project DIR])
+                  [--slots N] [--yaml DAG.yaml] [--assets FILE]
 
 Rerun selected tasks of an execution-engine run as a new linked run.
 Unselected tasks whose declaration is unchanged and whose parent outcome is a
@@ -78,7 +78,12 @@ options:
   --dry-run             print the decision without writing anything
   --db PATH             execution-engine SQLite database
   --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN
-  --slots N             concurrent task bodies (default 1)
+  --target T            target T of the project (rflow_project.yml) instead of
+                        --db or --postgres
+  --project DIR         with --target, the project directory (default: found
+                        from the current one)
+  --slots N             concurrent task bodies (default 1); with --target, the
+                        slots of the target's worker, and 0 only submits
   --yaml DAG.yaml       YAML DAG used with SOURCE
   --assets FILE         asset roles (an assets: mapping) used with SOURCE
   --artifact-root PATH  the parent run's private local artifact store, for

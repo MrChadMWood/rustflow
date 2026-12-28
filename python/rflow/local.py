@@ -4526,7 +4526,10 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None, target=No
     Return the claim guards' own verdicts in guard order and the decisive one,
     and for a task with partitions each port's slices at the run's pins
     (``partitions``, ``None`` otherwise). Without ``worker`` (a registered
-    worker incarnation) guard 1 is not evaluated. Name the deployment with
+    worker incarnation) guard 1 is not evaluated. A gated or ordered task adds
+    ``gate``, guard 9's evaluated gate tree; a run held by its flow's
+    active-run limit while another run of the flow waits on an order or a gate
+    adds ``hazard`` (``code`` and ``message``). Name the deployment with
     ``db``, ``postgres=True`` or ``target`` (a target of the project found from
     ``project``, default the current directory).
     """
@@ -4545,7 +4548,7 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None, target=No
         report = _decode(result.stdout)
         if (
             not _version_one(report)
-            or report.keys() != {
+            or report.keys() - {"gate", "hazard"} != {
                 "version", "route", "run", "revision", "task", "state", "trigger_rule",
                 "predecessors", "guards", "decisive", "partitions",
             }
@@ -4562,6 +4565,11 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None, target=No
                     )
                 )
             )
+            or type(report.get("gate", {})) is not dict
+            or ("hazard" in report and (
+                type(report["hazard"]) is not dict
+                or report["hazard"].keys() != {"code", "message"}
+                or not all(type(v) is str for v in report["hazard"].values())))
         ):
             raise ValueError
     except (ValueError, RecursionError):
@@ -6894,6 +6902,8 @@ def rerun(
     run_id=None,
     object_store=None,
     trust_codecs=False,
+    target=None,
+    project=None,
 ):
     """Select tasks by name or asset key using a run's exact original source.
 
@@ -6903,7 +6913,8 @@ def rerun(
     asset roles, and trust_codecs=True when the plan declares a pickle or
     custom codec. The
     new run (named run_id, or only planned with dry_run=True) is in the same
-    deployment (db, or postgres=True) and re-executes tasks, their
+    deployment (db, postgres=True, or target, a target of the project found
+    from project, default the current directory) and re-executes tasks, their
     dependants with include_downstream=True and their missing prerequisites
     with include_upstream=True. Every other task is bound to the parent's
     result when its code and declaration are unchanged and the parent
@@ -6913,8 +6924,12 @@ def rerun(
     changes every task. The reply is the engine's {"version", "route",
     "dry_run", "decision", ...}, with replayed and the new run's report
     after execution; LocalRunIncomplete carries it when a re-executed task
-    did not succeed. workers sets the worker slots. The remaining paragraphs
-    describe a rerun without parent.
+    did not succeed. workers sets the worker slots; on a target they are the
+    slots of the target's worker (rflow worker --once) that does the work
+    available after the submission, and workers=0 only submits. The new run
+    carries the parent's run context, so run_context() in its tasks returns
+    the parent's, and an ordered task keeps the parent's stream units. The
+    remaining paragraphs describe a rerun without parent.
 
     For a YAML parent, pass its exact original manifest as yaml as well
     as the exact Python implementation, including for dry runs. Select by task
@@ -6997,12 +7012,15 @@ def rerun(
 
         return _local_engine_rerun.rerun(
             source, parent, list(tasks or ()), run_id=run_id, db=db, postgres=postgres,
-            downstream=include_downstream, upstream=include_upstream, dry_run=dry_run,
+            target=target, project=project, downstream=include_downstream, upstream=include_upstream, dry_run=dry_run,
             slots=workers, yaml=yaml, assets=assets, artifact_root=artifact_root,
             object_store=object_store, trust_codecs=trust_codecs,
         )
     if run_id is not None:
         raise ValueError("run_id needs parent: pass the run to rerun as parent=")
+    if target is not None or project is not None:
+        raise ValueError("target and project need parent: they name an execution-engine "
+                         "deployment")
     if object_store is not None or trust_codecs is not False:
         raise ValueError("the store and trust_codecs keywords need parent: they apply "
                          "to execution-engine reruns")

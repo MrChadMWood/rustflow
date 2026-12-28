@@ -9,8 +9,8 @@ deployment reached from two emulated independent hosts (see
 own private filesystem, hold an identical copy of the project and reach the
 database only through its declared address. Everything goes through the
 installed ``rflow``: ``project apply``, ``run``, ``rerun --parent``,
-``backfills``, ``schedules show``, ``streams``, ``runs list`` and
-``deploy inspect``.
+``backfills``, ``schedules show``, ``streams``, ``runs list``, ``explain``
+and ``deploy inspect``, each on the project's target (``--target``).
 
 Three flows share one shape: ``extract`` fails on the second day until the
 source is fixed, and ``load_wait``, ``load_skip`` and ``load_fail`` are
@@ -29,10 +29,13 @@ from the schedule's ``start``), started three ways:
 For every starter the failed second day makes the third day wait, skip or
 fail by response, and the fourth day waits for the third, or skips or fails
 in turn. ``schedules show`` or ``backfills show`` and ``streams list
---waiting`` name each waiting day. Before the repair a rerun that selects
+--waiting`` name each waiting day, and ``explain`` shows guard 9's gate of
+the waiting, skipped and failed loads. Before the repair a rerun that selects
 only the later days' loads cannot bypass the failed day (they skip and fail
 again). After the source is fixed, the second day is repaired on node-b (a
-linked ``rflow rerun --parent`` or ``rflow backfills repair``): its failed
+linked ``rflow rerun --parent`` or ``rflow backfills repair``, whose run
+carries the failed run's context, so ``extract`` reads the second day's key
+again and succeeds only because the source is fixed): its failed
 run keeps its history, its stream units now name the repair, and the waiting
 third and fourth days are admitted at once. Their skipped and failed loads
 are admitted by their own reruns.
@@ -83,8 +86,7 @@ GATE_LANES = {
 }
 
 DATABASE = "days"
-# The schema the engine's `--postgres` commands (`rflow rerun --parent`) open.
-SCHEMA = "flow_native_v2"
+SCHEMA = "days"
 RESPONSES = ("wait", "skip", "fail")
 PROJECT = """\
 version: 1
@@ -287,8 +289,8 @@ def checked(label, returncode, stdout, stderr, code, error):
 
 
 class Days:
-    def __init__(self, a, b, engine, engine_env, days):
-        self.a, self.b, self.engine, self.engine_env = a, b, engine, engine_env
+    def __init__(self, a, b, days):
+        self.a, self.b = a, b
         self.days = days
         self.keys = [key(day) for day in days]
         self.runs = 0
@@ -355,7 +357,15 @@ class Days:
             args += ["--from", task]
         if downstream:
             args.append("--downstream")
-        return node.rflow(*args, *self.engine, env=self.engine_env, code=code)
+        report = node.rflow(*args, "--target", "shared", code=code)
+        # A linked run carries its parent's run context.
+        parent_context = self.inspect(node, parent)["context"]
+        require(parent_context is not None and report["report"]["context"] == parent_context,
+                f"{run} context: {report['report']['context']} (parent {parent_context})")
+        return report
+
+    def explain(self, node, run, task):
+        return node.rflow("explain", "--run-id", run, "--task", task, "--target", "shared")
 
     # ------------------------------------------------------------- checks
     def ordered(self, flow, runs, waiting, repair, node_of_repair):
@@ -393,6 +403,16 @@ class Days:
         require(decisions["load_skip"] == [("skipped", "unsatisfied")]
                 and decisions["load_fail"] == [("failed", "unsatisfied")]
                 and decisions["load_wait"] == [], f"{flow} third day decisions: {decisions}")
+        # `explain` reads guard 9's gate of the waiting, skipped and failed loads.
+        for task, (state, _) in held.items():
+            if task == "extract":
+                continue
+            explained = self.explain(self.b, runs[2], task)
+            require(explained["state"] == state
+                    and explained["gate"]["reason"] == "unsatisfied", f"{flow} {task}: {explained}")
+        guard = [g for g in self.explain(self.a, runs[2], "load_wait")["guards"]
+                 if g["guard"].startswith("9 ")]
+        require([g["verdict"] for g in guard] == ["wait"], f"{flow} guard 9: {guard}")
         # The waiting days are named where they were started.
         require([(w["key"], w["task"], w["reason"]) for w in waiting()]
                 == [(self.keys[2], "load_wait", "unsatisfied"),
@@ -572,7 +592,7 @@ class Days:
 
 def sqlite(journey, root):
     node = LocalNode(journey, root, "local")
-    days = Days(node, node, ["--db", str(root / "deploy.db")], None, DAYS_OF_MONTH)
+    days = Days(node, node, DAYS_OF_MONTH)
     days.write(f"{{sqlite: {json.dumps(str(root / 'deploy.db'))}}}", CRON, START)
     return days
 
@@ -616,7 +636,7 @@ def run_postgres(args):
                 host = world.worker_host(name, index, own_root=True)
                 host.install(args.wheel)
                 nodes.append(HostNode(host, name))
-            days = Days(*nodes, ["--postgres"], {"RUSTFLOW_POSTGRES_DSN": url}, DAYS_OF_MONTH)
+            days = Days(*nodes, DAYS_OF_MONTH)
             days.write(f"{{postgres: {{url: {json.dumps(url)}, schema: {SCHEMA}}}}}", CRON, START)
             journey_steps(days)
     finally:

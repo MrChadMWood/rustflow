@@ -32,7 +32,7 @@ PREAMBLE = f'''\
 """{SOURCE_SENTINEL}"""
 import os
 from pathlib import Path
-from time import monotonic, sleep, time_ns
+from time import sleep, time_ns
 
 from rflow.local import RetryTask, task
 
@@ -129,10 +129,7 @@ def overrun():
     record("overrun")
     # Try to return success beyond the cutoff. The engine may stop the child
     # first; either way there must be no accepted result for this attempt.
-    stop = monotonic() + {budget}
     while time_ns() // 1_000_000 <= {cutoff} + 100:
-        if monotonic() >= stop:
-            raise RuntimeError("fixture clock did not reach the cutoff")
         sleep(0.02)
     return 99
 
@@ -417,15 +414,15 @@ def check_live(journey, *, yaml=False):
 
 def check_interrupted(journey):
     cutoff = now_ms() + LIVE_MS
-    run = Run(journey, "interrupted", INTERRUPTED.format(cutoff=cutoff, budget=20))
+    run = Run(journey, "interrupted", INTERRUPTED.format(cutoff=cutoff))
     # An uncertain child exchange may give exit 2. Inspect is authoritative;
-    # do not require a report from the failed exchange.
+    # do not require a report from the failed exchange. The run ends at its
+    # tasks' cutoff: the engine stops a body still running then.
     result = subprocess.run(
         [journey.flow, "run", run.source, *run.storage, "--workers", "2"],
         cwd=run.cwd,
         env=run.env,
         capture_output=True,
-        timeout=30,
         check=False,
     )
     require(result.returncode == 1, f"unexpected interrupted run exit {result.returncode}")

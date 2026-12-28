@@ -687,6 +687,14 @@ def target_backend(name, project=None):
     project found from ``project`` (default: the current directory), for the
     length of the block, as every ``--target`` command resolves it. Raises
     ``ValueError`` for a project or target that cannot be used."""
+    with target_deployment(name, project) as (backend, _postgres):
+        yield backend
+
+
+@contextlib.contextmanager
+def target_deployment(name, project=None):
+    """As ``target_backend``, with whether the target declares a PostgreSQL
+    backend (a named ``profile`` backend is read only by the engine)."""
     root = _project.find_root(project if project is not None else os.getcwd())
     document = _project.load(root, target=name)
     _target_warnings(document, name)
@@ -696,7 +704,7 @@ def target_backend(name, project=None):
             backend, _fresh = _target_profile(target, root, temp)
         except (OSError, ValueError) as exc:
             raise ValueError(f"target {name}: {exc}") from None
-        yield backend
+        yield backend, "postgres" in target["backend"]["value"]
 
 
 def _split_target(argv):

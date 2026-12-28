@@ -829,7 +829,10 @@ Why one task of an execution-engine run is or is not running.
 Return the claim guards' own verdicts in guard order and the decisive one,
 and for a task with partitions each port's slices at the run's pins
 (`partitions`, `None` otherwise). Without `worker` (a registered
-worker incarnation) guard 1 is not evaluated. Name the deployment with
+worker incarnation) guard 1 is not evaluated. A gated or ordered task adds
+`gate`, guard 9's evaluated gate tree; a run held by its flow's
+active-run limit while another run of the flow waits on an order or a gate
+adds `hazard` (`code` and `message`). Name the deployment with
 `db`, `postgres=True` or `target` (a target of the project found from
 `project`, default the current directory).
 
@@ -859,6 +862,8 @@ def rerun(
     run_id=None,
     object_store=None,
     trust_codecs=False,
+    target=None,
+    project=None,
 )
 ```
 
@@ -870,7 +875,8 @@ inline limit are verified and bound and new ones stored, assets for its
 asset roles, and trust_codecs=True when the plan declares a pickle or
 custom codec. The
 new run (named run_id, or only planned with dry_run=True) is in the same
-deployment (db, or postgres=True) and re-executes tasks, their
+deployment (db, postgres=True, or target, a target of the project found
+from project, default the current directory) and re-executes tasks, their
 dependants with include_downstream=True and their missing prerequisites
 with include_upstream=True. Every other task is bound to the parent's
 result when its code and declaration are unchanged and the parent
@@ -880,8 +886,12 @@ edit outside the task functions (an import, a helper, any YAML byte)
 changes every task. The reply is the engine's {"version", "route",
 "dry_run", "decision", ...}, with replayed and the new run's report
 after execution; LocalRunIncomplete carries it when a re-executed task
-did not succeed. workers sets the worker slots. The remaining paragraphs
-describe a rerun without parent.
+did not succeed. workers sets the worker slots; on a target they are the
+slots of the target's worker (rflow worker --once) that does the work
+available after the submission, and workers=0 only submits. The new run
+carries the parent's run context, so run_context() in its tasks returns
+the parent's, and an ordered task keeps the parent's stream units. The
+remaining paragraphs describe a rerun without parent.
 
 For a YAML parent, pass its exact original manifest as yaml as well
 as the exact Python implementation, including for dry runs. Select by task

@@ -29,6 +29,24 @@ def a(): return 1
 def b(x): return x + 1
 """
 
+# A task's success records `succeeded`, never `materialized`: each gated
+# task waits, skips or fails by its response. `b` returns its run's day.
+_GATED = """\
+from rflow.local import run_context, task
+@task()
+def a(): return 1
+@task(inputs={"x": "a"})
+def b(x):
+    context = run_context()
+    return context.params["day"] if context is not None else None
+@task(gate={"task": "a", "is": "materialized"})
+def held(): return 1
+@task(gate={"task": "a", "is": "materialized", "otherwise": "skip"})
+def skipped(): return 1
+@task(gate={"task": "a", "is": "materialized", "otherwise": "fail"})
+def failed(): return 1
+"""
+
 _ELIGIBLE = """\
 from rflow.local import task
 @task(requires=["gpu", "os:linux"], groups=["train"])
@@ -653,6 +671,104 @@ def report(): return 1
         self.assertEqual((code, cancelled["found"]), (1, False))
         code, shown = quiet("inspect", "--run-id", "open", *on_target)
         self.assertEqual(shown["state"], "cancelled")
+
+    def test_explain_reads_gated_tasks_and_rerun_parent_takes_a_project_target(self):
+        """Guard 9's waiting, skipped and failed gates explain on a target and
+        on --db; `rflow rerun --parent` runs on `--target T [--project DIR]`
+        with the SDK's `target=`, and the linked run carries its parent's run
+        context."""
+        project = self.directory / "gated"
+        (project / "flows").mkdir(parents=True)
+        (project / "rflow_project.yml").write_text(
+            "version: 1\nname: team\ntargets:\n  lite:\n    backend: {sqlite: lite.db}\n")
+        (project / "flows" / "gated.py").write_text(_GATED, encoding="utf-8")
+        database = project / "lite.db"
+        on_target = ("--target", "lite", "--project", str(project))
+        code, _, err = self.run_target(project, "gated", "--apply", "--run-id", "first",
+                                       "--param", "day=d1")
+        self.assertIn(code, (0, 1), err)
+
+        def quiet(*args):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                code, reply = self.flow(*args)
+            self.assertIn(code, (0, 1), (args, err.getvalue()))
+            return code, reply
+
+        shown = quiet("inspect", "--run-id", "first", *on_target)[1]
+        self.assertEqual(
+            {task: (row["state"], row.get("failure")) for task, row in shown["tasks"].items()},
+            {"a": ("succeeded", None), "b": ("succeeded", None), "held": ("ready", None),
+             "skipped": ("skipped", "gate_unsatisfied"),
+             "failed": ("upstream_failed", "gate_failed")})
+        for task, state in (("held", "ready"), ("skipped", "skipped"),
+                            ("failed", "upstream_failed")):
+            for deployment in (on_target, ("--db", str(database))):
+                with self.subTest(task=task, deployment=deployment[0]):
+                    explained = quiet("explain", "--run-id", "first", "--task", task,
+                                      *deployment)[1]
+                    self.assertEqual((explained["task"], explained["state"]), (task, state))
+                    self.assertIsInstance(explained["gate"], dict)
+            self.assertIn("gate", local.explain_run("first", task, target="lite",
+                                                    project=project))
+        held = local.explain_run("first", "held", database)
+        self.assertEqual([g["verdict"] for g in held["guards"] if g["guard"].startswith("9 ")],
+                         ["wait"])
+        self.assertEqual((held["gate"]["reason"], held["gate"]["lacking"]),
+                         ("unsatisfied", "materialized"))
+
+        # A linked rerun on the target: the new run reads the parent's context.
+        source = project / "flows" / "gated.py"
+        code, rerun = quiet("rerun", str(source), "--parent", "first", "--run-id", "second",
+                            "--from", "b", *on_target)
+        self.assertEqual(code, 0)
+        self.assertEqual(rerun["report"]["run"], "second")
+        self.assertEqual(rerun["report"]["tasks"]["b"]["state"], "succeeded")
+        self.assertEqual(rerun["report"]["tasks"]["b"]["value"], "d1")
+        self.assertEqual(rerun["report"]["tasks"]["a"]["state"], "succeeded")
+        self.assertEqual([t["action"] for t in rerun["decision"]["tasks"] if t["task"] == "a"],
+                         ["bind"])
+        # The same rerun replays; a dry run and the SDK's target= work alike.
+        code, replay = quiet("rerun", str(source), "--parent", "first", "--run-id", "second",
+                             "--from", "b", *on_target)
+        self.assertTrue(replay["replayed"])
+        code, preview = quiet("rerun", str(source), "--parent", "first", "--dry-run",
+                              "--from", "b", *on_target)
+        self.assertTrue(preview["dry_run"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            third = local.rerun(source, tasks=["b"], parent="first", run_id="third",
+                                target="lite", project=project)
+        self.assertEqual(third["report"]["tasks"]["b"]["value"], "d1")
+        submitted = local.rerun(source, tasks=["b"], parent="first", run_id="queued",
+                                target="lite", project=project, workers=0)
+        self.assertEqual(submitted["report"]["state"], "active")
+        # --db names the same deployment and carries the context the same way.
+        code, local_rerun = quiet("rerun", str(source), "--parent", "first", "--run-id",
+                                  "fourth", "--from", "b", "--db", str(database))
+        self.assertEqual(local_rerun["report"]["tasks"]["b"]["value"], "d1")
+
+        # --target with another deployment, or --project alone, is a usage
+        # error that writes nothing.
+        before = database.read_bytes()
+        for args in (
+            (*on_target, "--db", str(database)),
+            (*on_target, "--postgres"),
+            ("--db", str(database), "--project", str(project)),
+        ):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    code = self.flow("rerun", str(source), "--parent", "first", "--run-id",
+                                     "never", "--from", "b", *args)[0]
+                except SystemExit as exited:  # argparse's usage error
+                    code = exited.code
+                self.assertEqual(code, 2)
+        for kwargs in ({"db": database, "target": "lite"}, {"postgres": True, "target": "lite"}):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(
+                    ValueError, "one of db, postgres=True and target"):
+                local.rerun(source, tasks=["b"], parent="first", run_id="never", **kwargs)
+        with self.assertRaisesRegex(ValueError, "project requires target"):
+            local.rerun(source, tasks=["b"], parent="first", run_id="never", db=database,
+                        project=project)
+        self.assertEqual(database.read_bytes(), before)
 
     def test_a_retry_name_is_refused_with_why(self):
         source = self.directory / "named.py"

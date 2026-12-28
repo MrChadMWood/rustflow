@@ -154,6 +154,11 @@ fn private_file(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
 }
 
 impl Profile {
+    /// Whether the deployment is a PostgreSQL schema.
+    pub(crate) fn is_postgres(&self) -> bool {
+        matches!(self.backend, Backend::Postgres { .. })
+    }
+
     /// `--profile FILE`, or `--backend NAME` from the profile directory:
     /// `$RUSTFLOW_PROFILE_DIR`, else `$XDG_CONFIG_HOME/rustflow/backends`,
     /// else `~/.config/rustflow/backends`.

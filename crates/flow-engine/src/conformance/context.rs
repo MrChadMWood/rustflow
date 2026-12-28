@@ -16,6 +16,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "a_run_context_is_a_bounded_canonical_object_whose_digest_is_the_parameters",
             bounded_and_canonical,
         ),
+        (
+            "a_linked_rerun_carries_its_parents_run_context_unless_given_its_own",
+            linked_rerun_carries_context,
+        ),
     ]
 }
 
@@ -184,4 +188,65 @@ fn bounded_and_canonical<B: Backend>(h: &mut Harness<B>) {
 
     let admitted = e.submit(&plan, &at(&largest)).unwrap();
     assert_eq!(stored(&mut e, &admitted.run), Some(largest));
+}
+
+fn linked_rerun_carries_context<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let plan = plan_of(vec![task("a"), after("b", TriggerRule::AllSuccess, &["a"])]);
+    let context = tick("20261225T020000Z", "2026-12-25");
+    let parent = e
+        .submit(
+            &plan,
+            &RunRequest::with_context(Some("nightly:20261225T020000Z".into()), context.clone()),
+        )
+        .unwrap();
+    let worker = e.register_worker("w", "host").unwrap();
+    let settle = |e: &mut Engine<_>, run: &Submitted| {
+        for task in ["a", "b"] {
+            let admitted = admit(e, &worker, &id(run, task));
+            e.complete(&succeed(&admitted, &format!("c-{}-{task}", run.run)))
+                .unwrap();
+            drain(e);
+        }
+    };
+    settle(&mut e, &parent);
+    let rerun = Rerun {
+        parent: parent.run.clone(),
+        seeds: vec!["b".into()],
+        downstream: false,
+        upstream: false,
+    };
+
+    // Without its own context the linked run takes the parent's, and its
+    // admissions read it; the same request replays.
+    let request = super::request("repair");
+    let (linked, _) = e.rerun(&plan, &request, &rerun).unwrap();
+    assert_eq!(stored(&mut e, &linked.run), Some(context.clone()));
+    let b = admit(&mut e, &worker, &id(&linked, "b"));
+    assert_eq!(b.context.as_deref(), Some(context.as_str()));
+    assert!(e.rerun(&plan, &request, &rerun).unwrap().0.replayed);
+
+    // Its own context is kept, and a parent without one gives none.
+    let own = tick("20261226T020000Z", "2026-12-26");
+    let (given, _) = e
+        .rerun(
+            &plan,
+            &RunRequest::with_context(Some("own".into()), own.clone()),
+            &rerun,
+        )
+        .unwrap();
+    assert_eq!(stored(&mut e, &given.run), Some(own));
+    let bare = e.submit(&plan, &super::request("bare")).unwrap();
+    settle(&mut e, &bare);
+    let (plain, _) = e
+        .rerun(
+            &plan,
+            &super::request("plain"),
+            &Rerun {
+                parent: bare.run.clone(),
+                ..rerun
+            },
+        )
+        .unwrap();
+    assert_eq!(stored(&mut e, &plain.run), None);
 }

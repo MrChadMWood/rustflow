@@ -89,7 +89,17 @@ with `"replayed": true` and runs nothing; a different selection under a name
 that is already used is refused.
 
 For a YAML workflow, add `--yaml dag.yaml`. On PostgreSQL, use `--postgres`
-in place of `--db run.sqlite`.
+in place of `--db run.sqlite`. In a project, `--target T` (and `--project
+DIR` outside it) names the target's deployment instead: the new run is
+submitted there, the target's own worker (`rflow worker --once`, as `rflow run
+--target T` starts) does the work available, and the reply is the new run's
+report after it. `--slots 0` only submits.
+
+The new run keeps why its parent started: it carries the parent's run
+context, so `run_context()` in its tasks returns the parent's schedule tick,
+backfill key or parameters. An ordered task keeps the parent's stream units,
+so a repaired day occupies the day it repairs (see
+[Ordered days](schedules.md)).
 
 ## Change the code
 
