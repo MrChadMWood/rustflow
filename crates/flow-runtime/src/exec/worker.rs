@@ -3,7 +3,9 @@
 //! store. That split is the reserved capacity: completion, renewal, expiry
 //! recovery and propagation cannot be starved by bodies.
 
-use super::program::{Attempt, InputValue, Outcome, Program, Programs, Stop, StopReason, class};
+use super::program::{
+    AssetInputValue, Attempt, InputValue, Outcome, Program, Programs, Stop, StopReason, class,
+};
 use super::{
     ExecError, ExecOptions, Exit, MaintenanceOutcome, RunState, RunStatus, STALL_GRACE, StallHook,
     WorkerReport, worker_note,
@@ -12,7 +14,7 @@ use flow_artifacts::{ArtifactError, Stores, input_report, place};
 use flow_engine::generation::GenerationSettings;
 use flow_engine::{
     Admission, BodyStarted, Deferral, Engine, Envelope, Error, InputReport, Limits,
-    MaintenanceClaim, Output, PlanSpec, Selector, SlotContract, Status, Value,
+    MaintenanceClaim, Output, OutputSlices, PlanSpec, Selector, SlotContract, Status, Value,
 };
 use flow_model::identity::blob_digest;
 use flow_model::native_lifecycle::AttemptReport;
@@ -20,6 +22,7 @@ use flow_model::native_task::{
     Fence, InvocationId, MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, Recovery, Rejection,
     valid_key,
 };
+use flow_store_api::partitions::AssetInputState;
 use flow_store_api::{
     CheckpointRow, CondemnedRow, CondemnedState, EdgeKind, MaintenanceKind, OutputRow,
     Representation, Store, StoreError,
@@ -70,6 +73,8 @@ struct Job {
     /// External inputs, by position in `attempt.inputs`: read and verified
     /// on the slot thread before the body starts.
     fetch: Vec<(usize, OutputRow)>,
+    /// External asset input slices, by position in `attempt.asset_inputs`.
+    asset_fetch: Vec<(usize, OutputRow)>,
     /// The committed checkpoint of a re-entry, read and verified on the
     /// slot thread before the body starts.
     checkpoint: Option<CheckpointRow>,
@@ -118,7 +123,13 @@ fn place_outputs(
     let default = observe.then(super::python::default_codec_contract);
     let mut placed = Vec::with_capacity(outputs.len());
     for (slot, bytes) in outputs {
-        let Some(declared) = declared.iter().find(|known| known.slot == slot) else {
+        // A keyed slot carries instances `SLOT@KEY`, a plain one its name.
+        let (base, key) = flow_engine::envelope::instance(&slot);
+        let Some(declared) = declared
+            .iter()
+            .find(|known| known.slot == base && known.keyed == key.is_some())
+            .filter(|_| flow_engine::envelope::valid_instance(&slot))
+        else {
             return Placed::Undeclared;
         };
         if bytes.len() > limits.object_bytes {
@@ -150,6 +161,69 @@ fn place_outputs(
         placed.push(output);
     }
     Placed::Outputs(placed)
+}
+
+/// Why a success's slot instances contradict its requested slices, or
+/// `None`: a keyed instance of a key the run did not request (outside a
+/// `reported` port), a required keyed slot missing a requested slice, an
+/// empty report of a slot that also carries a value or of an undeclared
+/// slot, or one instance reported twice.
+fn slice_problem(
+    envelope: &Envelope,
+    declared: &[SlotContract],
+    requested: &[OutputSlices],
+) -> Option<&'static str> {
+    let names = envelope
+        .outputs
+        .iter()
+        .map(|output| output.slot.as_str())
+        .chain(envelope.empty.iter().map(String::as_str));
+    instance_problem(names, declared, requested)
+}
+
+/// [`slice_problem`] over the reported instance names: values, then empty.
+fn instance_problem<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    declared: &[SlotContract],
+    requested: &[OutputSlices],
+) -> Option<&'static str> {
+    use flow_engine::envelope::instance;
+    let mut named = std::collections::BTreeSet::new();
+    for name in names {
+        if !named.insert(name) {
+            return Some("the body reported one output slice twice");
+        }
+        let (slot, key) = instance(name);
+        let Some(contract) = declared.iter().find(|contract| contract.slot == slot) else {
+            return Some("the body reported an undeclared output slot");
+        };
+        if contract.keyed != key.is_some() {
+            return Some("the body reported a partitioned output without its partition");
+        }
+        if let Some(key) = key {
+            let port = requested.iter().find(|port| port.slot == slot);
+            if !port.is_none_or(|port| port.reported || port.slices.iter().any(|s| s.key == key)) {
+                return Some("the body returned a partition its run did not request");
+            }
+        }
+    }
+    for contract in declared.iter().filter(|c| c.keyed && c.required) {
+        let Some(port) = requested.iter().find(|port| port.slot == contract.slot) else {
+            continue;
+        };
+        if port.reported {
+            continue;
+        }
+        let missing = port.slices.iter().any(|slice| {
+            !named.contains(
+                flow_engine::envelope::instance_name(&contract.slot, Some(&slice.key)).as_str(),
+            )
+        });
+        if missing {
+            return Some("the body did not return every requested partition (a value or EMPTY)");
+        }
+    }
+    None
 }
 
 /// A checkpoint is placed like an output value: once, before the command.
@@ -184,6 +258,15 @@ fn run_job(mut job: Job) -> Done {
                 Some(report) => unavailable.push(report),
                 None => unreadable = true,
             },
+        }
+    }
+    // An asset input slice may come from another run, whose output is no
+    // predecessor of this one: bytes that cannot be read fail the attempt
+    // before its body.
+    for (index, row) in &job.asset_fetch {
+        match job.artifacts.value(row) {
+            Ok(bytes) => job.attempt.asset_inputs[*index].value = Some(bytes),
+            Err(_) => unreadable = true,
         }
     }
     if unavailable.is_empty()
@@ -235,6 +318,7 @@ fn run_job(mut job: Job) -> Done {
             outputs,
             report,
             checks,
+            empty,
         } => Done {
             attempt,
             placed: Some(place_outputs(
@@ -248,6 +332,7 @@ fn run_job(mut job: Job) -> Done {
                 outputs: Vec::new(),
                 report,
                 checks,
+                empty,
             },
             unavailable,
         },
@@ -279,6 +364,8 @@ fn run_job(mut job: Job) -> Done {
 struct Running {
     fence: Fence,
     outputs: Vec<SlotContract>,
+    /// The requested slices of each partitioned output.
+    output_slices: Vec<OutputSlices>,
     checkpoint_contract: Option<String>,
     stop: Stop,
     /// On the worker's lease clock, like `lease_until`.
@@ -1520,6 +1607,7 @@ impl<S: Store> Worker<'_, S> {
             checkpoint,
             generation,
             context,
+            output_slices,
             ..
         } = admission;
         let attempt = fence.attempt.clone();
@@ -1529,6 +1617,7 @@ impl<S: Store> Worker<'_, S> {
             Running {
                 fence: fence.clone(),
                 outputs: outputs.clone(),
+                output_slices: output_slices.clone(),
                 checkpoint_contract: checkpoint_contract.clone(),
                 stop: stop.clone(),
                 renew_at: lease_before + self.renew_every,
@@ -1551,7 +1640,8 @@ impl<S: Store> Worker<'_, S> {
             self.finish(&attempt, Outcome::not_started(class, why), None)?;
             return Ok(true);
         }
-        let (Ok(program), Ok((inputs, fetch))) = (program, inputs) else {
+        let (Ok(program), Ok((inputs, fetch, asset_inputs, asset_fetch))) = (program, inputs)
+        else {
             unreachable!("refusals returned above");
         };
         let job = Job {
@@ -1563,10 +1653,13 @@ impl<S: Store> Worker<'_, S> {
                 resumable: checkpoint_contract.is_some(),
                 checkpoint: None,
                 context,
+                asset_inputs,
+                output_slices,
             },
             program,
             stop,
             fetch,
+            asset_fetch,
             checkpoint,
             checkpoint_contract,
             artifacts: self.options.artifacts.clone(),
@@ -1625,14 +1718,82 @@ impl<S: Store> Worker<'_, S> {
         Ok(loaded)
     }
 
+    /// The rows of one accepted commit's outputs, cached.
+    fn commit_rows(&mut self, commit: &str) -> Result<Arc<Vec<OutputRow>>, ExecError> {
+        if let Some(rows) = self.values.get(commit) {
+            return Ok(rows.clone());
+        }
+        let rows = Arc::new(patient(|| self.engine.outputs(commit))?);
+        if self.values.len() >= VALUE_CACHE {
+            self.values.clear();
+        }
+        self.values.insert(commit.to_owned(), rows.clone());
+        Ok(rows)
+    }
+
+    /// The pinned asset input slices with their inline values, and the
+    /// rows of the external ones for the slot thread to read. `Err` names a
+    /// bound slice whose output is gone.
+    #[allow(clippy::type_complexity)]
+    fn asset_inputs(
+        &mut self,
+        admission: &Admission,
+    ) -> Result<Result<(Vec<AssetInputValue>, Vec<(usize, OutputRow)>), &'static str>, ExecError>
+    {
+        let mut out = Vec::with_capacity(admission.asset_inputs.len());
+        let mut fetch = Vec::new();
+        for input in &admission.asset_inputs {
+            let mut value = AssetInputValue {
+                parameter: input.parameter.clone(),
+                asset: input.asset.clone(),
+                key: input.key.clone(),
+                window: input.window,
+                state: input.state,
+                codec: None,
+                value: None,
+            };
+            if input.state == AssetInputState::Bound {
+                let (Some(commit), Some(slot)) = (&input.commit, &input.slot) else {
+                    return Ok(Err("a bound asset input names no output"));
+                };
+                let rows = self.commit_rows(commit)?;
+                match rows.iter().find(|row| &row.slot == slot) {
+                    Some(row) if row.representation == Representation::External => {
+                        value.codec = Some(row.codec_contract.clone());
+                        fetch.push((out.len(), row.clone()));
+                    }
+                    Some(row) => {
+                        value.codec = Some(row.codec_contract.clone());
+                        value.value = Some(row.bytes.clone());
+                    }
+                    None => return Ok(Err("a bound asset input has no accepted value")),
+                }
+            }
+            out.push(value);
+        }
+        Ok(Ok((out, fetch)))
+    }
+
     /// The pinned inputs with their inline values, and the rows of the
-    /// external ones for the slot thread to read. `Err` names a required
-    /// input that has no accepted value.
+    /// external ones for the slot thread to read, then the same for the
+    /// asset input slices. `Err` names a required input that has no
+    /// accepted value.
     #[allow(clippy::type_complexity)]
     fn inputs(
         &mut self,
         admission: &Admission,
-    ) -> Result<Result<(Vec<InputValue>, Vec<(usize, OutputRow)>), &'static str>, ExecError> {
+    ) -> Result<
+        Result<
+            (
+                Vec<InputValue>,
+                Vec<(usize, OutputRow)>,
+                Vec<AssetInputValue>,
+                Vec<(usize, OutputRow)>,
+            ),
+            &'static str,
+        >,
+        ExecError,
+    > {
         let mut inputs = Vec::with_capacity(admission.inputs.len());
         let mut fetch = Vec::new();
         for input in &admission.inputs {
@@ -1642,17 +1803,7 @@ impl<S: Store> Worker<'_, S> {
             let mut external = false;
             if edge.kind == EdgeKind::Data {
                 if let Some(evidence) = &input.evidence {
-                    let rows = match self.values.get(&evidence.commit) {
-                        Some(rows) => rows.clone(),
-                        None => {
-                            let rows = Arc::new(patient(|| self.engine.outputs(&evidence.commit))?);
-                            if self.values.len() >= VALUE_CACHE {
-                                self.values.clear();
-                            }
-                            self.values.insert(evidence.commit.clone(), rows.clone());
-                            rows
-                        }
-                    };
+                    let rows = self.commit_rows(&evidence.commit)?;
                     match rows
                         .iter()
                         .find(|row| Some(&row.slot) == edge.slot.as_ref())
@@ -1684,7 +1835,10 @@ impl<S: Store> Worker<'_, S> {
                 value,
             });
         }
-        Ok(Ok((inputs, fetch)))
+        Ok(match self.asset_inputs(admission)? {
+            Ok((asset_inputs, asset_fetch)) => Ok((inputs, fetch, asset_inputs, asset_fetch)),
+            Err(why) => Err(why),
+        })
     }
 
     fn finished(&mut self, done: Done) -> Result<(), ExecError> {
@@ -1745,6 +1899,7 @@ impl<S: Store> Worker<'_, S> {
         };
         let limits = self.engine.limits().clone();
         let mut evaluation = None;
+        let mut reported_empty = Vec::new();
         let (status, outputs, report, checks) = match outcome {
             Outcome::Evaluated {
                 evaluation: evaluated,
@@ -1788,7 +1943,9 @@ impl<S: Store> Worker<'_, S> {
                 outputs,
                 report,
                 checks,
+                empty,
             } => {
+                reported_empty = empty;
                 let placed = placed.unwrap_or_else(|| {
                     place_outputs(
                         &self.options.artifacts,
@@ -1842,8 +1999,25 @@ impl<S: Store> Worker<'_, S> {
             report: encode_report(&running.generation.report(report), limits.report_bytes),
             checks,
             evaluation,
-            empty: Vec::new(),
+            empty: reported_empty,
         };
+        if envelope.status == Status::Succeeded
+            && let Some(why) = slice_problem(&envelope, &running.outputs, &running.output_slices)
+        {
+            // Established here, not left to a completion the store would
+            // refuse and leave to expire.
+            envelope.status = Status::Failed {
+                class: "output_contract".into(),
+                body_started: BodyStarted::Yes,
+            };
+            envelope.outputs.clear();
+            envelope.checks.clear();
+            envelope.empty.clear();
+            envelope.report = encode_report(
+                &running.generation.report(worker_note(why)),
+                limits.report_bytes,
+            );
+        }
         if !envelope.satisfies(&running.outputs) {
             // A required slot is missing: a failure of the body, not a
             // completion the store would refuse and leave to expire.
@@ -1853,6 +2027,7 @@ impl<S: Store> Worker<'_, S> {
             };
             envelope.outputs.clear();
             envelope.checks.clear();
+            envelope.empty.clear();
             envelope.evaluation = None;
             envelope.report = encode_report(
                 &running
@@ -2155,6 +2330,74 @@ mod tests {
         drop(quit);
         guard.join().unwrap();
         called.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn a_success_names_each_requested_slice_once() {
+        use flow_engine::OutputSlice;
+        let contract = |slot: &str, keyed| SlotContract {
+            slot: slot.into(),
+            codec_contract: "sha256:c".into(),
+            required: true,
+            keyed,
+        };
+        let declared = [contract("asset_00", true), contract("asset_01", false)];
+        let port = |reported| OutputSlices {
+            asset: "sales:daily".into(),
+            slot: "asset_00".into(),
+            domain: "daily".into(),
+            reported,
+            slices: ["2024-01-01", "2024-01-02"]
+                .map(|key| OutputSlice {
+                    key: key.into(),
+                    window: None,
+                })
+                .to_vec(),
+        };
+        let check = |names: &[&str], reported| {
+            instance_problem(names.iter().copied(), &declared, &[port(reported)])
+        };
+        // A value or an empty report per requested slice, and the plain slot.
+        assert_eq!(
+            check(
+                &["asset_00@2024-01-01", "asset_01", "asset_00@2024-01-02"],
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            check(&["asset_00@2024-01-01", "asset_01"], false),
+            Some("the body did not return every requested partition (a value or EMPTY)")
+        );
+        assert_eq!(
+            check(
+                &[
+                    "asset_00@2024-01-01",
+                    "asset_00@2024-01-02",
+                    "asset_00@2024-01-03"
+                ],
+                false
+            ),
+            Some("the body returned a partition its run did not request")
+        );
+        // A reported port lands the slices its body reports, any of them.
+        assert_eq!(check(&["asset_00@2024-01-03"], true), None);
+        assert_eq!(
+            check(&["asset_00@2024-01-01", "asset_00@2024-01-01"], false),
+            Some("the body reported one output slice twice")
+        );
+        assert_eq!(
+            check(&["asset_00"], false),
+            Some("the body reported a partitioned output without its partition")
+        );
+        assert_eq!(
+            check(&["asset_01@2024-01-01"], false),
+            Some("the body reported a partitioned output without its partition")
+        );
+        assert_eq!(
+            check(&["asset_02"], false),
+            Some("the body reported an undeclared output slot")
+        );
     }
 
     #[test]

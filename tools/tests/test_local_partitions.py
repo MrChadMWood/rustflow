@@ -232,5 +232,221 @@ class Yaml(unittest.TestCase):
             self.plan(_YAML.replace("{daily: {timezone: America/New_York}}", "{weekly: {}}"))
 
 
+class Ports(unittest.TestCase):
+    """``ASSET.data()`` defaults lower to the facet's input ports, stating
+    only what differs from inference and the defaults."""
+
+    def test_data_defaults_lower_to_input_ports(self):
+        plan = local.plan(_source(self, """\
+            from rflow.local import asset, daily, dimensions, hourly, latest, multi, static, task
+            from rflow.local import window
+
+            hours = asset("sales:hourly", partitions=hourly())
+            days = asset("sales:daily", partitions=daily())
+            rates = asset("fx:rates")
+            geo = asset("geo:sales", partitions=multi(date=daily(), region=static(["us", "ca"])))
+
+            @task(assets=["sales:daily"], record_assets=True)
+            def total(hours=hours.data(), rates=rates.data(missing="allow"),
+                      before=days.data(mapping=window(offset=-1), missing="wait"),
+                      recent=hours.data(mapping=latest(3), from_=days),
+                      geo=geo.data(mapping=dimensions(date="identity", region="all")),
+                      areas=geo.data(mapping=dimensions(
+                          date=window(span=2), region=("date", {"x": ["us"]})))):
+                return 1
+        """))
+        ports = plan["partitions"]["ports"]["total"]["inputs"]
+        self.assertEqual(ports, [
+            {"parameter": "areas", "asset": "geo:sales", "mapping": {"kind": "multi", "dimensions": {
+                "date": {"kind": "match", "from": "date",
+                         "mapping": {"kind": "window", "offset": 0, "span": 2}},
+                "region": {"kind": "match", "from": "date",
+                           "mapping": {"kind": "static", "relation": {"x": ["us"]}}},
+            }}},
+            {"parameter": "before", "asset": "sales:daily",
+             "mapping": {"kind": "window", "offset": -1, "span": 1}, "missing": "wait"},
+            {"parameter": "geo", "asset": "geo:sales", "mapping": {"kind": "multi", "dimensions": {
+                "date": {"kind": "match", "from": "date", "mapping": {"kind": "identity"}},
+                "region": {"kind": "all"},
+            }}},
+            {"parameter": "hours", "asset": "sales:hourly"},
+            {"parameter": "rates", "asset": "fx:rates", "missing": "allow"},
+            {"parameter": "recent", "asset": "sales:hourly", "mapping": {"kind": "latest", "n": 3},
+             "from": "sales:daily"},
+        ])
+        # An asset the task only reads still carries its binding.
+        self.assertEqual(sorted(plan["partitions"]["assets"]),
+                         ["geo:sales", "sales:daily", "sales:hourly"])
+        # A port is no data input.
+        [total] = plan["tasks"]
+        self.assertEqual(total["inputs"], {})
+
+    def test_static_relation_and_all_are_mapping_values(self):
+        plan = local.plan(_source(self, """\
+            from rflow.local import asset, static, task
+            src = asset("geo:src", partitions=static(["de", "fr", "us"]))
+            dst = asset("geo:dst", partitions=static(["eu", "na"]))
+            @task(assets=["geo:dst"], record_assets=True)
+            def roll(rows=src.data(mapping={"eu": ["fr", "de"], "na": "us"}),
+                     every=src.data(mapping="all")):
+                return 1
+        """))
+        self.assertEqual(plan["partitions"]["ports"]["roll"]["inputs"], [
+            {"parameter": "every", "asset": "geo:src", "mapping": {"kind": "all"}},
+            {"parameter": "rows", "asset": "geo:src", "mapping": {
+                "kind": "static", "relation": {"eu": ["de", "fr"], "na": ["us"]}}},
+        ])
+
+    def test_port_refusals_name_the_fix(self):
+        head = "from rflow.local import asset, daily, task, window\n" \
+               "days = asset(\"sales:daily\", partitions=daily())\n"
+        for body, words in (
+            ("@task()\ndef t(d=days.data(missing='never')): return 1\n",
+             "PARTITION_MISSING_INVALID"),
+            ("N = 2\n@task()\ndef t(d=days.data(mapping=window(span=N))): return 1\n",
+             "literal"),
+            ("@task()\ndef t(d=days.data(mapping=window(span=0))): return 1\n",
+             "PARTITION_MAPPING_INVALID"),
+            ("@task()\ndef t(d=days.data(mapping={'a': []})): return 1\n",
+             "PARTITION_MAPPING_INVALID"),
+            ("@task()\ndef t(d=other.data()): return 1\n", "names no asset"),
+            ("@task(inputs={'d': 'u'})\ndef t(d=days.data()): return 1\n"
+             "@task()\ndef u(): return 1\n", "also bound"),
+            ("@task()\ndef t(d=days.data(1)): return 1\n", "literal"),
+        ):
+            with self.subTest(words=words), self.assertRaisesRegex(ValueError, words):
+                local.plan(_source(self, head + body))
+
+    def test_mapping_constructors(self):
+        self.assertEqual(local.window(offset=-1).document,
+                         {"kind": "window", "offset": -1, "span": 1})
+        self.assertEqual(local.latest(2), local.latest(2))
+        with self.assertRaises(AttributeError):
+            local.window().offset = 3
+        for bad in (lambda: local.window(span=0), lambda: local.latest(0),
+                    lambda: local.dimensions(), lambda: local.window(offset=1.5)):
+            with self.assertRaisesRegex(ValueError, "PARTITION_MAPPING_INVALID"):
+                bad()
+        port = local.asset("sales:daily", partitions=daily()).data(missing="allow")
+        self.assertEqual((port.key, port.port),
+                         ("sales:daily", {"asset": "sales:daily", "missing": "allow"}))
+
+    def test_run_partitions_keyword_splits_keys_and_spans(self):
+        self.assertEqual(local._partition_selection(None), ((), ()))
+        self.assertEqual(local._partition_selection("us"), (("us",), ()))
+        self.assertEqual(
+            local._partition_selection(["us", "daily=2024-01-01..2024-01-03", "all",
+                                        "region=eu", "stores=all"]),
+            (("us", "region=eu"), ("daily=2024-01-01..2024-01-03", "all", "stores=all")),
+        )
+        for bad in ([], [""], b"us", [1]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                local._partition_selection(bad)
+
+
+class SlicesAndEmpty(unittest.TestCase):
+    def test_empty_is_one_falsy_sentinel(self):
+        import copy
+        import pickle
+        self.assertIs(copy.deepcopy(local.EMPTY), local.EMPTY)
+        self.assertIs(pickle.loads(pickle.dumps(local.EMPTY)), local.EMPTY)
+        self.assertFalse(local.EMPTY)
+        self.assertEqual(repr(local.EMPTY), "EMPTY")
+
+    def test_slices_by_hand_is_a_read_only_mapping(self):
+        slices = local.Slices({"2024-01-01": 3, "2024-01-02": 4}, missing=["2024-01-03"])
+        self.assertEqual(dict(slices), {"2024-01-01": 3, "2024-01-02": 4})
+        self.assertEqual(list(slices), ["2024-01-01", "2024-01-02"])
+        self.assertEqual((slices.missing, slices.empty, slices.asset), (("2024-01-03",), (), None))
+        self.assertIsNone(slices.window("2024-01-01"))
+        with self.assertRaises(TypeError):
+            slices["x"] = 1
+        with self.assertRaises(TypeError):
+            local.Slices({1: 2})
+
+    def test_delivered_slices_decode_on_access_and_nest_within_a_partition(self):
+        from rflow import _engine_worker
+        reads = []
+
+        def loader(key):
+            def load():
+                reads.append(key)
+                return int(key[11:13])
+            return load
+
+        day = 86400
+        start = 1730592000  # 2024-11-03T00:00Z
+        hours = [f"2024-11-0{3 + h // 24}T{h % 24:02d}:00Z" for h in range(30)]
+        windows = {key: (start + 3600 * h, start + 3600 * (h + 1)) for h, key in enumerate(hours)}
+        slices = local.Slices._of(
+            "sales:hourly", hours[:-1], {key: loader(key) for key in hours[:-1]}, windows,
+            [hours[-1]], [], {"2024-11-03": (start, start + day)},
+        )
+        self.assertEqual(reads, [])
+        inside = slices.within("2024-11-03")
+        self.assertEqual(len(inside), 24)
+        self.assertEqual(reads, [])
+        self.assertEqual(inside["2024-11-03T05:00Z"], 5)
+        self.assertEqual(reads, ["2024-11-03T05:00Z"])
+        self.assertEqual(slices.missing, (hours[-1],))
+        self.assertEqual(slices.window(hours[0])[0].isoformat(), "2024-11-03T00:00:00+00:00")
+        with self.assertRaises(KeyError):
+            slices.within("2024-11-04")
+        self.assertTrue(_engine_worker)  # The child module imports these names.
+
+
+class ChildValues(unittest.TestCase):
+    """The child's reading of a partitioned ``record_assets`` return."""
+
+    def setUp(self):
+        from rflow import _engine_worker, _local_worker
+        self.worker = _engine_worker
+        self.failure = _local_worker._REPORTED_FAILURE
+        self.failure[0] = None
+        self.request = {"asset": "sales:daily", "domain": "daily", "reported": False,
+                        "keys": ["2024-01-01", "2024-01-02"], "windows": [None, None]}
+
+    def values(self, value, keys=None, checks=(), check_assets=None):
+        request = dict(self.request, keys=keys or self.request["keys"])
+        return self.worker._asset_values(
+            value, {"asset_00": "sales:daily", "asset_01": "sales:summary"}, list(checks),
+            {"asset_00": request}, check_assets or {},
+        )
+
+    def test_partition_values_empty_and_checks(self):
+        values, keyed, empty, checks = self.values(local.AssetResult(
+            {"sales:daily": {"2024-01-01": 1, "2024-01-02": local.EMPTY},
+             "sales:summary": local.EMPTY},
+            checks={"positive": True},
+        ), checks=["positive"], check_assets={"positive": "sales:daily"})
+        self.assertEqual(values, {})
+        self.assertEqual(keyed, {"asset_00": ({"2024-01-01": 1}, ["2024-01-02"])})
+        self.assertEqual(empty, ["asset_01"])
+        # A bool verdict covers every materialized slice; an empty one has none.
+        self.assertEqual(checks, {"positive": {"2024-01-01": "pass"}})
+
+    def test_one_partition_may_be_the_bare_value_and_empty_the_whole_asset(self):
+        _, keyed, _, _ = self.values({"sales:daily": 7, "sales:summary": 1}, keys=["2024-01-01"])
+        self.assertEqual(keyed, {"asset_00": ({"2024-01-01": 7}, [])})
+        _, keyed, _, _ = self.values({"sales:daily": local.EMPTY, "sales:summary": 1})
+        self.assertEqual(keyed, {"asset_00": ({}, ["2024-01-01", "2024-01-02"])})
+
+    def test_a_return_that_misses_or_adds_a_partition_is_refused(self):
+        for value, words in (
+            ({"2024-01-01": 1}, "2024-01-02 are not returned"),
+            ({"2024-01-01": 1, "2024-01-02": 2, "2024-01-03": 3}, "is partitioned"),
+            (5, "is partitioned"),
+        ):
+            with self.subTest(words=words):
+                self.assertIsNone(self.values({"sales:daily": value, "sales:summary": 1}))
+                self.assertIn(words, str(self.failure[0]))
+        # A per-slice verdict over a partition with no value.
+        self.assertIsNone(self.values(local.AssetResult(
+            {"sales:daily": {"2024-01-01": 1, "2024-01-02": local.EMPTY}, "sales:summary": 1},
+            checks={"positive": {"2024-01-02": True}},
+        ), checks=["positive"], check_assets={"positive": "sales:daily"}))
+        self.assertIn("no returned value", str(self.failure[0]))
+
+
 if __name__ == "__main__":
     unittest.main()

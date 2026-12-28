@@ -640,6 +640,30 @@ pub struct Admission {
     /// reads a `bound` slice's value by `(commit, slot)`, as it does a
     /// bound predecessor's.
     pub asset_inputs: Vec<AssetInput>,
+    /// Each partitioned output port's requested slices, by asset: what the
+    /// body produces, fixed at submission and recomputed from the run's
+    /// pins at the claim. Empty for a task without partitioned outputs.
+    pub output_slices: Vec<OutputSlices>,
+}
+
+/// The requested slices of one partitioned output port of an admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSlices {
+    pub asset: String,
+    /// The keyed slot that holds the asset (`SLOT@KEY` per slice).
+    pub slot: String,
+    pub domain: String,
+    /// A `reported` port: the body names its slices, and none is requested.
+    pub reported: bool,
+    /// The `required` output slices, in key order.
+    pub slices: Vec<OutputSlice>,
+}
+
+/// One requested output slice and, for a time domain, its window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSlice {
+    pub key: String,
+    pub window: Option<SliceWindow>,
 }
 
 /// One pinned input slice of an asset input port.
@@ -995,6 +1019,8 @@ pub fn decide_claim(
                 generation: generation.clone(),
                 context: ctx.run.context.clone(),
                 asset_inputs: AssetInput::of_context(&ctx.asset_inputs),
+                // Filled by the claim from the run's pins.
+                output_slices: Vec::new(),
             };
             ClaimDecision::Admit(Box::new(admission), mutations)
         }

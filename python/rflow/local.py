@@ -5,6 +5,7 @@ from base64 import urlsafe_b64encode
 from bisect import bisect_right
 from collections import Counter
 import contextlib
+import datetime
 from hashlib import sha256
 from importlib import metadata
 from importlib.machinery import PathFinder, SourceFileLoader
@@ -23,25 +24,32 @@ import sys
 import tokenize
 from types import CodeType, FunctionType, MappingProxyType
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, overload
 
 from ._dependency import attach as _attach_markers
 from . import _order
 from . import _partitions
 from . import _structure
-from ._partitions import Partitions, daily, dynamic, hourly, monthly, multi, static, weekly
-from ._structure import AssetView, UndeclaredRole, Uses, asset
+from ._partitions import (
+    Partitions, PortMapping, daily, dimensions, dynamic, hourly, latest, monthly, multi, static,
+    weekly, window,
+)
+from ._structure import AssetData, AssetView, UndeclaredRole, Uses, asset
 from ._dependency import P as _P, R as _R, TaskFunction
 from ._local_object import descriptor as _codec_descriptor
 from ._local_object import MAX_BYTES as _OBJECT_BYTES
 
 __all__ = [
+    "AssetData",
     "AssetResult",
     "AssetView",
     "AssetYamlError",
     "COMPLETED_EMPTY",
+    "EMPTY",
     "Partitions",
+    "PortMapping",
+    "Slices",
     "Evaluation",
     "Hold",
     "LocalCommandError",
@@ -59,6 +67,7 @@ __all__ = [
     "daily",
     "decisions",
     "defer",
+    "dimensions",
     "dynamic",
     "environment",
     "explain_run",
@@ -66,11 +75,14 @@ __all__ = [
     "inspect",
     "inspect_run",
     "inspect_materialization",
+    "latest",
     "limits",
     "list_tasks",
     "materialize",
     "monthly",
     "multi",
+    "partition_keys",
+    "partition_window",
     "pass_unit",
     "plan",
     "preview_materialization",
@@ -102,6 +114,7 @@ __all__ = [
     "UndeclaredRole",
     "Uses",
     "weekly",
+    "window",
     "work_approved_runs",
 ]
 
@@ -260,6 +273,182 @@ class AssetResult:
 
     def __repr__(self):
         return f"AssetResult(outputs={sorted(self.outputs)!r}, checks={self.checks!r})"
+
+
+class _Empty:
+    """``EMPTY``: return it as an asset's value, or one partition's, from a
+    ``record_assets=True`` task, and the slice is recorded as intentionally
+    empty (accepted evidence that it has no value) instead of being
+    materialized. A consumer then receives the slice as absent, not
+    missing."""
+
+    __slots__ = ()
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self):
+        return "EMPTY"
+
+    def __reduce__(self):
+        return (_Empty, ())
+
+    def __bool__(self):
+        return False
+
+
+EMPTY = _Empty()
+"""Return it as an asset's value, or as one partition's, from a
+``record_assets=True`` task: the slice is recorded as intentionally empty
+(``coverage`` ``empty``), accepted evidence that it has no value, instead of
+being materialized. A task that reads the asset then receives the slice as
+absent (``Slices.empty``; ``None`` for an unpartitioned asset), not missing.
+"""
+
+
+def _utc(seconds):
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc)
+
+
+class Slices(Mapping):
+    """The slices of a partitioned asset a task parameter reads
+    (``ASSET.data()``): an ordered, read-only mapping of partition key to
+    value, in partition order, each value decoded when first read.
+
+    Only slices with a value are items. ``missing`` lists the keys that had
+    no record (only under ``missing="allow"``); ``empty`` the keys recorded
+    intentionally empty (``EMPTY``), which are absent, not missing.
+    ``window(key)`` is a time partition's ``(start, end)`` as UTC datetimes
+    (``None`` for another domain); ``within(key)`` the slices inside the
+    window of the task's own partition ``key`` (an hourly input of a daily
+    task: ``hours.within("2024-11-03")``).
+
+    Build one by hand to call a task function directly:
+    ``Slices({"2024-01-01": 3})``.
+    """
+
+    __slots__ = ("_asset", "_values", "_loaders", "_windows", "_missing", "_empty", "_outputs")
+
+    def __init__(self, values=None, *, missing=(), empty=(), windows=None, asset=None):
+        values = dict(values or {})
+        if not all(type(key) is str for key in values):
+            raise TypeError("Slices keys are partition keys (str)")
+        self._asset = asset
+        self._values = values
+        self._loaders = {}
+        self._windows = dict(windows or {})
+        self._missing = tuple(missing)
+        self._empty = tuple(empty)
+        self._outputs = {}
+
+    @classmethod
+    def _of(cls, asset, entries, loaders, windows, missing, empty, outputs):
+        out = cls(asset=asset, missing=missing, empty=empty, windows=windows)
+        out._values = dict.fromkeys(entries, _UNREAD)
+        out._loaders = loaders
+        out._outputs = outputs
+        return out
+
+    @property
+    def asset(self):
+        """The asset key, or ``None`` for slices built by hand."""
+        return self._asset
+
+    @property
+    def missing(self) -> tuple:
+        return self._missing
+
+    @property
+    def empty(self) -> tuple:
+        return self._empty
+
+    def __getitem__(self, key):
+        value = self._values[key]
+        if value is _UNREAD:
+            value = self._loaders.pop(key)()
+            self._values[key] = value
+        return value
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __len__(self):
+        return len(self._values)
+
+    def window(self, key):
+        found = self._windows.get(key)
+        return None if found is None else (_utc(found[0]), _utc(found[1]))
+
+    def within(self, key):
+        """The slices whose window lies inside the window of the task's own
+        output partition ``key``, as ``Slices``."""
+        bounds = self._outputs.get(key)
+        if bounds is None:
+            raise KeyError(f"{key!r} is not a time partition this task produces")
+        inside = [
+            item for item in self._values
+            if item in self._windows
+            and self._windows[item][0] >= bounds[0] and self._windows[item][1] <= bounds[1]
+        ]
+        out = Slices._of(
+            self._asset, inside,
+            {item: self._loaders[item] for item in inside if item in self._loaders},
+            {item: self._windows[item] for item in inside}, (), (), self._outputs,
+        )
+        for item in inside:
+            if self._values[item] is not _UNREAD:
+                out._values[item] = self._values[item]
+        out._missing = tuple(
+            item for item in self._missing if item in self._windows
+            and self._windows[item][0] >= bounds[0] and self._windows[item][1] <= bounds[1]
+        )
+        out._empty = tuple(
+            item for item in self._empty if item in self._windows
+            and self._windows[item][0] >= bounds[0] and self._windows[item][1] <= bounds[1]
+        )
+        return out
+
+    def __repr__(self):
+        name = "" if self._asset is None else f"{self._asset}: "
+        return f"Slices({name}{list(self._values)!r}, missing={list(self._missing)!r})"
+
+
+_UNREAD = object()
+# The task's own partitions during an attempt: asset key -> (keys, windows).
+_PARTITIONS = {}
+
+
+def _partition_asset(asset):
+    key = asset.key if isinstance(asset, (AssetView, AssetData)) else asset
+    if type(key) is not str:
+        raise TypeError("partition_keys takes an asset(...) declaration or an asset key")
+    found = _PARTITIONS.get(key)
+    if found is None:
+        raise LookupError(
+            f"{key} is not a partitioned asset this task produces in the current attempt"
+        )
+    return key, found
+
+
+def partition_keys(asset) -> tuple:
+    """The partition keys of ``asset`` (an ``asset(...)`` declaration or its
+    key) the current attempt produces, in partition order. Call it in the
+    body of a task that records the partitioned asset."""
+    return tuple(_partition_asset(asset)[1][0])
+
+
+def partition_window(asset, key):
+    """The ``(start, end)`` of partition ``key`` of ``asset`` the current
+    attempt produces, as UTC datetimes; ``None`` for a domain without
+    windows (static, dynamic)."""
+    _, (keys, windows) = _partition_asset(asset)
+    if key not in keys:
+        raise KeyError(f"{key!r} is not a partition this attempt produces")
+    found = windows[keys.index(key)]
+    return None if found is None else (_utc(found[0]), _utc(found[1]))
 
 
 def _distribution_version():
@@ -1801,8 +1990,16 @@ def _parameters(node, *, typed_defaults=(), structural=(), as_task=None):
     for argument, default in _parameter_defaults(node):
         if default is None or argument.arg in dependencies:
             continue
-        if argument.arg in structural and isinstance(default, ast.Name):
-            continue  # An asset(...) declaration: a structural binding.
+        if argument.arg in structural and (
+            isinstance(default, ast.Name) or _data_call(default)
+        ):
+            # An asset(...) declaration (a structural binding) or its
+            # ``.data(...)`` (an input port, read by the planner).
+            continue
+        if _data_call(default):
+            raise _declaration_error(default, (
+                f"{default.func.value.id}.data() names no asset(...) declaration of this module"
+            ))
         try:
             if any(isinstance(part, ast.Call) for part in ast.walk(default)):
                 raise ValueError
@@ -1891,8 +2088,10 @@ _DECLARATION_IMPORTS = frozenset((
     "asset", "AssetView", "Uses", "run_context", "sensor", "RunRequest", "Evaluation",
     # AU-11.
     "recovery", "Recovery",
-    # R32-M4-01: partition domains.
+    # R32-M4-01: partition domains, input ports and slices.
     "Partitions", "hourly", "daily", "weekly", "monthly", "static", "dynamic", "multi",
+    "AssetData", "PortMapping", "window", "latest", "dimensions", "EMPTY", "Slices",
+    "partition_keys", "partition_window",
 ))
 
 
@@ -2148,11 +2347,37 @@ def _structure_assignment(node, names, aliases):
     return target in aliases
 
 
+def _data_call(node):
+    """Whether a default has the shape ``NAME.data(...)``."""
+    return (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "data" and isinstance(node.func.value, ast.Name)
+    )
+
+
+def _data_ports(node, names):
+    """``{parameter: port}`` of the task parameters whose default reads a
+    module ``asset(...)`` declaration (``NAME.data(...)``): its input ports."""
+    found = {}
+    for argument, default in _parameter_defaults(node):
+        if default is None:
+            continue
+        port = _structure.data_default(default, names)
+        if port is not None:
+            found[argument.arg] = port[1]
+        elif _data_call(default):
+            raise _declaration_error(default, (
+                f"{default.func.value.id}.data() names no asset(...) declaration of this module"
+            ))
+    return found
+
+
 def _structural_parameters(node, names):
     """Task parameters that may carry a structural annotation or default."""
     found = {
         argument.arg for argument, default in _parameter_defaults(node)
-        if isinstance(default, ast.Name) and default.id in names
+        if (isinstance(default, ast.Name) and default.id in names)
+        or (_data_call(default) and default.func.value.id in names)
     }
     if len(node.decorator_list) == 1 and isinstance(node.decorator_list[0], ast.Call):
         for keyword in node.decorator_list[0].keywords:
@@ -2290,6 +2515,7 @@ def _plan(
         backed_structural.setdefault(function_name, set()).update(found)
     function_nodes, function_parameters = {}, {}
     task_nodes = {}  # Task name -> (function, statement that declares it).
+    data_ports = {}  # Task name -> {parameter: input port} (ASSET.data()).
 
     def declare(name, node, decorator, where, arguments):
         """Plan the task ``name`` that runs function ``node``.
@@ -2337,6 +2563,15 @@ def _plan(
                 raise _declaration_error(where, "at most 64 inputs per task are supported")
         if name != node.name:
             options["function"] = node.name
+        ports = {} if arguments is not None else _data_ports(node, asset_names)
+        for parameter in ports:
+            if parameter in options["inputs"] or parameter in bind:
+                raise _declaration_error(where, (
+                    f"parameter {parameter} reads an asset (.data()) and is also bound to an "
+                    "input or an asset view"
+                ))
+        if ports:
+            data_ports[name] = ports
         bound = _structure.resolve(
             node, bind, asset_names, roles, aliases, skip=skip,
             stated_in="python" if declared_tasks is None else "yaml",
@@ -2574,7 +2809,7 @@ def _plan(
     if declared_tasks is not None and _without_bind(tasks) != _without_bind(declared_tasks):
         raise LocalCommandError("lowered Python does not match the local YAML authoring projection")
     _lower_order(tasks, task_nodes, ordered)
-    facet = _partitions.facet(tasks, partitioned, declared_where)
+    facet = _partitions.facet(tasks, partitioned, declared_where, data_ports)
     if partitions_out is not None:
         partitions_out.update(facet)
     if structure_out is not None:
@@ -4239,11 +4474,19 @@ def _engine_structure(assets):
     return True
 
 
+def _engine_instance(name):
+    """An output slot, or one slice of a partitioned one (``SLOT@KEY``)."""
+    if type(name) is not str:
+        return False
+    slot, separator, key = name.partition("@")
+    return _identifier(slot) and (not separator or _partitions.valid_key(key))
+
+
 def _engine_outputs(outputs):
     """Each output slot's stored metadata: codec contract, representation,
     size and digest, and the artifact store of an external value."""
     return type(outputs) is dict and all(
-        _identifier(slot) and type(row) is dict
+        _engine_instance(slot) and type(row) is dict
         and {"codec_contract", "representation", "size", "digest"} <= row.keys()
         <= {"codec_contract", "representation", "size", "digest", "store"}
         and row["representation"] in ("inline", "external")
@@ -4775,6 +5018,25 @@ def _run_request(
     if dry_run:
         args.append("--dry-run")
     return request
+
+
+def _partition_selection(partitions):
+    """``(keys, spans)`` of ``run(partitions=...)``: keys for
+    ``--partition``, ranges and ``all`` for ``--partitions``."""
+    if partitions is None:
+        return (), ()
+    items = [partitions] if type(partitions) is str else partitions
+    if isinstance(items, (bytes, bytearray)) or not isinstance(items, (list, tuple)) or not items:
+        raise ValueError(
+            "partitions is a partition key, a FIRST..LAST range, \"all\", or a list of them"
+        )
+    keys, spans = [], []
+    for item in items:
+        if type(item) is not str or not item or len(item) > 512 or "\n" in item:
+            raise ValueError("each partition is a nonempty key or FIRST..LAST range")
+        value = item.partition("=")[2] if "=" in item else item
+        (spans if ".." in value or value == "all" else keys).append(item)
+    return tuple(keys), tuple(spans)
 
 
 def _resume_linked_request(
@@ -5488,7 +5750,7 @@ def run(
     source, db=None, *, workers=1, postgres=False, artifact_root=None,
     yaml=None, max_attempts=None, config=None, expected_incarnation=None, keyed_child=None,
     object_store=None, slots=None, run_id=None, assets=None, trust_codecs=False,
-    new_run=False,
+    new_run=False, partitions=None,
 ):
     """Run a trusted UTF-8 source file with a SQLite path or postgres=True.
 
@@ -5585,7 +5847,13 @@ def run(
     and then receives None. ``slots=0`` submits without executing (see
     submit). A plan that uses a feature the execution engine does not run
     yet is refused with ``slots`` or ``run_id``.
+
+    ``partitions`` names the partitions a plan with partitioned assets
+    runs: a key (``"us"``, ``"region=eu"``), a range ``"FIRST..LAST"``
+    (inclusive), ``"all"``, or a list of them, as ``rflow run --partition``
+    and ``--partitions`` take them.
     """
+    partition, spans = _partition_selection(partitions)
     request = _run_request(
         source,
         db,
@@ -5603,9 +5871,11 @@ def run(
         assets=assets,
         trust_codecs=trust_codecs,
         new_run=new_run,
+        partition=partition,
+        partitions=spans,
     )
     result = _native(request, capture=True, diagnostic=True)
-    if _engine_requested(slots, run_id) or _engine_reply(result):
+    if partitions is not None or _engine_requested(slots, run_id) or _engine_reply(result):
         return _engine_report(result, running=True)
     storage = artifact_root if object_store is None else object_store
     return _report(

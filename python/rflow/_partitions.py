@@ -30,6 +30,14 @@ from collections.abc import Mapping, Sequence
 # flow_core::slices::key: the key charset, 128 bytes; a domain name is a
 # key of at most 63 bytes (partition_domain.name).
 _KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+
+
+def valid_key(value):
+    """Whether ``value`` is a partition key: a key, or a multi key of keys
+    joined by ``|``."""
+    return type(value) is str and len(value) <= 1024 and all(
+        _KEY.fullmatch(part) for part in value.split("|")
+    )
 _NAME = re.compile(r"[A-Za-z0-9_.:-]{1,63}")
 _DIMENSION = re.compile(r"[A-Za-z0-9_.:-]{1,63}")
 _TIMEZONE = re.compile(r"[A-Za-z0-9_+./-]{1,64}")
@@ -469,19 +477,24 @@ def _from_plain(value):
         raise _invalid(message) from None
 
 
-def facet(tasks, declared, where):
+def facet(tasks, declared, where, ports=None):
     """The plan's ``partitions`` facet: the domains and bindings of every
-    partitioned asset a task of ``tasks`` records. ``declared`` maps an
-    asset key to its ``normalize`` result, ``where`` to its declaration's
-    place. A partitioned asset needs ``record_assets=True`` on its producer:
+    partitioned asset a task of ``tasks`` records or reads through an input
+    port, and the input ports. ``declared`` maps an asset key to its
+    ``normalize`` result, ``where`` to its declaration's place, ``ports`` a
+    task to its input ports (``{parameter: port}``, ``port_document``). A
+    partitioned asset needs ``record_assets=True`` on its producer:
     partitions run on the execution engine, which records assets. Returns
-    ``{}`` when no recorded asset is partitioned."""
+    ``{}`` when no recorded asset is partitioned and no task reads one."""
     domains, assets, named = {}, {}, {}
+    ports = ports or {}
     for task, options in tasks.items():
-        for key in options.get("assets", ()):
+        read = [port["asset"] for port in ports.get(task, {}).values()]
+        for key in (*options.get("assets", ()), *read):
             if key not in declared:
                 continue
-            if "record_assets" not in options:
+            produces = key in options.get("assets", ())
+            if produces and "record_assets" not in options:
                 raise ValueError(
                     f"PARTITIONS_NEED_RECORD_ASSETS: task {task} produces partitioned asset "
                     f"{key}; partitioned assets are recorded on the execution engine, so set "
@@ -499,12 +512,205 @@ def facet(tasks, declared, where):
                 domains[name] = definition
                 named.setdefault(name, key)
             assets[key] = entry["binding"]
-    if not assets:
-        return {}
-    return {
-        "domains": dict(sorted(domains.items())),
-        "assets": dict(sorted(assets.items())),
+    declared_ports = {
+        task: {"inputs": [{"parameter": parameter, **port} for parameter, port in sorted(found.items())]}
+        for task, found in sorted(ports.items()) if found
     }
+    if not assets and not declared_ports:
+        return {}
+    out = {}
+    if domains:
+        out["domains"] = dict(sorted(domains.items()))
+    if assets:
+        out["assets"] = dict(sorted(assets.items()))
+    if declared_ports:
+        out["ports"] = declared_ports
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Input ports: ``ASSET.data(mapping=None, missing="fail", from_=None)``.
+
+MISSING_POLICIES = ("fail", "wait", "allow")
+MAX_RELATION_PAIRS = 1024
+
+
+class PortMapping:
+    """How an input port's slices follow from the task's output slices,
+    when inference would not give it: ``window(offset=, span=)``,
+    ``latest(n)``, ``dimensions(...)``, or (as ``mapping=``) ``"all"``,
+    ``"identity"`` or a static relation ``{downstream: [upstream, ...]}``.
+    Frozen; ``document`` is the plan's mapping document."""
+
+    __slots__ = ("_document",)
+
+    def __init__(self, document):
+        object.__setattr__(self, "_document", document)
+
+    @property
+    def document(self) -> dict:
+        return json.loads(json.dumps(self._document))
+
+    def __setattr__(self, name, value):
+        raise AttributeError("PortMapping is frozen")
+
+    __delattr__ = __setattr__
+
+    def __eq__(self, other):
+        return type(other) is PortMapping and self._document == other._document
+
+    def __hash__(self):
+        return hash(json.dumps(self._document, sort_keys=True))
+
+    def __repr__(self):
+        return f"PortMapping({self._document!r})"
+
+
+def _mapping_invalid(message):
+    return ValueError(f"PARTITION_MAPPING_INVALID: {message}")
+
+
+def window(offset: int = 0, span: int = 1) -> PortMapping:
+    """Every upstream window that intersects the downstream window, shifted
+    by ``offset`` downstream periods and widened to ``span`` of them:
+    ``window(offset=-1)`` reads the previous period, ``window(span=7)`` the
+    last seven."""
+    if type(offset) is not int or type(span) is not int or not 1 <= span <= 4096:
+        raise _mapping_invalid("window takes integers offset= and span= (1 to 4096)")
+    return PortMapping({"kind": "window", "offset": offset, "span": span})
+
+
+def latest(n: int) -> PortMapping:
+    """The last ``n`` upstream members at the run's pin."""
+    if type(n) is not int or not 1 <= n <= 4096:
+        raise _mapping_invalid("latest takes a count of 1 to 4096")
+    return PortMapping({"kind": "latest", "n": n})
+
+
+def dimensions(**dimensions) -> PortMapping:
+    """A mapping onto a ``multi`` upstream asset, per upstream dimension:
+    ``"all"`` (every member: a broadcast), a mapping (``"identity"``,
+    ``window(...)``, ``latest(n)`` or a static relation) from the downstream
+    dimension of the same name, or ``(DOWNSTREAM_DIMENSION, mapping)``."""
+    if not 1 <= len(dimensions) <= MAX_DIMENSIONS:
+        raise _mapping_invalid(f"dimensions takes 1 to {MAX_DIMENSIONS} dimensions")
+    out = {}
+    for name, value in dimensions.items():
+        if not _DIMENSION.fullmatch(name):
+            raise _mapping_invalid(f"dimension {name!r} is not a valid name")
+        if value == "all":
+            out[name] = {"kind": "all"}
+            continue
+        source = name
+        if type(value) is tuple:
+            if len(value) != 2 or type(value[0]) is not str or not _DIMENSION.fullmatch(value[0]):
+                raise _mapping_invalid(f"dimension {name}: (DOWNSTREAM_DIMENSION, mapping)")
+            source, value = value
+        inner = mapping_document(value)
+        if inner["kind"] in ("multi", "whole", "all"):
+            raise _mapping_invalid(f"dimension {name}: a mapping of one dimension")
+        out[name] = {"kind": "match", "from": source, "mapping": inner}
+    return PortMapping({"kind": "multi", "dimensions": out})
+
+
+def mapping_document(value):
+    """The plan's mapping document of a ``mapping=`` value. Raises
+    ``ValueError``."""
+    if type(value) is PortMapping:
+        return value.document
+    if value in ("all", "identity"):
+        return {"kind": value}
+    if isinstance(value, Mapping):
+        relation = {}
+        pairs = 0
+        for down, ups in value.items():
+            if isinstance(ups, str):
+                ups = [ups]
+            if (
+                type(down) is not str or not _KEY.fullmatch(down)
+                or isinstance(ups, (bytes, bytearray)) or not isinstance(ups, Sequence)
+                or not ups or not all(type(up) is str and _KEY.fullmatch(up) for up in ups)
+                or len(set(ups)) != len(ups)
+            ):
+                raise _mapping_invalid(
+                    "a static relation maps each downstream key to a list of upstream keys"
+                )
+            pairs += len(ups)
+            relation[down] = sorted(ups)
+        if not relation or pairs > MAX_RELATION_PAIRS:
+            raise _mapping_invalid(f"a static relation has 1 to {MAX_RELATION_PAIRS} pairs")
+        return {"kind": "static", "relation": dict(sorted(relation.items()))}
+    raise _mapping_invalid(
+        "mapping= takes window(...), latest(n), dimensions(...), \"all\", \"identity\" or a "
+        "static relation {downstream: [upstream, ...]}"
+    )
+
+
+def port_document(key, mapping=None, missing="fail", from_=None):
+    """One input port of asset ``key``, as the plan's ``ports`` names it
+    (without its parameter): only what differs from the defaults."""
+    port = {"asset": key}
+    if mapping is not None:
+        port["mapping"] = mapping_document(mapping)
+    if missing not in MISSING_POLICIES:
+        raise ValueError(
+            f"PARTITION_MISSING_INVALID: asset {key}: missing= is one of "
+            f"{', '.join(MISSING_POLICIES)}"
+        )
+    if missing != "fail":
+        port["missing"] = missing
+    if from_ is not None:
+        if type(from_) is not str:
+            from_ = getattr(from_, "key", from_)
+        if type(from_) is not str or not from_:
+            raise ValueError(f"PARTITION_MAPPING_INVALID: asset {key}: from_= names an output asset")
+        port["from"] = from_
+    return port
+
+
+def mapping_from_ast(node):
+    """The mapping a literal ``mapping=`` value builds, read without running
+    anything. Raises ``ValueError`` with the node's line."""
+    message = ("mapping= takes a literal window(...), latest(n), dimensions(...), \"all\", "
+               "\"identity\" or a static relation {downstream: [upstream, ...]}")
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in (
+        "window", "latest", "dimensions"
+    ):
+        word = node.func.id
+        names = [keyword.arg for keyword in node.keywords]
+        if None in names or len(set(names)) != len(names):
+            raise _error(node, message)
+        try:
+            if word == "dimensions":
+                if node.args:
+                    raise _error(node, message)
+                values = {}
+                for keyword in node.keywords:
+                    value = keyword.value
+                    if isinstance(value, ast.Tuple) and len(value.elts) == 2:
+                        values[keyword.arg] = (
+                            _literal(value.elts[0], node, message), mapping_from_ast(value.elts[1]),
+                        )
+                    elif isinstance(value, ast.Call):
+                        values[keyword.arg] = mapping_from_ast(value)
+                    else:
+                        values[keyword.arg] = _literal(value, node, message)
+                return dimensions(**values)
+            arguments = [_literal(arg, node, message) for arg in node.args]
+            keywords = {keyword.arg: _literal(keyword.value, node, message) for keyword in node.keywords}
+            return (window if word == "window" else latest)(*arguments, **keywords)
+        except TypeError:
+            raise _error(node, message) from None
+        except ValueError as exc:
+            if str(exc).startswith("line "):
+                raise
+            raise _error(node, str(exc)) from None
+    value = _literal(node, node, message)
+    try:
+        mapping_document(value)
+    except ValueError as exc:
+        raise _error(node, str(exc)) from None
+    return value
 
 
 def _describe(definition):

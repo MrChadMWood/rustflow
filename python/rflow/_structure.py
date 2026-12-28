@@ -250,6 +250,26 @@ class AssetView:
             )
         return columns[0]
 
+    def data(self, mapping=None, missing: str = "fail", from_=None) -> "AssetData":
+        """Read this asset's data: as a task parameter's default, an input
+        port. An unpartitioned asset arrives as its current value (``None``
+        when it is empty or, under ``missing="allow"``, missing). A
+        partitioned one arrives as ``Slices``, the slices the task's own
+        partitions map to: a mapping of partition key to value.
+
+        Which slices are read is inferred (the same domain key by key, an
+        hourly asset into a daily task by window, a whole asset whole);
+        declare only what inference cannot know: ``mapping=`` (``window(
+        offset=-1)``, ``latest(3)``, ``"all"``, a static relation ``{"eu":
+        ["de", "fr"]}`` or ``dimensions(...)`` for a multi asset),
+        ``missing=`` (``"fail"``, the default, fails the task before its
+        body when a slice has no record; ``"wait"`` waits for it; ``"allow"``
+        runs without it and lists it in ``Slices.missing``) and ``from_=``
+        (the one output asset whose partitions the mapping starts from)."""
+        from . import _partitions
+
+        return AssetData(self._key, _partitions.port_document(self._key, mapping, missing, from_))
+
     def __setattr__(self, name, value):
         raise AttributeError("AssetView is frozen")
 
@@ -268,6 +288,71 @@ class AssetView:
 
     def __reduce__(self):
         return (AssetView, (self._key, dict(self._roles)))
+
+
+class AssetData:
+    """The default of a task parameter that reads an asset
+    (``ASSET.data(...)``): the task's input port. The parameter receives the
+    asset's value or its ``Slices`` when the task runs."""
+
+    __slots__ = ("_key", "_port")
+
+    def __init__(self, key, port):
+        object.__setattr__(self, "_key", key)
+        object.__setattr__(self, "_port", port)
+
+    @property
+    def key(self) -> str:
+        return self._key
+
+    @property
+    def port(self) -> dict:
+        return json.loads(json.dumps(self._port))
+
+    def __setattr__(self, name, value):
+        raise AttributeError("AssetData is frozen")
+
+    __delattr__ = __setattr__
+
+    def __repr__(self):
+        return f"{self._key}.data()"
+
+
+def data_default(node, names):
+    """``(key, port)`` when a parameter default ``node`` is
+    ``NAME.data(...)`` of a module ``asset(...)`` declaration ``NAME``
+    (literal arguments), else ``None``. Raises ``ValueError`` for such a
+    call with arguments that are not literal."""
+    if not (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "data" and isinstance(node.func.value, ast.Name)
+        and node.func.value.id in names
+    ):
+        return None
+    from . import _partitions
+
+    key = names[node.func.value.id]
+    message = ('ASSET.data() takes literal mapping=, missing= and from_= (an asset key or '
+               'asset(...) name)')
+    keywords = [keyword.arg for keyword in node.keywords]
+    if node.args or None in keywords or len(set(keywords)) != len(keywords) or not set(
+        keywords
+    ) <= {"mapping", "missing", "from_"}:
+        raise _error(node, message)
+    given = {}
+    for keyword in node.keywords:
+        if keyword.arg == "mapping":
+            given["mapping"] = _partitions.mapping_from_ast(keyword.value)
+        elif keyword.arg == "from_" and isinstance(keyword.value, ast.Name):
+            if keyword.value.id not in names:
+                raise _error(node, message)
+            given["from_"] = names[keyword.value.id]
+        else:
+            given[keyword.arg] = _literal(keyword.value, message)
+    try:
+        return key, _partitions.port_document(key, **given)
+    except ValueError as exc:
+        raise _error(node, str(exc)) from None
 
 
 def asset(

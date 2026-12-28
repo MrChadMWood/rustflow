@@ -54,6 +54,19 @@
 //! `"checks": [name, ...]`; its succeeded reply may carry
 //! `"checks": {name: "pass" | "fail" | "error"}`, only for declared names.
 //!
+//! Partitions (R32-M4-01): a keyed slot (one that holds a partitioned asset)
+//! names the slices its attempt produces in `"slices": {slot: {"asset",
+//! "domain", "reported", "keys": [...], "windows": [[start_s, end_s] |
+//! null, ...]}}`, and `"check_assets": {name: asset}` names each check's
+//! asset. The succeeded reply then carries `"slices": {slot: {"values":
+//! [key, ...], "empty": [key, ...]}}`, the `I`th value in file `out-N-I`
+//! (stored as instance `SLOT@KEY`), `"empty": [slot, ...]` for a plain slot
+//! reported empty, and a check over a partitioned asset as `{key:
+//! verdict}`. An invocation's pinned asset inputs (input ports) travel as
+//! `"asset_inputs": {parameter: {"asset", "slices": [{"key", "state",
+//! "window", "file"?, "codec"?}]}}`, a bound slice's value in its own
+//! `in-N` file.
+//!
 //! A linked run's task whose code did not change keeps its parent's
 //! definition, and so its parent's code: `PlanSpec::code` is then a
 //! [`PlanCode`] that names, besides the plan's own reference, the earlier
@@ -118,6 +131,9 @@ const REPLY_LIMIT: usize = 6144;
 /// An evaluator's reply: up to 256 requests whose run contexts are each at
 /// most 4096 bytes, and a cursor (as in the module).
 const EVALUATION_REPLY_LIMIT: usize = 2 << 20;
+/// The reply of a task with partitioned outputs: the keys of every slice it
+/// reports and per-slice check verdicts.
+const PARTITION_REPLY_LIMIT: usize = 8 << 20;
 /// Most files of one source bundle.
 pub const MAX_BUNDLE_FILES: usize = 4096;
 /// Largest value file the worker reads back from the child; the engine
@@ -758,7 +774,14 @@ struct Reply {
     #[serde(default)]
     checkpoint_hex: Option<String>,
     #[serde(default)]
-    checks: Option<BTreeMap<String, String>>,
+    checks: Option<BTreeMap<String, WireVerdict>>,
+    /// Per keyed slot: the keys of the values it wrote (file `out-N-I` for
+    /// the `I`th) and the keys it reported empty.
+    #[serde(default)]
+    slices: Option<BTreeMap<String, WireSlices>>,
+    /// The plain slots reported empty (`EMPTY`).
+    #[serde(default)]
+    empty: Option<Vec<String>>,
     /// An evaluator's result.
     #[serde(default)]
     evaluation: Option<WireEvaluation>,
@@ -869,30 +892,68 @@ impl WireEvaluation {
     }
 }
 
+/// A check's verdict in a reply: one over an unpartitioned asset, or one
+/// per slice of a partitioned asset.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WireVerdict {
+    Whole(String),
+    Slices(BTreeMap<String, String>),
+}
+
+/// What a keyed slot reported: the keys of its values, in file order, and
+/// the keys it reported empty.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireSlices {
+    #[serde(default)]
+    values: Vec<String>,
+    #[serde(default)]
+    empty: Vec<String>,
+}
+
 /// The verdicts of a succeeded reply, or `None` when one names a check the
-/// task does not declare or is not `pass`, `fail` or `error`.
+/// task does not declare, is not `pass`, `fail` or `error`, or is whole
+/// over a partitioned asset (or per slice over an unpartitioned one).
+/// `keyed` names the assets held by keyed slots.
 fn reported_checks(
     declared: Option<&flow_engine::TaskAssets>,
-    checks: Option<BTreeMap<String, String>>,
+    keyed: &HashSet<&str>,
+    checks: Option<BTreeMap<String, WireVerdict>>,
 ) -> Option<Vec<ReportedCheck>> {
     use flow_store_api::CheckVerdict;
     let Some(checks) = checks else {
         return Some(Vec::new());
     };
-    checks
-        .into_iter()
-        .map(|(name, verdict)| {
-            let verdict = CheckVerdict::parse(&verdict).filter(|v| *v != CheckVerdict::NotRun)?;
-            declared?
-                .checks
-                .contains_key(&name)
-                .then_some(ReportedCheck {
-                    name,
-                    verdict,
-                    partition: None,
-                })
-        })
-        .collect()
+    let verdict =
+        |text: &str| CheckVerdict::parse(text).filter(|verdict| *verdict != CheckVerdict::NotRun);
+    let mut out = Vec::new();
+    for (name, reported) in checks {
+        let check = declared?.checks.get(&name)?;
+        match (reported, keyed.contains(check.asset.as_str())) {
+            (WireVerdict::Whole(text), false) => out.push(ReportedCheck {
+                name,
+                verdict: verdict(&text)?,
+                partition: None,
+            }),
+            (WireVerdict::Slices(slices), true) => {
+                for (key, text) in slices {
+                    out.push(ReportedCheck {
+                        name: name.clone(),
+                        verdict: verdict(&text)?,
+                        partition: Some(key),
+                    });
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// `[start_s, end_s]` of a slice window, or `null`.
+fn window_json(window: Option<flow_store_api::partitions::SliceWindow>) -> Value {
+    window.map_or(Value::Null, |window| json!([window.start_s, window.end_s]))
 }
 
 fn from_hex(text: &str) -> Option<Vec<u8>> {
@@ -997,6 +1058,40 @@ impl Program for PythonTasks {
             };
             inputs.insert(parameter.clone(), entry);
         }
+        // Asset input ports: each pinned slice, a bound one with its value
+        // file. An unpartitioned asset is one slice of key "".
+        let mut asset_inputs = Map::new();
+        for (index, input) in attempt.asset_inputs.iter().enumerate() {
+            let mut slice = json!({
+                "key": input.key, "state": input.state.as_str(), "window": window_json(input.window),
+            });
+            if let (Some(bytes), Some(contract)) = (&input.value, &input.codec) {
+                let Some(codec) = self.codecs.get(contract) else {
+                    return Outcome::not_started(
+                        class::INPUT_CODEC,
+                        "an asset input's codec is not one this plan describes",
+                    );
+                };
+                let file = format!("in-{}", attempt.inputs.len() + index);
+                if let Err(why) = dir.write(&file, bytes) {
+                    return Outcome::not_started(class::LAUNCH, &why);
+                }
+                slice["file"] = Value::String(file);
+                slice["codec"] = codec.clone();
+            } else if input.state == flow_store_api::partitions::AssetInputState::Bound {
+                return Outcome::not_started(
+                    class::INPUT_UNAVAILABLE,
+                    "a bound asset input has no value",
+                );
+            }
+            let port = asset_inputs
+                .entry(input.parameter.clone())
+                .or_insert_with(|| json!({"asset": input.asset, "slices": []}));
+            port["slices"]
+                .as_array_mut()
+                .expect("slices is an array")
+                .push(slice);
+        }
         let mut outputs = Map::new();
         let mut files = Vec::with_capacity(attempt.outputs.len());
         for (index, slot) in attempt.outputs.iter().enumerate() {
@@ -1008,8 +1103,31 @@ impl Program for PythonTasks {
             };
             let file = format!("out-{index}");
             outputs.insert(slot.slot.clone(), json!({"file": file, "codec": codec}));
-            files.push((slot.slot.clone(), file));
+            files.push((slot.slot.clone(), file, slot.keyed));
         }
+        // The requested slices of each keyed slot, with their windows.
+        let mut slices = Map::new();
+        for port in &attempt.output_slices {
+            slices.insert(
+                port.slot.clone(),
+                json!({
+                    "asset": port.asset,
+                    "domain": port.domain,
+                    "reported": port.reported,
+                    "keys": port.slices.iter().map(|slice| &slice.key).collect::<Vec<_>>(),
+                    "windows": port.slices.iter().map(|slice| window_json(slice.window)).collect::<Vec<_>>(),
+                }),
+            );
+        }
+        for (slot, _, keyed) in &files {
+            if *keyed && !slices.contains_key(slot) {
+                return Outcome::not_started(
+                    class::PROGRAM_UNAVAILABLE,
+                    "a partitioned output slot has no requested slices",
+                );
+            }
+        }
+        let partitioned = !slices.is_empty();
         let mut request = json!({
             "version": 1, "code": self.kept.get(attempt.task()).unwrap_or(&self.reference),
             "task": attempt.task(), "inputs": inputs, "outputs": outputs,
@@ -1021,6 +1139,12 @@ impl Program for PythonTasks {
         if let Some(bound) = self.bound.get(attempt.task()) {
             request["bound"] = bound.clone();
         }
+        if !asset_inputs.is_empty() {
+            request["asset_inputs"] = Value::Object(asset_inputs);
+        }
+        if partitioned {
+            request["slices"] = Value::Object(slices);
+        }
         let declared = self.assets.get(attempt.task());
         if let Some(assets) = declared {
             let slots: Map<String, Value> = assets
@@ -1031,6 +1155,14 @@ impl Program for PythonTasks {
             request["assets"] = Value::Object(slots);
             if !assets.checks.is_empty() {
                 request["checks"] = json!(assets.checks.keys().collect::<Vec<_>>());
+                if partitioned {
+                    let over: Map<String, Value> = assets
+                        .checks
+                        .iter()
+                        .map(|(name, check)| (name.clone(), Value::String(check.asset.clone())))
+                        .collect();
+                    request["check_assets"] = Value::Object(over);
+                }
             }
         }
         // The run context, as stored: a body reads it with
@@ -1065,6 +1197,8 @@ impl Program for PythonTasks {
         let request = request.to_string();
         let limit = if resumable {
             CHECKPOINT_REPLY_LIMIT
+        } else if partitioned {
+            PARTITION_REPLY_LIMIT
         } else if facts.evaluator.is_some() {
             EVALUATION_REPLY_LIMIT
         } else {
@@ -1094,6 +1228,8 @@ impl Program for PythonTasks {
                 checkpoint_hex: Some(checkpoint),
                 checks: None,
                 evaluation: None,
+                slices: None,
+                empty: None,
             }) if status == "deferred" && resumable => match from_hex(&checkpoint) {
                 Some(checkpoint) => Outcome::Deferred {
                     delay_ms,
@@ -1109,6 +1245,8 @@ impl Program for PythonTasks {
                 checkpoint_hex: None,
                 checks: None,
                 evaluation: Some(evaluation),
+                slices: None,
+                empty: None,
             }) if status == "succeeded" && facts.evaluator.is_some() => {
                 let Some(evaluation) = evaluation.evaluation() else {
                     return broken("the child replied with a recovery action that does not exist");
@@ -1128,27 +1266,73 @@ impl Program for PythonTasks {
                 checkpoint_hex: None,
                 checks,
                 evaluation: None,
+                slices: reported_slices,
+                empty: reported_empty,
             }) => match status.as_str() {
                 "succeeded" if facts.evaluator.is_some() => {
                     broken("the evaluator child replied without an evaluation")
                 }
                 "succeeded" => {
-                    let Some(checks) = reported_checks(declared, checks) else {
+                    let keyed: HashSet<&str> = attempt
+                        .output_slices
+                        .iter()
+                        .map(|port| port.asset.as_str())
+                        .collect();
+                    let Some(checks) = reported_checks(declared, &keyed, checks) else {
                         return broken("the child reported a check its task does not declare");
                     };
+                    let mut reported_slices = reported_slices.unwrap_or_default();
+                    let mut empty = reported_empty.unwrap_or_default();
                     let mut values = Vec::with_capacity(files.len());
-                    for (slot, file) in files {
-                        match dir.read(&file) {
-                            Some(bytes) => values.push((slot, bytes)),
-                            None => {
-                                return broken("the child did not write an output it reported");
+                    for (slot, file, slot_keyed) in &files {
+                        if !slot_keyed {
+                            if empty.contains(slot) {
+                                continue;
+                            }
+                            match dir.read(file) {
+                                Some(bytes) => values.push((slot.clone(), bytes)),
+                                None => {
+                                    return broken("the child did not write an output it reported");
+                                }
+                            }
+                            continue;
+                        }
+                        let Some(reported) = reported_slices.remove(slot) else {
+                            continue;
+                        };
+                        for (at, key) in reported.values.iter().enumerate() {
+                            match dir.read(&format!("{file}-{at}")) {
+                                Some(bytes) => values.push((
+                                    flow_engine::envelope::instance_name(slot, Some(key)),
+                                    bytes,
+                                )),
+                                None => {
+                                    return broken("the child did not write an output it reported");
+                                }
                             }
                         }
+                        empty.extend(
+                            reported
+                                .empty
+                                .iter()
+                                .map(|key| flow_engine::envelope::instance_name(slot, Some(key))),
+                        );
+                    }
+                    if !reported_slices.is_empty()
+                        || !empty
+                            .iter()
+                            .all(|name| flow_engine::envelope::valid_instance(name))
+                        || !values
+                            .iter()
+                            .all(|(name, _)| flow_engine::envelope::valid_instance(name))
+                    {
+                        return broken("the child reported a slice of an undeclared slot");
                     }
                     Outcome::Succeeded {
                         outputs: values,
                         report: report(line, false),
                         checks,
+                        empty,
                     }
                 }
                 "failed" => failed(class::TASK),

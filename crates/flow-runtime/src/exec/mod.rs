@@ -12,8 +12,8 @@ pub mod python;
 mod worker;
 
 pub use program::{
-    Attempt, Fixed, InputValue, LeaseClock, Outcome, Program, Programs, RETURN_SLOT, Stop,
-    StopReason, class, worker_note,
+    AssetInputValue, Attempt, Fixed, InputValue, LeaseClock, Outcome, Program, Programs,
+    RETURN_SLOT, Stop, StopReason, class, worker_note,
 };
 
 use flow_engine::catalog::CatalogExport;

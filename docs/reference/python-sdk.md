@@ -436,6 +436,26 @@ def columns(self, role: str) -> tuple[str, ...]
 def column(self, role: str) -> str
 ```
 
+#### AssetView.data
+
+```python
+def data(self, mapping=None, missing: str = 'fail', from_=None) -> 'AssetData'
+```
+
+Read this asset's data: as a task parameter's default, an input
+port. An unpartitioned asset arrives as its current value (`None`
+when it is empty or, under `missing="allow"`, missing). A
+partitioned one arrives as `Slices`, the slices the task's own
+partitions map to: a mapping of partition key to value.
+
+Which slices are read is inferred (the same domain key by key, an
+hourly asset into a daily task by window, a whole asset whole);
+declare only what inference cannot know: `mapping=` (`window( offset=-1)`, `latest(3)`, `"all"`, a static relation `{"eu": ["de", "fr"]}` or `dimensions(...)` for a multi asset),
+`missing=` (`"fail"`, the default, fails the task before its
+body when a slice has no record; `"wait"` waits for it; `"allow"`
+runs without it and lists it in `Slices.missing`) and `from_=`
+(the one output asset whose partitions the mapping starts from).
+
 ### Uses
 
 ```python
@@ -565,6 +585,7 @@ def run(
     assets=None,
     trust_codecs=False,
     new_run=False,
+    partitions=None,
 )
 ```
 
@@ -665,6 +686,11 @@ from a predecessor that may fail must be declared `x: T | None = None`
 and then receives None. `slots=0` submits without executing (see
 submit). A plan that uses a feature the execution engine does not run
 yet is refused with `slots` or `run_id`.
+
+`partitions` names the partitions a plan with partitioned assets
+runs: a key (`"us"`, `"region=eu"`), a range `"FIRST..LAST"`
+(inclusive), `"all"`, or a list of them, as `rflow run --partition`
+and `--partitions` take them.
 
 ### inspect
 
@@ -1510,7 +1536,11 @@ the stable `code`, which is also the exception message.
 
 | Name | Summary |
 | --- | --- |
+| [`AssetData`](#assetdata) | The default of a task parameter that reads an asset (`ASSET.data(...)`): the task's input port. The parameter receives the asset's value or its `Slices` when the task runs. |
+| [`EMPTY`](#empty) | Return it as an asset's value, or as one partition's, from a `record_assets=True` task: the slice is recorded as intentionally empty (`coverage` `empty`), accepted evidence that it has no value, instead of being materialized. A task that reads the asset then receives the slice as absent (`Slices.empty`; `None` for an unpartitioned asset), not missing. |
 | [`Partitions`](#partitions) | A partition domain: what `hourly()`, `daily()`, `weekly()`, `monthly()`, `static()`, `dynamic()` and `multi()` return, for `asset(partitions=...)`. |
+| [`PortMapping`](#portmapping) | How an input port's slices follow from the task's output slices, when inference would not give it: `window(offset=, span=)`, `latest(n)`, `dimensions(...)`, or (as `mapping=`) `"all"`, `"identity"` or a static relation `{downstream: [upstream, ...]}`. Frozen; `document` is the plan's mapping document. |
+| [`Slices`](#slices) | The slices of a partitioned asset a task parameter reads (`ASSET.data()`): an ordered, read-only mapping of partition key to value, in partition order, each value decoded when first read. |
 | [`Evaluation`](#evaluation) | What one sensor evaluation decided: the runs it requests and its new cursor. |
 | [`Hold`](#hold) | The held task a recovery evaluator reads: `run`, `task`, `epoch`, `reason`, `flow`, `opened_at_ms` and `commit` of the hold; `loss_policy`, `once`, `scopes`, `retries_used` and `cancel_requested` of the task; `attempt` and `worker` (dicts, or `None`) of the lost dispatch; `resolutions` already recorded on the hold, `automatic_actions` already taken on the task, and the held run's own `run_context` (a dict or `None`). `context` is the whole document. |
 | [`REPEAT_RISK`](#repeat_risk) | The exact acknowledgement `Recovery.authorise_repeat(..., risk=...)` must carry: running the held task again may overlap its lost attempt and repeat its effects. |
@@ -1518,10 +1548,14 @@ the stable `code`, which is also the exception message.
 | [`RunRequest`](#runrequest) | One run a sensor asks for: a run of flow `flow` keyed `key`. |
 | [`daily`](#daily) | Civil-day partitions of `timezone` (23, 24 or 25 hours); keys are dates (`2024-11-03`). `offset` (such as `"6h"`) starts each day at that time of day. |
 | [`decisions`](#decisions) | Guard 9's record of run `run_id` on target `target`: for each ordered or gated task (only `task` when given), `order`, the stream units it occupies with their facts, and `gate_decisions`, the retained decisions (`admitted`, `failed` or `skipped`, each with the gate tree it was decided on), as `rflow inspect --run-id RUN --attempts` reads them. A task that still waits has no decision yet; `stream` shows why it waits. |
+| [`dimensions`](#dimensions) | A mapping onto a `multi` upstream asset, per upstream dimension: `"all"` (every member: a broadcast), a mapping (`"identity"`, `window(...)`, `latest(n)` or a static relation) from the downstream dimension of the same name, or `(DOWNSTREAM_DIMENSION, mapping)`. |
 | [`dynamic`](#dynamic) | A domain whose members are operational state: added and retired with `rflow partitions add|retire` (or by the project that declares it), never by code. `name` names it. |
 | [`hourly`](#hourly) | Hour partitions of `timezone`: each the longest UTC interval in which civil hour and offset are constant. Keys are UTC instants (`2024-11-03T05:00Z`), so a repeated civil hour gives two keys and a skipped one none. `offset` (minutes, such as `"30m"`) starts each hour that far past the civil hour. |
+| [`latest`](#latest) | The last `n` upstream members at the run's pin. |
 | [`monthly`](#monthly) | Month partitions of `timezone`; keys are `YYYY-MM`. `day` (1 to 31, clamped to each month's last day) starts each month on that day. |
 | [`multi`](#multi) | Named dimensions, in declared order, each a domain of another kind: `multi(date=daily(), region=static(["us", "eu"]))`. A key joins the dimension keys with `|` (`2024-01-01|eu`). A static dimension without a name is named after its dimension. |
+| [`partition_keys`](#partition_keys) | The partition keys of `asset` (an `asset(...)` declaration or its key) the current attempt produces, in partition order. Call it in the body of a task that records the partitioned asset. |
+| [`partition_window`](#partition_window) | The `(start, end)` of partition `key` of `asset` the current attempt produces, as UTC datetimes; `None` for a domain without windows (static, dynamic). |
 | [`pass_unit`](#pass_unit) | Mark unit `position` of stream `name` passed: it satisfies every successor's requirement, whatever its runs did, and keeps its evidence. A unit nobody requested is created. Write scopes, once admissions and holds still apply to the successors. Once per unit: the identical pass replays, any other is refused (`ORDER_UNIT_PASSED`). |
 | [`recovery`](#recovery) | Declare a recovery evaluator: a function that reads one held task and returns a `Recovery` (an action, or `Recovery.no_action`). |
 | [`sensor`](#sensor) | Declare a sensor: a function that looks for new work and returns an `Evaluation` of `RunRequest` objects and a new cursor. |
@@ -1530,6 +1564,42 @@ the stable `code`, which is also the exception message.
 | [`stream`](#stream) | One ordered stream of target `target`'s deployment. |
 | [`streams`](#streams) | The ordered streams of target `target`'s deployment, by name. |
 | [`weekly`](#weekly) | Week partitions of `timezone` starting on `week_start` (`"monday"` to `"sunday"`; there is no default); keys are each week's first date. |
+| [`window`](#window) | Every upstream window that intersects the downstream window, shifted by `offset` downstream periods and widened to `span` of them: `window(offset=-1)` reads the previous period, `window(span=7)` the last seven. |
+
+### AssetData
+
+```python
+class AssetData
+AssetData(key, port)
+```
+
+The default of a task parameter that reads an asset
+(`ASSET.data(...)`): the task's input port. The parameter receives the
+asset's value or its `Slices` when the task runs.
+
+#### AssetData.key
+
+```python
+def key(self) -> str
+```
+
+#### AssetData.port
+
+```python
+def port(self) -> dict
+```
+
+### EMPTY
+
+```python
+EMPTY = _Empty()
+```
+
+Return it as an asset's value, or as one partition's, from a
+`record_assets=True` task: the slice is recorded as intentionally empty
+(`coverage` `empty`), accepted evidence that it has no value, instead of
+being materialized. A task that reads the asset then receives the slice as
+absent (`Slices.empty`; `None` for an unpartitioned asset), not missing.
 
 ### Partitions
 
@@ -1573,6 +1643,82 @@ def domains(self) -> dict
 Every domain this one needs, by name: itself and, for a multi
 domain, its dimensions' domains. Raises `ValueError` when two of
 them share a name with different definitions.
+
+### PortMapping
+
+```python
+class PortMapping
+PortMapping(document)
+```
+
+How an input port's slices follow from the task's output slices,
+when inference would not give it: `window(offset=, span=)`,
+`latest(n)`, `dimensions(...)`, or (as `mapping=`) `"all"`,
+`"identity"` or a static relation `{downstream: [upstream, ...]}`.
+Frozen; `document` is the plan's mapping document.
+
+#### PortMapping.document
+
+```python
+def document(self) -> dict
+```
+
+### Slices
+
+```python
+class Slices(Mapping)
+Slices(values=None, *, missing=(), empty=(), windows=None, asset=None)
+```
+
+The slices of a partitioned asset a task parameter reads
+(`ASSET.data()`): an ordered, read-only mapping of partition key to
+value, in partition order, each value decoded when first read.
+
+Only slices with a value are items. `missing` lists the keys that had
+no record (only under `missing="allow"`); `empty` the keys recorded
+intentionally empty (`EMPTY`), which are absent, not missing.
+`window(key)` is a time partition's `(start, end)` as UTC datetimes
+(`None` for another domain); `within(key)` the slices inside the
+window of the task's own partition `key` (an hourly input of a daily
+task: `hours.within("2024-11-03")`).
+
+Build one by hand to call a task function directly:
+`Slices({"2024-01-01": 3})`.
+
+#### Slices.asset
+
+```python
+def asset(self)
+```
+
+The asset key, or `None` for slices built by hand.
+
+#### Slices.missing
+
+```python
+def missing(self) -> tuple
+```
+
+#### Slices.empty
+
+```python
+def empty(self) -> tuple
+```
+
+#### Slices.window
+
+```python
+def window(self, key)
+```
+
+#### Slices.within
+
+```python
+def within(self, key)
+```
+
+The slices whose window lies inside the window of the task's own
+output partition `key`, as `Slices`.
 
 ### Evaluation
 
@@ -1731,6 +1877,17 @@ tree it was decided on), as `rflow inspect --run-id RUN --attempts`
 reads them. A task that still waits has no decision yet; `stream`
 shows why it waits.
 
+### dimensions
+
+```python
+def dimensions(**dimensions) -> PortMapping
+```
+
+A mapping onto a `multi` upstream asset, per upstream dimension:
+`"all"` (every member: a broadcast), a mapping (`"identity"`,
+`window(...)`, `latest(n)` or a static relation) from the downstream
+dimension of the same name, or `(DOWNSTREAM_DIMENSION, mapping)`.
+
 ### dynamic
 
 ```python
@@ -1758,6 +1915,14 @@ civil hour and offset are constant. Keys are UTC instants
 skipped one none. `offset` (minutes, such as `"30m"`) starts each hour
 that far past the civil hour.
 
+### latest
+
+```python
+def latest(n: int) -> PortMapping
+```
+
+The last `n` upstream members at the run's pin.
+
 ### monthly
 
 ```python
@@ -1783,6 +1948,26 @@ Named dimensions, in declared order, each a domain of another kind:
 `multi(date=daily(), region=static(["us", "eu"]))`. A key joins the
 dimension keys with `|` (`2024-01-01|eu`). A static dimension
 without a name is named after its dimension.
+
+### partition_keys
+
+```python
+def partition_keys(asset) -> tuple
+```
+
+The partition keys of `asset` (an `asset(...)` declaration or its
+key) the current attempt produces, in partition order. Call it in the
+body of a task that records the partitioned asset.
+
+### partition_window
+
+```python
+def partition_window(asset, key)
+```
+
+The `(start, end)` of partition `key` of `asset` the current
+attempt produces, as UTC datetimes; `None` for a domain without
+windows (static, dynamic).
 
 ### pass_unit
 
@@ -1901,6 +2086,17 @@ def weekly(
 
 Week partitions of `timezone` starting on `week_start` (`"monday"`
 to `"sunday"`; there is no default); keys are each week's first date.
+
+### window
+
+```python
+def window(offset: int = 0, span: int = 1) -> PortMapping
+```
+
+Every upstream window that intersects the downstream window, shifted
+by `offset` downstream periods and widened to `span` of them:
+`window(offset=-1)` reads the previous period, `window(span=7)` the
+last seven.
 
 ## Other public definitions
 

@@ -42,8 +42,8 @@ pub use assets::{CheckSpec, ReportedCheck, TaskAssets};
 pub use automation::{AutomationPass, AutomationWork, Dispatched, Evaluated};
 pub use decide::{
     Admission, AssetInput, CAPABILITY_ARTIFACT_STORES, FAILURE_INPUT_MISSING,
-    FAILURE_INPUT_UNAVAILABLE, Input, InputReport, Refusal, Settlement, Verdict, Wait,
-    reachable_stores,
+    FAILURE_INPUT_UNAVAILABLE, Input, InputReport, OutputSlice, OutputSlices, Refusal, Settlement,
+    Verdict, Wait, reachable_stores,
 };
 pub use envelope::{
     BodyStarted, Deferral, Deferred, Envelope, Evaluation, EvaluationRequest, Output,
@@ -1126,7 +1126,9 @@ impl<S: Store> Engine<S> {
                     continue;
                 }
                 ClaimDecision::Refuse(_) => return Err(Rejection::Stale.into()),
-                ClaimDecision::Admit(admission, mut mutations) => {
+                ClaimDecision::Admit(mut admission, mut mutations) => {
+                    admission.output_slices =
+                        Self::output_slices(&mut tx, &ctx, self.limits.port_slices)?;
                     mutations.extend(seen.flatten());
                     tx.apply(mutations)?;
                     committed(tx)?;
@@ -1230,6 +1232,52 @@ impl<S: Store> Engine<S> {
             ctx.checkpoint = tx.load_checkpoint(&row.id.run, &row.id.task, None)?;
         }
         Ok(())
+    }
+
+    /// The requested slices of each partitioned output of an admitted
+    /// invocation, recomputed from its partition document and the run's
+    /// pins (as its completion recomputes them).
+    fn output_slices(
+        tx: &mut S::Tx<'_>,
+        ctx: &ClaimContext,
+        limit: usize,
+    ) -> Result<Vec<OutputSlices>> {
+        let Some(stored) = partition::completion::stored(tx, &ctx.run, &ctx.invocation, limit)?
+        else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for (asset, port) in &stored.slices.outputs {
+            let Some(domain) = &port.domain else {
+                continue;
+            };
+            let Some(slot) = stored.assets.outputs.get(asset) else {
+                continue;
+            };
+            let time = match stored.pins.domains.get(domain) {
+                Ok(flow_core::slices::Domain::Time(time)) => Some(time),
+                _ => None,
+            };
+            out.push(OutputSlices {
+                asset: asset.clone(),
+                slot: slot.clone(),
+                domain: domain.clone(),
+                reported: port.reported,
+                slices: port
+                    .required()
+                    .map(|key| OutputSlice {
+                        key: key.to_owned(),
+                        window: time.and_then(|time| time.window(key).ok()).map(|window| {
+                            flow_store_api::partitions::SliceWindow {
+                                start_s: window.start_s,
+                                end_s: window.end_s,
+                            }
+                        }),
+                    })
+                    .collect(),
+            });
+        }
+        Ok(out)
     }
 
     /// Fill what guard 9 reads: for an invocation with a gate or an order,

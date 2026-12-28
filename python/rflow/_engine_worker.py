@@ -45,6 +45,22 @@ It returns an ``AssetResult``, a dict whose keys are exactly the declared
 asset keys, or (one declared key) the asset's value itself; each value is
 encoded by the slot's codec. A succeeded reply carries the reported
 verdicts as ``"checks": {NAME: "pass" | "fail" | "error"}``.
+Partitions: a slot holding a partitioned asset is keyed, and
+``"slices": {slot: {"asset", "domain", "reported", "keys": [KEY, ...],
+"windows": [[START_S, END_S] | null, ...]}}`` names the partitions the
+attempt produces (``rflow.local.partition_keys``); ``"check_assets": {NAME:
+ASSET}`` names each check's asset. A partitioned asset's value is a dict of
+partition key to value, or (one partition) the value itself; ``EMPTY`` as
+a value (of the asset, or of one partition) reports the slice empty. The
+succeeded reply adds ``"slices": {slot: {"values": [KEY, ...], "empty":
+[KEY, ...]}}`` (the ``I``th value in file ``out-N-I``), ``"empty": [SLOT,
+...]`` for a plain slot reported empty, and a check over a partitioned
+asset as ``{KEY: VERDICT}``. ``"asset_inputs": {parameter: {"asset",
+"slices": [{"key", "state", "window", "file"?, "codec"?}]}}`` are the
+task's input ports (``ASSET.data()``): a partitioned asset's parameter
+receives ``Slices`` of its ``bound`` slices (decoded on access), with
+``missing`` and ``empty`` keys; an unpartitioned one (one slice of key
+``""``) its value, or ``None`` when it is empty or missing.
 An evaluator task (a sensor's body, ``"evaluator": "sensor"``) has no
 outputs: it is called with the cursor of the run context (``"cursor"``)
 when it takes an argument, and returns an ``Evaluation`` (or ``None``, an
@@ -78,8 +94,8 @@ import types
 from . import _structure, _values, local
 from ._local_worker import _HEX_DIGITS, _REPORTED_FAILURE, main
 from .local import (
-    AssetResult, Evaluation, RetryTask, RunContext, _Defer, _KEEP_CURSOR, _decode, _identifier,
-    _version_one,
+    EMPTY, AssetResult, Evaluation, RetryTask, RunContext, Slices, _Defer, _KEEP_CURSOR, _decode,
+    _identifier, _version_one,
 )
 
 # Hex in both directions stays far inside the 64 MiB frame. The engine
@@ -265,12 +281,63 @@ def _value_file(directory, entry, prefix):
 _VERDICTS = {True: "pass", False: "fail", "error": "error"}
 
 
-def _asset_values(value, assets, declared_checks):
-    """The slot values and reported verdicts of a ``record_assets`` body.
+def _failure(message):
+    _REPORTED_FAILURE[0] = ValueError(message)
+
+
+def _slice_values(asset, value, request):
+    """``({key: value}, [empty keys])`` of a partitioned asset's returned
+    value, or ``None`` (reported) when it does not cover the requested
+    partitions exactly."""
+    keys = request["keys"]
+    reported = request["reported"]
+    if value is EMPTY:
+        if reported:
+            _failure(f"asset {asset}: a reported asset returns a dict of the partitions it "
+                     "lands, not EMPTY")
+            return None
+        return {}, list(keys)
+    if type(value) is dict and value and all(type(key) is str for key in value) and (
+        reported or set(value) <= set(keys)
+    ):
+        given = value
+    elif not reported and len(keys) == 1:
+        given = {keys[0]: value}
+    else:
+        _failure(
+            f"asset {asset} is partitioned: return a dict of each requested partition "
+            f"({', '.join(keys[:8])}{', ...' if len(keys) > 8 else ''}) to its value or EMPTY"
+        )
+        return None
+    if not reported:
+        absent = [key for key in keys if key not in given]
+        if absent:
+            _failure(
+                f"asset {asset}: partitions {', '.join(absent[:8])} are not returned; return "
+                "each requested partition's value, or EMPTY for one with no data"
+            )
+            return None
+        order = keys
+    else:
+        order = sorted(given)
+    values = {key: given[key] for key in order if given[key] is not EMPTY}
+    empty = [key for key in order if given[key] is EMPTY]
+    return values, empty
+
+
+def _asset_values(value, assets, declared_checks, slices=None, check_assets=None):
+    """The slot values, partition values, empty reports and verdicts of a
+    ``record_assets`` body: ``(values, keyed, empty, verdicts)``, where
+    ``values`` maps a plain slot to its value, ``keyed`` a keyed slot to
+    ``({key: value}, [empty keys])`` and ``empty`` lists the plain slots
+    reported ``EMPTY``.
 
     ``None`` (with the reason reported) when the return does not name
-    exactly the declared keys or reports a check it does not declare.
+    exactly the declared keys, does not cover its partitions or reports a
+    check it does not declare.
     """
+    slices = slices or {}
+    check_assets = check_assets or {}
     keys = set(assets.values())
     if type(value) is AssetResult:
         outputs, verdicts = value.outputs, value.checks
@@ -286,17 +353,151 @@ def _asset_values(value, assets, declared_checks):
             "AssetResult, a dict with exactly those keys, or the value of its one key"
         )
         return None
+    def verdict(given):
+        return type(given) is bool or given == "error"
+
     if type(verdicts) is not dict or any(
         type(name) is not str or name not in declared_checks
-        or not (type(verdict) is bool or verdict == "error")
-        for name, verdict in verdicts.items()
+        or not (verdict(given) or (
+            type(given) is dict and all(type(k) is str and verdict(v) for k, v in given.items())
+        ))
+        for name, given in verdicts.items()
     ):
         _REPORTED_FAILURE[0] = ValueError(
-            "AssetResult checks map declared check names to True, False or \"error\""
+            "AssetResult checks map declared check names to True, False or \"error\" (or, for "
+            "a partitioned asset, a dict of partition key to one of them)"
         )
         return None
-    values = {slot: outputs[key] for slot, key in assets.items()}
-    return values, {name: _VERDICTS[verdicts[name]] for name in sorted(verdicts)}
+    values, keyed, empty = {}, {}, []
+    for slot, key in assets.items():
+        if slot in slices:
+            found = _slice_values(key, outputs[key], slices[slot])
+            if found is None:
+                return None
+            keyed[slot] = found
+        elif outputs[key] is EMPTY:
+            empty.append(slot)
+        else:
+            values[slot] = outputs[key]
+    by_asset = {key: slot for slot, key in assets.items()}
+    reported = {}
+    for name in sorted(verdicts):
+        given = verdicts[name]
+        slot = by_asset.get(check_assets.get(name))
+        if slot not in keyed:
+            if type(given) is dict:
+                _failure(f"check {name} is over an unpartitioned asset: True, False or \"error\"")
+                return None
+            if slot in empty:
+                _failure(f"check {name} is over an asset returned EMPTY, which has no value")
+                return None
+            reported[name] = _VERDICTS[given]
+            continue
+        materialized = keyed[slot][0]
+        if type(given) is not dict:
+            given = dict.fromkeys(materialized, given)
+        elif not set(given) <= set(materialized):
+            _failure(f"check {name} names partitions with no returned value")
+            return None
+        if given:
+            reported[name] = {key: _VERDICTS[given[key]] for key in sorted(given)}
+    return values, keyed, empty, reported
+
+
+_STATES = ("bound", "empty", "missing", "out_of_range")
+
+
+def _window(value):
+    if value is None:
+        return None
+    if (
+        type(value) is not list or len(value) != 2
+        or not all(type(item) is int for item in value) or value[0] >= value[1]
+    ):
+        raise ValueError("invalid engine worker slice window")
+    return value
+
+
+def _output_slices(value, assets):
+    """The requested partitions of each keyed slot."""
+    if value is None:
+        return {}
+    if type(value) is not dict or assets is None or not set(value) <= set(assets):
+        raise ValueError("invalid engine worker slices")
+    out = {}
+    for slot, request in value.items():
+        if (
+            type(request) is not dict
+            or request.keys() != {"asset", "domain", "reported", "keys", "windows"}
+            or request["asset"] != assets[slot] or type(request["reported"]) is not bool
+            or type(request["keys"]) is not list or type(request["windows"]) is not list
+            or len(request["keys"]) != len(request["windows"])
+            or not all(type(key) is str and key for key in request["keys"])
+            or len(set(request["keys"])) != len(request["keys"])
+        ):
+            raise ValueError("invalid engine worker slices")
+        request = dict(request, windows=[_window(item) for item in request["windows"]])
+        out[slot] = request
+    return out
+
+
+def _asset_ports(value, directory):
+    """The pinned slices of each asset input port."""
+    if value is None:
+        return {}
+    if type(value) is not dict or not all(map(_identifier, value)):
+        raise ValueError("invalid engine worker asset inputs")
+    out = {}
+    for parameter, port in value.items():
+        if (
+            type(port) is not dict or port.keys() != {"asset", "slices"}
+            or not _structure.valid_key(port["asset"]) or type(port["slices"]) is not list
+        ):
+            raise ValueError("invalid engine worker asset inputs")
+        slices = []
+        for entry in port["slices"]:
+            if (
+                type(entry) is not dict or not {"key", "state", "window"} <= entry.keys()
+                or not entry.keys() <= {"key", "state", "window", "file", "codec"}
+                or type(entry["key"]) is not str or entry["state"] not in _STATES
+                or (entry["state"] == "bound") != ("file" in entry)
+            ):
+                raise ValueError("invalid engine worker asset inputs")
+            slice_ = {"key": entry["key"], "state": entry["state"],
+                      "window": _window(entry["window"])}
+            if "file" in entry:
+                path, codec = _value_file(
+                    directory, {"file": entry["file"], "codec": entry.get("codec")}, "in",
+                )
+                slice_["path"], slice_["codec"] = path, codec
+            slices.append(slice_)
+        out[parameter] = {"asset": port["asset"], "slices": slices}
+    return out
+
+
+def _port_value(port, produced, trusted):
+    """What a parameter that reads an asset receives: an unpartitioned
+    asset's value (``None`` when empty or missing), else ``Slices``."""
+    slices = port["slices"]
+
+    def loader(entry):
+        def load():
+            with open(entry["path"], "rb") as source:
+                return _values.decode(source.read(), entry["codec"], trusted=trusted)
+        return load
+
+    if len(slices) == 1 and slices[0]["key"] == "":
+        entry = slices[0]
+        return loader(entry)() if entry["state"] == "bound" else None
+    bound = [entry for entry in slices if entry["state"] == "bound"]
+    return Slices._of(
+        port["asset"], [entry["key"] for entry in bound],
+        {entry["key"]: loader(entry) for entry in bound},
+        {entry["key"]: tuple(entry["window"]) for entry in slices if entry["window"] is not None},
+        [entry["key"] for entry in slices if entry["state"] == "missing"],
+        [entry["key"] for entry in slices if entry["state"] == "empty"],
+        produced,
+    )
 
 
 def _evaluate(function, context):
@@ -353,6 +554,7 @@ def _decode_request(raw):
     keys = {"version", "code", "task", "inputs", "outputs", "dir", "trusted", "retry"}
     optional = {
         "checkpoint", "checkpoint_hex", "bound", "function", "assets", "checks", "run", "evaluator",
+        "asset_inputs", "slices", "check_assets",
     }
     if not _version_one(message) or not keys <= message.keys() <= keys | optional:
         raise ValueError("invalid engine worker request")
@@ -406,11 +608,21 @@ def _decode_request(raw):
         or declared_checks != sorted(set(declared_checks))
     ):
         raise ValueError("invalid engine worker checks")
+    slices = _output_slices(message.get("slices"), assets)
+    check_assets = message.get("check_assets", {})
+    if type(check_assets) is not dict or not set(check_assets) <= set(declared_checks):
+        raise ValueError("invalid engine worker check assets")
+    ports = _asset_ports(message.get("asset_inputs"), directory)
+    if not ports.keys().isdisjoint(files):
+        raise ValueError("an asset input is also an input")
     whole = assets is None and outputs.keys() == {"return"}
     views = {}
     if "bound" in message:
         views = _bound(message["bound"])
-        if not views.keys().isdisjoint(files) or (resumable and "checkpoint" in views):
+        if (
+            not views.keys().isdisjoint(files) or not views.keys().isdisjoint(ports)
+            or (resumable and "checkpoint" in views)
+        ):
             raise ValueError("a bound parameter is also an input")
     if resumable and "checkpoint" in files:
         raise ValueError("checkpoint is not an input")
@@ -427,6 +639,10 @@ def _decode_request(raw):
             return {"version": 1, "status": "unavailable"}
         codecs = [codec for _, codec in outputs.values()]
         codecs += [entry[1] for entry in files.values() if entry is not None]
+        codecs += [
+            entry["codec"] for port in ports.values() for entry in port["slices"]
+            if "codec" in entry
+        ]
         if not trusted and any(codec["id"] in _values.TRUSTED_IDS for codec in codecs):
             _REPORTED_FAILURE[0] = _values.UntrustedCodec(
                 "TRUST_POLICY_FORBIDS_CODEC: a pickle or custom codec needs the trust policy"
@@ -450,6 +666,25 @@ def _decode_request(raw):
             _REPORTED_FAILURE[0] = exc
             return {"version": 1, "status": "input_codec"}
         inputs |= views
+        # The task's own partitions, then its asset inputs.
+        local._PARTITIONS = {
+            request["asset"]: (list(request["keys"]), list(request["windows"]))
+            for request in slices.values()
+        }
+        produced = {}
+        for request in slices.values():
+            for key, window in zip(request["keys"], request["windows"]):
+                if window is not None:
+                    produced[key] = tuple(window)
+        try:
+            for parameter, port in ports.items():
+                inputs[parameter] = _port_value(port, produced, trusted)
+        except _values.UntrustedCodec as exc:
+            _REPORTED_FAILURE[0] = exc
+            return {"version": 1, "status": "untrusted"}
+        except Exception as exc:
+            _REPORTED_FAILURE[0] = exc
+            return {"version": 1, "status": "input_codec"}
         if resumable:
             inputs["checkpoint"] = checkpoint
         # Module initialization and import errors are task failures.
@@ -479,12 +714,12 @@ def _decode_request(raw):
                 "version": 1, "status": "deferred", "delay_ms": value.delay_ms,
                 "checkpoint_hex": value.checkpoint.hex(),
             }
-        reported = {}
+        reported, keyed, empty = {}, {}, []
         if assets is not None:
-            values = _asset_values(value, assets, declared_checks)
+            values = _asset_values(value, assets, declared_checks, slices, check_assets)
             if values is None:
                 return {"version": 1, "status": "output_codec"}
-            values, reported = values
+            values, keyed, empty, reported = values
         elif whole:
             values = {"return": value}
         elif type(value) is dict and value.keys() == outputs.keys():
@@ -495,17 +730,32 @@ def _decode_request(raw):
                 "those keys"
             )
             return {"version": 1, "status": "output_codec"}
+        written = {}
         for slot, (path, codec) in sorted(outputs.items()):
-            try:
-                data = _values.encode(values[slot], codec, trusted=trusted)
-            except Exception as exc:
-                _REPORTED_FAILURE[0] = exc
-                return {"version": 1, "status": "output_codec"}
-            with open(path, "xb") as sink:
-                sink.write(data)
+            if slot in empty:
+                continue
+            if slot in keyed:
+                items = keyed[slot][0]
+                targets = [(f"{path}-{at}", item) for at, item in enumerate(items.values())]
+                written[slot] = {"values": list(items), "empty": keyed[slot][1]}
+            else:
+                targets = [(path, values[slot])]
+            for target, item in targets:
+                try:
+                    data = _values.encode(item, codec, trusted=trusted)
+                except Exception as exc:
+                    _REPORTED_FAILURE[0] = exc
+                    return {"version": 1, "status": "output_codec"}
+                with open(target, "xb") as sink:
+                    sink.write(data)
+        reply = {"version": 1, "status": "succeeded"}
         if reported:
-            return {"version": 1, "status": "succeeded", "checks": reported}
-        return {"version": 1, "status": "succeeded"}
+            reply["checks"] = reported
+        if written:
+            reply["slices"] = written
+        if empty:
+            reply["empty"] = sorted(empty)
+        return reply
 
     return run
 
