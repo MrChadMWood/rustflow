@@ -41,9 +41,10 @@ _USAGE = """usage:
                      (--backend NAME | --profile FILE | --target T)
   rflow deploy check (--backend NAME | --profile FILE | --target T)
   rflow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN [--param KEY=VALUE]...
-                     (--backend NAME | --profile FILE | --target T)
+                     [--partition [DOMAIN=]KEY]... [--partitions [DOMAIN=]FIRST..LAST|all]
+                     [--dry-run] (--backend NAME | --profile FILE | --target T)
   rflow deploy submit --flow NAME --run-id RUN [--param KEY=VALUE]...
-                     [--schedule S --tick INSTANT]
+                     [--schedule S --tick INSTANT] [partition options]
                      (--backend NAME | --profile FILE | --target T)
   rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
   rflow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
@@ -55,7 +56,8 @@ _USAGE = """usage:
               [--role R]... [--max-wall DURATION] [--max-items N]
               [--profile-name P] [--no-maintenance] [--once]
   rflow run --target T [FLOW] [--run-id RUN] [--param KEY=VALUE]...
-           [--schedule S --tick INSTANT] [--project DIR] [--apply]
+           [--partition [DOMAIN=]KEY]... [--partitions [DOMAIN=]FIRST..LAST|all]
+           [--dry-run] [--schedule S --tick INSTANT] [--project DIR] [--apply]
            [worker options]
   rflow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]
@@ -463,6 +465,21 @@ def _param_args(params):
     return [arg for param in params for arg in ("--param", param)]
 
 
+def _partition_args(options):
+    """The native ``--partition``, ``--partitions`` and ``--dry-run``
+    arguments of a run command: the partitions the run covers, as given
+    (``[DOMAIN=]KEY``, ``[DOMAIN=]FIRST..LAST`` or ``[DOMAIN=]all``)."""
+    args = [arg for key in options.partition for arg in ("--partition", key)]
+    args += [arg for span in options.partitions for arg in ("--partitions", span)]
+    return args + (["--dry-run"] if options.dry_run else [])
+
+
+def _add_partition_flags(parser):
+    parser.add_argument("--partition", action="append", default=[])
+    parser.add_argument("--partitions", action="append", default=[])
+    parser.add_argument("--dry-run", action="store_true")
+
+
 def _tick_args(schedule, tick):
     """The native ``--schedule NAME --tick INSTANT`` arguments: the run is
     the one schedule NAME would start at tick INSTANT, with its context."""
@@ -478,10 +495,11 @@ def _submit(argv):
     parser.add_argument("source", nargs="?")
     parser.add_argument("--yaml")
     parser.add_argument("--flow")
-    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--run-id")
     parser.add_argument("--param", action="append", default=[])
     parser.add_argument("--schedule")
     parser.add_argument("--tick")
+    _add_partition_flags(parser)
     backend = parser.add_mutually_exclusive_group(required=True)
     backend.add_argument("--backend")
     backend.add_argument("--profile")
@@ -493,7 +511,7 @@ def _submit(argv):
     ) or (options.project is not None and options.target is None) or (
         (options.schedule is None) != (options.tick is None)
         or (options.schedule is not None and options.flow is None)
-    ):
+    ) or (options.run_id is None and not options.dry_run):
         print(_USAGE, file=sys.stderr, end="")
         return 2
     try:
@@ -501,8 +519,10 @@ def _submit(argv):
     except _Usage as exc:
         print(f"flow: {exc}", file=sys.stderr)
         return 2
-    args = ["deploy", "submit", "--run", options.run_id, *params,
-            *_tick_args(options.schedule, options.tick)]
+    args = ["deploy", "submit", *params, *_tick_args(options.schedule, options.tick),
+            *_partition_args(options)]
+    if options.run_id is not None:
+        args += ["--run", options.run_id]
     if options.target is not None:
         # The target's deployment, through a profile that lives as long as
         # the submission.
@@ -808,6 +828,7 @@ def _run_target(argv):
     parser.add_argument("--tick")
     parser.add_argument("--project")
     parser.add_argument("--apply", action="store_true")
+    _add_partition_flags(parser)
     for flag in _WORKER_VALUES:
         parser.add_argument(flag)
     for flag in _WORKER_REPEATED:
@@ -815,8 +836,9 @@ def _run_target(argv):
     for flag in _WORKER_FLAGS:
         parser.add_argument(flag, action="store_true")
     options = parser.parse_args(argv)
-    if (options.run_id is not None or options.param) and options.flow is None:
-        parser.error("--run-id and --param require FLOW")
+    if (options.run_id is not None or options.param or options.partition or options.partitions
+            or options.dry_run) and options.flow is None:
+        parser.error("--run-id, --param, --partition, --partitions and --dry-run require FLOW")
     if (options.schedule is None) != (options.tick is None):
         parser.error("--schedule and --tick go together")
     if options.schedule is not None and options.flow is None:
@@ -886,13 +908,14 @@ def _run_target(argv):
             _check_applied(options.target, frame, backend, options.apply, run_args)
             if plan is not None:
                 args = ["deploy", "submit", *backend, "--as-flow", options.flow, *params,
-                        *_tick_args(options.schedule, options.tick)]
+                        *_tick_args(options.schedule, options.tick), *_partition_args(options)]
                 if options.run_id is not None:
                     args += ["--run", options.run_id]
                 code = _status(local._native((args, plan), capture=False).returncode)
                 # Exit 3 (RUN_LIMIT_REACHED): the flow is at its limit with
                 # on-limit skip; nothing was started, and no worker runs.
-                if code != 0:
+                # A dry run wrote nothing and runs nothing.
+                if code != 0 or options.dry_run:
                     return code
         except _NotApplied as exc:
             print(f"flow: PROJECT_NOT_APPLIED: {exc}", file=sys.stderr)

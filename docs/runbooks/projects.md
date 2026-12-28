@@ -380,14 +380,11 @@ create partition_domain customers
 create partition_domain regions
 ```
 
-A domain records its keys. Tasks and assets that declare a partition
-domain, and hourly, daily, weekly and monthly domains declared with them in
-code, are not in the SDK yet. Until then, run a flow once per key with
-[`rflow backfills create FLOW --keys FILE`](schedules.md#backfill-a-flow-on-a-deployment)
-(a body reads its key with `rflow.local.run_context().key`), or loop over
-the keys in one task. Each run of a flow runs every task; `rflow rerun
---parent` reuses an earlier run's accepted results for the tasks it does not
-select.
+A domain records its keys. Assets declare their domain in code
+(`asset("sales:daily", partitions=daily())`); the plan registers those
+domains, hourly, daily, weekly and monthly ones included, and each asset's
+binding to its domain, and `rflow run --target dev FLOW --partition KEY`
+runs those partitions. See [Partition assets](partitions.md).
 
 Add and retire a dynamic domain's keys with the operator commands; each
 command is one new revision, and repeating it writes nothing:

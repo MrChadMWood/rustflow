@@ -945,6 +945,19 @@ def build_parser():
                 help="start a new run even when an unfinished run of this plan exists "
                 "(without it, run continues that run and starts one only when there is none)",
             )
+            run.add_argument(
+                "--partition", metavar="[DOMAIN=]KEY", action="append",
+                help="run the partition KEY of the plan's partitioned assets (repeatable); "
+                "DOMAIN may be left out when the assets use one partition domain",
+            )
+            run.add_argument(
+                "--partitions", metavar="[DOMAIN=]FIRST..LAST|all", action="append",
+                help="run the partitions from FIRST to LAST (inclusive), or all of them",
+            )
+            run.add_argument(
+                "--dry-run", action="store_true",
+                help="show the partitions each task would run (its port slices) and write nothing",
+            )
         _add_artifact_root(command)
         command.add_argument(
             "--object-store", metavar="FILE",
@@ -2049,6 +2062,9 @@ def _main(argv, deployments):
                 assets=options.assets,
                 trust_codecs=options.trust_codecs,
                 new_run=getattr(options, "new_run", False),
+                partition=getattr(options, "partition", None) or (),
+                partitions=getattr(options, "partitions", None) or (),
+                dry_run=getattr(options, "dry_run", False),
             )
         elif options.command == "resume-linked":
             request = local._resume_linked_request(

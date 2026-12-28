@@ -28,7 +28,9 @@ from typing import Any, overload
 
 from ._dependency import attach as _attach_markers
 from . import _order
+from . import _partitions
 from . import _structure
+from ._partitions import Partitions, daily, dynamic, hourly, monthly, multi, static, weekly
 from ._structure import AssetView, UndeclaredRole, Uses, asset
 from ._dependency import P as _P, R as _R, TaskFunction
 from ._local_object import descriptor as _codec_descriptor
@@ -39,6 +41,7 @@ __all__ = [
     "AssetView",
     "AssetYamlError",
     "COMPLETED_EMPTY",
+    "Partitions",
     "Evaluation",
     "Hold",
     "LocalCommandError",
@@ -53,16 +56,21 @@ __all__ = [
     "asset",
     "cancel",
     "cancel_run",
+    "daily",
     "decisions",
     "defer",
+    "dynamic",
     "environment",
     "explain_run",
+    "hourly",
     "inspect",
     "inspect_run",
     "inspect_materialization",
     "limits",
     "list_tasks",
     "materialize",
+    "monthly",
+    "multi",
     "pass_unit",
     "plan",
     "preview_materialization",
@@ -76,6 +84,7 @@ __all__ = [
     "runs",
     "sensor",
     "set_stream_start",
+    "static",
     "stream",
     "streams",
     "submit",
@@ -92,6 +101,7 @@ __all__ = [
     "task",
     "UndeclaredRole",
     "Uses",
+    "weekly",
     "work_approved_runs",
 ]
 
@@ -1785,6 +1795,8 @@ _DECLARATION_IMPORTS = frozenset((
     "asset", "AssetView", "Uses", "run_context", "sensor", "RunRequest", "Evaluation",
     # AU-11.
     "recovery", "Recovery",
+    # R32-M4-01: partition domains.
+    "Partitions", "hourly", "daily", "weekly", "monthly", "static", "dynamic", "multi",
 ))
 
 
@@ -1976,20 +1988,25 @@ def _without_bind(tasks):
 def _structure_declarations(tree, assets_in):
     """Asset roles declared in the module and outside it, and ``Uses`` aliases.
 
-    Returns ``(names, roles, aliases, described, ordered)``: declaration name
-    -> key, key -> roles, alias name -> ``(uses, node)``, key -> its declared
-    descriptive fields (only keys that declare some), and key -> the
-    ``order`` fields an asset declares for its producers. A key declared
-    twice anywhere is ``DUPLICATE_ASSET_STRUCTURE``, naming both places, even
-    when the two declarations are equal.
+    Returns ``(names, roles, aliases, described, ordered, partitioned,
+    where)``: declaration name -> key, key -> roles, alias name -> ``(uses,
+    node)``, key -> its declared descriptive fields (only keys that declare
+    some), key -> the ``order`` fields an asset declares for its producers,
+    key -> its partitions declaration (``_partitions.normalize``), and key ->
+    where it is declared. A key declared twice anywhere is
+    ``DUPLICATE_ASSET_STRUCTURE``, naming both places, even when the two
+    declarations are equal.
     """
     names, roles, aliases, where, described, ordered = {}, {}, {}, {}, {}, {}
+    partitioned = {}
     for key, declared, place, metadata in assets_in:
         roles[key] = declared
         where[key] = place
         metadata = dict(metadata)
         if "order" in metadata:
             ordered[key] = metadata.pop("order")
+        if "partitions" in metadata:
+            partitioned[key] = metadata.pop("partitions")
         if metadata:
             described[key] = metadata
     for node in tree.body:
@@ -2011,13 +2028,15 @@ def _structure_declarations(tree, assets_in):
             where[key] = f"Python line {node.lineno}"
             if "order" in metadata:
                 ordered[key] = metadata.pop("order")
+            if "partitions" in metadata:
+                partitioned[key] = metadata.pop("partitions")
             if metadata:
                 described[key] = metadata
             continue
         alias = _structure.alias_declaration(node.value)
         if alias is not None:
             aliases[node.targets[0].id] = alias
-    return names, roles, aliases, described, ordered
+    return names, roles, aliases, described, ordered, partitioned, where
 
 
 def _structure_assignment(node, names, aliases):
@@ -2105,7 +2124,7 @@ def _open_statement(node, open_scope_out):
 def _plan(
     source, *, subset_parameter=None, allow_assets=True, allow_deferral=False,
     allow_semantic_yield=False, declared_tasks=None, budgets_out=None, eligibility_out=None,
-    assets_in=(), structure_out=None, bind_where=None, open_scope_out=None,
+    assets_in=(), structure_out=None, bind_where=None, open_scope_out=None, partitions_out=None,
 ):
     """Validate the entire module and DAG without running any source code.
 
@@ -2123,10 +2142,15 @@ def _plan(
     decorators) and its line is appended there: only the execution engine
     imports such a module. Tasks stay literal ``@task`` functions at module
     scope, and no other statement may rebind a task's name.
+
+    Partitions: the plan's ``partitions`` facet (``_partitions.facet``, the
+    domains and bindings of the partitioned assets the tasks record) is
+    added to ``partitions_out`` (a dict) when it is not empty.
     """
     tree, code = _parse_source(source)
     _check_entry_calls(tree)
-    asset_names, roles, aliases, described, ordered = _structure_declarations(tree, assets_in)
+    (asset_names, roles, aliases, described, ordered, partitioned,
+     declared_where) = _structure_declarations(tree, assets_in)
     task_limit = _plan_task_limit()
     generators = {
         body.co_name for body in code.co_consts
@@ -2454,6 +2478,9 @@ def _plan(
     if declared_tasks is not None and _without_bind(tasks) != _without_bind(declared_tasks):
         raise LocalCommandError("lowered Python does not match the local YAML authoring projection")
     _lower_order(tasks, task_nodes, ordered)
+    facet = _partitions.facet(tasks, partitioned, declared_where)
+    if partitions_out is not None:
+        partitions_out.update(facet)
     if structure_out is not None:
         for options in tasks.values():
             for binding in options.get("bind", {}).values():
@@ -2926,7 +2953,7 @@ def _yaml_assets(assets, label, invalid):
         if (
             type(entry) is not dict
             or not {"roles", "line", "column"} <= entry.keys()
-            <= {"roles", "line", "column", "order", *_structure.METADATA_KEYS}
+            <= {"roles", "line", "column", "order", *_structure.METADATA_KEYS, *_YAML_PARTITION_KEYS}
             or not all(
                 type(entry[part]) is str and re.fullmatch(r"[1-9][0-9]{0,4}", entry[part])
                 for part in ("line", "column")
@@ -2949,8 +2976,30 @@ def _yaml_assets(assets, label, invalid):
                 metadata["order"] = _order.fields(entry["order"])
             except ValueError as exc:
                 raise ValueError(f"{place}: asset {key}: {exc}") from None
+        try:
+            declared = {
+                field: entry.get(yaml_field) for yaml_field, field in _YAML_PARTITION_KEYS.items()
+            }
+            if declared["partitions"] is not None:
+                declared["partitions"] = _partitions.from_plain(declared["partitions"])
+            partitioned = _partitions.normalize(key, **declared)
+        except ValueError as exc:
+            code, _, message = str(exc).partition(": ")
+            if not message.startswith("asset "):
+                message = f"asset {key}: {message}"
+            raise ValueError(f"{place}: {code}: {message}") from None
+        if partitioned is not None:
+            metadata["partitions"] = partitioned
         found.append((key, roles, place, metadata))
     return found
+
+
+# The partition keys of a YAML asset entry, by the ``_partitions.normalize``
+# argument each gives.
+_YAML_PARTITION_KEYS = {
+    "partitions": "partitions", "start": "start", "end": "end", "exclude": "exclude",
+    "include-open": "include_open",
+}
 
 
 def _assets_file(path):
@@ -3259,11 +3308,11 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
             # A refusal on a generated line points at the function.
             original_lines.append(selected[callables[name]].lineno)
     lowered = "".join(generated)
-    structure = {}
+    structure, partitions = {}, {}
     try:
         _, tasks = _plan(
             lowered, allow_deferral=allow_deferral, declared_tasks=projected,
-            assets_in=assets_in, structure_out=structure,
+            assets_in=assets_in, structure_out=structure, partitions_out=partitions,
             bind_where={name: "YAML line {}, column {}".format(*locations[name]) for name in projected},
         )
     except ValueError as exc:
@@ -3271,6 +3320,8 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
     plan = {"version": 1, "source": lowered, "tasks": _task_entries(tasks)}
     if structure:
         plan["assets"] = dict(sorted(structure.items()))
+    if partitions:
+        plan["partitions"] = partitions
     return plan
 
 
@@ -3463,16 +3514,17 @@ def plan(source, *, yaml=None, assets=None):
     Use preview_materialization() to inspect a subsettable declaration.
     """
     if yaml is None:
-        structure = {}
+        structure, partitions = {}, {}
         _, tasks = _plan(
             _read_source(source), allow_deferral=True,
             assets_in=_structure_inputs(_assets_file(assets)), structure_out=structure,
-            open_scope_out=[],
+            open_scope_out=[], partitions_out=partitions,
         )
         entries = _task_entries(tasks)
     else:
         lowered = _yaml_execution_plan(source, yaml, allow_deferral=True, assets=assets)
         entries, structure = lowered["tasks"], lowered.get("assets", {})
+        partitions = lowered.get("partitions", {})
     _reject_subsettable(entries)
     result = {
         "version": 1,
@@ -3480,6 +3532,8 @@ def plan(source, *, yaml=None, assets=None):
     }
     if structure:
         result["assets"] = dict(sorted(structure.items()))
+    if partitions:
+        result["partitions"] = partitions
     return result
 
 
@@ -3589,18 +3643,20 @@ def _execution_plan(
         code = False
     budgets = []
     declared = {} if eligibility else None
-    structure = {}
+    structure, partitions = {}, {}
     opened = [] if code else None
     _, tasks = _plan(
         source, subset_parameter=subset_parameter, allow_assets=allow_assets,
         allow_deferral=allow_deferral, allow_semantic_yield=allow_semantic_yield,
         budgets_out=budgets, eligibility_out=declared,
         assets_in=_structure_inputs(_assets_file(assets)), structure_out=structure,
-        open_scope_out=opened,
+        open_scope_out=opened, partitions_out=partitions,
     )
     plan = {"version": 1, "source": source, "tasks": _task_entries(tasks)}
     if structure:
         plan["assets"] = dict(sorted(structure.items()))
+    if partitions:
+        plan["partitions"] = partitions
     if budgets:
         plan["budgets"] = budgets[0]
     if declared:
@@ -4568,6 +4624,9 @@ def _run_request(
     assets=None,
     trust_codecs=False,
     new_run=False,
+    partition=(),
+    partitions=(),
+    dry_run=False,
 ):
     if type(trust_codecs) is not bool:
         raise ValueError("trust_codecs must be True or False")
@@ -4599,6 +4658,14 @@ def _run_request(
         args.append("--trust-codecs")
     if new_run:
         args.append("--new-run")
+    # The partitions the run covers (R32-M4-01): the native engine run
+    # resolves them against the plan's partitioned assets.
+    for key in partition:
+        args.extend(("--partition", key))
+    for span in partitions:
+        args.extend(("--partitions", span))
+    if dry_run:
+        args.append("--dry-run")
     return request
 
 

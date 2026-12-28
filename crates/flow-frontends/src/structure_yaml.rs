@@ -11,6 +11,9 @@
 //!     description: One row per customer version.   # optional, descriptive only
 //!     owners: [team:crm, {name: user:jdoe, type: MAINTAINER}]
 //!     tags: [pii, {tier: gold}]
+//!   "sales:daily":
+//!     partitions: {daily: {timezone: America/New_York}}   # optional
+//!     start: 2024-01-01
 //! producers:
 //!   load:
 //!     callable: tasks.load
@@ -77,6 +80,11 @@ fn names<'a>(node: &'a Node, code: &'static str) -> Result<Vec<&'a str>, Error> 
 /// The descriptive keys of an asset entry, reported as written.
 const METADATA: [&str; 3] = ["description", "owners", "tags"];
 
+/// The partition keys of an asset entry (R32-M4-01), reported as written:
+/// `partitions` (a domain such as `daily` or `{static: [us, eu]}`) and the
+/// asset's extent in it.
+const PARTITIONS: [&str; 5] = ["partitions", "start", "end", "exclude", "include-open"];
+
 /// A node as plain JSON: texts, lists and mappings as read, other scalars
 /// as their JSON values, so the SDK can say which entry has the wrong shape.
 pub(crate) fn plain(node: &Node) -> Value {
@@ -131,7 +139,18 @@ pub(crate) fn assets(node: &Node) -> Result<Map<String, Value>, Error> {
         }
         let declaration = fields(
             &entry.node,
-            &["roles", "description", "owners", "tags", "order"],
+            &[
+                "roles",
+                "description",
+                "owners",
+                "tags",
+                "order",
+                "partitions",
+                "start",
+                "end",
+                "exclude",
+                "include-open",
+            ],
             &[],
         )?;
         let empty = BTreeMap::new();
@@ -162,9 +181,9 @@ pub(crate) fn assets(node: &Node) -> Result<Map<String, Value>, Error> {
             "line": entry.key_origin.line.to_string(),
             "column": entry.key_origin.column.to_string(),
         });
-        // `order` passes through as written, like the
-        // descriptive fields; the Python planner checks it.
-        for name in METADATA.iter().chain(&["order"]) {
+        // `order` and the partition declaration pass through as written,
+        // like the descriptive fields; the Python planner checks them.
+        for name in METADATA.iter().chain(&PARTITIONS).chain(&["order"]) {
             if let Some(value) = declaration.get(*name) {
                 reported[*name] = plain(&value.node);
             }

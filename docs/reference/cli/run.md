@@ -8,6 +8,8 @@ Run a local Python DAG, or continue its unfinished run.
 usage: rflow run [-h] [--yaml DAG.yaml] [--assets FILE] (--db PATH |
                  --postgres | --retained NAME) [--check]
                  [--expect-incarnation ID] [--target T] [--new-run]
+                 [--partition [DOMAIN=]KEY]
+                 [--partitions [DOMAIN=]FIRST..LAST|all] [--dry-run]
                  [--artifact-root PATH] [--object-store FILE] [--trust-codecs]
                  [--keyed-child FUNCTION] [--config FILE]
                  [--max-attempts MAX_ATTEMPTS] [--slots N] [--run-id RUN]
@@ -56,6 +58,15 @@ options:
   --new-run             start a new run even when an unfinished run of this
                         plan exists (without it, run continues that run and
                         starts one only when there is none)
+  --partition [DOMAIN=]KEY
+                        run the partition KEY of the plan's partitioned assets
+                        (repeatable); DOMAIN may be left out when the assets
+                        use one partition domain
+  --partitions [DOMAIN=]FIRST..LAST|all
+                        run the partitions from FIRST to LAST (inclusive), or
+                        all of them
+  --dry-run             show the partitions each task would run (its port
+                        slices) and write nothing
   --artifact-root PATH  existing private local artifact store for bytes or
                         declared task objects
   --object-store FILE   owner-private (0600) JSON configuration of an

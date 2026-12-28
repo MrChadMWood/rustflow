@@ -548,6 +548,12 @@ pub struct Plan {
     /// re-execute `source`; it is not part of their graph digest.
     #[serde(default, skip_serializing, deserialize_with = "present_code")]
     pub code: Option<CodeName>,
+    /// The partition facet the SDK lowered (`rflow._partitions.facet`): the
+    /// domains and bindings of the partitioned assets the plan records.
+    /// `engine::lower` copies it into `PlanSpec.partitions`; only the
+    /// execution engine runs a plan that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partitions: Option<flow_engine::partition::PlanPartitions>,
 }
 
 /// The SDK's code naming of a plan (`Plan::code`).

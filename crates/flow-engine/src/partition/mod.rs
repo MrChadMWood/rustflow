@@ -418,7 +418,7 @@ pub fn pin<T: Tx + ?Sized>(
                     None,
                     format!(
                         "time domain {name} is not registered: it needs its pinned calendar, \
-                         so declare it in the project's partitions: section and apply"
+                         so run it as a project flow (`rflow project apply` registers it)"
                     ),
                 )),
             },

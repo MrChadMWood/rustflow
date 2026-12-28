@@ -397,7 +397,9 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
                 .iter()
                 .filter_map(|task| Some((task.name.clone(), task.order.clone()?)))
                 .collect(),
-            partitions: Default::default(),
+            // The SDK's partition facet, as it lowered it: plan::validate
+            // and submission check it.
+            partitions: plan.partitions.clone().unwrap_or_default(),
         },
         request: RunRequest {
             run: run.map(str::to_owned),
@@ -1500,9 +1502,23 @@ pub(crate) enum Choice {
 
 /// The plain `run` decision: continue the one unfinished run of `revision`,
 /// start one when there is none, refuse when there are several.
+#[cfg(test)]
 pub(crate) fn choose_run<S: Store>(engine: &mut Engine<S>, revision: &str) -> Result<Choice> {
+    choose_run_of(engine, revision, None)
+}
+
+/// [`choose_run`] among the runs of `revision` whose run context is
+/// `context` when it is given: a run of other partitions is another run.
+pub(crate) fn choose_run_of<S: Store>(
+    engine: &mut Engine<S>,
+    revision: &str,
+    context: Option<&str>,
+) -> Result<Choice> {
     let rows = all_runs(engine)?;
     let (_, mut open) = revision_runs(engine, &rows, revision)?;
+    if let Some(context) = context {
+        open.retain(|row| row.context.as_deref() == Some(context));
+    }
     match open.len() {
         0 => Ok(Choice::Start(plain_run_key(&rows, revision))),
         1 => Ok(Choice::Continue(open.remove(0))),
@@ -1994,7 +2010,13 @@ fn execute(
     linked: Option<&dyn Executor>,
 ) -> Result<Outcome> {
     let args: Vec<OsString> = args.collect();
-    let explicit = requested(&args);
+    // `--partition`, `--partitions` and `--dry-run` (engine runs only).
+    let (selection, args) = if matches!(mode, JobMode::Execute) {
+        partitions::Selection::take(args)?
+    } else {
+        (partitions::Selection::default(), args)
+    };
+    let explicit = requested(&args) || !selection.is_empty() || selection.dry_run;
     // Flags only an old route reads (`--expect-incarnation ID`, a first run
     // pinned to a `provision-postgres` deployment) hand the plan back to the
     // old route unchanged, with or without legacy facets: the engine has no
@@ -2002,6 +2024,7 @@ fn execute(
     let old_route_only = args
         .iter()
         .any(|arg| OLD_ROUTE_FLAGS.contains(&arg.to_str().unwrap_or("")));
+
     let parsed = parse_options(
         args.iter()
             .scan(false, |skip, arg| {
@@ -2049,10 +2072,25 @@ fn execute(
         .read_to_end(&mut raw)
         .map_err(|_| Error::Contract)?;
     let mut facets = Vec::new();
+    let mut partitioned = false;
     let routed = Plan::read_ordinary_routed(&raw[..], postgres, |plan| {
         facets = legacy_facets(plan, postgres);
+        partitioned = plan.partitions.is_some();
         facets.is_empty()
     });
+    // Partitions run only on the execution engine: an old route would
+    // ignore the facet and run the tasks unpartitioned.
+    if partitioned && !facets.is_empty() {
+        return Err(Error::Engine(format!(
+            "ENGINE_ROUTE_UNAVAILABLE: a plan with partitioned assets cannot also use {}; \
+             remove that option, or move the partitioned assets to another flow",
+            facets
+                .iter()
+                .map(|facet| format!("{} (stage {})", facet.name, facet.stage))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
     let old_bounds = options.slots.is_none_or(|slots| (1..=2).contains(&slots))
         && options
             .stop_after_attempts
@@ -2099,6 +2137,16 @@ fn execute(
     if cfg!(not(test)) {
         super::child::verify_declarations(python, &plan)?;
     }
+    if selection.dry_run {
+        if options.new_run {
+            return Err(Error::Usage);
+        }
+        let lowered = lower(&plan, options.run.as_deref())?;
+        let request =
+            partitions::with_selection(lowered.request, plan.partitions.as_ref(), &selection)?;
+        let slices = dry_run(&target, &lowered.plan, &request)?;
+        return Ok(Outcome::Reply(partitions::dry_run_json(&slices), 0));
+    }
     let slots = options.slots.unwrap_or(1);
     if slots > 0 && linked.is_none() {
         return Err(Error::Engine(
@@ -2116,6 +2164,13 @@ fn execute(
                 return Err(Error::Usage);
             }
             let mut lowered = lower(&plan, options.run.as_deref())?;
+            lowered.request =
+                partitions::with_selection(lowered.request, plan.partitions.as_ref(), &selection)?;
+            let context = lowered
+                .request
+                .context
+                .clone()
+                .filter(|_| !selection.is_empty());
             // Refuse an invalid plan before a new deployment is created.
             let found = flow_engine::plan::validate(
                 &lowered.plan,
@@ -2131,7 +2186,7 @@ fn execute(
                 // revision, or admits the next one under a key every
                 // concurrent plain run of the same state also chooses.
                 let sealed = match (&options.run, options.new_run) {
-                    (None, false) => match choose_run(engine, &revision)? {
+                    (None, false) => match choose_run_of(engine, &revision, context.as_deref())? {
                         Choice::Continue(row) => {
                             lowered.request.run = Some(row.run.clone());
                             row.sealed.then_some(row.run)
@@ -2229,6 +2284,26 @@ fn execute(
     }
     .into();
     Ok(Outcome::Reply(report.json, code))
+}
+
+/// The port slices a run of `plan` with `request` would have, writing
+/// nothing. A deployment that does not exist yet has no registered
+/// domains: the slices are those a first direct run would pin.
+pub(crate) fn dry_run(
+    target: &Target,
+    plan: &PlanSpec,
+    request: &flow_engine::RunRequest,
+) -> Result<BTreeMap<String, flow_engine::partition::TaskSlices>> {
+    if let Target::Sqlite(path) = target
+        && !path.exists()
+    {
+        let store = flow_store_api::memory::MemoryStore::initialize(NAMESPACE);
+        let mut engine = Engine::open(store).map_err(engine_error)?;
+        return engine.plan_slices(plan, request).map_err(engine_error);
+    }
+    with_reader!(target, |engine| engine
+        .plan_slices(plan, request)
+        .map_err(engine_error)?)
 }
 
 fn run_json(row: &RunRow) -> Value {
@@ -2824,18 +2899,7 @@ fn explain<S: Store>(
             .collect::<Vec<_>>(),
         "guards": guards,
         "decisive": decisive,
-        "partitions": explanation.partitions.as_ref().map(|slices| json!({
-            "outputs": slices.outputs.values().map(port_slices).collect::<Vec<_>>(),
-            "inputs": slices
-                .inputs
-                .iter()
-                .map(|(parameter, port)| {
-                    let mut value = port_slices(port);
-                    value["parameter"] = json!(parameter);
-                    value
-                })
-                .collect::<Vec<_>>(),
-        })),
+        "partitions": explanation.partitions.as_ref().map(slices_json),
     });
     // Guard 9's evaluated gate tree, for a task that declares one.
     if let Some(gate) = explanation.gate {
@@ -2855,6 +2919,22 @@ fn explain<S: Store>(
 
 /// Most slices of one port `explain` lists; `count` and `states` cover all.
 const EXPLAIN_SLICES: usize = 16;
+
+/// A task's port slices, for `explain` and a `--dry-run`.
+pub(crate) fn slices_json(slices: &flow_engine::partition::TaskSlices) -> Value {
+    json!({
+        "outputs": slices.outputs.values().map(port_slices).collect::<Vec<_>>(),
+        "inputs": slices
+            .inputs
+            .iter()
+            .map(|(parameter, port)| {
+                let mut value = port_slices(port);
+                value["parameter"] = json!(parameter);
+                value
+            })
+            .collect::<Vec<_>>(),
+    })
+}
 
 /// One port's slices at the run's pins, for `explain`.
 fn port_slices(port: &flow_engine::partition::PortSlices) -> Value {
@@ -3014,6 +3094,8 @@ pub fn route_command(args: impl Iterator<Item = OsString>, stdin: impl Read) -> 
 
 #[path = "engine_artifact.rs"]
 pub(crate) mod artifact;
+#[path = "engine_partitions.rs"]
+pub(crate) mod partitions;
 #[path = "engine_recovery.rs"]
 mod recovery;
 #[path = "engine_rerun.rs"]
