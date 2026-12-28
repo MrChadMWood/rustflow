@@ -2659,8 +2659,11 @@ class Gate:
             self.hij_pool = hij_pool
             native = pool.submit(self.native_track)
             source = pool.submit(self.source_track)
-            built, _ = self.attempt("wheels/build", self.retain_wheel if self.retained else self.build_wheels,
-                                    interpreters)
+            # Only installed lanes and cross-built wheels consume a wheel, and the
+            # builder runs under a lane's interpreter: a source-only selection
+            # has neither, so it builds none.
+            built = bool(interpreters) and self.attempt(
+                "wheels/build", self.retain_wheel if self.retained else self.build_wheels, interpreters)[0]
             # The cross-built wheels follow the host build, beside the native
             # track and the lanes; nothing installs them on this host.
             cross = [pool.submit(self.attempt, f"wheels/{arch}", self.build_wheels, interpreters, arch)
