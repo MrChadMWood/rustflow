@@ -1070,7 +1070,12 @@ fn profile_named_run_commands_are_the_engines() {
         &["inspect-attempts", "--profile", "/nowhere/p.json"],
         &["cancel-run", "--backend", "team"],
         &["cancel", "extract", "--profile", "/nowhere/p.json"],
-        &["inspect-materialization", "sales:orders", "--backend", "team"],
+        &[
+            "inspect-materialization",
+            "sales:orders",
+            "--backend",
+            "team",
+        ],
     ] {
         let line: Vec<OsString> = line.iter().map(OsString::from).collect();
         assert!(owns(&line).unwrap(), "{line:?}");
