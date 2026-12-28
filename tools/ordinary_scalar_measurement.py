@@ -25,7 +25,6 @@ IMAGE = "postgres:16.4"
 IMAGE_ID = "sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412"
 PAIRS = 5
 BODY_MS = (5, 150)
-TIMEOUT = 30
 EXPECTED = {"source": False, "compute": 42, "sink": None}
 SDK_RESUME_ONE = """\
 import json
@@ -290,7 +289,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
 
     if exact_resume:
         raw, initial_ns = command(journey.flow, ("run", *args, "--max-attempts", "1"),
-                                  cwd, env, TIMEOUT, f"{backend} bounded run", code=1)
+                                  cwd, env, f"{backend} bounded run", code=1)
         stopped = json.loads(raw)
         selected, initial_objects = verify_frontier(stopped, cas, graph, expected, 1)
         require({p.name for p in trace_dir.iterdir()} == selected.keys(),
@@ -325,7 +324,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
         edited.unlink()
         sdk_args = ("-I", "-B", "-c", SDK_RESUME_ONE, dag, cas, db if backend == "sqlite" else "")
         raw, sdk_resume_ns = command(journey.flow.with_name("python"), sdk_args,
-                                     cwd, env, TIMEOUT, f"{backend} bounded SDK resume", code=1)
+                                     cwd, env, f"{backend} bounded SDK resume", code=1)
         second = json.loads(raw)
         selected, second_objects = verify_frontier(second, cas, graph, expected, 2)
         require({p.name for p in trace_dir.iterdir()} == selected.keys(),
@@ -346,7 +345,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
     if trace_task_bodies:
         before_run = monotonic_ns()
     verb = "resume" if exact_resume else "run"
-    raw, run_ns = command(journey.flow, (verb, *args), cwd, env, TIMEOUT, f"{backend} {verb}")
+    raw, run_ns = command(journey.flow, (verb, *args), cwd, env, f"{backend} {verb}")
     if trace_task_bodies:
         after_run = monotonic_ns()
     if measure_wal:
@@ -386,7 +385,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
         trace = {"task_body_trace": body_trace, **phase_breakdown(body_trace)}
     if measure_wal:
         before_resume_wal = postgres_wal_position(journey, db)
-    raw, resume_ns = command(journey.flow, ("resume", *args), cwd, env, TIMEOUT, f"{backend} resume")
+    raw, resume_ns = command(journey.flow, ("resume", *args), cwd, env, f"{backend} resume")
     if measure_wal:
         after_resume_wal = postgres_wal_position(journey, db)
     require(json.loads(raw) == report, "exact completed resume changed the report")
@@ -396,7 +395,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
         hidden_cas = cas.rename(cwd / "offline-cas")
     if measure_wal:
         before_inspect_wal = postgres_wal_position(journey, db)
-    raw, inspect_ns = command(journey.flow, ("inspect", *storage), cwd, env, TIMEOUT, f"{backend} inspect")
+    raw, inspect_ns = command(journey.flow, ("inspect", *storage), cwd, env, f"{backend} inspect")
     if measure_wal:
         after_inspect_wal = postgres_wal_position(journey, db)
     require(json.loads(raw) == report and retained(report, expected) == before_resume,
@@ -462,10 +461,10 @@ def startup(journey, version, pairs):
     for pair in range(pairs):
         raw, import_ns = command(
             python, ("-I", "-B", "-c", "from rflow.local import task; print('ready')"),
-            journey.root, journey.env, TIMEOUT, "Python SDK import",
+            journey.root, journey.env, "Python SDK import",
         )
         require(raw.strip() == b"ready", "Python import probe did not finish")
-        raw, version_ns = command(journey.flow, ("--version",), journey.root, journey.env, TIMEOUT, "CLI version")
+        raw, version_ns = command(journey.flow, ("--version",), journey.root, journey.env, "CLI version")
         require(raw.decode().strip() == f"RustFlow {version}", "unexpected CLI version")
         samples.append({"pair": pair + 1, "python_sdk_import_ns": import_ns, "cli_version_ns": version_ns})
     return samples

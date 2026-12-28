@@ -81,7 +81,7 @@ def produce(pg):
 
     def flow(db, *argv):
         return json.loads(pg.command(" ".join(map(str, argv[:2])), [pg.flow, *map(str, argv)], cwd=cwd,
-                                     env=pg.flow_env(db), timeout=120))
+                                     env=pg.flow_env(db)))
 
     for db in DATABASES:
         pg.sql("postgres", f"CREATE DATABASE {db}")
