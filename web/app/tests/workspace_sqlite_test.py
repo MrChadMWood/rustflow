@@ -2,12 +2,12 @@
 
 Usage: CATALOG_BROWSER_PYTHON -B web/app/tests/workspace_sqlite_test.py INSTALLED_FLOW [--evidence DIR]
 
-The installed wheel builds five dedicated native databases: a weekly two-day
+The installed wheel builds six dedicated native databases: a weekly two-day
 partitioned publication, its stopped (held) sibling and a dependent scalar
 materialization chain on their old routes, and a plain four-task DAG run
-and a `record_assets` run with three checks (`rflow run`) on the execution
-engine. `rflow catalog export-workspace` seals
-every retained run of all five, old-route and engine alike, into one
+and a `record_assets` run with three checks and a static-domain run
+selecting two partitions (`rflow run`) on the execution engine. `rflow catalog export-workspace` seals
+every retained run of all six, old-route and engine alike, into one
 generation of the versioned read model: content-addressed packs of paged
 collections, point-read resources, paged relations and derived indexes, with
 the web app as the export's index.html. Refusals keep the served head. With
@@ -16,7 +16,9 @@ plain static GET server opens the app, reads one old run from its index leaf
 and its pack, opens the engine run's timeline, attempts and DATA inputs,
 finds one stock run ID in two deployments and the engine run by its ID,
 inspects civil-day partitions, shows the engine asset's materialization
-and check verdicts (passed, failed, not run) and its observed schema, follows three lineage hops, opens a worker,
+and check verdicts (passed, failed, not run) and its observed schema, shows
+the partitioned run's pinned selection and its asset's domain with every
+declared key, follows three lineage hops, opens a worker,
 refuses a damaged pack, and runs the app's full real-export journey with axe
 in both themes.
 """
@@ -115,6 +117,20 @@ def summary(rows):
                        checks={"positive": True, "balanced": False})
 """.replace("FIXTURE", repr(str(ORDERS_V1)))
 DAYS = ("civil-day:1730592000", "civil-day:1730764800")
+# R32-M4-01 PT-10: a run of a static-domain asset selecting two of its
+# three keys. The selection and the domain are exported; until the body
+# runs per partition (PT-06b) its record is whole (`partition: null`), so
+# per-slice records are covered by the engine-level tests.
+REGIONAL = "dw:regional"
+REGIONS = """\
+from rflow.local import asset, static, task
+
+asset("dw:regional", partitions=static(["eu", "us", "fr"], name="regions"))
+
+@task(assets=["dw:regional"], record_assets=True)
+def regional():
+    return {"dw:regional": 1}
+"""
 
 
 def day_label(key):
@@ -143,7 +159,7 @@ def build_sources(flow, work):
     sources = {"week": week / "original.sqlite", "held": week / "partial.sqlite"}
     runs = {}
     for name, code, verb in (("chain", CHAIN, "materialize"), ("dag", ENGINE_DAG, "run"),
-                             ("assets", ASSETS, "run")):
+                             ("assets", ASSETS, "run"), ("regions", REGIONS, "run")):
         state = work / name
         state.mkdir(mode=0o700)
         source = state / "tasks.py"
@@ -153,11 +169,14 @@ def build_sources(flow, work):
         if verb == "materialize":
             (state / "cas").mkdir(mode=0o700)
             args += ["--artifact-root", state / "cas"]
+        if name == "regions":
+            args += ["--partition", "eu", "--partition", "us"]
         report = json.loads(call(*args).stdout)
         if verb == "run":
             assert report["route"] == "engine" and report["state"] == "succeeded", report
+            tasks = {"dag": DAG_TASKS, "assets": ("count", "summary"), "regions": ("regional",)}[name]
             assert {t: r["state"] for t, r in report["tasks"].items()} == dict.fromkeys(
-                DAG_TASKS if name == "dag" else ("count", "summary"), "succeeded"), report
+                tasks, "succeeded"), report
             runs[name] = report["run"]
         source.rename(state / "offline.py")
         sources[name] = db
@@ -213,9 +232,9 @@ def check_export(catalog, sources, runs, reply):
     assert sorted((r["deployment"]["id"], r["id"]) for r in exported) == sorted([
         (inc["week"], "local-preview-v1"), (inc["held"], "local-preview-v1"),
         (inc["dag"], runs["dag"]), (inc["chain"], "local-materialization-v1"),
-        (inc["assets"], runs["assets"])])
+        (inc["assets"], runs["assets"]), (inc["regions"], runs["regions"])])
     invocations = ex.invocations()
-    assert len(invocations) == 5 + 5 + 3 + 4 + 2
+    assert len(invocations) == 5 + 5 + 3 + 4 + 2 + 1
     attempts = ex.attempts()
     assert {a["status"] for a in attempts} <= {"succeeded", "failed", "unknown_effects", "blocked", "running"}
     workers = ex.collection("workers")
@@ -223,7 +242,17 @@ def check_export(catalog, sources, runs, reply):
     accepted = [a for a in attempts if a["accepted"]]
     assert accepted and all(a["worker"]["type"] == "worker" for a in accepted)
     assets = {a["id"]: a for a in ex.collection("assets")}
-    assert sorted(assets) == sorted([ASSET, "daily:total", "summary:total", "dw:orders", SUMMARY])
+    assert sorted(assets) == sorted([ASSET, "daily:total", "summary:total", "dw:orders", SUMMARY, REGIONAL])
+    # PT-10: the bound asset's domain at the revision read, its declared
+    # keys, and the run's pinned selection of two of them.
+    regional = ex.get("assets", {"type": "asset", "id": REGIONAL})
+    [dimension] = regional["partitioning"]["dimensions"]
+    assert (dimension["name"], dimension["kind"], dimension["values"], dimension["state"]) == (
+        "regions", "static", ["eu", "us", "fr"], "active"), dimension
+    assert dimension["revision"] >= 1, dimension
+    selection = ex.get("runs", {"type": "run", "id": runs["regions"], "deployment": inc["regions"]})["partitions"]
+    assert selection == [{"domain": "regions", "kind": "static", "revision": dimension["revision"],
+                          "selection": {"keys": ["eu", "us"]}, "count": 2}], selection
     # R32-G07: the declared description, owners and tags, marked declared;
     # an asset that declares none has none.
     orders = ex.get("assets", {"type": "asset", "id": "dw:orders"})
@@ -328,7 +357,7 @@ def check_export(catalog, sources, runs, reply):
     assert [(i["parameter"], i["task"]["id"]) for i in tasks[(inc["dag"], "report")]["inputs"]] == [
         ("rows", "enrich"), ("base", "extract")]
     assert engine["job"], engine
-    engines = (inc["dag"], inc["assets"])
+    engines = (inc["dag"], inc["assets"], inc["regions"])
     old = [t for (d, _), t in tasks.items() if d not in engines]
     assert old and all(t["code"] is None for t in old)
     assert all("outputs" not in i for i in invocations if i["deployment"]["id"] not in engines)
@@ -378,7 +407,7 @@ def publish(flow, work, catalog):
     assert replay[1]["data"]["cut"] == view[1]["data"]["cut"] | {"sources": [
         s | {"captured_at": r["captured_at"]} for s, r in zip(view[1]["data"]["cut"]["sources"], replay[1]["data"]["cut"]["sources"])]}
     # Stop RustFlow's evidence: every database, source and artifact store offline.
-    for name in ("week", "chain", "dag", "assets"):
+    for name in ("week", "chain", "dag", "assets", "regions"):
         (work / name).rename(work / f"{name}-offline")
     return (*replay, runs)
 
@@ -478,6 +507,22 @@ def journey(catalog, root, inc, hops, runs, evidence):
             browser_test.wait_ready(page, "total")
             for key in DAYS:
                 expect(page.locator(f".pgrid button[aria-label^='{day_label(key)}']")).to_have_count(1)
+
+            # PT-10: the run's pinned selection, and the asset's domain
+            # with every declared key (no slice record yet: missing).
+            visit(s, f"#/runs/{runs['regions']}?d={inc['regions']}")
+            browser_test.wait_ready(page, runs["regions"])
+            selected = page.get_by_test_id("run-partitions")
+            for text in ("regions", "static", "eu, us"):
+                expect(selected).to_contain_text(text)
+            s.shot("engine-run-partitions")
+            visit(s, "#/assets/dw%3Aregional/partitions")
+            browser_test.wait_ready(page)
+            expect(page.get_by_test_id("partition-domain")).to_contain_text("regions")
+            expect(page.get_by_test_id("partition-domain")).to_contain_text("revision")
+            for key in ("eu", "us", "fr"):
+                expect(page.locator(f".pgrid button[aria-label^='{key}:']")).to_have_count(1)
+            s.shot("engine-asset-partitions")
 
             # R32-G07: the declared description, owners and tags.
             visit(s, "#/assets/dw%3Aorders")
@@ -595,11 +640,12 @@ def main():
         work = Path(scratch) / "work"
         work.mkdir()
         browse(flow, work, evidence)
-    print("PASS installed SQLite: one rustflow.read/2 workspace export from three old-route databases and two "
+    print("PASS installed SQLite: one rustflow.read/2 workspace export from three old-route databases and three "
           "execution-engine databases; refusals preserve the head; with sources offline, the GET-only web app "
           "read one old run from its index leaf and pack, showed the engine run's timeline, attempts and DATA "
           "inputs, found one stock run ID in two deployments and the engine run by its ID, showed two civil-day "
-          "partitions, showed an engine asset's materialization and check verdicts, followed three lineage hops, refused a damaged pack and passed the real-export journey "
+          "partitions, showed an engine asset's materialization and check verdicts, a partitioned run's selection and "
+          "its asset's static domain, followed three lineage hops, refused a damaged pack and passed the real-export journey "
           "with axe.")
 
 

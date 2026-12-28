@@ -432,7 +432,8 @@ Then, from store format 214, `history` archives every finished run (sealed,
 every invocation terminal) whose accepted outcomes are all in acknowledged
 outcome batches: the `history.export` maintenance job runs the same export
 (project-configuration PC-07). Runs are reserved under a `history_run_batch`
-(at most 256 runs and, past the first run, 4,096 invocations) and written as
+(at most 256 runs and, past the first run, 4,096 rows: invocations, pinned
+input slices and per-slice records) and written as
 one file per batch:
 
 ```text
@@ -450,7 +451,16 @@ ARCHIVE/runs-<hex>.json   rustflow.history-runs/1, <hex> the batch digest
      "label":"2026-01-02T00:00:00Z"}],
    "gate_decisions":[{"task":"extract","epoch":1,"kind":"admitted",
      "gates":{"previous":"daily","is":"succeeded","otherwise":"wait","reason":"satisfied","...":"..."},
-     "cut_ms":0,"decided_at_ms":0}]}],
+     "cut_ms":0,"decided_at_ms":0}],
+   "partitions":[{"domain":"regions","revision":1,"selection":{"keys":["eu","us"]},"count":2}],
+   "asset_inputs":[{"task":"load","parameter":"rows","partition":"eu","asset":"dw:regional",
+     "state":"bound","commit":"...","slot":"return@eu","source_run":"...","epoch":1,
+     "materialization":"..."}],
+   "records":[{"task":"extract","asset":"dw:regional","partition":"eu","coverage":"value",
+     "commit":"...","slot":"return@eu","order_key":0,"accepted_at_ms":0,"materialization":"...",
+     "checks":[{"name":"balanced","severity":"warn","verdict":"pass"}]}]}],
+ "partition_domains":[{"domain":"regions","kind":"static","revision":1,"definition_revision":1,
+   "digest":"sha256:...","definition":{"...":"..."},"members":["eu","us","fr"]}],
  "schema":"rustflow.history-runs/1"}
 ```
 
@@ -463,7 +473,19 @@ display label; empty for a run without an ordered task) and `gate_decisions`
 guard 9's retained decisions (`admitted`, `skipped` or `failed`, with the
 stored gate tree and its evidence), so a removed run still shows why each
 gated task ran or did not. A unit's facts are not run data: they belong to
-the stream and are in the static catalog. The file is
+the stream and are in the static catalog. A partitioned run (store format
+217) adds `partitions`, each domain its plan used pinned at submission
+(revision, canonical selection, key count), `asset_inputs`, each input slice
+an admission pinned (`bound`, `empty`, `missing` or `out_of_range`, with the
+record it read), and `records`, each materialization its acceptances wrote
+(per slice: `value` or `empty` coverage, commit, slot, order key and every
+declared check's verdict). These are in the run's digest only when present,
+so an unpartitioned run's digest is unchanged and its entry has none of them.
+`partition_domains` holds each domain revision a run in the batch pinned:
+the definition at that revision and a static or dynamic domain's members
+then (null for a time or multi domain), so a removed run's keys stay
+meaningful after the domain changes. A batch without partitioned runs has
+no `partition_domains`. The file is
 rendered from the runs' rows, written to a synced temporary file and linked
 into place without replacing a file; a file already there must hold the
 same bytes (else `HISTORY_BATCH_DIVERGED`). The store then records the
@@ -566,6 +588,8 @@ or `observed` (the deployment recorded it).
 | `nominalTime` | the DAG run of a run an automation started (START and terminal event) | `NominalTimeRunFacet` 1-0-1 | `nominalStartTime`: the tick's `scheduled_at` or the interval start; `nominalEndTime`: the interval end when the context has one | standard (observed) |
 | `rflow_trigger` | the DAG run of a run an automation started (START and terminal event) | `urn:rustflow:openlineage:facet:rflow_trigger:1-0-0` (`RflowTriggerRunFacet-1-0-0.json`) | `level: observed`, `automation`, `kind` (`schedule`, `sensor`, `condition`, `backfill`, `recovery`), and when the context has them `key`, `upstreamRun` (a run condition's upstream run), `schedule` (the schedule a backfill member follows) and `evaluation` | `observed` |
 | `rflow_gate` | every attempt run of an ordered or gated invocation | `urn:rustflow:openlineage:facet:rflow_gate:1-0-0` (`RflowGateRunFacet-1-0-0.json`) | `level: observed`; `units` (each stream unit the invocation occupies: `stream`, `position`, `label`) when it is ordered, and `decision` (`kind: admitted`, the evaluated `gates` tree as stored and `cutTime`, the instant its evidence was read) when guard 9 retained the admission of that attempt's dispatch | `observed` |
+| `rflow_partitions` | the DAG run of a partitioned run (START and terminal event) | `urn:rustflow:openlineage:facet:rflow_partitions:1-0-0` (`RflowPartitionsRunFacet-1-0-0.json`) | `level: pinned`; `selections`, each domain the plan uses as pinned at submission: `domain`, `kind`, `revision`, `selection` (`{"keys": [..]}`, `{"range": [F, L]}`, or null when unselected) and `count` | `pinned` |
+| `rflow_slices` | a partitioned asset: the task's `COMPLETE` output (level `accepted`), its input (level `pinned`), and the declared task job's input and output (level `declared`) | `urn:rustflow:openlineage:facet:rflow_slices:1-0-0` (`RflowSlicesDatasetFacet-1-0-0.json`) | `asset`, `domain`; accepted: `count` and `slices` (`partition`, `state` `value` or `empty`, `materialization`, `slot` and `version` for a value, each declared check's verdict); pinned: `slices` (`parameter`, `partition`, `state` `bound`, `empty`, `missing` or `out_of_range`, `materialization`, `commit`, `sourceRun`); declared: `ports` (`parameter` and `mapping` or `inferred`, `missing` for an input; `mapping` and `reported` for an output). Above 64 slices, `slices` is replaced by `first`, `last` and the `digest` of the full list, so an event stays bounded; the full list is in the catalog and history | `accepted`, `pinned`, `declared` |
 | `rflow_attempt` | every attempt run | `urn:rustflow:openlineage:facet:rflow_attempt:1-0-0` (`RflowAttemptRunFacet-1-0-0.json`) | `attempt` ID, `epoch`, `state`; `inputs: {level: supplied}` when the event lists inputs; `outputs: {level: accepted, commit}` on the accepted attempt's `COMPLETE` | `observed`, with `supplied` inputs and `accepted` outputs |
 
 An event carries names, digests, numbers and times only: no host or worker

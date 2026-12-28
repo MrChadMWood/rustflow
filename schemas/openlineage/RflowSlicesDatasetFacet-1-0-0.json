@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:openlineage:facet:rflow_slices:1-0-0",
+  "$defs": {
+    "RflowSlicesDatasetFacet": {
+      "description": "The slices of a partitioned RustFlow asset a dataset stands for: what a plan declares of an asset input port or output (declared), the input slices an invocation pinned at its first admission (pinned: the delivered inputs, never what the body read), or the records an accepted success wrote (accepted: a value or accepted empty evidence per slice, with its check verdicts). At most 64 slices are listed; above that the facet gives the count, the first and last key and a digest of the full list.",
+      "allOf": [
+        {
+          "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetFacet"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "description": "declared (the plan), pinned (the admission transaction) or accepted (the acceptance transaction).",
+              "type": "string",
+              "enum": ["declared", "pinned", "accepted"]
+            },
+            "asset": {"description": "The asset key, the same as the dataset name.", "type": "string"},
+            "domain": {"description": "The partition domain the asset is bound to; absent when the asset is not bound.", "type": "string"},
+            "ports": {
+              "description": "declared: the task's input ports over the asset, by parameter, or its one output port.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "parameter": {"description": "The input parameter; absent for an output.", "type": "string"},
+                  "mapping": {"description": "identity, window, static, all, latest, multi or whole as declared; inferred when the plan declares none.", "type": "string"},
+                  "missing": {"description": "An input's policy for a required slice with no record: fail, wait or allow.", "type": "string"},
+                  "reported": {"description": "An output whose slices the body reports.", "type": "boolean"}
+                },
+                "required": ["mapping"]
+              }
+            },
+            "count": {"description": "pinned and accepted: the number of slices.", "type": "integer", "minimum": 0},
+            "slices": {
+              "description": "pinned and accepted, at most 64: one per slice, by key (and parameter).",
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "partition": {"description": "The partition key; absent for the whole asset.", "type": "string"},
+                  "parameter": {"description": "pinned: the input parameter.", "type": "string"},
+                  "state": {"description": "pinned: bound, empty, missing or out_of_range. accepted: value or empty.", "type": "string"},
+                  "materialization": {"description": "The record's published identity (materialization:sha256:...), as the read model names it.", "type": "string"},
+                  "commit": {"description": "The commit that wrote the record.", "type": "string"},
+                  "sourceRun": {"description": "pinned: the run that wrote the record.", "type": "string"},
+                  "slot": {"description": "accepted: the slot holding a value.", "type": "string"},
+                  "version": {"description": "accepted: the value's keyed version ID.", "type": "string"},
+                  "checks": {
+                    "description": "accepted: every declared check's verdict over the slice.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {"type": "string"},
+                        "severity": {"type": "string"},
+                        "verdict": {"type": "string"}
+                      },
+                      "required": ["name", "severity", "verdict"]
+                    }
+                  }
+                },
+                "required": ["state"]
+              }
+            },
+            "first": {"description": "Above 64 slices: the first key.", "type": "string"},
+            "last": {"description": "Above 64 slices: the last key.", "type": "string"},
+            "digest": {"description": "Above 64 slices: sha256 of the full slice list as compact JSON.", "type": "string"}
+          },
+          "required": ["level", "asset"]
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "rflow_slices": {
+      "$ref": "#/$defs/RflowSlicesDatasetFacet"
+    }
+  }
+}

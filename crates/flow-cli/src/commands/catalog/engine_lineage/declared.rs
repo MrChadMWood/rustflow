@@ -156,6 +156,48 @@ pub(super) fn events(
                     }
                 }
             }
+            // Asset input ports (R32-M4-01): each asset read once, with
+            // its domain and every port's mapping and missing policy.
+            let ports = plan.partitions.ports.get(task);
+            let mut port_assets: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+            for port in ports.into_iter().flat_map(|p| &p.inputs) {
+                port_assets.entry(&port.asset).or_default().push(json!({
+                    "parameter":port.parameter,
+                    "mapping":port.mapping.as_ref().map_or("inferred", |m| m.kind()),
+                    "missing":port.missing}));
+            }
+            for (asset, declared) in port_assets {
+                let dataset = json!({"namespace":ns.assets(),"name":asset});
+                push_once(&mut dag_inputs, &dataset);
+                let facet = declared_slices(plan, asset, declared);
+                match inputs.iter_mut().find(|d| {
+                    (&d["namespace"], &d["name"]) == (&dataset["namespace"], &dataset["name"])
+                }) {
+                    Some(existing) => existing["facets"]["rflow_slices"] = facet,
+                    None => inputs.push(json!({"namespace":ns.assets(),"name":asset,
+                        "facets":{"rflow_slices":facet}})),
+                }
+            }
+            // A partitioned output names its domain and its port.
+            for (dataset, _) in &mut outputs {
+                let Some(asset) = dataset["name"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                if dataset["namespace"] != ns.assets().as_str()
+                    || !plan.partitions.assets.contains_key(&asset)
+                {
+                    continue;
+                }
+                let port = ports.and_then(|p| p.outputs.get(&asset));
+                let mut declared = json!({"mapping":port
+                    .and_then(|p| p.mapping.as_ref())
+                    .map_or("inferred", |m| m.kind())});
+                if port.is_some_and(|p| p.reported) {
+                    declared["reported"] = json!(true);
+                }
+                dataset["facets"] =
+                    json!({"rflow_slices":declared_slices(plan, &asset, vec![declared])});
+            }
             let mut read_only = Vec::new();
             for binding in structure.of(task) {
                 let asset = json!({"namespace":ns.assets(),"name":binding.asset});
@@ -191,8 +233,8 @@ pub(super) fn events(
                 .into_iter()
                 .map(|(mut dataset, influences)| {
                     if !influences.is_empty() {
-                        dataset["facets"] = json!({"columnLineage":standard(COLUMN_LINEAGE,
-                            json!({"fields":{},"dataset":influences}))});
+                        dataset["facets"]["columnLineage"] =
+                            standard(COLUMN_LINEAGE, json!({"fields":{},"dataset":influences}));
                     }
                     dataset
                 })
@@ -333,6 +375,16 @@ pub(crate) fn asset_event(
     )
 }
 
+/// The declared `rflow_slices` facet of `asset` in `plan`: its domain and
+/// the `ports` that read or write it.
+fn declared_slices(plan: &flow_engine::PlanSpec, asset: &str, ports: Vec<Value>) -> Value {
+    let mut body = json!({"level":"declared","asset":asset,"ports":ports});
+    if let Some(bound) = plan.partitions.assets.get(asset) {
+        body["domain"] = json!(bound.domain);
+    }
+    standard(super::slices::RFLOW_SLICES, body)
+}
+
 /// The standard `documentation` job facet of a docstring.
 fn documentation(text: &str) -> Value {
     standard(
@@ -341,8 +393,11 @@ fn documentation(text: &str) -> Value {
     )
 }
 
+/// Add `dataset` unless one of the same namespace and name is there.
 fn push_once(datasets: &mut Vec<Value>, dataset: &Value) {
-    if !datasets.contains(dataset) {
+    let same =
+        |d: &Value| (&d["namespace"], &d["name"]) == (&dataset["namespace"], &dataset["name"]);
+    if !datasets.iter().any(same) {
         datasets.push(dataset.clone());
     }
 }

@@ -41,6 +41,10 @@ where
             "ordered_runs_read_and_archive_with_their_stream_units_marks_and_decisions",
             ordered_reads,
         ),
+        (
+            "partitioned_runs_read_and_archive_their_selections_input_pins_and_slice_records",
+            partitioned_reads,
+        ),
     ]
 }
 
@@ -1067,4 +1071,173 @@ where
     let mut bare = skipped.clone();
     bare.gate_decisions.clear();
     assert_ne!(bare.digest(), skipped.digest());
+}
+
+/// R32-M4-01 PT-10 at the reader: a keyed producer run (`eu` a value with a
+/// passing check, `us` accepted empty, the whole totals) and a consumer
+/// run pinning both slices. A deployment snapshot reads every selection,
+/// pin, domain and binding; a run scope its own selection and pins and
+/// the domains and bindings they name; each finished run's manifest
+/// carries its selection, pins and per-slice records with their verdicts,
+/// and the batch file's domains the membership each selection pinned.
+fn partitioned_reads<B: Backend>(h: &mut Harness<B>)
+where
+    B::Store: Sessions,
+{
+    use super::{admission, partition_completion as completion};
+    use flow_store_api::history;
+    use flow_store_api::partitions::{AssetInputState, Coverage, DomainKind};
+    use flow_store_api::{CheckSeverity, CheckVerdict};
+    const ORDERS: &str = "sales:orders";
+    let mut e = h.engine();
+    let worker = e.register_worker("reader-worker", "reader-host").unwrap();
+    let producer = e
+        .submit(&completion::plan(false), &completion::eu_and_us("slices"))
+        .unwrap();
+    let a = admit(&mut e, &worker, &id(&producer, "loads"));
+    e.complete(&completion::loads_envelope(&a, "slices-loads"))
+        .unwrap();
+    // The consumer names the producer's domain definition.
+    let mut reading = admission::consumer(crate::partition::Missing::Fail);
+    reading.partitions.domains = completion::plan(false).partitions.domains;
+    let consumer = e
+        .submit(&reading, &admission::selecting("reads", &["eu", "us"]))
+        .unwrap();
+    let a = admit(&mut e, &worker, &id(&consumer, "report"));
+    e.complete(&succeed(&a, "reads-report")).unwrap();
+
+    let mut store = h.connect();
+    let all = snapshot(&mut store, Scope::Deployment);
+    let selections: Vec<(&str, &str, i64)> = all
+        .run_partitions
+        .iter()
+        .map(|p| (p.run.as_str(), p.domain.as_str(), p.count))
+        .collect();
+    assert_eq!(
+        selections,
+        [("reads", "regions", 2), ("slices", "regions", 2)]
+    );
+    let pins: Vec<(&str, AssetInputState, Option<&str>)> = all
+        .asset_inputs_of("reads", "report")
+        .iter()
+        .map(|i| (i.partition_key.as_str(), i.state, i.commit.as_deref()))
+        .collect();
+    assert_eq!(
+        pins,
+        [
+            ("eu", AssetInputState::Bound, Some("slices-loads")),
+            ("us", AssetInputState::Empty, Some("slices-loads")),
+        ]
+    );
+    assert!(all.asset_inputs_of("slices", "loads").is_empty());
+    assert_eq!(
+        all.partition_domain("regions").map(|d| d.kind),
+        Some(DomainKind::Static)
+    );
+    assert_eq!(
+        all.asset_partition(ORDERS).map(|b| b.domain.as_str()),
+        Some("regions")
+    );
+    assert!(all.asset_partition("sales:totals").is_none());
+    let mut slices: Vec<(Option<&str>, Coverage)> = all
+        .materializations
+        .iter()
+        .filter(|m| m.asset == ORDERS)
+        .map(|m| (m.partition.as_deref(), m.coverage))
+        .collect();
+    slices.sort();
+    assert_eq!(
+        slices,
+        [(Some("eu"), Coverage::Value), (Some("us"), Coverage::Empty)]
+    );
+
+    // A run scope: its own selection and pins, and what they name.
+    let reads = snapshot(&mut store, Scope::Run("reads"));
+    assert_eq!(reads.run_partitions.len(), 1);
+    assert_eq!(reads.run_partitions_of("reads").len(), 1);
+    assert!(reads.run_partitions_of("slices").is_empty());
+    assert_eq!(reads.asset_inputs_of("reads", "report").len(), 2);
+    assert_eq!(reads.partition_domains.len(), 1);
+    assert_eq!(reads.asset_partitions.len(), 1);
+    let plain = e
+        .submit(&plan_of(vec![task("plain")]), &request("unkeyed"))
+        .unwrap();
+    let unkeyed = snapshot(&mut store, Scope::Run(&plain.run));
+    assert!(unkeyed.run_partitions.is_empty() && unkeyed.asset_inputs.is_empty());
+    assert!(unkeyed.partition_domains.is_empty() && unkeyed.asset_partitions.is_empty());
+
+    // Finished manifests carry the selection, the pins and the records,
+    // once their outcomes are exported.
+    let batch = read::session(&mut store, Intent::Write, |s| read::reserve_history(s, 10))
+        .unwrap()
+        .unwrap();
+    let mut published = batch.clone();
+    published.manifest = Some(pin_of(&batch, 'p'));
+    read::session(&mut store, Intent::Write, |s| {
+        read::acknowledge_history(s, &published)
+    })
+    .unwrap();
+    let manifest = |store: &mut B::Store, run: &str| {
+        read::session(store, Intent::Read, |s| history::run_manifest(s, run))
+            .unwrap()
+            .unwrap()
+    };
+    let produced = manifest(&mut store, "slices");
+    assert_eq!(produced.partitions, all.run_partitions_of("slices"));
+    assert!(produced.asset_inputs.is_empty());
+    type Verdicts<'a> = Vec<(&'a str, CheckSeverity, CheckVerdict)>;
+    let records: Vec<(&str, Option<&str>, Coverage, &str, Verdicts)> = produced
+        .records
+        .iter()
+        .map(|r| {
+            (
+                r.asset.as_str(),
+                r.partition.as_deref(),
+                r.coverage,
+                r.slot.as_str(),
+                r.checks
+                    .iter()
+                    .map(|(c, s, v)| (c.as_str(), *s, *v))
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        records,
+        [
+            (
+                ORDERS,
+                Some("eu"),
+                Coverage::Value,
+                "asset.0@eu",
+                vec![("positive", CheckSeverity::Error, CheckVerdict::Pass)]
+            ),
+            (ORDERS, Some("us"), Coverage::Empty, "", vec![]),
+            (
+                "sales:totals",
+                None,
+                Coverage::Value,
+                "asset.1",
+                vec![("balanced", CheckSeverity::Warn, CheckVerdict::NotRun)]
+            ),
+        ]
+    );
+    let consumed = manifest(&mut store, "reads");
+    assert_eq!(
+        consumed.asset_inputs,
+        all.asset_inputs_of("reads", "report")
+    );
+    assert!(consumed.records.is_empty());
+    let domains = read::session(&mut store, Intent::Read, |s| {
+        history::batch_domains(s, &[produced.clone(), consumed.clone()])
+    })
+    .unwrap();
+    assert_eq!(domains.len(), 1);
+    assert_eq!(
+        (domains[0].domain.as_str(), domains[0].kind),
+        ("regions", DomainKind::Static)
+    );
+    let mut keys = domains[0].members.clone().unwrap();
+    keys.sort();
+    assert_eq!(keys, ["eu", "fr", "us"]);
 }

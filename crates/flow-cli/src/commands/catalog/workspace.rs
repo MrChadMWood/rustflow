@@ -609,6 +609,8 @@ fn resolve_ready(s: &CatalogWorkspaceSource, status: &mut [&'static str]) -> Res
 struct Asset {
     key: Option<String>,
     calendars: BTreeSet<String>,
+    /// Engine partition domains its keyed records are bound to.
+    domains: BTreeSet<String>,
     unpartitioned: bool,
     /// (source, output index), materialized and completed-empty.
     outputs: Vec<(usize, usize)>,
@@ -1102,8 +1104,26 @@ fn project_into(
                 (Some(_), Some(calendar)) => {
                     asset.calendars.insert(calendar.clone());
                 }
+                // An engine record of a slice: the asset's bound domain.
+                (Some(_), None) => {
+                    let domain = p
+                        .asset
+                        .as_ref()
+                        .and_then(|key| s.facts.asset_domains.get(key))
+                        .ok_or(UNAVAILABLE)?;
+                    asset.domains.insert(domain.clone());
+                }
                 (None, None) => asset.unpartitioned = true,
                 _ => return Err(UNAVAILABLE),
+            }
+            // A bound asset is partitioned by its domain, even while its
+            // records are whole (a body that does not name its slices).
+            if let Some(domain) = p
+                .asset
+                .as_ref()
+                .and_then(|key| s.facts.asset_domains.get(key))
+            {
+                asset.domains.insert(domain.clone());
             }
             asset.outputs.push((si, k));
         }
@@ -1380,12 +1400,29 @@ fn project_into(
     let mut summaries = Vec::new();
     for (id, asset) in &assets {
         // One partitioning per asset key across every source, or refuse.
-        let partitioning = match (&asset.key, asset.calendars.len(), asset.unpartitioned) {
+        let partitioning = match (
+            &asset.key,
+            asset.calendars.len(),
+            asset.domains.len(),
+            asset.unpartitioned,
+        ) {
             (None, ..) => Value::Null,
             // Known only from declared roles: nothing says how it is partitioned.
             _ if asset.outputs.is_empty() => Value::Null,
-            (Some(_), 0, _) => json!({"dimensions":[]}),
-            (Some(_), 1, false) => json!({"dimensions":[{"name":"civil_day","kind":"civil_day",
+            (Some(_), 0, 0, _) => json!({"dimensions":[]}),
+            // The bound domain, at the revision the (first holding) source
+            // was read at.
+            (Some(_), 0, 1, _) => {
+                let name = asset.domains.first().ok_or(UNAVAILABLE)?;
+                let domain = srcs
+                    .iter()
+                    .find_map(|src| src.s.facts.domain(name))
+                    .ok_or(UNAVAILABLE)?;
+                json!({"dimensions":[{"name":domain.name,"kind":domain.kind,
+                    "calendar_contract":null,"timezone":domain.timezone,"values":domain.keys,
+                    "revision":domain.revision,"state":domain.state}]})
+            }
+            (Some(_), 1, 0, false) => json!({"dimensions":[{"name":"civil_day","kind":"civil_day",
                 "calendar_contract":asset.calendars.first()}]}),
             _ => return Err(UNAVAILABLE),
         };
@@ -1969,10 +2006,35 @@ fn invocation_json(src: &Src<'_>, n: usize, links: Option<&Value>) -> Result<Val
     if let Some(gate) = s.facts.gate(&inv.id.run, &inv.id.task) {
         gate_json(&mut data, src.inc, &s.facts, gate)?;
     }
+    let pins = s.facts.slice_pins_of(&inv.id.run, &inv.id.task);
+    if !pins.is_empty() {
+        data["asset_inputs"] =
+            Value::Array(pins.iter().map(|pin| slice_pin_json(src, pin)).collect());
+    }
     if let Some(links) = links {
         data["links"] = links.clone();
     }
     Ok(data)
+}
+
+/// One pinned input slice: the record it names (a materialization for a
+/// value, coverage for an empty slice), and the run that wrote it.
+fn slice_pin_json(src: &Src<'_>, pin: &flow_store::native_task::CatalogWorkspaceSlicePin) -> Value {
+    let record = pin.commit.as_deref().and_then(|commit| {
+        let kind = match pin.state.as_str() {
+            "bound" => "materialization",
+            "empty" => "coverage",
+            _ => return None,
+        };
+        Some(
+            json!({"type":kind,"id":flow_engine::assets::materialization_id(
+            &src.s.deployment.namespace, commit, &pin.asset, pin.key.as_deref())}),
+        )
+    });
+    json!({"parameter":pin.parameter,"asset":asset_ref(&pin.asset),"partition_key":pin.key,
+        "state":pin.state,"record":record,
+        "source_run":pin.source_run.as_deref().map(|r| run_ref(src.inc, r)),
+        "epoch":pin.epoch})
 }
 
 fn stream_ref(incarnation: &str, stream: &str) -> Value {
@@ -2252,6 +2314,21 @@ fn run_json(src: &Src<'_>, ri: usize, links: Option<&Value>) -> Result<Value, Er
             "retried":members.clone().filter(|i| src.attempts[*i].len() > 1).count(),
             "workers":workers.len()},
         "by_status":by_status});
+    let selections = s.facts.selections_of(run.name);
+    if !selections.is_empty() {
+        data["partitions"] = Value::Array(
+            selections
+                .iter()
+                .map(|p| {
+                    let selection: Value =
+                        serde_json::from_str(&p.selection).map_err(|_| UNAVAILABLE)?;
+                    let domain = s.facts.domain(&p.domain);
+                    Ok(json!({"domain":p.domain,"kind":domain.map(|d| &d.kind),
+                        "revision":p.revision,"selection":selection,"count":p.count}))
+                })
+                .collect::<Result<_, Error>>()?,
+        );
+    }
     if let Some(links) = links {
         data["links"] = links.clone();
     }

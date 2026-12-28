@@ -71,7 +71,7 @@ export interface Resource { type: string; id?: string; links?: Record<string, Cu
 export interface Deployment extends Resource { type: "deployment"; id: string; namespace: string; backend?: string; active?: boolean | null }
 
 export interface Partitioning {
-  dimensions: { name: string; kind?: string; calendar_contract?: string | null; timezone?: string | null; values?: string[] | null }[];
+  dimensions: { name: string; kind?: string; calendar_contract?: string | null; timezone?: string | null; values?: string[] | null; revision?: number; state?: string }[];
 }
 
 export interface Asset extends Resource {
@@ -167,6 +167,21 @@ export interface Invocation extends Resource {
   predecessors?: InvocationRef[] | null;
   /** Since 2.3: the accepted commit's values; absent when not recorded. */
   outputs?: ValueMeta[];
+  /** Since 2.3, engine source: the asset input slices pinned at the first admission. */
+  asset_inputs?: SlicePin[];
+}
+
+/** One pinned asset input slice: what was delivered, never what the body read. */
+export interface SlicePin {
+  parameter: string; asset: Ref; partition_key: string | null;
+  state: "bound" | "empty" | "missing" | "out_of_range" | string;
+  record: Ref | null; source_run: Ref | null; epoch: number;
+}
+
+/** A run's pinned selection in one partition domain. */
+export interface RunSelection {
+  domain: string; kind?: string | null; revision: number;
+  selection: { keys?: string[]; range?: [string, string] } | "all" | null; count: number;
 }
 
 export interface Run extends Resource {
@@ -181,6 +196,8 @@ export interface Run extends Resource {
   created_at?: Instant | null; started_at?: Instant | null; finished_at?: Instant | null; duration_ms?: number | null;
   counts?: Record<string, number> | null;
   plan_budgets?: { revision: string; task_ms: number; exchange_ms: number; staging_ms: number } | null;
+  /** Since 2.3, engine source: the pinned selection per partition domain. */
+  partitions?: RunSelection[];
 }
 
 export interface PlacementCandidate { worker: Ref; eligible: boolean; reason: string; summary?: string | null }

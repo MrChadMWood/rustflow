@@ -139,6 +139,20 @@ evaluated gate tree as stored, `cut_at` and `decided_at`). Root coverage
 `not_recorded` when none is. Stream names may hold `/`, so streams have no
 `id_index` entry; the `streams` collection lists them in name order.
 
+Partitions (store format 217, engine source): an asset bound to a domain has
+one `partitioning` dimension named by the domain with its `kind` (`static`,
+`dynamic`, `time` or `multi`), the `revision` read and its `state` (`active`
+or `retired`), and for a static domain its declared keys as `values`; each
+materialization of a slice is a `partition` row (`materialized`, or
+`completed_empty` for accepted empty coverage). A partitioned run adds
+`partitions`, each domain its plan uses as pinned at submission (`domain`,
+`kind`, `revision`, the parsed `selection` or null, `count`), and an
+invocation whose admission pinned input slices adds `asset_inputs`
+(`parameter`, asset ref, `partition_key`, `state` `bound`, `empty`, `missing`
+or `out_of_range`, the `record` it read, `source_run` and `epoch`). The
+browser's run page shows both, and the asset's partitions view lists every
+declared key of a static domain, a key without a record as missing.
+
 | Collection | Resource and relations |
 | --- | --- |
 | `deployments` | `deployment`; relation `runs` (refs) |
@@ -460,7 +474,7 @@ declaration, `check` is the check's contract ID and `severity` is `null`.
 ## Versioning
 
 `schema` carries the major version and `format.version` on the root the minor
-(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`, and the declared asset `description`, `owners`, `tags` and `declared`). The declared asset fields are optional additions made to 2.3 before the initial release, so they share its minor version. Engine asset materializations and check results (store format 212) fill the existing `materialization` and `check_result` relations with no new field, so they are additive to 2.3 too, as are observed schemas (store format 215: invocation output `schema`, materialization `metadata.rows`, the asset relation `schema_history` and the coverage code `observed_only`). Engine automations and run triggers (store format 216, AU-08: the automation fields and kinds listed above, evaluation `requested`, `explanation` and `run`, run trigger `key`, `scheduled_at`, `upstream` and `evaluation`) are optional additions to 2.3 as well. So are ordered streams and gate decisions (store format 217: the `streams` collection with its `stream` and `stream_unit` resources, invocation `order` and `gate_decisions`, and the coverage domain `streams`). The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
+(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`, and the declared asset `description`, `owners`, `tags` and `declared`). The declared asset fields are optional additions made to 2.3 before the initial release, so they share its minor version. Engine asset materializations and check results (store format 212) fill the existing `materialization` and `check_result` relations with no new field, so they are additive to 2.3 too, as are observed schemas (store format 215: invocation output `schema`, materialization `metadata.rows`, the asset relation `schema_history` and the coverage code `observed_only`). Engine automations and run triggers (store format 216, AU-08: the automation fields and kinds listed above, evaluation `requested`, `explanation` and `run`, run trigger `key`, `scheduled_at`, `upstream` and `evaluation`) are optional additions to 2.3 as well. So are ordered streams and gate decisions (store format 217: the `streams` collection with its `stream` and `stream_unit` resources, invocation `order` and `gate_decisions`, and the coverage domain `streams`), and partitions (store format 217: dimension `revision` and `state` and the kinds `dynamic`, `time` and `multi`, run `partitions` and invocation `asset_inputs`). The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
 relations and derived bodies. Readers ignore unknown fields. Removing or
 renaming a field, or changing an ID scheme, unit, enum meaning, the meaning
 of null or the file layout, is a new major version. Readers refuse an

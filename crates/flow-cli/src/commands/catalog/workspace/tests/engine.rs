@@ -13,6 +13,7 @@ use flow_store_api::{EdgeKind, Intent, TriggerRule};
 mod assets;
 mod declared;
 mod observed;
+mod partitions;
 
 fn spec(name: &str, rule: TriggerRule, after: Vec<EdgeSpec>) -> TaskSpec {
     TaskSpec {

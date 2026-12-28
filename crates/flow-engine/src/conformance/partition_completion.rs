@@ -71,7 +71,7 @@ fn regions() -> DomainSpec {
 /// `loads` materializes `sales:orders` per region (keyed slot `asset.0`,
 /// required unless `optional`) and the whole `sales:totals` (slot
 /// `asset.1`), with checks `positive` (orders) and `balanced` (totals).
-fn plan(optional: bool) -> PlanSpec {
+pub(super) fn plan(optional: bool) -> PlanSpec {
     let mut loads = task("loads");
     loads.outputs = vec![slot("asset.0", !optional), slot("asset.1", true)];
     let mut plan = plan_of(vec![loads]);
@@ -112,7 +112,7 @@ fn plan(optional: bool) -> PlanSpec {
     plan
 }
 
-fn eu_and_us(run: &str) -> RunRequest {
+pub(super) fn eu_and_us(run: &str) -> RunRequest {
     selecting(run, json!({ REGIONS: {"keys": ["eu", "us"]} }))
 }
 
@@ -129,7 +129,7 @@ fn verdict_of(name: &str, partition: Option<&str>, verdict: CheckVerdict) -> Rep
 }
 
 /// `eu` a value, `us` empty, totals a value; `positive` passes on `eu`.
-fn loads_envelope(admission: &Admission, commit: &str) -> Envelope {
+pub(super) fn loads_envelope(admission: &Admission, commit: &str) -> Envelope {
     let mut envelope = succeed(admission, commit);
     envelope.outputs = vec![value("asset.0@eu", b"[1,2]"), value("asset.1", b"3")];
     envelope.empty = vec!["asset.0@us".into()];

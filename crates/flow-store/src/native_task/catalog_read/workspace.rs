@@ -384,6 +384,20 @@ pub struct CatalogWorkspaceFacts {
     /// invocation, by (run, task).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gates: Vec<CatalogWorkspaceGate>,
+    /// Partition domains the source's assets bind and its runs pin, by
+    /// name. Absent from the evidence cut when empty, like the three below.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<CatalogWorkspaceDomain>,
+    /// Asset key to the domain it is bound to.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub asset_domains: BTreeMap<String, String>,
+    /// Each run's pinned selection per domain, by (run, domain).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub selections: Vec<CatalogWorkspaceSelection>,
+    /// Each invocation's pinned asset input slices, by (run, task,
+    /// parameter, key).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slice_pins: Vec<CatalogWorkspaceSlicePin>,
 }
 
 impl CatalogWorkspaceFacts {
@@ -395,6 +409,35 @@ impl CatalogWorkspaceFacts {
             && self.run_started.is_empty()
             && self.streams.is_empty()
             && self.gates.is_empty()
+            && self.domains.is_empty()
+            && self.asset_domains.is_empty()
+            && self.selections.is_empty()
+            && self.slice_pins.is_empty()
+    }
+
+    /// One partition domain.
+    pub fn domain(&self, name: &str) -> Option<&CatalogWorkspaceDomain> {
+        self.domains
+            .binary_search_by(|d| d.name.as_str().cmp(name))
+            .ok()
+            .map(|at| &self.domains[at])
+    }
+
+    /// One run's pinned selections, by domain.
+    pub fn selections_of(&self, run: &str) -> &[CatalogWorkspaceSelection] {
+        let start = self.selections.partition_point(|p| p.run.as_str() < run);
+        let end = self.selections.partition_point(|p| p.run.as_str() <= run);
+        &self.selections[start..end]
+    }
+
+    /// One invocation's pinned asset input slices.
+    pub fn slice_pins_of(&self, run: &str, task: &str) -> &[CatalogWorkspaceSlicePin] {
+        let key = |p: &CatalogWorkspaceSlicePin| (p.run.as_str(), p.task.as_str()) < (run, task);
+        let start = self.slice_pins.partition_point(key);
+        let end = self
+            .slice_pins
+            .partition_point(|p| (p.run.as_str(), p.task.as_str()) <= (run, task));
+        &self.slice_pins[start..end]
     }
 
     /// The units and decisions of one invocation.
@@ -526,6 +569,54 @@ pub struct CatalogWorkspaceMark {
     pub actor: String,
     pub explanation: String,
     pub at_ms: i64,
+}
+
+/// One partition domain as the source holds it now.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceDomain {
+    pub name: String,
+    /// `static`, `dynamic`, `time` or `multi`.
+    pub kind: String,
+    /// `active` or `retired`.
+    pub state: String,
+    /// The domain revision the source was read at.
+    pub revision: i64,
+    /// A static domain's declared keys, in order; `None` otherwise.
+    pub keys: Option<Vec<String>>,
+    /// A time domain's timezone; `None` otherwise.
+    pub timezone: Option<String>,
+}
+
+/// A run's selection in one domain, pinned at submission.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceSelection {
+    pub run: String,
+    pub domain: String,
+    /// The domain revision the selection was read at.
+    pub revision: i64,
+    /// Canonical JSON as stored: `{"keys": [...]}`, `{"range": [FIRST,
+    /// LAST]}`, `"all"` or `null`.
+    pub selection: String,
+    pub count: i64,
+}
+
+/// One input slice of an invocation, pinned at its first admission.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceSlicePin {
+    pub run: String,
+    pub task: String,
+    pub parameter: String,
+    /// `None` for the whole asset.
+    pub key: Option<String>,
+    pub asset: String,
+    /// `bound`, `empty`, `missing` or `out_of_range`.
+    pub state: String,
+    /// The record's commit, for `bound` and `empty`.
+    pub commit: Option<String>,
+    /// The run that produced the record.
+    pub source_run: Option<String>,
+    /// The invocation's epoch at the admission that pinned it.
+    pub epoch: i64,
 }
 
 /// The order and gate record of one invocation.

@@ -7,7 +7,7 @@ import * as data from "../model/data.ts";
 import { bytes, clock, count, dateTime, duration, humanize, ms, shortId } from "../model/format.ts";
 import { PLACEMENT_REASON, status } from "../model/status.ts";
 import { ReceiptLineage } from "./ReceiptLineage.tsx";
-import type { Attempt, Invocation, InvocationRef, Materialization, ObservedSchema, Run, Worker } from "../source/types.ts";
+import type { Attempt, Invocation, InvocationRef, Materialization, ObservedSchema, Run, RunSelection, SlicePin, Worker } from "../source/types.ts";
 
 const MAX = 5000;
 
@@ -87,6 +87,7 @@ function RunBody({ d, params }: { d: Loaded; params: URLSearchParams }) {
         <Stat label="Failed · retried" value={<>{failed ? <span class="fail-ink">{failed}</span> : 0}<small>{retried} retried</small></>} />
         <Stat label="Queue wait · workers" value={timed ? duration(queue) : <NR />} small={atts.some(a => a.worker) ? `${workersUsed} worker${workersUsed === 1 ? "" : "s"}` : undefined} foot="Total ready → claimed" />
       </div>
+      {run.partitions?.length ? <Selections rows={run.partitions} /> : null}
       {run.plan_budgets && <p class="muted">Plan budgets (revision <span class="mono" title={run.plan_budgets.revision}>{shortId(run.plan_budgets.revision, 12)}</span>): task {duration(run.plan_budgets.task_ms)} · exchange {duration(run.plan_budgets.exchange_ms)} · staging {duration(run.plan_budgets.staging_ms)}</p>}
       <div class="grid g-main section">
         <Card title="Timeline" aside={<div class="seg" role="group" aria-label="Group rows by">
@@ -108,7 +109,39 @@ function RunBody({ d, params }: { d: Loaded; params: URLSearchParams }) {
 function Receipt({ a, params }: { a: Attempt; params: URLSearchParams }) {
   const app = useApp();
   const inv = useAsync(() => app.src.get<Invocation>(a.invocation), [a.id]);
-  return <Show a={inv} what="Reading the receipt">{i => i ? <ReceiptLineage inv={i} params={params} /> : <p><NR kind="not exported" /></p>}</Show>;
+  return <Show a={inv} what="Reading the receipt">{i => i ? <>{i.asset_inputs?.length ? <InputSlices pins={i.asset_inputs} /> : null}<ReceiptLineage inv={i} params={params} /></> : <p><NR kind="not exported" /></p>}</Show>;
+}
+
+const selectionText = (s: RunSelection["selection"]) =>
+  s == null ? "not selected" : s === "all" ? "all keys" : s.range ? `${s.range[0]} → ${s.range[1]}` : (s.keys ?? []).join(", ");
+
+/** The partitions the run pinned at submission, per domain, at the domain revision it read. */
+function Selections({ rows }: { rows: RunSelection[] }) {
+  return (
+    <div class="section">
+      <Card title="Partitions selected at submission" id="run-partitions" flush>
+        <table data-testid="run-partitions"><caption class="sr-only">Partitions selected at submission</caption>
+          <thead><tr><th scope="col">Domain</th><th scope="col">Kind</th><th scope="col">Revision</th><th scope="col">Selection</th><th scope="col" class="num">Keys</th></tr></thead>
+          <tbody>{rows.map(r => <tr key={r.domain}><td class="mono">{r.domain}</td><td>{r.kind ? humanize(r.kind) : <NR />}</td><td class="num">{r.revision}</td><td class="mono">{selectionText(r.selection)}</td><td class="num">{count(r.count)}</td></tr>)}</tbody>
+        </table>
+      </Card>
+    </div>
+  );
+}
+
+/** The input slices the invocation was delivered: pinned at its first admission, they never move. */
+function InputSlices({ pins }: { pins: SlicePin[] }) {
+  return (
+    <div class="pmatrix-wrap">
+      <h4>Input partitions</h4>
+      <table data-testid="input-slices"><caption class="sr-only">Input partitions pinned at admission</caption>
+        <thead><tr><th scope="col">Input</th><th scope="col">Partition</th><th scope="col">Pinned</th><th scope="col">From run</th></tr></thead>
+        <tbody>{pins.map(p => <tr key={`${p.parameter}\u0000${p.partition_key ?? ""}`}><td><span class="mono">{p.parameter}</span><br /><RefLink r={p.asset} /></td><td><Partition k={p.partition_key} /></td>
+          <td><St code={p.state === "bound" ? "materialized" : p.state === "empty" ? "completed_empty" : "missing"} />{p.state === "out_of_range" ? <span class="faint"> out of range</span> : null}</td>
+          <td>{p.source_run ? <RefLink r={p.source_run} /> : <span class="faint">no record</span>}</td></tr>)}</tbody>
+      </table>
+    </div>
+  );
 }
 
 const workerName = (ws: Map<string, Worker>, a: Attempt) => a.worker ? ws.get(a.worker.id!)?.logical_id ?? shortId(a.worker.id!, 10) : null;

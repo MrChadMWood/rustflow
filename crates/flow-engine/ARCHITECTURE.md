@@ -479,6 +479,15 @@ from the stored rows; `plan_slices` is the dry run (nothing written). A linked r
 re-executes a task whose port-slices digest differs from the one its parent invocation
 stored.
 
+Readers (PT-10, outside the engine): the shared snapshot carries the pins, the records
+and the domains, so the catalog export (an asset's domain with its revision and a static
+domain's keys, each slice's state, a value or accepted empty coverage, a run's selection
+and an invocation's pinned input slices), the OpenLineage export (`rflow_partitions` on a
+RustFlow run, one `rflow_slices` dataset per partitioned asset for the records an
+acceptance wrote and the slices an admission pinned, and the declared ports in the static
+events) and the history run manifests (selections, pins, per-slice records, and the
+pinned domain revisions of each batch) read stored rows only; nothing is recomputed.
+
 ### Asset inputs (guard 8)
 
 A task's input ports are admitted per slice at the run's pins (`partition::admit`). The

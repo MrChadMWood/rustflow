@@ -147,8 +147,8 @@ fn crash_point(point: &str) {
     }
 }
 
-fn run_entry(manifest: &RunManifest) -> Value {
-    json!({
+fn run_entry(namespace: &str, manifest: &RunManifest) -> Value {
+    let mut entry = json!({
         "run": manifest.run,
         "flow": manifest.flow,
         "revision": manifest.revision,
@@ -193,26 +193,113 @@ fn run_entry(manifest: &RunManifest) -> Value {
             "cut_ms": g.cut_ms,
             "decided_at_ms": g.decided_at_ms,
         })).collect::<Vec<_>>(),
-    })
+    });
+    // A partitioned run's pinned selections, input slices and per-slice
+    // records; absent for a run with none, so its entry is unchanged.
+    if !manifest.partitions.is_empty() {
+        entry["partitions"] = manifest
+            .partitions
+            .iter()
+            .map(|p| {
+                json!({
+                    "domain": p.domain,
+                    "revision": p.revision,
+                    "selection": serde_json::from_str::<Value>(&p.selection).unwrap_or(Value::Null),
+                    "count": p.count,
+                })
+            })
+            .collect();
+    }
+    let record = |commit: &str, asset: &str, key: Option<&str>| {
+        flow_engine::assets::materialization_id(namespace, commit, asset, key)
+    };
+    if !manifest.asset_inputs.is_empty() {
+        entry["asset_inputs"] = manifest
+            .asset_inputs
+            .iter()
+            .map(|i| {
+                let key = (!i.partition_key.is_empty()).then_some(i.partition_key.as_str());
+                json!({
+                    "task": i.task,
+                    "parameter": i.parameter,
+                    "partition": key,
+                    "asset": i.asset,
+                    "state": i.state.as_str(),
+                    "commit": i.commit,
+                    "slot": i.slot,
+                    "source_run": i.source_run,
+                    "materialization": i.commit.as_deref().map(|c| record(c, &i.asset, key)),
+                    "epoch": i.epoch,
+                    "resolved_at_ms": i.resolved_at_ms,
+                })
+            })
+            .collect();
+    }
+    if !manifest.records.is_empty() {
+        entry["records"] = manifest
+            .records
+            .iter()
+            .map(|r| {
+                json!({
+                    "task": r.task,
+                    "asset": r.asset,
+                    "partition": r.partition,
+                    "coverage": r.coverage.as_str(),
+                    "commit": r.commit,
+                    "slot": (!r.slot.is_empty()).then_some(r.slot.as_str()),
+                    "materialization": record(&r.commit, &r.asset, r.partition.as_deref()),
+                    "order_key": r.order_key,
+                    "accepted_at_ms": r.accepted_at_ms,
+                    "checks": r.checks.iter().map(|(check, severity, verdict)| json!({
+                        "check": check,
+                        "severity": severity.as_str(),
+                        "verdict": verdict.as_str(),
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+    }
+    entry
 }
 
 /// The bytes of `batch`'s file: its members' manifests rendered from their
 /// current rows, each checked against its reserved digest. Keys sort, so
 /// the same rows always give the same bytes.
 fn render(store: &mut dyn Sessions, batch: &RunsBatch) -> Result<Vec<u8>, Error> {
-    let (namespace, manifests) = read::session(store, Intent::Read, |session| {
+    let (namespace, manifests, domains) = read::session(store, Intent::Read, |session| {
         let namespace = read::deployment(session)?.namespace;
-        Ok((namespace, history::batch_manifests(session, batch)?))
+        let manifests = history::batch_manifests(session, batch)?;
+        let domains = history::batch_domains(session, &manifests)?;
+        Ok((namespace, manifests, domains))
     })
     .map_err(store_error)?;
-    let document = json!({
+    let mut document = json!({
         "schema": RUNS_SCHEMA,
         "batch": batch.batch_id,
         "namespace": namespace,
         "incarnation": batch.incarnation,
         "reserved_at_ms": batch.reserved_at_ms,
-        "runs": manifests.iter().map(run_entry).collect::<Vec<_>>(),
+        "runs": manifests.iter().map(|m| run_entry(&namespace, m)).collect::<Vec<_>>(),
     });
+    // Each (domain, revision) the batch's runs pinned, with its definition
+    // then and a static or dynamic domain's members at that revision, so a
+    // selection reads without the database. Absent when none is pinned.
+    if !domains.is_empty() {
+        document["partition_domains"] = domains
+            .iter()
+            .map(|d| {
+                json!({
+                    "domain": d.domain,
+                    "kind": d.kind.as_str(),
+                    "revision": d.revision,
+                    "definition_revision": d.definition_revision,
+                    "digest": d.digest,
+                    "definition": serde_json::from_str::<Value>(&d.document).unwrap_or(Value::Null),
+                    "members": d.members,
+                })
+            })
+            .collect();
+    }
     let mut bytes = serde_json::to_vec(&document).map_err(|_| FAILED)?;
     bytes.push(b'\n');
     Ok(bytes)
