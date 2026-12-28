@@ -447,9 +447,15 @@ def journey(root, flow, python, env, pg=None):
             report = json.loads(stdout)
             check_report(report, first, keys, requested, status)
         calls = cwd / "requested-assets"
+        recorded = calls.read_bytes() if calls.is_file() else None
+        if recorded is None and status == "held":
+            # Exit 2 is every engine refusal, not only the lost body. Classify
+            # a refusal before the body from the retained store state first.
+            check_native(db, cas, requested, report, pg)
         require(
-            calls.is_file() and calls.read_bytes() == call_log(requested),
-            f"{name}: expected the body to record the exact selection once",
+            recorded == call_log(requested),
+            f"{name}: expected the body to record the exact selection once;"
+            f" recorded {recorded!r}",
         )
         imports = (cwd / "source-imports").read_bytes()
         require(imports, "import probe did not observe execution")

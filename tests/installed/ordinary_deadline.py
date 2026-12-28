@@ -335,16 +335,25 @@ def check_live(journey, *, yaml=False):
     ended = {task: end for task, _, _, _, end in attempts}
     payload = json.loads(first)["tasks"]
     earlier = payload["earlier"].get("eligible_at_ms")
-    require(
-        type(earlier) is int and earlier - ended["earlier"] == EARLIER_DELAY_MS,
-        "retry eligibility was reset or truncated to the cutoff",
-    )
-    require(now_ms() < earlier < cutoff, "fixture missed the live retry window")
     # A retry that would come due after the cutoff is never scheduled: the
-    # classified failure is final at once and its dependent cannot run.
+    # classified failure is final at once and its dependent cannot run. The
+    # later delay always lands past the cutoff. Whether the earlier one does
+    # depends only on when its failed attempt ended, which the store records;
+    # a loaded host can end it late, so derive the exact expectation from that
+    # instant rather than from scheduling luck.
+    due = ended["earlier"] + EARLIER_DELAY_MS
+    live_retry = due < cutoff
+    final = {"state": "failed", "failure": "retryable"}
+    if live_retry:
+        require(
+            type(earlier) is int and earlier == due,
+            "retry eligibility was reset or truncated to the cutoff",
+        )
+    else:
+        require(earlier is None, "a retry due after the cutoff was scheduled")
     pending = {
-        "earlier": waiting(earlier),
-        "later": {"state": "failed", "failure": "retryable"},
+        "earlier": waiting(earlier) if live_retry else final,
+        "later": final,
     }
     expected = {"timely": ("succeeded", False), "child": BLOCKED}
     initial = report(first, expected, timed=pending)
@@ -358,7 +367,6 @@ def check_live(journey, *, yaml=False):
         report(run.invoke("resume", "--slots", "0"), expected, timed=pending) == initial,
         "early verifying resume changed live state or eligibility",
     )
-    require(now_ms() < earlier, "early resume consumed the live retry window")
     require(facts(run.db) == retained, "early verifying resume changed stored facts")
     effects = {"timely": 1, "earlier": 1, "later": 1}
     check_effects(run.cwd, effects)
@@ -391,7 +399,7 @@ def check_live(journey, *, yaml=False):
         check_effects(run.cwd, effects)
         path.write_bytes(original)
 
-    timed = {"earlier": expired(), "later": pending["later"]}
+    timed = {"earlier": expired() if live_retry else final, "later": final}
     after = report(run.invoke("resume", "--workers", "2", code=1), expected, timed=timed)
     require(after["timely"] == initial["timely"], "cutoff changed timely accepted result")
     require(
