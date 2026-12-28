@@ -141,6 +141,16 @@
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "covers": "Sections 1, 2, 4 and 5 of the installed engine_partitions_d journey on a SQLite and a socket-only PostgreSQL 16.4 deployment, each body writing what it received to a witness file. Many hourly partitions plus an unpartitioned input: `total` reads 97 UTC hourly slices through an inferred window and the whole fx:rates through `rates.data()`. Several daily partitions and a second asset in one task: it returns four New York days of sales:daily and the whole sales:summary in one AssetResult, one record per day (instance SLOT@DAY) and one for the summary, with the `positive` check verdict per day. Daily window across DST: 3 Nov 2024 is 25 hours including both 01:00 local hours (05:00Z and 06:00Z), the other days 24, and `partition_window` gives each day's UTC bounds. Weekly/monthly definitions: Wednesday-start New York weeks and New York months read the days (section 3). Dynamic membership: `rflow partitions add` members, a run of `stores=all` produces each (one EMPTY); after retire and add a fresh run produces exactly the new membership and the first run's records are unchanged. Sparse multidimensional selection: four of the 16 date x region tuples are landed by `--partition`, and a date x area run reads only the three landed tuples its mapping names. Requested vs actual coverage: the dry run requests four days and 97 hours; the hourly producer reports the hours of 5 Nov EMPTY and `total` reports that day EMPTY, so the records are three day values and one empty day (no check), 73 hour values and 24 empty hours; an unpartitioned `audit` run then sees the empty day as absent (Slices.empty), not missing, and the values derived from the hours.",
         "limitations": "Engine path only (no old-route mapped or window cells). The sparse selection is landed by explicit --partition keys; sparse `reported` outputs (a body landing keys it discovers) are not declared by the SDK yet. One project and one host per backend; no backfill, automation or restore of partitioned records."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "f2759c79ea7f03d6e4603e43af75b4b449160b10",
+        "evidence": "Installed parts of current_binding (engine_partitions_d SQLite and PostgreSQL 16.4) passed at f2759c79ea in the PT-06b worker rehearsal (evidence/development/r32-pt06b-worker); a worker run, not a maintained gate.",
+        "unmet": [
+          "(c) current command is not present at any gate-passed commit",
+          "(a) YAML input ports (inputs: {param: {asset: KEY}}) are not supported",
+          "(a) sparse reported outputs are not declared from the SDK"
+        ]
       }
     },
     {
@@ -675,6 +685,14 @@
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; cached locked Cargo inputs for the native step.",
         "covers": "Sections 1 and 3 of the installed engine_partitions_d journey on a SQLite and a socket-only PostgreSQL 16.4 deployment, checked against Python zoneinfo and calendar oracles from what each body received: UTC hourly to New York daily by an inferred window gives 25 hourly slices on 3 Nov 2024 (both repeated 01:00 local hours as distinct UTC keys) and 23 on 10 Mar 2024 (no 02:00 local hour), with each day's partition_window; Wednesday-start weeks across a week boundary split their seven days each by `within`; leap February 2024 reads 29 days and March and April 31 and 30; `monthly(day=31)` clamps its anchor to each short month's last day (29 Feb 2024, 30 Apr 2024). The native slices_time and slices_mapping tests check the same calendar and mapping rules (23/24/25-hour days, folds and gaps, week starts, month anchors, Gregorian corpus, window mapping) below the installed surface.",
         "limitations": "New York and UTC zones only in the installed journey; other zones are native vectors only."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "f2759c79ea7f03d6e4603e43af75b4b449160b10",
+        "evidence": "Installed parts of current_binding (engine_partitions_d SQLite and PostgreSQL 16.4) passed at f2759c79ea in the PT-06b worker rehearsal (evidence/development/r32-pt06b-worker); a worker run, not a maintained gate.",
+        "unmet": [
+          "(c) current command is not present at any gate-passed commit"
+        ]
       }
     },
     {
@@ -728,6 +746,15 @@
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; cached locked Cargo inputs for the native step.",
         "covers": "Section 5 of the installed engine_partitions_d journey on a SQLite and a socket-only PostgreSQL 16.4 deployment: `geo_sales` lands a sparse selection of four date x region tuples (2024-11-02|us, 2024-11-03|us, 2024-11-03|ca, 2024-11-03|de); `regions` maps one date x area partition (2024-11-03|americas) through `dimensions(date=window(span=2), region=(\"area\", {\"americas\": [\"us\", \"ca\"], \"europe\": [\"de\", \"fr\"]}))` with missing=\"allow\". The dry run and the body both see exactly the four mapped tuples, the three landed ones as values and 2024-11-02|ca as missing, with no de/fr tuple and no other area: no Cartesian expansion. One area record results. The native slices_mapping test checks the multi match, project and broadcast rules and the static relation bounds.",
         "limitations": "One static rename and one time window; the sparse upstream is landed by explicit --partition keys, not a `reported` output."
+      },
+      "subset_result": {
+        "status": "PASS",
+        "cut": "f2759c79ea7f03d6e4603e43af75b4b449160b10",
+        "evidence": "Installed parts of current_binding (engine_partitions_d SQLite and PostgreSQL 16.4) passed at f2759c79ea in the PT-06b worker rehearsal (evidence/development/r32-pt06b-worker); a worker run, not a maintained gate.",
+        "unmet": [
+          "(c) current command is not present at any gate-passed commit",
+          "(a) sparse reported outputs are not declared from the SDK"
+        ]
       }
     },
     {
