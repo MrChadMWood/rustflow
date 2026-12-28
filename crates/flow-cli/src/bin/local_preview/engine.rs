@@ -918,7 +918,7 @@ fn old_route_store(target: &Target) -> Result<bool> {
                     ),
                     &[&SCHEMA],
                 )
-                .map_err(|_| Error::Postgres)?;
+                .map_err(|error| super::store::postgres_failure(&error))?;
             Ok(row.get(0))
         }
     }
@@ -950,7 +950,7 @@ pub fn open_postgres(
             let provisioned: bool = endpoint
                 .connect_engine(false)?
                 .query_one(&format!("SELECT {PROVISIONED}"), &[])
-                .map_err(|_| Error::Postgres)?
+                .map_err(|error| super::store::postgres_failure(&error))?
                 .get(0);
             if provisioned {
                 return Err(store_error(StoreError::Format {

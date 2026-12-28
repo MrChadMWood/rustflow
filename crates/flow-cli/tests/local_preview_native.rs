@@ -1242,10 +1242,26 @@ fn postgres_inspect() -> Command {
     command
 }
 
+/// A refused configuration states only the fixed reason; a failed
+/// connection adds its non-secret class after it. Neither echoes the DSN.
 fn assert_postgres_refused(output: Output) {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert!(output.stderr == POSTGRES_ERROR);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let reason = std::str::from_utf8(&POSTGRES_ERROR[..POSTGRES_ERROR.len() - 1]).unwrap();
+    assert!(
+        stderr.as_bytes() == POSTGRES_ERROR
+            || stderr
+                .strip_prefix(reason)
+                .is_some_and(|rest| rest.starts_with(": ") && rest.ends_with('\n')),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("CANARY")
+            && !stderr.contains("127.0.0.1")
+            && !stderr.contains("flow-local-native-"),
+        "{stderr}"
+    );
 }
 
 #[test]

@@ -152,7 +152,12 @@ pub(crate) enum Error {
     RepairMismatch,
     RepairContract,
     DatabasePath,
+    /// The PostgreSQL configuration is refused before any connection.
     Postgres,
+    /// A PostgreSQL connection, session or native store command failed. The
+    /// detail names the non-secret failure class (a SQLSTATE, a driver error
+    /// kind or a native store reason), never the DSN or a password.
+    PostgresFailed(String),
     PostgresProvision,
     PostgresFirstRun,
     Native,
@@ -259,6 +264,7 @@ impl Error {
             Self::RepairContract => "repair changes a task declaration or input/output contract; retained results are reused only for changes confined to exactly those bodies, so run the changed source as a new run",
             Self::DatabasePath => "run requires a fresh private database path",
             Self::Postgres => "local PostgreSQL configuration, connection or native store failed",
+            Self::PostgresFailed(detail) => return format!("local PostgreSQL configuration, connection or native store failed: {detail}").into(),
             Self::PostgresProvision => "PostgreSQL provisioning not confirmed; check recovery-status for the selected database",
             Self::PostgresFirstRun => "preprovisioned PostgreSQL admission not confirmed; check the exact incarnation and inspect before attempting normal resume",
             Self::Native => "native task coordination or inspection failed",
@@ -1051,6 +1057,12 @@ mod refusal_code_tests {
         assert_eq!(Error::InboxUnconfirmed.exit_code(), 2);
         assert!(Error::InboxUnconfirmed.message().contains("not confirmed"));
         assert_eq!(Error::Postgres.exit_code(), 2);
+        let failed = Error::PostgresFailed("server error SQLSTATE 57014".into());
+        assert_eq!(failed.exit_code(), 2);
+        assert_eq!(
+            failed.message(),
+            "local PostgreSQL configuration, connection or native store failed: server error SQLSTATE 57014"
+        );
     }
 }
 

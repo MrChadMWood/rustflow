@@ -474,9 +474,44 @@ impl From<flow_store_postgres::Error> for Error {
         match error {
             flow_store_postgres::Error::PreviewSelection(reason) => reason.into(),
             flow_store_postgres::Error::OrderRefused(refusal) => Self::OrderRefused(refusal),
-            _ => Self::Postgres,
+            other => postgres_store_failure(&other),
         }
     }
+}
+
+/// A failed native PostgreSQL store command, naming its non-secret class.
+pub(super) fn postgres_store_failure(error: &flow_store_postgres::Error) -> Error {
+    match error {
+        flow_store_postgres::Error::Database(source) => postgres_failure(source),
+        // The store's own reasons are fixed texts and model error codes.
+        other => Error::PostgresFailed(format!("native store: {other}")),
+    }
+}
+
+/// A failed PostgreSQL session or statement, naming its non-secret class: the
+/// server's SQLSTATE (never its message, which can quote row values), or the
+/// driver's fixed error kind and, for an I/O cause, only its kind. Neither
+/// includes the DSN, the socket path or a password.
+pub(super) fn postgres_failure(error: &postgres::Error) -> Error {
+    use std::error::Error as _;
+    Error::PostgresFailed(match error.as_db_error() {
+        Some(db) => format!("server error SQLSTATE {}", db.code().code()),
+        None => match error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<io::Error>())
+        {
+            Some(cause) => format!("driver: {error} (I/O {:?})", cause.kind()),
+            None => format!("driver: {error}"),
+        },
+    })
+}
+
+/// Startup (connect and authenticate) did not finish within the local bound.
+fn connect_unfinished() -> Error {
+    Error::PostgresFailed(format!(
+        "connection startup did not finish within {} s",
+        CONNECT_TIMEOUT.as_secs()
+    ))
 }
 
 pub(super) enum Backend {
@@ -797,7 +832,7 @@ impl SocketEndpoint {
             .spawn(move || {
                 let client = url
                     .connect()
-                    .map_err(|_| Error::Postgres)
+                    .map_err(|error| postgres_failure(&error))
                     .and_then(|mut client| {
                         client
                             .batch_execute(if read_only {
@@ -806,15 +841,15 @@ impl SocketEndpoint {
                             } else {
                                 "SET statement_timeout = 5000; SET lock_timeout = 5000"
                             })
-                            .map_err(|_| Error::Postgres)?;
+                            .map_err(|error| postgres_failure(&error))?;
                         Ok(client)
                     });
                 let _ = send.send(client);
             })
-            .map_err(|_| Error::Postgres)?;
+            .map_err(|_| Error::PostgresFailed("could not start the connect thread".into()))?;
         receive
             .recv_timeout(CONNECT_TIMEOUT)
-            .map_err(|_| Error::Postgres)?
+            .map_err(|_| connect_unfinished())?
     }
 
     pub(super) fn owned_unix(&self) -> Result<(PathBuf, tokio_postgres::Config)> {
@@ -853,13 +888,15 @@ impl SocketEndpoint {
         // commands, and a late client is dropped rather than used or retried.
         thread::Builder::new()
             .spawn(move || {
-                let client = config.connect(NoTls).map_err(|_| Error::Postgres);
+                let client = config
+                    .connect(NoTls)
+                    .map_err(|error| postgres_failure(&error));
                 let _ = send.send(client);
             })
-            .map_err(|_| Error::Postgres)?;
+            .map_err(|_| Error::PostgresFailed("could not start the connect thread".into()))?;
         receive
             .recv_timeout(CONNECT_TIMEOUT)
-            .map_err(|_| Error::Postgres)?
+            .map_err(|_| connect_unfinished())?
     }
 
     pub(super) fn initialize(&self) -> Result<PostgresTasks> {
@@ -874,7 +911,7 @@ impl SocketEndpoint {
         let fresh: bool = self.connect(true)?
             .query_one("SELECT current_setting('server_version_num')::int >= 160000 AND pg_catalog.to_regnamespace('flow_native_v1') IS NULL", &[])
             .and_then(|row| row.try_get(0))
-            .map_err(|_| Error::Postgres)?;
+            .map_err(|error| postgres_failure(&error))?;
         if !fresh {
             return Err(Error::Postgres);
         }

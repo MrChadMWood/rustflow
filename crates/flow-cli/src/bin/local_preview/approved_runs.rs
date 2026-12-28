@@ -194,7 +194,7 @@ fn admin_error(error: PgError) -> Error {
         PgError::NotApproved => Error::NotApproved,
         PgError::Rejected(flow_model::native_task::Rejection::Conflict) => Error::ApprovalConflict,
         PgError::Rejected(flow_model::native_task::Rejection::Invalid) => Error::Contract,
-        _ => Error::Postgres,
+        other => super::store::postgres_store_failure(&other),
     }
 }
 

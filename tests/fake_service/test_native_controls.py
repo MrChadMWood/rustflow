@@ -14,7 +14,7 @@ import urllib.request
 
 import test_journey as fixtures
 from store_fixtures import database
-from wall_clock_profile import wall_clock_incidental
+from wall_clock_profile import wall_clock_incidental, wall_clock_policy
 import test_python_file_workflow as file_fixtures
 
 ROOT = fixtures.ROOT
@@ -99,7 +99,9 @@ with DAG('native_effect_controls') as workflow:
         if private:
             self.input_value["secret_grants"] = [{"reference_id": "credential", "capability_scope": operations[0][0], "environment_name": "EFFECT_PRIVATE_TOKEN"}]
         if retained:
-            command["arguments"]["invocation_policy"] = {"version": 2, "clock_kind": "LINUX_BOOTTIME_TIME_NAMESPACE_CS:2", "maximum_segments": "3", "overall_deadline_ms": "30000", "segment_deadline_ms": "10000", "recovery": "QUIESCENT_NEVER_ADMITTED:1"}
+            # The policy's segment and overall deadlines are wall-clock lifetimes
+            # too; a marked case raises them (wall_clock_profile.py).
+            command["arguments"]["invocation_policy"] = wall_clock_policy(self, {"version": 2, "clock_kind": "LINUX_BOOTTIME_TIME_NAMESPACE_CS:2", "maximum_segments": "3", "overall_deadline_ms": "30000", "segment_deadline_ms": "10000", "recovery": "QUIESCENT_NEVER_ADMITTED:1"})
             file_fixtures.FileWorkflow.enable_keyed_capabilities(self, family=True, recovery=True, closed_finalization=True, invocation_budget=True, invocation_execution=True, invocation_recovery=True, task_unknown=True, proposal_retention=True, retained_publication=True)
             if reconciliation_publication:
                 self.reconciliation_publication_capability(True)
