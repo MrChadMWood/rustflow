@@ -53,7 +53,7 @@ test incorrectly required an unchanged file-name set and failed on those
 sidecars (one test, 0.576 seconds); its assertion was corrected to distinguish
 coordination files from stored-data mutation. It never alters a user workspace.
 
-The eight `test_named_outputs.NamedOutputs` witnesses are all required by
-`record_graph_progress.py --named-outputs`. Historical one-case reproduction and
+The eight `test_named_outputs.NamedOutputs` witnesses were all required by the
+retired LF-T011 recorder (`record_graph_progress.py --named-outputs`). Historical one-case reproduction and
 the interrupted secret-suite run are retained as incomplete evidence; the old
 optional-output receipt does not qualify the newer named-output bytes.

@@ -32,29 +32,11 @@ The `.opencode/opencode-loop/` harness exclusion matches the existing recorder.
 Toolchain, prepared dependency/image identities and environment remain separate
 run bindings; repository closure equivalence alone never authenticates a binary.
 
-## Existing runner integration
+## Runner integration
 
-Use `record_graph_progress.py --input-scopes --run-mode MODE` to opt into a
-version-2 receipt and scoped `source-manifest.json`. Existing receipts and their
-legacy manifest bytes remain untouched. `source_sha256` binds the whole scoped
-manifest; `input_scope_sha256` exposes the independent identities. A changed
-control snapshot is recorded without being called a changed executable.
-
-| Mode | Execution | Permitted evidence |
-|---|---|---|
-| developer | selected boundary suite, prepared incremental target | named tests only; no clean-build or full-suite claim |
-| integration | full existing affected recipe, fresh locked/offline nonincremental target | integrated recipe for exact recorded source; dirty Git scope is explicit |
-| qualification | same complete recipe, clean Git source required before running | clean-source/build recipe only; task exits/release still need their own admission/review |
-
-Legacy `--focused` maps to developer mode; it conflicts with a full integration
-or qualification request. Qualification refuses dirty source, including dirty
-ledger, before executing commands. The recorder does not declare LF-T011 DONE.
-Scoped receipts retain initial/final Git status; qualification also checks
-clean source at the final evidence cut, before writing its new output packet.
-Its explicit scope is clean-source verification, rather than relabeling a
-dirty integration packet. Ignored build/evidence caches remain separate inputs.
-Required focused named witnesses must occur in that exact focused packet;
-observations from the regression packet cannot substitute for a missing case.
+The LF-T011 graph-progress recorder that wrote scoped receipts was retired with
+the old qualification scope. `capture` still supplies the conservative product
+closure that `tools/tests/test_selected_provider_dependencies.py` copies.
 
 The new scope API's build-equivalence predicate checks all three manifest shapes
 and seals, canonical paths, exact entry fields/types and equal supplied

@@ -21,7 +21,7 @@ def owned(package,metadata,manifest,root):
     path=Path(package['manifest_path'])
     if path==manifest:return True
     if package['id'] not in metadata['workspace_members']:return False
-    return path==root/'xtask/Cargo.toml' or (package['name'].startswith('flow-') and path==root/'crates'/package['name']/'Cargo.toml')
+    return package['name'].startswith('flow-') and path==root/'crates'/package['name']/'Cargo.toml'
 
 
 def inspect(entry,root):

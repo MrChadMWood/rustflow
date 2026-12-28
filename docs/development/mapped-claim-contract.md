@@ -85,7 +85,7 @@ a PostgreSQL mapped path, or caller-specified bindings.
 
 The stock Linux console can read a named monthly `RequiredInputWindow` from
 an admitted ordinary mapped DATA workflow in a local prepared Python workspace.
-Use the existing [prepared mapped DATA setup](../runbooks/mapped-data-invocation-candidate.md)
+Use the existing prepared mapped DATA setup (retired guide)
 with monthly-calendar windows enabled (`rflow init --monthly-calendar-windows`
 on the development console).
 Declare the window over named inputs and use the exact registered sparse space,

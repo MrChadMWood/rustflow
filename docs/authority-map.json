@@ -4,14 +4,6 @@
   "source": "Supplied 26 November 2026 product archive; all original Markdown files classified.",
   "historical_archive": "docs/history/pre-r3.2-reference.zip",
   "sealed_markdown_inputs": [
-    "benchmarks/fixtures/coordinator-v1.md",
-    "benchmarks/fixtures/distribution-v1.md",
-    "benchmarks/fixtures/handoff-v1.md",
-    "benchmarks/fixtures/mapping-v1.md",
-    "benchmarks/fixtures/pb22-v1.md",
-    "benchmarks/fixtures/planning-v1.md",
-    "benchmarks/fixtures/startup-v1.md",
-    "benchmarks/protocols/analysis-v1.md",
     "docs/decisions/RF-SDK-FIRST-002/ASSET_GRAPH.md",
     "docs/decisions/RF-SDK-FIRST-002/ASSET_REGISTERED_TARGETS.md",
     "docs/decisions/RF-SDK-FIRST-002/ASSET_VIEWS.md",
@@ -59,75 +51,9 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "benchmarks/fixtures/README.md",
-      "role": "RETAINED_SOURCE_OR_FIXTURE_REFERENCE",
-      "original_sha256": "f9e881df9e04757a0ec8e18a74862bf153ff62893e35a54ce9dac75e64b1affb",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "benchmarks/fixtures/compile-input-provenance.md",
-      "role": "RETAINED_SOURCE_OR_FIXTURE_REFERENCE",
-      "original_sha256": "e8ebfd014dd3638dc1407219709447f6a5c87000995d79cf1b9701c92be0e622",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "benchmarks/fixtures/coordinator-v1.md",
-      "role": "IMMUTABLE_REFERENCE_INPUT",
-      "original_sha256": "ff37e0ac87d361011884b10af8409152fbdc8914bbbd5fc07ac67366d57a42c5",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "benchmarks/fixtures/distribution-v1.md",
-      "role": "IMMUTABLE_REFERENCE_INPUT",
-      "original_sha256": "6c48555b29c8cde4d4a9d280e087712a0fea97520f3c52ef76c06bdf8d3f5a80",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "benchmarks/fixtures/handoff-v1.md",
-      "role": "IMMUTABLE_REFERENCE_INPUT",
-      "original_sha256": "3d9ef24ceee3b6e998a00a733a7d2405437a920bd7b7f04f08b5d12ea0678f02",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "benchmarks/fixtures/mapping-v1.md",
-      "role": "IMMUTABLE_REFERENCE_INPUT",
-      "original_sha256": "d8ce658efd313cd6def9d9ba719d8a03c94cbde78dddb8802cff5703c0d1e208",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "benchmarks/fixtures/pb22-v1.md",
-      "role": "IMMUTABLE_REFERENCE_INPUT",
-      "original_sha256": "fa287ee4373ff7845fb73d4419c9351318266b7d39769b5aacb27cafd83c67de",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "benchmarks/fixtures/planning-v1.md",
-      "role": "IMMUTABLE_REFERENCE_INPUT",
-      "original_sha256": "9a3ed18a60f96d8d649aa0e405c42f5f4ed6b5760b99ba98c4b017445fd83922",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v1.md",
-      "role": "IMMUTABLE_REFERENCE_INPUT",
-      "original_sha256": "ffb6db2f97e1adf34391b5763a9bbeac99c041dd51377efbd9c4ed6961c07b54",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "benchmarks/frontier/README.md",
       "role": "RETAINED_SOURCE_OR_FIXTURE_REFERENCE",
       "original_sha256": "4c8c8da1ade96a3fb6f000cfdd47b0f5e047bf04006ca39391b0e9d92ce22a80",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "benchmarks/protocols/README.md",
-      "role": "RETAINED_SOURCE_OR_FIXTURE_REFERENCE",
-      "original_sha256": "2a8483da254b62ac764ca26111b2adc70c4637d5fdd8b41e6ec8117288a4098f",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "benchmarks/protocols/analysis-v1.md",
-      "role": "IMMUTABLE_REFERENCE_INPUT",
-      "original_sha256": "495c73bfed5bc92a0d5f2f7a4e2a1b96726530fb2f52ffe7504946269ac41607",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
@@ -1037,45 +963,9 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "docs/runbooks/accepted-partition-completeness-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "2d64d4e35707570ab687d89a489a833ca492a220f223bc593bd82f6ca59cfd3f",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/asset-authoring-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "c179434f9d4e809dbb43652305a1348f7ab2b733f3858d2fd0090db01d6f9248",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/asset-dependencies-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "6214eb2b980f9a6a98f20409147edb6381098824a0d7eb0a2035144d60ed5035",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/asset-impact-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "ed3150ab5167c0a747c881f3842d35ecdaebec6fa4ca04d0fdaa0bdbd3c22071",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "docs/runbooks/builder-rejection-recovery.md",
       "role": "CURRENT_IMPLEMENTATION_REFERENCE",
       "original_sha256": "da64e8797c1d297c26142b21af707cd9e2f44629ef6d93b6665f138169504f3b",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/candidate-capacity-refusal.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "7a7ba08d88551b117eb4a5008a935bdd26e0cfd57d56d01c190075eda4447ffa",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/candidate-output-slot.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "b57b6fd1f05e4177ce8f98e890396f5b695271d6be8cbcabc5f4439a77c6c5c3",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
@@ -1085,57 +975,9 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "docs/runbooks/configuration-slice-exit.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "a824c3464361758369cf74fce42eca598f68243f04fc92c522f7df7a68e434dc",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/credentialed-driver-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "a99e35706ee8b950e65ee2cad4754d1bda7d09a80e7ef772a78d0d7c1b8107dd",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/evidence.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "ab5196d680fed5c683ae9c845b0a8a49623126fe38d636d16598d944279e6996",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/external-asset-declaration-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "aafbdb9ed7a59d6ef6fba7a7b8ea66148fa9bda122e3aad835a5533eee432e78",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/frontend-slice-exit.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "fe37b86241fde52fb4c5c8f37c508c75e7dac883c83eebdd1430e70b9fa3577e",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/frontier-scaling-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "a06205813d6aa3a2024bdcc5f68de5402a3d343c78f398c0c530fca3167999ee",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "docs/runbooks/fullscale-sdk-construction.md",
       "role": "CURRENT_IMPLEMENTATION_REFERENCE",
       "original_sha256": "8d497f33d1cdc888a0f76752c76ab7ec8e7cd6116648a388e1c5eddb722cd783",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/future-calendar-bindings-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "40ce6815a38a022a32d1e73e2d51e987eb1e0fccc846deb5a662b2497e7e6913",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/graph-assets-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "a3d258bcf8f3e102f8aa4a171b3c3652fdc3837c87042c73d1cd62cbf2e154cd",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
@@ -1145,51 +987,9 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "docs/runbooks/graph-multi-assets-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "9c1df0dbd7502bbaa27133151fe309ce15b5be649c20d216220a8445b1be391f",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "docs/runbooks/joined-asset-graph.md",
       "role": "CURRENT_IMPLEMENTATION_REFERENCE",
       "original_sha256": "cc38508a52ac905af56b74560d93bd467027066bc81ae898f29a006fe1664f0b",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/local-candidate-quickstart.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "4b2d29bff0a43d87f34e1e69b318474693395978457eeef7f6dd3f73a72f98eb",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/local-civil-time-windows-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "8dc2cd11b2ee1bf185406168156cbb201d80c4e373b2f075f36fb9699c38e81b",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/managed-output-slice-exit.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "3967116888a56220d330cf05efb7a6c283d27acaa4d8440eeb96a147d90e30e8",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/mapped-data-invocation-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "6c98d8f0e7638aa6311557823144b5f66e5dfbc543def4a0372e028af07f8894",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/mixed-declarations-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "865a91a176adb1d2a5b1c4e2f2532e303e9db69e2491c7a17edc04ac39ea9609",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/monthly-calendar-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "5cdbeb12f49b38966eb0ab1aa327c70f039cee37c59761fb3741f33ca46a3535",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
@@ -1199,39 +999,9 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "docs/runbooks/native-publication-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "2757eb1ff3e95f17e11a50f0b4cca49a93f92978cc6352ffab4c13861f860d7c",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "docs/runbooks/ordinary-external-operations-conformance.md",
       "role": "CURRENT_IMPLEMENTATION_REFERENCE",
       "original_sha256": "8a67649a91cdd92d1b6dcd57abb22cd242dbeb1dcffe55b4dfae9e0d1c8ad958",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/output-set-candidate-stores.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "fd10bef9649252f0c7fec8de969b03d17bae45b60b2f51e8a5e8ad6e9a5f9d4f",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/partition-invocation-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "8a85d288012baa902c166831bbb06aa895d4496c78589d8fdd6a930a0414bf06",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/partition-mapping-preview-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "c991c819ba2d973995fb92685a8bfa8bd0d551dd3541dfdfbb2e8e485290c437",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/partition-time-axis-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "675595f76d12b0636a7ea397abfa7652295ad49e554b2f56809f53ff22f5eff8",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
@@ -1253,33 +1023,9 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "docs/runbooks/python-workflow-slice-exit.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "ff0fdc9041e246705df2eae73935718449bb0b4b60c4e1b1273d978e3eb6418e",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "docs/runbooks/readonly-loopback-inspection.md",
       "role": "CURRENT_IMPLEMENTATION_REFERENCE",
       "original_sha256": "85eb73ebc077668f1fc7d77e94c99bc1951635e4cc771a689b2fc4c006c12674",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/registered-targets-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "1ae54e2a0be68bf5b098c2d869a823040f46c02ea9308e9d244fb0f7a666cd01",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/required-window-inputs-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "15e032d320f18fccbc0f5931307e07976adade567778451c37affdaf953bfa57",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/sdk-asset-metadata-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "f067763d3738ae94ce9abc0464468d7df04c66cbbd8682661d250984504da9f4",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
@@ -1298,48 +1044,6 @@
       "path": "docs/runbooks/time-aware-partition-invocation.md",
       "role": "CURRENT_IMPLEMENTATION_REFERENCE",
       "original_sha256": "143bac48610221426175d2a25284801c3872face29a8a6603ad7263062d524f2",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/typed-partition-membership-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "82eb2eed08f7fdcb0c8e253916f663ea41578ab650a38c9a0d80d7b571ea1a34",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/verification-cost-measurement.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "4da6ba5874a052a14cea2b9fc88c41a81b0de83660d3fabdd7ed13eb1cab736b",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/view-declarations-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "65259c1e68cc412c5c2af2e91850b27ee521adab93c9cdb5c2d001944ffaac5b",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/virtual-alias-declaration-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "411ce11f6d321e367f7d83245a502867f843a5e3236a2e6fb2457eb6cecb5227",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/virtual-binding-resolution-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "6d841b2e31e492933a68516fb960aa0d666b6be8b22041d4ce53e1626e808fdb",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/workflow-reuse-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "19c1e99a965398b3c08f7a80064e1d878aefcde933b621238bc93523cddda3e7",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/runbooks/workflow-selection-candidate.md",
-      "role": "CURRENT_IMPLEMENTATION_REFERENCE",
-      "original_sha256": "36518dc0c4c6a7a7849bbcabcb170cfe30abb036a4bcaa4ab30b0c076b3efadc",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
@@ -1411,377 +1115,6 @@
   ],
   "other_contract_inputs": [
     {
-      "path": "benchmarks/fixtures/coordinator-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "f5f34339cb43b1aeb6c44c8821c14c9499a89745b804f3d15986b63fc4d04543",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/coordinator-v2.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "1b516d69efa98c3ce5a0d66c88f6bed68f6533dba93e3bdc1e50e8b970a8b9fa",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/coordinator-v3.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "9b7b3a628e91bdaef519380a23a99730846cc4c488f88557046b7d9d33f6a028",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/coordinator-v4.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "7036a0fe55249f96edf3d1adb689ef039c3a8d5199c0d62e7dc52b437152307b",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/coordinator-v5.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "5439a3048ed0581b5ba4314b886135f3fa54ea8a8804b101e16d398fc516e95d",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/coordinator-v6.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "536e24f5e00ca5ff413df987e25d85b3e7f3ee517f8e60cabd1cbb82c0c6c038",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/distribution-native-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "d4d9dc079d482d53e5b22eec4a0b215705b1c338d01378d3627b65da0d8e5aec",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/distribution-native-v2.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "c5288fd500d3e87a48b5a3b02e67ab60808ead4b9d933e2e9f2f6dd3bf5ff0fd",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/distribution-native-v3.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "3cead262a7f70b518b8edc9af3fac5b2b9a25328a22734b9a4062c7f9ad28023",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/distribution-reference-cases-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "f6042cad70562ff5f44e903fedcd19fb963a22d6e4dab5a35fc5f6dea8ec18e5",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/distribution-web-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "219ff2815c0267d2a67ab2de32f7a876198f1a6390cc3d8a33678f1a8aac04d4",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/distribution-web-v2.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "3be1b9e749beab493ec2baffa0c9226651b6c28f6d0cd8c558f69c2c2a49ab71",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/distribution-web-v3.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "7a7356681c94286008c68a054d590a97b9109fa7e9470157669617ecec1eb39f",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/handoff-reference-pair-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "ee67e7d5809ceb0585e6b6f9747313e95a80f5bfeea615150bed91855869c2ac",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/handoff-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "8b8fdf781b2c176ed333c1f1e0fe2c057cf7eb3bf3f4aa984c209c99763c52dc",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/handoff-v2.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "e39e8331800ea125388a884df1eed20dc45af76db3cbb32e5f434270a22d33d3",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/handoff-v3.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "da5515489baec5656ca8be5fb8dd4a3fbb2e8e8035868dbdde640030224ead40",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/handoff-v4.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "0122add3b8a33c076cfa1f7a0849336fcdc785e65fdeb5041cf8188e99dd51ec",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/handoff-v5.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "cebd857c1544889c3973d4a6ca3c6730dd5f1f466e90c425d57e94a02c392576",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/mapping-reference-cases-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "54a2b20b0f0eb39ae1cc30fb3bdce652c92676fba26e391305222b5fa699f609",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/mapping-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "26d7ee322be2406e8c00b658e6d00278088cf9b7bbac08b2febb45fa27f16bb5",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/mapping-v2.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "8a1d03de3a57ad77eaafcbb7b41edfeb1e18074f222ff827d78c23f2b9552365",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/mapping-v3.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "d56126189409ce6d7930758a269a2a7e7d425601c77afed11a10941204e9e410",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/mapping-v4.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "db318e89444ff65c0b1e0a55b5275f0c272f4a7b231ad804eeb59cfa521fa514",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/pb22-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "5aee21d5eb2698fc7792866a601c0522f8bab81b478367e8d1f79f2457634a4b",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/pb22-v2.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "02e335582a4900078ee6deaa565351e459ffe1cea63e66b73f70d68377084828",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/pb22-v3.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "9a834691f08640556e7fbf894bd13629f785d2c12dcda03d6c3b6dd7f31c6093",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/pb22-v4.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "ee578b7d7c7e1f253a216c37d3b15d6f1ca669c5c96be61f024bcadd7eaf6b52",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/pb22-v5.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "39298c1e684e2c2386ee1c58f149f2647c385180a73de78cb2a6e70b47e8d31d",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/pb22-v6.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "421066316f63ca0124fe7fb88efbf1846480d0d1192a4d77bba3aab33138bffe",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/pb22-v7.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "eb8ad8b8d6b8d82ba12202130ad32a792ce0cf62d589ac2b55a1d39ee745a28f",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/pb22-v8.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "3433eb30d49cfab3fef7d15a3bb298ddcb9a8346c683e326c8da563e63334e6c",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/planning-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "b0fc2767a5f6007dc97f62eea786b2902b79a0b572787c2989c07f0b3efcd3a8",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/planning-v2.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "8f7dd3d35cfd35585cdd31ac2378a9deba8efcfcd4e2910e0e45575dbdef61ce",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/planning-v3.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "95e93079d93d9c677062a94a47d2390b5ee1bf568d78153576d326007e3aa65d",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/planning-v4.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "00bac5a580996f2f8bda6820fb5e05d0657bb39806810abeb6f0546a54c02851",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/planning-v5.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "5dbc24e549825a9a23c0ece1bb91f4d2e852c49eac76abecd07313bdae5f225c",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/planning-v6.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "86e1597d7beffa353968e69717d56ea30c5ca96698c74b1b1480e0aeb29ddf0f",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "99814e79ee9ed93260ca68e18c464d3bc72c26a547bcc93720621252f93d742e",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v10.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "b45fc4b7b89d3f0d91ffa3ee97ad6cfd0650513e6ee4f1db13abe205e000becb",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v11.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "c1b69af9093a8e1a148b15a5542c412f41a204ebc97a3164aed53698f441424c",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v12.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "cb76f2cc060da1d083f19e82d0d0a4b6928a6d6c844cc2c619a0497dc4af1218",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v13.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "1a2e72b46dec5f3a9741858712982455732ec105e1d0a0ee9a0be1e35eca0734",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v14.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "c360311d107de994479e009e62598916f8b8ae3a7022dee85600fc417e153cfd",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v15.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "aa229bfd0ff79d269837035be4f9eb16a19879c727eb22c6377f705f54a634ef",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v2.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "74bf2c4cb504a6f8029bd7a357f1da6e51c6d7dc65b7ec295361b356d76618aa",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v3.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "3e99b9e392a2670905d58af8d05d246ddd224cccb7a5584d5954f359042d2c2e",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v4.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "d3174f5b582402073cb3809dfa24c85927a2fe993e5e995be515dc78640904e4",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v5.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "7452225be43708aba45866fc2ce8e7d2c0a580558fc2fa81659d4469bd8dde5e",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v6.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "2a5d0759ecd9860df0f8be449f20c752186c4eb24f953b94618475ae29fd5ff9",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v7.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "3cc073b8e9f6f435586ed65b8db9dbc83968e2c3d4a5167827ae156898d2bd8a",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v8.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "d0ff18053376900bdfdabcd295ab831bbc377fb8eaa99151c6bd8030d926cdcb",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/fixtures/startup-v9.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "2ab309912607c44c8bf317707d135591cdec8dc728b37083a0eb85a506790c72",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
       "path": "benchmarks/frontier/plan-v1.json",
       "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
       "original_sha256": "8031a682f4024e545c89741f10dcd4fa4a9eeb27f26f6b65088cb8f922f03989",
@@ -1799,216 +1132,6 @@
       "path": "benchmarks/frontier/protocol-v1.json",
       "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
       "original_sha256": "85b5501ec3a95d02f8960ba62af21a56461523dbf0df66336f5ed175a8a502b8",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/analysis-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "4c7d9fd42e76e6d0ef781e6fbd723872c7b4d811d0b81b4d477f8638fa10a5e0",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/analysis-v2.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "ef8a89758946ef8bac06219993fb971bdae25e22079af9b9346e5f88a50530c4",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/analysis-v3.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "e6ac1b2f7f12f972d6a52cc51e9550b40eaf940ebc8db36641a71adbbc2efda4",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/analysis-v4.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "99e1432433961861a9581f8ab426e6dc329bc73218957d681032578ee5a10310",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/analysis-v5.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "d0667b3896df038d29924bfc94b32fd20f9956f6f70dc3a91d3d62673fd96d02",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/analysis-v6.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "4fe8de1791615223c949760f0dbbf5c6c7968760224a9814f89ad9431e8bd977",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/analysis-v7.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "2a88401dfb5f9df3bdbc814dc59cbe4ae19d59909fc516b8e6785c6b4619a7be",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/analysis-v8.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "8398f366c5ef35087408f6a4ba8238eeaefcbf80bed2cba8612505f760ee5d68",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/analysis-v9.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "f993129331ec89ce2d6333e4810532b9ccb42c003ed051acccf378f2f3b3dd07",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v1.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "5b018513f75601df6213ffb6b9d147f1bcbff719a37a9ceddd7ecff4afabff9e",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v10.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "13abead4c6d59990080643c908498870c472271c780837ae95560d8b2fc7fbfc",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v11.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "3f7becfa2f29f6cb118f940db6ac8738faa5b8858709118c2e0c65fa9884c8a9",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v12.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "ecdab4ef126f487d615e77622c51a3f1f2482cf55bb818dd7455b8f1e78bfb43",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v13.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "0905b62e4526ff0a5eac781206152cea2f2b1bfe3a8ab65db4ef7b6d8765436c",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v14.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "35fe2e641b33958cd87ef7aa77a66dc07fa91650b78bbf764cee371882a5fc1d",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v15.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "06a96c680caf8a00c173229745bae42bbc4f7c826fe6db860cf4e4e641a820f3",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v16.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "c8ce310cccd74cd38ec95ac2067742bfb1d42a65574df203265e970aa69d9d0e",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v17.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "e16127fe2cfd3a0d641f6ca8190aa7fc7629da2426b66080dd9acb5a42fb975b",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v18.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "4ba2c92d28476cfe1e9040729d21e89dcfc32c792bd0c3d55a345d3834d3ed9e",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v19.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "4e7c25b77e23167acc03c8d6ec7f98d64f5327e4008c3e450d197e0125c9cc07",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v2.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "26d5ee8bcf1349bae5a6270e4e685762ee9a2c9c1975bad494438dc2bb7623f3",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v20.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "0cebb073f3623648d19457b7ffc6fb3e2f56a36d4771f3167ae55ad26f8b7306",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v21.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "3f4c9c35e68c68ec87b8fd5f603391c4e025f55aaaf8e507e4c76bd55beba150",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v3.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "ab9e00666ecc034d213247193c41d3ece109a9f8733c3d4c326f6a33f9dbeaa0",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v4.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "25be9ada5d90069dfb2f86867025e750412ee9e9081c63a53f2a2be9a786e9f5",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v5.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "8ed112a2f1451360bad27db48d4a305dbb2d982581f7776ae586c2fc2e186853",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v6.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "fee6b42ee8d99ac89ad1d307425d625c05f41b949d3590633eeb8b43a24c9f4f",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v7.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "eeb2e11e3415bcf127134ed1302bc5d92aab73d62a1e9de401804d10dbac1b4e",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v8.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "00bab9932382f452c6094ad378d23945d9ccb9d4d3c9f3bfccd53ff02af9118c",
-      "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "benchmarks/protocols/performance-v9.json",
-      "role": "HISTORICAL_SOURCE_OR_TOOL_INPUT",
-      "original_sha256": "866b86e3373b0e1020e575c5495c5bb807185537febb42859f5c03064515121b",
       "reason": "Keep exact reference bytes and source-bound semantics, excluded from current initial-release authority. Reuse useful oracles only after matching to new requirements.",
       "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
     },
@@ -2087,13 +1210,6 @@
       "role": "CURRENT_IMPLEMENTATION_INPUT",
       "original_sha256": "36f1b13d9727a0571ef81f31cad8c0d9b49825a0ffe87cbc6e0d413428bd305a",
       "reason": "Keep bytes for reproducible existing tests, expressly non-normative for new default support. Retire machine-specific admission in implementation work rather than extending it as a release prerequisite.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "contracts/qualification-requirements-v1.json",
-      "role": "CURRENT_IMPLEMENTATION_INPUT",
-      "original_sha256": "ff17b6f5c1d6e818096cbbaf7dcc77e95976b9575c5ab83ee329f0936eae98e1",
-      "reason": "Remove current release authority while preserving exact registry bytes where the current implementation embeds them; use a manifest classification when changing bytes would affect the build.",
       "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
     },
     {
@@ -2667,13 +1783,6 @@
       "path": "schemas/publication-records.schema.json",
       "role": "CURRENT_IMPLEMENTATION_INPUT",
       "original_sha256": "793789d8cf3268d88a42fa6f9a3c875d2735ab84045379e4990ffadc7d1b3610",
-      "reason": "Preserve current build inputs as implementation evidence until the corresponding r3.2 implementation replaces them. These grammars do not limit the new initial-release specification and impose no backward-compatibility obligation.",
-      "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
-    },
-    {
-      "path": "schemas/qualification-record.schema.json",
-      "role": "CURRENT_IMPLEMENTATION_INPUT",
-      "original_sha256": "c09f9282a10f90cb47ee547ea64386ee6fa8e5e9d3bceb4f8ad802b1ee585576",
       "reason": "Preserve current build inputs as implementation evidence until the corresponding r3.2 implementation replaces them. These grammars do not limit the new initial-release specification and impose no backward-compatibility obligation.",
       "authority_limit": "Only the adopted r3.2 scope and current catalogs define initial-release requirements."
     },

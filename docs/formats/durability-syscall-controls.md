@@ -45,8 +45,8 @@ Run the named controls with the prepared developer Python:
 .venv-dev/bin/python -B -m unittest discover -s tools/tests -p test_managed_output.py -v
 ```
 
-At the recorded source cut, `record_artifact_progress.py --scope durability-errors --out <new-LF-T007-directory>`
-records a fresh offline build and complete relevant suites without duplicating
+At the recorded source cut, the since-retired `record_artifact_progress.py --scope durability-errors`
+recorded a fresh offline build and complete relevant suites without duplicating
 the retained 5 GiB campaign. Its size probe is explicitly NOT_RUN; prior size
 receipts retain their original source binding. All full Q04/Q15/AT-X03/VT and
 release claims remain partial. Existing source/profile/schema are unchanged by
@@ -78,8 +78,8 @@ death/reap/EOF. These cuts supplement the already-retained before/after metadata
 commit and lost-ACK controls. They do not complete every O1–O7 crash/write edge,
 equal-existing-object branch, root-aware recovery or physical-device test.
 
-At the recorded source cut, `record_artifact_progress.py --scope durability-cuts --out <new-LF-T007-directory>`
-records the fresh native controls and whole relevant suites. The retained 5 GiB
+At the recorded source cut, the since-retired `record_artifact_progress.py --scope durability-cuts`
+recorded the fresh native controls and whole relevant suites. The retained 5 GiB
 campaign is explicitly not rerun/requalified for this tooling-only increment.
 
 ## Equal-existing-object branch

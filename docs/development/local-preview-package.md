@@ -52,7 +52,7 @@ native executable at `rflow/_bin/flow-local`. The supported authoring API is
   needs a release that raises it. The build script runs on any supported
   CPython. Other implementations, free-threaded builds and newer minors are not
   covered by this floor. The protected candidate route
-  ([quickstart](../runbooks/local-candidate-quickstart.md)) is separate and
+  (its quickstart guide is retired) is separate and
   still admits only the reviewed CPython 3.13.15.
 - The build requires Git, the repository's pinned Rust toolchain with the
   `llvm-tools` component (and the `aarch64-unknown-linux-gnu` target for ARM64),

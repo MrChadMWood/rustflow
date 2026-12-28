@@ -40,8 +40,10 @@ Reproduction (from the root, prepared Python and offline Cargo cache):
 
 ```sh
 .venv-dev/bin/python -B -m unittest discover -s tools/tests -p test_python_workflow.py -k network -v
-.venv-dev/bin/python -B tools/record_authoring_progress.py --scope offline-workflow --out qualification/progress/LF-T008/offline-scalar-workflow
 ```
+
+The LF-T008 receipt recorder (`tools/record_authoring_progress.py`) was retired
+with the old qualification scope.
 
 Missing namespace capability is an explicit test failure, not a skip or a fallback
 to unisolated execution. Full Q07/Q10/Q12, builtin file/context integration,

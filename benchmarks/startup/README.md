@@ -15,9 +15,6 @@ prefix/truncated responses. These checks target the current development CLI.
   --binary target/startup-block-test-bin/flow-stripped --scratch-parent target \
   --seed 1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef \
   --warmup-blocks 1 --measured-blocks 2 --out target/startup-block-example
-target/debug/xtask performance analyze \
-  --input target/startup-block-example/analysis.json \
-  --evidence-root target/startup-block-example --exploratory
 ```
 
 Use a binary built from the selected source and record any stripping step and both
