@@ -368,8 +368,8 @@ rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
   was cancelled runs again, even if an older run recorded it; one whose
   newest member run succeeded is not run (`not_run` counts it as
   `succeeded`); one no earlier campaign ran is treated as under `missing`.
-  Runs outside campaigns are not read, so a failed partition that an
-  ordinary `rflow run` later wrote is still run.
+  Runs outside campaigns are not read, so a failed partition that a
+  later `rflow run` outside a campaign wrote is still run.
 - `--asset KEY` (repeatable) runs only the tasks that record those assets,
   as `rflow run --asset` does, and judges the status of those assets only.
 - `show` adds `slices`: the domain and its pinned revision, the chunk, the

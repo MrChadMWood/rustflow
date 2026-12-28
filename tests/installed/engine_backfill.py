@@ -208,7 +208,7 @@ def tally():
 def total(rows=customers.data(mapping="all")):
     keys = partition_keys(totals)
     with SEEN.open("a", encoding="utf-8") as seen:
-        seen.write(",".join(keys) + ":" + ",".join(rows) + "\n")
+        seen.write(",".join(keys) + ":" + ",".join(rows) + "\\n")
     if FIRST in keys and not HELD.exists():
         HELD.write_text("held")
         while not RELEASE.exists():
@@ -230,7 +230,7 @@ flaky = asset("sales:flaky", partitions=daily(), start="2026-11-01")
 def load_flaky():
     keys = partition_keys(flaky)
     with SEEN.open("a", encoding="utf-8") as seen:
-        seen.write(",".join(keys) + "\n")
+        seen.write(",".join(keys) + "\\n")
     if set(keys) & set(BROKEN.read_text().split()):
         raise ValueError("a broken day")
     return {{key: 1 for key in keys}}

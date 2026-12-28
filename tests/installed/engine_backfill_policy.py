@@ -30,11 +30,11 @@ the installed ``rflow``, ``rflow project`` and ``rflow worker`` only:
    recovery resolve --action authorise-repeat`` releases it, and the
    campaign completes with both members succeeded.
 3. (R32-PT09-5, AU-12) the flow ``sales`` writes the daily asset
-   ``sales:daily``; its schedule ``nightly`` starts at ``T`` selecting the
-   previous day, whose run fails, and its ``backfill:`` block has the fixed
-   lookback ``T-5d``. Before any worker runs, ``T-4d`` is recorded by
-   ``rflow run --partition`` and a run of ``T-3d`` is submitted, whose body
-   then waits. The policy starts one partition campaign
+   ``sales:daily``; its schedule ``nightly`` from ``T-5d`` selects the
+   previous day and runs only ``T`` (``catchup: latest``), whose day fails,
+   and its ``backfill:`` block has the fixed lookback ``T-5d``. Before any
+   worker runs, ``T-4d`` is recorded by ``rflow run --partition`` and a run
+   of ``T-3d`` is submitted, whose body then waits. The policy starts one partition campaign
    (``reprocess: missing``) of ``T-5d`` only, stopping before ``T-3d`` in
    progress; once that body is released, a second campaign of ``T-2d``
    only. ``T-1d``, failed by the schedule, is never filled and stays
@@ -156,7 +156,7 @@ def project(case, ledger, sales=False):
                      "        order: sequential\n        max-active: 1\n")
     if sales:
         text += (f"  nightly:\n    flow: sales\n    every: 1d\n"
-                 f"    start: '{instant(t)}'\n    partitions: previous\n")
+                 f"    start: '{instant(t - 5 * DAY)}'\n    partitions: previous\n")
         settings += f"    sales:\n      backfill:\n        lookback: '{day(t - 5 * DAY)}'\n"
     path = case.project / "rflow_project.yml"
     base = path.read_text().split("schedules:")[0]
@@ -301,6 +301,14 @@ def partitioned(case):
         return [b for b in policy_backfills(case) if b["started_by"] == "policy nightly.fill"]
 
     def completed(n):
+        if n == 1:
+            # The worker holds T-3d, so it never exits: an evaluation that
+            # examined partitions without starting a campaign is a failure.
+            policy = case.flow("schedules", "show", "nightly", "--json")["backfill"]
+            cursor = json.loads(policy["policy"]["cursor"] or "{}")
+            examined = any((e.get("explanation") or {}).get("examined")
+                           for e in policy["evaluations"])
+            require(cursor.get("started") or not examined, f"no campaign started: {policy}")
         found = campaigns()
         return len(found) == n and all(b["state"] == "completed" for b in found) and found
 
