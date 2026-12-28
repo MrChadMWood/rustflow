@@ -1064,6 +1064,8 @@ pub fn owns(args: &[OsString]) -> Result<bool> {
         Some("runs" | "resume") => true,
         Some("run") => !rest.iter().any(|arg| arg == "--retained"),
         Some("inspect" | "explain" | "cancel") if rest.iter().any(|arg| arg == "--run") => true,
+        // A deployment named by a profile (`--target`) is an engine's.
+        Some("inspect" | "inspect-attempts" | "cancel-run") if profiled(rest) => true,
         Some("inspect" | "inspect-attempts" | "cancel-run") => holds_runs(rest)?,
         // An asset's latest materialization in an execution deployment.
         Some("inspect-materialization") => match rest.split_first() {
@@ -1074,7 +1076,7 @@ pub fn owns(args: &[OsString]) -> Result<bool> {
         },
         Some("cancel") => match rest.split_first() {
             Some((task, flags)) if task.to_str().is_some_and(wire::identifier) => {
-                holds_runs(flags)?
+                profiled(flags) || holds_runs(flags)?
             }
             _ => false,
         },
@@ -1810,9 +1812,20 @@ pub fn dispatch(
         // --attempts` names the run of a deployment that holds several).
         Some("inspect-attempts") => {
             let raw: Vec<OsString> = args.collect();
-            let options = parse_options(raw.clone().into_iter(), &["--db", "--postgres"], None)?;
-            let target = Target::from_backend(options.sqlite, options.postgres)?;
-            let run = with_reader!(&target, |engine| select_run(engine, None)?)?;
+            let run = match super::deployment::profile_args(raw.clone())? {
+                (Some(profile), rest) => {
+                    parse_options(rest.into_iter(), &[], None)?;
+                    super::deployment::with_engine(&profile, OnRun::Only)?
+                        .as_str()
+                        .ok_or(Error::Output)?
+                        .to_owned()
+                }
+                (None, rest) => {
+                    let options = parse_options(rest.into_iter(), &["--db", "--postgres"], None)?;
+                    let target = Target::from_backend(options.sqlite, options.postgres)?;
+                    with_reader!(&target, |engine| select_run(engine, None)?)?
+                }
+            };
             let history = attempt_history(&raw, &run)?;
             Ok(Outcome::Reply(history, 0))
         }
@@ -1838,7 +1851,16 @@ pub fn dispatch(
             Ok(Outcome::Reply(reply, 0))
         }
         Some("inspect") => {
-            let options = parse_options(args, &["--db", "--postgres", "--run"], None)?;
+            let (profile, args) = super::deployment::profile_args(args.collect())?;
+            if let Some(profile) = profile {
+                let options = parse_options(args.into_iter(), &["--run"], None)?;
+                let reply = super::deployment::with_engine(
+                    &profile,
+                    OnRun::Inspect(options.run.as_deref()),
+                )?;
+                return Ok(Outcome::Reply(reply, 0));
+            }
+            let options = parse_options(args.into_iter(), &["--db", "--postgres", "--run"], None)?;
             let target = Target::from_backend(options.sqlite, options.postgres)?;
             let run = match options.run.clone() {
                 Some(run) => run,
@@ -1867,7 +1889,19 @@ pub fn dispatch(
             Ok(Outcome::Reply(reply, if found { 0 } else { 1 }))
         }
         Some("cancel-run") => {
-            let options = parse_options(args, &["--db", "--postgres"], None)?;
+            let (profile, args) = super::deployment::profile_args(args.collect())?;
+            if let Some(profile) = profile {
+                parse_options(args.into_iter(), &[], None)?;
+                let reply = super::deployment::with_engine(
+                    &profile,
+                    OnRun::Cancel {
+                        run: None,
+                        task: None,
+                    },
+                )?;
+                return Ok(Outcome::Reply(reply, 0));
+            }
+            let options = parse_options(args.into_iter(), &["--db", "--postgres"], None)?;
             let target = Target::from_backend(options.sqlite, options.postgres)?;
             let response = with_engine!(&target, false, |engine| {
                 let run = select_run(engine, None)?;
@@ -1876,15 +1910,27 @@ pub fn dispatch(
             Ok(Outcome::Reply(response, 0))
         }
         Some("explain") => {
-            let options = parse_options(
-                args,
-                &["--db", "--postgres", "--run", "--task", "--worker"],
-                None,
-            )?;
+            let (profile, args) = super::deployment::profile_args(args.collect())?;
+            let allowed: &[&str] = match profile {
+                Some(_) => &["--run", "--task", "--worker"],
+                None => &["--db", "--postgres", "--run", "--task", "--worker"],
+            };
+            let options = parse_options(args.into_iter(), allowed, None)?;
             let (run, task) = (
                 options.run.clone().ok_or(Error::Usage)?,
                 options.task.clone().ok_or(Error::Usage)?,
             );
+            if let Some(profile) = profile {
+                let reply = super::deployment::with_engine(
+                    &profile,
+                    OnRun::Explain {
+                        run: &run,
+                        task: &task,
+                        worker: options.worker.as_deref(),
+                    },
+                )?;
+                return Ok(Outcome::Reply(reply, 0));
+            }
             let target = Target::from_backend(options.sqlite, options.postgres)?;
             let response = with_reader!(&target, |engine| explain(
                 engine,
@@ -1896,12 +1942,28 @@ pub fn dispatch(
         }
         Some("cancel") => {
             let mut task = None;
-            let options = parse_options(args, &["--db", "--postgres", "--run"], Some(&mut task))?;
-            let target = Target::from_backend(options.sqlite, options.postgres)?;
+            let (profile, args) = super::deployment::profile_args(args.collect())?;
+            let allowed: &[&str] = match profile {
+                Some(_) => &["--run"],
+                None => &["--db", "--postgres", "--run"],
+            };
+            let options = parse_options(args.into_iter(), allowed, Some(&mut task))?;
             // The old form `cancel TASK` addresses the deployment's one run.
             if options.run.is_none() && task.is_none() {
                 return Err(Error::Usage);
             }
+            if let Some(profile) = profile {
+                let response = super::deployment::with_engine(
+                    &profile,
+                    OnRun::Cancel {
+                        run: options.run.as_deref(),
+                        task: task.as_deref(),
+                    },
+                )?;
+                let found = response["found"].as_bool().unwrap_or(false);
+                return Ok(Outcome::Reply(response, if found { 0 } else { 1 }));
+            }
+            let target = Target::from_backend(options.sqlite, options.postgres)?;
             let response = with_engine!(&target, false, |engine| {
                 let run = match options.run.clone() {
                     Some(run) => run,
@@ -2411,6 +2473,50 @@ impl super::deployment::EngineJob for ListRuns<'_> {
 
     fn run<S: Store>(self, engine: &mut Engine<S>) -> Result<Value> {
         list_runs(engine, self.0)
+    }
+}
+
+/// A run command on a profile's deployment (`--target T`, `--backend NAME`
+/// or `--profile FILE`); a command without `--run` addresses the
+/// deployment's one run.
+enum OnRun<'a> {
+    /// The run's key, when the deployment holds one run.
+    Only,
+    /// `inspect [--run RUN]`: the run report.
+    Inspect(Option<&'a str>),
+    /// `explain --run RUN --task T [--worker W]`.
+    Explain {
+        run: &'a str,
+        task: &'a str,
+        worker: Option<&'a str>,
+    },
+    /// `cancel [TASK] [--run RUN]` and `cancel-run`.
+    Cancel {
+        run: Option<&'a str>,
+        task: Option<&'a str>,
+    },
+}
+
+impl super::deployment::EngineJob for OnRun<'_> {
+    type Output = Value;
+
+    fn run<S: Store>(self, engine: &mut Engine<S>) -> Result<Value> {
+        let only = |engine: &mut Engine<S>, run: Option<&str>| match run {
+            Some(run) => Ok(run.to_owned()),
+            None => select_run(engine, None),
+        };
+        match self {
+            Self::Only => only(engine, None).map(Value::from),
+            Self::Inspect(run) => {
+                let run = only(engine, run)?;
+                Ok(report_with(engine, &run)?.json)
+            }
+            Self::Explain { run, task, worker } => explain(engine, run, task, worker),
+            Self::Cancel { run, task } => {
+                let run = only(engine, run)?;
+                cancel(engine, &run, task)
+            }
+        }
     }
 }
 

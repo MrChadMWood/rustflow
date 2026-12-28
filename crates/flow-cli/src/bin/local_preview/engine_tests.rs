@@ -1054,6 +1054,22 @@ fn postgres_engine_surface_submits_lists_inspects_explains_cancels_and_executes(
     assert_eq!(report(&target, "pg-b").unwrap().json["state"], "cancelled");
 }
 
+/// A run command naming its deployment by a profile (`rflow ... --target T`
+/// resolves to `--profile FILE`) is the engine's, without opening a store.
+#[test]
+fn profile_named_run_commands_are_the_engines() {
+    for line in [
+        &["inspect", "--profile", "/nowhere/p.json"][..],
+        &["inspect-attempts", "--profile", "/nowhere/p.json"],
+        &["cancel-run", "--backend", "team"],
+        &["cancel", "extract", "--profile", "/nowhere/p.json"],
+        &["inspect-materialization", "sales:orders", "--backend", "team"],
+    ] {
+        let line: Vec<OsString> = line.iter().map(OsString::from).collect();
+        assert!(owns(&line).unwrap(), "{line:?}");
+    }
+}
+
 use flow_engine::Submitted;
 
 /// `recovery list | inspect | resolve` over a real SQLite deployment: a lost

@@ -28,9 +28,15 @@ checks that:
    first by creation time, each with its state, ``--state`` and ``--flow``
    compose with it and its pages follow ``next``; ``rflow deploy submit
    --target dev`` submits a run that lists as ``active``; ``rflow
-   inspect-materialization`` reads the target's deployment; and ``--target``
-   together with ``--db``, ``--postgres``, ``--backend`` or ``--profile`` is
-   a usage error (exit 2) that writes nothing.
+   inspect-materialization`` reads the target's deployment; ``rflow inspect
+   --run-id`` (also with ``--attempts``), ``rflow explain``, ``rflow catalog
+   openlineage-engine`` and ``export-engine``, ``rflow history
+   export-engine`` and ``rflow lineage emit`` read it, ``rflow inspect``
+   without ``--run-id`` names its several runs (``ENGINE_RUN_REQUIRED``),
+   and ``rflow cancel`` cancels one task of ``target-2`` and then the whole
+   run; and ``--target`` together with ``--db``, ``--postgres``,
+   ``--backend`` or ``--profile``, or ``--project`` without ``--target``,
+   is a usage error (exit 2) that writes nothing.
 """
 
 import argparse
@@ -226,8 +232,66 @@ def steps(case):
                          "sales:none", *on_target, code=1)
     require(json.loads(shown) == {"version": 1, "route": "engine", "asset": "sales:none",
                                   "materialization": None}, f"materialization: {shown}")
+    backend = "postgres" if case.postgres else "sqlite"
+    shown = json.loads(case.command("inspect --run-id --target", "inspect", "--run-id",
+                                    "target-1", "--target", "dev", cwd=case.project))
+    require((shown["run"], shown["state"]) == ("target-1", "succeeded"), f"inspect: {shown}")
+    history = json.loads(case.command("inspect --attempts --target", "inspect", "--run-id",
+                                      "target-1", "--attempts", *on_target))
+    require((history["schema"], history["backend"], history["run"]["id"])
+            == ("rustflow.engine-inspect/1", backend, "target-1"), f"attempts: {history}")
+    require(all(i["attempts"] for i in history["invocations"]), f"attempts: {history}")
+    case.command("inspect --target with several runs", "inspect", *on_target, code=2,
+                 error="ENGINE_RUN_REQUIRED")
+    explained = json.loads(case.command("explain --target", "explain", "--run-id", "target-2",
+                                        "--task", "report", *on_target))
+    require((explained["run"], explained["task"], explained["state"])
+            == ("target-2", "report", "ready"), f"explain: {explained}")
+    lineage = json.loads(case.command("openlineage-engine --target", "catalog",
+                                      "openlineage-engine", "--run-id", "target-1", *on_target))
+    require(lineage["schema"] == "rustflow.openlineage-export/1" and lineage["events"],
+            f"openlineage-engine: {lineage}")
+    published = case.root / "catalog"
+    published.mkdir(mode=0o700)
+    case.command("catalog export-engine --target", "catalog", "export-engine", published,
+                 *on_target)
+    require((published / "catalog-v1.json").is_file(), f"catalog: {list(published.iterdir())}")
+    archive = case.root / "archive"
+    exported = json.loads(case.command("history export-engine --target", "history",
+                                       "export-engine", archive, *on_target))
+    require(exported["schema"] == "rustflow.engine-history-export/1", f"history: {exported}")
+    emitted = case.root / "lineage"
+    case.command("lineage emit --target", "lineage", "emit", "--to", emitted, *on_target)
+    require(any(emitted.iterdir()), "lineage emit wrote nothing")
+    cancelled = json.loads(case.command("cancel TASK --target", "cancel", "report", "--run-id",
+                                        "target-2", *on_target))
+    require((cancelled["run"], cancelled["found"]) == ("target-2", True), f"cancel: {cancelled}")
+    cancelled = json.loads(case.command("cancel --run-id --target", "cancel", "--run-id",
+                                        "target-2", "--target", "dev", cwd=case.project))
+    require((cancelled["run"], cancelled["found"]) == ("target-2", True), f"cancel: {cancelled}")
+    shown = json.loads(case.command("inspect cancelled", "inspect", "--run-id", "target-2",
+                                    *on_target))
+    require(shown["state"] == "cancelled", f"target-2 after cancel: {shown['state']}")
     before = case.runs()
+    project = ("--project", case.project)
     for label, args in (
+        ("inspect --target --db", ("inspect", "--run-id", "target-1", *on_target, *case.store)),
+        ("inspect --attempts --project", ("inspect", "--run-id", "target-1", "--attempts",
+                                          *case.store, *project)),
+        ("explain --target --db", ("explain", "--run-id", "target-2", "--task", "report",
+                                   *on_target, *case.store)),
+        ("openlineage-engine --target --db", ("catalog", "openlineage-engine", *on_target,
+                                              *case.store)),
+        ("export-engine --project", ("catalog", "export-engine", published, *case.store,
+                                     *project)),
+        ("history export-engine --target --db", ("history", "export-engine", archive,
+                                                 *on_target, *case.store)),
+        ("lineage emit --project", ("lineage", "emit", "--to", emitted, *case.store, *project)),
+        ("cancel --target --profile", ("cancel", "--run-id", "target-1", *on_target,
+                                       "--profile", case.profile)),
+        ("cancel --target --backend", ("cancel", "report", "--run-id", "target-1",
+                                       *on_target, "--backend", "sales")),
+        ("cancel --run --project", ("cancel", "--run", *case.store, *project)),
         ("runs list --target --db", ("runs", "list", *on_target, *case.store)),
         ("inspect-materialization --target --db",
          ("inspect-materialization", "sales:none", *on_target, *case.store)),

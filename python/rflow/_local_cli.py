@@ -1,6 +1,7 @@
 """Console entry point for the Linux local preview."""
 
 import argparse
+import contextlib
 import importlib
 import json
 import os
@@ -555,13 +556,17 @@ def build_parser():
         "--postgres", action="store_true",
         help="the execution-engine deployment of RUSTFLOW_POSTGRES_DSN",
     )
+    _add_target(engine_sources, export_engine)
     _add_catalog_export(export_engine)
     openlineage_engine = catalog_commands.add_parser(
         "openlineage-engine",
         help="write execution-engine plans and runs as replayable OpenLineage events",
         allow_abbrev=False,
     )
-    _add_backend(openlineage_engine, db_help="existing execution-engine SQLite database")
+    _add_target(
+        _add_backend(openlineage_engine, db_help="existing execution-engine SQLite database"),
+        openlineage_engine,
+    )
     openlineage_engine.add_argument("--run-id", metavar="RUN", help="one execution-engine run")
     _add_failure_messages(openlineage_engine)
     _add_include_evaluations(openlineage_engine)
@@ -778,7 +783,7 @@ def build_parser():
         allow_abbrev=False,
     )
     explain.add_argument("--run-id", metavar="RUN", required=True, help="execution-engine run")
-    _add_backend(explain, db_help="existing execution-engine SQLite database")
+    _add_target(_add_backend(explain, db_help="existing execution-engine SQLite database"), explain)
     explain.add_argument(
         "--task", metavar="NAME", action="append", required=True, help="exact task name",
     )
@@ -1094,6 +1099,7 @@ def build_parser():
         "inspect", help="read the stored report", allow_abbrev=False
     )
     inspect_selection = _add_backend(inspect, db_help="existing SQLite database")
+    _add_target(inspect_selection, inspect)
     inspect_selection.add_argument(
         "--retained", metavar="NAME", action="append",
         help="read one owner-provisioned retained named execution (Linux SQLite)",
@@ -1117,7 +1123,7 @@ def build_parser():
         "--run-id", metavar="RUN",
         help="cancel TASK, or with no TASK the whole run, of this execution-engine run",
     )
-    _add_backend(cancel, db_help="existing SQLite database")
+    _add_target(_add_backend(cancel, db_help="existing SQLite database"), cancel)
     restore = commands.add_parser(
         "artifact-restore",
         help="put back exact bytes of an accepted stored value or named output",
@@ -1383,7 +1389,10 @@ def build_parser():
     export_engine_history.add_argument(
         "--object-store", metavar="FILE", type=os.path.abspath,
         help="owner-private S3 store configuration (endpoint and keys) for an s3:// archive")
-    _add_backend(export_engine_history, db_help="existing execution-engine SQLite database")
+    _add_target(
+        _add_backend(export_engine_history, db_help="existing execution-engine SQLite database"),
+        export_engine_history,
+    )
     export_engine_history.add_argument(
         "--limit", type=int, metavar="N", help="most outcomes, or evaluations of one automation, per batch (default and most 256)",
     )
@@ -1405,7 +1414,10 @@ def build_parser():
     lineage_emit.add_argument(
         "--object-store", metavar="FILE", type=os.path.abspath,
         help="owner-private S3 store configuration (endpoint and keys) for an s3:// destination")
-    _add_backend(lineage_emit, db_help="existing execution-engine SQLite database")
+    _add_target(
+        _add_backend(lineage_emit, db_help="existing execution-engine SQLite database"),
+        lineage_emit,
+    )
     lineage_emit.add_argument(
         "--events", metavar="FAMILIES",
         help="comma-separated event families to reserve: run, job, dataset (default all)",
@@ -1556,7 +1568,23 @@ def build_parser():
     return parser
 
 
+def _deployment(deployments, parser, options, db=None):
+    """The native backend arguments of a command's ``--db PATH`` (``db``
+    when given), ``--postgres`` or ``--target T [--project DIR]``; a
+    target's profile lives as long as ``deployments``."""
+    return deployments.enter_context(local._deployment_args(
+        options.db if db is None else db, options.postgres,
+        **_target_options(parser, options),
+    ))
+
+
 def main(argv=None):
+    # A project target's temporary profile outlives the native command.
+    with contextlib.ExitStack() as deployments:
+        return _main(argv, deployments)
+
+
+def _main(argv, deployments):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv in (["--version"], ["version"]):
         print(f"RustFlow {local._distribution_version()}")
@@ -1766,6 +1794,7 @@ def main(argv=None):
                 explain.error("explain requires exactly one --task")
             report = local.explain_run(
                 options.run_id, options.task[0], options.db, postgres=options.postgres,
+                **_target_options(explain, options),
             )
             print(json.dumps(report, separators=(",", ":")))
             return 0
@@ -1937,9 +1966,8 @@ def main(argv=None):
                 "__engine_read", "history", archive,
                 *(["--limit", str(options.limit)] if options.limit is not None else []),
                 *(["--object-store", options.object_store] if options.object_store else []),
-                *local._backend_args(
-                    os.path.abspath(options.db) if options.db else None, options.postgres,
-                ),
+                *_deployment(deployments, export_engine_history, options,
+                             os.path.abspath(options.db) if options.db else None),
             ], None
         elif options.command == "lineage" and options.operation == "emit":
             to = _destination(lineage_emit, "--to", options.to, options.object_store)
@@ -1957,9 +1985,8 @@ def main(argv=None):
                 *(["--limit", str(options.limit)] if options.limit is not None else []),
                 *_failure_messages(options),
                 *_include_evaluations(options),
-                *local._backend_args(
-                    os.path.abspath(options.db) if options.db else None, options.postgres,
-                ),
+                *_deployment(deployments, lineage_emit, options,
+                             os.path.abspath(options.db) if options.db else None),
             ], None
         elif options.command == "history" and options.operation == "inspect-batch":
             args = ["history", "inspect-batch", options.archive, options.ack_pin]
@@ -2061,7 +2088,7 @@ def main(argv=None):
                 inspect.error("--run-id reads one execution-engine run; omit --retained")
             request = (
                 ["__engine_read", "inspect", "--run", options.run_id,
-                 *local._backend_args(options.db, options.postgres)],
+                 *_deployment(deployments, inspect, options)],
                 None,
             )
         elif options.command == "inspect" and options.run_id is not None:
@@ -2069,10 +2096,16 @@ def main(argv=None):
                 inspect.error("--run-id reads one execution-engine run; omit --retained")
             request = (
                 ["inspect", "--run", options.run_id,
-                 *local._backend_args(options.db, options.postgres)],
+                 *_deployment(deployments, inspect, options)],
                 None,
             )
+        elif options.command == "inspect" and options.target is not None:
+            # A project target's execution deployment and its one run.
+            backend = _deployment(deployments, inspect, options)
+            request = (local._inspect_attempts_request if options.attempts
+                       else local._inspect_request)(None, backend=backend)
         elif options.command == "inspect":
+            _target_options(inspect, options)
             if options.attempts and options.retained is None:
                 request = local._inspect_attempts_request(options.db, postgres=options.postgres)
             elif options.attempts:
@@ -2147,9 +2180,13 @@ def main(argv=None):
         elif options.command == "catalog" and options.operation == "export-engine":
             if options.db is not None and len(options.db) > 8:
                 export_engine.error("select at most eight execution-engine SQLite databases")
+            targeted = _target_options(export_engine, options)
             sources = (
-                ["--postgres"] if options.postgres
-                else [arg for db in options.db for arg in ("--db", os.path.abspath(db))]
+                [arg for db in options.db for arg in ("--db", os.path.abspath(db))]
+                if options.db is not None
+                else deployments.enter_context(
+                    local._deployment_args(None, options.postgres, **targeted)
+                )
             )
             request = [
                 "__engine_read", "export-workspace", os.path.abspath(options.directory), *sources,
@@ -2161,9 +2198,8 @@ def main(argv=None):
                 *(["--run", options.run_id] if options.run_id is not None else []),
                 *_failure_messages(options),
                 *_include_evaluations(options),
-                *local._backend_args(
-                    os.path.abspath(options.db) if options.db else None, options.postgres,
-                ),
+                *_deployment(deployments, _subparser(parser, "catalog", "openlineage-engine"),
+                             options, os.path.abspath(options.db) if options.db else None),
             ], None
         elif options.command == "catalog" and options.operation == "export-workspace-postgres":
             if len(options.profiles) > 8:
@@ -2437,16 +2473,27 @@ def main(argv=None):
                         raise ValueError("recency requires --at-ms and --max-age-ms; event-time uses --at-unix-seconds")
             request = args, frame
         elif options.command == "cancel" and options.run_id is not None:
+            targeted = _target_options(_subparser(parser, "cancel"), options)
             reply = local.cancel(
                 options.task, options.db, postgres=options.postgres, run_id=options.run_id,
+                **targeted,
             ) if options.task is not None else local.cancel_run(
-                options.db, postgres=options.postgres, run_id=options.run_id,
+                options.db, postgres=options.postgres, run_id=options.run_id, **targeted,
             )
             print(json.dumps(reply, separators=(",", ":")))
             return 0 if reply["found"] else 1
+        elif options.command == "cancel" and options.target is not None:
+            # A project target's execution deployment and its one run.
+            backend = _deployment(deployments, _subparser(parser, "cancel"), options)
+            request = (
+                local._cancel_run_request(None, backend=backend) if options.run
+                else local._cancel_request(options.task, None, backend=backend)
+            )
         elif options.command == "cancel" and options.run:
+            _target_options(_subparser(parser, "cancel"), options)
             request = local._cancel_run_request(options.db, postgres=options.postgres)
         else:  # cancel
+            _target_options(_subparser(parser, "cancel"), options)
             request = local._cancel_request(
                 options.task, options.db, postgres=options.postgres
             )

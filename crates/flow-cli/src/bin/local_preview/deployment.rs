@@ -321,6 +321,27 @@ impl Profile {
         let endpoint = endpoint.clone();
         Box::new(move || endpoint.connect())
     }
+
+    /// The deployment's store, for the shared reader (`__engine_read ...
+    /// --profile FILE`, as `--target T` resolves to).
+    #[cfg(all(target_os = "linux", not(test)))]
+    pub(crate) fn open_store(&self) -> Result<ProfileStore> {
+        match &self.backend {
+            Backend::Sqlite(path) => open_sqlite_deployment(path).map(ProfileStore::Sqlite),
+            Backend::Postgres { endpoint, schema } => {
+                PostgresStore::open_with(Self::connector(endpoint), schema)
+                    .map(|store| ProfileStore::Postgres(Box::new(store)))
+                    .map_err(store_error)
+            }
+        }
+    }
+}
+
+/// A profile's opened store ([`Profile::open_store`]).
+#[cfg(all(target_os = "linux", not(test)))]
+pub(crate) enum ProfileStore {
+    Sqlite(flow_store::v2::SqliteStore),
+    Postgres(Box<PostgresStore>),
 }
 
 /// What PostgreSQL accepts unquoted and `PostgresStore` renders.
