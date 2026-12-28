@@ -96,7 +96,8 @@ class CombinedStoreFixture(unittest.TestCase):
             self.assertEqual(journey.command.call_count, 1)
 
     def test_socket_helper_preserves_startup_failure_when_logs_and_cleanup_fail(self):
-        original = subprocess.TimeoutExpired('wait for socket', 45)
+        # Journey commands have no budget; a startup failure is a failed command.
+        original = AssertionError('wait for socket server: exit 1')
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             attempted = []
@@ -114,7 +115,7 @@ class CombinedStoreFixture(unittest.TestCase):
 
             with patch.object(Journey, 'command', command):
                 journey = fixture.socket_journey(Journey, root, Path('/stock/bin/docker'))
-                with self.assertRaises(subprocess.TimeoutExpired) as failure:
+                with self.assertRaises(AssertionError) as failure:
                     with journey.server('pinned-image', expected_major=16):
                         self.fail('startup failure must not reach test')
             self.assertIs(failure.exception, original)

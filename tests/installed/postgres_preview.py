@@ -214,7 +214,7 @@ class Journey:
                 == ("127.0.0.1" if namespace_loopback else ""),
                 "unexpected PostgreSQL listen scope",
             )
-        except (AssertionError) as error:
+        except AssertionError as error:
             if cid.is_file():
                 # Keep startup failures diagnosable without retaining the cluster.
                 logs = self.command(
