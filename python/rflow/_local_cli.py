@@ -112,6 +112,8 @@ A project (rflow_project.yml; target T from its targets: section):
                                          target), run FLOW and exit; JSON lines on stdout
   rflow project plan --target T --out plan.json
   rflow project apply plan.json          review, then apply a change
+  rflow runs list --target T --newest     the newest runs first (also --flow NAME,
+                                         --state STATE)
   rflow deploy inspect --run-id RUN --target T
                                          one run: task states, values, asset checks
   rflow schedules list --target T        schedules (also triggers, sensors, backfills)
@@ -144,6 +146,31 @@ def _add_backend(parser, *, db_help, required=True,
     backend.add_argument("--db", metavar="PATH", help=db_help)
     backend.add_argument("--postgres", action="store_true", help=postgres_help)
     return backend
+
+
+# `rflow runs list --state`, in the order a run moves through them.
+_LISTED_RUN_STATES = (
+    "active", "cancelling", "blocked", "cancelled", "failed", "succeeded", "expiring",
+)
+
+
+def _add_target(backend, parser):
+    """``--target T`` beside ``backend``'s flags, and ``--project DIR``."""
+    backend.add_argument(
+        "--target", metavar="T",
+        help="target T of the project (rflow_project.yml) instead of --db or --postgres",
+    )
+    parser.add_argument(
+        "--project", metavar="DIR",
+        help="with --target, the project directory (default: found from the current one)",
+    )
+
+
+def _target_options(parser, options):
+    """``target`` and ``project`` keyword arguments of a parsed command."""
+    if options.project is not None and options.target is None:
+        parser.error("--project requires --target")
+    return {"target": options.target, "project": options.project}
 
 
 def _add_failure_messages(parser):
@@ -386,15 +413,28 @@ def build_parser():
     listing_runs = runs_commands.add_parser(
         "list", help="list the execution engine's runs in one deployment", allow_abbrev=False,
         description=(
-            "List a deployment's runs as JSON, in run-key order (not creation order: "
-            "sort on created_at_ms for the newest), one page at a time. Each run names the "
-            "flow it was submitted as (null for a submitted plan); `rflow inspect --run-id "
-            "RUN` shows one run's state."
+            "List a deployment's runs as JSON, one page at a time: in run-key order, or "
+            "with --newest newest first by creation time (created_at_ms, then run key). "
+            "Each run names the flow it was submitted as (null for a submitted plan) and "
+            "its state; `rflow deploy inspect --run-id RUN --target T` (or `rflow inspect --run-id "
+            "RUN --db PATH`) shows one run's tasks. Pass "
+            "the reply's next as --after for the following page; pages stay stable while "
+            "runs are created or removed."
         ),
     )
-    _add_backend(listing_runs, db_help="existing execution-engine SQLite database")
+    _add_target(
+        _add_backend(listing_runs, db_help="existing execution-engine SQLite database"),
+        listing_runs,
+    )
     listing_runs.add_argument("--flow", metavar="NAME", help="only the runs of this flow")
-    listing_runs.add_argument("--after", metavar="RUN", help="continue after this run key")
+    listing_runs.add_argument(
+        "--state", choices=_LISTED_RUN_STATES, metavar="STATE",
+        help="only the runs in this state: " + ", ".join(_LISTED_RUN_STATES),
+    )
+    listing_runs.add_argument(
+        "--newest", action="store_true", help="newest first, by creation time",
+    )
+    listing_runs.add_argument("--after", metavar="RUN", help="continue after this run")
     listing_runs.add_argument("--limit", type=int, metavar="N", help="at most N runs (1-256)")
     asset_yaml = commands.add_parser(
         "validate-asset-yaml", help="validate an AssetWorkflow YAML file without running it",
@@ -824,7 +864,13 @@ def build_parser():
     inspect_materialization.add_argument(
         "asset", metavar="ASSET", help="exact declared asset key"
     )
-    _add_backend(inspect_materialization, db_help="existing SQLite database", postgres_help=_SOCKET_ONLY)
+    _add_target(
+        _add_backend(
+            inspect_materialization, db_help="existing SQLite database",
+            postgres_help=_SOCKET_ONLY,
+        ),
+        inspect_materialization,
+    )
     for verb, help_text, source_help, db_help in (
         (
             "run",
@@ -1593,7 +1639,8 @@ def main(argv=None):
             if options.operation == "list":
                 report = local.runs(
                     options.db, postgres=options.postgres, after=options.after, limit=options.limit,
-                    flow=options.flow,
+                    flow=options.flow, state=options.state, newest=options.newest,
+                    **_target_options(_subparser(parser, "runs", "list"), options),
                 )
                 print(json.dumps(report, separators=(",", ":")))
                 return 0
@@ -1752,7 +1799,8 @@ def main(argv=None):
             return status
         if options.command == "inspect-materialization":
             report = local.inspect_materialization(
-                options.asset, options.db, postgres=options.postgres
+                options.asset, options.db, postgres=options.postgres,
+                **_target_options(_subparser(parser, "inspect-materialization"), options),
             )
             print(json.dumps(report, separators=(",", ":")))
             # An execution deployment without a materialization of the asset.

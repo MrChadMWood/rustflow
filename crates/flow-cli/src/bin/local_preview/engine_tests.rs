@@ -1362,18 +1362,24 @@ fn run_state_is_cancelled_only_when_a_task_was_cancelled() {
     let counts = |states: &[&'static str]| -> BTreeMap<&'static str, u64> {
         states.iter().map(|state| (*state, 1)).collect()
     };
-    assert_eq!(run_state(&counts(&["succeeded"]), true), "succeeded");
-    assert_eq!(run_state(&counts(&["succeeded", "failed"]), true), "failed");
+    assert_eq!(run_state(&counts(&["succeeded"]), 0, true), "succeeded");
     assert_eq!(
-        run_state(&counts(&["succeeded", "cancelled"]), true),
+        run_state(&counts(&["succeeded", "failed"]), 0, true),
+        "failed"
+    );
+    assert_eq!(
+        run_state(&counts(&["succeeded", "cancelled"]), 0, true),
         "cancelled"
     );
-    assert_eq!(run_state(&counts(&["held", "cancelled"]), true), "blocked");
     assert_eq!(
-        run_state(&counts(&["running", "succeeded"]), true),
+        run_state(&counts(&["held", "cancelled"]), 0, true),
+        "blocked"
+    );
+    assert_eq!(
+        run_state(&counts(&["running", "succeeded"]), 0, true),
         "cancelling"
     );
-    assert_eq!(run_state(&counts(&["succeeded"]), false), "succeeded");
+    assert_eq!(run_state(&counts(&["succeeded"]), 0, false), "succeeded");
 }
 
 fn structured(assets: &str, tasks: &[&str]) -> Plan {

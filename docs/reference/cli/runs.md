@@ -105,19 +105,30 @@ options:
 List the execution engine's runs in one deployment.
 
 ```text
-usage: rflow runs list [-h] (--db PATH | --postgres) [--flow NAME]
-                       [--after RUN] [--limit N]
+usage: rflow runs list [-h] (--db PATH | --postgres | --target T)
+                       [--project DIR] [--flow NAME] [--state STATE]
+                       [--newest] [--after RUN] [--limit N]
 
-List a deployment's runs as JSON, in run-key order (not creation order: sort
-on created_at_ms for the newest), one page at a time. Each run names the flow
-it was submitted as (null for a submitted plan); `rflow inspect --run-id RUN`
-shows one run's state.
+List a deployment's runs as JSON, one page at a time: in run-key order, or
+with --newest newest first by creation time (created_at_ms, then run key).
+Each run names the flow it was submitted as (null for a submitted plan) and
+its state; `rflow deploy inspect --run-id RUN --target T` (or `rflow inspect
+--run-id RUN --db PATH`) shows one run's tasks. Pass the reply's next as
+--after for the following page; pages stay stable while runs are created or
+removed.
 
 options:
-  -h, --help   show this help message and exit
-  --db PATH    existing execution-engine SQLite database
-  --postgres   PostgreSQL via RUSTFLOW_POSTGRES_DSN
-  --flow NAME  only the runs of this flow
-  --after RUN  continue after this run key
-  --limit N    at most N runs (1-256)
+  -h, --help     show this help message and exit
+  --db PATH      existing execution-engine SQLite database
+  --postgres     PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --target T     target T of the project (rflow_project.yml) instead of --db
+                 or --postgres
+  --project DIR  with --target, the project directory (default: found from the
+                 current one)
+  --flow NAME    only the runs of this flow
+  --state STATE  only the runs in this state: active, cancelling, blocked,
+                 cancelled, failed, succeeded, expiring
+  --newest       newest first, by creation time
+  --after RUN    continue after this run
+  --limit N      at most N runs (1-256)
 ```

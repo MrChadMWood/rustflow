@@ -188,6 +188,35 @@ def check_many(journey, postgres):
     require(effects(case, "root") == 4, "a cancelled queued run must not dispatch")
     listing = case.report("final runs list", "runs", "list")
     require(len(listing["runs"]) == 5, "five runs share the deployment")
+    require([row["run"] for row in listing["runs"]]
+            == sorted(row["run"] for row in listing["runs"]), "key order by default")
+
+    # Newest first by creation time, page by page, each with its state; a
+    # state filter composes with the order and the pages.
+    created = [*reports, submitted["run"], queued["run"]]
+    states = {**{run: report["state"] for run, report in reports.items()},
+              submitted["run"]: "succeeded", queued["run"]: "cancelled"}
+
+    def pages(*args):
+        found, after = [], []
+        while True:
+            page = case.report("runs list " + " ".join(args), "runs", "list", *args, *after)
+            found.extend(page["runs"])
+            if page["next"] is None:
+                return found
+            after = ["--after", page["next"]]
+
+    newest = pages("--newest", "--limit", "2")
+    require([row["run"] for row in newest] == created[::-1],
+            f"runs list --newest: {[row['run'] for row in newest]} != {created[::-1]}")
+    require({row["run"]: row["state"] for row in newest} == states,
+            f"runs list states: {newest}")
+    for state in ("succeeded", "failed", "cancelled", "active"):
+        want = [run for run in created[::-1] if states[run] == state]
+        got = [row["run"] for row in pages("--newest", "--state", state, "--limit", "1")]
+        require(got == want, f"runs list --newest --state {state}: {got} != {want}")
+    case.flow("runs list --newest after an unknown run", "runs", "list", "--newest",
+              "--after", "no-such-run", code=2, error="ENGINE_RUN_NOT_FOUND")
 
 
 def check_wide(journey, postgres, count, name="wide_plan"):

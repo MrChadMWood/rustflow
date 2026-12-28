@@ -272,8 +272,18 @@ from CI as above and schedule `rflow run --target prod FLOW` without
 `--apply`, so that a run never applies a file nobody reviewed.
 
 A run of a file, `rflow run tasks.py`, names no target and does not read the
-project file. `rflow worker` and `rflow deploy submit` take a backend profile,
-not a target, and read only what the deployment applied.
+project file. `rflow worker` takes a backend profile, not a target, and reads
+only what the deployment applied. `rflow deploy submit --flow NAME`, `rflow
+runs list` and `rflow inspect-materialization` accept `--target T` (with
+`--project DIR` from outside the project) in place of a backend profile or
+`--db`/`--postgres`; they too read only what the deployment applied, and
+naming the deployment twice (`--target` with `--backend`, `--profile`, `--db`
+or `--postgres`) is a usage error.
+
+```console
+$ rflow deploy submit --flow etl.orders --run-id orders-2026-12-25 --target dev
+$ rflow runs list --target dev --newest --limit 5
+```
 
 ## Start a flow after another
 

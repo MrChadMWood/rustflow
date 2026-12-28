@@ -14,9 +14,9 @@ usage:
                      (--backend NAME | --profile FILE | --target T)
   rflow deploy check (--backend NAME | --profile FILE | --target T)
   rflow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN [--param KEY=VALUE]...
-                     (--backend NAME | --profile FILE)
+                     (--backend NAME | --profile FILE | --target T)
   rflow deploy submit --flow NAME --run-id RUN [--param KEY=VALUE]...
-                     (--backend NAME | --profile FILE)
+                     (--backend NAME | --profile FILE | --target T)
   rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
   rflow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
   rflow worker (--backend NAME | --profile FILE | --target T) [--slots N] [--queue Q]...

@@ -4,6 +4,7 @@ import ast
 from base64 import urlsafe_b64encode
 from bisect import bisect_right
 from collections import Counter
+import contextlib
 from hashlib import sha256
 from importlib import metadata
 from importlib.machinery import PathFinder, SourceFileLoader
@@ -4173,20 +4174,61 @@ def _engine_read(args):
     return _native((args, None), capture=True, diagnostic=True)
 
 
-def runs(db=None, *, postgres=False, after=None, limit=None, flow=None):
-    """List the execution engine's runs in one deployment, in run-key order.
+# `runs list` states: an inspect report's, and a run retention is removing.
+_LISTED_RUN_STATES = _ENGINE_RUN_STATES | {"expiring"}
+
+
+@contextlib.contextmanager
+def _deployment_args(db, postgres, target, project):
+    """The native backend arguments of ``db``, ``postgres=True`` or project
+    target ``target`` (found from ``project``, default the current
+    directory), for the length of the block."""
+    if target is None:
+        if project is not None:
+            raise ValueError("project requires target")
+        yield _backend_args(db, postgres)
+        return
+    if type(postgres) is not bool:
+        raise ValueError("postgres must be True or False")
+    if db is not None or postgres:
+        raise ValueError("select exactly one of db, postgres=True and target")
+    if not _native_key(target):
+        raise ValueError("target must be a target name of the project")
+    from . import _local_deployment
+
+    with _local_deployment.target_backend(target, project) as backend:
+        yield backend
+
+
+def runs(db=None, *, postgres=False, after=None, limit=None, flow=None, state=None,
+         newest=False, target=None, project=None):
+    """List the execution engine's runs in one deployment, one page at a time.
 
     Return ``{"version": 1, "route": "engine", "runs": [...], "next": KEY}``;
     pass ``after=next`` for the following page (``limit`` up to 256). The
-    order is by run key, not by creation: sort on ``created_at_ms`` for the
-    newest. Each run names the registered ``flow`` it was submitted as, or
-    ``None``; ``flow=NAME`` lists only the runs of that flow.
+    order is by run key; ``newest=True`` lists newest first, by creation time
+    (``created_at_ms``, then key), and its pages stay stable while runs are
+    created or removed. Each run names the registered ``flow`` it was
+    submitted as, or ``None``, and its ``state`` (``active``, ``cancelling``,
+    ``blocked``, ``cancelled``, ``failed``, ``succeeded``, or ``expiring``
+    while retention removes it); ``flow=NAME`` lists only the runs of that
+    flow and ``state=STATE`` only the runs in that state. Name the
+    deployment with ``db``, ``postgres=True`` or ``target`` (a target of the
+    project found from ``project``, default the current directory).
     """
-    args = ["runs", "list", *_backend_args(db, postgres)]
+    args = ["runs", "list"]
     if flow is not None:
         if not _native_key(flow):
             raise ValueError("flow must be a registered flow name")
         args.extend(("--flow", flow))
+    if state is not None:
+        if state not in _LISTED_RUN_STATES:
+            raise ValueError("state must be one of " + ", ".join(sorted(_LISTED_RUN_STATES)))
+        args.extend(("--state", state))
+    if type(newest) is not bool:
+        raise ValueError("newest must be True or False")
+    if newest:
+        args.append("--newest")
     if after is not None:
         if not _native_key(after):
             raise ValueError("after must be a run key from a previous page")
@@ -4195,7 +4237,8 @@ def runs(db=None, *, postgres=False, after=None, limit=None, flow=None):
         if type(limit) is not int or not 1 <= limit <= 256:
             raise ValueError("limit must be an integer from 1 to 256")
         args.extend(("--limit", str(limit)))
-    result = _engine_read(args)
+    with _deployment_args(db, postgres, target, project) as backend:
+        result = _engine_read([*args, *backend])
     if result.returncode != 0:
         raise _engine_failure(result, "run list")
     try:
@@ -4209,11 +4252,14 @@ def runs(db=None, *, postgres=False, after=None, limit=None, flow=None):
         ):
             raise ValueError
         for row in report["runs"]:
-            if type(row) is not dict or row.keys() != _ENGINE_RUN_FIELDS | {"flow"}:
+            if type(row) is not dict or row.keys() != _ENGINE_RUN_FIELDS | {"flow", "state"}:
                 raise ValueError
             listed = dict(row)
             name = listed.pop("flow")
+            listed_state = listed.pop("state")
             if not (name is None or _native_key(name)) or flow not in (None, name):
+                raise ValueError
+            if listed_state not in _LISTED_RUN_STATES or state not in (None, listed_state):
                 raise ValueError
             _check_engine_run({"version": 1, "route": "engine", **listed})
     except (ValueError, RecursionError):
@@ -5943,11 +5989,12 @@ def materialize(
     )
 
 
-def inspect_materialization(asset, db=None, *, postgres=False):
+def inspect_materialization(asset, db=None, *, postgres=False, target=None, project=None):
     """Passively read a version-1 report for an exact asset key.
 
-    Select the existing SQLite db or postgres=True for the configured local
-    PostgreSQL database. The report names the requested key as "asset" and,
+    Select the existing SQLite db, postgres=True for the configured local
+    PostgreSQL database, or ``target`` for that target of the project found
+    from ``project`` (default the current directory). The report names the requested key as "asset" and,
     for a successful all-byte multi-asset publication, includes the full
     accepted "materializations" map.
     For a subsettable task it reports the retained selection and an
@@ -5965,8 +6012,9 @@ def inspect_materialization(asset, db=None, *, postgres=False):
     """
     if not _asset_key(asset):
         raise ValueError("asset must be a valid declared asset key")
-    args = ["inspect-materialization", asset, *_backend_args(db, postgres)]
-    result = _native((args, None), capture=True, diagnostic=True)
+    with _deployment_args(db, postgres, target, project) as backend:
+        args = ["inspect-materialization", asset, *backend]
+        result = _native((args, None), capture=True, diagnostic=True)
     if _engine_reply(result):
         # An execution deployment (project, deployment and engine runs):
         # the asset's newest materialization, or null when it has none.

@@ -22,6 +22,7 @@ runs it on demand.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -40,9 +41,9 @@ _USAGE = """usage:
                      (--backend NAME | --profile FILE | --target T)
   rflow deploy check (--backend NAME | --profile FILE | --target T)
   rflow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN [--param KEY=VALUE]...
-                     (--backend NAME | --profile FILE)
+                     (--backend NAME | --profile FILE | --target T)
   rflow deploy submit --flow NAME --run-id RUN [--param KEY=VALUE]...
-                     (--backend NAME | --profile FILE)
+                     (--backend NAME | --profile FILE | --target T)
   rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
   rflow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
   rflow worker (--backend NAME | --profile FILE | --target T) [--slots N] [--queue Q]...
@@ -440,10 +441,12 @@ def _submit(argv):
     backend = parser.add_mutually_exclusive_group(required=True)
     backend.add_argument("--backend")
     backend.add_argument("--profile")
+    backend.add_argument("--target")
+    parser.add_argument("--project")
     options = parser.parse_args(argv)
     if (options.flow is None) == (options.source is None) or (
         options.flow is not None and options.yaml is not None
-    ):
+    ) or (options.project is not None and options.target is None):
         print(_USAGE, file=sys.stderr, end="")
         return 2
     try:
@@ -452,8 +455,22 @@ def _submit(argv):
         print(f"flow: {exc}", file=sys.stderr)
         return 2
     args = ["deploy", "submit", "--run", options.run_id, *params]
+    if options.target is not None:
+        # The target's deployment, through a profile that lives as long as
+        # the submission.
+        try:
+            with target_backend(options.target, options.project) as backend:
+                return _submit_to(options, [*args, *backend])
+        except ValueError as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
     args += (["--backend", options.backend] if options.backend is not None
              else ["--profile", os.path.abspath(options.profile)])
+    return _submit_to(options, args)
+
+
+def _submit_to(options, args):
+    """Submit ``options``' flow or compiled source with native ``args``."""
     if options.flow is not None:
         try:
             return _status(local._native((args + ["--flow", options.flow], None),
@@ -594,6 +611,24 @@ def _target_warnings(document, name):
     for warning in document["warnings"]:
         if warning.get("code") == "ROLES_IGNORED" and warning.get("target") == name:
             print(f"flow: warning: {warning['code']}: {warning['message']}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def target_backend(name, project=None):
+    """The backend arguments (``--profile FILE``) of target ``name`` of the
+    project found from ``project`` (default: the current directory), for the
+    length of the block, as every ``--target`` command resolves it. Raises
+    ``ValueError`` for a project or target that cannot be used."""
+    root = _project.find_root(project if project is not None else os.getcwd())
+    document = _project.load(root, target=name)
+    _target_warnings(document, name)
+    target = document["settings"]["targets"][name]
+    with tempfile.TemporaryDirectory(prefix="rflow-target-") as temp:
+        try:
+            backend, _fresh = _target_profile(target, root, temp)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"target {name}: {exc}") from None
+        yield backend
 
 
 def _split_target(argv):

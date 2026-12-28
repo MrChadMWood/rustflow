@@ -375,6 +375,26 @@ fn bounded_removal<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(e.run_summary("old").unwrap(), None);
     assert_eq!(explain(&mut e, "old").state(), "expiring");
     expired(e.submit(&plan, &request("old")));
+    let newest = |e: &mut Engine<_>, after| -> Vec<(String, RunState)> {
+        e.list_runs(&RunListing {
+            newest: true,
+            after,
+            limit: 10,
+            ..RunListing::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|listed| (listed.run.run, listed.state))
+        .collect()
+    };
+    // `runs list` shows the run being removed as expiring.
+    assert_eq!(
+        newest(&mut e, None),
+        [
+            ("new".to_owned(), RunState::Succeeded),
+            ("old".to_owned(), RunState::Expiring)
+        ]
+    );
 
     // One bounded delete step, then the worker is lost mid-removal.
     let claim = e.claim_maintenance(&worker, RUNS, LEASE).unwrap().unwrap();
@@ -413,6 +433,10 @@ fn bounded_removal<B: Backend>(h: &mut Harness<B>) {
     assert!(!tx.load_run_extent("new").unwrap().is_empty());
     drop(tx);
     assert!(e.run_summary("new").unwrap().is_some());
+    // A removed run is listed no more; a newest-first page may still
+    // continue after it, from its tombstone's creation time.
+    assert_eq!(newest(&mut e, None).len(), 1);
+    assert!(newest(&mut e, Some("old")).is_empty());
     // The plan revision survives for the retained run (and for any later
     // owner of the rule that removes revisions).
     assert!(e.plan_document(&tombstone.revision).unwrap().is_some());

@@ -516,7 +516,7 @@ per-attempt provenance.
 | [`inspect`](#inspect) | Read a stored report without executing tasks or loading source. |
 | [`resume`](#resume) | Continue a submitted DAG using exactly the original complete source. |
 | [`submit`](#submit) | Submit a scalar DAG to the execution engine without executing it. |
-| [`runs`](#runs) | List the execution engine's runs in one deployment, in run-key order. |
+| [`runs`](#runs) | List the execution engine's runs in one deployment, one page at a time. |
 | [`inspect_run`](#inspect_run) | Read one execution-engine run: its state, counts and every task. |
 | [`explain_run`](#explain_run) | Why one task of an execution-engine run is or is not running. |
 | [`rerun`](#rerun) | Select tasks by name or asset key using a run's exact original source. |
@@ -746,16 +746,33 @@ admits a new run. Return the run report with every task's state.
 ### runs
 
 ```python
-def runs(db=None, *, postgres=False, after=None, limit=None, flow=None)
+def runs(
+    db=None,
+    *,
+    postgres=False,
+    after=None,
+    limit=None,
+    flow=None,
+    state=None,
+    newest=False,
+    target=None,
+    project=None,
+)
 ```
 
-List the execution engine's runs in one deployment, in run-key order.
+List the execution engine's runs in one deployment, one page at a time.
 
 Return `{"version": 1, "route": "engine", "runs": [...], "next": KEY}`;
 pass `after=next` for the following page (`limit` up to 256). The
-order is by run key, not by creation: sort on `created_at_ms` for the
-newest. Each run names the registered `flow` it was submitted as, or
-`None`; `flow=NAME` lists only the runs of that flow.
+order is by run key; `newest=True` lists newest first, by creation time
+(`created_at_ms`, then key), and its pages stay stable while runs are
+created or removed. Each run names the registered `flow` it was
+submitted as, or `None`, and its `state` (`active`, `cancelling`,
+`blocked`, `cancelled`, `failed`, `succeeded`, or `expiring`
+while retention removes it); `flow=NAME` lists only the runs of that
+flow and `state=STATE` only the runs in that state. Name the
+deployment with `db`, `postgres=True` or `target` (a target of the
+project found from `project`, default the current directory).
 
 ### inspect_run
 
@@ -1104,13 +1121,21 @@ Explain impact for one asset or an exact selected pair, without execution.
 ### inspect_materialization
 
 ```python
-def inspect_materialization(asset, db=None, *, postgres=False)
+def inspect_materialization(
+    asset,
+    db=None,
+    *,
+    postgres=False,
+    target=None,
+    project=None,
+)
 ```
 
 Passively read a version-1 report for an exact asset key.
 
-Select the existing SQLite db or postgres=True for the configured local
-PostgreSQL database. The report names the requested key as "asset" and,
+Select the existing SQLite db, postgres=True for the configured local
+PostgreSQL database, or `target` for that target of the project found
+from `project` (default the current directory). The report names the requested key as "asset" and,
 for a successful all-byte multi-asset publication, includes the full
 accepted "materializations" map.
 For a subsettable task it reports the retained selection and an
