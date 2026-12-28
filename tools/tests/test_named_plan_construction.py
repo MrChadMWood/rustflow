@@ -14,6 +14,7 @@ import time
 import unittest
 
 from current_cli import build_current_cli, build_current_example
+from process_waits import fifo_open_waiter, observe_while_alive, wait_for_pidfds
 from identity_reference import canonical
 from store_fixtures import database
 from test_named_output_authoring import SOURCE
@@ -138,6 +139,53 @@ class NamedPlanConstruction(unittest.TestCase):
                         self.assertEqual(sql.execute("SELECT epoch,state FROM invocation WHERE task=?", [task]).fetchone(),
                                          (1, "claimed"))
                     self.assert_refused(command, "NAMED_NATIVE_PREIMPORT_NO_ATTEMPT")
+
+    def test_named_worker_dies_with_its_killed_host_during_task_code(self):
+        # The named pair worker runs outside the namespace gate. Its host is
+        # killed while the producer body is blocked opening a FIFO that no one
+        # writes: no frame read follows, so only the parent-death signal can
+        # end it. The waits end on observed process states, not elapsed time.
+        with tempfile.TemporaryDirectory(prefix="named-host-loss-") as tmp:
+            path = Path(tmp)
+            fifo = path / "body.fifo"
+            os.mkfifo(fifo, 0o600)
+            body = '    return {"left": False, "right": 20}\n'
+            self.assertIn(body, SOURCE)
+            source = SOURCE.replace(body, f"    open({str(fifo)!r}).close()\n{body}")
+            native, _, _, _ = self.check_construction(
+                path, "right", verify_loader=False, source_text=source
+            )
+            cas = path / "cas"
+            cas.mkdir(mode=0o700)
+            host = subprocess.Popen(
+                [native[0], "named-native-journey", *native[2:],
+                 os.environ["RF_NAMED_PLAN_PYTHON"], cas],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            )
+            try:
+                worker = observe_while_alive(
+                    lambda: fifo_open_waiter(host.pid), lambda: host.poll() is None
+                )
+                self.assertIsNotNone(worker, "host exited before its worker entered the body")
+                self.assertNotEqual(worker, host.pid)
+                self.assertEqual(int(Path(f"/proc/{worker}/stat").read_text()
+                                     .rsplit(")", 1)[1].split()[1]), host.pid)
+                handle = os.pidfd_open(worker)
+            except BaseException:
+                host.kill()
+                host.communicate()
+                raise
+            try:
+                host.kill()
+                host.communicate()
+                self.assertEqual(host.returncode, -9)
+                wait_for_pidfds([handle])
+            finally:
+                os.close(handle)
+            with database(native[-1]) as sql:
+                self.assertEqual(sql.execute(
+                    "SELECT count(*) FROM accepted"
+                ).fetchone()[0], 0)
 
     def stage_named_operator_wheel(self, path, python):
         wheel = Path(os.environ["RF_NAMED_OPERATOR_WHEEL"]).resolve(strict=True)

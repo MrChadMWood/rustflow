@@ -32,16 +32,21 @@ def process_tree(pid):
     return seen
 
 
-def blocked_on_fifo_open(pid):
-    """Whether a thread of ``pid``'s process tree is blocked opening a FIFO."""
+def fifo_open_waiter(pid):
+    """The member of ``pid``'s process tree blocked opening a FIFO, or ``None``."""
     for member in process_tree(pid):
         for task in Path(f'/proc/{member}/task').glob('*'):
             try:
                 if (task / 'wchan').read_text().strip() == FIFO_OPEN_WAIT:
-                    return True
+                    return member
             except OSError:
                 pass
-    return False
+    return None
+
+
+def blocked_on_fifo_open(pid):
+    """Whether a thread of ``pid``'s process tree is blocked opening a FIFO."""
+    return fifo_open_waiter(pid) is not None
 
 
 def communicate_unless_blocked_on_fifo(process, input=None):

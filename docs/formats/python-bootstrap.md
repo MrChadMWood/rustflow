@@ -93,9 +93,21 @@ watches the same socket for hangup and exits with `OWNER_LOST`, and the kernel
 then kills every namespace member, including a worker that is running task code
 rather than waiting for a frame. The named SDK pair worker
 ([named-executable-origin.md](../development/named-executable-origin.md)) is an
-owned socketpair child launched outside the gate: parent loss reaches it as end
-of file on a frame wait or as a failed send, and its owner kills it on every
-error return, but no namespace stops its task code while that owner is killed.
+owned socketpair child launched outside the gate. Its initial frame, and only
+that launch's, carries the host's `parent_pid`. Before it reads a descriptor
+or any task code runs, the worker sets Linux `prctl(PR_SET_PDEATHSIG, SIGKILL)`
+through `ctypes` and then requires `getppid()` to equal `parent_pid`; a host
+lost before the prctl has already reparented the worker, which then refuses
+with `BOOTSTRAP_PROTOCOL_REJECTED` (exit 125) before any task code. A named
+initial frame missing it, or any other initial frame carrying it, is refused
+the same way.
+The kernel therefore kills the named worker when its host dies, also
+while task code runs. The signal follows the spawning thread, not the process:
+the launcher spawns, then waits for or kills the child within one synchronous
+call, so the calling thread always outlives the worker. Parent loss also
+reaches it as end of file on a frame wait or as a failed send, and its owner
+kills it on every error return. This is lifecycle only; it does not change the
+worker's environment or privileges.
 
 ## Executed controls
 
@@ -103,7 +115,19 @@ error return, but no namespace stops its task code while that owner is killed.
 .venv-dev/bin/python -B -m unittest discover -s tools/tests -p test_python_bootstrap.py -v
 .venv-dev/bin/python -B -m unittest discover -s tools/tests -p test_gate.py -k native_python -v
 .venv-dev/bin/python -B -m unittest discover -s tools/tests -p test_credential_driver_workflow.py -k host_ -v
+RF_NAMED_PLAN_PYTHON=/absolute/path/to/reviewed/python3.13 PYTHONPATH=python \
+  .venv-dev/bin/python -B -m unittest discover -s tools/tests -p test_named_plan_construction.py -k killed_host -v
 ```
+
+`NamedParentDeath` in `test_python_bootstrap.py` refuses a missing, wrong,
+non-integer or init `parent_pid` and one on a startup or literal frame, all
+before HELLO. Its stand-in host spawns the worker, which answers HELLO; the
+host is then SIGKILLed while the test keeps the control socket open, so no end
+of file reaches the worker, and the worker's pidfd still reports its exit.
+With `RF_NAMED_PLAN_PYTHON` set, `test_named_plan_construction`'s
+`test_named_worker_dies_with_its_killed_host_during_task_code` kills the real
+named journey host once the producer body is observed blocked opening a FIFO
+(`/proc` wait channel), then waits on the worker's pidfd; nothing is accepted.
 
 The two `host_` cases stop the real host once a gated worker is observed asleep
 on its control socket. A 4-second stop, longer than the former worker frame

@@ -6,6 +6,8 @@ EXECUTE_PERMISSION, retained-byte/AST checks and a top-level callable check.
 Frame waits have no worker timer: the parent enforces its task, owner and
 invocation deadlines, and parent loss reaches the worker as socket end of file
 (namespace init also exits on owner loss, which ends every namespace member).
+The ungated named SDK pair worker instead arms a parent-death SIGKILL before
+any task code, so it also ends with its host while task code runs.
 """
 
 import sys
@@ -36,6 +38,32 @@ TASK_CAPABILITY = "task.literal.v1"
 NATIVE_RESOLVE_CAPABILITY = "task.native-resolve.v1"
 NATIVE_PRODUCER_CAPABILITY = "task.native-named-producer.v1"
 NATIVE_CONSUMER_CAPABILITY = "task.native-named-consumer.v1"
+
+
+PR_SET_PDEATHSIG = 1
+
+
+def die_with_parent(parent):
+    """Arm SIGKILL on loss of the spawning host thread, then confirm the host.
+
+    The launcher's spawning thread waits for or kills this worker before it
+    returns, so it outlives the worker. A host lost before the prctl has already
+    reparented this process; the pid check then refuses before any task code.
+    """
+    import os
+    import signal
+
+    require(type(parent) is int and 1 < parent < 2**31)
+    try:
+        import ctypes
+
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    except (ImportError, AttributeError, OSError):
+        require(False)
+    prctl.argtypes = (ctypes.c_int,) + (ctypes.c_ulong,) * 4
+    prctl.restype = ctypes.c_int
+    require(prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) == 0)
+    require(os.getppid() == parent)
 
 
 def native_action(task):
@@ -246,12 +274,17 @@ def main():
     channel = Channel()
     initial = channel.receive()
     task_mode = "task" in initial
+    # Only the ungated named launcher carries, and must carry, its own pid.
+    ungated = task_mode and type(initial["task"]) is dict and "native_resolve" in initial["task"]
     exact(
         initial,
         {"binding", "challenge", "profile_id", "task"}
+        | ({"parent_pid"} if ungated else set())
         if task_mode
         else {"binding", "challenge", "profile_id"},
     )
+    if ungated:
+        die_with_parent(initial["parent_pid"])
     capability = TASK_CAPABILITY if task_mode else CAPABILITY
     if task_mode and "native_resolve" in initial["task"]:
         capability = {

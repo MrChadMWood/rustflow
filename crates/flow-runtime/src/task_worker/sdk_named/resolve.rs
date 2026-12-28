@@ -508,8 +508,15 @@ impl<'a, L: ExchangeLoader> ProducerExchange<'a, L> {
         let outputs = task.get("native_outputs").cloned();
         let challenge = event("channel")?;
         let challenge = challenge.trim_start_matches("channel:r128:");
+        // This worker runs outside the namespace gate, so no namespace init
+        // stops its task code when the host is lost. It arms a parent-death
+        // SIGKILL against this pid before any task code and refuses if it was
+        // already reparented. The signal follows the spawning thread: this
+        // call spawns, then waits for or kills the child before it returns,
+        // so the calling thread outlives the worker.
         let initial = json!({"binding":python_worker::binding_value(&binding),
-            "profile_id":profile.profile_id,"challenge":challenge,"task":task});
+            "profile_id":profile.profile_id,"challenge":challenge,"task":task,
+            "parent_pid":std::process::id()});
         let mut budget = ipc::Budget::from_profile(profile)?;
         let mut remaining = budget
             .total_bytes
