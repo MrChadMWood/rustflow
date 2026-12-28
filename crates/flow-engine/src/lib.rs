@@ -566,7 +566,8 @@ impl<S: Store> Engine<S> {
                             task: task.clone(),
                         };
                         if let Some(row) = tx.load_settle_context(&id)?.invocation {
-                            parents.insert(task.clone(), row.gate);
+                            let members = tx.load_order_members(&rerun.parent, Some(task))?;
+                            parents.insert(task.clone(), (row.gate, members));
                         }
                     }
                 }

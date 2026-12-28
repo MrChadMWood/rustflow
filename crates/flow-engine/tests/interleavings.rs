@@ -1471,3 +1471,317 @@ mod ordered {
         assert!(SKIPPED.load(Ordering::Relaxed) > 0);
     }
 }
+
+/// Guard 9 over a grouped unit: `load` of one run occupying `b001` and
+/// `b002` as a group, and two strict outside successors on the same sparse
+/// stream, one at `b002` (inside the group's span) and one at `b003`, with
+/// `otherwise: skip`. Two workers claim, complete with success or failure
+/// (without retry), let leases expire, and the controller propagates and
+/// moves the clock past the park recheck, in every order up to a fixed
+/// depth. After every step: an outside successor ran only after an
+/// accepted success its decision cites (the inside one: the group's), so
+/// no unexecuted member was a successful predecessor; one was skipped only
+/// over a group that failed for good, with no dispatch; and both members
+/// are owned by the same accepted group success, marked grouped, exactly
+/// when one was accepted (`b002` may be owned later by the inside
+/// successor's own accepted success).
+mod grouped {
+    use flow_engine::*;
+    use flow_model::identity::blob_digest;
+    use flow_model::native_task::{InvocationId, LossPolicy, OutcomeStatus, Rejection};
+    use flow_store_api::memory::MemoryStore;
+    use flow_store_api::orders::{OrderDecisionKind, OrderFact};
+    use flow_store_api::*;
+    use serde_json::{Value as Json, json};
+    use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static ADMITTED: AtomicU64 = AtomicU64::new(0);
+    static SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+    const LEASE: u32 = 1_000;
+    const RECHECK: u32 = 500;
+    const OPS: usize = 8;
+    /// The group, the inside successor and the successor after it.
+    const GROUP: usize = 0;
+    const INSIDE: usize = 1;
+    const AFTER: usize = 2;
+
+    #[derive(Clone)]
+    struct World {
+        store: MemoryStore,
+        runs: [Submitted; 3],
+        workers: [String; 2],
+        holding: [Option<Admission>; 2],
+        /// Accepted successes of each run.
+        successes: [BTreeSet<String>; 3],
+        commits: u32,
+    }
+
+    fn limits() -> Limits {
+        Limits {
+            gate_recheck_ms: RECHECK,
+            ..Limits::default()
+        }
+    }
+
+    fn at(run: &str, keys: &[&str]) -> RunRequest {
+        let context = json!({"kind": "manual", "keys": keys});
+        RunRequest::with_context(Some(run.into()), context_document(&context).unwrap())
+    }
+
+    fn plan(unit: &str) -> PlanSpec {
+        let load = TaskSpec {
+            task: "load".into(),
+            definition: blob_digest(b"load"),
+            inputs: blob_digest(b"inputs"),
+            outputs: Vec::new(),
+            loss_policy: LossPolicy::RetrySafe,
+            queue: "default".into(),
+            trigger_rule: TriggerRule::AllSuccess,
+            retry: None,
+            deadline_at_ms: None,
+            attempt_timeout_ms: None,
+            after: Vec::new(),
+            writes: Vec::new(),
+            once: false,
+            checkpoint: None,
+        };
+        let mut plan = PlanSpec::new(vec![load]);
+        plan.order.insert(
+            "load".into(),
+            json!({"by": "explicit", "after": "recorded", "requires": "succeeded",
+                "otherwise": "skip", "unit": unit, "stream": "batches", "start": "b001"}),
+        );
+        plan
+    }
+
+    impl World {
+        fn new() -> Self {
+            let store = MemoryStore::initialize("deployment");
+            let mut engine = Engine::open_with(store.clone(), limits()).unwrap();
+            let (group, strict) = (plan("group"), plan("strict"));
+            let runs = [
+                engine.submit(&group, &at("group", &["b001", "b002"])),
+                engine.submit(&strict, &at("inside", &["b002"])),
+                engine.submit(&strict, &at("after", &["b003"])),
+            ]
+            .map(Result::unwrap);
+            let workers = [
+                engine.register_worker("a", "host").unwrap(),
+                engine.register_worker("b", "host").unwrap(),
+            ];
+            Self {
+                store,
+                runs,
+                workers,
+                holding: [None, None],
+                successes: Default::default(),
+                commits: 0,
+            }
+        }
+
+        fn fork(&self) -> Self {
+            Self {
+                store: self.store.fork(),
+                ..self.clone()
+            }
+        }
+
+        fn id(&self, run: usize) -> InvocationId {
+            InvocationId {
+                run: self.runs[run].run.clone(),
+                revision: self.runs[run].revision.clone(),
+                task: "load".into(),
+            }
+        }
+
+        fn which(&self, id: &InvocationId) -> usize {
+            (0..3)
+                .find(|run| self.runs[*run].run == id.run)
+                .expect("one of the world's runs")
+        }
+
+        fn row(&self, engine: &mut Engine<MemoryStore>, run: usize) -> InvocationRow {
+            engine
+                .explain(&self.id(run), "observer")
+                .unwrap()
+                .unwrap()
+                .invocation
+        }
+
+        fn decisions(&self, run: usize) -> Vec<orders::OrderDecisionRow> {
+            let mut store = self.store.clone();
+            let mut tx = store.begin(Intent::Read).unwrap();
+            tx.load_order_decisions(&self.runs[run].run, Some("load"))
+                .unwrap()
+        }
+
+        fn unit(&self, position: &str) -> orders::OrderUnitRow {
+            let mut store = self.store.clone();
+            let mut tx = store.begin(Intent::Read).unwrap();
+            tx.load_order_units("batches", None, 4)
+                .unwrap()
+                .into_iter()
+                .find(|unit| unit.position == position)
+                .expect("an occupied position has its unit row")
+        }
+
+        fn claim(&mut self, engine: &mut Engine<MemoryStore>, worker: usize) {
+            let Some(admission) = engine
+                .claim(&self.workers[worker], &Selector::default(), LEASE)
+                .unwrap()
+            else {
+                return;
+            };
+            let run = self.which(&admission.invocation.id);
+            if run != GROUP {
+                let admitted: Vec<Json> = self
+                    .decisions(run)
+                    .iter()
+                    .filter(|row| {
+                        row.kind == OrderDecisionKind::Admitted
+                            && row.epoch == admission.fence.epoch
+                    })
+                    .map(|row| serde_json::from_str(&row.gates).unwrap())
+                    .collect();
+                assert_eq!(admitted.len(), 1, "an admission without its decision");
+                let commit = admitted[0]["commit"].as_str().unwrap_or_default();
+                // The inside successor's predecessor is the group's first
+                // member; the later one's may be the inside one's success.
+                let cited = if run == INSIDE {
+                    self.successes[GROUP].contains(commit)
+                } else {
+                    self.successes[GROUP].contains(commit)
+                        || self.successes[INSIDE].contains(commit)
+                };
+                assert!(cited, "a successor ran without an accepted predecessor");
+            }
+            self.holding[worker] = Some(admission);
+        }
+
+        fn complete(&mut self, engine: &mut Engine<MemoryStore>, worker: usize, ok: bool) {
+            let Some(admission) = self.holding[worker].clone() else {
+                return;
+            };
+            self.commits += 1;
+            let commit = format!("commit-{}", self.commits);
+            let envelope = Envelope {
+                fence: admission.fence.clone(),
+                commit: commit.clone(),
+                status: if ok {
+                    Status::Succeeded
+                } else {
+                    Status::Failed {
+                        class: "error".into(),
+                        body_started: BodyStarted::Yes,
+                    }
+                },
+                outputs: Vec::new(),
+                report: Vec::new(),
+                checks: Vec::new(),
+                evaluation: None,
+            };
+            match engine.complete(&envelope) {
+                Ok(receipt) => {
+                    if receipt.completion.status == OutcomeStatus::Succeeded {
+                        let run = self.which(&admission.invocation.id);
+                        self.successes[run].insert(commit);
+                    }
+                }
+                Err(Error::Rejected(Rejection::Stale)) => {}
+                Err(other) => panic!("unexpected completion result: {other}"),
+            }
+        }
+
+        fn step(&mut self, op: usize) {
+            let mut engine = Engine::open_with(self.store.clone(), limits()).unwrap();
+            match op {
+                0 | 1 => self.claim(&mut engine, op),
+                2 => self.complete(&mut engine, 0, true),
+                3 => self.complete(&mut engine, 1, true),
+                4 => self.complete(&mut engine, 0, false),
+                5 => {
+                    self.store.advance(i64::from(LEASE) + 1);
+                    for id in engine.expired(8).unwrap() {
+                        engine.recover_expired(&id).unwrap();
+                    }
+                }
+                6 => while engine.propagate(4).unwrap() {},
+                _ => self.store.advance(i64::from(RECHECK) + 1),
+            }
+            self.check(&mut engine);
+        }
+
+        fn check(&self, engine: &mut Engine<MemoryStore>) {
+            let group = &self.successes[GROUP];
+            let (first, second) = (self.unit("b001"), self.unit("b002"));
+            match first.commit.as_deref() {
+                Some(commit) => {
+                    assert!(group.contains(commit), "facts of an unaccepted commit");
+                    assert_eq!(first.facts, [OrderFact::Succeeded]);
+                    assert!(first.grouped, "a group's facts are marked grouped");
+                    // The other member has the same success, unless the
+                    // inside successor's own success replaced it.
+                    let second_commit = second.commit.as_deref().unwrap_or_default();
+                    assert!(
+                        (second_commit == commit && second.grouped)
+                            || (self.successes[INSIDE].contains(second_commit) && !second.grouped),
+                        "the group's members disagree"
+                    );
+                }
+                None => {
+                    assert!(group.is_empty(), "an accepted success lost its facts");
+                    assert!(
+                        second.commit.is_none(),
+                        "a member has facts before its group succeeded"
+                    );
+                }
+            }
+            let states = [0, 1, 2].map(|run| self.row(engine, run));
+            for run in [INSIDE, AFTER] {
+                let decisions = self.decisions(run);
+                if decisions
+                    .iter()
+                    .any(|row| row.kind == OrderDecisionKind::Skipped)
+                {
+                    SKIPPED.fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(states[run].state, InvocationState::Skipped);
+                    assert_eq!(states[run].epoch, 0, "a gate skip after a dispatch");
+                    assert_eq!(states[GROUP].state, InvocationState::Failed);
+                    assert!(group.is_empty());
+                }
+                assert!(
+                    decisions
+                        .iter()
+                        .all(|row| row.kind != OrderDecisionKind::Failed),
+                    "no order of this world fails"
+                );
+                if states[run].epoch > 0 {
+                    ADMITTED.fetch_add(1, Ordering::Relaxed);
+                    assert!(!group.is_empty(), "a member answered before its group");
+                }
+            }
+        }
+    }
+
+    fn explore(world: &World, depth: u32, visited: &mut u64) {
+        for op in 0..OPS {
+            let mut next = world.fork();
+            next.step(op);
+            *visited += 1;
+            if depth > 1 {
+                explore(&next, depth - 1, visited);
+            }
+        }
+    }
+
+    #[test]
+    fn every_short_interleaving_admits_or_skips_a_groups_successors_only_on_its_one_outcome() {
+        let mut visited = 0;
+        explore(&World::new(), 5, &mut visited);
+        assert_eq!(visited, 8 + 64 + 512 + 4096 + 32_768);
+        assert!(ADMITTED.load(Ordering::Relaxed) > 0);
+        assert!(SKIPPED.load(Ordering::Relaxed) > 0);
+    }
+}

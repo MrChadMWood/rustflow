@@ -25,6 +25,7 @@ pub mod faults;
 mod fill;
 mod gates;
 mod generation;
+mod grouped;
 mod history;
 mod lineage;
 mod linked;
@@ -230,6 +231,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(gates::cases::<B>());
     cases.extend(order::cases::<B>());
     cases.extend(order_automation::cases::<B>());
+    cases.extend(grouped::cases::<B>());
     cases
 }
 

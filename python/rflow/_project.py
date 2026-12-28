@@ -272,7 +272,7 @@ ORDER_FIELDS = (
     ("requires", "requirement", "succeeded", "the evidence the predecessor's accepted success must show"),
     ("otherwise", "wait|skip|fail", "wait", "what a definitively unsatisfied predecessor does to this task; a position nobody requested always waits"),
     ("stream", "name", "derived", "the chain: `asset:KEY` for a task producing one asset or ordered by its asset, else `task:FLOW.TASK`"),
-    ("unit", "strict|group", "strict", "`strict`: each run's task occupies one position; `group`: one run covers several"),
+    ("unit", "strict|group", "strict", "`strict`: each run's task occupies one position, accepted before the next starts; `group`: one run occupies every position it covers, checks only the predecessor of the first, and gives each its facts when its one success is accepted"),
     ("start", "position", "derived", "the stream's first position; derived from the earliest `start` of the flow's schedules, else set by the apply that creates the stream"),
 )
 # Reductions a generate override may make.
@@ -1510,6 +1510,19 @@ def _order_settings(flows, settings, warnings):
                             "waits for its previous position: a later run waiting there "
                             "holds a slot, so a repair run of a failed position queues "
                             "behind it; raise the limit, or set otherwise: skip or fail"),
+            })
+        grouped = [task for task in ordered
+                   if flow["tasks"][task]["order"]["unit"]["value"] == "group"]
+        if grouped:
+            warnings.append({
+                "code": "ORDER_GROUPED_UNIT", "flow": name, "tasks": grouped,
+                "source": flow["tasks"][grouped[0]]["order"]["unit"]["source"],
+                "message": (f"{', '.join(grouped)} of flow {name} use unit group: a run "
+                            "covering several positions runs once for all of them, only the "
+                            "predecessor of its first position is checked, their order is "
+                            "the task's own, and none is a successful predecessor until that "
+                            "one success is accepted; use unit strict to accept each "
+                            "position before the next starts"),
             })
         for evaluator, recovery in sorted(settings["recovery"].items()):
             select = recovery["select"]

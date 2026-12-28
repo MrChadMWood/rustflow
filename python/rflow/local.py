@@ -927,8 +927,12 @@ def task(
     (``"wait"``, ``"skip"`` or ``"fail"`` when the predecessor is
     definitively unsatisfied; default ``"wait"``), ``stream`` (default
     ``asset:KEY`` for a task producing one asset, else ``task:FLOW.TASK``),
-    ``unit`` (``"strict"`` or ``"group"``) and ``start`` (a date or UTC
-    instant; default derived when the stream is created). An ``order`` on
+    ``unit`` (``"strict"``, the default, accepts each position before the
+    next starts; ``"group"`` makes one run's task one unit over every position
+    it covers, checking only the first position's predecessor and accepting
+    them all with its one success; see "Ordered tasks and gates" in the
+    project file format) and ``start`` (a date or UTC instant; default
+    derived when the stream is created). An ``order`` on
     ``asset(...)`` makes every producer of that asset ordered. A predecessor
     nobody requested always waits. ``rflow project show`` prints each value
     with its origin; the project file may set ``requires``, ``otherwise`` and

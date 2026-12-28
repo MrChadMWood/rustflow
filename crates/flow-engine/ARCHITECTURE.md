@@ -115,11 +115,19 @@ first page, the unit each ordered task occupies (`order::units`): the stream is 
 one or `task:FLOW.TASK` of the run's registered flow (`ORDER_STREAM_REQUIRED` without one);
 the position is the UTC key `YYYYMMDDTHHMMSSZ` of `run.context.scheduled_at` (`by:
 interval`, the predecessor `interval.start`'s key) or the context's `key` as written (`by:
-explicit`, only `after: recorded`); a run without one is `ORDER_POSITION_MISSING`. A linked
-run's task inherits the unit of its parent's same task, so a repair occupies the position
-it repairs. The unit and predecessor are stored in `invocation.gate`; each page writes, last
-(lock 9), its `order_member` rows, the absent `order_unit` rows ascending and the absent
-stream of a declared `start`. A project apply creates the absent stream of each applied
+explicit`, only `after: recorded`; a run covering several positions lists them as `keys`,
+taken ascending and distinct); a run without one is `ORDER_POSITION_MISSING`. A `unit:
+strict` task (the default) occupies one position, so a run covering several is
+`ORDER_UNIT_GROUPED`; a `unit: group` task occupies all of them, at most `order::MAX_GROUP`
+(`ORDER_GROUP_TOO_LARGE`), and is never once-only (`ORDER_WITH_ONCE_GROUP`, a plan
+diagnostic). A linked run's task inherits the units of its parent's same task (its stored
+gate and `order_member` rows), so a repair occupies the positions it repairs. The first
+position, the predecessor, the unit kind and a group's last position and size are stored in
+`invocation.gate`; each page writes, last (lock 9), its `order_member` rows (one per
+position), the absent `order_unit` rows ascending and the absent stream of a declared
+`start`. Guard 9 reads only the predecessor of a group's first position, and its decision
+evidence names the group (`group: {last, members}`); the group's own members are not read,
+because their order is the task's. A project apply creates the absent stream of each applied
 flow's ordered task with the declared start, else the derived `tasks.T.order.start` value,
 else the creating apply's instant; a stored start is operator state, and a differing
 declared start is the plan warning `ORDER_START_DIFFERS`.
@@ -134,7 +142,8 @@ written by `order::accept` in the transaction of every accepted success: `Engine
 (including a reconciliation a recovery evaluator applies) and `Engine::resolve`'s
 `reconcile_completion`, which builds its own acceptance rather than sharing
 `decide_complete`'s. It locks each occupied unit (`Tx::lock_order_unit`, ascending),
-replaces the facts only for a newer `(accepted_at_ms, commit)`, keeps marks, and wakes up to
+replaces the facts only for a newer `(accepted_at_ms, commit)` (every member of a group
+receives the one success's facts, with `grouped` set), keeps marks, and wakes up to
 `order::WAKE_LIMIT` ready occupants of later positions; the wake is a hint and the park
 recheck the guarantee.
 
@@ -962,6 +971,14 @@ and an evaluator group second.
 - `conformance/partitions_orders.rs`: partitions' and ordering's raw rows on every
   store: round trips, keys and checks, compare-and-set updates, slice records, the gate
   read, the run retention guards and removal of the run tables, and restore's checks.
+- `conformance/grouped.rs`: grouped ordered units on every store (W26, P34): a strict
+  task covering several positions refused, a group's members, bound and once refusal; a
+  group admitted on its first position's predecessor alone while successors inside and
+  after its span wait until its one success gives every member its facts; a failed group
+  satisfying nobody, its linked rerun occupying every member again, and a held group
+  blocking its successors until reconciled. `tests/interleavings.rs` `grouped` explores
+  the same world (a group and two outside successors) under claims, completions, expiry,
+  propagation and the park recheck up to depth five.
 - `conformance/project_partitions.rs`: partition domains as project resources and their
   membership (PT-05) on every store: create with a pinned calendar and replay, a static
   key change as a new revision with the earlier one kept, membership that never stales a

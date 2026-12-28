@@ -1736,6 +1736,79 @@ fn an_ordered_day_parked_during_its_predecessors_commit_is_admitted_at_the_reche
     assert_eq!(admitted.fence.epoch, 1);
 }
 
+/// A group of `b001` and `b002` succeeds, paused inside its commit, which
+/// writes both members' facts. A strict successor at `b002` (inside the
+/// group's span, `otherwise: skip`) claims meanwhile: it reads the group
+/// still running, so an unexecuted member satisfies nothing and nothing is
+/// skipped. The park recheck admits it on the group's one commit, which
+/// owns both members.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn a_groups_success_paused_in_its_commit_admits_no_member_successor_early() {
+    let schema = fresh_schema("grouped");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let batches = |unit: &str| {
+        let mut ordered = plan(vec![task("load")]);
+        ordered.order.insert(
+            "load".into(),
+            serde_json::json!({"by": "explicit", "after": "recorded", "requires": "succeeded",
+                "otherwise": "skip", "unit": unit, "stream": "batches", "start": "b001"}),
+        );
+        ordered
+    };
+    let keyed = |run: &str, keys: &[&str]| {
+        RunRequest::with_context(
+            Some(run.into()),
+            flow_engine::context_document(&serde_json::json!({"kind": "manual", "keys": keys}))
+                .unwrap(),
+        )
+    };
+    let group = a
+        .submit(&batches("group"), &keyed("group", &["b001", "b002"]))
+        .unwrap();
+    let inside = b
+        .submit(&batches("strict"), &keyed("inside", &["b002"]))
+        .unwrap();
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+    let envelope = succeed(&admit(&mut a, &wa, &id(&group, "load")), "group-1");
+    let later = id(&inside, "load");
+    let (done, claimed) = race(
+        &mut a,
+        |e| e.complete(&envelope),
+        &mut b,
+        |e| e.claim(&wb, &Selector::only(&later), LEASE),
+        Meets::Passes,
+    );
+    done.unwrap();
+    assert!(
+        claimed.unwrap().is_none(),
+        "an unexecuted member admits nothing"
+    );
+    assert_eq!(state(&mut b, &later), InvocationState::Ready);
+    let mut store = open(&schema);
+    let mut tx = flow_store_api::Store::begin(&mut store, flow_store_api::Intent::Read).unwrap();
+    let units = flow_store_api::Tx::load_order_units(&mut tx, "batches", None, 10).unwrap();
+    assert_eq!(
+        units
+            .iter()
+            .map(|unit| (unit.position.as_str(), unit.commit.as_deref(), unit.grouped))
+            .collect::<Vec<_>>(),
+        [
+            ("b001", Some("group-1"), true),
+            ("b002", Some("group-1"), true)
+        ]
+    );
+    drop(tx);
+    clock.advance(i64::from(Limits::default().gate_recheck_ms) + 1);
+    let admitted = admit(&mut b, &wb, &later);
+    assert_eq!(admitted.fence.epoch, 1);
+}
+
 /// Two runs of one day succeed at once. The second completion waits on
 /// the first's lock of the shared unit row, then reads its facts and
 /// replaces them only as the newer acceptance: the unit is written twice,
