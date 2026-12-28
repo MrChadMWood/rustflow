@@ -40,6 +40,21 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    ``loads`` alone reruns one day (``rflow run --partition --asset``),
    ``--reprocess stale --asset sales:report`` runs only that day and only
    ``report``. ``rflow backfills show`` reports coverage by slice.
+5. (R32-PT09-2, the S12 campaign clause) the flow ``totals``: ``tally``
+   writes the dynamic ``customers`` and the daily ``total`` reads every
+   customer through an ``all`` mapping. ``rflow run --asset geo:customers``
+   writes acme, bolt and cole, and needs no day; cole is retired.
+   ``rflow backfills create totals --partitions daily=A..B --asset
+   sales:totals`` runs two days, needing no customers selection for the
+   unselected ``tally``; while the first day's body is held, cole is added
+   again: both days read acme and bolt, the campaign's cut, and a fresh
+   ``rflow run --asset sales:totals`` reads cole too.
+6. (R32-PT09-6) ``--reprocess failed`` over partitions: ``flaky`` fails
+   for the days listed in a file. A first campaign of four days in chunks
+   of two fails its second member; a ``failed`` campaign of five days runs
+   those two days again and the fifth, which no campaign ran, and passes
+   the two that succeeded (``not_run: {succeeded: 2}``); one of the two
+   fails again, and a third ``failed`` campaign runs only it.
 """
 
 import argparse
@@ -166,6 +181,59 @@ def build(rows=orders.data()):
     keys = partition_keys(report)
     saw("build", keys)
     return {{key: len(rows) for key in keys}}
+"""
+# A dynamic upstream and a daily total of every customer (an ``all``
+# mapping). The first day's body waits, the first time only, until the
+# journey has changed the membership.
+TOTALS = """\
+import time
+from pathlib import Path
+
+from rflow.local import asset, daily, dynamic, partition_keys, task
+
+HELD = Path({held!r})
+RELEASE = Path({release!r})
+SEEN = Path({seen!r})
+FIRST = {first!r}
+customers = asset("geo:customers", partitions=dynamic("customers"))
+totals = asset("sales:totals", partitions=daily(), start="2026-11-01")
+
+
+@task(assets=["geo:customers"], record_assets=True)
+def tally():
+    return {{key: 1 for key in partition_keys(customers)}}
+
+
+@task(assets=["sales:totals"], record_assets=True)
+def total(rows=customers.data(mapping="all")):
+    keys = partition_keys(totals)
+    with SEEN.open("a", encoding="utf-8") as seen:
+        seen.write(",".join(keys) + ":" + ",".join(rows) + "\\n")
+    if FIRST in keys and not HELD.exists():
+        HELD.write_text("held")
+        while not RELEASE.exists():
+            time.sleep(0.05)
+    return {{key: len(rows) for key in keys}}
+"""
+# A daily asset whose body fails for the days listed in BROKEN.
+FLAKY = """\
+from pathlib import Path
+
+from rflow.local import asset, daily, partition_keys, task
+
+BROKEN = Path({broken!r})
+SEEN = Path({seen!r})
+flaky = asset("sales:flaky", partitions=daily(), start="2026-11-01")
+
+
+@task(assets=["sales:flaky"], record_assets=True)
+def load_flaky():
+    keys = partition_keys(flaky)
+    with SEEN.open("a", encoding="utf-8") as seen:
+        seen.write(",".join(keys) + "\\n")
+    if set(keys) & set(BROKEN.read_text().split()):
+        raise ValueError("a broken day")
+    return {{key: 1 for key in keys}}
 """
 DAY = "2026-12-01"
 DAY_S = calendar.timegm((2026, 12, 1, 0, 0, 0))
@@ -488,11 +556,96 @@ def partitioned(case):
             and shown["slices"]["succeeded"] == 1, f"stale-report: {shown}")
     require(lines(days_seen)[before:] == [f"build:{days[2]}"],
             f"the stale member ran: {lines(days_seen)[before:]}")
-    case.backfills("create", "days", "--partitions", span, "--reprocess", "failed",
-                   code=2, error="BACKFILL_INVALID")
     print("partitioned: a campaign kept its pinned dynamic revision through retire, discovery "
           "and reintroduction; five days ran as three chunks; missing ran nothing and stale "
           "only the rerun day's report, with coverage by slice")
+
+
+def target(case, *args, code=0, error=None):
+    return case.journey.command(
+        f"rflow {' '.join(str(a) for a in args[:2])}",
+        [case.journey.flow, *args, "--target", "shared"],
+        cwd=case.project, env=case.env, code=code, error=error)
+
+
+def mapped(case):
+    # 5. S12: a campaign member reads an `all` mapping at the campaign's cut.
+    held, release = case.root / "totals.held", case.root / "totals.release"
+    seen = case.root / "totals.seen"
+    days = ["2026-11-01", "2026-11-02"]
+    case.flow_file("totals", TOTALS.format(held=str(held), release=str(release),
+                                           seen=str(seen), first=days[0]))
+    case.apply()
+    target(case, "partitions", "add", "customers", "acme", "bolt", "cole")
+    # The tally alone: `total` is not selected, so no day is.
+    target(case, "run", "totals", "--run-id", "customers-seed", "--partitions",
+           "customers=all", "--asset", "geo:customers")
+    target(case, "run", "totals", "--run-id", "unselected", "--partitions", "customers=all",
+           code=2, error="PARTITION_SELECTION_REQUIRED")
+    target(case, "partitions", "retire", "customers", "cole", "--reason", "before the campaign")
+    created = case.backfills("create", "totals", "--partitions", f"daily={days[0]}..{days[1]}",
+                             "--asset", "sales:totals", "--max-active", "1",
+                             "--name", "totals-days")["backfill"]
+    pinned_revision = created["values"]["membership.revisions"]["customers"]
+    worker = Worker(case, "totals", "--idle-exit", "15")
+    case.wait("the held total", held.exists, worker)
+    target(case, "partitions", "add", "customers", "cole")
+    release.touch()
+    worker.exited()
+    shown = case.show("totals-days")
+    require(shown["backfill"]["state"] == "completed"
+            and [(r["key"], r["outcome"]) for r in shown["requests"]]
+            == [(days[0], "succeeded"), (days[1], "succeeded")], f"totals-days: {shown}")
+    for request in shown["requests"]:
+        context = request["context"]
+        require(context["partition_revisions"]["customers"] == pinned_revision
+                and context["select"] == {"assets": ["sales:totals"]}, f"member: {request}")
+        tasks = case.flow("deploy", "inspect", "--run-id", request["run"])["tasks"]
+        require(tasks["tally"]["state"] == "skipped" and tasks["total"]["state"] == "succeeded",
+                f"{request['run']}: {tasks}")
+    require(lines(seen) == [f"{days[0]}:acme,bolt", f"{days[1]}:acme,bolt"],
+            f"the members read: {lines(seen)}")
+    target(case, "run", "totals", "--run-id", "totals-fresh", "--partition",
+           f"daily={days[1]}", "--asset", "sales:totals")
+    require(lines(seen)[-1] == f"{days[1]}:acme,bolt,cole", f"a fresh run read: {lines(seen)}")
+    print("mapped: both campaign members read acme and bolt, the campaign's cut, though cole "
+          "was rediscovered while the first ran; a fresh run read cole too")
+
+
+def refailed(case):
+    # 6. --reprocess failed over partitions.
+    broken, seen = case.root / "flaky.broken", case.root / "flaky.seen"
+    days = [f"2026-11-0{n}" for n in range(1, 6)]
+    broken.write_text(f"{days[2]}\n{days[3]}\n")
+    case.flow_file("flaky", FLAKY.format(broken=str(broken), seen=str(seen)))
+    case.apply()
+    case.backfills("create", "flaky", "--partitions", f"{days[0]}..{days[3]}", "--chunk", "2",
+                   "--name", "flaky-first")
+    Worker(case, "flaky-first", "--idle-exit", "15").exited()
+    shown = case.show("flaky-first")
+    require([(r["key"], r["outcome"]) for r in shown["requests"]]
+            == [(days[0], "succeeded"), (days[2], "failed")], f"flaky-first: {shown}")
+    broken.write_text(f"{days[2]}\n")
+    span = f"{days[0]}..{days[4]}"
+    case.backfills("create", "flaky", "--partitions", span, "--reprocess", "failed",
+                   "--name", "flaky-failed")
+    Worker(case, "flaky-failed", "--idle-exit", "15").exited()
+    shown = case.show("flaky-failed")
+    require(shown["backfill"]["values"]["prior"] == ["flaky-first"]
+            and [(r["key"], r["outcome"]) for r in shown["requests"]]
+            == [(days[2], "failed"), (days[3], "succeeded"), (days[4], "succeeded")]
+            and shown["slices"]["not_run"] == {"succeeded": 2}, f"flaky-failed: {shown}")
+    broken.write_text("")
+    before = len(lines(seen))
+    case.backfills("create", "flaky", "--partitions", span, "--reprocess", "failed",
+                   "--name", "flaky-again")
+    Worker(case, "flaky-again", "--idle-exit", "15").exited()
+    shown = case.show("flaky-again")
+    require([(r["key"], r["outcome"]) for r in shown["requests"]] == [(days[2], "succeeded")]
+            and shown["slices"]["not_run"] == {"succeeded": 4}, f"flaky-again: {shown}")
+    require(lines(seen)[before:] == [days[2]], f"flaky-again ran: {lines(seen)[before:]}")
+    print("refailed: --reprocess failed re-ran the days whose newest member failed and the day "
+          "no campaign ran, never one whose newest member succeeded")
 
 
 def run(journey, postgres):
@@ -502,6 +655,8 @@ def run(journey, postgres):
         resumed(case)
         repaired(case)
         partitioned(case)
+        mapped(case)
+        refailed(case)
     finally:
         case.stop_all()
 

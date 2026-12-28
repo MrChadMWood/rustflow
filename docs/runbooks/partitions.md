@@ -114,7 +114,7 @@ The selection is part of the run: running the same partitions again
 continues their unfinished run, and other partitions start a run of their
 own. A key outside the domain is refused with `PARTITION_KEY_INVALID`, and a
 task output that no selected domain reaches with
-`PARTITION_SELECTION_REQUIRED`.
+`PARTITION_SELECTION_REQUIRED` (a task `--asset` skips needs none).
 
 `--dry-run` prints each partitioned task's partitions (its *slices*) and
 writes nothing:
@@ -277,7 +277,8 @@ value, `YAML_INVALID_INPUT_PORT` for an entry that mixes `asset` with
 `--asset KEY` (repeatable) runs only the tasks that record those assets,
 with the tasks they need through their dependencies; the other tasks of the
 flow are skipped (`not_selected`). An asset a task reads is not rerun for
-it: the task reads the stored partitions.
+it: the task reads the stored partitions. A skipped task needs no
+partitions, so the run selects only the domains of the tasks that run.
 
 ```sh
 rflow run --target dev orders --partition 2024-03-01 --asset sales:report
@@ -393,8 +394,14 @@ rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
   the chunk's first partition.
 - `--reprocess missing` (the default) runs the partitions without a record,
   `stale` the stale ones, `all` every one; an empty or current partition is
-  not run again, and a partition in progress is passed over. `failed` is
-  not offered for partitions: a failed partition is `missing`.
+  not run again, and a partition in progress is passed over.
+- `--reprocess failed` reads the earlier campaigns of the flow over the
+  same domain, newest first: a partition whose newest member run failed or
+  was cancelled runs again, even if an older run recorded it; one whose
+  newest member run succeeded is not run (`not_run` counts it as
+  `succeeded`); one no earlier campaign ran is treated as under `missing`.
+  Runs outside campaigns are not read, so a failed partition that a
+  later `rflow run` outside a campaign wrote is still run.
 - `--asset KEY` (repeatable) runs only the tasks that record those assets,
   as `rflow run --asset` does, and judges the status of those assets only.
 - `show` adds `slices`: the domain and its pinned revision, the chunk, the

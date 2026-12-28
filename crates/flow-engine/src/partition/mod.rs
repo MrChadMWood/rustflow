@@ -814,14 +814,20 @@ pub(crate) fn task_document(plan: &PlanSpec, task: &str) -> Option<TaskPartition
 
 /// Every partitioned task's document and slices at `pins`, with the
 /// partition cycle check over the plan. Refuses on any diagnostic.
+///
+/// The tasks in `skipped` (a fresh run's `not_selected` tasks, which never
+/// run) are not planned: their slices are not computed, so the run needs
+/// no selection of a domain only they use, and they derive no `asset`
+/// edge (a skipped producer would not hold a consumer back anyway).
 pub fn plan_tasks<T: Tx + ?Sized>(
     tx: &mut T,
     plan: &PlanSpec,
     pins: &Pins,
+    skipped: &BTreeSet<String>,
     limit: usize,
 ) -> Result<BTreeMap<String, Planned>, PinError> {
     let membership = StoreMembership::new(tx, &pins.revisions);
-    let planned = plan_with(plan, pins, &membership, limit);
+    let planned = plan_with(plan, pins, skipped, &membership, limit);
     if let Some(error) = membership.finish() {
         return Err(error.into());
     }
@@ -831,6 +837,7 @@ pub fn plan_tasks<T: Tx + ?Sized>(
 fn plan_with(
     plan: &PlanSpec,
     pins: &Pins,
+    skipped: &BTreeSet<String>,
     membership: &dyn slices::Membership,
     limit: usize,
 ) -> Result<BTreeMap<String, Planned>, PinError> {
@@ -838,6 +845,9 @@ fn plan_with(
     let mut refused = Vec::new();
     let mut edges: Vec<(String, String, bool)> = Vec::new();
     for task in &plan.tasks {
+        if skipped.contains(&task.task) {
+            continue;
+        }
         let Some(mut partitions) = task_document(plan, &task.task) else {
             continue;
         };
@@ -896,7 +906,7 @@ fn plan_with(
         refused.push(diagnostic(None, why));
     }
     if refused.is_empty() {
-        refused.extend(asset_edges(plan, &mut out));
+        refused.extend(asset_edges(plan, skipped, &mut out));
     }
     if refused.is_empty() {
         Ok(out)
@@ -931,7 +941,11 @@ fn produced<'a>(
 /// reported output may write any slice, so it always orders. A task never
 /// orders after itself (`window(offset=-1)` onto its own asset). Declared
 /// and derived edges together must be acyclic (`DEPENDENCY_CYCLE`).
-fn asset_edges(plan: &PlanSpec, planned: &mut BTreeMap<String, Planned>) -> Vec<Diagnostic> {
+fn asset_edges(
+    plan: &PlanSpec,
+    skipped: &BTreeSet<String>,
+    planned: &mut BTreeMap<String, Planned>,
+) -> Vec<Diagnostic> {
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (task, consumer) in planned.iter() {
         let Some(spec) = plan.tasks.iter().find(|spec| &spec.task == task) else {
@@ -950,6 +964,7 @@ fn asset_edges(plan: &PlanSpec, planned: &mut BTreeMap<String, Planned>) -> Vec<
                 .collect();
             for (producer, assets) in &plan.assets {
                 if producer == task
+                    || skipped.contains(producer)
                     || !assets.outputs.contains_key(&input.asset)
                     || spec.after.iter().any(|edge| &edge.predecessor == producer)
                 {

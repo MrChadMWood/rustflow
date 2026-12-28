@@ -51,6 +51,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             chunks_and_status,
         ),
         (
+            "reprocess_failed_runs_the_partitions_whose_newest_earlier_member_failed",
+            reprocess_failed,
+        ),
+        (
             "a_partition_backfill_refuses_what_its_membership_cannot_run",
             refusals,
         ),
@@ -461,41 +465,31 @@ fn dynamic_campaign<B: Backend>(h: &mut Harness<B>) {
 }
 
 /// R32-S12 at the engine: `totals` (daily) reads every member of
-/// `customers` (written by flow `customers`) through an `all` mapping. A
-/// campaign over days pins `customers` at r; after `cole` is discovered,
-/// a later member's run still requires acme and bolt only, the cut its
-/// campaign pinned, while a fresh run requires cole too.
+/// `customers` (written by `loads` of the same flow) through an `all`
+/// mapping. A campaign over days selecting `totals` pins `customers` at r;
+/// `loads` is not selected, so its domain needs no selection. After `cole`
+/// is discovered, a later member's run still requires acme and bolt only,
+/// the cut its campaign pinned, while a fresh run requires cole too.
 fn all_mapping<B: Backend>(h: &mut Harness<B>) {
     let mut e = h.engine();
     let t0 = clock(h, &mut e);
-    let mut totals = plan(
-        &[("totals", TOTALS, DAILY)],
+    let totals = plan(
+        &[("loads", ORDERS, CUSTOMERS), ("totals", TOTALS, DAILY)],
         &[("totals", "orders", ORDERS, Some(Mapping::All))],
     );
-    totals.partitions.assets.insert(
-        ORDERS.into(),
-        AssetPartitionSpec {
-            domain: CUSTOMERS.into(),
-            extent: ExtentSpec::default(),
-        },
-    );
-    totals
-        .partitions
-        .domains
-        .insert(CUSTOMERS.into(), DomainSpec::Dynamic {});
-    let loads = plan(&[("loads", ORDERS, CUSTOMERS)], &[]);
-    apply(
-        &mut e,
-        &flows(vec![(FLOW, totals), (CUSTOMERS, loads)], vec![]),
-    );
+    apply(&mut e, &desired(totals, vec![]));
     let worker = e.register_worker("worker", "host").unwrap();
     let pinned = change(&mut e, &["acme", "bolt", "cole"], &[]);
     // Every member's upstream slice exists.
     let seed = RunRequest::with_context(
         Some("seed".into()),
-        plan::context_document(&json!({"partitions": {CUSTOMERS: "all"}})).unwrap(),
+        plan::context_document(&json!({
+            "partitions": {CUSTOMERS: "all"},
+            "select": {"tasks": ["loads"]},
+        }))
+        .unwrap(),
     );
-    e.submit_flow(CUSTOMERS, &seed).unwrap();
+    e.submit_flow(FLOW, &seed).unwrap();
     let members = || vec!["acme".to_owned(), "bolt".to_owned(), "cole".to_owned()];
     finish(&mut e, &worker, "seed", &|_| members(), true);
     let pinned = {
@@ -542,10 +536,24 @@ fn all_mapping<B: Backend>(h: &mut Harness<B>) {
         row_of(&mut e, "totals-days").state,
         AutomationState::Completed
     );
+    // Without a selection of tasks, `loads` runs too and needs one of
+    // `customers`.
+    let whole = RunRequest::with_context(
+        Some("whole".into()),
+        plan::context_document(&json!({"partitions": {DAILY: {"keys": [day(t0 - DAY)]}}})).unwrap(),
+    );
+    assert_eq!(
+        code(e.submit_flow(FLOW, &whole)),
+        "PARTITION_SELECTION_REQUIRED"
+    );
     // A fresh run now requires the discovered member too.
     let fresh = RunRequest::with_context(
         Some("fresh".into()),
-        plan::context_document(&json!({"partitions": {DAILY: {"keys": [day(t0 - DAY)]}}})).unwrap(),
+        plan::context_document(&json!({
+            "partitions": {DAILY: {"keys": [day(t0 - DAY)]}},
+            "select": {"assets": [TOTALS]},
+        }))
+        .unwrap(),
     );
     e.submit_flow(FLOW, &fresh).unwrap();
     assert_eq!(
@@ -696,6 +704,114 @@ fn chunks_and_status<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(kept, BTreeMap::from([("current".to_owned(), 4)]));
 }
 
+/// `--reprocess failed` over partitions reads the members of the earlier
+/// campaigns of the flow, latest first. `first` (`chunk: 2`) runs four
+/// days: d0 and d1 succeed, d2 and d3 fail. `second` (`failed`, one day per
+/// member) over five days passes d0 and d1 (`succeeded`), reruns d2 and d3
+/// and runs d4, which no campaign ran (the `missing` rule): d2 fails again,
+/// the rest succeed. `third` then runs only d2: d3 failed in `first` but
+/// later succeeded in `second`. A day in progress elsewhere is passed over.
+fn reprocess_failed<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let t0 = clock(h, &mut e);
+    apply(
+        &mut e,
+        &desired(plan(&[("loads", ORDERS, DAILY)], &[]), vec![]),
+    );
+    let worker = e.register_worker("worker", "host").unwrap();
+    let days: Vec<String> = (1..=5).rev().map(|n| day(t0 - n * DAY)).collect();
+    // Finish every unfinished member of `name`, failing those whose run
+    // selects a day of `failing`.
+    let settle = |e: &mut E<B>, name: &str, failing: &[&String]| {
+        let runs: Vec<String> = requests(e, name)
+            .into_iter()
+            .filter(|row| row.state == RequestState::Dispatched && row.outcome.is_none())
+            .filter_map(|row| row.run)
+            .collect();
+        for run in &runs {
+            let keys = selected(e, run, DAILY);
+            let ok = !keys.iter().any(|key| failing.contains(&key));
+            finish(e, &worker, run, &|_| keys.clone(), ok);
+        }
+    };
+    let failed = |name: &str, span: Selection, chunk: Option<u32>| BackfillSpec {
+        reprocess: Some(Reprocess::Failed),
+        ..campaign(
+            name,
+            Membership::Partitions {
+                domain: None,
+                selection: span,
+                chunk,
+                assets: Vec::new(),
+            },
+        )
+    };
+    let first = BackfillSpec {
+        reprocess: Some(Reprocess::All),
+        ..failed("first", Selection::range(&days[0], &days[3]), Some(2))
+    };
+    e.create_backfill(&first).unwrap();
+    pass(h, &mut e);
+    settle(&mut e, "first", &[&days[2], &days[3]]);
+    pass(h, &mut e);
+    assert_eq!(row_of(&mut e, "first").state, AutomationState::Completed);
+
+    let span = Selection::range(&days[0], &days[4]);
+    e.create_backfill(&failed("second", span.clone(), None))
+        .unwrap();
+    let stored = definition(&row_of(&mut e, "second").document).unwrap();
+    assert_eq!(stored.prior, ["first"], "the earlier campaign is recorded");
+    pass(h, &mut e);
+    let ran: Vec<String> = requests(&mut e, "second")
+        .into_iter()
+        .map(|row| row.key)
+        .collect();
+    assert_eq!(ran, days[2..].to_vec());
+    assert_eq!(
+        cursor(&mut e, "second").kept,
+        BTreeMap::from([("succeeded".to_owned(), 2)])
+    );
+    settle(&mut e, "second", &[&days[2]]);
+    pass(h, &mut e);
+    assert_eq!(row_of(&mut e, "second").state, AutomationState::Completed);
+
+    // A day in progress elsewhere is passed over: d2 runs in an ordinary
+    // run while `busy` evaluates.
+    let ordinary = RunRequest::with_context(
+        Some("ordinary".into()),
+        plan::context_document(&json!({"partitions": {DAILY: {"keys": [days[2]]}}})).unwrap(),
+    );
+    e.submit_flow(FLOW, &ordinary).unwrap();
+    let page = e.run_page("ordinary", None, 16).unwrap();
+    let admission = admit(&mut e, &worker, &page.tasks[0].0.id);
+    e.create_backfill(&failed("busy", span.clone(), None))
+        .unwrap();
+    pass(h, &mut e);
+    assert!(requests(&mut e, "busy").is_empty());
+    assert_eq!(
+        cursor(&mut e, "busy").kept,
+        BTreeMap::from([("in_progress".to_owned(), 1), ("succeeded".to_owned(), 4)])
+    );
+    e.complete(&fail(&admission, "ordinary-loads", "data"))
+        .unwrap();
+    drain(&mut e);
+
+    e.create_backfill(&failed("third", span, None)).unwrap();
+    pass(h, &mut e);
+    let ran: Vec<String> = requests(&mut e, "third")
+        .into_iter()
+        .map(|row| row.key)
+        .collect();
+    assert_eq!(
+        ran,
+        [days[2].clone()],
+        "only the day whose newest member failed"
+    );
+    settle(&mut e, "third", &[]);
+    pass(h, &mut e);
+    assert_eq!(status(&mut e, ORDERS, &days), vec![Status::Current; 5]);
+}
+
 fn refusals<B: Backend>(h: &mut Harness<B>) {
     let mut e = h.engine();
     let t0 = clock(h, &mut e);
@@ -720,10 +836,6 @@ fn refusals<B: Backend>(h: &mut Harness<B>) {
     for (membership, reprocess) in [
         (with(Some("weekly"), range.clone(), None), None),
         (with(Some(DAILY), range.clone(), Some(0)), None),
-        (
-            with(Some(DAILY), range.clone(), None),
-            Some(Reprocess::Failed),
-        ),
     ] {
         let spec = BackfillSpec {
             reprocess,

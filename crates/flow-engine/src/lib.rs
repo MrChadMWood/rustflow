@@ -622,8 +622,14 @@ impl<S: Store> Engine<S> {
                 partition::check_within(&mut tx, &pins, &snapshot, self.limits.port_slices)
                     .map_err(pin_error)?;
             }
-            let planned = partition::plan_tasks(&mut tx, plan, &pins, self.limits.port_slices)
-                .map_err(pin_error)?;
+            let planned = partition::plan_tasks(
+                &mut tx,
+                plan,
+                &pins,
+                &std::collections::BTreeSet::new(),
+                self.limits.port_slices,
+            )
+            .map_err(pin_error)?;
             slice_digests(Some(&planned))
         };
         link::decide(plan, rerun, &parent, &digests).map_err(Error::Invalid)
@@ -665,34 +671,14 @@ impl<S: Store> Engine<S> {
         let exclude = request
             .excluded()
             .map_err(|found| Error::Invalid(vec![found]))?;
-        // A fresh run's selection runs its seeds and what they need; the
-        // exclusion then removes work from it.
-        let select = match rerun {
-            None => request
-                .selected()
-                .map_err(|found| Error::Invalid(vec![found]))?,
+        let fresh = match rerun {
+            None => fresh_decision(plan, request)?,
             Some(_) => None,
         };
-        let fresh = match (rerun, select) {
-            (None, Some(select)) => {
-                let mut decided = RerunDecision {
-                    parent: String::new(),
-                    parent_revision: String::new(),
-                    tasks: link::select(plan, &select).map_err(Error::Invalid)?,
-                };
-                if !exclude.is_empty() {
-                    link::restrict(plan, &exclude, &mut decided).map_err(Error::Invalid)?;
-                }
-                Some(decided)
-            }
-            (None, None) if !exclude.is_empty() => Some(RerunDecision {
-                parent: String::new(),
-                parent_revision: String::new(),
-                tasks: link::exclude(plan, &exclude).map_err(Error::Invalid)?,
-            }),
-            _ => None,
-        };
         let mut decision: Option<RerunDecision> = fresh.clone();
+        // A fresh run's skipped tasks are not planned: a domain only they
+        // use needs no selection.
+        let skipped = skipped_tasks(fresh.as_ref());
         let revision = plan.revision();
         // Partitions: the run's selection, and what the first page pins
         // from, read without a lock before it.
@@ -844,8 +830,14 @@ impl<S: Store> Engine<S> {
                             .map_err(pin_error)?;
                         }
                         planned = Some(
-                            partition::plan_tasks(&mut tx, plan, &pins, self.limits.port_slices)
-                                .map_err(pin_error)?,
+                            partition::plan_tasks(
+                                &mut tx,
+                                plan,
+                                &pins,
+                                &skipped,
+                                self.limits.port_slices,
+                            )
+                            .map_err(pin_error)?,
                         );
                         pinned = mutations;
                     }
@@ -910,7 +902,7 @@ impl<S: Store> Engine<S> {
                 let pins = partition::Pins::load(&mut tx, row)?
                     .unwrap_or_else(|| partition::Pins::empty(row.created_at_ms));
                 planned = Some(
-                    partition::plan_tasks(&mut tx, plan, &pins, self.limits.port_slices)
+                    partition::plan_tasks(&mut tx, plan, &pins, &skipped, self.limits.port_slices)
                         .map_err(pin_error)?,
                 );
             }
@@ -2090,6 +2082,7 @@ impl<S: Store> Engine<S> {
         if plan.partitions.is_empty() {
             return Ok(BTreeMap::new());
         }
+        let skipped = skipped_tasks(fresh_decision(plan, request)?.as_ref());
         let selections = partition::selections(request.context.as_deref())
             .map_err(|found| Error::Invalid(vec![found]))?;
         let revisions = partition::context_revisions(request.context.as_deref())
@@ -2110,7 +2103,7 @@ impl<S: Store> Engine<S> {
         )
         .map_err(pin_error)?;
         Ok(
-            partition::plan_tasks(&mut tx, plan, &pins, self.limits.port_slices)
+            partition::plan_tasks(&mut tx, plan, &pins, &skipped, self.limits.port_slices)
                 .map_err(pin_error)?
                 .into_iter()
                 .map(|(task, found)| (task, found.slices))
@@ -2255,6 +2248,47 @@ fn pin_error(error: partition::PinError) -> Error {
         partition::PinError::Invalid(found) => Error::Invalid(found),
         partition::PinError::Store(error) => Error::Store(error),
     }
+}
+
+/// A fresh run's decision from its context: its selection runs the seeds
+/// and what they need, and its exclusion then removes work from it; `None`
+/// when the context does neither (every task runs).
+fn fresh_decision(plan: &PlanSpec, request: &RunRequest) -> Result<Option<RerunDecision>> {
+    let exclude = request
+        .excluded()
+        .map_err(|found| Error::Invalid(vec![found]))?;
+    let select = request
+        .selected()
+        .map_err(|found| Error::Invalid(vec![found]))?;
+    Ok(match select {
+        Some(select) => {
+            let mut decided = RerunDecision {
+                parent: String::new(),
+                parent_revision: String::new(),
+                tasks: link::select(plan, &select).map_err(Error::Invalid)?,
+            };
+            if !exclude.is_empty() {
+                link::restrict(plan, &exclude, &mut decided).map_err(Error::Invalid)?;
+            }
+            Some(decided)
+        }
+        None if !exclude.is_empty() => Some(RerunDecision {
+            parent: String::new(),
+            parent_revision: String::new(),
+            tasks: link::exclude(plan, &exclude).map_err(Error::Invalid)?,
+        }),
+        None => None,
+    })
+}
+
+/// The tasks a fresh run's decision skips (`not_selected`).
+fn skipped_tasks(decision: Option<&RerunDecision>) -> std::collections::BTreeSet<String> {
+    decision
+        .into_iter()
+        .flat_map(|decision| &decision.tasks)
+        .filter(|task| task.action == link::Action::Skip)
+        .map(|task| task.task.clone())
+        .collect()
 }
 
 /// Task to its port-slices digest, for a linked run's decision.

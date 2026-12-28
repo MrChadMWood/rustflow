@@ -476,8 +476,9 @@ before anything is written:
    `Limits::port_slices` (4096) keys is `PARTITION_SELECTION_TOO_LARGE` (split with
    backfills). One `run_partition` row per domain the plan uses: revision, selection
    (`null` when unselected) and count;
-3. `partition::plan_tasks`: each task that materializes a bound asset or declares ports
-   gets its port slices (`ports::task_slices`, pure over the pins and membership at the
+3. `partition::plan_tasks`: each task that materializes a bound asset or declares ports,
+   except the tasks a fresh run's decision skips (`not_selected` by `select` or
+   `exclude`, which never run and derive no `asset` edge), gets its port slices (`ports::task_slices`, pure over the pins and membership at the
    pinned revisions, read through `StoreMembership`). Output slices are the selection in
    the asset's domain, or the one selected domain that maps onto it (declared or inferred
    mapping), within the extent; a `reported` output has none. Input slices are the union
@@ -1022,17 +1023,24 @@ is the document's `started-by` value.
   spec names a domain (inferred when the flow's non-reported outputs use exactly one;
   a multi domain is refused), a selection (`keys`, `range` or `all`), `chunk` (default
   1, at most `MAX_CHUNK`) and optional `assets` (outputs of that domain, the members'
-  `select`). `reprocess` is `missing`, `stale` or `all`; `failed` is refused for a
-  partition campaign and `stale` for any other. `pin` adds the derived values
+  `select`). `reprocess` is `missing`, `failed`, `stale` or `all`; `stale` is refused for
+  any other campaign. `pin` adds the derived values
   `membership.domain`, `membership.revisions` (every registered domain of the plan at its
-  current revision), `membership.cut` and `membership.assets`; a selection over
+  current revision), `membership.cut` and `membership.assets`, and `prior` as for any
+  campaign; a selection over
   `MAX_PARTITION_KEYS` keys is refused. No member row is written: each step pages the
   selection lazily at the pinned revisions (`Scan`), so members retired, discovered or
   reintroduced after creation change nothing. A slice is judged against PT-07 status
   (`partition::status::read`) of the selected outputs: `in_progress` is passed over;
   `missing` runs a slice with no record of a selected output, `stale` one a selected
   output of which is stale, `all` every one; any other slice (`empty`, `current`,
-  `unknown`, and `missing` under `stale`) is kept. Kept slices are counted
+  `unknown`, and `missing` under `stale`) is kept. `failed` first reads the `prior`
+  campaigns that are partition campaigns over the same domain, latest first
+  (`slices::earlier`; a `chunk: 1` prior by the member key of each slice, a chunked one
+  by paging its requests and expanding each member's selection at its pins): the newest
+  member covering the slice decides, failed or cancelled runs it, succeeded keeps it as
+  `succeeded`, still open passes it over as `in_progress`; a slice no prior member ran
+  (or only skipped) is judged as under `missing`. Kept slices are counted
   by status in `cursor.kept`. Runnable slices are grouped up to `chunk` per member:
   consecutive windows of a time domain as `{"range": [F, L]}`, otherwise `{"keys": [..]}`,
   within `CONTEXT_BYTES`. A member is `NAME:KEY`, `KEY` its first key (or `p-` and 16 hex
