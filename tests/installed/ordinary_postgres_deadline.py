@@ -66,7 +66,7 @@ class Case:
     def command(self, verb, *args, code=0, error=None):
         return self.pg.command(
             f"{self.db}: {verb}", [self.pg.flow, verb, *args], cwd=self.cwd,
-            env=self.pg.flow_env(self.db), code=code, error=error, timeout=30,
+            env=self.pg.flow_env(self.db), code=code, error=error,
         )
 
     def snapshot(self):

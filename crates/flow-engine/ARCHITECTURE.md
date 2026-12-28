@@ -373,7 +373,10 @@ when the predecessor cannot be bound because its value expired). The decision is
 continuation page, a continuation after a crash and a replay use it, so a parent that
 changes meanwhile does not change a submission in progress. The run key and the canonical
 request are the idempotency key; a different request or plan under the key is `Conflict`.
-The parent's rows are never written.
+The parent's rows are never written. A request without a context carries the parent's
+`run.context` and its digest as the linked run's own (`Engine::rerun`), so the run's
+admissions read the parent's tick, key, parameters and exclusions; an ordered task's units
+are inherited from the parent's `order_member` rows either way (`order::inherit`).
 
 **Exclusions** (`run.context.exclude`, a list of task names, part of the run's identity
 because it is in the context): `RunRequest::excluded` parses it (`INVALID_RUN_CONTEXT`

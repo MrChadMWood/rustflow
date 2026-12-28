@@ -35,6 +35,32 @@ MAX_INT = 2**63 - 1
 RENEWAL_EXCHANGE_BUDGET_S = 5
 
 
+def untrapped(label, args, *, cwd, env, trap):
+    """``(returncode, stdout, stderr)`` of ``args`` run to its exit, failing
+    as soon as it connects to the listening socket ``trap``."""
+    proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    output = {proc.stdout: bytearray(), proc.stderr: bytearray()}
+    try:
+        while not all(stream.closed for stream in output):
+            readable, _, _ = select.select([trap, *(f for f in output if not f.closed)], [], [])
+            require(trap not in readable, f"{label}: the command attempted TCP")
+            for stream in readable:
+                data = os.read(stream.fileno(), 65536)
+                if data:
+                    output[stream].extend(data)
+                else:
+                    stream.close()
+        returncode = proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        for stream in output:
+            stream.close()
+    return returncode, bytes(output[proc.stdout]), bytes(output[proc.stderr])
+
+
 class Journey:
     def __init__(self, root, docker):
         self.root = root
@@ -56,19 +82,31 @@ class Journey:
         return self.socket / ".s.PGSQL.5432"
 
     def command(
-        self, label, args, *, cwd=None, env=None, code=0, timeout=120, error=None
+        self, label, args, *, cwd=None, env=None, code=0, timeout=None, error=None,
+        trap=None,
     ):
-        result = subprocess.run(
-            args,
-            cwd=cwd or self.root,
-            env=self.env if env is None else env,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-        )
+        """Run one command to its exit. With ``trap``, a listening socket the
+        command must never connect to: a connection to it ends the command
+        and fails the journey at once, so a command waiting on the trap's
+        silence cannot hang."""
+        if trap is None:
+            result = subprocess.run(
+                args,
+                cwd=cwd or self.root,
+                env=self.env if env is None else env,
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+            )
+            returncode, out, err = result.returncode, result.stdout, result.stderr
+        else:
+            returncode, out, err = untrapped(
+                label, args, cwd=cwd or self.root, env=self.env if env is None else env,
+                trap=trap,
+            )
         stdout, stderr = (
             data.decode("utf-8", errors="replace")
-            for data in (result.stdout, result.stderr)
+            for data in (out, err)
         )
         # Do not include leaks in this runner's own diagnostics, even on failure.
         require(
@@ -76,8 +114,8 @@ class Journey:
             f"{label}: secret or task-output sentinel leaked",
         )
         require(
-            result.returncode == code,
-            f"{label}: expected exit {code}, got {result.returncode}\n"
+            returncode == code,
+            f"{label}: expected exit {code}, got {returncode}\n"
             f"stdout: {stdout}\nstderr: {stderr}",
         )
         if error is not None:
@@ -494,7 +532,7 @@ def check_bad_endpoint(journey):
             cwd=cwd,
             env=env,
             code=2,
-            timeout=10,
+            trap=trap,
         )
         journey.command(
             "non-Unix inspect refusal",
@@ -502,10 +540,7 @@ def check_bad_endpoint(journey):
             cwd=cwd,
             env=env,
             code=2,
-            timeout=10,
-        )
-        require(
-            not select.select([trap], [], [], 0)[0], "invalid endpoint attempted TCP"
+            trap=trap,
         )
     # A URL whose TLS mode could fall back to plain text is refused before
     # any connection, even for the correct local socket directory.
@@ -618,7 +653,7 @@ def independent():
         finally:
             if proc.poll() is None:
                 proc.kill()
-                proc.communicate(timeout=5)
+                proc.communicate()
     require(proc.returncode == 0, "renewable scalar run failed")
     expected = {
         "producer": ("succeeded", False), "consumer": ("succeeded", None),

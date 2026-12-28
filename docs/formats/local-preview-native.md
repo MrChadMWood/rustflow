@@ -333,12 +333,12 @@ shared reader `__engine_read` (`export-workspace`, `history`, `openlineage`,
 | `runs list [--flow NAME] [--state STATE] [--newest] [--after RUN] [--limit N]` | `{version, route, runs:[{run, revision, created_at_ms, task_count, sealed, cancel_requested, flow, context, state}], next}` in run-key order, or with `--newest` by `created_at_ms` then run key, both descending; at most 256 per page. `next` is the last run when the page is full; with `--newest`, an `--after` run that no longer exists (not even as a tombstone) is refused with `ENGINE_RUN_NOT_FOUND` |
 | `inspect [--run NAME]` | the run report; exit 0 |
 | `cancel-run [--run NAME]` | the run cancel reply below with `tasks:{T: outcome}`; exit 0 |
-| `explain --run NAME --task T [--worker W]` | the claim guards' verdicts in guard order and the decisive one; guard 1 is `not_evaluated` without a registered worker |
+| `explain --run NAME --task T [--worker W]` | `{version, route, run, revision, task, state, trigger_rule, predecessors, guards, decisive, gate?, hazard?}`: the claim guards' verdicts in guard order and the decisive one; guard 1 is `not_evaluated` without a registered worker. `gate` is guard 9's evaluated gate tree for a gated or ordered task; `hazard` (`{code, message}`) names a run held by its flow's active-run limit while a run of the flow waits on an order or a gate |
 | `cancel [--run NAME] [TASK]` | `{version, route, run, found, task?, outcome, tasks?}`; exit 1 when the run or task is unknown |
 | `recovery list [--after RUN/TASK/EPOCH] [--limit N]` | `{version, route, holds:[{run, task, epoch, reason, commit, opened_at_ms, state}], next}`: open holds in key order |
 | `recovery inspect --run NAME --task T [--epoch N]` | `{version, route, found, hold, invocation:{state, epoch, once, cancel_requested}, decides_invocation, reservations, overlapping_reservations, once_admissions, resolutions}`; the latest hold without `--epoch`; exit 1 when there is none |
 | `recovery resolve --run NAME --task T --epoch N --action A --actor NAME --explanation TEXT [--evidence DIGEST] [--risk TEXT] [--result PATH]` | `{version, route, replayed, resolution, after}`; `after` is the `inspect` reply once the action is recorded |
-| `rerun --parent RUN (--run NAME \| --dry-run) --from T [--from T ...] [--downstream] [--upstream] --python ABS [--slots N] < plan frame` | `{version, route, dry_run, decision:{parent, parent_revision, tasks:[{task, action, reason, source_run?, commit?}], counts:{run, bind, skip}}, replayed?, report?}`; `report` is the new run's report; exit 1 when executed and a re-executed task did not succeed; a refusal is `ENGINE_RERUN_REFUSED` with the diagnostic codes |
+| `rerun --parent RUN (--run NAME \| --dry-run) --from T [--from T ...] [--downstream] [--upstream] --python ABS [--slots N] < plan frame` | `{version, route, dry_run, decision:{parent, parent_revision, tasks:[{task, action, reason, source_run?, commit?}], counts:{run, bind, skip}}, replayed?, report?}`; `report` is the new run's report; exit 1 when executed and a re-executed task did not succeed; a refusal is `ENGINE_RERUN_REFUSED` with the diagnostic codes. With `--profile FILE` or `--backend NAME` in place of `--db`/`--postgres` it only submits (`--slots 0`; another slot count is a usage error): the profile's worker drives the run |
 | `restore status` | `{version, route, namespace, incarnation, active}` |
 | `restore deactivate --expect-incarnation ID` | the status after deactivation |
 | `restore copy --db SOURCE --target-db NEW --expect-incarnation ID` | the status of the inactive copy (SQLite only) |
@@ -358,7 +358,9 @@ decorated function, every top-level statement outside the task functions and eve
 function it refers to are byte-identical. Any other difference, a YAML manifest change, or
 a failed comparison changes every task. `resume --run NAME` of a linked run keeps the
 same per-task code when SOURCE is the run's exact source. A replayed `run` or `rerun`
-whose run is already settled registers no worker and writes nothing. The decision rules and refusal codes are `flow-engine/ARCHITECTURE.md`
+whose run is already settled registers no worker and writes nothing. The linked run
+stores its parent's run context (`run.context`) as its own, and an ordered task keeps the
+parent's stream units. The decision rules and refusal codes are `flow-engine/ARCHITECTURE.md`
 ("Linked runs"). `restore` operates the restore of an inactive copy (`rflow restore ...`):
 deactivate the source, copy it, validate the copy and activate it under a new incarnation,
 which settles work that was in flight in the copy by the ordinary recovery rule ("Restore"

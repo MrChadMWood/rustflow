@@ -18,6 +18,9 @@
 //!
 //! The route-based `rerun --from-db` and `recovery-*` commands are untouched.
 
+use super::super::deployment::{
+    EngineJob, Profile, profile_args, with_engine as with_profile_engine,
+};
 use super::{
     EXECUTE_FLAGS, Executor, Job, JobMode, MAX_SLOTS, Outcome, Target, engine_error,
     keep_definitions, legacy_facets, lower, open_postgres, open_sqlite, report_with, run_plan,
@@ -172,10 +175,106 @@ fn decision_json(decision: &RerunDecision) -> Value {
     })
 }
 
+/// The deployment a linked rerun is submitted to: `--db PATH` or
+/// `--postgres`, which this command also drives, or a profile's (`--target
+/// T`, `--backend NAME`, `--profile FILE`), which the target's own worker
+/// drives (`rflow rerun --target T` runs `rflow worker --once` after it).
+enum Deployment {
+    Local(Target),
+    Profile(Box<Profile>),
+}
+
+impl Deployment {
+    fn on<J: EngineJob>(&self, job: J) -> Result<J::Output> {
+        match self {
+            Self::Local(target) => with_engine!(target, false, |engine| job.run(engine))?,
+            Self::Profile(profile) => with_profile_engine(profile, job),
+        }
+    }
+}
+
+/// The parent's plan, then the decision ([`Engine::preview_rerun`]) or the
+/// linked run ([`Engine::rerun`]), on one engine.
+struct Submit<'a> {
+    plan: &'a Plan,
+    rerun: &'a Rerun,
+    /// The new run's key; `None` previews.
+    run: Option<&'a str>,
+    python: &'a std::path::Path,
+    check: flow_engine::ArtifactCheck,
+}
+
+enum Submission {
+    Preview(RerunDecision),
+    Submitted {
+        submitted: flow_engine::Submitted,
+        decision: RerunDecision,
+        /// A replay of a linked run that already settled: no work.
+        settled: bool,
+    },
+}
+
+impl EngineJob for Submit<'_> {
+    type Output = Submission;
+
+    fn run<S: Store>(self, engine: &mut Engine<S>) -> Result<Submission> {
+        let mut lowered = lower(self.plan, self.run)?;
+        // A task whose code is unchanged from the parent's plan keeps the
+        // parent's definition, so an edit re-executes only what it touched.
+        if let Some(earlier) = run_plan(engine, &self.rerun.parent)? {
+            keep_definitions(&mut lowered, &earlier, Some(self.python));
+        }
+        engine.verify_artifacts_with(self.check);
+        if self.run.is_none() {
+            return engine
+                .preview_rerun(&lowered.plan, self.rerun)
+                .map(Submission::Preview)
+                .map_err(|error| refused("RERUN", error));
+        }
+        let (submitted, decision) = engine
+            .rerun(&lowered.plan, &lowered.request, self.rerun)
+            .map_err(|error| refused("RERUN", error))?;
+        let settled = submitted.replayed && {
+            let state = report_with(engine, &submitted.run)?.json["state"].clone();
+            state != "active" && state != "cancelling"
+        };
+        Ok(Submission::Submitted {
+            submitted,
+            decision,
+            settled,
+        })
+    }
+}
+
+/// One run's report.
+struct ReportOf<'a>(&'a str);
+
+impl EngineJob for ReportOf<'_> {
+    type Output = super::Report;
+
+    fn run<S: Store>(self, engine: &mut Engine<S>) -> Result<super::Report> {
+        report_with(engine, self.0)
+    }
+}
+
 fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -> Result<Outcome> {
     let selection = rerun_options(args)?;
-    let options = super::parse_options(selection.rest.into_iter(), EXECUTE_FLAGS, None)?;
-    let postgres = options.postgres;
+    let (profile, rest) = profile_args(selection.rest)?;
+    let options = match &profile {
+        Some(_) => {
+            let flags: Vec<&str> = EXECUTE_FLAGS
+                .iter()
+                .copied()
+                .filter(|flag| !matches!(*flag, "--db" | "--postgres"))
+                .collect();
+            super::parse_options(rest.into_iter(), &flags, None)?
+        }
+        None => super::parse_options(rest.into_iter(), EXECUTE_FLAGS, None)?,
+    };
+    let postgres = match &profile {
+        Some(profile) => profile.is_postgres(),
+        None => options.postgres,
+    };
     let mut raw = Vec::new();
     stdin
         .take(wire::MAX_RUN_BYTES as u64 + 1)
@@ -198,7 +297,10 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
     // A parent's external output binds only when its bytes verify in the
     // configured stores; without a check every one counts as damaged.
     let check = options.storage.stores()?.check();
-    let target = Target::from_backend(options.sqlite, postgres)?;
+    let deployment = match profile {
+        Some(profile) => Deployment::Profile(Box::new(profile)),
+        None => Deployment::Local(Target::from_backend(options.sqlite.clone(), postgres)?),
+    };
     let rerun = Rerun {
         parent: selection.parent.unwrap_or_default(),
         seeds: selection.seeds,
@@ -212,62 +314,53 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
     if cfg!(not(test)) {
         crate::runner::child::verify_declarations(python, &plan)?;
     }
-    // A task whose code is unchanged from the parent's plan keeps the
-    // parent's definition, so an edit re-executes only what it touched.
-    let reuse = |lowered: &mut super::Lowered| -> Result<()> {
-        if let Some(earlier) =
-            with_engine!(&target, false, |engine| run_plan(engine, &rerun.parent)?)?
-        {
-            keep_definitions(lowered, &earlier, Some(python));
-        }
-        Ok(())
+    let run = match selection.dry_run {
+        true => None,
+        false => Some(options.run.as_deref().ok_or(Error::Usage)?),
     };
-    if selection.dry_run {
-        let mut lowered = lower(&plan, None)?;
-        reuse(&mut lowered)?;
-        let decision = with_engine!(&target, false, |engine| {
-            engine.verify_artifacts_with(check.clone());
-            engine
-                .preview_rerun(&lowered.plan, &rerun)
-                .map_err(|error| refused("RERUN", error))?
-        })?;
-        return Ok(Outcome::Reply(
-            json!({
-                "version": 1,
-                "route": "engine",
-                "dry_run": true,
-                "decision": decision_json(&decision),
-            }),
-            0,
-        ));
-    }
-    let run = options.run.clone().ok_or(Error::Usage)?;
     let slots = options.slots.unwrap_or(1);
-    if slots > MAX_SLOTS || (slots > 0 && linked.is_none()) {
+    // A profile's deployment is driven by its own worker, never here.
+    let local = match &deployment {
+        Deployment::Local(target) => Some(target),
+        Deployment::Profile(_) if run.is_some() && slots > 0 => return Err(Error::Usage),
+        Deployment::Profile(_) => None,
+    };
+    if run.is_some() && (slots > MAX_SLOTS || (slots > 0 && linked.is_none())) {
         return Err(Error::Engine(
             "ENGINE_NOT_LINKED: this build does not include the execution engine's worker loop; \
              submit with --slots 0"
                 .to_owned(),
         ));
     }
-    let mut lowered = lower(&plan, Some(&run))?;
-    reuse(&mut lowered)?;
-    let (submitted, decision) = with_engine!(&target, false, |engine| {
-        engine.verify_artifacts_with(check.clone());
-        engine
-            .rerun(&lowered.plan, &lowered.request, &rerun)
-            .map_err(|error| refused("RERUN", error))?
+    let submission = deployment.on(Submit {
+        plan: &plan,
+        rerun: &rerun,
+        run,
+        python,
+        check,
     })?;
-    // A replay of a settled linked run has no work: it registers no worker.
-    let settled = submitted.replayed
-        && !with_engine!(&target, false, |engine| {
-            let state = report_with(engine, &submitted.run)?.json["state"].clone();
-            state == "active" || state == "cancelling"
-        })?;
-    if let (Some(executor), true, false) = (linked, slots > 0, settled) {
+    let (submitted, decision, settled) = match submission {
+        Submission::Preview(decision) => {
+            return Ok(Outcome::Reply(
+                json!({
+                    "version": 1,
+                    "route": "engine",
+                    "dry_run": true,
+                    "decision": decision_json(&decision),
+                }),
+                0,
+            ));
+        }
+        Submission::Submitted {
+            submitted,
+            decision,
+            settled,
+        } => (submitted, decision, settled),
+    };
+    if let (Some(executor), Some(target), true, false) = (linked, local, slots > 0, settled) {
         executor
             .run(&Job {
-                target: &target,
+                target,
                 run: &submitted.run,
                 python,
                 slots,
@@ -278,7 +371,7 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
             })
             .map_err(|message| Error::Engine(format!("ENGINE_EXECUTION: {message}")))?;
     }
-    let report = with_engine!(&target, false, |engine| report_with(engine, &submitted.run))??;
+    let report = deployment.on(ReportOf(&submitted.run))?;
     // Done when every re-executed task succeeded; bound and skipped tasks
     // were decided at submission.
     let done = decision.tasks.iter().all(|task| {
@@ -406,7 +499,7 @@ fn restore(args: Vec<OsString>) -> Result<Outcome> {
         .next()
         .and_then(|verb| verb.into_string().ok())
         .ok_or(Error::Usage)?;
-    let (profile, args) = super::super::deployment::profile_args(args.collect())?;
+    let (profile, args) = profile_args(args.collect())?;
     if let Some(profile) = profile {
         return restore_on_profile(&profile, verb, args);
     }
@@ -451,11 +544,7 @@ fn restore(args: Vec<OsString>) -> Result<Outcome> {
 /// One restore verb on the deployment a backend profile names. `copy` is
 /// SQLite only and takes `--db`. After `activate`, an owner command, the
 /// profile's group roles are granted again: a restored schema has none.
-fn restore_on_profile(
-    profile: &super::super::deployment::Profile,
-    verb: String,
-    args: Vec<OsString>,
-) -> Result<Outcome> {
+fn restore_on_profile(profile: &Profile, verb: String, args: Vec<OsString>) -> Result<Outcome> {
     let options = match verb.as_str() {
         "status" => restore_options(args, &[])?,
         "deactivate" => restore_options(args, &["--expect-incarnation"])?,
@@ -469,14 +558,14 @@ fn restore_on_profile(
         verb: String,
         options: RestoreOptions,
     }
-    impl super::super::deployment::EngineJob for Verb {
+    impl EngineJob for Verb {
         type Output = (Value, u8);
         fn run<S: Store>(self, engine: &mut Engine<S>) -> Result<(Value, u8)> {
             restore_verb(engine, &self.verb, &self.options)
         }
     }
     let activate = verb == "activate";
-    let (mut reply, code) = super::super::deployment::with_engine(profile, Verb { verb, options })?;
+    let (mut reply, code) = with_profile_engine(profile, Verb { verb, options })?;
     if activate && let Some(roles) = super::super::deployment::maintain_roles(profile) {
         reply["roles"] = roles;
     }

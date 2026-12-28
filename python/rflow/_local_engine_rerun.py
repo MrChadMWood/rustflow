@@ -6,6 +6,9 @@ the parent run's retained successes for the rest. ``--dry-run`` prints the
 decision and writes nothing. Every selection, reuse and refusal rule is the
 engine's (``flow_engine::link``); this module only compiles the plan frame
 exactly as ``rflow run --slots`` does and passes the request to ``flow-local``.
+On ``--target T`` the linked run is submitted to the target's deployment and,
+as ``rflow run --target T`` does, a ``rflow worker --once`` of the target
+then does the work available; the reply is the new run's report after it.
 
 ``rflow restore status|deactivate|copy|validate|activate`` passes through to
 ``flow-local restore``. ``rflow rerun`` without ``--parent`` is parsed by
@@ -13,6 +16,7 @@ exactly as ``rflow run --slots`` does and passes the request to ``flow-local``.
 """
 
 import argparse
+import contextlib
 import json
 import sys
 
@@ -20,8 +24,8 @@ from . import local
 
 _RERUN_USAGE = """rflow rerun SOURCE --parent RUN (--run-id NEW | --dry-run)
                   --from TASK [--from TASK ...] [--downstream] [--upstream]
-                  (--db PATH | --postgres) [--slots N] [--yaml DAG.yaml]
-                  [--assets FILE]"""
+                  (--db PATH | --postgres | --target T [--project DIR])
+                  [--slots N] [--yaml DAG.yaml] [--assets FILE]"""
 
 _RESTORE_USAGE = """usage:
   rflow restore status DEPLOYMENT
@@ -54,8 +58,34 @@ def owns(argv):
     return (argv[:1] == ["rerun"] and "--parent" in argv) or argv[:1] == ["restore"]
 
 
-def _request(source, parent, tasks, *, run_id, db, postgres, downstream, upstream, dry_run,
-             slots, yaml, assets=None, artifact_root=None, object_store=None, trust_codecs=False):
+@contextlib.contextmanager
+def _deployment(db, postgres, target, project):
+    """``(backend, check, postgres)`` for the length of the block: the native
+    backend arguments, the ``--db``/``--postgres`` arguments the plan check
+    reads, and whether the deployment is PostgreSQL."""
+    if target is None:
+        if project is not None:
+            raise ValueError("project requires target")
+        backend = local._backend_args(db, postgres)
+        yield backend, backend, postgres
+        return
+    if type(postgres) is not bool:
+        raise ValueError("postgres must be True or False")
+    if db is not None or postgres:
+        raise ValueError("select exactly one of db, postgres=True and target")
+    if not local._native_key(target):
+        raise ValueError("target must be a target name of the project")
+    from . import _local_deployment
+
+    with _local_deployment.target_deployment(target, project) as (backend, on_postgres):
+        # The plan check reads only which backend kind it is.
+        check = ["--postgres"] if on_postgres else ["--db", backend[-1]]
+        yield backend, check, on_postgres
+
+
+def _request(source, parent, tasks, *, run_id, backend, check, postgres, downstream, upstream,
+             dry_run, slots, yaml, assets=None, artifact_root=None, object_store=None,
+             trust_codecs=False):
     if not local._native_key(parent):
         raise ValueError("parent must be a native run key")
     if not tasks or any(not local._identifier(task) for task in tasks) or len(set(tasks)) != len(tasks):
@@ -67,7 +97,7 @@ def _request(source, parent, tasks, *, run_id, db, postgres, downstream, upstrea
     request = local._execution_request(
         "run",
         source,
-        local._backend_args(db, postgres),
+        check,
         1,
         yaml=yaml,
         postgres=postgres,
@@ -78,6 +108,7 @@ def _request(source, parent, tasks, *, run_id, db, postgres, downstream, upstrea
         object_store=object_store,
     )
     args, frame = local._admitted(local._NATIVE, request)
+    args = [args[0], *backend, *args[1 + len(check):]]
     if trust_codecs:
         args.append("--trust-codecs")
     selection = ["--parent", parent]
@@ -92,35 +123,91 @@ def _request(source, parent, tasks, *, run_id, db, postgres, downstream, upstrea
     return ["rerun", *selection, *args[1:]], frame
 
 
-def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, downstream=False,
-          upstream=False, dry_run=False, slots=1, yaml=None, assets=None, artifact_root=None,
-          object_store=None, trust_codecs=False):
+def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, target=None,
+          project=None, downstream=False, upstream=False, dry_run=False, slots=1, yaml=None,
+          assets=None, artifact_root=None, object_store=None, trust_codecs=False):
     """Re-execute ``tasks`` of run ``parent`` as the new linked run ``run_id``.
 
     Unselected tasks whose declaration is unchanged and whose parent outcome
     is a retained, intact success are bound by receipt, not rerun; changed
-    tasks and their dependants always re-execute. Return
+    tasks and their dependants always re-execute. The linked run carries the
+    parent's run context (``run_context()`` in its tasks returns the
+    parent's) and an ordered task keeps the parent's stream units. Return
     ``{"version", "route", "dry_run", "decision", ...}``; a real rerun adds
     ``replayed`` and the new run's ``report``. Raise LocalCommandError with
     the engine's ``ENGINE_RERUN_REFUSED`` diagnostics when it is refused, and
     LocalRunIncomplete when a re-executed task did not succeed.
 
+    Name the deployment with ``db``, ``postgres=True`` or ``target`` (a target
+    of the project found from ``project``, default the current directory). On
+    a target, a ``rflow worker --once`` of the target with ``slots`` slots
+    does the work available after the submission (``slots=0`` only submits)
+    and the report is read after it.
+
     Pass the parent run's ``artifact_root`` and ``object_store`` so reused
     values are read and new ones stored, and ``trust_codecs=True`` when the
     plan declares a pickle or custom codec.
     """
-    request = _request(
-        source, parent, list(tasks), run_id=run_id, db=db, postgres=postgres,
-        downstream=downstream, upstream=upstream, dry_run=dry_run, slots=slots, yaml=yaml,
-        assets=assets, artifact_root=artifact_root, object_store=object_store,
+    return _report(_rerun(
+        source, parent, list(tasks), run_id=run_id, db=db, postgres=postgres, target=target,
+        project=project, downstream=downstream, upstream=upstream, dry_run=dry_run, slots=slots,
+        yaml=yaml, assets=assets, artifact_root=artifact_root, object_store=object_store,
         trust_codecs=trust_codecs,
-    )
-    return _report(local._native(request, capture=True, diagnostic=True))
+    ))
 
 
-def _report(result):
-    if result.returncode not in (0, 1):
-        raise local._engine_failure(result, "rerun report")
+def _rerun(source, parent, tasks, *, run_id, db, postgres, target, project, slots, dry_run,
+           **selection):
+    """The engine's ``(returncode, stdout, stderr)``-like result of one rerun."""
+    with _deployment(db, postgres, target, project) as (backend, check, on_postgres):
+        on_target = target is not None
+        if on_target and (type(slots) is not int or not 0 <= slots <= local._ENGINE_SLOTS):
+            raise ValueError(f"slots must be an integer from 0 to {local._ENGINE_SLOTS}")
+        request = _request(
+            source, parent, tasks, run_id=run_id, backend=backend, check=check,
+            postgres=on_postgres, dry_run=dry_run, slots=0 if on_target else slots,
+            **selection,
+        )
+        result = local._native(request, capture=True, diagnostic=True)
+        if not on_target or dry_run or slots == 0 or result.returncode != 0:
+            return result
+        submitted = _decoded(result)
+        if (type(submitted.get("report")) is not dict
+                or type(submitted["decision"].get("tasks")) is not list):
+            raise local.LocalCommandError("local engine returned an invalid rerun report")
+        # The target's own worker does the work available, as `rflow run
+        # --target T` does; its events go to stderr.
+        worker = local._native(
+            (["worker", *backend, "--python", sys.executable, "--once", "--slots", str(slots)],
+             None),
+            capture=True, diagnostic=True,
+        )
+        sys.stderr.write((worker.stdout + worker.stderr).decode("utf-8", errors="replace"))
+        if worker.returncode != 0:
+            raise local.LocalCommandError(
+                f"the worker of target {target} exited with status {worker.returncode}")
+        read = local._native((["inspect", "--run", submitted["report"]["run"], *backend], None),
+                             capture=True, diagnostic=True)
+        if read.returncode != 0:
+            raise local._engine_failure(read, "run report")
+        try:
+            report = local._decode(read.stdout)
+            if type(report) is not dict or type(report.get("tasks")) is not dict:
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise local.LocalCommandError(
+                "local engine returned an invalid run report") from None
+        submitted["report"] = report
+        # Done when every re-executed task succeeded, as on --db and --postgres.
+        done = all(task["action"] != "run"
+                   or report["tasks"].get(task["task"], {}).get("state") == "succeeded"
+                   for task in submitted["decision"]["tasks"])
+        result.returncode = 0 if done else 1
+        result.stdout = json.dumps(submitted).encode()
+        return result
+
+
+def _decoded(result):
     try:
         report = local._decode(result.stdout)
         if (type(report) is not dict or report.get("version") != 1
@@ -128,6 +215,13 @@ def _report(result):
             raise ValueError
     except (ValueError, RecursionError, TypeError):
         raise local.LocalCommandError("local engine returned an invalid rerun report") from None
+    return report
+
+
+def _report(result):
+    if result.returncode not in (0, 1):
+        raise local._engine_failure(result, "rerun report")
+    report = _decoded(result)
     if result.returncode == 1:
         raise local.LocalRunIncomplete(report)
     return report
@@ -181,13 +275,15 @@ def main(argv):
     parser.add_argument(
         "--dry-run", action="store_true", help="print the decision without writing anything",
     )
-    backend = parser.add_mutually_exclusive_group(required=True)
-    backend.add_argument("--db", metavar="PATH", help="execution-engine SQLite database")
-    backend.add_argument(
-        "--postgres", action="store_true", help="PostgreSQL via RUSTFLOW_POSTGRES_DSN",
+    from ._local_cli import _add_backend, _add_target, _target_options
+
+    _add_target(
+        _add_backend(parser, db_help="execution-engine SQLite database"), parser,
     )
     parser.add_argument(
-        "--slots", type=int, default=1, metavar="N", help="concurrent task bodies (default 1)",
+        "--slots", type=int, default=1, metavar="N",
+        help="concurrent task bodies (default 1); with --target, the slots of the target's "
+        "worker, and 0 only submits",
     )
     parser.add_argument("--yaml", metavar="DAG.yaml", help="YAML DAG used with SOURCE")
     parser.add_argument(
@@ -206,15 +302,16 @@ def main(argv):
         help="allow pickle and custom codecs to encode and decode this run's values",
     )
     options = parser.parse_args(argv[1:])
+    deployment = _target_options(parser, options)
     try:
-        request = _request(
+        result = _rerun(
             options.source, options.parent, options.tasks, run_id=options.run,
-            db=options.db, postgres=options.postgres, downstream=options.downstream,
-            upstream=options.upstream, dry_run=options.dry_run, slots=options.slots,
-            yaml=options.yaml, assets=options.assets, artifact_root=options.artifact_root,
-            object_store=options.object_store, trust_codecs=options.trust_codecs,
+            db=options.db, postgres=options.postgres, **deployment,
+            downstream=options.downstream, upstream=options.upstream, dry_run=options.dry_run,
+            slots=options.slots, yaml=options.yaml, assets=options.assets,
+            artifact_root=options.artifact_root, object_store=options.object_store,
+            trust_codecs=options.trust_codecs,
         )
-        result = local._native(request, capture=True, diagnostic=True)
         if result.returncode < 0:
             # The engine died by a signal: report it as a shell does.
             return 128 - result.returncode

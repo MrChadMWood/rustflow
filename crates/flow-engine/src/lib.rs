@@ -456,6 +456,12 @@ impl<S: Store> Engine<S> {
     /// the canonical rerun request; the decision taken by the first page is
     /// stored with the run and every continuation and replay returns it.
     /// The run key is required. The parent run is never changed.
+    ///
+    /// A request without a context carries the parent run's context (its
+    /// schedule tick, backfill key, parameters and exclusions) and its
+    /// digest as the linked run's own, so the run's tasks read the same
+    /// [`RunRequest::context`] as the parent's. An ordered task's units are
+    /// inherited from the parent either way ([`order::inherit`]).
     pub fn rerun(
         &mut self,
         plan: &PlanSpec,
@@ -463,6 +469,27 @@ impl<S: Store> Engine<S> {
         rerun: &Rerun,
     ) -> Result<(Submitted, RerunDecision)> {
         require(request.run.as_ref().is_some_and(|run| *run != rerun.parent))?;
+        require(valid_key(&rerun.parent))?;
+        let carried;
+        let request = match &request.context {
+            Some(_) => request,
+            None => match self
+                .store
+                .begin(Intent::Read)?
+                .load_run_summary(&rerun.parent)?
+                .and_then(|summary| summary.run.context)
+            {
+                Some(context) => {
+                    carried = RunRequest {
+                        parameters: plan::context_digest(&context),
+                        context: Some(context),
+                        ..request.clone()
+                    };
+                    &carried
+                }
+                None => request,
+            },
+        };
         self.submit_linked(plan, request, Some(rerun), None)
             .map(|(submitted, decision)| (submitted, decision.expect("linked runs decide")))
     }
