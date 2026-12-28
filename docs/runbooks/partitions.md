@@ -137,7 +137,99 @@ registers its static, dynamic and multi domains and its bindings on its
 first run. A time domain needs its pinned timezone data, so an asset in a
 time domain runs as a project flow.
 
-In this release a partitioned task's body runs once per run, and its
-recorded asset does not name its partitions yet (`"partition": null` in the
-run report). Running a body per partition and reading a selected
-partition's data are not in the SDK yet.
+## Write a partitioned task
+
+A task's body runs for the partitions its run selected (the plan's
+*slices*), in one attempt. `partition_keys(asset)` names them, in partition
+order, and `partition_window(asset, key)` gives a time partition's
+`(start, end)` as UTC datetimes (`None` for a static or dynamic domain). A
+body that calls neither declares nothing more.
+
+Return one value per partition: a dict of partition key to value. A task
+with one selected partition may return the bare value. Return `EMPTY` as a
+partition's value, or as the whole asset's, when it has no data: the
+slice is recorded as intentionally empty (`"coverage": "empty"`), which
+is accepted evidence, not a missing slice. A return that leaves out a
+selected partition, or adds one the run did not select, fails the task
+(`output_codec`) and records nothing.
+
+```python
+from rflow.local import AssetResult, EMPTY, asset, daily, hourly, partition_keys, task
+
+hours = asset("sales:hourly", partitions=hourly(), start="2024-01-01T00:00Z")
+days = asset("sales:daily", partitions=daily("America/New_York"), start="2024-01-01")
+rates = asset("fx:rates")
+
+@task(assets=["sales:daily", "sales:summary"], record_assets=True,
+      checks={"positive": "sales:daily"})
+def total(hourly=hours.data(), rates=rates.data()):
+    by_day = {}
+    for day in partition_keys(days):
+        inside = hourly.within(day)
+        by_day[day] = sum(inside.values()) * rates["usd"] if inside else EMPTY
+    values = [value for value in by_day.values() if value is not EMPTY]
+    return AssetResult({"sales:daily": by_day, "sales:summary": sum(values)},
+                       checks={"positive": True})
+```
+
+A check over a partitioned asset is reported per partition: `True`,
+`False` or `"error"` for every partition with a value, or a dict of
+partition key to verdict. A partition returned `EMPTY` has no value to
+check.
+
+## Read an asset's data
+
+`ASSET.data()` as a parameter's default makes an *input port*: the
+parameter receives the asset's current data when the task runs. An
+unpartitioned asset arrives as its value (`None` when it is empty). A
+partitioned one arrives as `Slices`: a read-only mapping of partition key
+to value, in partition order, each value decoded when first read.
+
+| `Slices` | Meaning |
+| --- | --- |
+| `slices[key]`, iteration, `len` | the slices with a value |
+| `.empty` | the keys recorded `EMPTY`: absent, not missing |
+| `.missing` | the keys with no record (only under `missing="allow"`) |
+| `.window(key)` | a time slice's `(start, end)`, or `None` |
+| `.within(key)` | the slices inside the window of the task's own partition `key`, as `Slices` |
+
+Which slices a port reads follows from the task's own partitions, and is
+inferred: the same domain reads key by key, a time domain into another
+time domain reads every window that intersects (hours into a New York day:
+23, 24 or 25 of them), and an unpartitioned side reads or produces the
+whole asset. A task with no partitioned output reads the slices of the
+run's selection. Declare only what inference cannot know:
+
+| Argument | Meaning |
+| --- | --- |
+| `mapping=window(offset=-1)` | the previous period; `window(span=7)`, the last seven |
+| `mapping=latest(3)` | the last three members |
+| `mapping="all"` | every member of the input's domain |
+| `mapping={"eu": ["de", "fr"], "na": ["us"]}` | a static relation, downstream key to input keys |
+| `mapping=dimensions(date=window(span=2), region=("area", {...}))` | per input dimension of a `multi` asset: a mapping from the dimension of the same name, `(DIMENSION, mapping)`, or `"all"` |
+| `missing="fail"` (default), `"wait"`, `"allow"` | a slice with no record fails the task before its body runs, waits for it, or runs without it (listed in `.missing`) |
+| `from_=ASSET` | the one output asset whose partitions the mapping starts from |
+
+The arguments are literal values. The slices are pinned at the task's
+first admission: a retry or a resumed run reads the same records. A
+`missing="fail"` slice fails the task with `input_missing`.
+
+`rflow run --dry-run` lists each port's slices, and the run report lists
+each recorded partition under its asset's `partitions`, with its coverage
+and checks:
+
+```json
+"materializations": {"sales:daily": {"checks": {}, "partitions": {
+  "2024-11-03": {"coverage": "value", "partition": "2024-11-03", "slot": "asset_00@2024-11-03",
+                 "size": 3, "digest": "sha256:...", "accepted_at_ms": 1730600000000,
+                 "checks": {"positive": {"severity": "error", "verdict": "pass"}}},
+  "2024-11-05": {"coverage": "empty", "partition": "2024-11-05", "accepted_at_ms": 1730600000000,
+                 "checks": {}}}}}
+```
+
+From Python, `rflow.local.run(source, db=..., partitions=...)` takes a key,
+a `FIRST..LAST` range, `"all"`, or a list of them, as `--partition` and
+`--partitions` do.
+
+A YAML DAG does not declare input ports yet: read a partitioned asset from
+a Python task.

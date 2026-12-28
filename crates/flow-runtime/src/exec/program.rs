@@ -1,9 +1,10 @@
 //! What a worker runs: programs, one attempt's inputs, its outcome and the
 //! stop signal a body must obey.
 
-use flow_engine::{BodyStarted, PlanSpec, ReportedCheck, SlotContract};
+use flow_engine::{BodyStarted, OutputSlices, PlanSpec, ReportedCheck, SlotContract};
 use flow_model::native_lifecycle::{AttemptReport, redact_failure};
 use flow_model::native_task::Fence;
+use flow_store_api::partitions::{AssetInputState, SliceWindow};
 use flow_store_api::{EdgeKind, InvocationState};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -122,6 +123,26 @@ pub struct InputValue {
     pub value: Option<Vec<u8>>,
 }
 
+/// One pinned slice of an asset input port (guard 8's pin), with its
+/// value when it is `bound`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetInputValue {
+    /// The task parameter the port fills.
+    pub parameter: String,
+    pub asset: String,
+    /// `""` for an unpartitioned asset.
+    pub key: String,
+    pub window: Option<SliceWindow>,
+    /// `bound` (a value), `empty` (intentionally empty: delivered as
+    /// absent), `missing` (admitted under `missing: allow`) or
+    /// `out_of_range`.
+    pub state: AssetInputState,
+    /// The codec contract of `value`, as its `output` row records it.
+    pub codec: Option<String>,
+    /// The bytes of a `bound` slice, read and verified by the worker.
+    pub value: Option<Vec<u8>>,
+}
+
 /// One admitted attempt, ready to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attempt {
@@ -142,6 +163,12 @@ pub struct Attempt {
     /// The run's context document (`run.context`, canonical JSON), or
     /// `None` for a run without one.
     pub context: Option<String>,
+    /// Every pinned asset input slice, in port then key order.
+    pub asset_inputs: Vec<AssetInputValue>,
+    /// The requested slices of each partitioned output: a keyed slot's
+    /// instances are `SLOT@KEY` for these keys (any key of the domain on a
+    /// `reported` port).
+    pub output_slices: Vec<OutputSlices>,
 }
 
 impl Attempt {
@@ -168,6 +195,10 @@ pub enum Outcome {
         /// The verdicts the body reported for the checks its plan declares
         /// over its assets (`flow_engine::assets`); empty otherwise.
         checks: Vec<ReportedCheck>,
+        /// The slot instances (`SLOT` or `SLOT@KEY`) the body reported
+        /// intentionally empty (`rflow.local.EMPTY`): asset slices recorded
+        /// with `coverage = empty` and no value.
+        empty: Vec<String>,
     },
     Failed {
         class: String,
@@ -204,6 +235,7 @@ impl Outcome {
             outputs: vec![(RETURN_SLOT.to_owned(), bytes.into())],
             report: AttemptReport::default(),
             checks: Vec::new(),
+            empty: Vec::new(),
         }
     }
 

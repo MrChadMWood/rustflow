@@ -2700,29 +2700,51 @@ impl JsonCodecs {
 
 /// The asset materializations and check verdicts an accepted success
 /// recorded, by asset key; `None` when it recorded none.
+/// The report entry of one asset, or of one slice of a partitioned asset.
+fn asset_entry<'a>(
+    assets: &'a mut serde_json::Map<String, Value>,
+    asset: &str,
+    partition: Option<&str>,
+) -> &'a mut Value {
+    let entry = assets
+        .entry(asset.to_owned())
+        .or_insert_with(|| json!({"checks": {}}));
+    let Some(key) = partition else {
+        return entry;
+    };
+    if entry.get("partitions").is_none() {
+        entry["partitions"] = json!({});
+    }
+    let slices = &mut entry["partitions"];
+    if slices.get(key).is_none() {
+        slices[key] = json!({"checks": {}});
+    }
+    &mut slices[key]
+}
+
 fn materializations_json<S: Store>(engine: &mut Engine<S>, commit: &str) -> Result<Option<Value>> {
     let (materializations, checks) = engine.asset_records(commit).map_err(engine_error)?;
     if materializations.is_empty() && checks.is_empty() {
         return Ok(None);
     }
+    // An unpartitioned asset is one entry; a partitioned one lists each
+    // slice the commit recorded under "partitions", by key, with its
+    // coverage (`value` or `empty`) and per-slice checks.
     let mut assets = serde_json::Map::new();
     for row in &materializations {
-        assets.insert(
-            row.asset.clone(),
-            json!({
-                "slot": row.slot,
-                "partition": row.partition,
-                "size": row.size,
-                "digest": row.digest,
-                "accepted_at_ms": row.accepted_at_ms,
-                "checks": {},
-            }),
-        );
+        let entry = asset_entry(&mut assets, &row.asset, row.partition.as_deref());
+        entry["partition"] = json!(row.partition);
+        entry["coverage"] = json!(row.coverage.as_str());
+        entry["accepted_at_ms"] = json!(row.accepted_at_ms);
+        // An empty slice stores no value.
+        if row.coverage == flow_store_api::partitions::Coverage::Value {
+            entry["slot"] = json!(row.slot);
+            entry["size"] = json!(row.size);
+            entry["digest"] = json!(row.digest);
+        }
     }
     for check in &checks {
-        let entry = assets
-            .entry(check.asset.clone())
-            .or_insert_with(|| json!({"checks": {}}));
+        let entry = asset_entry(&mut assets, &check.asset, check.partition.as_deref());
         entry["checks"][&check.check] = json!({
             "verdict": check.verdict.as_str(),
             "severity": check.severity.as_str(),

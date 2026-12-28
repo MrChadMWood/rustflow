@@ -1153,11 +1153,13 @@ fn refusals<D: Deployment>(h: &Harness<D>) {
             outputs: Vec::new(),
             report: Default::default(),
             checks: Vec::new(),
+            empty: Vec::new(),
         },
         "b" => Outcome::Succeeded {
             outputs: vec![("undeclared".into(), b"1".to_vec())],
             report: Default::default(),
             checks: Vec::new(),
+            empty: Vec::new(),
         },
         _ => Outcome::value(vec![b'x'; 64 * 1024]),
     });

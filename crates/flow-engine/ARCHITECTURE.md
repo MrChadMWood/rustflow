@@ -509,6 +509,10 @@ is seen by a new run, or by a linked run's re-executed task, which resolves afre
 `Admission.asset_inputs` (`AssetInput {parameter, asset, key, window, state, commit, slot,
 source_run}`, port then key order) is what the worker delivers; `Explanation.asset_inputs`
 and `asset_inputs_pinned` show the same, naming a required slice that has no record.
+`Admission.output_slices` (`OutputSlices {asset, slot, domain, reported, slices}`, each
+`OutputSlice {key, window}`) names the slices of each partitioned output port the attempt
+produces, computed at the claim from the run's stored pins (`completion::stored`), so the
+worker can tell the body which partitions to return.
 
 `partition::plan_tasks` derives the `asset` edges (`partition::asset_edges`,
 `Planned.producers`): a task gets one from every other plan task materializing an asset one

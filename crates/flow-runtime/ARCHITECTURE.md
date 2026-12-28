@@ -187,7 +187,18 @@ the verdicts a `record_assets` task reported for its declared checks (`pass`, `f
 `error`); the child receives `assets` (slot to asset key) and the declared check names,
 and a reply naming an undeclared check is a `child_protocol` failure. The worker puts
 the verdicts on the envelope; the engine records them, with `not_run` for a declared
-check without one. Classes the worker itself produces:
+check without one.
+
+Partitions: the claim's `Admission.output_slices` names, per keyed slot, the slices
+the attempt produces (with each time slice's window), and `Admission.asset_inputs` the
+invocation's pinned input slices; the worker reads each bound slice's value (inline, or
+from the artifact store as a data input is) into `Attempt::asset_inputs`. `Succeeded`
+carries one output per produced slice, named `SLOT@KEY`, and `empty`, the instances the
+body reported intentionally empty; checks over a partitioned asset name their slice.
+Before `satisfies`, the worker refuses (as `output_contract`) a success that names a
+slice twice, a key the run did not request (outside a `reported` port), or leaves a
+requested slice of a required keyed slot without a value or an empty report, so the
+store never sees an envelope it would reject. Classes the worker itself produces:
 
 | Class | When | `body_started` |
 | --- | --- | --- |
