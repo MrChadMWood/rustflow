@@ -712,18 +712,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "python3 -B tests/installed/daily_backfill_registered_membership.py \"$wheel\" && python3 -B tests/installed/ordinary_dynamic_membership.py \"$wheel\"",
-        "inputs": "Linux and a matching stock CPython wheel; private SQLite partition registry, campaign databases and fixed local destination.",
-        "covers": "An admitted sparse campaign resumes against its original recorded days after a coordinate is retired and reintroduced, preserving original receipts through inactive readback. A fresh campaign omits the retired coordinate, and another sees reintroduction under a new revision. Gaps create no requests or destination progress and apply waits for the earlier selected day. The ordinary monthly companion fixture verifies the same revision distinctions with exact original producer receipts.",
-        "limitations": "Owner-approved registered fixed UTC SQLite campaign and local destination only. No automatic discovery, shared deployment or activation."
-      },
-      "subset_result": {
-        "status": "PASS",
-        "cut": "9eeebde8f788bd705dfaadb7b31adb4e9238b0a5",
-        "evidence": "Every current_binding step passed in maintained gate gate-9eeebde8 at 9eeebde8f (verification.log under .cache/r32-managed-maintained-9eeebde8.0ezr5r4g); step-to-check map: evidence/development/r32-debt-status-regrade/regrade.tsv.",
-        "unmet": [
-          "(a) clause \"during a running campaign\" <- limitation \"Owner-approved registered fixed UTC SQLite campaign and local destination only. No automatic discovery\""
-        ]
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" --postgres --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Engine route (PT-05 and PT-09). Step 4 of the installed engine_backfill journey on a SQLite and a socket-only PostgreSQL 16.4 deployment (the PT09-1 campaign): rflow backfills create over the dynamic domain stores pins acme, bolt and cole at its revision; while acme's member body is held, bolt is retired, dana added and bolt reintroduced with rflow partitions; the running campaign runs exactly acme, bolt and cole, each run's context naming its partition and the pinned revision, never dana, so the historical selection is stable; a later campaign, created explicitly with its own rflow backfills create, pins the newer revision. Step 2 of the installed project_partitions journey on both backends (the PT05-2 membership revisions): retire --reason and add again make new revisions with a new member row, and list --revision N reads each earlier revision as it was. Conformance a_partition_backfill_keeps_its_pinned_dynamic_membership_through_retire_and_reintroduce and a_retired_dynamic_key_reintroduced_leaves_pinned_revisions_as_they_were on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "One-dimensional dynamic domains; a multi domain campaign is refused. Membership changes are operator rflow partitions add and retire; a running campaign never adopts a later revision, and no policy switch other than creating a new campaign exists. The old registered-membership route (daily_backfill_registered_membership, ordinary_dynamic_membership) is no longer bound here.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
     },
     {
@@ -772,12 +764,12 @@
         "R32-M4-01",
         "R32-M4-05"
       ],
-      "verification_status": "PASS",
+      "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "python3 -B tests/installed/ordinary_all_mapping.py \"$wheel\"",
-        "covers": "Commit discovery and retirement while an ordinary attempt is dispatched. The original run resumes with its exact All-upstream requirements; a fresh run sees the new membership. Crossed cuts and substituted bindings refuse; empty membership produces no dependencies.",
-        "limitations": "Installed SQLite with a private registered partition workspace. Shared registry execution and distributed recovery are outside this case binding.",
-        "inputs": "Linux, a matching stock CPython wheel, and fresh private local SQLite and artifact roots."
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "Engine route (PT-03 and PT-09). Step 5 of the installed engine_backfill journey on a SQLite and a socket-only PostgreSQL 16.4 deployment (the PT09-2 campaign): one flow whose tally writes the dynamic customers and whose daily total reads every customer through an all mapping; rflow run --asset geo:customers writes acme, bolt and cole; cole is retired; a campaign over two days with --asset sales:totals holds its first total while cole is added again; both members pin the campaign's membership cut and read acme and bolt only, so the retained cut, not the current membership, determines their requirements; a fresh rflow run --asset sales:totals reads acme, bolt and cole. Conformance a_partition_backfill_member_reads_an_all_mapping_at_the_campaign_cut, and partitions::membership_cut (a run selecting all of a dynamic domain pins the revision its first submission page read; a member added before a later page changes neither that run's requirements nor its explanation; a fresh run pins the new revision; replaying the run key with another selection conflicts) on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "One-dimensional domains. Concurrent discovery is an operator rflow partitions add while a member is held (installed) or between submission pages (conformance); keys reported by a running task body or a sensor while an all-mapping consumer runs are not exercised. The installed journey exercises the cut through campaign members; an ordinary run's cut across concurrent discovery is proven by native conformance only. The old registered all-mapping route (ordinary_all_mapping) is no longer bound here.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
     },
     {

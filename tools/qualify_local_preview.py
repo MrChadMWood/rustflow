@@ -459,15 +459,10 @@ _JOURNEY_GROUPS = (
             journey("ordinary_retry", "--extended", name="ordinary_retry_budget"),
             journey("ordinary_deferral"),
             journey("ordinary_daily_schedule"),
-            journey("ordinary_monthly_window"),
-            journey("project_d_mixed_partitions"),
-            journey("ordinary_dynamic_membership"),
-            journey("ordinary_all_mapping"),
             journey("ordinary_typed_config_cli"),
             journey("ordinary_typed_config_sdk"),
             journey("ordinary_definition_handoff"),
             journey("daily_backfill_campaign", "--restore"),
-            journey("daily_backfill_registered_membership"),
             # 704 days reach every fault day and the day-512 capture.
             journey("daily_backfill_large_resume"),
             journey("daily_backfill_large_resume", "--days", "4096",
@@ -888,7 +883,6 @@ _JOURNEY_GROUPS = (
             journey("ordinary_postgres_approved_runs"),
             journey("historical_capture_window", "--append-inbox"),
             journey("ordinary_keyed_seal_loss"),
-            journey("ordinary_sparse_region_window", "--publication", "candidate"),
             # The acceptance commands add --stale-fence-probe with a native
             # test executable; the probe stays with that command.
             journey("ordinary_checkpoint_restore"),

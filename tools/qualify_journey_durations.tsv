@@ -131,14 +131,12 @@ postgres-paged-ordered-merge-sensor	30.302
 ordinary_postgres_preprovision	30.262
 ordinary_subset_materialization	29.817
 postgres-dependent_materialization	29.185
-project_d_mixed_partitions	28.665
 tools-tests/test_builder_rejection_recovery.py	28.304
 postgres-ordered-hold-paused	28.174
 tools-tests/test_partition_completeness.py	28.142
 tools-tests/test_output_sets.py	27.881
 workspace/flow-cli: tests/local_capture_inbox.rs	27.671
 postgres-automation-independent-hosts	27.473
-ordinary_monthly_window	26.906
 postgres-fault-cancel-race	26.470
 ordinary_postgres_json	25.976
 postgres-ordered-hold-restart	25.849
@@ -212,11 +210,9 @@ ordinary_postgres_named_json	14.845
 tools-tests/test_graph_assets.py	14.828
 local-hij/independent-destinations	14.783
 local-hij/workspace-postgres-browser	14.658
-daily_backfill_registered_membership	14.533
 native-postgres/worker_loop_passes_every_case_on_postgres	14.296
 workspace/flow-runtime: tests/exec_sqlite.rs	14.250
 tools-tests/test_optional_outputs.py	14.003
-ordinary_sparse_region_window	14.000
 postgres-ordinary_failure_reexecution	13.933
 postgres-ordinary_yaml	13.894
 tools-tests/test_predecessor_execution.py	13.889
@@ -295,8 +291,6 @@ local-hij/observed-transform-browser	8.731
 ordinary_failure_reexecution	8.661
 ordinary_yaml	8.540
 tools-tests/test_cohort_control_native.py	8.527
-ordinary_dynamic_membership	8.445
-ordinary_all_mapping	8.396
 native-postgres/postgres_store_never_duplicates_an_effect_across_the_fault_corpus	8.383
 postgres-ordinary_object_schedule	8.328
 local-hij/ordered-sensor-race	8.201
