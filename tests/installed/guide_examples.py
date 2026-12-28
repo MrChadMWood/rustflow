@@ -294,7 +294,9 @@ def retried_without_ready(work, env, finish):
     and fails finally, as when the reader never makes `ready`.
     """
     first, second = attempts(work, env, "finish")
-    require(second["claimed_at_ms"] >= first["ended_at_ms"] + RETRY_DELAY_MS,
+    # The delay counts from the failure, an instant inside the first
+    # attempt, which can precede that attempt's recorded end.
+    require(second["claimed_at_ms"] >= first["claimed_at_ms"] + RETRY_DELAY_MS,
             f"the retry ran before it was due: {first} {second}")
     require((finish["state"], finish.get("failure"), finish["attempts"], finish["retries_used"])
             == ("failed", "retryable", 2, 1), f"exhausted: {finish}")
@@ -759,7 +761,9 @@ def continued(work, env, code, value):
     if len(tries) == 1:
         return False
     first, second = tries
-    require(second["claimed_at_ms"] >= first["ended_at_ms"] + POLL_DELAY_MS,
+    # The wake is the delay after an instant inside the first attempt (the
+    # body's defer call), so it can precede that attempt's recorded end.
+    require(second["claimed_at_ms"] >= first["claimed_at_ms"] + POLL_DELAY_MS,
             f"the continuation ran before its wake: {tries}")
     require(code == 0 and value["tasks"]["poll"].get("value") == 42
             and value["tasks"]["downstream"].get("value") == 43, f"continued: {code} {value}")
@@ -894,7 +898,10 @@ def resume(root, env):
         eligible = value["tasks"]["poll"].get("eligible_at_ms")
         require(states(value)["poll"] == "deferred" and eligible is not None, f"{value}")
         [deferred] = attempts(work, env, "poll", "poll.sqlite")
-        require(eligible == deferred["ended_at_ms"] + POLL_DELAY_MS, f"{value} {deferred}")
+        # The body asks for the delay while its attempt is open: the wake is
+        # POLL_DELAY_MS after an instant inside the attempt, not after its end.
+        require(deferred["claimed_at_ms"] + POLL_DELAY_MS <= eligible
+                <= deferred["ended_at_ms"] + POLL_DELAY_MS, f"{value} {deferred}")
         shown = report(page.run(work, "rflow inspect --db poll.sqlite"))["tasks"]["poll"]
         require(shown["eligible_at_ms"] == eligible, f"inspect: {shown}")
         resumed = flow(work, env, "resume", "poll.py", "--db", "poll.sqlite", code=None)
