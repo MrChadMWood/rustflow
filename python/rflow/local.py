@@ -2446,6 +2446,7 @@ def _plan(
     source, *, subset_parameter=None, allow_assets=True, allow_deferral=False,
     allow_semantic_yield=False, declared_tasks=None, budgets_out=None, eligibility_out=None,
     assets_in=(), structure_out=None, bind_where=None, open_scope_out=None, partitions_out=None,
+    ports_in=None,
 ):
     """Validate the entire module and DAG without running any source code.
 
@@ -2466,7 +2467,9 @@ def _plan(
 
     Partitions: the plan's ``partitions`` facet (``_partitions.facet``, the
     domains and bindings of the partitioned assets the tasks record) is
-    added to ``partitions_out`` (a dict) when it is not empty.
+    added to ``partitions_out`` (a dict) when it is not empty. ``ports_in``
+    maps a YAML task to its input ports (``{parameter: port}``), as a
+    parameter's ``ASSET.data()`` default gives them.
     """
     tree, code = _parse_source(source)
     _check_entry_calls(tree)
@@ -2564,6 +2567,13 @@ def _plan(
         if name != node.name:
             options["function"] = node.name
         ports = {} if arguments is not None else _data_ports(node, asset_names)
+        # A YAML producer's input ports (``inputs: {p: {asset: KEY}}``).
+        for parameter, port in (ports_in or {}).get(name, {}).items():
+            if parameter in ports:
+                raise _declaration_error(where, (
+                    f"parameter {parameter} reads an asset in YAML and has a .data() default"
+                ))
+            ports[parameter] = port
         for parameter in ports:
             if parameter in options["inputs"] or parameter in bind:
                 raise _declaration_error(where, (
@@ -2916,6 +2926,7 @@ def _plan(
         if options.keys().isdisjoint(("deferral", "subsettable")):
             required = (
                 _required_parameters(function) - resources.keys() - options.get("bind", {}).keys()
+                - data_ports.get(name, {}).keys()
             )
             missing = required - options["inputs"].keys()
             if infer and "trigger_rule" not in options:
@@ -3107,7 +3118,7 @@ def _yaml_projection(report, raw, digest):
                 "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
                 "output_codec", "deferral", "named_outputs", "input_slots", "infer_inputs", "once",
                 "assets", "record_assets", "subsettable", "checks", "bind", "function",
-                "order", "gate",
+                "order", "gate", "ports",
             }
         ):
             raise invalid
@@ -3128,6 +3139,20 @@ def _yaml_projection(report, raw, digest):
             tasks[name]["function"] = entry["function"]
         if "bind" in entry:
             tasks[name]["bind"] = _yaml_bind(entry["bind"], invalid)
+        if "ports" in entry:
+            ports = entry["ports"]
+            if (
+                type(ports) is not dict or not 1 <= len(ports) + len(inputs) <= _INPUT_LIMIT
+                or not ports.keys().isdisjoint(inputs)
+                or any(
+                    not _yaml_name(parameter) or type(port) is not dict
+                    or not {"asset"} <= port.keys() <= {"asset", "mapping", "missing", "from"}
+                    or not _structure.valid_key(port["asset"])
+                    for parameter, port in ports.items()
+                )
+            ):
+                raise invalid
+            tasks[name]["ports"] = ports
         if "infer_inputs" in entry:
             if type(entry["infer_inputs"]) is not bool:
                 raise invalid
@@ -3226,6 +3251,28 @@ def _yaml_projection(report, raw, digest):
             raise invalid
 
     locations = _yaml_locations(report["task_origins"], raw, tasks)
+    # An input port's `mapping`, `missing` and `from` pass through as
+    # written: they are lowered here by the constructors `ASSET.data()` uses.
+    for name, task in tasks.items():
+        if "ports" not in task:
+            continue
+        line, column = locations[name]
+        lowered = {}
+        for parameter, port in sorted(task["ports"].items()):
+            if parameter in task.get("bind", {}):
+                raise ValueError(
+                    f"YAML line {line}, column {column}: INVALID_ASSET_BINDING: task {name}: "
+                    f"parameter {parameter} reads an asset (inputs) and is also bound (bind)"
+                )
+            try:
+                lowered[parameter] = _partitions.port_from_plain(port)
+            except ValueError as exc:
+                code, _, message = str(exc).partition(": ")
+                raise ValueError(
+                    f"YAML line {line}, column {column}: {code}: task {name}, input "
+                    f"{parameter}: {message}"
+                ) from None
+        task["ports"] = lowered
     # A producer's `order:` and `gate:` are passed through as written; they
     # are checked here, as `@task(order=..., gate=...)` checks them.
     for entry in entries:
@@ -3520,6 +3567,13 @@ def _asset_yaml_plan(source, yaml):
 
 
 def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=False, assets_in=()):
+    # Input ports are no task option: the planner adds them to the
+    # parameters' ``.data()`` defaults, so the plan holds one port document.
+    ports = {name: options["ports"] for name, options in projected.items() if "ports" in options}
+    projected = {
+        name: {key: value for key, value in options.items() if key != "ports"}
+        for name, options in projected.items()
+    }
     try:
         original = _read_source(source)
         tree, _ = _parse_source(original)
@@ -3547,6 +3601,14 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
         if callables[name] not in selected:
             line, col = locations[name]
             raise ValueError(f"YAML line {line}, column {col}: task needs a matching top-level Python function")
+        node = selected[callables[name]]
+        named = {argument.arg for argument in (*node.args.args, *node.args.kwonlyargs)}
+        for parameter in sorted(ports.get(name, {}).keys() - named):
+            line, col = locations[name]
+            raise ValueError(
+                f"YAML line {line}, column {col}: task {name}: input {parameter} reads an asset, "
+                f"but function {node.name} has no parameter {parameter}"
+            )
 
     # Preserve exact bytes (including CRLF/mixed newlines, comments, Unicode
     # text and the final newline's absence). Insert before the first selected
@@ -3643,7 +3705,7 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
     try:
         _, tasks = _plan(
             lowered, allow_deferral=allow_deferral, declared_tasks=projected,
-            assets_in=assets_in, structure_out=structure, partitions_out=partitions,
+            assets_in=assets_in, structure_out=structure, partitions_out=partitions, ports_in=ports,
             bind_where={name: "YAML line {}, column {}".format(*locations[name]) for name in projected},
         )
     except ValueError as exc:

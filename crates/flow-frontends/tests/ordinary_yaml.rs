@@ -670,7 +670,6 @@ fn refuses_richer_clauses_before_normalization_can_erase_them() {
     );
     for (field, clause) in [
         ("literal", "literal: null"),
-        ("asset", "asset: {namespace: sample, path: [raw]}"),
         ("collection", "task: seed, output: result, collection: true"),
         (
             "mapping_relation_id",
@@ -686,6 +685,15 @@ fn refuses_richer_clauses_before_normalization_can_erase_them() {
             field,
         );
     }
+    // An ordinary asset input is an input port of one asset key text.
+    assert_rejected(
+        &format!(
+            "{HEADER}{SEED}  next: {{callable: tasks.next, inputs: {{value: {{asset: {{namespace: sample, path: [raw]}}}}}}}}\n"
+        ),
+        "YAML_INVALID_INPUT_PORT",
+        "/producers/next/inputs/value/asset",
+        "asset",
+    );
     for (clause, pointer, token) in [
         (
             "inputs: {value: {task: seed, output: other}}",
@@ -839,4 +847,70 @@ fn producers_may_share_one_callable() {
         "/producers/next/callable",
         "other.seed",
     );
+}
+
+#[test]
+fn projects_input_ports_beside_data_inputs_with_options_as_written() {
+    let source = format!(
+        "{HEADER}{SEED}{}",
+        concat!(
+            "  total:\n    callable: tasks.total\n    inputs:\n",
+            "      up: {task: seed, output: result}\n",
+            "      hours: {asset: 'sales:hourly'}\n",
+            "      before: {asset: 'sales:daily', mapping: {window: {offset: -1}}, missing: wait, from: 'sales:daily'}\n",
+            "      geo: {asset: 'geo:sales', mapping: {dimensions: {region: all}}}\n",
+        )
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"][1],
+        json!({"name":"total","inputs":{"up":"seed"},"ports":{
+            "before":{"asset":"sales:daily","mapping":{"window":{"offset":-1}},"missing":"wait","from":"sales:daily"},
+            "geo":{"asset":"geo:sales","mapping":{"dimensions":{"region":"all"}}},
+            "hours":{"asset":"sales:hourly"},
+        }})
+    );
+    // Without a port the report keeps its bytes.
+    let plain = format!("{HEADER}{SEED}");
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&plain).unwrap()).unwrap();
+    assert_eq!(report["tasks"], json!([{"name":"seed","inputs":{}}]));
+    let port = |entry: &str| {
+        format!("{HEADER}{SEED}  total: {{callable: tasks.total, inputs: {{d: {entry}}}}}\n")
+    };
+    for (entry, code, pointer, token) in [
+        (
+            "{asset: 'sales:daily', task: seed}",
+            "YAML_INVALID_INPUT_PORT",
+            "/producers/total/inputs/d/task",
+            "task",
+        ),
+        (
+            "{asset: daily}",
+            "YAML_INVALID_INPUT_PORT",
+            "/producers/total/inputs/d/asset",
+            "daily",
+        ),
+        (
+            "{asset: [a]}",
+            "YAML_INVALID_INPUT_PORT",
+            "/producers/total/inputs/d/asset",
+            "asset",
+        ),
+        (
+            "{task: seed, output: result, mapping: all}",
+            "YAML_INVALID_INPUT_PORT",
+            "/producers/total/inputs/d/mapping",
+            "mapping",
+        ),
+        (
+            "{asset: 'sales:daily', every: all}",
+            "YAML_UNKNOWN_FIELD",
+            "/producers/total/inputs/d/every",
+            "every",
+        ),
+    ] {
+        assert_rejected(&port(entry), code, pointer, token);
+    }
+    // The named-return form has no input ports.
+    assert!(validate_named_yaml(&port("{asset: 'sales:daily'}")).is_err());
 }

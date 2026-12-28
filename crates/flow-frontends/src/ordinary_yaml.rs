@@ -28,7 +28,9 @@ pub(crate) enum Projection<'a> {
 ///
 /// A producer `name` declares `callable: tasks.<function>`, usually
 /// `tasks.name`; several producers may name one function. Inputs use
-/// `{task: upstream, output: result}`. Control dependencies wait for success
+/// `{task: upstream, output: result}`; an input port reads an asset's data
+/// instead, `{asset: KEY, mapping?, missing?, from?}`, reported under the
+/// task's `ports` with its options as written. Control dependencies wait for success
 /// by default; a control-only task may opt into `all_done`.
 /// An explicit `output_codec` may select a managed codec for `result`.
 /// A bounded stock named pair instead uses `outputs` and a selected slot.
@@ -553,6 +555,9 @@ pub(crate) fn project(
         }
         if let Some(bind) = producer.get("bind") {
             task["bind"] = bind.clone();
+        }
+        if let Some(ports) = producer.get("ports") {
+            task["ports"] = ports.clone();
         }
         for field in ["order", "gate"] {
             if let Some(value) = producer.get(field) {

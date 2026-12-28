@@ -344,6 +344,132 @@ class Ports(unittest.TestCase):
                 local._partition_selection(bad)
 
 
+_PORTS_PYTHON = """\
+from rflow.local import asset, daily, dimensions, hourly, latest, multi, static, task, window
+
+hours = asset("sales:hourly", partitions=hourly())
+days = asset("sales:daily", partitions=daily())
+rates = asset("fx:rates")
+geo = asset("geo:sales", partitions=multi(date=daily(), region=static(["us", "ca"])))
+src = asset("geo:src", partitions=static(["de", "fr", "us"]))
+
+@task(assets=["sales:daily"], record_assets=True)
+def total(hours=hours.data(), rates=rates.data(missing="allow"),
+          before=days.data(mapping=window(offset=-1), missing="wait"),
+          week=days.data(mapping=window(span=7)), plain=days.data(mapping=window()),
+          same=days.data(mapping="identity"),
+          recent=hours.data(mapping=latest(3), from_=days),
+          geo=geo.data(mapping=dimensions(date="identity", region="all")),
+          areas=geo.data(mapping=dimensions(
+              date=window(span=2), region=("date", {"x": ["us"]}))),
+          rows=src.data(mapping={"eu": ["fr", "de"], "na": "us"}),
+          every=src.data(mapping="all")):
+    return 1
+"""
+
+_PORTS_YAML = """\
+schema_version: 1
+dag_id: sales
+assets:
+  sales:hourly: {partitions: hourly}
+  sales:daily: {partitions: daily}
+  geo:sales: {partitions: {multi: {date: daily, region: {static: [us, ca]}}}}
+  geo:src: {partitions: {static: [de, fr, us]}}
+producers:
+  total:
+    callable: tasks.total
+    record_assets: [sales:daily]
+    inputs:
+      hours: {asset: "sales:hourly"}
+      rates: {asset: "fx:rates", missing: allow}
+      before: {asset: "sales:daily", mapping: {window: {offset: -1}}, missing: wait}
+      week: {asset: "sales:daily", mapping: {window: {span: 7}}}
+      plain: {asset: "sales:daily", mapping: window}
+      same: {asset: "sales:daily", mapping: identity}
+      recent: {asset: "sales:hourly", mapping: {latest: 3}, from: "sales:daily"}
+      geo: {asset: "geo:sales", mapping: {dimensions: {date: identity, region: all}}}
+      areas:
+        asset: geo:sales
+        mapping:
+          dimensions:
+            date: {window: {span: 2}}
+            region: {from: date, mapping: {static: {x: [us]}}}
+      rows: {asset: "geo:src", mapping: {static: {eu: [fr, de], na: us}}}
+      every: {asset: "geo:src", mapping: all}
+"""
+
+_PORTS_TASKS = """\
+def total(hours, rates, before, week, plain, same, recent, geo, areas, rows, every):
+    return 1
+"""
+
+
+class YamlPorts(unittest.TestCase):
+    """``inputs: {PARAMETER: {asset: KEY, mapping?, missing?, from?}}`` on a
+    YAML producer is the YAML form of ``ASSET.data(...)``: both lower to
+    one plan."""
+
+    def setUp(self):
+        use_engine(self)
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def plan(self, text, tasks=_PORTS_TASKS):
+        (self.folder / "tasks.py").write_text(tasks, encoding="utf-8")
+        (self.folder / "dag.yml").write_text(text, encoding="utf-8")
+        return local.plan(self.folder / "tasks.py", yaml=self.folder / "dag.yml")
+
+    def test_yaml_ports_lower_to_the_python_port_documents(self):
+        python = local.plan(_source(self, _PORTS_PYTHON))
+        yaml = self.plan(_PORTS_YAML)
+        self.assertEqual(yaml["partitions"], python["partitions"])
+        self.assertEqual(yaml["tasks"], python["tasks"])
+        ports = {port["parameter"]: port for port in yaml["partitions"]["ports"]["total"]["inputs"]}
+        self.assertEqual(ports["recent"], {"parameter": "recent", "asset": "sales:hourly",
+                                           "mapping": {"kind": "latest", "n": 3},
+                                           "from": "sales:daily"})
+        self.assertEqual(ports["plain"]["mapping"], {"kind": "window", "offset": 0, "span": 1})
+        # A port is no data input, beside one that is.
+        mixed = self.plan(
+            _PORTS_YAML.replace("producers:\n", "producers:\n  seed: {callable: tasks.seed}\n")
+            .replace("    inputs:\n", "    inputs:\n      upstream: {task: seed, output: result}\n"),
+            tasks=_PORTS_TASKS.replace("(hours,", "(upstream, hours,") + "def seed(): return 1\n",
+        )
+        self.assertEqual(mixed["tasks"][1]["inputs"], {"upstream": "seed"})
+        self.assertEqual(mixed["partitions"], python["partitions"])
+
+    def test_bad_yaml_ports_are_refused_at_plan_time(self):
+        one = ("schema_version: 1\ndag_id: d\nproducers:\n  total:\n    callable: tasks.total\n"
+               "    inputs:\n      days: {}\n")
+        tasks = "def total(days): return 1\ndef seed(): return 1\n"
+        for entry, words in (
+            ('{asset: "sales:daily", missing: never}',
+             r"^YAML line 4, column 3: PARTITION_MISSING_INVALID: task total, input days: "),
+            ('{asset: "sales:daily", mapping: {window: {span: 0}}}', "PARTITION_MAPPING_INVALID"),
+            ('{asset: "sales:daily", mapping: {window: {days: 1}}}', "PARTITION_MAPPING_INVALID"),
+            ('{asset: "sales:daily", mapping: {latest: 0}}', "PARTITION_MAPPING_INVALID"),
+            ('{asset: "sales:daily", mapping: {static: {a: []}}}', "PARTITION_MAPPING_INVALID"),
+            ('{asset: "sales:daily", mapping: {eu: [de]}}', "PARTITION_MAPPING_INVALID"),
+            ('{asset: "sales:daily", mapping: yearly}', "PARTITION_MAPPING_INVALID"),
+            ('{asset: "sales:daily", mapping: {dimensions: {date: {from: date}}}}',
+             "PARTITION_MAPPING_INVALID"),
+            ('{asset: "sales:daily", from: 3}', "PARTITION_MAPPING_INVALID"),
+            ('{asset: "sales:daily", task: seed}', r"YAML_INVALID_INPUT_PORT"),
+            ('{asset: "daily"}', r"YAML_INVALID_INPUT_PORT"),
+            ('{task: seed, output: result, missing: allow}', r"YAML_INVALID_INPUT_PORT"),
+            ('{asset: "sales:daily", every: all}', r"YAML_UNKNOWN_FIELD"),
+        ):
+            source = one.replace("{}", entry).replace(
+                "producers:\n", "producers:\n  seed: {callable: tasks.seed}\n"
+            ) if "seed" in entry else one.replace("{}", entry)
+            with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, words):
+                self.plan(source, tasks=tasks)
+        with self.assertRaisesRegex(ValueError, "function total has no parameter days"):
+            self.plan(one.replace("{}", '{asset: "sales:daily"}'), tasks="def total(): return 1\n")
+        with self.assertRaisesRegex(ValueError, "INVALID_ASSET_BINDING: task total: parameter days"):
+            self.plan(one.replace("{}", '{asset: "sales:daily"}')
+                      + '    bind: {days: "sales:daily"}\n', tasks=tasks.replace("seed", "x"))
+
+
 class SlicesAndEmpty(unittest.TestCase):
     def test_empty_is_one_falsy_sentinel(self):
         import copy
