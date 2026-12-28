@@ -550,6 +550,30 @@ fn owned_elsewhere(kind: &str, name: &str, owner: &str, project: &str) -> Error 
 
 /// The `plan_digest` of a plan document: over its canonical JSON without the
 /// `plan_digest` member.
+/// The stream of each ordered task of a flow's plan, with the start a new
+/// stream takes: the declared one, else the derived `tasks.T.order.start`
+/// of the flow's values (the earliest start of its schedules); `None`
+/// when neither is set (the creating apply's time).
+fn order_streams(plan: &PlanSpec, flow: &str, values: &[Value]) -> Vec<(String, Option<String>)> {
+    plan.order
+        .iter()
+        .filter_map(|(task, declared)| {
+            let spec = crate::order::OrderSpec::parse(declared).ok()?;
+            let stream = spec.stream_of(Some(flow), task)?;
+            let derived = || {
+                let path = format!("tasks.{task}.order.start");
+                values
+                    .iter()
+                    .find(|value| value.path == path)
+                    .and_then(|value| value.value.as_str())
+                    .filter(|start| flow_core::tick::parse_key(start).is_some())
+                    .map(str::to_owned)
+            };
+            Some((stream, spec.start.clone().or_else(derived)))
+        })
+        .collect()
+}
+
 pub fn plan_digest(document: &Map<String, Json>) -> String {
     let mut body = document.clone();
     body.remove("plan_digest");
@@ -652,6 +676,27 @@ impl<S: Store> Engine<S> {
                 != Some(&revision)
             {
                 documents.insert(revision.clone(), json!(base64(&flow.plan.document())));
+            }
+            // A stored stream keeps its start: a declared or derived start
+            // that differs is a warning, never a change.
+            for (stream, start) in order_streams(&flow.plan, &flow.name, &flow.values) {
+                let Some(start) = start else { continue };
+                if let Some(stored) = tx.load_order_stream(&stream)?
+                    && stored.start.as_deref() != Some(start.as_str())
+                {
+                    warnings.push(json!({
+                        "code": crate::order::ORDER_START_DIFFERS,
+                        "flow": flow.name,
+                        "stream": stream,
+                        "start": start,
+                        "stored": stored.start,
+                        "message": format!(
+                            "stream {stream} starts at {}, not {start}: a stored start is \
+                             operator state, which no apply moves",
+                            stored.start.as_deref().unwrap_or("no position")
+                        ),
+                    }));
+                }
             }
             let mut entry = Planned::new("flow", flow.name.clone(), values, stored);
             if let Some(row) = row {
@@ -959,6 +1004,9 @@ impl<S: Store> Engine<S> {
         let mut changes = 0;
         // Domain rows are lock 10: taken last, by name, after the loop.
         let mut domain_actions = Vec::new();
+        // The streams of the applied flows' ordered tasks (lock 9), by
+        // name, with the start each would be created at.
+        let mut streams: BTreeMap<String, Option<String>> = BTreeMap::new();
         for action in &parsed.actions {
             if action.action == "none" {
                 continue;
@@ -1023,6 +1071,15 @@ impl<S: Store> Engine<S> {
                         ),
                     ));
                 }
+                let body = match parsed.documents.get(&revision) {
+                    Some(body) => Some(body.clone()),
+                    None => tx.load_plan(&revision)?,
+                };
+                if let Some(plan) = body.as_deref().and_then(PlanSpec::parse) {
+                    for (stream, start) in order_streams(&plan, &action.name, &action.values) {
+                        streams.entry(stream).or_insert(start);
+                    }
+                }
                 mutations.push(Mutation::PutFlow {
                     expect_generation: stored.map(|row| row.changed_generation),
                     row: FlowRow {
@@ -1078,6 +1135,12 @@ impl<S: Store> Engine<S> {
                     changed_generation: generation,
                 },
             });
+        }
+        for (stream, start) in streams {
+            if tx.load_order_stream(&stream)?.is_none() {
+                let start = start.unwrap_or_else(|| crate::order::position_at(now_ms));
+                mutations.push(crate::order::new_stream(stream, Some(start), now_ms));
+            }
         }
         mutations.extend(partitions::apply(
             &mut tx,

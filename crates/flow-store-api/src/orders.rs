@@ -331,6 +331,27 @@ pub fn units(
     rows(session, &query, &params, unit_row)
 }
 
+/// `Tx::lock_order_unit`.
+pub fn unit_locked(
+    session: &mut dyn Session,
+    stream: &str,
+    position: &str,
+) -> StoreResult<Option<OrderUnitRow>> {
+    let lock = crate::partitions::suffix(session, true);
+    let query = select(
+        &session.dialect(),
+        "order_unit",
+        &format!("WHERE \"stream\" = ?1 AND \"position\" = ?2{lock}"),
+    );
+    Ok(rows(
+        session,
+        &query,
+        &[Param::Text(stream), Param::Text(position)],
+        unit_row,
+    )?
+    .pop())
+}
+
 /// `Tx::load_order_marks`.
 pub fn marks(session: &mut dyn Session, stream: &str) -> StoreResult<Vec<OrderMarkRow>> {
     let query = select(

@@ -9,6 +9,10 @@
 //! failure the corpus exists to prevent is a duplicated effect: a second
 //! body run on one target that no recorded authorisation permitted.
 //!
+//! The target is ordered, and the next day's run of its stream must never
+//! pass it: it is admitted exactly when an accepted success of the target
+//! day exists, and otherwise waits, never skipped by a hold.
+//!
 //! The list is data ([`scenarios`]) and the runner uses only engine
 //! commands, so the same list runs on every backend. All scenarios share
 //! one deployment; each has its own target and runs.
@@ -222,6 +226,8 @@ struct World<'a, B: Backend> {
     target: InvocationId,
     child: InvocationId,
     rival: InvocationId,
+    /// The next day of the target's stream.
+    next: InvocationId,
     label: String,
     /// Body runs so far.
     effects: u32,
@@ -277,6 +283,12 @@ impl<B: Backend> World<'_, B> {
         let blocked = verdict(self.e, &self.rival, &self.other_worker);
         assert_ne!(blocked, Verdict::Admit, "{}: rival not blocked", self.label);
         assert!(claim(self.e, &self.other_worker, &self.rival).is_none());
+        let next = claim(self.e, &self.other_worker, &self.next).is_some();
+        assert!(
+            !next,
+            "{}: the next day passed its unresolved predecessor",
+            self.label
+        );
     }
 
     fn held(&mut self, reason: HoldReason) -> i64 {
@@ -307,6 +319,24 @@ fn request_for<B: Backend>(world: &World<'_, B>, epoch: i64, act: Act) -> Resolv
     resolution(&world.target, epoch, action)
 }
 
+/// A daily run of `day` (1 or 2) of the scenario's stream.
+fn daily(run: String, day: u32) -> RunRequest {
+    let at = |day: u32| format!("2026-01-{day:02}T00:00:00Z");
+    let start = if day == 1 {
+        "2025-12-31T00:00:00Z".to_owned()
+    } else {
+        at(day - 1)
+    };
+    let context = serde_json::json!({"kind": "schedule", "scheduled_at": at(day),
+        "interval": {"start": start, "end": at(day)}});
+    RunRequest::with_context(Some(run), crate::context_document(&context).unwrap())
+}
+
+fn ordered(stream: &str) -> serde_json::Value {
+    serde_json::json!({"by": "interval", "after": "previous", "requires": "succeeded",
+        "otherwise": "skip", "unit": "strict", "stream": stream, "start": "20260101T000000Z"})
+}
+
 /// Run one scenario on its own target. `ordinal` makes its names unique.
 pub fn run<B: Backend>(
     h: &Harness<B>,
@@ -323,13 +353,20 @@ pub fn run<B: Backend>(
         true,
     );
     target.retry = Some(RetryPolicy::fixed(2, DELAY as u64));
-    let plan = plan_of(vec![
+    let mut plan = plan_of(vec![
         after("child", TriggerRule::AllSuccess, &["target"]),
         target,
     ]);
-    let run = e.submit(&plan, &request(&format!("f{ordinal}"))).unwrap();
+    let stream = format!("fault:{ordinal}");
+    plan.order.insert("target".into(), ordered(&stream));
+    let run = e.submit(&plan, &daily(format!("f{ordinal}"), 1)).unwrap();
     let rival = e
-        .submit(&plan, &request(&format!("f{ordinal}-rival")))
+        .submit(&plan, &daily(format!("f{ordinal}-rival"), 1))
+        .unwrap();
+    let mut following = plan_of(vec![task("next")]);
+    following.order.insert("next".into(), ordered(&stream));
+    let next = e
+        .submit(&following, &daily(format!("f{ordinal}-next"), 2))
         .unwrap();
     let commit = format!("f{ordinal}-ok");
     let after = aftermath(scenario.crash);
@@ -341,6 +378,7 @@ pub fn run<B: Backend>(
         target: id(&run, "target"),
         child: id(&run, "child"),
         rival: id(&rival, "target"),
+        next: id(&next, "next"),
         label,
         effects: 0,
         authorised: false,
@@ -628,7 +666,7 @@ pub fn run<B: Backend>(
     // established never to have run and will not run: otherwise two runs
     // would both have written it.
     let rival_free = end == InvocationState::Cancelled && never_started;
-    match claim(w.e, &w.other_worker, &w.rival) {
+    let rival_ran = match claim(w.e, &w.other_worker, &w.rival) {
         Some(admission) => {
             assert!(
                 rival_free && w.effects == 0,
@@ -637,8 +675,29 @@ pub fn run<B: Backend>(
             );
             let ok = format!("f{ordinal}-rival");
             w.e.complete(&succeed(&admission, &ok)).unwrap();
+            true
         }
-        None => assert!(!rival_free, "{}: rival still blocked", w.label),
+        None => {
+            assert!(!rival_free, "{}: rival still blocked", w.label);
+            false
+        }
+    };
+    // The next day passes only an accepted success of its predecessor day;
+    // a held or still-live day is never skipped over.
+    match claim(w.e, &w.other_worker, &w.next) {
+        Some(_) => assert!(
+            end == InvocationState::Succeeded || rival_ran,
+            "{}: the next day passed {end:?}",
+            w.label
+        ),
+        None => {
+            assert!(
+                end != InvocationState::Succeeded && !rival_ran,
+                "{}: the next day missed its predecessor's success",
+                w.label
+            );
+            assert_eq!(state(w.e, &w.next), InvocationState::Ready, "{}", w.label);
+        }
     }
     // One body run, plus one per recorded repeat authorisation: never more.
     let repeats = scenario

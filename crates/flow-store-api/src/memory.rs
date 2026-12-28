@@ -2194,6 +2194,19 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn lock_order_unit(
+        &mut self,
+        stream: &str,
+        position: &str,
+    ) -> StoreResult<Option<crate::orders::OrderUnitRow>> {
+        Ok(self
+            .state
+            .partitions_orders
+            .units
+            .get(&(stream.to_owned(), position.to_owned()))
+            .cloned())
+    }
+
     fn load_order_marks(&mut self, stream: &str) -> StoreResult<Vec<crate::orders::OrderMarkRow>> {
         let mut rows: Vec<_> = self
             .state

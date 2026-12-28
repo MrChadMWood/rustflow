@@ -229,8 +229,10 @@ with `{"all": [...]}`, `{"any": [...]}` and `{"not": ...}`. Each
 leaf's `otherwise` (default `"wait"`) says what a definitively false
 leaf does; on an `all` the first false leaf's applies. Declarations of
 `order` and `gate` are literal and read without running the module. `rflow plan`
-shows them; a run, submission or project apply of a task with either is
-refused with `ORDER_NOT_ADMITTED` until ordered admission is available.
+shows them. They run on the execution engine: a run of an ordered task
+needs a position (a schedule's or backfill's tick for `by: interval`), and a
+flow that another feature keeps on an old route is refused with
+`ORDER_NOT_ADMITTED`.
 
 One function can back several tasks, each with its own bindings:
 `customer_keys = count_keys.bind(source=customers)` is a task named

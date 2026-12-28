@@ -389,6 +389,13 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
                 .iter()
                 .filter_map(|task| Some((task.name.clone(), task.gate.clone()?)))
                 .collect(),
+            // The resolved order of `rflow._order.resolve`: guard 9 admits
+            // the task after the previous unit of its stream.
+            order: plan
+                .tasks
+                .iter()
+                .filter_map(|task| Some((task.name.clone(), task.order.clone()?)))
+                .collect(),
         },
         request: RunRequest {
             run: run.map(str::to_owned),

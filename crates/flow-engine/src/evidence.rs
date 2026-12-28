@@ -30,6 +30,11 @@
 //!   over an asset's current materialization, under the same Kleene
 //!   operators. A pending subject is unknown; the response of a
 //!   definitively false gate is its decisive leaf's ([`Gate::decisive`]).
+//! - **Previous units.** An ordered task's order is a leaf whose subject
+//!   is the previous unit of its stream ([`Subject::Previous`]): true on
+//!   the stream's start boundary or on satisfying unit facts, unknown
+//!   while the predecessor is pending, never requested or the stream has
+//!   no start, false when every occupant finished without them.
 //! - **Explanation.** [`evaluate`] returns a [`Node`] tree whose every node
 //!   carries its `value`, and every leaf its `reason` and the evidence it
 //!   read (`version`, `candidate`, `check`).
@@ -759,6 +764,11 @@ pub enum Subject {
     /// An asset: its newest whole-asset materialization and that commit's
     /// own check results.
     Asset(String),
+    /// The previous unit of an ordered stream: the facts stored on that
+    /// unit, its occupants and the stream's start boundary. Only an ordered
+    /// task's own order makes this leaf ([`crate::order::OrderGate`]); no
+    /// declared gate names it.
+    Previous(String),
 }
 
 impl Subject {
@@ -767,6 +777,7 @@ impl Subject {
         match self {
             Self::Task(task) => format!("task:{task}"),
             Self::Asset(key) => format!("asset:{key}"),
+            Self::Previous(stream) => format!("previous:{stream}"),
         }
     }
 }
@@ -815,6 +826,7 @@ impl Leaf {
         let (key, name) = match &self.subject {
             Subject::Task(task) => ("task", task),
             Subject::Asset(asset) => ("asset", asset),
+            Subject::Previous(stream) => ("previous", stream),
         };
         json!({key: name, "is": self.is.canonical(), "otherwise": self.otherwise.as_str()})
     }
@@ -1018,6 +1030,12 @@ pub struct Standing {
     pub pending: bool,
     /// Pending because a recovery hold retains it.
     pub held: bool,
+    /// Why it is pending, when that is not simply an outcome still to come
+    /// (`no_start_boundary`, `missing`); the leaf's `reason`.
+    pub reason: Option<&'static str>,
+    /// Satisfied by the stream's start boundary, whatever its facts: the
+    /// leaf is true with reason `start_boundary`.
+    pub boundary: bool,
     /// The facts its accepted evidence established (empty when none).
     pub facts: BTreeSet<Fact>,
     /// The identity of what was read (state, commit, version, check),
@@ -1034,9 +1052,9 @@ pub struct GateSubjects {
 
 /// Evaluate a gate: Kleene over its leaves. A pending subject is unknown;
 /// facts that satisfy the requirement are true, and otherwise false. Each
-/// leaf carries `value`, `reason` (`satisfied`, `unsatisfied` with the
-/// `lacking` fact, `pending`, `not_read`), its `facts` and the evidence
-/// read.
+/// leaf carries `value`, `reason` (`satisfied`, `start_boundary`,
+/// `unsatisfied` with the `lacking` fact, `pending`, `no_start_boundary`,
+/// `missing`, `not_read`), its `facts` and the evidence read.
 pub fn evaluate_gate(gate: &Gate, subjects: &GateSubjects) -> Node {
     match gate {
         Gate::Leaf(leaf) => {
@@ -1051,11 +1069,15 @@ pub fn evaluate_gate(gate: &Gate, subjects: &GateSubjects) -> Node {
             let mut facts: Vec<&str> = standing.facts.iter().map(|fact| fact.as_str()).collect();
             facts.sort_unstable();
             json["facts"] = json!(facts);
+            if standing.boundary {
+                return node(Truth::True, with(json, "reason", "start_boundary"));
+            }
             if standing.pending {
                 if standing.held {
                     json["held"] = json!(true);
                 }
-                return node(Truth::Unknown, with(json, "reason", "pending"));
+                let reason = standing.reason.unwrap_or("pending");
+                return node(Truth::Unknown, with(json, "reason", reason));
             }
             match leaf.is.lacking(&standing.facts) {
                 None => node(Truth::True, with(json, "reason", "satisfied")),
@@ -1468,6 +1490,8 @@ mod tests {
         let standing = |pending, held, facts: &[Fact]| Standing {
             pending,
             held,
+            reason: None,
+            boundary: false,
             facts: facts.iter().copied().collect(),
             evidence: [("commit".to_owned(), json!("c1"))].into_iter().collect(),
         };

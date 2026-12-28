@@ -257,8 +257,8 @@ fn lowering_maps_edges_rules_retry_and_deadline_and_the_engine_admits_it() {
 }
 
 /// A task's canonical gate (`rflow._order.gate`) lowers to the engine
-/// plan's `requires`, which guard 9 reads; admission still refuses a gated
-/// plan with `ORDER_NOT_ADMITTED`, so only the lowering is exercised here.
+/// plan's `requires`, and its resolved order to the plan's `order`, which
+/// guard 9 reads.
 #[test]
 fn a_wire_gate_lowers_to_the_gate_guard_9_reads() {
     let gate = json!({"all": [
@@ -283,12 +283,19 @@ fn a_wire_gate_lowers_to_the_gate_guard_9_reads() {
     engine.submit(&lowered.plan, &lowered.request).unwrap();
     // An ungated plan keeps its revision: `requires` is absent when empty.
     let plain = lower(&parse(&frame(&[r#"{"name":"a","inputs":{}}"#])), None).unwrap();
-    assert!(plain.plan.requires.is_empty());
-    assert!(
-        !String::from_utf8(plain.plan.document())
-            .unwrap()
-            .contains("requires")
+    assert!(plain.plan.requires.is_empty() && plain.plan.order.is_empty());
+    let document = String::from_utf8(plain.plan.document()).unwrap();
+    assert!(!document.contains("requires") && !document.contains("order"));
+    let order = json!({"by": "interval", "after": "previous", "requires": "succeeded",
+        "otherwise": "skip", "unit": "strict", "stream": "daily"});
+    let raw = frame(&[&format!(r#"{{"name":"a","inputs":{{}},"order":{order}}}"#)]);
+    let lowered = lower(&parse(&raw), None).unwrap();
+    assert_eq!(
+        lowered.plan.order,
+        BTreeMap::from([("a".to_owned(), order)])
     );
+    let limits = flow_engine::Limits::default();
+    assert!(flow_engine::plan::validate(&lowered.plan, &lowered.request, &limits).is_empty());
 }
 
 /// A worker loop stand-in: claims serially and runs a fixed program. A task

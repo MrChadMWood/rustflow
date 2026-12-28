@@ -88,12 +88,15 @@ arrives with its facet and slots into the same table. A guard is `fn(&ClaimConte
 Verdict`; what it needs must be in the context.
 
 Guard 9 (R32-M4-04, `src/order.rs`) reads the invocation's stored gate
-(`invocation.gate`: `{}` or the canonical `{"requires": GATE}` from `PlanSpec.requires`,
-which the local preview lowers from the wire task's `gate`, the canonical form of
-`rflow._order.gate`; admission still refuses such a plan with `ORDER_NOT_ADMITTED`) and
-`ClaimContext.gate`, which the engine fills: `Tx::load_gate` for asset subjects (whole asset;
+(`invocation.gate`: `{}`, or the canonical `{"order": ORDER, "requires": GATE}` with either
+key: `requires` from `PlanSpec.requires`, which the local preview lowers from the wire
+task's `gate`, the canonical form of `rflow._order.gate`; `order` from `PlanSpec.order`,
+lowered from the wire task's resolved `order`) and `ClaimContext.gate`, which the engine
+fills: `Tx::load_gate` for the order's stream leaf and for asset subjects (whole asset;
 pending while a write scope reservation covers it) and `Tx::load_asset_records` for each
-commit a task or asset subject names. A task subject must be a predecessor edge of the task
+commit a task or asset subject names. The local preview admits `order` and `gate` only on
+plans it sends to the execution engine; on an old route they are refused with
+`ORDER_NOT_ADMITTED`. A task subject must be a predecessor edge of the task
 (`GATE_UNKNOWN_TASK` otherwise; malformed gates are `GATE_INVALID`); its facts come from the
 predecessor's accepted outcome. The gate is the evidence kernel's Kleene `all`/`any`/`not`
 over leaves `{task|asset, is, otherwise: wait|skip|fail}`; the decisive leaf picks the
@@ -105,6 +108,35 @@ scope and consumes no once admission. A `ready` invocation whose gate waits is p
 toward `eligibility_scan`, not the claim scan. Each admission or settlement writes one
 `order_decision` row (`admitted` at the new epoch, `skipped` or `failed`) with the bounded
 explained gate tree; a wait writes none. `explain` reports the tree as `Explanation.gate`.
+
+An ordered task (`PlanSpec.order`, `order::OrderSpec`) adds the leaf `{previous: STREAM, is,
+otherwise}` before its declared gate (both under `all`). Submission resolves once, before the
+first page, the unit each ordered task occupies (`order::units`): the stream is the declared
+one or `task:FLOW.TASK` of the run's registered flow (`ORDER_STREAM_REQUIRED` without one);
+the position is the UTC key `YYYYMMDDTHHMMSSZ` of `run.context.scheduled_at` (`by:
+interval`, the predecessor `interval.start`'s key) or the context's `key` as written (`by:
+explicit`, only `after: recorded`); a run without one is `ORDER_POSITION_MISSING`. A linked
+run's task inherits the unit of its parent's same task, so a repair occupies the position
+it repairs. The unit and predecessor are stored in `invocation.gate`; each page writes, last
+(lock 9), its `order_member` rows, the absent `order_unit` rows ascending and the absent
+stream of a declared `start`. A project apply creates the absent stream of each applied
+flow's ordered task with the declared start, else the derived `tasks.T.order.start` value,
+else the creating apply's instant; a stored start is operator state, and a differing
+declared start is the plan warning `ORDER_START_DIFFERS`.
+
+The leaf's standing (`order::standing`), in order: a stream with no start waits
+(`no_start_boundary`); a predecessor before the start, or none, admits (`start_boundary`);
+unit facts satisfying `requires` admit, even while the unit re-runs; an occupant not
+terminal waits (`pending`, `held` for a hold); a predecessor nobody requested waits
+(`missing`) whatever `otherwise` says; otherwise it is false. `after: previous` reads the
+exact predecessor position, `after: recorded` the nearest earlier unit row. Facts are
+written by `order::accept` in the transaction of every accepted success: `Engine::complete`
+(including a reconciliation a recovery evaluator applies) and `Engine::resolve`'s
+`reconcile_completion`, which builds its own acceptance rather than sharing
+`decide_complete`'s. It locks each occupied unit (`Tx::lock_order_unit`, ascending),
+replaces the facts only for a newer `(accepted_at_ms, commit)`, keeps marks, and wakes up to
+`order::WAKE_LIMIT` ready occupants of later positions; the wake is a hint and the park
+recheck the guarantee.
 
 Guard 7 reads `ClaimContext.run_limit`, which the engine fills (`runs.rs`) for a run whose
 `run.flow` names a flow with an applied `max-active-runs`: `Tx::load_run_admission` counts

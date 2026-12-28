@@ -1185,12 +1185,17 @@ pub static RULES: &[Rule] = &[
         code: "ORDER_NOT_ADMITTED",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        // Lifted when the claim decides ordered admission and gates (guard
-        // 9); running the task without them would ignore its code.
-        removal: Removal::Stage(9),
-        message: "a task declares order or gate, which no run, submission or project apply admits yet",
-        hint: "See the declarations with rflow plan or rflow project show; remove order and gate to run the flow",
+        // Only the execution engine's claim decides ordered admission and
+        // gates (guard 9); an old route would run the task ignoring them.
+        removal: Removal::Semantic(
+            "Ordered admission and evidence gates are decided only by the execution engine's claim.",
+        ),
+        message: "a task declares order or gate, which only the execution engine admits",
+        hint: "remove the features that keep this plan on an old route, or remove order and gate",
         check: |i| {
+            if i.read.engine {
+                return None;
+            }
             task_at(i.plan, "", |task| {
                 task.order.is_some() || task.gate.is_some()
             })

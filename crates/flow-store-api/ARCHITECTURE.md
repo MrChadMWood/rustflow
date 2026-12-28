@@ -84,7 +84,7 @@ runs at READ COMMITTED and takes row locks, always in this order, never upgradin
 | 6 | dependants: `waiting` direct successors, ascending by task | exclusive |
 | 7 | `propagation` row | exclusive |
 | 8 | scope anchors: one per `(kind, name)` of the keys given to `load_scopes`, ascending | exclusive, held to the end of the transaction |
-| 9 | the `order_unit` rows a transaction writes, ascending by `(stream, position)`, then their `order_stream` rows | exclusive; no ordering load locks, and a claim only reads `load_gate` |
+| 9 | the `order_unit` rows a transaction writes, ascending by `(stream, position)` (`lock_order_unit` before replacing facts), then their `order_stream` rows | exclusive; no other ordering load locks, and a claim only reads `load_gate` |
 | 10 | `partition_domain` rows, ascending by name (`load_partition_domain` under `Intent::Write`) | exclusive, taken last and only by a definition or membership change; readers take no lock, because a membership change writes its members and the raised revision in one commit |
 
 A maintenance command takes its own short order: the `deployment` row (exclusive in

@@ -1633,6 +1633,105 @@ fn a_gate_never_skips_on_a_completion_paused_in_its_commit() {
     assert_eq!(tree["version"][1], "v1");
 }
 
+fn daily(run: &str, day: u32) -> RunRequest {
+    let at = |day: u32| format!("2026-01-{day:02}T00:00:00Z");
+    let context = serde_json::json!({"kind": "schedule", "key": format!("202601{day:02}T000000Z"),
+        "scheduled_at": at(day), "interval": {"start": at(day - 1), "end": at(day)}});
+    RunRequest::with_context(
+        Some(run.into()),
+        flow_engine::context_document(&context).unwrap(),
+    )
+}
+
+fn ordered(name: &str, otherwise: &str) -> PlanSpec {
+    let mut ordered = plan(vec![task(name)]);
+    ordered.order.insert(
+        name.into(),
+        serde_json::json!({"by": "interval", "after": "previous", "requires": "succeeded",
+            "otherwise": otherwise, "unit": "strict", "stream": "daily",
+            "start": "20260102T000000Z"}),
+    );
+    ordered
+}
+
+/// Day 2's success is paused inside its commit, which writes day 2's unit
+/// facts and wakes later positions. Day 3 claims meanwhile: it reads day 2
+/// still running, so it is parked (`otherwise: skip` never settles on a
+/// live predecessor), and the wake, already spent, finds nothing. The park
+/// recheck admits it on day 2's facts.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn an_ordered_day_parked_during_its_predecessors_commit_is_admitted_at_the_recheck() {
+    let schema = fresh_schema("ordered");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let plan = ordered("load", "skip");
+    let day2 = a.submit(&plan, &daily("day2", 2)).unwrap();
+    let day3 = b.submit(&plan, &daily("day3", 3)).unwrap();
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+    let envelope = succeed(&admit(&mut a, &wa, &id(&day2, "load")), "day2");
+    let later = id(&day3, "load");
+    let (done, claimed) = race(
+        &mut a,
+        |e| e.complete(&envelope),
+        &mut b,
+        |e| e.claim(&wb, &Selector::only(&later), LEASE),
+        Meets::Passes,
+    );
+    done.unwrap();
+    assert!(
+        claimed.unwrap().is_none(),
+        "a live predecessor admits nothing"
+    );
+    assert_eq!(state(&mut b, &later), InvocationState::Ready);
+    clock.advance(i64::from(Limits::default().gate_recheck_ms) + 1);
+    let admitted = admit(&mut b, &wb, &later);
+    assert_eq!(admitted.fence.epoch, 1);
+}
+
+/// Two runs of one day succeed at once. The second completion waits on
+/// the first's lock of the shared unit row, then reads its facts and
+/// replaces them only as the newer acceptance: the unit is written twice,
+/// never lost, and owned by the later `(accepted_at_ms, commit)`.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn two_successes_of_one_unit_serialize_on_its_row_and_the_newer_owns_it() {
+    let schema = fresh_schema("units");
+    initialize(&schema);
+    let clock = Controls::default();
+    let (mut a, mut b) = (engine(&schema, &clock), engine(&schema, &clock));
+    let plan = ordered("load", "wait");
+    let first = a.submit(&plan, &daily("first", 2)).unwrap();
+    let second = a.submit(&plan, &daily("second", 2)).unwrap();
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+    let one = succeed(&admit(&mut a, &wa, &id(&first, "load")), "c-a");
+    let two = succeed(&admit(&mut b, &wb, &id(&second, "load")), "c-b");
+    let (l, r) = race(
+        &mut a,
+        |e| e.complete(&one),
+        &mut b,
+        |e| e.complete(&two),
+        Meets::Waits,
+    );
+    l.unwrap();
+    r.unwrap();
+    let mut store = open(&schema);
+    let mut tx = flow_store_api::Store::begin(&mut store, flow_store_api::Intent::Read).unwrap();
+    let units = flow_store_api::Tx::load_order_units(&mut tx, "daily", None, 10).unwrap();
+    assert_eq!(units.len(), 1);
+    assert_eq!(
+        (units[0].revision, units[0].commit.as_deref()),
+        (3, Some("c-b"))
+    );
+}
+
 /// A resolution in its commit holds the scope lock: a rival claim admits
 /// nothing early, and of two contradictory resolutions the second waits and
 /// then finds the hold already decided.

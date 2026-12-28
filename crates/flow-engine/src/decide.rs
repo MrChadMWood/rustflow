@@ -67,9 +67,11 @@ pub enum Wait {
         fault: InputFault,
     },
     /// Guard 9: the task's gate is not true. `subject` is the decisive
-    /// leaf's (`task:NAME`, `asset:KEY`); `reason` is `pending` (its
-    /// outcome is still to come, `held` when a recovery hold retains it)
-    /// or `unsatisfied` (definitively false under `otherwise: wait`, so it
+    /// leaf's (`task:NAME`, `asset:KEY`, `previous:STREAM`); `reason` is
+    /// `pending` (its outcome is still to come, `held` when a recovery
+    /// hold retains it), `no_start_boundary` (the stream has no start),
+    /// `missing` (nobody requested the previous position) or
+    /// `unsatisfied` (definitively false under `otherwise: wait`, so it
     /// waits for a repair). A `ready` invocation is parked
     /// ([`ClaimDecision::Park`]).
     Gate {
@@ -415,7 +417,11 @@ fn guard_gate(ctx: &ClaimContext) -> Verdict {
     };
     match node.value {
         Truth::True => Verdict::Admit,
-        Truth::Unknown => wait("pending"),
+        Truth::Unknown => wait(match json["reason"].as_str() {
+            Some("no_start_boundary") => "no_start_boundary",
+            Some("missing") => "missing",
+            _ => "pending",
+        }),
         Truth::False => match leaf.otherwise {
             Response::Wait => wait("unsatisfied"),
             Response::Skip => Verdict::Settle(Settlement::GateSkipped),

@@ -752,7 +752,7 @@ or start computed from the flow, and `default` otherwise.
 
 | Value | Accepts | Default | Meaning |
 | --- | --- | --- | --- |
-| `by` | `interval` | `"interval"` | what a position is: the run's tick (`scheduled_at` of its schedule) |
+| `by` | `interval` or `explicit` | `"interval"` | what a position is: `interval`, the run's tick (`scheduled_at` of its schedule or backfill); `explicit`, the run context's `key` as written (only with `after: recorded`) |
 | `after` | `previous` or `recorded` | `"previous"` | `previous`: the position just before is required; `recorded`: the nearest earlier position work was submitted for |
 | `requires` | `succeeded`, `materialized`, `checked`, `{any: [...]}` or `{all: [...]}` | `"succeeded"` | the evidence the predecessor's accepted success must show |
 | `otherwise` | `wait`, `skip` or `fail` | `"wait"` | what a definitively unsatisfied predecessor does to this task; a position nobody requested always waits |
@@ -776,10 +776,20 @@ flows:
 `otherwise` decides only a predecessor that is definitively unsatisfied
 (its run finished without the required evidence). A predecessor that is
 still pending, held or retrying, and a position nobody ever requested,
-always wait. A stream's start is stored when an apply creates the stream; a
-later apply never moves it.
+always wait. A position before the stream's start has no predecessor to
+wait for, and a stream without a start waits for one. A stream's start is
+stored when an apply creates the stream; a later apply never moves it, and
+a declared or derived start that differs from the stored one is the plan
+warning `ORDER_START_DIFFERS`.
 
-Two plan warnings name the hazards of an ordered flow:
+A run's task occupies one position of its stream, whoever submitted the
+run: a schedule, a backfill, a manual run or a rerun (a rerun occupies the
+position of the run it repairs). The latest accepted success of a position
+owns its facts, so a repair run satisfies the next position, which a
+waiting run then admits at once. A position skipped or failed by its order
+stays so after its predecessor's repair: rerun it to run it.
+
+Three plan warnings name the hazards of an ordered flow:
 
 - `ORDER_WAIT_WITH_RUN_LIMIT`: the flow sets `max-active-runs` and an
   ordered task waits (`otherwise: wait`). A later run waiting for a failed
@@ -788,10 +798,14 @@ Two plan warnings name the hazards of an ordered flow:
 - `ORDER_EVALUATOR_MAY_ABANDON`: a recovery evaluator whose `allow` lists
   `abandon` selects an ordered task that skips or fails. Abandoning a held
   position then skips or fails each later position until a repair.
+- `ORDER_START_DIFFERS`: an ordered task's stream is stored with another
+  start than the one declared or derived. The stored start stays.
 
-The project plan, apply and run of a flow with `order` or `gate` are
-refused with `ORDER_NOT_ADMITTED` until ordered admission is available on
-the execution engine; `rflow project show` and `rflow plan` print the
+A run of an ordered task needs a position: an interval-ordered task runs
+from a schedule or a backfill over its ticks (`ORDER_POSITION_MISSING`
+otherwise). Ordered tasks and gates run only on the execution engine; a
+flow that another of its features keeps on an old route is refused with
+`ORDER_NOT_ADMITTED`. `rflow project show` and `rflow plan` print the
 declarations.
 
 ## Output: `rflow.project/1`
