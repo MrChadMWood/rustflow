@@ -752,7 +752,7 @@ or start computed from the flow, and `default` otherwise.
 
 | Value | Accepts | Default | Meaning |
 | --- | --- | --- | --- |
-| `by` | `interval` or `explicit` | `"interval"` | what a position is: `interval`, the run's tick (`scheduled_at` of its schedule or backfill); `explicit`, the run context's `key` as written (only with `after: recorded`) |
+| `by` | `interval` | `"interval"` | what a position is: the run's tick (`scheduled_at` of its schedule or backfill) |
 | `after` | `previous` or `recorded` | `"previous"` | `previous`: the position just before is required; `recorded`: the nearest earlier position work was submitted for |
 | `requires` | `succeeded`, `materialized`, `checked`, `{any: [...]}` or `{all: [...]}` | `"succeeded"` | the evidence the predecessor's accepted success must show |
 | `otherwise` | `wait`, `skip` or `fail` | `"wait"` | what a definitively unsatisfied predecessor does to this task; a position nobody requested always waits |
