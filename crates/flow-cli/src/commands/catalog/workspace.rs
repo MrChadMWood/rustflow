@@ -1127,6 +1127,13 @@ fn project_into(
             }
             asset.outputs.push((si, k));
         }
+        // A bound asset is deployment state: it is listed with its domain
+        // before any record (every key missing).
+        for (key, domain) in &s.facts.asset_domains {
+            let asset = assets.entry(key.clone()).or_default();
+            asset.key = Some(key.clone());
+            asset.domains.insert(domain.clone());
+        }
         // Declared roles name an asset by key even before it has outputs.
         for (k, declared) in s.structures.iter().enumerate() {
             let asset = assets.entry(declared.asset.clone()).or_default();
@@ -1407,8 +1414,9 @@ fn project_into(
             asset.unpartitioned,
         ) {
             (None, ..) => Value::Null,
-            // Known only from declared roles: nothing says how it is partitioned.
-            _ if asset.outputs.is_empty() => Value::Null,
+            // Known only from declared roles: nothing says how it is
+            // partitioned. A bound asset's domain does, records or not.
+            _ if asset.outputs.is_empty() && asset.domains.is_empty() => Value::Null,
             (Some(_), 0, 0, _) => json!({"dimensions":[]}),
             // The bound domain, at the revision the (first holding) source
             // was read at.

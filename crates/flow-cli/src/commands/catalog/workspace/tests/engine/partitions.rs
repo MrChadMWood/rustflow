@@ -472,3 +472,68 @@ fn a_wide_selection_is_summarized_in_a_bounded_event() {
         70
     );
 }
+
+/// A bound asset is deployment state: before any record (its producer not
+/// yet run) the catalog lists it with its domain, and the run its
+/// selection; it has no partition rows, so every declared key is missing.
+#[test]
+fn a_bound_asset_without_records_states_its_domain_and_the_run_its_selection() {
+    let dir = scratch("engine-partitions-bound");
+    let db = dir.0.join("engine.db");
+    let all = keys(3);
+    let mut engine =
+        Engine::open(SqliteStore::initialize(&db, "workspace:regions").unwrap()).unwrap();
+    let mut loads = spec("loads", TriggerRule::AllSuccess, Vec::new());
+    loads.outputs = vec![SlotContract {
+        slot: "asset_00".into(),
+        codec_contract: identity::blob_digest(b"codec"),
+        required: true,
+        keyed: false,
+    }];
+    let mut plan = PlanSpec::new(vec![loads]);
+    plan.assets.insert(
+        "loads".into(),
+        TaskAssets {
+            outputs: BTreeMap::from([(ORDERS.into(), "asset_00".into())]),
+            checks: BTreeMap::new(),
+            partitions: None,
+        },
+    );
+    plan.partitions
+        .domains
+        .insert(REGIONS.into(), regions(&all));
+    plan.partitions.assets.insert(
+        ORDERS.into(),
+        AssetPartitionSpec {
+            domain: REGIONS.into(),
+            extent: ExtentSpec::default(),
+        },
+    );
+    engine
+        .submit(&plan, &selecting("pending", &all[..2]))
+        .unwrap();
+    drop(engine);
+
+    let projection = project("g1", vec![engine_source(&db)]).unwrap();
+    let assets = collection(&projection, "assets");
+    let orders = assets.iter().find(|a| a["key"] == ORDERS).unwrap();
+    let dimension = &orders["partitioning"]["dimensions"][0];
+    assert_eq!(
+        (&dimension["name"], &dimension["kind"], &dimension["values"]),
+        (
+            &json!(REGIONS),
+            &json!("static"),
+            &json!(["eu", "us", "fr"])
+        )
+    );
+    assert!(listing(&projection, &orders["links"]["partitions"]).is_empty());
+    let run = collection(&projection, "runs")
+        .into_iter()
+        .find(|r| r["id"] == "pending")
+        .unwrap();
+    assert_eq!(
+        run["partitions"],
+        json!([{"domain": REGIONS, "kind": "static", "revision": dimension["revision"],
+                "selection": {"keys": ["eu", "us"]}, "count": 2}])
+    );
+}

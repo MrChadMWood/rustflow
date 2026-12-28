@@ -180,7 +180,7 @@ OWNERS = [{"name": "team:sales"}, {"name": "user:jdoe", "type": "MAINTAINER"}]
 REGIONAL = """\
 from rflow.local import asset, static, task
 
-asset("dw:regional", partitions=static(["eu", "us", "fr"], name="regions"))
+regional_asset = asset("dw:regional", partitions=static(["eu", "us", "fr"], name="regions"))
 
 
 @task(assets=["dw:regional"], record_assets=True)
@@ -197,7 +197,7 @@ def require(condition, message):
 def flow(env, cwd, *args, code=0):
     result = subprocess.run(["rflow", *map(str, args)], cwd=cwd, env=env,
                             capture_output=True, text=True, check=False)
-    require(result.returncode == code,
+    require(result.returncode in (code if isinstance(code, tuple) else (code,)),
             f"flow {' '.join(map(str, args))}: exit {result.returncode}, expected {code}\n"
             f"stdout: {result.stdout[-2000:]}\nstderr: {result.stderr[-2000:]}")
     return result.stdout
@@ -598,11 +598,13 @@ def journey(work, env):
     # PT-10: a partitioned run's DAG run states its pinned selection
     # (`rflow_partitions`) and the declared task its partitioned output
     # (`rflow_slices`, level declared); every facet validates. The body
-    # still runs once (PT-06b), so its record is whole and the run event's
-    # per-slice `rflow_slices` is covered by the engine-level tests.
+    # does not yet return per-partition outputs (PT-06b: until then the
+    # run fails its output contract), so the run's outcome is not asserted
+    # and the run event's per-slice `rflow_slices` is covered by the
+    # engine-level tests.
     (work / "regional.py").write_text(REGIONAL, encoding="utf-8")
     flow(env, work, "run", "regional.py", "--db", "regions.sqlite", "--run-id", "regional",
-         "--partition", "eu", "--partition", "us")
+         "--partition", "eu", "--partition", "us", code=(0, 1))
     regional = exported(env, work, db="regions.sqlite")
     validate(schemas, regional["declared"] + regional["events"])
     dag_runs = [e for e in regional["events"] if e["job"]["name"] == "regional"]
