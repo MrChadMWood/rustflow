@@ -1059,6 +1059,80 @@ def lane_consumers(minor, tiers, full):
             if qualify_interpreters.runs_on(CONSUMERS, spec.name, minor, full)]
 
 
+def python_lane_steps(minor, tiers, full, hij=True, supplements=True):
+    """The rehearsal selectors of one interpreter lane: the step names the gate records.
+
+    Journeys and native consumers, then (blocking tier only) the local H/I/J
+    chains by the label of their first step and the supplements, as
+    ``Gate.wheel_lane`` and ``Gate.lane_tail`` select them.
+    """
+    lane = f"python{minor}"
+    steps = [*(f"{lane}/{spec.name}" for spec in lane_journeys(minor, tiers, full)),
+             *(f"{lane}/{lane}-{spec.name}" for spec in lane_consumers(minor, tiers, full))]
+    if BLOCKING in tiers:
+        for enabled, part, table in ((hij, "local-hij", qualify_interpreters.HIJ),
+                                     (supplements, "supplements", qualify_interpreters.SUPPLEMENTS)):
+            if enabled:
+                steps += [f"{lane}/{part}/{name}" for name in table
+                          if qualify_interpreters.runs_on(table, name, minor, full)]
+    return steps
+
+
+def gate_lanes(tiers=TIERS[BLOCKING], full=False, hij=True, supplements=True):
+    """Every lane a gate of ``tiers`` runs, as the rehearsal selector of each, in gate order.
+
+    A selector is the step name the gate records for that lane (the
+    developer modules are selected one module at a time; the gate shards
+    them). ``--rehearse`` runs the gate itself restricted to the selected
+    lanes, so a rehearsal runs each lane's own command, environment and
+    interpreter. tools/tests/test_qualify_local_preview.py checks that the
+    gate runs exactly these lanes and that each one runs alone.
+    """
+    lanes = []
+    for phase, checks in NATIVE:
+        lanes += [f"{phase}/{spec.name}" for spec in checks if spec.tier in tiers]
+    if WORKSPACE.tier in tiers:
+        lanes.append(f"workspace/{WORKSPACE.name}")
+    for spec in SOURCE:
+        if spec.tier not in tiers:
+            continue
+        if spec.name == TOOLS_TESTS:
+            lanes += [f"source/{TOOLS_TESTS}/{module}" for module in TOOLS_TEST_MODULES]
+        else:
+            lanes.append(f"source/{spec.name}")
+    lanes += [f"wheels/{arch}" for arch in CROSS_PLATFORMS]
+    for minor in qualify_interpreters.run_lanes(full):
+        lanes += python_lane_steps(minor, tiers, full, hij, supplements)
+    return lanes
+
+
+REHEARSE_ALL = "all"
+
+
+def resolve_rehearsal(selection, lanes):
+    """The gate lanes a ``--rehearse`` value names, or None if it names none.
+
+    The value is ``all``, or a comma-separated list of lanes and lane groups
+    (a prefix ending before a ``/``, such as ``python3.14/local-hij``,
+    ``native-postgres`` or ``source``). A native PostgreSQL case brings the
+    cases that seed its databases, as ``postgres_rehearsal`` selects them.
+    """
+    chosen = []
+    for item in selection.split(","):
+        matched = (lanes if item == REHEARSE_ALL else
+                   [lane for lane in lanes if lane == item or lane.startswith(f"{item}/")])
+        if not item or not matched:
+            return None
+        chosen += matched
+    for lane in list(chosen):
+        phase, _, case = lane.partition("/")
+        needed = postgres_rehearsal(case) if phase in POSTGRES_PHASES else None
+        if needed and needed[0] == phase:
+            chosen += [f"{phase}/{spec.name}" for spec in needed[1]]
+    known = set(chosen)
+    return [lane for lane in lanes if lane in known]
+
+
 def recorded_durations(path=JOURNEY_DURATIONS):
     durations = {}
     for line in path.read_text().splitlines()[1:]:
@@ -1212,6 +1286,15 @@ class Gate:
         self.hij_cargo_lock = parent.hij_cargo_lock if parent else threading.Lock()
         self.tiers = tiers_of(args)
         self.full_matrix = full_matrix(args)
+        # A rehearsal runs the gate restricted to these lanes (see
+        # gate_lanes); None runs every lane. ``retained`` is the wheel a
+        # rehearsal installs instead of building one.
+        self.only = parent.only if parent else None
+        self.retained = parent.retained if parent else None
+
+    def wanted(self, lane):
+        """Whether this run includes ``lane``, a selector of gate_lanes."""
+        return self.only is None or lane in self.only
 
     def attempt(self, name, function, *args, **kwargs):
         """Run one step; record a failure and continue instead of raising."""
@@ -1552,7 +1635,8 @@ class Gate:
             durations[spec.name] = time.monotonic() - start
             return ok
 
-        specs = lane_journeys(lane.name.removeprefix("python"), self.tiers, self.full_matrix)
+        specs = [spec for spec in lane_journeys(lane.name.removeprefix("python"), self.tiers, self.full_matrix)
+                 if self.wanted(f"{lane.name}/{spec.name}")]
         ordered = longest_first(specs, recorded_durations())
         # Workers take journeys in submission order: longest-first list scheduling.
         with ThreadPoolExecutor(max_workers=self.args.installed_jobs) as pool:
@@ -1571,7 +1655,8 @@ class Gate:
             INSTALLED_MAPPED_SENSOR: "mapped",
         }
         checks = [(spec, kinds[spec])
-                  for spec in lane_consumers(lane.name.removeprefix("python"), self.tiers, self.full_matrix)]
+                  for spec in lane_consumers(lane.name.removeprefix("python"), self.tiers, self.full_matrix)
+                  if self.wanted(f"{lane.name}/{lane.name}-{spec.name}")]
         if not checks:
             return
         with tempfile.TemporaryDirectory(prefix="rf-native-consumers-", dir=self.args.tmp_dir) as scratch:
@@ -1688,6 +1773,27 @@ class Gate:
                  "native_sqlite": sqlite, "native_debug": symbols},
                 indent=2, sort_keys=True,
             ) + "\n")
+
+    def retain_wheel(self, interpreters):
+        """A rehearsal's stand-in for the host build: the retained wheel and its build outputs.
+
+        The wheel, its rflow-ui wheel, source archive and debug file are
+        linked (or copied) from the builder's output directory to where the
+        gate builds them, so every lane verifies and installs them as it
+        would the gate's own build.
+        """
+        source = self.retained.parent
+        directory = wheel_directory(self.out)
+        directory.mkdir(parents=True)
+        with timed(f"wheels/build (retained {self.retained})"):
+            for path in (self.retained, ui_wheel_artifact(self.retained),
+                         source / f"rustflow-source-{self.args.commit}.tar.gz", native_debug_artifact(source)):
+                try:
+                    os.link(path, directory / path.name)
+                except OSError:
+                    shutil.copy2(path, directory / path.name)
+            require(sha256(directory / self.retained.name) == self.args.wheel_sha256,
+                    "rehearsal wheel digest differs")
 
     def lane_steps(self, minor):
         """Names a lane records when its wheel is unavailable."""
@@ -2066,7 +2172,7 @@ class Gate:
                        run(browser, "-B", catalog / "ordinary_named_ancestry_browser_test.py",
                            wheel, *flags)))
             selected = [(label, function) for label, function in units if qualify_interpreters.runs_on(
-                qualify_interpreters.HIJ, label, minor, self.full_matrix)]
+                qualify_interpreters.HIJ, label, minor, self.full_matrix) and self.wanted(f"{prefix}/{label}")]
             self.hij_units(log, work, selected, current)
             self.step(f"{prefix}/hash-after", verify_lane_hashes, wheel, archive, hashes)
 
@@ -2188,7 +2294,8 @@ class Gate:
 
                 def wanted(name):
                     return qualify_interpreters.runs_on(
-                        qualify_interpreters.SUPPLEMENTS, name, minor, self.full_matrix)
+                        qualify_interpreters.SUPPLEMENTS, name, minor, self.full_matrix
+                    ) and self.wanted(f"{prefix}/{name}")
 
                 ready = self.chain(prefix, [("install", install)], cause)
                 needs = cause or (None if ready else f"{prefix}/install")
@@ -2212,8 +2319,14 @@ class Gate:
         lanes' H/I/J chains then overlap on the shared --hij-jobs pool.
         """
         lane = f"python{minor}"
-        wanted = [*(("local-hij",) if self.args.local_hij_browser else ()),
-                  *(("supplements",) if self.args.installed_supplements else ())]
+        steps = python_lane_steps(minor, self.tiers, self.full_matrix)
+
+        def selected(part):
+            return any(step.startswith(f"{lane}/{part}/") and self.wanted(step) for step in steps)
+
+        hij = bool(self.args.local_hij_browser) and selected("local-hij")
+        supplements = self.args.installed_supplements and selected("supplements")
+        wanted = [*(("local-hij",) if hij else ()), *(("supplements",) if supplements else ())]
         if BLOCKING not in self.tiers:
             return
         if not wanted:
@@ -2225,16 +2338,19 @@ class Gate:
                 self.outcomes.block(f"{lane}/{part}", broken[0] if broken else "wheels/build")
             return
         self.native_done.wait()
-        if self.args.local_hij_browser:
+        if hij:
             with self.tail_lock:
                 natives, name = self.tail_native("hij")
             if natives is None:
                 self.outcomes.block(f"{lane}/local-hij", name)
             else:
                 self.local_hij_lane(minor, interpreter, natives)
-        if self.args.installed_supplements:
-            with self.tail_lock:
-                fixture, _ = self.tail_native("observation")
+        if supplements:
+            fixture = None
+            # Only the observation modules read the fixture.
+            if self.wanted(f"{lane}/supplements/observation"):
+                with self.tail_lock:
+                    fixture, _ = self.tail_native("observation")
             self.installed_supplements(minor, interpreter, fixture)
 
     def lint(self):
@@ -2242,7 +2358,7 @@ class Gate:
         failed = []
         with timed("native"):
             for spec in dict(NATIVE).get("native", ()):
-                if spec.name not in LINT:
+                if spec.name not in LINT or not self.wanted(f"native/{spec.name}"):
                     continue
                 try:
                     self.check("native", spec)
@@ -2266,7 +2382,8 @@ class Gate:
         try:
             phases = []
             for phase, checks in NATIVE:
-                checks = tuple(spec for spec in checks if spec.tier in self.tiers)
+                checks = tuple(spec for spec in checks
+                               if spec.tier in self.tiers and self.wanted(f"{phase}/{spec.name}"))
                 if phase == "native":
                     for spec in checks:
                         if spec.name not in LINT:
@@ -2277,7 +2394,7 @@ class Gate:
             with ThreadPoolExecutor(max_workers=max(1, len(phases))) as pool:
                 for future in [pool.submit(self.native_phase, phase, checks) for phase, checks in phases]:
                     future.result()
-            if WORKSPACE.tier in self.tiers:
+            if WORKSPACE.tier in self.tiers and self.wanted(f"workspace/{WORKSPACE.name}"):
                 ok, reports = self.attempt(f"workspace/{WORKSPACE.name}", self.workspace_regression)
                 if ok:
                     emit(workspace_summary(reports))
@@ -2407,10 +2524,12 @@ class Gate:
         which the generated CLI reference pages are checked with.
         """
         durations = recorded_durations()
-        specs = longest_first([spec for spec in SOURCE if spec.tier in self.tiers], durations)
+        modules = [module for module in TOOLS_TEST_MODULES if self.wanted(f"source/{TOOLS_TESTS}/{module}")]
+        specs = longest_first([spec for spec in SOURCE if spec.tier in self.tiers and (
+            modules if spec.name == TOOLS_TESTS else self.wanted(f"source/{spec.name}"))], durations)
         if not specs:
             return
-        shards = (tools_test_shards(TOOLS_TEST_MODULES, self.args.tools_jobs, durations)
+        shards = (tools_test_shards(modules, self.args.tools_jobs, durations)
                   if any(spec.name == TOOLS_TESTS for spec in specs) else [])
         serial = [spec for spec in specs if spec.name != TOOLS_TESTS]
         with (
@@ -2515,6 +2634,8 @@ class Gate:
         ))
 
     def python_lane(self, minor, interpreter, built, slots):
+        if not any(map(self.wanted, python_lane_steps(minor, self.tiers, self.full_matrix))):
+            return
         if not built:
             for name in self.lane_steps(minor):
                 self.outcomes.block(name, "wheels/build")
@@ -2538,11 +2659,12 @@ class Gate:
             self.hij_pool = hij_pool
             native = pool.submit(self.native_track)
             source = pool.submit(self.source_track)
-            built, _ = self.attempt("wheels/build", self.build_wheels, interpreters)
+            built, _ = self.attempt("wheels/build", self.retain_wheel if self.retained else self.build_wheels,
+                                    interpreters)
             # The cross-built wheels follow the host build, beside the native
             # track and the lanes; nothing installs them on this host.
             cross = [pool.submit(self.attempt, f"wheels/{arch}", self.build_wheels, interpreters, arch)
-                     for arch in CROSS_PLATFORMS]
+                     for arch in CROSS_PLATFORMS if self.wanted(f"wheels/{arch}")]
             lanes = [
                 pool.submit(self.python_lane, minor, interpreter, built, slots)
                 for minor, interpreter in interpreters
@@ -2852,14 +2974,12 @@ def workspace_harnesses(messages, metadata):
 
 
 def postgres_rehearsal(selector):
-    """Return the native PostgreSQL phase and the checks a selector needs.
+    """Return the native PostgreSQL phase and the checks a case needs.
 
-    A phase name selects the whole phase. A restored case also runs the cases
+    A restored case also runs the cases
     that seed its source; a case after a server restart runs everything before it.
     """
     native = dict(NATIVE)
-    if selector in POSTGRES_PHASES:
-        return selector, native[selector]
     for phase in POSTGRES_PHASES:
         checks = native[phase]
         for index, spec in enumerate(checks):
@@ -2876,11 +2996,6 @@ def postgres_rehearsal(selector):
                     sources |= {earlier.restore_from} - {""}
             return phase, tuple(needed)
     return None
-
-
-# Rehearses the whole blocking source track: tools-env, the developer-module
-# shards and the other source checks, on the gate's interpreters.
-SOURCE_REHEARSAL = "source"
 
 
 def rehearse(args, env, spec):
@@ -2914,20 +3029,11 @@ def rehearse(args, env, spec):
         elif postgres:
             phase, checks = postgres
             record["checks"] = [check.name for check in checks]
-            if args.rehearse == phase:
-                gate.native_phase(phase, checks)
-            else:
-                persistent, minio = POSTGRES_PHASES[phase]
-                gate.native_postgres(phase, checks, persistent=persistent, minio=minio)
+            persistent, minio = POSTGRES_PHASES[phase]
+            gate.native_postgres(phase, checks, persistent=persistent, minio=minio)
             require(not gate.outcomes, gate.outcomes.summary())
         elif spec is WORKSPACE:
             emit(workspace_summary(gate.workspace_regression()))
-        elif args.rehearse == SOURCE_REHEARSAL:
-            # As the gate's preflight does for the web app checks.
-            subprocess.run(["npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"],
-                           cwd=ROOT / "web/app", env=env, check=True)
-            gate.source_track()
-            require(not gate.outcomes, gate.outcomes.summary())
         else:
             gate.check("rehearsal", spec)
         clean_cut(args.commit)
@@ -3046,6 +3152,56 @@ BROWSER_PROBE = (
 )
 
 
+def check_interpreter(minor, interpreter, env):
+    """Require ``interpreter`` to be an absolute CPython ``minor`` (GIL build, pidfd support)."""
+    require(
+        interpreter and Path(interpreter).is_absolute(),
+        f"provide an absolute CPython {minor} executable",
+    )
+    print(f"Interpreter lane: expected CPython {minor}; observed:", flush=True)
+    subprocess.run([interpreter, "-VV"], env=env, check=True)
+    subprocess.run(
+        [
+            interpreter,
+            "-I",
+            "-c",
+            (
+                "import platform, os, sys, sysconfig; "
+                f"assert platform.python_implementation() == 'CPython' and sys.version_info[:2] == {tuple(map(int, minor.split('.')))}; "
+                "assert not sysconfig.get_config_var('Py_GIL_DISABLED'); "
+                "os.close(os.pidfd_open(os.getpid()))"
+            ),
+        ],
+        env=env,
+        check=True,
+    )
+
+
+def check_browser(args, env):
+    require(args.local_hij_browser.is_absolute(), "provide an absolute Playwright interpreter")
+    # Launch the browser the H/I/J checks use, so a missing Playwright
+    # browser build fails here in seconds rather than hours later.
+    subprocess.run([args.local_hij_browser, "-I", "-c", BROWSER_PROBE], env=env, check=True)
+
+
+def install_web_app(env):
+    # The web app's typecheck and dist check, and its browser checks (which
+    # inject axe-core), need web/app/node_modules, which a clean cut does
+    # not carry. Install the locked packages once from the npm cache (no
+    # network, no install scripts); node_modules is ignored.
+    subprocess.run(
+        ["npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"],
+        cwd=ROOT / "web/app", env=env, check=True,
+    )
+    require((ROOT / "web/app/node_modules/axe-core/axe.min.js").is_file(),
+            "npm ci did not provide axe-core for the web app checks")
+
+
+def check_uv(env):
+    require(shutil.which("uv", path=env.get("PATH")),
+            "the source checks need uv to provision the contributor-tools environment")
+
+
 def preflight(args, env):
     clean_cut(args.commit)
     for _, cases in JOURNEYS:
@@ -3066,49 +3222,94 @@ def preflight(args, env):
         # The source track's contributor-tools environment (pyproject.toml).
         checked.append(("3.13", args.python313))
     for minor, interpreter in checked:
-        require(
-            interpreter and Path(interpreter).is_absolute(),
-            f"provide an absolute CPython {minor} executable",
-        )
-        print(f"Interpreter lane: expected CPython {minor}; observed:", flush=True)
-        subprocess.run([interpreter, "-VV"], env=env, check=True)
-        subprocess.run(
-            [
-                interpreter,
-                "-I",
-                "-c",
-                (
-                    "import platform, os, sys, sysconfig; "
-                    f"assert platform.python_implementation() == 'CPython' and sys.version_info[:2] == {tuple(map(int, minor.split('.')))}; "
-                    "assert not sysconfig.get_config_var('Py_GIL_DISABLED'); "
-                    "os.close(os.pidfd_open(os.getpid()))"
-                ),
-            ],
-            env=env,
-            check=True,
-        )
+        check_interpreter(minor, interpreter, env)
     if args.local_hij_browser:
-        require(args.local_hij_browser.is_absolute(), "provide an absolute Playwright interpreter")
-        # Launch the browser the H/I/J checks use, so a missing Playwright
-        # browser build fails here in seconds rather than hours later.
-        subprocess.run([args.local_hij_browser, "-I", "-c", BROWSER_PROBE], env=env, check=True)
+        check_browser(args, env)
     if args.local_hij_browser or BLOCKING in tiers_of(args):
-        # The web app's typecheck and dist check, and its browser checks (which
-        # inject axe-core), need web/app/node_modules, which a clean cut does
-        # not carry. Install the locked packages once from the npm cache (no
-        # network, no install scripts); node_modules is ignored.
-        subprocess.run(
-            ["npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"],
-            cwd=ROOT / "web/app", env=env, check=True,
-        )
-        require((ROOT / "web/app/node_modules/axe-core/axe.min.js").is_file(),
-                "npm ci did not provide axe-core for the web app checks")
+        install_web_app(env)
     if BLOCKING in tiers_of(args):
-        require(shutil.which("uv", path=env.get("PATH")),
-                "the source checks need uv to provision the contributor-tools environment")
+        check_uv(env)
     if args.local_hij_browser:
         subprocess.run([*MAPPED_ROLES, "true"], env=env, check=True)
     return interpreters
+
+
+def lane_interpreter(args, minor):
+    """The interpreter the gate gives lane ``minor``: --pythonNNN, else --rehearsal-python."""
+    return getattr(args, f"python{minor.replace('.', '')}") or args.rehearsal_python
+
+
+def rehearse_lanes(args, env, lanes):
+    """Run the gate restricted to ``lanes`` (see gate_lanes); focused evidence only.
+
+    The gate's own scheduling, commands, environment and interpreters run
+    each lane; an installed lane installs the retained ``--wheel`` (built
+    from this exact cut) in place of the gate's build. A lane's interpreter
+    is the gate's ``--pythonNNN`` option for its minor, or
+    ``--rehearsal-python``, and must be that CPython minor.
+    """
+    clean_cut(args.commit)
+    minors = sorted({lane.split("/", 1)[0].removeprefix("python") for lane in lanes
+                     if lane.startswith("python")}, key=qualify_interpreters.SUPPORTED.index)
+    cross = any(lane.startswith("wheels/") for lane in lanes)
+    source = any(lane.startswith("source/") for lane in lanes)
+    hij = any("/local-hij/" in lane for lane in lanes)
+    # The cross-built wheels are built with the newest lane's interpreter.
+    if cross and qualify_interpreters.LATEST not in minors:
+        minors.append(qualify_interpreters.LATEST)
+    interpreters = tuple((minor, lane_interpreter(args, minor)) for minor in minors)
+    for minor, interpreter in interpreters:
+        check_interpreter(minor, interpreter, env)
+    if source:
+        # The contributor-tools environment and the CLI reference pages.
+        for minor in ("3.13", "3.14"):
+            check_interpreter(minor, lane_interpreter(args, minor), env)
+        args.python313, args.python314 = lane_interpreter(args, "3.13"), lane_interpreter(args, "3.14")
+        check_uv(env)
+    if hij:
+        check_browser(args, env)
+        subprocess.run([*MAPPED_ROLES, "true"], env=env, check=True)
+    if hij or source:
+        install_web_app(env)
+    args.installed_supplements = any("/supplements/" in lane for lane in lanes)
+    cpus = gate_cpus(args.cpus)
+    os.sched_setaffinity(0, cpus)
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix=f"rehearsal-{args.commit[:8]}-", dir=args.out_dir))
+    print(f"Focused evidence: {out}\nLanes: {len(lanes)}\nGate CPUs: {len(cpus)} ({cpu_ranges(cpus)})",
+          flush=True)
+    gate = Gate(args, out, env)
+    gate.only = frozenset(lanes)
+    gate.retained = outside(args.wheel) if args.wheel else None
+    elapsed_start = time.monotonic()
+    record = {
+        "schema_version": 1,
+        "scope": "focused-rehearsal",
+        "selector": args.rehearse,
+        "lanes": lanes,
+        "source": args.commit,
+        "wheel": gate.retained.name if gate.retained else None,
+        "wheel_sha256": args.wheel_sha256,
+        "interpreters": dict(interpreters),
+        "started_at_unix": time.time(),
+        "status": "incomplete",
+    }
+    manifest = out / "rehearsal.json"
+    manifest.write_text(json.dumps(record, indent=2) + "\n")
+    try:
+        with timed("rehearsal"):
+            gate.run(interpreters)
+        record["status"] = "passed"
+    except GATE_ERRORS:
+        record["status"] = "failed"
+        raise
+    finally:
+        record["failed"] = [name for name, _ in gate.outcomes.failed]
+        record["blocked"] = [name for name, _ in gate.outcomes.blocked]
+        record["elapsed_seconds"] = round(time.monotonic() - elapsed_start, 3)
+        temporary = manifest.with_suffix(".tmp")
+        temporary.write_text(json.dumps(record, indent=2) + "\n")
+        temporary.replace(manifest)
 
 
 def main(argv=None):
@@ -3222,10 +3423,18 @@ def main(argv=None):
     installed_selectors = {spec.name: spec for _, specs in JOURNEYS for spec in specs}
     native_selectors = {spec.name: spec for spec in REHEARSAL_NATIVE} | {
         spec.name: spec for phase in POSTGRES_PHASES for spec in dict(NATIVE)[phase]
-    } | dict.fromkeys(POSTGRES_PHASES) | {WORKSPACE.name: WORKSPACE, SOURCE_REHEARSAL: None}
+    } | {WORKSPACE.name: WORKSPACE}
     selectors = installed_selectors | native_selectors
-    parser.add_argument("--rehearse", choices=selectors, metavar="SELECTOR",
-                        help="run one selector from --list; yields focused evidence only")
+    parser.add_argument(
+        "--rehearse", metavar="SELECTOR",
+        help="run gate lanes alone, as the gate runs them: 'all', or a comma-separated list of "
+             "lanes and lane groups from --rehearse-list (for example python3.14/local-hij or "
+             "native-postgres); or one older selector from --list; yields focused evidence only",
+    )
+    parser.add_argument(
+        "--rehearse-list", action="store_true",
+        help="print every gate lane selector of the selected --tier and --publication matrix",
+    )
     parser.add_argument(
         "--soak", metavar="JOURNEY[,JOURNEY...]",
         help="diagnostic only: run installed journeys repeatedly and concurrently under CPU "
@@ -3242,6 +3451,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.list:
         inventory(args.installed_supplements, args.tier)
+        return 0
+    lanes = gate_lanes(tiers_of(args), full_matrix(args))
+    if args.rehearse_list:
+        print(*lanes, sep="\n")
         return 0
     if not 1 <= args.tools_jobs <= MAX_TOOLS_JOBS:
         parser.error(f"--tools-jobs must be 1 to {MAX_TOOLS_JOBS}")
@@ -3266,7 +3479,20 @@ def main(argv=None):
         if args.soak_runs < 1 or args.soak_load < 0 or not 1 <= args.soak_jobs <= MAX_INSTALLED_JOBS:
             parser.error(f"--soak-runs must be positive, --soak-load non-negative "
                          f"and --soak-jobs 1 to {MAX_INSTALLED_JOBS}")
+    elif args.rehearse and (rehearsed := resolve_rehearsal(args.rehearse, lanes)) is not None:
+        if args.release or args.installed_supplements:
+            parser.error("a lane rehearsal cannot be combined with --release or --installed-supplements")
+        installed = any(lane.startswith("python") for lane in rehearsed)
+        if installed != bool(args.wheel) or installed != bool(args.wheel_sha256):
+            parser.error("installed lanes need --wheel and its --wheel-sha256; other lanes take none")
+        if installed and not re.fullmatch(r"[0-9a-f]{64}", args.wheel_sha256):
+            parser.error("--wheel-sha256 must be the full SHA-256")
+        if any("/local-hij/" in lane for lane in rehearsed) and not args.local_hij_browser:
+            parser.error("local H/I/J lanes need --local-hij-browser")
     elif args.rehearse:
+        if args.rehearse not in selectors:
+            parser.error(f"unknown --rehearse selector {args.rehearse!r}; see --rehearse-list and --list")
+        rehearsed = None
         if (args.release or args.local_hij_browser or args.installed_supplements or args.tier
                 or args.publication):
             parser.error("a rehearsal cannot be combined with qualification options")
@@ -3277,7 +3503,13 @@ def main(argv=None):
             parser.error("native rehearsal builds the exact checkout and takes no wheel")
     elif args.wheel or args.wheel_sha256:
         parser.error("--wheel and --wheel-sha256 are only for an installed rehearsal or soak")
-    builds_native = not soaked and args.rehearse not in installed_selectors
+    if args.rehearse and rehearsed is not None:
+        # Only the installed journeys build nothing on this host.
+        journeys = {f"python{minor}/{spec.name}" for minor in qualify_interpreters.SUPPORTED
+                    for _, specs in JOURNEYS for spec in specs}
+        builds_native = not set(rehearsed) <= journeys
+    else:
+        builds_native = not soaked and args.rehearse not in installed_selectors
     if not args.commit or not args.out_dir or (builds_native and not args.cargo_target_dir):
         parser.error(
             "commit, --out-dir and --cargo-target-dir are required (unless --list)"
@@ -3340,6 +3572,9 @@ def main(argv=None):
             )
         if soaked:
             return soak(args, env, [installed_selectors[name] for name in soaked])
+        if args.rehearse and rehearsed is not None:
+            rehearse_lanes(args, env, rehearsed)
+            return 0
         if args.rehearse:
             rehearse(args, env, selectors[args.rehearse])
             return 0
