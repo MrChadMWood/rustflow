@@ -24,7 +24,8 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
 | `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
 | `src/assets.rs` | Recorded assets (G-04): a task's asset declaration (`TaskAssets`: asset to slot, declared checks), its validation, and the `materialization` and `check_result` rows an accepted success writes in its own transaction |
-| `src/order.rs` | Claim guard 9: the stored gate (`GateSpec`), plan validation of `requires`, the subjects' standings from one claim's context, evaluation, settlements and the `order_decision` row |
+| `src/order.rs` | Claim guard 9: the stored gate (`GateSpec`), plan validation of `requires`, the subjects' standings from one claim's context, evaluation, settlements and the `order_decision` row; `decide_mark`, the pure decision of an operator mark |
+| `src/streams.rs` | The ordered streams' operator commands: `list_streams`, `show_stream` (units, live occupants with the order leaf a claim would evaluate, marks), `mark_stream` (`start`, `pass`) and `schedule_tick_context`, the run context of a manual run at one tick |
 | `src/evidence.rs` | The evidence kernel (R32-M4-04 OR-02), pure: facts (`succeeded`, `materialized`, `checked`, reserved `covered`, `changed`, `consumed`, marks `seeded`, `passed`), requirements over them, the expression grammar, Kleene truth and the explained `evaluate` over one cut's subjects; triggers and claim guard 9's gates (`src/order.rs`) share it |
 | `src/destination.rs` | A lineage or history destination's applied location (`Location`): an absolute directory, or an S3 bucket, prefix, endpoint, region and credentials reference (`S3Location`) |
 | `src/history.rs` | `history.export`: the applied history destination (`HistoryExport`) a claim carries, the destination refusal, and where a removed run's archived manifest is (`Engine::history_archive`) |
@@ -35,7 +36,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings; `project/automation.rs` the automation actions and the timezone pin, `project/partitions.rs` the `partition_domain` actions (PT-05) |
 | `src/partition_domains.rs` | Partition domains as deployment state (PT-05): the definition document and its parse into `flow_core::slices::Domain`, `Engine::change_membership` with the shared in-transaction `membership_mutations`, and the domain reads (`list_partition_domains`, `show_partition_domain`) |
 | `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases and `conformance/faults.rs` the fault corpus |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/streams.rs` the stream operator cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -146,6 +147,21 @@ replaces the facts only for a newer `(accepted_at_ms, commit)` (every member of 
 receives the one success's facts, with `grouped` set), keeps marks, and wakes up to
 `order::WAKE_LIMIT` ready occupants of later positions; the wake is a hint and the park
 recheck the guarantee.
+
+Operator marks (`src/streams.rs`, `Engine::mark_stream`; `order::decide_mark` decides) are
+`order_mark` rows with an audit digest over the namespace, stream, position, action, value,
+actor and explanation. `start` sets `order_stream.start` (creating the stream); the start in
+effect replays and a superseded one is `ORDER_MARK_SUPERSEDED`. `pass` adds the fact `passed`
+to one unit (creating a unit nobody requested, keeping its evidence), once per unit
+(`ORDER_UNIT_PASSED`; the identical pass replays); a stream with no row is
+`ORDER_STREAM_UNKNOWN`. The mark facts `passed` and `seeded` satisfy every requirement, and
+acceptance keeps them. A pass locks its unit first (lock 9). Either wakes the waiting
+occupants after the position. A mark touches no hold, scope reservation or once admission,
+so guards 10 and 12 still decide a successor; an `evaluator:` actor is refused
+(`RESOLUTION_ACTOR_RESERVED`). `schedule_tick_context` gives a manual run the context a
+schedule's run of one tick carries (`scheduled_at`, `interval`, `key`, `civil`) with
+`schedule` and `params`, and no `automation`, so `StartedBy` attributes it to no
+automation; `SCHEDULE_NOT_FOUND`, `SCHEDULE_FLOW_MISMATCH` and `SCHEDULE_NOT_A_TICK` refuse.
 
 Guard 7 reads `ClaimContext.run_limit`, which the engine fills (`runs.rs`) for a run whose
 `run.flow` names a flow with an applied `max-active-runs`: `Tx::load_run_admission` counts

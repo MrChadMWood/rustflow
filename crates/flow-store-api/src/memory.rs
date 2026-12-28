@@ -2194,6 +2194,66 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn load_order_latest(
+        &mut self,
+        stream: &str,
+    ) -> StoreResult<Option<crate::orders::OrderUnitRow>> {
+        Ok(self
+            .state
+            .partitions_orders
+            .units
+            .range((stream.to_owned(), String::new())..)
+            .take_while(|((owner, _), _)| owner == stream)
+            .filter(|(_, row)| !row.facts.is_empty())
+            .last()
+            .map(|(_, row)| row.clone()))
+    }
+
+    fn load_order_occupants(
+        &mut self,
+        stream: &str,
+        after: Option<(&str, &str, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::orders::OrderOccupant>> {
+        let after = after.unwrap_or(("", "", ""));
+        let mut out: Vec<crate::orders::OrderOccupant> = self
+            .state
+            .partitions_orders
+            .order_members
+            .values()
+            .filter(|member| {
+                member.stream == stream
+                    && (
+                        member.position.as_str(),
+                        member.run.as_str(),
+                        member.task.as_str(),
+                    ) > after
+            })
+            .filter_map(|member| {
+                let row = self
+                    .state
+                    .invocations
+                    .get(&(member.run.clone(), member.task.clone()))?;
+                (!row.state.is_terminal()).then(|| crate::orders::OrderOccupant {
+                    member: member.clone(),
+                    state: row.state,
+                    epoch: row.epoch,
+                    not_before_ms: row.not_before_ms,
+                    gate: row.gate.clone(),
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            (&a.member.position, &a.member.run, &a.member.task).cmp(&(
+                &b.member.position,
+                &b.member.run,
+                &b.member.task,
+            ))
+        });
+        out.truncate(limit as usize);
+        Ok(out)
+    }
+
     fn lock_order_unit(
         &mut self,
         stream: &str,

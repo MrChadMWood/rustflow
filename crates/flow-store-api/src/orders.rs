@@ -331,6 +331,81 @@ pub fn units(
     rows(session, &query, &params, unit_row)
 }
 
+/// `Tx::load_order_latest`.
+pub fn latest(session: &mut dyn Session, stream: &str) -> StoreResult<Option<OrderUnitRow>> {
+    let query = select(
+        &session.dialect(),
+        "order_unit",
+        "WHERE \"stream\" = ?1 AND \"facts\" <> '[]' ORDER BY \"position\" DESC LIMIT 1",
+    );
+    Ok(rows(session, &query, &[Param::Text(stream)], unit_row)?.pop())
+}
+
+/// `Tx::load_order_occupants`.
+pub fn occupants(
+    session: &mut dyn Session,
+    stream: &str,
+    after: Option<(&str, &str, &str)>,
+    limit: u32,
+) -> StoreResult<Vec<OrderOccupant>> {
+    let terminal = InvocationState::ALL
+        .iter()
+        .filter(|state| state.is_terminal())
+        .map(|state| format!("'{}'", state.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = render(
+        &session.dialect(),
+        &format!(
+            "SELECT o.\"run\", o.\"task\", o.\"stream\", o.\"position\", i.\"state\",
+                i.\"epoch\", i.\"not_before_ms\", i.\"gate\"
+             FROM @order_member o JOIN @invocation i
+               ON i.\"run\" = o.\"run\" AND i.\"task\" = o.\"task\"
+             WHERE o.\"stream\" = ?1 AND i.\"state\" NOT IN ({terminal})
+               AND (o.\"position\" > ?2 OR (o.\"position\" = ?2
+                    AND (o.\"run\" > ?3 OR (o.\"run\" = ?3 AND o.\"task\" > ?4))))
+             ORDER BY o.\"position\", o.\"run\", o.\"task\" LIMIT ?5"
+        ),
+    );
+    let query = Statement {
+        sql,
+        columns: vec![
+            Type::Text,
+            Type::Text,
+            Type::Text,
+            Type::Text,
+            Type::Text,
+            Type::Int,
+            Type::Int,
+            Type::Text,
+        ],
+    };
+    let (position, run, task) = after.unwrap_or(("", "", ""));
+    // With no `after`, every position (all non-empty) is after `""`.
+    let params = [
+        Param::Text(stream),
+        Param::Text(position),
+        Param::Text(run),
+        Param::Text(task),
+        Param::Int(i64::from(limit)),
+    ];
+    rows(session, &query, &params, |row| {
+        let mut c = Cells::new(row);
+        Ok(OrderOccupant {
+            member: OrderMemberRow {
+                run: c.text()?,
+                task: c.text()?,
+                stream: c.text()?,
+                position: c.text()?,
+            },
+            state: c.word(InvocationState::parse)?,
+            epoch: c.int()?,
+            not_before_ms: c.int()?,
+            gate: c.text()?,
+        })
+    })
+}
+
 /// `Tx::lock_order_unit`.
 pub fn unit_locked(
     session: &mut dyn Session,

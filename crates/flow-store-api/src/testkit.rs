@@ -677,6 +677,22 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_order_units(stream, after, limit)
     }
 
+    fn load_order_latest(
+        &mut self,
+        stream: &str,
+    ) -> StoreResult<Option<crate::orders::OrderUnitRow>> {
+        self.inner.load_order_latest(stream)
+    }
+
+    fn load_order_occupants(
+        &mut self,
+        stream: &str,
+        after: Option<(&str, &str, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::orders::OrderOccupant>> {
+        self.inner.load_order_occupants(stream, after, limit)
+    }
+
     fn lock_order_unit(
         &mut self,
         stream: &str,

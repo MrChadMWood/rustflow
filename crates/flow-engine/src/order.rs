@@ -62,8 +62,8 @@ use flow_core::tick;
 use flow_model::native_task::OutcomeStatus;
 use flow_store_api::orders::{
     AssetLeaf, AssetStanding, GateQuery, MAX_GATE_DECISION, OrderDecisionKind, OrderDecisionRow,
-    OrderFact, OrderMemberRow, OrderMutation, OrderStreamRow, OrderUnitRow, StreamLeaf,
-    StreamStanding, UnitLookup,
+    OrderFact, OrderMarkAction, OrderMarkRow, OrderMemberRow, OrderMutation, OrderStreamRow,
+    OrderUnitRow, StreamLeaf, StreamStanding, UnitLookup,
 };
 use flow_store_api::{
     CheckResultRow, ClaimContext, InvocationRow, InvocationState, MaterializationRow, Mutation,
@@ -196,7 +196,7 @@ pub struct OrderSpec {
     pub start: Option<String>,
 }
 
-fn valid_name(text: &str) -> bool {
+pub(crate) fn valid_name(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
@@ -205,7 +205,7 @@ fn valid_name(text: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || "_.:/=-".contains(c))
 }
 
-fn valid_position(text: &str) -> bool {
+pub(crate) fn valid_position(text: &str) -> bool {
     !text.is_empty() && text.len() <= MAX_NAME && !text.chars().any(char::is_control)
 }
 
@@ -584,7 +584,8 @@ pub fn resolve(
             task,
             format!(
                 "{task} is ordered by {what}, and this run has none: submit it from a \
-                 schedule, or from a backfill over the schedule's ticks"
+                 schedule or a backfill over the schedule's ticks, or run it at one tick \
+                 with `rflow run --target T FLOW --schedule NAME --tick INSTANT`"
             ),
         )
     };
@@ -1297,6 +1298,217 @@ pub fn decision(
         cut_ms: ctx.now_ms,
         decided_at_ms: ctx.now_ms,
     }))
+}
+
+/// An operator mark on a stream ([`decide_mark`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkAction {
+    /// Set the stream's start boundary: the explicit seed, or the skip-over
+    /// of a gap.
+    Start { at: String },
+    /// Mark one unit `passed`.
+    Pass { position: String },
+}
+
+/// One operator mark, with its audit text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkRequest {
+    pub stream: String,
+    pub action: MarkAction,
+    pub actor: String,
+    pub explanation: String,
+}
+
+impl MarkRequest {
+    fn parts(&self) -> (OrderMarkAction, &str, Option<&str>) {
+        match &self.action {
+            MarkAction::Start { at } => (OrderMarkAction::Start, "", Some(at)),
+            MarkAction::Pass { position } => (OrderMarkAction::Pass, position, None),
+        }
+    }
+}
+
+/// A pass of a unit that another pass already marked.
+pub const ORDER_UNIT_PASSED: &str = "ORDER_UNIT_PASSED";
+/// A start mark repeated after a later start superseded it.
+pub const ORDER_MARK_SUPERSEDED: &str = "ORDER_MARK_SUPERSEDED";
+/// A pass on a stream that has no row: nothing occupies or starts it.
+pub const ORDER_STREAM_UNKNOWN: &str = "ORDER_STREAM_UNKNOWN";
+
+/// The audit record's digest: an identical request replays.
+pub fn mark_digest(namespace: &str, request: &MarkRequest) -> String {
+    let (action, position, value) = request.parts();
+    flow_model::identity::blob_digest(
+        format!(
+            "rustflow/order-mark/v1\0{namespace}\0{}\0{position}\0{}\0{}\0{}\0{}",
+            request.stream,
+            action.as_str(),
+            value.unwrap_or_default(),
+            request.actor,
+            request.explanation,
+        )
+        .as_bytes(),
+    )
+}
+
+/// What [`decide_mark`] decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkDecision {
+    /// The identical mark is the one in effect: nothing to write.
+    Replay(OrderMarkRow),
+    /// Write the mark row and what it changes.
+    Record(OrderMarkRow, Vec<Mutation>),
+}
+
+/// Decide one operator mark from the stream row, the unit a pass names
+/// (locked by the caller, lock 9) and the stream's recorded marks.
+///
+/// - `start` sets the boundary, creating the stream row when there is
+///   none (inserted bare, then updated, so a concurrent apply that inserts
+///   the same stream cannot swallow the start). Repeating the start in
+///   effect replays; repeating one a later start superseded is refused.
+/// - `pass` adds the `passed` fact to the unit, creating its row when
+///   nobody requested it, and keeps whatever evidence it holds. One pass
+///   per unit: the identical one replays, another is refused.
+///
+/// Neither touches an invocation, a hold, a reservation or a once
+/// admission: guards 10 and 12 still decide what is then admitted. Both
+/// wake the ready occupants of later positions.
+pub fn decide_mark(
+    namespace: &str,
+    stream: Option<&OrderStreamRow>,
+    unit: Option<&OrderUnitRow>,
+    marks: &[OrderMarkRow],
+    request: &MarkRequest,
+    now_ms: i64,
+) -> Result<MarkDecision, crate::Error> {
+    let digest = mark_digest(namespace, request);
+    let (action, position, value) = request.parts();
+    let refused = |code, message: String| crate::project::refusal(code, message);
+    let mark = OrderMarkRow {
+        stream: request.stream.clone(),
+        position: position.to_owned(),
+        action,
+        value: value.map(str::to_owned),
+        actor: request.actor.clone(),
+        explanation: request.explanation.clone(),
+        record_digest: digest.clone(),
+        at_ms: now_ms,
+    };
+    let mut mutations = Vec::new();
+    match &request.action {
+        MarkAction::Start { at } => {
+            let starts: Vec<&OrderMarkRow> = marks
+                .iter()
+                .filter(|mark| mark.action == OrderMarkAction::Start)
+                .collect();
+            if let Some(last) = starts.last()
+                && last.record_digest == digest
+                && stream.is_some_and(|row| row.start.as_deref() == Some(at.as_str()))
+            {
+                return Ok(MarkDecision::Replay((*last).clone()));
+            }
+            if starts.iter().any(|mark| mark.record_digest == digest) {
+                return Err(refused(
+                    ORDER_MARK_SUPERSEDED,
+                    format!(
+                        "this start of stream {} was recorded before and a later start \
+                         replaced it; record it again with another --reason",
+                        request.stream
+                    ),
+                ));
+            }
+            let (revision, created_at_ms) = match stream {
+                Some(row) => (row.revision, row.created_at_ms),
+                None => {
+                    mutations.push(new_stream(request.stream.clone(), None, now_ms));
+                    (1, now_ms)
+                }
+            };
+            mutations.push(Mutation::Orders(OrderMutation::PutOrderStream {
+                expect_revision: Some(revision),
+                row: OrderStreamRow {
+                    stream: request.stream.clone(),
+                    start: Some(at.clone()),
+                    revision: revision + 1,
+                    created_at_ms,
+                    changed_at_ms: now_ms,
+                },
+            }));
+        }
+        MarkAction::Pass { position } => {
+            if stream.is_none() {
+                return Err(refused(
+                    ORDER_STREAM_UNKNOWN,
+                    format!(
+                        "no stream {} in this deployment: a project apply, a run of an \
+                         ordered task or `rflow streams start` creates it",
+                        request.stream
+                    ),
+                ));
+            }
+            if let Some(passed) = marks
+                .iter()
+                .find(|mark| mark.action == OrderMarkAction::Pass && mark.position == *position)
+            {
+                return if passed.record_digest == digest {
+                    Ok(MarkDecision::Replay(passed.clone()))
+                } else {
+                    Err(refused(
+                        ORDER_UNIT_PASSED,
+                        format!(
+                            "unit {position} of stream {} was already passed by {} ({})",
+                            request.stream, passed.actor, passed.explanation
+                        ),
+                    ))
+                };
+            }
+            let unit = match unit {
+                Some(unit) => unit.clone(),
+                None => {
+                    let bare = OrderUnitRow {
+                        stream: request.stream.clone(),
+                        position: position.clone(),
+                        label: position.clone(),
+                        revision: 1,
+                        facts: Vec::new(),
+                        grouped: false,
+                        commit: None,
+                        run: None,
+                        task: None,
+                        accepted_at_ms: None,
+                        changed_at_ms: now_ms,
+                    };
+                    mutations.push(Mutation::Orders(OrderMutation::PutOrderUnit {
+                        expect_revision: None,
+                        row: bare.clone(),
+                    }));
+                    bare
+                }
+            };
+            let mut facts: BTreeSet<OrderFact> = unit.facts.iter().copied().collect();
+            facts.insert(OrderFact::Passed);
+            mutations.push(Mutation::Orders(OrderMutation::PutOrderUnit {
+                expect_revision: Some(unit.revision),
+                row: OrderUnitRow {
+                    revision: unit.revision + 1,
+                    facts: facts.into_iter().collect(),
+                    changed_at_ms: now_ms,
+                    ..unit
+                },
+            }));
+        }
+    }
+    mutations.push(Mutation::Orders(OrderMutation::InsertOrderMark(
+        mark.clone(),
+    )));
+    mutations.push(Mutation::Orders(OrderMutation::WakeGated {
+        stream: request.stream.clone(),
+        after: position.to_owned(),
+        limit: WAKE_LIMIT,
+        now_ms,
+    }));
+    Ok(MarkDecision::Record(mark, mutations))
 }
 
 #[cfg(test)]

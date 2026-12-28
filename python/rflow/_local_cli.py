@@ -60,6 +60,8 @@ DELEGATED = (
      "list, show, pause, resume, reset or dry-run the sensors a project applied"),
     (("partitions",), "_local_deployment",
      "list or show partition domains, or add and retire dynamic keys"),
+    (("streams",), "_local_deployment",
+     "list or show ordered streams, or start a stream and pass a unit"),
     (("recovery",), "native",
      "inspect and resolve protected recovery holds, or dry-run a recovery evaluator"),
 )

@@ -80,16 +80,16 @@ pub(super) fn limits() -> Limits {
     }
 }
 
-fn key(day: u32) -> String {
+pub(super) fn key(day: u32) -> String {
     format!("202601{day:02}T000000Z")
 }
 
-fn at(day: u32) -> String {
+pub(super) fn at(day: u32) -> String {
     format!("2026-01-{day:02}T00:00:00Z")
 }
 
 /// The tick before day `day`'s: day 1's is the last of December.
-fn before(day: u32) -> String {
+pub(super) fn before(day: u32) -> String {
     if day == 1 {
         "2025-12-31T00:00:00Z".into()
     } else {
@@ -99,7 +99,7 @@ fn before(day: u32) -> String {
 
 /// A daily schedule's run for `day`: its interval starts at the previous
 /// day's tick.
-fn day(run: &str, day: u32) -> RunRequest {
+pub(super) fn day(run: &str, day: u32) -> RunRequest {
     let context = json!({
         "automation": "daily",
         "kind": "schedule",
@@ -111,7 +111,7 @@ fn day(run: &str, day: u32) -> RunRequest {
 }
 
 /// An interval order on `stream` starting at day 1.
-fn order(stream: &str, requires: &str, otherwise: &str) -> Json {
+pub(super) fn order(stream: &str, requires: &str, otherwise: &str) -> Json {
     json!({"by": "interval", "after": "previous", "requires": requires,
         "otherwise": otherwise, "unit": "strict", "stream": stream, "start": key(1)})
 }
@@ -142,7 +142,7 @@ pub(super) fn tree(row: &OrderDecisionRow) -> Json {
     serde_json::from_str(&row.gates).unwrap()
 }
 
-fn stream<B: Backend>(
+pub(super) fn stream<B: Backend>(
     h: &mut Harness<B>,
     name: &str,
 ) -> Option<flow_store_api::orders::OrderStreamRow> {
