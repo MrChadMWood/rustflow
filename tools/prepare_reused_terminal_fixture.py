@@ -69,7 +69,7 @@ def main():
         str(case.flow), "init", "--workspace", str(case.workspace),
         "--profile", str(case.profile), "--candidate-profile", "--intent",
         "command:r128:" + "a" * 32, "--json",
-    ], capture_output=True, text=True, timeout=20)
+    ], capture_output=True, text=True)
     case.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
     case.program()
     replies = []

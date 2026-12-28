@@ -164,8 +164,6 @@ def parse_args(argv):
                       help="one process-loss fault case; requires depth 2, width 1, fan-in 1, "
                            "one worker and zero warm runs")
     parser.add_argument("--warm-runs", type=bounded(0, 8), default=1)
-    parser.add_argument("--timeout-seconds", type=bounded(1, 300), default=60,
-                        help="wall timeout per command, including fresh process startup")
     args = parser.parse_args(argv)
     if args.exact_resume and args.workers != 1:
         parser.error("--exact-resume requires --workers 1")
@@ -250,13 +248,14 @@ def make_dag(graph, *, trace=False):
     return ("\n".join(source) + "\n").encode(), expected
 
 
-def command(python, args, cwd, env, timeout, label, *, code=0):
+def command(python, args, cwd, env, label, *, code=0):
+    """Run one measured command to its exit; no command has a time budget."""
     start = perf_counter_ns()
     with subprocess.Popen([python, *args], cwd=cwd, env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, start_new_session=True) as proc:
         try:
-            out, _ = proc.communicate(timeout=timeout)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            out, _ = proc.communicate()
+        except KeyboardInterrupt:
             # Stop the SDK and its native engine, and never retry a command.
             # The engine starts workers in separate groups. Generated bodies
             # have bounded work, no child launches and only private diagnostic writes.
@@ -565,7 +564,7 @@ def process_loss_case(case, python, env, args, source, graph, expected):
 
     def sdk(operation, *extra):
         out, _ = command(python, ("-I", "-B", "-c", CALL, operation, db, *extra), case, env,
-                         args.timeout_seconds, operation)
+                         operation)
         return json.loads(out)
 
     run_args = (dag, cas, str(args.workers))
@@ -597,7 +596,7 @@ def sample(case, setup_start, index, python, env, args, source, graph, expected)
 
     def run(operation):
         return command(python, (*sdk, operation, db, dag, cas, str(args.workers)), case, env,
-                       args.timeout_seconds, operation)
+                       operation)
 
     if args.exact_resume:
         initial, initial_ns = run("stop_after_one")
@@ -619,8 +618,8 @@ def sample(case, setup_start, index, python, env, args, source, graph, expected)
         work = {"work_ns": work_ns}
 
     inspect_args = (*sdk, "inspect", db)
-    first, first_ns = command(python, inspect_args, case, env, args.timeout_seconds, "first inspect")
-    repeat, repeat_ns = command(python, inspect_args, case, env, args.timeout_seconds, "repeat inspect")
+    first, first_ns = command(python, inspect_args, case, env, "first inspect")
+    repeat, repeat_ns = command(python, inspect_args, case, env, "repeat inspect")
     start = perf_counter_ns()
     report = json.loads(out)
     require(json.loads(first) == report == json.loads(repeat), "reopened report changed")
@@ -657,7 +656,7 @@ def collect(args):
         env = {"PATH": os.pathsep.join((str(python.parent), os.defpath)), "HOME": tmp,
                "TMPDIR": tmp, "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
         probe, probe_ns = command(python, ("-I", "-B", "-c", PROBE), root, env,
-                                  args.timeout_seconds, "installed runtime identity probe")
+                                  "installed runtime identity probe")
         runtime = json.loads(probe)
         identity = verify_install(wheel, venv, runtime)
         runtime.pop("site")
@@ -682,14 +681,14 @@ def collect(args):
                 fault = process_loss_case(Path(case), python, env, args, source, graph, expected)
             return {**identity_fields(), "purpose": "fault_evidence_not_performance", "fault": fault}
         import_args = ("-I", "-B", "-c", "from rflow.local import task")
-        _, first_import_ns = command(python, import_args, root, env, args.timeout_seconds, "first import")
+        _, first_import_ns = command(python, import_args, root, env, "first import")
         samples = []
         for index in range(args.warm_runs + 1):
             setup_start = perf_counter_ns()
             with tempfile.TemporaryDirectory(prefix=f"sample-{index}-", dir=root) as case:
                 samples.append(sample(Path(case), setup_start, index, python, env, args,
                                       source, graph, expected))
-        _, warm_import_ns = command(python, import_args, root, env, args.timeout_seconds, "warm import")
+        _, warm_import_ns = command(python, import_args, root, env, "warm import")
         return {
             **identity_fields(), "purpose": "observations_only_no_comparison",
             "expected_outcomes_sha256": sha(canonical(expected)),

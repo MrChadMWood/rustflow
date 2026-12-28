@@ -94,8 +94,8 @@ class RecoveryReserveExecution(unittest.TestCase):
                 fixture.check_denied(Mock(exchange=Mock(side_effect=fixture.SessionExit(status, stderr))), step)
         with self.assertRaisesRegex(ValueError, "was not denied"):
             fixture.check_denied(Mock(exchange=Mock(return_value=("00000", "1"))), step)
-        with self.assertRaises(TimeoutError):
-            fixture.check_denied(Mock(exchange=Mock(side_effect=TimeoutError)), step)
+        with self.assertRaises(OSError):
+            fixture.check_denied(Mock(exchange=Mock(side_effect=OSError)), step)
 
     def test_step_failure_keeps_primary_and_retires_every_started_client(self):
         clients = [Mock(), Mock()]
@@ -132,14 +132,14 @@ class RecoveryReserveExecution(unittest.TestCase):
                 root = Path(directory)
                 if capture:
                     (root / "container-id").write_text(capture + "\n")
-                original = subprocess.TimeoutExpired("start disposable container", 30)
+                original = subprocess.CalledProcessError(125, "start disposable container")
                 with patch.dict(os.environ, {}, clear=True), \
                         patch.object(fixture.shutil, "which", return_value="/usr/bin/docker"), \
                         patch.object(fixture.tempfile, "mkdtemp", return_value=directory), \
                         patch.object(fixture.subprocess, "run", side_effect=[
                             Mock(stdout="sha256:" + "b" * 64), original, Mock(),
                         ]) as run, patch("builtins.print"):
-                    with self.assertRaises(subprocess.TimeoutExpired) as failure:
+                    with self.assertRaises(subprocess.CalledProcessError) as failure:
                         fixture.run_live(fixture.build_plan(2))
                 self.assertIs(failure.exception, original)
                 launch = run.call_args_list[1].args[0]

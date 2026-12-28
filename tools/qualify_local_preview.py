@@ -1252,9 +1252,9 @@ class Gate:
         reduced=True,
         capture=False,
         check=True,
-        timeout=None,
         cwd=None,
     ):
+        # Every gate command runs to its exit: no gate command has a budget.
         # A local H/I/J chain passes a callable: the log of the chain it runs in.
         log = log() if callable(log) else log
         with log.open("a") as output:
@@ -1267,7 +1267,6 @@ class Gate:
                 stderr=output,
                 text=True,
                 check=check,
-                timeout=timeout,
             )
 
     def check(self, phase, spec, env=None):
@@ -1441,7 +1440,6 @@ class Gate:
                     *args,
                 ),
                 log,
-                timeout=45,
             )
             yield cidfile.read_text().strip()
         finally:
@@ -1449,28 +1447,28 @@ class Gate:
                 self.command(
                     (*self.docker, "rm", "-fv", cidfile.read_text().strip()),
                     log,
-                    timeout=30,
                 )
 
     @contextmanager
     def completion_postgres(self, root, *, databases=(), label="postgres-completion"):
         log = self.out / "native-postgres-completion-fixture.log"
 
+        # Fixture commands run to exit: none of them has a time budget.
         def docker(*args, **options):
-            return self.command((*self.docker, *args), log, timeout=10, **options)
+            return self.command((*self.docker, *args), log, **options)
 
         with self.container(
             root, label, log,
             "-e", "POSTGRES_PASSWORD=fixture-only", "-p", "127.0.0.1::5432",
             self.args.pg_image, "-c", "fsync=on", "-c", "synchronous_commit=on",
         ) as cid:
-            for _ in range(60):
-                if docker("exec", cid, "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-q", check=False).returncode == 0:
-                    break
-                time.sleep(0.5)
-            else:
+            # Wait for the TCP server, not for a number of tries: a stopped
+            # container ends the exec with an error.
+            if docker("exec", cid, "sh", "-ec",
+                      "until pg_isready -h 127.0.0.1 -U postgres -q; do sleep .2; done",
+                      check=False).returncode:
                 docker("logs", cid, check=False)
-                raise ValueError(f"Completion PostgreSQL fixture not ready; see {log}")
+                raise ValueError(f"Completion PostgreSQL fixture stopped before it was ready; see {log}")
             address = docker("port", cid, "5432/tcp", capture=True).stdout.strip()
             require(re.fullmatch(r"127\.0\.0\.1:[0-9]+", address), "completion fixture address is not loopback-only")
             version = docker(
@@ -1493,7 +1491,7 @@ class Gate:
             MINIO_IMAGE, "server", "/data",
         ) as minio:
             address = self.command(
-                (*self.docker, "port", minio, "9000/tcp"), log, timeout=45, capture=True,
+                (*self.docker, "port", minio, "9000/tcp"), log, capture=True,
             ).stdout.strip()
             require(
                 re.fullmatch(r"127\.0\.0\.1:[0-9]+", address),
@@ -1501,11 +1499,16 @@ class Gate:
             )
             endpoint = f"http://{address}"
             curl = ("curl", "-fsS", "--noproxy", "*", f"{endpoint}/minio/health/ready")
-            for _ in range(60):
-                if self.command((*curl, "--max-time", "1"), log, check=False).returncode == 0:
-                    break
-                time.sleep(0.5)
-            self.command((*curl, "--max-time", "2"), log)
+            # Wait for readiness while the container lives; each probe runs
+            # to its exit and nothing bounds the number of probes.
+            while self.command(curl, log, check=False).returncode:
+                running = self.command(
+                    (*self.docker, "inspect", "--format", "{{.State.Running}}", minio),
+                    log, capture=True,
+                ).stdout.strip()
+                if running != "true":
+                    raise ValueError(f"MinIO fixture stopped before it was ready; see {log}")
+                time.sleep(0.2)
             yield endpoint
 
     def installed_check(self, interpreter, lane, wheel, wheel_digest, spec):

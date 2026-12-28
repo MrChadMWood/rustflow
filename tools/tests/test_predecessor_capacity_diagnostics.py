@@ -178,7 +178,7 @@ class CapacityDiagnostics(unittest.TestCase):
                 diagnostic.run_case(None, "probe", lambda _: case, "runTest", None, 1)
         self.assertEqual(cleaned, [True])
 
-    def test_timeout_kills_native_child_before_return(self):
+    def test_interrupt_kills_native_child_before_return(self):
         with tempfile.TemporaryDirectory() as root:
             pid_file = Path(root) / "native-pid"
             code = (
@@ -193,14 +193,21 @@ class CapacityDiagnostics(unittest.TestCase):
                 str(Path(root) / "metrics.json"), sys.executable, "-c", code,
             ]
             communicate = subprocess.Popen.communicate
+            interrupted = []
 
-            def shortened(process, *args, **kwargs):
-                if kwargs.get("timeout") == 20:
-                    kwargs["timeout"] = 0.5
-                return communicate(process, *args, **kwargs)
+            def interrupt_once_started(process, *args, **kwargs):
+                # The call runs to exit; an interrupt is the one way it ends
+                # early. Deliver it once the native child is running.
+                if interrupted:
+                    return communicate(process, *args, **kwargs)
+                interrupted.append(True)
+                while not pid_file.is_file():
+                    self.assertIsNone(process.poll(), "observer exited before its child started")
+                    time.sleep(0.01)
+                raise KeyboardInterrupt
 
-            with patch.object(subprocess.Popen, "communicate", shortened):
-                with self.assertRaises(subprocess.TimeoutExpired):
+            with patch.object(subprocess.Popen, "communicate", interrupt_once_started):
+                with self.assertRaises(KeyboardInterrupt):
                     diagnostic.observed_call(case)
             pid = int(pid_file.read_text())
             status = Path(f"/proc/{pid}/stat")

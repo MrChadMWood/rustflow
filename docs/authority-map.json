@@ -1105,12 +1105,6 @@
       "role": "LICENSE_OR_THIRD_PARTY_REFERENCE",
       "original_sha256": "37a9d8ab2407abb43dca5f4fbde9973c127abe56c7001ed923e1a173113e6b5e",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "tools/tests/task-log-enospc.md",
-      "role": "RETAINED_SOURCE_OR_FIXTURE_REFERENCE",
-      "original_sha256": "045aceb6d59799fc8db2377a1d5379bbc530ba81a883af3d5dc8fa38d61d05c0",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     }
   ],
   "other_contract_inputs": [

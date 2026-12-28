@@ -110,7 +110,7 @@ def observed_call(case, *args, **kwargs):
         env=environment, start_new_session=True,
     ) as process:
         try:
-            stdout, stderr = process.communicate(timeout=20)
+            stdout, stderr = process.communicate()
         except BaseException:
             # The native child inherits this group. Kill before inspecting or
             # copying its workspace, then observe termination of the observer.

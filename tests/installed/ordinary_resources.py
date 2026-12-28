@@ -134,6 +134,11 @@ def journal():
 
 
 def rendezvous(root, name, peer):
+    # Rendezvous expiry, not a time budget: if the shared resource key
+    # serialized the two tasks, the peer cannot enter until this body ends,
+    # so waiting forever would hang the run. The expiry turns that
+    # serialization (the behaviour under test) into a task failure; a correct
+    # run meets its peer and never reads the clock against it.
     (root / (name + ".entered")).touch()
     deadline = monotonic() + 10
     while not (root / (peer + ".entered")).is_file():

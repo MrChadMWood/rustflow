@@ -42,8 +42,8 @@ are deterministic synthetic ASCII, not a compression or scientific data model.
 The driver bounds the graph to 64 tasks, inputs to four per task, payloads to
 4 MiB per object and at most 64 MiB of logical output payload per run (before
 framing/storage overhead), sleeps to 1 s per task, and repeats to eight after
-the first sample. `--timeout-seconds` caps each child command, not the whole
-batch. Defaults and argument ranges are under `--help`.
+the first sample. Each child command runs to its exit; none has a time budget.
+Defaults and argument ranges are under `--help`.
 
 ### Exact resume (opt in)
 
@@ -91,8 +91,7 @@ exactly one accepted root receipt and its verified object bytes, one unresolved
 middle attempt without any receipt, and no attempt or body entry for the final
 task. The initial inspect may show pending work while the claim lease is live.
 One fresh SDK `resume` uses the exact unchanged source, DB and CAS. Allow up to
-the normal lease expiry (35 seconds on the qualified cut; the default
-per-command timeout is 60 seconds). No driver waits or polls the store to
+the normal lease expiry (35 seconds on the qualified cut). No driver waits or polls the store to
 induce expiry. Resume must raise `LocalRunIncomplete` with the middle task
 held and final task blocked, and a fresh inspect must agree. At both cuts the
 producer receipt, codec/reference, verified bytes and single attempt are

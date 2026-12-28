@@ -85,6 +85,30 @@ class CombinedStoreFixture(unittest.TestCase):
                              [['docker', 'rm', '-fv', CONTAINER], ['docker', 'network', 'rm', network]])
             self.assertEqual((journey.root / 'minio-network-id').read_text().strip(), network)
 
+    def test_minio_readiness_waits_on_a_live_container_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            journey = Mock(docker=['docker'], root=Path(folder), env={})
+            journey.name = 'rf-combined-test'
+            network = 'a' * 64
+
+            def command(label, args, **kwargs):
+                if label == 'start private MinIO':
+                    (journey.root / 'minio-id').write_text(CONTAINER + '\n')
+                return {'create private MinIO network': network,
+                        'read published port': '127.0.0.1:43123',
+                        'check private MinIO': 'false\n'}.get(label, '')
+
+            journey.command.side_effect = command
+            with patch.object(fixture.subprocess, 'run', return_value=Mock(returncode=7)), \
+                    patch.object(fixture, 'sleep') as sleep:
+                with self.assertRaisesRegex(ValueError, 'stopped before it became ready'):
+                    with fixture.minio(journey, 'pinned-image', CURL):
+                        self.fail('test must not run before MinIO is ready')
+            sleep.assert_not_called()
+            self.assertNotIn('--max-time', str(journey.command.call_args_list))
+            self.assertEqual([call.args[1] for call in journey.command.call_args_list[-2:]],
+                             [['docker', 'rm', '-fv', CONTAINER], ['docker', 'network', 'rm', network]])
+
     def test_unknown_network_identity_never_triggers_removal_or_container_start(self):
         with tempfile.TemporaryDirectory() as folder:
             journey = Mock(docker=['docker'], root=Path(folder))
@@ -139,7 +163,7 @@ class CombinedStoreFixture(unittest.TestCase):
                         return '160004\n'
                     return ''
 
-                def bounded(args, repo, env, timeout, **kwargs):
+                def to_exit(args, repo, env, **kwargs):
                     if args[0] == 'cargo':
                         self.assertIn('--no-run', args)
                         events.append('prebuild')
@@ -158,7 +182,7 @@ class CombinedStoreFixture(unittest.TestCase):
                         patch.object(fixture.tempfile, 'mkdtemp', return_value=str(root)), \
                         patch.object(fixture, 'compiled_test', return_value=root / 'binary'), \
                         patch.object(fixture, 'verify_source'), patch.object(Path, 'is_socket', return_value=True), \
-                        patch.object(fixture, 'run_bounded', side_effect=bounded), patch('builtins.print'):
+                        patch.object(fixture, 'run_to_exit', side_effect=to_exit), patch('builtins.print'):
                     fixture.run(Path.cwd(), case, fixture.SOURCE)
                 self.assertEqual(events[:2], ['prebuild', 'start disposable PostgreSQL 16'])
                 self.assertEqual(events[-2:], ['test', 'remove disposable cluster'])
@@ -272,9 +296,9 @@ class CombinedStoreFixture(unittest.TestCase):
                 journey.name = 'rf-combined-test'
                 if captured is not None:
                     (journey.root / 'completion-pg-id').write_text(captured + '\n')
-                original = subprocess.TimeoutExpired('docker run', 20)
+                original = subprocess.CalledProcessError(125, 'docker run')
                 journey.command.side_effect = original
-                with self.assertRaises(subprocess.TimeoutExpired) as failure:
+                with self.assertRaises(subprocess.CalledProcessError) as failure:
                     with fixture.completion_postgres(journey, 'pinned-image'):
                         self.fail('test must not run without an owned container')
                 self.assertIs(failure.exception, original)
@@ -288,15 +312,15 @@ class CombinedStoreFixture(unittest.TestCase):
                 pass
         cleanup.assert_called_once_with()
 
-    def test_bounded_subprocess_kills_process_group_on_timeout_or_interrupt(self):
-        for original in (subprocess.TimeoutExpired('test-binary', 180), KeyboardInterrupt()):
-            with self.subTest(error=type(original).__name__), \
-                    patch.object(fixture.subprocess, 'Popen') as popen, patch.object(fixture.os, 'killpg') as kill:
-                child = popen.return_value.__enter__.return_value
-                child.pid = 1234
-                child.wait.side_effect = original
-                with self.assertRaises(type(original)) as failure:
-                    fixture.run_bounded(['test-binary'], Path.cwd(), {}, 180)
-                self.assertIs(failure.exception, original)
-                self.assertTrue(popen.call_args.kwargs['start_new_session'])
-                kill.assert_called_once_with(child.pid, fixture.signal.SIGKILL)
+    def test_command_runs_to_exit_and_interrupt_kills_its_process_group(self):
+        original = KeyboardInterrupt()
+        with patch.object(fixture.subprocess, 'Popen') as popen, patch.object(fixture.os, 'killpg') as kill:
+            child = popen.return_value.__enter__.return_value
+            child.pid = 1234
+            child.wait.side_effect = original
+            with self.assertRaises(KeyboardInterrupt) as failure:
+                fixture.run_to_exit(['test-binary'], Path.cwd(), {})
+            self.assertIs(failure.exception, original)
+            self.assertEqual(child.wait.call_args.kwargs, {})
+            self.assertTrue(popen.call_args.kwargs['start_new_session'])
+            kill.assert_called_once_with(child.pid, fixture.signal.SIGKILL)
