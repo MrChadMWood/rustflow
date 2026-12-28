@@ -47,9 +47,6 @@ const LIMITS: Limits = Limits {
 };
 const MAX_MEMBERS: usize = ROUTE_TASKS as usize - 1;
 
-#[path = "ordinary_window/sparse.rs"]
-mod sparse;
-
 struct Prepared {
     window_pin: String,
     exact_input_pin: Option<String>,
@@ -605,9 +602,7 @@ impl Profile {
                 .map(|s| s.asset.as_str())
                 .collect()
         };
-        // In a sparse run an unselected member must not execute as a
-        // disconnected ordinary task either. Reuse the closed-root check.
-        let closed = !assets.is_empty() || self.registered_region_mapping.is_some();
+        let closed = !assets.is_empty();
         if plan.artifacts
             || plan.has_objects()
             || plan.has_named()
@@ -673,26 +668,10 @@ impl Profile {
         {
             return Err(INVALID);
         }
-        let sparse = self.registered_region_mapping.is_some();
-        // Sparse input is weekly-only. `civil_window` enforces the distinct
-        // weekly v3 publication month; the selected input still takes the
-        // same bounded registry/rename path and v1 window pin as scalar runs.
-        if self
+        if !self
             .members
-            .iter()
-            .any(|row| row.region.is_some() != sparse)
-            || (sparse
-                && (!matches!(self.version, 1 | 3)
-                    || self.selected_publication.is_some()
-                    || self.week_start.is_none()))
-        {
-            return Err(BINDING);
-        }
-        if !sparse
-            && !self
-                .members
-                .windows(2)
-                .all(|w| w[0].utc_seconds < w[1].utc_seconds)
+            .windows(2)
+            .all(|w| w[0].utc_seconds < w[1].utc_seconds)
         {
             return Err(INVALID);
         }
@@ -702,24 +681,11 @@ impl Profile {
             Ok(())
         };
         let (civil, target_axis, pin_format) = self.civil_window()?;
-        let (source, target, ordered, membership_revision, projection) = if sparse {
-            let (source, projection) = sparse::read(self, &mut charge)?;
-            let target = projection.target.clone();
-            (
-                source,
-                target,
-                self.members.iter().collect(),
-                None,
-                Some(projection),
-            )
-        } else {
-            let (source, ordered, membership_revision) = self.scalar_source()?;
-            let target = space(
-                target_axis,
-                [json!({"tag": "int", "decimal": self.anchor_local_seconds.to_string()})],
-            )?;
-            (source, target, ordered, membership_revision, None)
-        };
+        let (source, ordered, membership_revision) = self.scalar_source()?;
+        let target = space(
+            target_axis,
+            [json!({"tag": "int", "decimal": self.anchor_local_seconds.to_string()})],
+        )?;
         let time_axis = json!({
             "space_revision_id": source.id(), "axis": "utc_seconds", "tzif_hex": self.tzif_hex,
             "start_utc": self.horizon_start_utc.to_string(), "end_utc": self.horizon_end_utc.to_string(),
@@ -729,16 +695,12 @@ impl Profile {
         let intervals =
             calendar.resolve_local_window_unique_boundaries(civil, LIMITS, &mut charge)?;
         let selected = window::select(&source, "utc_seconds", &intervals, LIMITS, &mut charge)?;
-        let relation = if let Some(projection) = &projection {
-            projection.compose(&source, &selected, &mut charge)?
-        } else {
-            let pairs: Vec<_> = selected
-                .member_indices()
-                .iter()
-                .map(|&index| (index, 0))
-                .collect();
-            MappingRelation::new(&source, &target, &pairs, LIMITS)?
-        };
+        let pairs: Vec<_> = selected
+            .member_indices()
+            .iter()
+            .map(|&index| (index, 0))
+            .collect();
+        let relation = MappingRelation::new(&source, &target, &pairs, LIMITS)?;
         let selected = inverse_with_meter(
             &relation,
             &PartitionSubset::new(&target, &[0], LIMITS)?,
@@ -747,9 +709,6 @@ impl Profile {
             LIMITS,
             &mut charge,
         )?;
-        if sparse && selected.member_indices().is_empty() {
-            return Err(BINDING);
-        }
         let relation_revision = relation_revision(&relation)?;
         let mut bindings = BTreeMap::new();
         let mut required = Vec::new();
@@ -771,12 +730,10 @@ impl Profile {
             {
                 return Err(BINDING);
             }
-            let mut evidence = json!({"source_member": index, "utc_seconds": member.utc_seconds,
-                "input": member.input, "producer": member.producer});
-            if let Some(region) = &member.region {
-                evidence["region"] = json!(region);
-            }
-            required.push(evidence);
+            required.push(
+                json!({"source_member": index, "utc_seconds": member.utc_seconds,
+                "input": member.input, "producer": member.producer}),
+            );
         }
         let mut report = json!({
             "version": 1, "consumer": self.consumer, "execution_authorized": false,
@@ -790,9 +747,6 @@ impl Profile {
         if let Some(membership_revision) = membership_revision {
             report["membership_revision"] = json!(membership_revision);
         }
-        if let Some(projection) = projection {
-            projection.report(&source, &mut report);
-        }
         if let Some(week_start) = self.week_start {
             report["week_start"] = json!(week_start);
         }
@@ -803,7 +757,7 @@ impl Profile {
         if matches!(self.version, 2 | 3) {
             // Publication is independently bound by its versioned native envelope.
             // The selected input window is exactly the corresponding v1
-            // projection, including the registered region binding if present.
+            // projection.
             fields.remove("selected_mixed_publication");
             fields.remove("selected_two_day_publication");
             fields.remove("publication_month_start_local_seconds");
@@ -811,7 +765,7 @@ impl Profile {
         }
         let window_pin = blob_digest(&flow_model::identity::canonical(
             &json!({
-                "format": if sparse { "rustflow/ordinary-sparse-region-weekly-window/v1" } else { pin_format },
+                "format": pin_format,
                 "profile": window_profile, "selection": report,
             }),
             Limits {

@@ -8,13 +8,6 @@ scalar-only and single-output profiles with unchanged pins and receipt
 projections. `rflow materialize` is not a substitute for the mapped civil
 output coordinate.
 
-The [registered sparse time×region input](../runbooks/local-windows.md#bind-a-registered-hourly-week-for-one-renamed-region)
-composes native sparse TimeWindow selection with an exact registered
-singleton static rename. It can run without publication or feed the existing
-v3 slots with the independent publication month below. It does not open
-legacy publication versions. The output contracts and native claim
-boundary do not change.
-
 ## Implemented native boundary
 
 `SqliteTaskStore::submit_mapped_window_sink` accepts a trusted planner
