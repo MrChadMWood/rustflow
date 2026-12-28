@@ -376,6 +376,14 @@ pub struct CatalogWorkspaceFacts {
     /// Native run ID to what started it, for a run an automation started.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub run_started: BTreeMap<String, CatalogWorkspaceStartedBy>,
+    /// Ordered streams with their units and marks, by name. Absent from
+    /// the evidence cut when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub streams: Vec<CatalogWorkspaceStream>,
+    /// The stream units and guard 9 decisions of each gated or ordered
+    /// invocation, by (run, task).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<CatalogWorkspaceGate>,
 }
 
 impl CatalogWorkspaceFacts {
@@ -385,6 +393,16 @@ impl CatalogWorkspaceFacts {
             && self.run_jobs.is_empty()
             && self.automations.is_empty()
             && self.run_started.is_empty()
+            && self.streams.is_empty()
+            && self.gates.is_empty()
+    }
+
+    /// The units and decisions of one invocation.
+    pub fn gate(&self, run: &str, task: &str) -> Option<&CatalogWorkspaceGate> {
+        self.gates
+            .binary_search_by(|g| (g.run.as_str(), g.task.as_str()).cmp(&(run, task)))
+            .ok()
+            .map(|at| &self.gates[at])
     }
 
     /// The accepted values of one commit, by slot.
@@ -457,6 +475,79 @@ pub struct CatalogWorkspaceAutomationRequest {
     pub created_at_ms: i64,
     pub outcome: Option<String>,
     pub finished_at_ms: Option<i64>,
+}
+
+/// One ordered stream as the catalog shows it: its start boundary (operator
+/// state), every unit with the facts its latest accepted success
+/// established and the invocations that occupy it, and its marks.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceStream {
+    pub name: String,
+    /// `None` until a start is set: the stream admits nothing below none.
+    pub start: Option<String>,
+    /// The stream row's revision and instants; `None` for a stream whose
+    /// units exist but whose row does not (no start was ever set).
+    pub revision: Option<i64>,
+    pub created_at_ms: Option<i64>,
+    pub changed_at_ms: Option<i64>,
+    /// Ascending by position.
+    pub units: Vec<CatalogWorkspaceUnit>,
+    /// Oldest first.
+    pub marks: Vec<CatalogWorkspaceMark>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceUnit {
+    pub position: String,
+    pub label: String,
+    pub revision: i64,
+    /// Fact names, sorted; empty when no accepted success owns the unit.
+    pub facts: Vec<String>,
+    pub grouped: bool,
+    /// The accepted success that owns the facts: commit, run, task and
+    /// acceptance instant, present together.
+    pub commit: Option<String>,
+    pub run: Option<String>,
+    pub task: Option<String>,
+    pub accepted_at_ms: Option<i64>,
+    pub changed_at_ms: i64,
+    /// The retained invocations occupying the unit: (run, revision, task,
+    /// engine state), by (run, task).
+    pub occupants: Vec<(String, String, String, String)>,
+}
+
+/// One operator mark: a start (`position` empty, `value` the start) or a
+/// pass of one unit.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceMark {
+    pub position: String,
+    pub action: String,
+    pub value: Option<String>,
+    pub actor: String,
+    pub explanation: String,
+    pub at_ms: i64,
+}
+
+/// The order and gate record of one invocation.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceGate {
+    pub run: String,
+    pub task: String,
+    /// The units it occupies: (stream, position), ascending.
+    pub units: Vec<(String, String)>,
+    /// Guard 9's retained decisions, by epoch.
+    pub decisions: Vec<CatalogWorkspaceDecision>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceDecision {
+    pub epoch: i64,
+    /// `admitted`, `skipped` or `failed`.
+    pub kind: String,
+    /// The stored gate tree with its evidence (canonical JSON).
+    pub gates: String,
+    pub cut_ms: i64,
+    pub decided_at_ms: i64,
 }
 
 /// What started a run: its automation, the request key and, for a tick,

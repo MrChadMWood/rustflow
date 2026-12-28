@@ -37,6 +37,10 @@ where
             "history_evaluation_batches_export_behind_the_watermark_in_bounded_resumable_batches",
             history_evaluation_batches,
         ),
+        (
+            "ordered_runs_read_and_archive_with_their_stream_units_marks_and_decisions",
+            ordered_reads,
+        ),
     ]
 }
 
@@ -879,4 +883,188 @@ where
     ack(&mut store, &last.batch, 'd').unwrap();
     assert_eq!(watermark(&mut store, "live").exported_evaluation, 5);
     assert!(!pending(&mut store, 1));
+}
+
+/// The tick key of day `day` of January 2026.
+fn tick(day: u32) -> String {
+    format!("202601{day:02}T000000Z")
+}
+
+/// A daily schedule's run for `day` (its interval starts at the previous
+/// day's tick).
+fn daily(run: &str, day: u32) -> RunRequest {
+    let at = |day: u32| format!("2026-01-{day:02}T00:00:00Z");
+    let context = serde_json::json!({
+        "automation": "daily",
+        "kind": "schedule",
+        "key": tick(day),
+        "scheduled_at": at(day),
+        "interval": {"start": at(day - 1), "end": at(day)},
+    });
+    RunRequest::with_context(Some(run.into()), crate::context_document(&context).unwrap())
+}
+
+/// Three days of one ordered task: day 2 is admitted after day 1's
+/// success and fails, so day 3 settles `skipped` before execution. Every
+/// ordering row reads back in one snapshot, scoped to a run when asked,
+/// and each finished run's manifest carries its units and decisions.
+fn ordered_reads<B: Backend>(h: &mut Harness<B>)
+where
+    B::Store: Sessions,
+{
+    use flow_store_api::history;
+    use flow_store_api::orders::{OrderDecisionKind, OrderFact, OrderMarkAction, OrderMarkRow};
+    let mut plan = plan_of(vec![task("load")]);
+    plan.order.insert(
+        "load".into(),
+        serde_json::json!({"by": "interval", "after": "previous", "requires": "succeeded",
+            "otherwise": "skip", "unit": "strict", "stream": "daily", "start": tick(2)}),
+    );
+    let mut e = h.engine();
+    let worker = e.register_worker("reader-worker", "reader-host").unwrap();
+    let one = e.submit(&plan, &daily("day1", 2)).unwrap();
+    let a = admit(&mut e, &worker, &id(&one, "load"));
+    e.complete(&succeed(&a, "day1-load")).unwrap();
+    let two = e.submit(&plan, &daily("day2", 3)).unwrap();
+    let a = admit(&mut e, &worker, &id(&two, "load"));
+    e.complete(&fail(&a, "day2-load", "boom")).unwrap();
+    let three = e.submit(&plan, &daily("day3", 4)).unwrap();
+    assert!(claim(&mut e, &worker, &id(&three, "load")).is_none());
+    assert_eq!(state(&mut e, &id(&three, "load")), InvocationState::Skipped);
+    let mark = OrderMarkRow {
+        stream: "daily".into(),
+        position: tick(9),
+        action: OrderMarkAction::Pass,
+        value: None,
+        actor: "ops".into(),
+        explanation: "known gap".into(),
+        record_digest: flow_model::identity::blob_digest(b"pass"),
+        at_ms: 5,
+    };
+    let mut store = h.connect();
+    super::automation::write(
+        &mut store,
+        vec![Mutation::Orders(
+            flow_store_api::orders::OrderMutation::InsertOrderMark(mark.clone()),
+        )],
+    )
+    .unwrap();
+
+    let all = snapshot(&mut store, Scope::Deployment);
+    assert_eq!(
+        all.order_streams
+            .iter()
+            .map(|s| (s.stream.as_str(), s.start.clone()))
+            .collect::<Vec<_>>(),
+        [("daily", Some(tick(2)))]
+    );
+    assert_eq!(
+        all.order_units
+            .iter()
+            .map(|u| (u.position.clone(), u.facts.clone(), u.run.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (tick(2), vec![OrderFact::Succeeded], Some("day1")),
+            (tick(3), vec![], None),
+            (tick(4), vec![], None),
+        ]
+    );
+    assert_eq!(all.units_of("daily").len(), 3);
+    assert_eq!(
+        all.unit("daily", &tick(2)).unwrap().commit.as_deref(),
+        Some("day1-load")
+    );
+    assert_eq!(all.order_marks, [mark]);
+    assert_eq!(
+        all.order_members
+            .iter()
+            .map(|m| (m.run.as_str(), m.position.clone()))
+            .collect::<Vec<_>>(),
+        [("day1", tick(2)), ("day2", tick(3)), ("day3", tick(4))]
+    );
+    let kinds = |s: &Snapshot, run: &str| -> Vec<(i64, OrderDecisionKind, serde_json::Value)> {
+        s.decisions_of(run, "load")
+            .iter()
+            .map(|d| {
+                let tree: serde_json::Value = serde_json::from_str(&d.gates).unwrap();
+                (d.epoch, d.kind, tree["reason"].clone())
+            })
+            .collect()
+    };
+    assert_eq!(
+        kinds(&all, "day1"),
+        [(1, OrderDecisionKind::Admitted, "start_boundary".into())]
+    );
+    assert_eq!(
+        kinds(&all, "day2"),
+        [(1, OrderDecisionKind::Admitted, "satisfied".into())]
+    );
+    assert_eq!(
+        kinds(&all, "day3"),
+        [(0, OrderDecisionKind::Skipped, "unsatisfied".into())]
+    );
+    // A run scope holds the run's own rows and the units it occupies.
+    let day2 = snapshot(&mut store, Scope::Run("day2"));
+    assert_eq!(day2.order_streams.len(), 1);
+    assert_eq!(
+        day2.order_units
+            .iter()
+            .map(|u| u.position.clone())
+            .collect::<Vec<_>>(),
+        [tick(3)]
+    );
+    assert_eq!(day2.members_of("day2", "load").len(), 1);
+    assert!(day2.members_of("day1", "load").is_empty());
+    assert_eq!(kinds(&day2, "day2"), kinds(&all, "day2"));
+    assert!(day2.decisions_of("day3", "load").is_empty());
+    assert!(day2.order_marks.is_empty());
+    let unordered = e
+        .submit(&plan_of(vec![task("plain")]), &request("plain"))
+        .unwrap();
+    let plain = snapshot(&mut store, Scope::Run(&unordered.run));
+    assert!(plain.order_streams.is_empty() && plain.order_units.is_empty());
+
+    // A finished run's manifest carries the units it occupied and its
+    // decisions, and a decision changes the digest (day 3 has no outcome
+    // to export first).
+    let manifest = |store: &mut B::Store, run: &str| {
+        read::session(store, Intent::Read, |s| history::run_manifest(s, run))
+            .unwrap()
+            .unwrap()
+    };
+    let skipped = manifest(&mut store, "day3");
+    assert_eq!(
+        skipped
+            .order_units
+            .iter()
+            .map(|u| (
+                u.task.as_str(),
+                u.stream.as_str(),
+                u.position.clone(),
+                u.label.clone()
+            ))
+            .collect::<Vec<_>>(),
+        [(
+            "load",
+            "daily",
+            tick(4),
+            all.unit("daily", &tick(4)).unwrap().label.clone()
+        )]
+    );
+    assert_eq!(
+        skipped
+            .gate_decisions
+            .iter()
+            .map(|g| (g.task.as_str(), g.epoch, g.kind, g.gates.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            "load",
+            0,
+            OrderDecisionKind::Skipped,
+            all.decisions_of("day3", "load")[0].gates.as_str()
+        )]
+    );
+    let mut bare = skipped.clone();
+    bare.gate_decisions.clear();
+    assert_ne!(bare.digest(), skipped.digest());
 }

@@ -1236,3 +1236,127 @@ fn an_engine_automation_and_the_run_it_started_project_into_the_read_model() {
     let later = runs.iter().find(|r| r["id"] == "later").unwrap();
     assert!(later["trigger"].is_null(), "a manual run has no trigger");
 }
+
+/// Two days of an interval-ordered `load` on stream `daily`: day 1 is
+/// admitted at the start boundary and succeeds, day 2 is admitted after it
+/// and fails, so day 3 is settled `skipped` before execution.
+fn ordered_runs(db: &Path) {
+    let mut engine =
+        Engine::open(SqliteStore::initialize(db, "workspace:ordered").unwrap()).unwrap();
+    let mut plan = PlanSpec::new(vec![spec("load", TriggerRule::AllSuccess, Vec::new())]);
+    plan.order.insert(
+        "load".into(),
+        json!({"by":"interval","after":"previous","requires":"succeeded","otherwise":"skip",
+            "unit":"strict","stream":"daily","start":"20260102T000000Z"}),
+    );
+    let worker = engine
+        .register_worker("order-worker", "order-host")
+        .unwrap();
+    let at = |day: u32| format!("2026-01-{day:02}T00:00:00Z");
+    for (day, ok) in [(2, Some(true)), (3, Some(false)), (4, None)] {
+        let context = json!({"automation":"daily","kind":"schedule",
+            "key":format!("202601{day:02}T000000Z"),"scheduled_at":at(day),
+            "interval":{"start":at(day - 1),"end":at(day)}});
+        let request = RunRequest::with_context(
+            Some(format!("day{}", day - 1)),
+            flow_engine::context_document(&context).unwrap(),
+        );
+        let run = engine.submit(&plan, &request).unwrap();
+        let id = InvocationId {
+            run: run.run.clone(),
+            revision: run.revision.clone(),
+            task: "load".into(),
+        };
+        match ok {
+            Some(ok) => finish(&mut engine, &worker, &id, ok, day),
+            None => assert!(
+                engine
+                    .claim(&worker, &Selector::only(&id), 60_000)
+                    .unwrap()
+                    .is_none()
+            ),
+        }
+    }
+}
+
+/// Publish the ordered-run workspace to `$WORKSPACE_EXPORT_DIR`, for
+/// `web/app/tools/validate.ts`.
+#[test]
+#[ignore = "fixture: writes WORKSPACE_EXPORT_DIR"]
+fn ordered_workspace_fixture() {
+    let output = PathBuf::from(std::env::var_os("WORKSPACE_EXPORT_DIR").unwrap());
+    let dir = scratch("ordered-fixture");
+    let db = dir.0.join("engine.db");
+    ordered_runs(&db);
+    publish(&output, vec![engine_source(&db)], &ExportOptions::default()).unwrap();
+}
+
+#[test]
+fn ordered_runs_project_their_stream_units_and_gate_decisions() {
+    let dir = scratch("engine-ordered");
+    let db = dir.0.join("engine.db");
+    ordered_runs(&db);
+    let projection = project("g1", vec![engine_source(&db)]).unwrap();
+    assert_eq!(projection.root["data"]["coverage"]["streams"], "complete");
+    let streams = collection(&projection, "streams");
+    assert_eq!(streams.len(), 1);
+    let daily = &streams[0];
+    assert_eq!(daily["type"], "stream");
+    assert_eq!(daily["id"], "daily");
+    assert_eq!(daily["start"], "20260102T000000Z");
+    assert_eq!(daily["newest_with_facts"], "20260102T000000Z");
+    assert_eq!(daily["counts"]["units"], 3);
+    assert_eq!(daily["counts"]["with_facts"], 1);
+    let units = listing(&projection, &daily["links"]["units"]);
+    let positions: Vec<_> = units.iter().map(|u| u["position"].clone()).collect();
+    assert_eq!(
+        positions,
+        ["20260104T000000Z", "20260103T000000Z", "20260102T000000Z"]
+    );
+    assert_eq!(units[2]["facts"], json!(["succeeded"]));
+    assert_eq!(units[2]["evidence"]["run"]["id"], "day1");
+    assert_eq!(units[2]["evidence"]["commit"], "load-2");
+    assert!(units[0]["evidence"].is_null());
+    assert_eq!(units[0]["occupants"][0]["state"], "skipped");
+    let invocations = members(&projection, "invocations");
+    let of = |run: &str| invocations.iter().find(|i| i["run"]["id"] == run).unwrap();
+    for (run, position, kind, reason) in [
+        ("day1", "20260102T000000Z", "admitted", "start_boundary"),
+        ("day2", "20260103T000000Z", "admitted", "satisfied"),
+        ("day3", "20260104T000000Z", "skipped", "unsatisfied"),
+    ] {
+        let i = of(run);
+        assert_eq!(i["order"][0]["stream"]["id"], "daily", "{run}");
+        assert_eq!(i["order"][0]["position"], position, "{run}");
+        assert_eq!(i["gate_decisions"][0]["kind"], kind, "{run}");
+        assert_eq!(i["gate_decisions"][0]["gates"]["reason"], reason, "{run}");
+    }
+    assert_eq!(of("day3")["status"], "skipped");
+
+    // Each admitted attempt's lineage events carry the unit and the
+    // decision that admitted it.
+    let lineage = lineage_of(&db);
+    let gated: Vec<_> = lineage
+        .events
+        .iter()
+        .filter(|e| !e["run"]["facets"]["rflow_gate"].is_null())
+        .collect();
+    assert!(!gated.is_empty());
+    for e in &gated {
+        let gate = &e["run"]["facets"]["rflow_gate"];
+        assert_eq!(gate["level"], "observed");
+        assert!(
+            gate["_schemaURL"]
+                .as_str()
+                .unwrap()
+                .starts_with("urn:rustflow:openlineage:facet:rflow_gate:1-0-0")
+        );
+        assert_eq!(gate["units"][0]["stream"], "daily");
+        assert_eq!(gate["decision"]["kind"], "admitted");
+    }
+    assert!(
+        gated.iter().any(
+            |e| e["run"]["facets"]["rflow_gate"]["decision"]["gates"]["reason"] == "satisfied"
+        )
+    );
+}

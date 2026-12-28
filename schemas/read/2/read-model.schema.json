@@ -355,6 +355,8 @@
         {"if": {"properties": {"type": {"const": "automation"}}}, "then": {"$ref": "#/$defs/automation"}},
         {"if": {"properties": {"type": {"const": "automation_evaluation"}}}, "then": {"$ref": "#/$defs/automation_evaluation"}},
         {"if": {"properties": {"type": {"const": "backfill"}}}, "then": {"$ref": "#/$defs/backfill"}},
+        {"if": {"properties": {"type": {"const": "stream"}}}, "then": {"$ref": "#/$defs/stream"}},
+        {"if": {"properties": {"type": {"const": "stream_unit"}}}, "then": {"$ref": "#/$defs/stream_unit"}},
         {"if": {"properties": {"type": {"const": "lineage_edge"}}}, "then": {"$ref": "#/$defs/lineage_edge"}},
         {"if": {"properties": {"type": {"const": "observed_dataset_event"}}}, "then": {"$ref": "#/$defs/observed_dataset_event"}}
       ]
@@ -520,6 +522,30 @@
               "codec": {"type": ["string", "null"]}, "representation": {"enum": ["inline", "external"]},
               "format": {"type": ["string", "null"], "x-open": true, "x-known": ["arrow/1", "npy/1", "value/1"]},
               "schema": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/observed_schema"}]}
+            }
+          }
+        },
+        "order": {
+          "description": "since 2.3, engine source: the stream units an ordered invocation occupies, each with its immutable label; absent when the invocation is not ordered.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["stream", "position", "label"],
+            "properties": {"stream": {"$ref": "#/$defs/ref"}, "position": {"type": "string"}, "label": {"type": ["string", "null"]}}
+          }
+        },
+        "gate_decisions": {
+          "description": "since 2.3, engine source: the admission decisions recorded for an ordered or gated invocation, oldest first: the epoch (0 when decided before any attempt), admitted, skipped or failed, the evaluated gate tree as stored, the evidence cut and the decision time; absent when it has neither an order nor a gate.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["epoch", "kind", "gates", "cut_at", "decided_at"],
+            "properties": {
+              "epoch": {"type": "integer", "minimum": 0},
+              "kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["admitted", "skipped", "failed"]},
+              "gates": {"type": "object", "description": "The gate tree: each leaf names its subject (previous, task or asset), what it asked (is), its response (otherwise), its reason and the facts it read."},
+              "cut_at": {"$ref": "#/$defs/instant"},
+              "decided_at": {"$ref": "#/$defs/instant"}
             }
           }
         },
@@ -781,6 +807,65 @@
         "requested": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/count"}], "description": "Engine source: requests the evaluation wrote."},
         "explanation": {"description": "Engine source: the evaluation's stored explanation, as recorded."},
         "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}], "description": "Engine source: a sensor's evaluator run."}
+      }
+    },
+    "stream": {
+      "description": "since 2.3, engine source: one ordered stream, its declared start, operator marks and unit counts; its units relation lists the units newest position first.",
+      "type": "object",
+      "required": ["type", "id", "deployment", "marks", "counts"],
+      "properties": {
+        "deployment": {"$ref": "#/$defs/ref"},
+        "start": {"type": ["string", "null"], "description": "The declared start position, null when the stream has no declared start."},
+        "revision": {"type": ["integer", "null"], "minimum": 0},
+        "created_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "changed_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "newest_with_facts": {"type": ["string", "null"], "description": "The newest position whose unit holds any fact."},
+        "marks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["action", "position", "actor", "explanation", "at"],
+            "properties": {
+              "action": {"$ref": "#/$defs/snake", "x-open": true},
+              "position": {"type": ["string", "null"]},
+              "value": {"type": ["string", "null"]},
+              "actor": {"type": "string"},
+              "explanation": {"type": "string"},
+              "at": {"$ref": "#/$defs/instant"}
+            }
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": ["units", "with_facts", "occupants", "open_occupants"],
+          "additionalProperties": {"$ref": "#/$defs/count"}
+        },
+        "links": {"$ref": "#/$defs/links"}
+      }
+    },
+    "stream_unit": {
+      "description": "since 2.3, engine source: one unit of a stream, the facts it holds, the accepted commit that wrote them and the invocations that occupy it.",
+      "type": "object",
+      "required": ["type", "id", "deployment", "stream", "position", "facts", "occupants"],
+      "properties": {
+        "deployment": {"$ref": "#/$defs/ref"},
+        "stream": {"$ref": "#/$defs/ref"},
+        "position": {"type": "string"},
+        "label": {"type": ["string", "null"]},
+        "revision": {"type": ["integer", "null"], "minimum": 0},
+        "facts": {"type": "array", "items": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["succeeded", "materialized", "checked"]}},
+        "grouped": {"type": ["boolean", "null"]},
+        "evidence": {
+          "oneOf": [
+            {"type": "null"},
+            {"type": "object", "required": ["commit", "run", "task"], "properties": {"commit": {"type": "string"}, "run": {"$ref": "#/$defs/ref"}, "task": {"$ref": "#/$defs/ref"}, "accepted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]}}}
+          ]
+        },
+        "changed_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "occupants": {
+          "type": "array",
+          "items": {"type": "object", "required": ["invocation", "state"], "properties": {"invocation": {"$ref": "#/$defs/invocation_ref"}, "state": {"$ref": "#/$defs/snake"}}}
+        }
       }
     },
     "backfill": {

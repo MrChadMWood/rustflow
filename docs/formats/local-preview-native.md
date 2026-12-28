@@ -396,7 +396,7 @@ reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or
 | `history ARCHIVE [--limit N] [--object-store FILE]` (`rflow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, archive, batches:[{manifest, sha256, size}], run_batches:[{batch, file, sha256, size, runs}], pending, archived:{batches, runs}, open_run_batch, automation_evaluations:[{batch, file, sha256, size, automation, first_evaluation, last_evaluation, evaluations}]}`; `--limit` also bounds each evaluation batch |
 | `openlineage [--run NAME] [--failure-messages] [--include-evaluations]` (`rflow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, namespace, declared:[...], events:[...], skipped:[{run, task, attempt, eventType, eventTime, bytes, reason:"EVENT_TOO_LARGE"}]}`; a skipped declared event is `{event:"JobEvent" or "DatasetEvent", name, eventTime, bytes, reason}` |
 | `lineage-emit --to DEST [--to DEST ...] [--object-store FILE] [--events FAMILIES] [--limit N] [--failure-messages] [--include-evaluations]` (`rflow lineage emit --to DEST`; `DEST` a directory or `s3://BUCKET[/PREFIX]` with `--object-store`) | `{schema:"rustflow.lineage-emit/1", backend, namespace, destinations, batches:[{batch, manifest, segment, sha256, size, events, skipped}], acknowledged:{batches, events}, open_batch}` |
-| `inspect --run NAME` (`rflow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report, generate}]}], workers}` (`generate`: the settings the attempt ran under, `{generation, flow_generation, failure_text, resources}`) |
+| `inspect --run NAME` (`rflow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report, generate}], order, gate_decisions}], workers}` (`generate`: the settings the attempt ran under, `{generation, flow_generation, failure_text, resources}`; `order`: each stream unit the invocation occupies, `{stream, position, label, facts, grouped, evidence}` with `evidence` the accepted success owning the unit's facts, `{commit, run, task, accepted_at_ms}` or null; `gate_decisions`: guard 9's retained decisions, `{epoch, kind, gates, cut_ms, decided_at_ms}`, `kind` `admitted`, `skipped` or `failed` and `gates` the stored gate tree with its evidence) |
 
 `history` exports the accepted outcomes (`event_outbox` rows of kind
 `succeeded` or `failed`, identified by their commit id) through the existing
@@ -438,13 +438,25 @@ ARCHIVE/runs-<hex>.json   rustflow.history-runs/1, <hex> the batch digest
    "created_at_ms":0,"finished_at_ms":0,"tasks":2,"digest":"sha256:...",
    "invocations":[{"task":"extract","state":"succeeded","epoch":1,"retries_used":0}],
    "outcomes":[{"event":"COMMIT","task":"extract","epoch":1,"status":"succeeded",
-     "outcome_digest":"sha256:...","batch":"sha256:..."}]}],
+     "outcome_digest":"sha256:...","batch":"sha256:..."}],
+   "order_units":[{"task":"extract","stream":"daily","position":"20260102T000000Z",
+     "label":"2026-01-02T00:00:00Z"}],
+   "gate_decisions":[{"task":"extract","epoch":1,"kind":"admitted",
+     "gates":{"previous":"daily","is":"succeeded","otherwise":"wait","reason":"satisfied","...":"..."},
+     "cut_ms":0,"decided_at_ms":0}]}],
  "schema":"rustflow.history-runs/1"}
 ```
 
 Keys are sorted and the file ends with one newline. `digest` is the
 SHA-256 the reservation recorded over the run's fields, `batch` of an
-outcome the outcome batch whose `batch-<hex>.json` holds it. The file is
+outcome the outcome batch whose `batch-<hex>.json` holds it. `context` is
+what started the run (null when nothing recorded one). `order_units` lists the
+stream units the run's ordered invocations occupied (stream, position and
+display label; empty for a run without an ordered task) and `gate_decisions`
+guard 9's retained decisions (`admitted`, `skipped` or `failed`, with the
+stored gate tree and its evidence), so a removed run still shows why each
+gated task ran or did not. A unit's facts are not run data: they belong to
+the stream and are in the static catalog. The file is
 rendered from the runs' rows, written to a synced temporary file and linked
 into place without replacing a file; a file already there must hold the
 same bytes (else `HISTORY_BATCH_DIVERGED`). The store then records the
@@ -546,6 +558,7 @@ or `observed` (the deployment recorded it).
 | `rflow_asset` | every asset `DatasetEvent` | `urn:rustflow:openlineage:facet:rflow_asset:1-0-0` (`RflowAssetDatasetFacet-1-0-0.json`) | `asset` key, `planRevision`, `roles` (role to columns, as declared) and `bindings` (`job`, `parameter`, `uses` when stated, `usesOrigin`) | `declared` |
 | `nominalTime` | the DAG run of a run an automation started (START and terminal event) | `NominalTimeRunFacet` 1-0-1 | `nominalStartTime`: the tick's `scheduled_at` or the interval start; `nominalEndTime`: the interval end when the context has one | standard (observed) |
 | `rflow_trigger` | the DAG run of a run an automation started (START and terminal event) | `urn:rustflow:openlineage:facet:rflow_trigger:1-0-0` (`RflowTriggerRunFacet-1-0-0.json`) | `level: observed`, `automation`, `kind` (`schedule`, `sensor`, `condition`, `backfill`, `recovery`), and when the context has them `key`, `upstreamRun` (a run condition's upstream run), `schedule` (the schedule a backfill member follows) and `evaluation` | `observed` |
+| `rflow_gate` | every attempt run of an ordered or gated invocation | `urn:rustflow:openlineage:facet:rflow_gate:1-0-0` (`RflowGateRunFacet-1-0-0.json`) | `level: observed`; `units` (each stream unit the invocation occupies: `stream`, `position`, `label`) when it is ordered, and `decision` (`kind: admitted`, the evaluated `gates` tree as stored and `cutTime`, the instant its evidence was read) when guard 9 retained the admission of that attempt's dispatch | `observed` |
 | `rflow_attempt` | every attempt run | `urn:rustflow:openlineage:facet:rflow_attempt:1-0-0` (`RflowAttemptRunFacet-1-0-0.json`) | `attempt` ID, `epoch`, `state`; `inputs: {level: supplied}` when the event lists inputs; `outputs: {level: accepted, commit}` on the accepted attempt's `COMPLETE` | `observed`, with `supplied` inputs and `accepted` outputs |
 
 An event carries names, digests, numbers and times only: no host or worker

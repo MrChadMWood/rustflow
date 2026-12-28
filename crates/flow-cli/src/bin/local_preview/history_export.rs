@@ -177,6 +177,22 @@ fn run_entry(manifest: &RunManifest) -> Value {
             "outcome_digest": o.outcome_digest,
             "batch": o.batch,
         })).collect::<Vec<_>>(),
+        // The units its ordered invocations occupied and guard 9's
+        // retained decisions, each gate tree parsed.
+        "order_units": manifest.order_units.iter().map(|u| json!({
+            "task": u.task,
+            "stream": u.stream,
+            "position": u.position,
+            "label": u.label,
+        })).collect::<Vec<_>>(),
+        "gate_decisions": manifest.gate_decisions.iter().map(|g| json!({
+            "task": g.task,
+            "epoch": g.epoch,
+            "kind": g.kind.as_str(),
+            "gates": serde_json::from_str::<Value>(&g.gates).unwrap_or(Value::Null),
+            "cut_ms": g.cut_ms,
+            "decided_at_ms": g.decided_at_ms,
+        })).collect::<Vec<_>>(),
     })
 }
 

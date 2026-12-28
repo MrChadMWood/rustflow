@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:openlineage:facet:rflow_gate:1-0-0",
+  "$defs": {
+    "RflowGateRunFacet": {
+      "description": "Why a task attempt of a gated or ordered invocation was dispatched: the stream units the invocation occupies and guard 9's retained admission of this dispatch, as the deployment recorded them.",
+      "allOf": [
+        {
+          "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunFacet"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "description": "Evidence level: the deployment recorded the units at submission and the decision in the claim transaction.",
+              "type": "string",
+              "const": "observed"
+            },
+            "units": {
+              "description": "The stream units the invocation occupies, by stream and position. Present only for an ordered invocation.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "stream": {"description": "The stream's name.", "type": "string"},
+                  "position": {"description": "The byte-ordered position.", "type": "string"},
+                  "label": {"description": "The position's display label.", "type": "string"}
+                },
+                "required": ["stream", "position"]
+              }
+            },
+            "decision": {
+              "description": "Guard 9's retained admission of this attempt's dispatch. Absent when none was retained for it.",
+              "type": "object",
+              "properties": {
+                "kind": {"description": "admitted (a settled skip or failure has no attempt).", "type": "string"},
+                "gates": {"description": "The gate tree as evaluated: each leaf's subject, requirement, response, value, reason, facts and the evidence read (commit or unit revision).", "type": "object"},
+                "cutTime": {"description": "The store instant the decision read its evidence at.", "type": "string", "format": "date-time"}
+              },
+              "required": ["kind", "gates", "cutTime"]
+            }
+          },
+          "required": ["level"]
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "rflow_gate": {
+      "$ref": "#/$defs/RflowGateRunFacet"
+    }
+  }
+}

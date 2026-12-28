@@ -41,9 +41,12 @@
 //! `version` on every value dataset; the RustFlow facets `rflow_task` (job,
 //! `declared`: what the plan states) and `rflow_attempt` (run, `observed`:
 //! the attempt the deployment recorded, with its inputs `supplied` and its
-//! outputs `accepted`). Each RustFlow facet's `_schemaURL` names a
-//! versioned schema in `schemas/openlineage/`; `producer` is
-//! [`PRODUCER`], versioned with the product. No host name, local path,
+//! outputs `accepted`), and on an attempt of an ordered or gated
+//! invocation `rflow_gate` (`observed`: the stream units it occupies and
+//! the retained decision that admitted the attempt's dispatch). Each
+//! RustFlow facet's `_schemaURL` names a versioned schema in
+//! `schemas/openlineage/`; `producer` is [`PRODUCER`], versioned with the
+//! product. No host name, local path,
 //! parameter value or value byte is emitted.
 //!
 //! Every event is checked by the same standard parser that ingests
@@ -99,6 +102,9 @@ const NOMINAL_TIME: &str =
 /// The RustFlow run facet naming the automation that started a run.
 const RFLOW_TRIGGER: &str =
     "urn:rustflow:openlineage:facet:rflow_trigger:1-0-0#/$defs/RflowTriggerRunFacet";
+/// `schemas/openlineage/RflowGateRunFacet-1-0-0.json`.
+pub(crate) const RFLOW_GATE: &str =
+    "urn:rustflow:openlineage:facet:rflow_gate:1-0-0#/$defs/RflowGateRunFacet";
 /// `schemas/openlineage/RflowTaskJobFacet-1-0-0.json`.
 pub(crate) const RFLOW_TASK: &str =
     "urn:rustflow:openlineage:facet:rflow_task:1-0-0#/$defs/RflowTaskJobFacet";
@@ -419,6 +425,33 @@ fn trigger_run(id: &str, started: Option<&StartedBy>) -> Value {
         facets["nominalTime"] = standard(NOMINAL_TIME, nominal);
     }
     json!({"runId":id,"facets":facets})
+}
+
+/// The `rflow_gate` facet of an attempt of a gated or ordered invocation:
+/// the stream units it occupies and guard 9's retained admission of its
+/// dispatch (`epoch`), with the gate tree and the cut it read. `None` for
+/// an invocation with neither.
+fn gate_facet(
+    units: &[Value],
+    decisions: &[flow_store_api::orders::OrderDecisionRow],
+    epoch: i64,
+) -> Result<Option<Value>, flow_model::Error> {
+    let admitted = decisions.iter().find(|d| {
+        d.epoch == epoch && d.kind == flow_store_api::orders::OrderDecisionKind::Admitted
+    });
+    if units.is_empty() && admitted.is_none() {
+        return Ok(None);
+    }
+    let mut body = json!({"level":"observed"});
+    if !units.is_empty() {
+        body["units"] = json!(units);
+    }
+    if let Some(d) = admitted {
+        let gates: Value = serde_json::from_str(&d.gates).map_err(|_| UNAVAILABLE)?;
+        body["decision"] = json!({"kind":d.kind.as_str(),"gates":gates,
+            "cutTime":time(d.cut_ms)?});
+    }
+    Ok(Some(standard(RFLOW_GATE, body)))
 }
 
 /// A standard facet with its producer and schema.
@@ -760,8 +793,21 @@ pub(crate) fn events(
             } else {
                 json!(inputs)
             };
+            let units: Vec<Value> = snapshot
+                .members_of(&r.run, task)
+                .iter()
+                .map(|m| {
+                    let mut unit = json!({"stream":m.stream,"position":m.position});
+                    if let Some(u) = snapshot.unit(&m.stream, &m.position) {
+                        unit["label"] = json!(u.label);
+                    }
+                    unit
+                })
+                .collect();
+            let decisions = snapshot.decisions_of(&r.run, task);
             for a in snapshot.attempts_of(&r.run, task) {
                 let id = run_id(&[&ns.id, &a.id]);
+                let gate = gate_facet(&units, decisions, a.epoch)?;
                 let facets = |extra: Option<(&str, Value)>, outputs: Option<&str>| {
                     let mut attempt = json!({"level":"observed","attempt":a.id,
                         "epoch":a.epoch,"state":a.state.as_str()});
@@ -776,6 +822,9 @@ pub(crate) fn events(
                             "job":parent_job,
                             "root":{"run":{"runId":parent_id},"job":parent_job}})),
                         "rflow_attempt":standard(RFLOW_ATTEMPT, attempt)});
+                    if let Some(gate) = &gate {
+                        f["rflow_gate"] = gate.clone();
+                    }
                     if let Some((key, value)) = extra {
                         f[key] = value;
                     }

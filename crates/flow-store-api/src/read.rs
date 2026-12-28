@@ -13,6 +13,7 @@
 //! PostgreSQL READ COMMITTED). Every function here checks the deployment's
 //! format marker first and changes nothing in a deployment it refuses.
 
+use crate::orders::{OrderDecisionRow, OrderMarkRow, OrderMemberRow, OrderStreamRow, OrderUnitRow};
 use crate::rows::*;
 use crate::schema::{self, FORMAT, Type};
 use crate::{Intent, StoreError, StoreResult};
@@ -420,6 +421,20 @@ pub struct Snapshot {
     /// Automation evaluations, by `(automation, evaluation)`; none in a
     /// run scope.
     pub automation_evaluations: Vec<AutomationEvaluationRow>,
+    /// Ordered streams, by name: every stream, or in a run scope those the
+    /// run's invocations occupy.
+    pub order_streams: Vec<OrderStreamRow>,
+    /// Stream units with their facts, by `(stream, position)`: every
+    /// unit, or in a run scope the units the run's invocations occupy.
+    pub order_units: Vec<OrderUnitRow>,
+    /// Operator marks, by `(stream, at_ms, position, action, digest)`;
+    /// none in a run scope.
+    pub order_marks: Vec<OrderMarkRow>,
+    /// Which units each invocation occupies, by `(run, task, stream,
+    /// position)`.
+    pub order_members: Vec<OrderMemberRow>,
+    /// Guard 9's retained decisions, by `(run, task, epoch, kind)`.
+    pub order_decisions: Vec<OrderDecisionRow>,
 }
 
 impl Snapshot {
@@ -471,6 +486,56 @@ impl Snapshot {
             .ok()?;
         let row = &self.output_schemas[at];
         Some((row, self.schemas.get(&row.schema)?))
+    }
+
+    /// The units one invocation occupies, ascending by `(stream,
+    /// position)`.
+    pub fn members_of(&self, run: &str, task: &str) -> &[OrderMemberRow] {
+        fn key(row: &OrderMemberRow) -> (&str, &str) {
+            (&row.run, &row.task)
+        }
+        let start = self
+            .order_members
+            .partition_point(|row| key(row) < (run, task));
+        let end = self
+            .order_members
+            .partition_point(|row| key(row) <= (run, task));
+        &self.order_members[start..end]
+    }
+
+    /// Guard 9's decisions of one invocation, ascending by epoch.
+    pub fn decisions_of(&self, run: &str, task: &str) -> &[OrderDecisionRow] {
+        fn key(row: &OrderDecisionRow) -> (&str, &str) {
+            (&row.run, &row.task)
+        }
+        let start = self
+            .order_decisions
+            .partition_point(|row| key(row) < (run, task));
+        let end = self
+            .order_decisions
+            .partition_point(|row| key(row) <= (run, task));
+        &self.order_decisions[start..end]
+    }
+
+    /// One unit of a stream.
+    pub fn unit(&self, stream: &str, position: &str) -> Option<&OrderUnitRow> {
+        self.order_units
+            .binary_search_by(|row| {
+                (row.stream.as_str(), row.position.as_str()).cmp(&(stream, position))
+            })
+            .ok()
+            .map(|at| &self.order_units[at])
+    }
+
+    /// The units of one stream, ascending by position.
+    pub fn units_of(&self, stream: &str) -> &[OrderUnitRow] {
+        let start = self
+            .order_units
+            .partition_point(|row| row.stream.as_str() < stream);
+        let end = self
+            .order_units
+            .partition_point(|row| row.stream.as_str() <= stream);
+        &self.order_units[start..end]
     }
 
     pub fn outputs_of(&self, commit: &str) -> &[OutputMeta] {
@@ -601,6 +666,40 @@ pub fn snapshot(
     } else {
         (Vec::new(), Vec::new())
     };
+    // Ordering: the run-keyed rows by scope; streams, units and marks are
+    // the deployment's (a run scope reads the units its members occupy
+    // below).
+    let mut order_members = load!(
+        "order_member",
+        "\"run\", \"task\", \"stream\", \"position\""
+    )
+    .into_iter()
+    .map(crate::orders::member_row)
+    .collect::<StoreResult<Vec<_>>>()?;
+    let mut order_decisions = load!("order_decision", "\"run\", \"task\", \"epoch\", \"kind\"")
+        .into_iter()
+        .map(crate::orders::decision_row)
+        .collect::<StoreResult<Vec<_>>>()?;
+    let (mut order_streams, mut order_units, order_marks) = if run.is_none() {
+        let streams = load!("order_stream", "\"stream\"")
+            .into_iter()
+            .map(crate::orders::stream_row)
+            .collect::<StoreResult<Vec<_>>>()?;
+        let units = load!("order_unit", "\"stream\", \"position\"")
+            .into_iter()
+            .map(crate::orders::unit_row)
+            .collect::<StoreResult<Vec<_>>>()?;
+        let marks = load!(
+            "order_mark",
+            "\"stream\", \"at_ms\", \"position\", \"action\", \"record_digest\""
+        )
+        .into_iter()
+        .map(crate::orders::mark_row)
+        .collect::<StoreResult<Vec<_>>>()?;
+        (streams, units, marks)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
     // Outputs and workers are keyed by commit and incarnation; scope them
     // through the rows already read.
     let output_statement = Statement {
@@ -694,6 +793,8 @@ pub fn snapshot(
         };
         runs.retain(|row| !gone(&row.run));
         invocations.retain(|row| !gone(&row.id.run));
+        order_members.retain(|row| !gone(&row.run));
+        order_decisions.retain(|row| !gone(&row.run));
         edges.retain(|row| !gone(&row.run));
         attempts.retain(|row| !gone(&row.invocation.run));
         acceptances.retain(|row| !gone(&row.invocation.run));
@@ -728,6 +829,42 @@ pub fn snapshot(
             }
         }
         automations.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    // A run scope's streams and units: those its invocations occupy.
+    if run.is_some() {
+        let stream_statement = select(&dialect, "order_stream", "WHERE \"stream\" = ?1");
+        let unit_statement = select(
+            &dialect,
+            "order_unit",
+            "WHERE \"stream\" = ?1 AND \"position\" = ?2",
+        );
+        let mut occupied: Vec<(&str, &str)> = order_members
+            .iter()
+            .map(|m| (m.stream.as_str(), m.position.as_str()))
+            .collect();
+        occupied.sort_unstable();
+        occupied.dedup();
+        for (stream, position) in occupied {
+            if order_streams.last().is_none_or(|s| s.stream != stream) {
+                order_streams.extend(
+                    session
+                        .query(&stream_statement, &[Param::Text(stream)])?
+                        .into_iter()
+                        .map(crate::orders::stream_row)
+                        .collect::<StoreResult<Vec<_>>>()?,
+                );
+            }
+            order_units.extend(
+                session
+                    .query(
+                        &unit_statement,
+                        &[Param::Text(stream), Param::Text(position)],
+                    )?
+                    .into_iter()
+                    .map(crate::orders::unit_row)
+                    .collect::<StoreResult<Vec<_>>>()?,
+            );
+        }
     }
     // Plans are immutable rows keyed by revision; one per revision in scope.
     let plan_statement = select(&dialect, "plan", "WHERE \"revision\" = ?1");
@@ -782,6 +919,11 @@ pub fn snapshot(
         automations,
         automation_requests,
         automation_evaluations,
+        order_streams,
+        order_units,
+        order_marks,
+        order_members,
+        order_decisions,
     }))
 }
 
