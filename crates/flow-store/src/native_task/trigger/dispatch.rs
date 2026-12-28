@@ -128,10 +128,6 @@ impl SqliteTaskStore {
         } else {
             private_prefix
         };
-        #[cfg(not(target_os = "linux"))]
-        let scoped_prefix: Option<&[u8]> = None;
-        #[cfg(target_os = "linux")]
-        let scoped_prefix = Some(super::sensor_target_slice::TRIGGER_PREFIX.as_bytes());
         let mut query = self.conn.prepare(
             "SELECT position, trigger_key, request_key, payload FROM trigger_request_intent i
              WHERE pending = 1
@@ -142,7 +138,6 @@ impl SqliteTaskStore {
                                WHERE s.trigger_key = i.trigger_key)
                AND substr(CAST(i.trigger_key AS BLOB), 1, length(?5)) <> ?5
                AND substr(CAST(i.trigger_key AS BLOB), 1, length(?6)) <> ?6
-               AND (?7 IS NULL OR substr(CAST(i.trigger_key AS BLOB), 1, length(?7)) <> ?7)
              ORDER BY position LIMIT ?1",
         )?;
         read_requests(
@@ -154,7 +149,6 @@ impl SqliteTaskStore {
                 private_prefix,
                 super::super::ordered_consumption::SENSOR_TRIGGER_PREFIX.as_bytes(),
                 flow_core::partition::backfill_campaign::TRIGGER_PREFIX.as_bytes(),
-                scoped_prefix,
             ],
         )
     }
@@ -168,11 +162,10 @@ impl SqliteTaskStore {
         trigger: &str,
         request: &TriggerRequest,
     ) -> Result<TriggerRun> {
-        self.create_trigger_run(trigger, request, false)
+        self.create_trigger_run(trigger, request)
     }
 
-    /// The explicit sensor dispatcher may hand a scoped intent over to its
-    /// exact native write declaration, atomically with creating the run.
+    /// The explicit sensor dispatcher creates the run of one catalog request.
     #[cfg(target_os = "linux")]
     pub fn prepare_catalog_sensor_dispatch(
         &mut self,
@@ -180,23 +173,18 @@ impl SqliteTaskStore {
         request: &TriggerRequest,
     ) -> Result<TriggerRun> {
         require(super::sensor::is_catalog_sensor(trigger) && request.catalog_cut()?.is_some())?;
-        self.create_trigger_run(trigger, request, true)
+        self.create_trigger_run(trigger, request)
     }
 
     fn create_trigger_run(
         &mut self,
         trigger: &str,
         request: &TriggerRequest,
-        _explicit_sensor_dispatch: bool,
     ) -> Result<TriggerRun> {
-        #[cfg(target_os = "linux")]
-        let scoped = trigger.starts_with(super::sensor_target_slice::TRIGGER_PREFIX);
-        #[cfg(target_os = "linux")]
-        require(!scoped || _explicit_sensor_dispatch)?;
         require(request.is_valid())?;
         let id = trigger_run_id(&self.deployment.namespace, trigger, &request.key)
             .ok_or(Rejection::Invalid)?;
-        self.write(|tx, _deployment| {
+        self.write(|tx, _| {
             super::catalog::require_generic_delivery(tx, trigger, request)?;
             let Binding {
                 payload, run_id, ..
@@ -204,8 +192,6 @@ impl SqliteTaskStore {
             if payload != request.payload {
                 return Err(Rejection::Conflict.into());
             }
-            #[cfg(target_os = "linux")]
-            let fresh_run = run_id.is_none();
             if let Some(existing) = run_id {
                 if existing != id {
                     return Err(CommandError::Format);
@@ -213,16 +199,11 @@ impl SqliteTaskStore {
             } else {
                 insert_run(tx, &id, trigger, &request.key)?;
             }
-            let run = TriggerRun {
+            Ok(TriggerRun {
                 id,
                 trigger: trigger.to_owned(),
                 request: request.clone(),
-            };
-            #[cfg(target_os = "linux")]
-            if scoped {
-                super::sensor_target_slice::project(tx, _deployment, &run, fresh_run)?;
-            }
-            Ok(run)
+            })
         })
     }
 

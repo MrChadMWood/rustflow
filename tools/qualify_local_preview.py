@@ -164,12 +164,6 @@ INSTALLED_HISTORY = tuple(
         "wheel_installed_stock_pack_resumes_after_link_loss",
     )
 )
-INSTALLED_MAPPED_SENSOR = decided(cargo_test(
-    "wheel-installed-mapped-sensor",
-    "-p flow-store --lib "
-    "workspace::dependency_tests::sparse_port_planner_tests::"
-    "sparse_port_planner_reads_exact_date_region_pins_at_the_original_cut -- --exact",
-), CONSUMERS)
 REHEARSAL_NATIVE = (
     Check("changed-crate-clippy", words(
         "cargo clippy -p flow-cli -p flow-store-postgres --all-targets --offline --locked -- -D warnings"
@@ -1049,7 +1043,7 @@ def lane_journeys(minor, tiers, full):
 def lane_consumers(minor, tiers, full):
     if BLOCKING not in tiers:
         return []
-    return [spec for spec in (*INSTALLED_TIMER, *INSTALLED_HISTORY, INSTALLED_MAPPED_SENSOR)
+    return [spec for spec in (*INSTALLED_TIMER, *INSTALLED_HISTORY)
             if qualify_interpreters.runs_on(CONSUMERS, spec.name, minor, full)]
 
 
@@ -1646,7 +1640,6 @@ class Gate:
         log = lane / "native-consumers-install.log"
         kinds = {
             **dict.fromkeys(INSTALLED_TIMER, "timer"), **dict.fromkeys(INSTALLED_HISTORY, "history"),
-            INSTALLED_MAPPED_SENSOR: "mapped",
         }
         checks = [(spec, kinds[spec])
                   for spec in lane_consumers(lane.name.removeprefix("python"), self.tiers, self.full_matrix)
@@ -1667,7 +1660,7 @@ class Gate:
 
             ok, installed = self.attempt(f"{lane.name}/native-consumers-install", install)
             if ok:
-                python, engine = installed
+                _, engine = installed
                 flow = str(venv / "bin/rflow")
                 environments = {
                     "timer": {
@@ -1675,10 +1668,6 @@ class Gate:
                         "RF_M405_INSTALLED_FLOW_LOCAL": str(engine),
                     },
                     "history": {"RF_M503_INSTALLED_FLOW": flow},
-                    "mapped": {
-                        "RF_MAPPED_SENSOR_INSTALLED_PYTHON": str(python),
-                        "RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL": str(engine),
-                    },
                 }
             for spec, kind in checks:
                 spec = replace(spec, name=f"{lane.name}-{spec.name}")
@@ -2778,7 +2767,6 @@ def inventory(installed_supplements=False, tier=None):
     for phase, checks in (*NATIVE, ("source", SOURCE), *JOURNEYS,
                           ("installed-timer", INSTALLED_TIMER),
                           ("installed-history", INSTALLED_HISTORY),
-                          ("installed-mapped-sensor", (INSTALLED_MAPPED_SENSOR,)),
                           ("workspace", (WORKSPACE,))):
         for spec in checks:
             if spec.tier not in tiers:

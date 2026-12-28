@@ -195,8 +195,6 @@ pub use catalog_read::settled_sensor_fixture;
 #[doc(hidden)]
 pub use sensor_held_reader::{SensorHeldPin, SensorPassPin, check_sensor_held_pin};
 mod trigger;
-#[cfg(test)]
-pub(crate) use trigger::sensor_acceptance::after_mapped_read;
 mod worker_checkpoint;
 mod write_scope;
 #[cfg(target_os = "linux")]
@@ -215,10 +213,7 @@ pub use trigger::{
 };
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub use trigger::{
-    MAX_CATALOG_SENSOR_TARGETS, MappedSensorTarget, SensorEvaluationOrigin, SensorTargetSlice,
-    sensor_output_contract,
-};
+pub use trigger::{MAX_CATALOG_SENSOR_TARGETS, SensorEvaluationOrigin, sensor_output_contract};
 
 const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
@@ -319,7 +314,6 @@ fn install_schema(conn: &Connection) -> Result<()> {
         ))?;
         conn.execute_batch(include_str!("native_task/backfill_campaign.sql"))?;
         conn.execute_batch(include_str!("native_task/trigger/sensor_acceptance.sql"))?;
-        conn.execute_batch(include_str!("native_task/trigger/sensor_target_slice.sql"))?;
         conn.execute_batch(include_str!(
             "native_task/preview_materialization/staging.sql"
         ))?;

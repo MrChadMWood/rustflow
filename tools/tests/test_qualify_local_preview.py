@@ -316,8 +316,7 @@ class QualificationTests(unittest.TestCase):
         lane = self.root / "python3.11"
         lane.mkdir()
         wheel = lane / "preview.whl"
-        # The full matrix runs every consumer on 3.11; the release gate only
-        # the one that stages the lane's Python.
+        # The full matrix runs every consumer on 3.11; the release gate none.
         self.gate.full_matrix = True
 
         def command(argv, log, *, capture=False):
@@ -337,10 +336,10 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(
             [call.args[1].name for call in check.call_args_list],
             [f"{lane.name}-{spec.name}" for spec in (
-                *qualify.INSTALLED_TIMER, *qualify.INSTALLED_HISTORY, qualify.INSTALLED_MAPPED_SENSOR,
+                *qualify.INSTALLED_TIMER, *qualify.INSTALLED_HISTORY,
             )],
         )
-        for call in check.call_args_list[:-1]:
+        for call in check.call_args_list:
             _, spec, env = call.args
             if any(spec.name.endswith(case.name) for case in qualify.INSTALLED_HISTORY):
                 self.assertEqual(spec.args[-3:], ("--", "--ignored", "--test-threads=1"))
@@ -356,18 +355,9 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/rflow"))
             self.assertEqual(engine.relative_to(flow.parents[1]),
                               Path("site-packages/rflow/_bin/flow-local"))
-        self.assertEqual(
-            [spec.name for spec in qualify.lane_consumers("3.11", {qualify.BLOCKING}, False)],
-            ["wheel-installed-mapped-sensor"])
+        self.assertEqual(qualify.lane_consumers("3.11", {qualify.BLOCKING}, False), [])
         self.assertEqual(len(qualify.lane_consumers("3.14", {qualify.BLOCKING}, False)),
                          len(check.call_args_list))
-        _, spec, env = check.call_args_list[-1].args
-        self.assertEqual(spec.args[-2:], ("--", "--exact"))
-        python = Path(env["RF_MAPPED_SENSOR_INSTALLED_PYTHON"])
-        engine = Path(env["RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL"])
-        venv = engine.parents[3]
-        self.assertEqual(python.relative_to(venv), Path("bin/python"))
-        self.assertEqual(engine.relative_to(venv), Path("site-packages/rflow/_bin/flow-local"))
 
     def test_tiers_keep_scale_runs_out_of_the_release_gate(self):
         every = [*(spec for _, checks in qualify.NATIVE for spec in checks), *qualify.SOURCE,
@@ -841,8 +831,7 @@ class QualificationTests(unittest.TestCase):
                   if any(arg.startswith("--test-threads") for arg in spec.args)}
         self.assertEqual(pinned, {"preview-materialization-postgres",
                                   "named-local-and-versioned-acceptance"})
-        for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_HISTORY,
-                     qualify.INSTALLED_MAPPED_SENSOR, qualify.WORKSPACE):
+        for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_HISTORY, qualify.WORKSPACE):
             self.assertNotIn("-j", spec.args)
             self.assertNotIn("--test-threads=2", spec.args)
 
@@ -1593,8 +1582,7 @@ class QualificationTests(unittest.TestCase):
         for _, checks in qualify.JOURNEYS:
             for spec in checks:
                 self.assertIn(spec.interpreters, (decisions.RELEASE_LANES, decisions.LATEST_ONLY), spec.name)
-        consumers = [spec.name for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_HISTORY,
-                                            qualify.INSTALLED_MAPPED_SENSOR)]
+        consumers = [spec.name for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_HISTORY)]
         self.assertEqual(sorted(consumers), sorted(decisions.CONSUMERS))
         self.assertEqual(set(decisions.SUPPLEMENTS),
                          {"observation", "deferral-lifecycle", "paired-exact-resume"})

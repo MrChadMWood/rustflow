@@ -433,7 +433,6 @@ UNBOUND_LANES = {
         'verify ambiguous ordinary body loss across installed CLI processes',
     'installed/postgres-control_dag':
         'verify static plans and required-success control edges in an installed wheel',
-    'installed-mapped-sensor/wheel-installed-mapped-sensor': _FOCUSED,
 }
 
 
@@ -459,7 +458,6 @@ def _gate_lanes():
         *qualify.NATIVE, ('source', qualify.SOURCE), *qualify.JOURNEYS,
         ('installed-timer', qualify.INSTALLED_TIMER),
         ('installed-history', qualify.INSTALLED_HISTORY),
-        ('installed-mapped-sensor', (qualify.INSTALLED_MAPPED_SENSOR,)),
         ('workspace', (qualify.WORKSPACE,)),
     ):
         for check in checks:

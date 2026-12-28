@@ -31,21 +31,13 @@ pub use dispatch::TriggerRun;
 #[cfg(target_os = "linux")]
 pub use dispatch::{CatalogSensorRequestPage, CatalogSensorRequestStatus};
 #[cfg(target_os = "linux")]
-mod mapped_sensor;
-#[cfg(target_os = "linux")]
-pub use mapped_sensor::MappedSensorTarget;
-#[cfg(target_os = "linux")]
 mod sensor;
 #[cfg(target_os = "linux")]
 pub use sensor::{MAX_CATALOG_SENSOR_TARGETS, SensorEvaluationOrigin, sensor_output_contract};
 #[cfg(target_os = "linux")]
 pub(super) mod sensor_acceptance;
-#[cfg(target_os = "linux")]
-mod sensor_target_slice;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use sensor_acceptance as sensor_fixture;
-#[cfg(target_os = "linux")]
-pub use sensor_target_slice::SensorTargetSlice;
 #[cfg(all(
     target_os = "linux",
     any(

@@ -195,8 +195,6 @@ LATEST_JOURNEYS = {
 # Wheel-installed native consumers: cargo tests that drive one lane's
 # installed flow, flow-local or Python.
 CONSUMERS = {
-    # The mapped sensor stages the lane's installed Python and SDK.
-    "wheel-installed-mapped-sensor": RELEASE_LANES,
     # These drive only the installed CLI and engine, whose native binary is
     # shared; every oldest-lane journey already runs the lane's console entry point.
     "wheel_installed_schedule_timer_restart": LATEST_ONLY,

@@ -156,14 +156,7 @@ recomputed profile identity; every work and space limit is unchanged. A
 checked-in store fixture is bound to its candidate identity and stored profile
 record, so its lifetime cannot be raised (an injected payload is refused as
 `CORRUPT_STORE`); such tests give each independent observation its own fresh
-reader lease instead of aging one reader. A fixture workspace that a shipped
-`flow-local` also opens (the installed mapped sensor and condition journeys and
-the exported native origin fixture) cannot be re-identified, because the binary
-refuses any profile identity but its embedded candidate with
-`PROFILE_CONFLICT`. Such a fixture keeps the candidate identity and raises only
-`reader_lifetime_ms` on its in-process profile values; the owner
-`invocation_deadline_ms` is persisted in the owner record, so it stays the
-candidate's own value. Deadline
+reader lease instead of aging one reader. Deadline
 oracles inside those fixtures back-date the reader opening anchor or advance
 the active operation's clock sample, so they stay deterministic under load. Do
 not reach a fixture deadline by sleeping, and do not raise a lifetime to hide a
@@ -644,8 +637,7 @@ Journey families on 3.14 only in the release gate (every lane in the full matrix
 - partitioned task bodies: a body runs for its run's partitions on the execution engine, reading its input ports' slices and returning per-partition values and EMPTY: hourly-to-daily windows across both DST days, weekly and monthly rollups, dynamic membership, a sparse multi-dimensional static rename and a YAML producer's input ports, on SQLite and PostgreSQL, driven through the installed `rflow run --partition(s)` and `inspect`. `engine_partitions_d`, `postgres-engine_partitions_d`.
 <!-- end generated: declared-lanes-3.14 -->
 
-Wheel-installed native consumers: `wheel-installed-mapped-sensor` stages the lane's Python and SDK
-and runs on both release-gate lanes. `wheel_installed_schedule_timer_restart`, `wheel_installed_timer_launches_original_daily_root_once`, `wheel_installed_missed_tick_policy_across_fall_fold`, `wheel_installed_timer_accepts_one_exact_empty_poll`, `wheel_installed_history_resumes_after_link_loss`, `wheel_installed_stock_pack_resumes_after_link_loss` drive only the installed CLI and engine and run on 3.14 in
+Wheel-installed native consumers: `wheel_installed_schedule_timer_restart`, `wheel_installed_timer_launches_original_daily_root_once`, `wheel_installed_missed_tick_policy_across_fall_fold`, `wheel_installed_timer_accepts_one_exact_empty_poll`, `wheel_installed_history_resumes_after_link_loss`, `wheel_installed_stock_pack_resumes_after_link_loss` drive only the installed CLI and engine and run on 3.14 in
 the release gate, on every lane in the full matrix.
 
 Local H/I/J: the lane install always runs. `attested-catalog`, `inactive-attested-catalog`, `ordered-sensor-race` author captures or run daily tasks

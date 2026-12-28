@@ -1,7 +1,5 @@
 //! Fenced evaluator completion and trigger acceptance use one native writer.
 
-use super::SensorTargetSlice;
-use super::mapped_sensor::{MappedPolicy, MappedSensorTarget};
 use super::{EvaluationKind, SensorEvaluationOrigin, accept_in_transaction, catalog, sensor};
 use super::{TriggerEvaluation, read_evaluation, sensor_output_contract};
 use crate::native_artifacts::LocalArtifacts;
@@ -11,7 +9,6 @@ use crate::native_task::{
 };
 #[cfg(test)]
 use crate::native_task::{connect, connect_with_access};
-use crate::{MappedConditionQuery, Snapshot};
 use flow_model::{
     identity::blob_digest, native_trigger::CatalogTaskCut, result_bundle::ResultBundle,
 };
@@ -39,7 +36,6 @@ pub(in crate::native_task) struct Evidence<'a> {
     bundle: &'a ResultBundle,
     /// Only the verified CAS path can supply a fresh proposal.
     prepared: Option<TriggerEvaluation>,
-    mapped: Option<&'a MappedPolicy<'a>>,
     /// Stock accepts only owner-prepared exact targets; fixture rows
     /// instead refer to previously published cuts.
     targets: Option<&'a [&'a CatalogTaskCut]>,
@@ -89,8 +85,7 @@ impl SqliteTaskStore {
         cas: &LocalArtifacts,
         deadline: Instant,
     ) -> Result<Evidence<'a>> {
-        let mut evidence =
-            self.sensor_evidence(origin, invocation, completion, bundle, None, None)?;
+        let mut evidence = self.sensor_evidence(origin, invocation, completion, bundle, None)?;
         evidence.verify_result(cas, deadline)?;
         Ok(evidence)
     }
@@ -104,7 +99,7 @@ impl SqliteTaskStore {
         completion: &Completion,
         bundle: &ResultBundle,
     ) -> Result<Receipt> {
-        let evidence = self.sensor_evidence(origin, invocation, completion, bundle, None, None)?;
+        let evidence = self.sensor_evidence(origin, invocation, completion, bundle, None)?;
         self.complete_with(completion, Some(bundle), None, None, evidence, None, None)
     }
 
@@ -115,7 +110,6 @@ impl SqliteTaskStore {
         completion: &'a Completion,
         bundle: &'a ResultBundle,
         targets: Option<&'a [&'a CatalogTaskCut]>,
-        mapped: Option<&'a MappedPolicy<'a>>,
     ) -> Result<Evidence<'a>> {
         let configured = matches!(self.schema, NativeSchema::Configured);
         #[cfg(test)]
@@ -129,7 +123,6 @@ impl SqliteTaskStore {
             completion,
             bundle,
             prepared: None,
-            mapped,
             targets,
             #[cfg(test)]
             issued_selection: false,
@@ -151,52 +144,8 @@ impl SqliteTaskStore {
         verified: Option<(&LocalArtifacts, Instant)>,
     ) -> Result<Receipt> {
         let evidence =
-            self.sensor_evidence(origin, invocation, completion, bundle, Some(targets), None)?;
+            self.sensor_evidence(origin, invocation, completion, bundle, Some(targets))?;
         self.complete_catalog_sensor_evidence(evidence, verified)
-    }
-
-    /// Complete or replay a mapped catalog evaluator through the same fenced
-    /// acceptance as an ordinary catalog sensor. The returned report is
-    /// authenticated at the original workspace cut and baseline, including
-    /// on a metadata-only replay. A newer Snapshot may reopen those cuts.
-    ///
-    /// The workspace reader is consumed and closed once the cut-pinned
-    /// evidence has been read, before CAS verification and the durable native
-    /// commit. The commit needs only the owned evidence: its commitment is
-    /// bound to the invocation inputs, and the write transaction rechecks the
-    /// retained invocation, attempt fence, cursor revision and target pins.
-    /// A flush stall therefore never consumes the reader lifetime or holds
-    /// the workspace content guard.
-    pub fn complete_mapped_catalog_sensor<'a>(
-        &mut self,
-        origin: &SensorEvaluationOrigin<'_>,
-        source: (
-            Snapshot<'_>,
-            MappedConditionQuery<'_>,
-            impl Into<MappedSensorTarget<'a>>,
-        ),
-        invocation: &Invocation,
-        completion: &Completion,
-        bundle: &ResultBundle,
-        verified: Option<(&LocalArtifacts, Instant)>,
-    ) -> Result<(Receipt, serde_json::Value)> {
-        let (snapshot, query, target) = source;
-        let target = target.into();
-        let targets = [target.cut];
-        let mapped = MappedPolicy::read(origin, &snapshot, query, target)?;
-        drop(snapshot);
-        #[cfg(test)]
-        after_mapped_read::run();
-        let evidence = self.sensor_evidence(
-            origin,
-            invocation,
-            completion,
-            bundle,
-            Some(&targets),
-            Some(&mapped),
-        )?;
-        let receipt = self.complete_catalog_sensor_evidence(evidence, verified)?;
-        Ok((receipt, mapped.report))
     }
 
     fn complete_catalog_sensor_evidence(
@@ -227,10 +176,7 @@ impl Evidence<'_> {
         let reference = bundle::artifact_return(self.bundle).ok_or(Rejection::Invalid)?;
         cas.verify_durable(reference, sensor::WIRE.bytes as u64, deadline)
             .map_err(CommandError::Artifact)?;
-        self.prepared = Some(
-            self.origin
-                .read_result(reference, cas, deadline, self.mapped)?,
-        );
+        self.prepared = Some(self.origin.read_result(reference, cas, deadline)?);
         Ok(())
     }
 
@@ -246,7 +192,6 @@ impl Evidence<'_> {
             self.invocation,
             completion,
             self.targets,
-            self.mapped,
         )?;
         require(
             self.completion == completion
@@ -308,11 +253,6 @@ impl Evidence<'_> {
             revision,
             EvaluationKind::FreshSensor(self.origin.cursor),
         )?;
-        if let Some(scope) = self.mapped.and_then(|policy| policy.scope) {
-            for request in &evaluation.requests {
-                scope.stage(tx, self.origin.trigger, &request.key)?;
-            }
-        }
         if let (Some(targets), Some(pins)) = (self.targets, pins) {
             for index in requested {
                 catalog::publish_cut(tx, targets[index], pins[index].clone())?;
@@ -438,14 +378,6 @@ pub(in crate::native_task) fn compare_replay(
     {
         return Err(CommandError::Format);
     }
-    if let Some(mapped) = evidence.mapped {
-        mapped.check_requests(&accepted.requests)?;
-        if let Some(scope) = mapped.scope {
-            for request in &accepted.requests {
-                SensorTargetSlice::compare(tx, &trigger, &request.key, scope)?;
-            }
-        }
-    }
     if evidence
         .prepared
         .as_ref()
@@ -498,25 +430,4 @@ pub(super) fn require_sensor_acceptance(
         return Err(CommandError::Format);
     }
     Ok(evaluation)
-}
-
-/// Ordering hook between the mapped evidence read and the native commit.
-#[cfg(test)]
-pub(crate) mod after_mapped_read {
-    use std::cell::Cell;
-
-    thread_local! {
-        static HOOK: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
-    }
-
-    /// Run `hook` once, on this thread, after the next mapped evidence read.
-    pub(crate) fn set(hook: impl FnOnce() + 'static) {
-        HOOK.with(|cell| cell.set(Some(Box::new(hook))));
-    }
-
-    pub(super) fn run() {
-        if let Some(hook) = HOOK.with(Cell::take) {
-            hook();
-        }
-    }
 }
