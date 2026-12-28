@@ -625,6 +625,12 @@ flows:
   only after that backfill completed or was cancelled. Its members are
   runs like any other: lazy admission, holds and once-only admission apply,
   and `rflow backfills show|pause|resume|cancel|repair` steer it.
+- A flow whose outputs use one partition domain fills partitions instead
+  of ticks: a gap is a partition, from `lookback` to the last closed
+  window, that is `missing` and that no scheduled run failed to write; the
+  gaps start one partition campaign (`max-members` partitions at most).
+  `stale` partitions are never filled automatically. See [backfill
+  partitions](../runbooks/partitions.md#automatic-backfill-of-partitions).
 - `tasks.TASK.backfill: false` excludes a task, and every task that depends
   on it, from the flow's automatic backfills: those tasks are recorded
   `skipped: not_selected`, also in a repair. Only `false` is accepted, and

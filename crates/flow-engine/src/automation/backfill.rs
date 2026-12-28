@@ -37,6 +37,7 @@ use super::admit::{self, Member, OnFailure, Order, Policy, Stop};
 use super::schedule::{self, Step};
 use crate::project::{Value as Setting, canonical, duration_ms, retired, stored_values};
 use crate::*;
+use flow_core::slices::Selection;
 use flow_core::tick::{self, Offsets, Schedule, Spec, Tick, TickError};
 use flow_model::identity::blob_digest;
 use serde_json::{Value as Json, json};
@@ -85,6 +86,8 @@ const SOURCE: &str = "rflow backfills create";
 pub enum Reprocess {
     Missing,
     Failed,
+    /// A partition campaign only: partitions an output is stale at.
+    Stale,
     All,
 }
 
@@ -93,6 +96,7 @@ impl Reprocess {
         match text {
             "missing" => Some(Self::Missing),
             "failed" => Some(Self::Failed),
+            "stale" => Some(Self::Stale),
             "all" => Some(Self::All),
             _ => None,
         }
@@ -102,6 +106,7 @@ impl Reprocess {
         match self {
             Self::Missing => "missing",
             Self::Failed => "failed",
+            Self::Stale => "stale",
             Self::All => "all",
         }
     }
@@ -141,6 +146,17 @@ pub enum Membership {
     },
     /// Explicit keys, in order.
     Keys(Vec<String>),
+    /// A span of one partition domain (R32-M4-01 section 6.3,
+    /// [`super::slices`]): `domain` may be left out when the flow's assets
+    /// use one; `chunk` partitions per member (default 1); `assets`
+    /// (`--asset`) narrows the outputs the reprocess rule reads and the
+    /// assets each member's run selects.
+    Partitions {
+        domain: Option<String>,
+        selection: Selection,
+        chunk: Option<u32>,
+        assets: Vec<String>,
+    },
 }
 
 /// Who started a backfill (`rflow backfills list`'s `started by`).
@@ -245,6 +261,7 @@ pub enum Pinned {
     Keys {
         count: u64,
     },
+    Partitions(super::slices::Campaign),
 }
 
 impl Definition {
@@ -257,11 +274,13 @@ impl Definition {
         Cursor {
             after: match self.pinned {
                 Pinned::Ticks { from_s, .. } => from_s - 1,
-                Pinned::Keys { .. } => -1,
+                Pinned::Keys { .. } | Pinned::Partitions(_) => -1,
             },
             consumed: 0,
             last: None,
             cancel: None,
+            slice: None,
+            kept: BTreeMap::new(),
         }
     }
 }
@@ -273,6 +292,12 @@ pub struct Cursor {
     pub consumed: u64,
     pub last: Option<String>,
     pub cancel: Option<Json>,
+    /// A partition campaign: the key at position `after`, where the next
+    /// page of the membership starts.
+    pub slice: Option<String>,
+    /// A partition campaign: partitions consumed without a run, by why
+    /// (`current`, `in_progress`, `nonexistent`, ...).
+    pub kept: BTreeMap<String, u64>,
 }
 
 impl Cursor {
@@ -286,6 +311,14 @@ impl Cursor {
                 Some(last) => Some(last.as_str()?.to_owned()),
             },
             cancel: value.get("cancel").filter(|c| !c.is_null()).cloned(),
+            slice: match value.get("slice") {
+                None | Some(Json::Null) => None,
+                Some(slice) => Some(slice.as_str()?.to_owned()),
+            },
+            kept: match value.get("kept") {
+                None => BTreeMap::new(),
+                Some(kept) => serde_json::from_value(kept.clone()).ok()?,
+            },
         })
     }
 
@@ -293,6 +326,12 @@ impl Cursor {
         let mut value = json!({"after": self.after, "consumed": self.consumed, "last": self.last});
         if let Some(cancel) = &self.cancel {
             value["cancel"] = cancel.clone();
+        }
+        if let Some(slice) = &self.slice {
+            value["slice"] = json!(slice);
+        }
+        if !self.kept.is_empty() {
+            value["kept"] = json!(self.kept);
         }
         canonical(&value)
     }
@@ -365,6 +404,10 @@ pub fn definition(document: &str) -> std::result::Result<Definition, String> {
             },
             None,
         ),
+        "partitions" => (
+            Pinned::Partitions(super::slices::campaign(&|path| get(path).cloned())?),
+            None,
+        ),
         other => return Err(format!("unknown membership kind {other}")),
     };
     let prior = match get("prior") {
@@ -391,12 +434,19 @@ pub fn definition(document: &str) -> std::result::Result<Definition, String> {
             })
             .ok_or("exclude is not a list of tasks")?,
     };
+    let reprocess = Reprocess::parse(text("reprocess")?).ok_or("bad reprocess")?;
+    let partitioned = matches!(pinned, Pinned::Partitions(_));
+    if (reprocess == Reprocess::Stale && !partitioned)
+        || (reprocess == Reprocess::Failed && partitioned)
+    {
+        return Err("bad reprocess for the membership".to_owned());
+    }
     Ok(Definition {
         exclude,
         interval_keys: get("membership.positions").and_then(Json::as_str) == Some("interval"),
         flow: text("flow")?.to_owned(),
         pinned,
-        reprocess: Reprocess::parse(text("reprocess")?).ok_or("bad reprocess")?,
+        reprocess,
         order: Order::parse(text("order")?).ok_or("bad order")?,
         on_failure: OnFailure::parse(text("on-failure")?).ok_or("bad on-failure")?,
         max_active: bound("max-active")?,
@@ -517,6 +567,66 @@ fn spec_values(spec: &BackfillSpec) -> Result<Vec<Setting>> {
             values.push(explicit("membership.count", json!(keys.len())));
             values.push(explicit("membership.digest", json!(keys_digest(keys))));
         }
+        Membership::Partitions {
+            domain,
+            selection,
+            chunk,
+            assets,
+        } => {
+            if let Some(domain) = domain
+                && !crate::partition::valid_domain_name(domain)
+            {
+                return Err(invalid(format!(
+                    "{domain:?} is not a partition domain name"
+                )));
+            }
+            super::slices::check_selection(selection)?;
+            if let Some(n) = chunk
+                && !(1..=super::slices::MAX_CHUNK).contains(n)
+            {
+                return Err(invalid(format!(
+                    "--chunk must be 1 to {}",
+                    super::slices::MAX_CHUNK
+                )));
+            }
+            let mut assets = assets.clone();
+            assets.sort();
+            assets.dedup();
+            if let Some(bad) = assets
+                .iter()
+                .find(|asset| !structure::valid_asset_key(asset))
+            {
+                return Err(invalid(format!("{bad:?} is not an asset key")));
+            }
+            values.push(explicit("membership.kind", json!("partitions")));
+            if let Some(domain) = domain {
+                values.push(explicit("membership.domain", json!(domain)));
+            }
+            values.push(explicit("membership.selection", selection.to_json()));
+            if !assets.is_empty() {
+                values.push(explicit("membership.select", json!(assets)));
+            }
+            values.push(either(
+                "chunk",
+                chunk.map(|n| json!(n)),
+                json!(super::slices::DEFAULT_CHUNK),
+            ));
+        }
+    }
+    let partitioned = matches!(spec.membership, Membership::Partitions { .. });
+    match spec.reprocess {
+        Some(Reprocess::Stale) if !partitioned => {
+            return Err(invalid(
+                "--reprocess stale is for a partition backfill (--partitions)",
+            ));
+        }
+        Some(Reprocess::Failed) if partitioned => {
+            return Err(invalid(
+                "a partition backfill reads each partition's status: --reprocess is \
+                 missing, stale or all",
+            ));
+        }
+        _ => {}
     }
     let bounded = |n: Option<u32>, what: &str| -> Result<Option<u32>> {
         match n {
@@ -774,6 +884,8 @@ impl<T: Tx> Source<'_, T> {
                 Ok(_) => Ok(None),
                 Err(error) => Err(Pulled::Tick(error)),
             },
+            // Paged by [`super::slices`], never by this source.
+            Pinned::Partitions(_) => Ok(None),
             Pinned::Keys { .. } => {
                 if self.page.is_empty() {
                     self.page.extend(self.tx.load_members(
@@ -931,60 +1043,106 @@ pub(crate) fn evaluate<T: Tx>(
         max_outstanding: definition.max_active,
     };
     let evaluation = row.evaluation + 1;
-    let mut source = Source {
-        tx,
-        name,
-        definition: &definition,
-        now_ms,
-        at: cursor.after,
-        scanned: 0,
-        page: Default::default(),
-        ended: false,
-        yielded: Vec::new(),
-        passed: Vec::new(),
-    };
-    let admitted = match admit::admit(name, evaluation, now_ms, &policy, standing, &mut source) {
-        Ok(admitted) => admitted,
-        Err(Pulled::Tick(error)) => {
-            next.due_at_ms = Some(now_ms + FAILURE_RETRY_MS);
-            let result = EvaluationResult::Failed;
-            let explanation = changed(result).then(|| (json!({"failed": tick_error(error)}), 0));
-            return Ok(finish(mutations, next, Some(result), explanation, 0));
-        }
-        Err(Pulled::Engine(error)) => return Err(error),
-    };
-    let Source {
-        yielded,
-        passed,
-        ended,
-        at: scanned_through,
-        ..
-    } = source;
-    // Consumed: everything scanned before the first member admit did not
-    // take; with every yielded member taken, everything scanned.
-    let taken = admitted.requests.len();
-    let (through, all_scanned) = match yielded.get(taken) {
-        Some(untaken) => (*untaken - 1, false),
-        None => (scanned_through, true),
-    };
-    let passed: Vec<_> = passed
-        .into_iter()
-        .filter(|(at, ..)| *at <= through)
-        .collect();
-    let consumed = (taken + passed.len()) as u64;
-    let mut new_cursor = cursor.clone();
-    if consumed > 0 {
-        // The position consumed through: the last taken or passed member.
-        let last_taken = taken.checked_sub(1).map(|i| yielded[i]);
-        let last_passed = passed.last().map(|(at, ..)| *at);
-        new_cursor.after = last_taken.max(last_passed).unwrap_or(cursor.after);
-        new_cursor.consumed += consumed;
-        if let Some(last) = &admitted.last {
-            new_cursor.last = Some(last.key.clone());
-        }
-    }
+    let (admitted, new_cursor, done, passed) =
+        if let Pinned::Partitions(campaign) = &definition.pinned {
+            let revision = row.pinned_revision.clone().ok_or_else(|| {
+                StoreError::Corrupt(format!("backfill {name} without a revision"))
+            })?;
+            let admitted = super::slices::admit_chunks(
+                tx,
+                name,
+                &revision,
+                &definition,
+                campaign,
+                &cursor,
+                now_ms,
+                &policy,
+                standing,
+                evaluation,
+            );
+            match admitted {
+                Ok(admitted) => admitted,
+                Err(Error::Invalid(found)) => {
+                    next.due_at_ms = Some(now_ms + FAILURE_RETRY_MS);
+                    let result = EvaluationResult::Failed;
+                    let why = found
+                        .iter()
+                        .map(|found| found.message.clone())
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    let explanation = changed(result).then(|| (json!({"failed": why}), 0));
+                    return Ok(finish(mutations, next, Some(result), explanation, 0));
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            let mut source = Source {
+                tx,
+                name,
+                definition: &definition,
+                now_ms,
+                at: cursor.after,
+                scanned: 0,
+                page: Default::default(),
+                ended: false,
+                yielded: Vec::new(),
+                passed: Vec::new(),
+            };
+            let admitted =
+                match admit::admit(name, evaluation, now_ms, &policy, standing, &mut source) {
+                    Ok(admitted) => admitted,
+                    Err(Pulled::Tick(error)) => {
+                        next.due_at_ms = Some(now_ms + FAILURE_RETRY_MS);
+                        let result = EvaluationResult::Failed;
+                        let explanation =
+                            changed(result).then(|| (json!({"failed": tick_error(error)}), 0));
+                        return Ok(finish(mutations, next, Some(result), explanation, 0));
+                    }
+                    Err(Pulled::Engine(error)) => return Err(error),
+                };
+            let Source {
+                yielded,
+                passed,
+                ended,
+                at: scanned_through,
+                ..
+            } = source;
+            // Consumed: everything scanned before the first member admit did
+            // not take; with every yielded member taken, everything scanned.
+            let taken = admitted.requests.len();
+            let (through, all_scanned) = match yielded.get(taken) {
+                Some(untaken) => (*untaken - 1, false),
+                None => (scanned_through, true),
+            };
+            let passed: Vec<_> = passed
+                .into_iter()
+                .filter(|(at, ..)| *at <= through)
+                .collect();
+            let consumed = (taken + passed.len()) as u64;
+            let mut new_cursor = cursor.clone();
+            if consumed > 0 {
+                // The position consumed through: the last taken or passed
+                // member.
+                let last_taken = taken.checked_sub(1).map(|i| yielded[i]);
+                let last_passed = passed.last().map(|(at, ..)| *at);
+                new_cursor.after = last_taken.max(last_passed).unwrap_or(cursor.after);
+                new_cursor.consumed += consumed;
+                if let Some(last) = &admitted.last {
+                    new_cursor.last = Some(last.key.clone());
+                }
+            }
+            let passed: Vec<Json> = passed
+                .iter()
+                .map(|(_, key, prior)| {
+                    json!({"key": key, "prior": match prior {
+                        Prior::Open => "in_progress",
+                        _ => "failed",
+                    }})
+                })
+                .collect();
+            (admitted, new_cursor, ended && all_scanned, passed)
+        };
     let moved = new_cursor != cursor;
-    let done = ended && all_scanned;
     let pending = admitted.pending() as u32;
     next.cursor = Some(new_cursor.text());
     next.revision = row.revision + i64::from(moved);
@@ -1025,15 +1183,7 @@ pub(crate) fn evaluate<T: Tx>(
         explanation["skipped"] = json!(skipped);
     }
     if !passed.is_empty() {
-        explanation["passed_over"] = json!(
-            passed
-                .iter()
-                .map(|(_, key, prior)| json!({"key": key, "prior": match prior {
-                    Prior::Open => "in_progress",
-                    _ => "failed",
-                }}))
-                .collect::<Vec<_>>()
-        );
+        explanation["passed_over"] = json!(passed);
     }
     if let Some(stop) = admitted.stopped {
         explanation["stopped"] = json!(match stop {
@@ -1086,6 +1236,8 @@ pub struct BackfillView {
     pub view: project::AutomationView,
     pub cursor: Option<Cursor>,
     pub coverage: admit::Coverage,
+    /// A partition campaign's coverage by slice.
+    pub slices: Option<super::slices::SliceCoverage>,
 }
 
 /// The run id of the repair after `run` of member `key`: `NAME:KEY.rN`
@@ -1157,6 +1309,28 @@ fn pin<T: Tx>(
             origin: "derived".to_owned(),
             source: format!("schedule {schedule}"),
         });
+    }
+    if let Membership::Partitions {
+        domain,
+        selection,
+        assets,
+        ..
+    } = &spec.membership
+    {
+        let mut assets = assets.clone();
+        assets.sort();
+        assets.dedup();
+        super::slices::pin(
+            tx,
+            &flow.revision,
+            domain.as_deref(),
+            selection,
+            &assets,
+            values,
+        )?;
+        // The reprocess rule reads partition status, not earlier runs.
+        values.push(derived("spec-digest", json!(digest)));
+        return Ok(flow.revision);
     }
     if let Membership::Keys(keys) = &spec.membership {
         let tasks = ordered_tasks(tx, &flow.revision)?;
@@ -1757,10 +1931,27 @@ impl<S: Store> Engine<S> {
         let mut tx = self.store.begin(Intent::Read)?;
         let coverage = admit::coverage(&mut tx, name, view.now_ms, true)?;
         let cursor = view.row.cursor.as_deref().and_then(Cursor::parse);
+        let slices = match definition(&view.row.document) {
+            Ok(Definition {
+                pinned: Pinned::Partitions(campaign),
+                ..
+            }) => {
+                let kept = cursor.as_ref().map(|c| c.kept.clone()).unwrap_or_default();
+                Some(super::slices::slice_coverage(
+                    &mut tx,
+                    name,
+                    &campaign,
+                    &kept,
+                    view.now_ms,
+                )?)
+            }
+            _ => None,
+        };
         Ok(Some(BackfillView {
             view,
             cursor,
             coverage,
+            slices,
         }))
     }
 
@@ -1859,6 +2050,8 @@ mod tests {
             consumed: 3,
             last: Some("k".into()),
             cancel: None,
+            slice: None,
+            kept: BTreeMap::new(),
         };
         assert_eq!(Cursor::parse(&cursor.text()), Some(cursor));
     }

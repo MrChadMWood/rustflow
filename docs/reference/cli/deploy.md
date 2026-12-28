@@ -76,6 +76,9 @@ usage:
                       [--on-failure wait|skip|fail] [--max-active N] [--batch N]
                       [--name NAME] (--backend NAME | --profile FILE | --target T)
   rflow backfills create FLOW --keys FILE [same options]
+  rflow backfills create FLOW (--partitions [DOMAIN=](FIRST..LAST|all)
+                      | --partition [DOMAIN=]KEY ...) [--chunk N] [--asset K ...]
+                      [--reprocess missing|stale|all] [same options]
   rflow backfills list [--after NAME] [--limit N] (--backend NAME | --profile FILE | --target T)
   rflow backfills show NAME [--after KEY] [--limit N] (--backend NAME | --profile FILE | --target T)
   rflow backfills pause|resume NAME (--backend NAME | --profile FILE | --target T)

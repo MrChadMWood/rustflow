@@ -28,6 +28,7 @@ pub mod partitions;
 pub mod retention;
 pub mod schedule;
 pub mod sensor;
+pub mod slices;
 pub mod started;
 
 use crate::*;

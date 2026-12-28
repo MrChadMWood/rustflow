@@ -8,6 +8,8 @@
 //!                             [--on-failure wait|skip|fail] [--max-active N] [--batch N]
 //!                             [--name NAME]
 //! rflow backfills create FLOW --keys FILE [...]
+//! rflow backfills create FLOW (--partitions [DOMAIN=](FIRST..LAST|all) | --partition [DOMAIN=]KEY...)
+//!                             [--chunk N] [--asset K]... [--reprocess missing|stale|all] [...]
 //! rflow backfills list [--after NAME] [--limit N]
 //! rflow backfills show NAME [--after KEY] [--limit N]
 //! rflow backfills pause|resume NAME
@@ -17,11 +19,13 @@
 
 use super::{Backend, PostgresStore, store_error};
 use super::{Error, Profile, Result, engine_error, project_error, refused, write_response};
+use flow_core::slices::Selection;
 use flow_engine::Engine;
 use flow_engine::automation::admit::{Coverage, OnFailure, Order};
 use flow_engine::automation::backfill::{
     self, BACKFILL_INVALID, BACKFILL_NOT_FOUND, BackfillSpec, Membership, Reprocess,
 };
+use flow_engine::automation::slices::SliceCoverage;
 use flow_model::native_task::{MAX_DISCOVERY_PAGE, valid_key};
 use flow_store_api::{AutomationKind, AutomationRow};
 use serde_json::{Value as Json, json};
@@ -34,11 +38,15 @@ const MAX_KEYS_BYTES: u64 = 256 << 20;
 
 /// Flags that take no value.
 const SWITCHES: &[&str] = &["--json", "--runs"];
+/// Flags that may repeat, taken before [`split`].
+const REPEATED: &[&str] = &["--partition", "--asset"];
 
 struct Args {
     positional: Vec<String>,
     values: BTreeMap<String, String>,
     switches: Vec<String>,
+    /// Each value of a [`REPEATED`] flag, in order.
+    repeated: Vec<(String, String)>,
 }
 
 impl Args {
@@ -55,6 +63,14 @@ impl Args {
     fn switch(&self, flag: &str) -> bool {
         self.switches.iter().any(|seen| seen == flag)
     }
+
+    fn all(&self, flag: &str) -> Vec<String> {
+        self.repeated
+            .iter()
+            .filter(|(seen, _)| seen == flag)
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
 }
 
 /// Split the command line into positionals, `--flag VALUE` pairs and
@@ -64,6 +80,7 @@ fn split(args: Vec<OsString>, allowed: &[&str], positionals: usize) -> Result<Ar
         positional: Vec::new(),
         values: BTreeMap::new(),
         switches: Vec::new(),
+        repeated: Vec::new(),
     };
     let mut args = args
         .into_iter()
@@ -94,6 +111,17 @@ fn split(args: Vec<OsString>, allowed: &[&str], positionals: usize) -> Result<Ar
             .transpose()?
             .filter(|value| !value.is_empty())
             .ok_or(Error::Usage)?;
+        if REPEATED.contains(&arg.as_str()) {
+            if out
+                .repeated
+                .iter()
+                .any(|seen| seen.0 == arg && seen.1 == value)
+            {
+                return Err(Error::Usage);
+            }
+            out.repeated.push((arg, value));
+            continue;
+        }
         if out.values.insert(arg, value).is_some() {
             return Err(Error::Usage);
         }
@@ -152,11 +180,23 @@ fn create_spec(args: &mut Args) -> Result<BackfillSpec> {
         let to = args.take("--to").ok_or(Error::Usage)?;
         Ok((instant("--from", &from)?, instant("--to", &to)?))
     };
+    let partitions = partitions(args)?;
     let membership = match (
         args.take("--schedule"),
         args.take("--every"),
         args.take("--keys"),
     ) {
+        _ if partitions.is_some() => {
+            if ["--schedule", "--every", "--keys", "--from", "--to"]
+                .iter()
+                .any(|flag| args.values.contains_key(*flag))
+            {
+                return Err(invalid(
+                    "--partitions takes no --schedule, --every, --keys, --from or --to",
+                ));
+            }
+            partitions.expect("checked")
+        }
         (Some(schedule), None, None) => {
             let (from_ms, to_ms) = range(args)?;
             Membership::Schedule {
@@ -184,7 +224,7 @@ fn create_spec(args: &mut Args) -> Result<BackfillSpec> {
         }
         _ => {
             return Err(invalid(
-                "give one of --schedule S, --every DURATION or --keys FILE",
+                "give one of --schedule S, --every DURATION, --keys FILE or --partitions SPAN",
             ));
         }
     };
@@ -194,7 +234,7 @@ fn create_spec(args: &mut Args) -> Result<BackfillSpec> {
         .take("--reprocess")
         .map(|text| {
             Reprocess::parse(&text)
-                .ok_or_else(|| invalid("--reprocess is one of missing, failed or all"))
+                .ok_or_else(|| invalid("--reprocess is one of missing, failed, stale or all"))
         })
         .transpose()?;
     spec.order = args
@@ -210,6 +250,71 @@ fn create_spec(args: &mut Args) -> Result<BackfillSpec> {
     spec.max_active = args.number("--max-active")?;
     spec.batch = args.number("--batch")?;
     Ok(spec)
+}
+
+/// `--partitions [DOMAIN=](FIRST..LAST|all)`, or `--partition
+/// [DOMAIN=]KEY` repeated, with `--chunk N` and each `--asset K`: a
+/// partition membership; `None` without either partition flag.
+fn partitions(args: &mut Args) -> Result<Option<Membership>> {
+    let span = args.take("--partitions");
+    let keys = args.all("--partition");
+    let chunk = args.number("--chunk")?;
+    let assets = args.all("--asset");
+    let split = |value: &str| -> Result<(Option<String>, String)> {
+        match value.split_once('=') {
+            Some((domain, rest)) if !domain.is_empty() && !rest.is_empty() => {
+                Ok((Some(domain.to_owned()), rest.to_owned()))
+            }
+            Some(_) => Err(invalid(format!("{value}: name DOMAIN=SPAN or SPAN"))),
+            None => Ok((None, value.to_owned())),
+        }
+    };
+    let (domain, selection) = match (span, keys.is_empty()) {
+        (None, true) => {
+            if chunk.is_some() || !assets.is_empty() {
+                return Err(invalid("--chunk and --asset are for --partitions"));
+            }
+            return Ok(None);
+        }
+        (Some(_), false) => return Err(invalid("give --partitions or --partition, not both")),
+        (Some(span), true) => {
+            let (domain, rest) = split(&span)?;
+            let selection = if rest == "all" {
+                Selection::All
+            } else {
+                match rest.split_once("..") {
+                    Some((first, last)) if !first.is_empty() && !last.is_empty() => {
+                        Selection::range(first, last)
+                    }
+                    _ => {
+                        return Err(invalid(format!(
+                            "--partitions {span}: name FIRST..LAST or all"
+                        )));
+                    }
+                }
+            };
+            (domain, selection)
+        }
+        (None, false) => {
+            let mut domain: Option<Option<String>> = None;
+            let mut listed = Vec::new();
+            for value in &keys {
+                let (named, key) = split(value)?;
+                if domain.as_ref().is_some_and(|seen| *seen != named) {
+                    return Err(invalid("every --partition names the same domain"));
+                }
+                domain = Some(named);
+                listed.push(key);
+            }
+            (domain.flatten(), Selection::keys(listed))
+        }
+    };
+    Ok(Some(Membership::Partitions {
+        domain,
+        selection,
+        chunk,
+        assets,
+    }))
 }
 
 /// The values a backfill was created with, by path.
@@ -263,6 +368,25 @@ fn coverage(coverage: &Coverage) -> Json {
     })
 }
 
+/// A partition campaign's coverage by slice.
+fn slice_coverage(slices: &SliceCoverage) -> Json {
+    json!({
+        "domain": slices.domain,
+        "revision": slices.revision,
+        "chunk": slices.chunk,
+        "requested": slices.requested,
+        "pending": slices.pending,
+        "running": slices.running,
+        "succeeded": slices.succeeded,
+        "failed": slices.failed,
+        "cancelled": slices.cancelled,
+        "skipped": slices.skipped,
+        "materialized": slices.materialized,
+        "empty": slices.empty,
+        "not_run": slices.not_run,
+    })
+}
+
 fn not_found(name: &str) -> Error {
     refused(
         BACKFILL_NOT_FOUND,
@@ -293,6 +417,10 @@ pub(super) fn command(args: Vec<OsString>) -> Result<u8> {
                     "--max-active",
                     "--batch",
                     "--name",
+                    "--partitions",
+                    "--partition",
+                    "--chunk",
+                    "--asset",
                 ],
                 1,
             )?;
@@ -345,6 +473,9 @@ pub(super) fn command(args: Vec<OsString>) -> Result<u8> {
             object.remove("schedule");
             object.insert("backfill".into(), summary(&view.view.row));
             object.insert("coverage".into(), coverage(&view.coverage));
+            if let Some(slices) = &view.slices {
+                object.insert("slices".into(), slice_coverage(slices));
+            }
             object.insert("deployment".into(), profile.describe());
             response
         }

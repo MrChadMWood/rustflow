@@ -569,133 +569,145 @@ impl<S: Store> Engine<S> {
         let limit = self.limits.port_slices;
         let mut tx = self.store.begin(Intent::Read)?;
         let (_, now_ms) = tx.load_deployment()?;
-        let asset = query.asset;
-        let binding = tx.load_asset_partition(asset)?.ok_or_else(|| {
-            refusal(
-                ASSET_NOT_PARTITIONED,
-                format!("asset {asset} is bound to no partition domain"),
-            )
-        })?;
-        let domain = tx.load_partition_domain(&binding.domain)?.ok_or_else(|| {
-            refusal(
-                PARTITION_DOMAIN_UNKNOWN,
-                format!(
-                    "asset {asset} is bound to {}, which is not registered",
-                    binding.domain
-                ),
-            )
-        })?;
-        let (revisions, documents) = current_domains(&mut tx, &domain)?;
-        let pins = Pins::new(revisions, documents, Selections::new(), now_ms)
-            .map_err(|why| StoreError::Corrupt(format!("domain {}: {why}", domain.name)))?;
-        let extent: ExtentSpec = serde_json::from_str(&binding.document).map_err(|_| {
-            StoreError::Corrupt(format!("the partition binding of {asset} does not parse"))
-        })?;
-        let extent = extent
-            .extent(&pins.domains, &domain.name)
-            .map_err(library)?;
-        let (found, next_after) = span_slices(&mut tx, &pins, &domain.name, &extent, query)?;
-        let keys: Vec<String> = found.iter().map(|slice| slice.key.clone()).collect();
-        let records: BTreeMap<String, MaterializationRow> = if keys.is_empty() {
-            BTreeMap::new()
-        } else {
-            let mut sorted = keys.clone();
-            sorted.sort();
-            sorted.dedup();
-            tx.load_slice_records(asset, &sorted)?
-                .into_iter()
-                .map(|record| (record.partition.clone().unwrap_or_default(), record))
-                .collect()
-        };
-        let (working, open_runs_truncated) = producers(&mut tx, asset, &domain.name, limit)?;
-        // The value records of the page, by the invocation that wrote them.
-        let mut written: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
-        for (key, record) in &records {
-            if record.coverage == Coverage::Value {
-                written
-                    .entry((record.run.clone(), record.task.clone()))
-                    .or_default()
-                    .insert(key.clone());
-            }
-        }
-        let mut judged: BTreeMap<String, Verdict> = BTreeMap::new();
-        for ((run, task), keys) in &written {
-            judged.extend(judge(&mut tx, run, task, asset, keys, limit)?);
-        }
-        let retired = domain.state == DomainState::Retired;
-        let time = match pins.domains.get(&domain.name) {
-            Ok(Domain::Time(time)) => Some(time),
-            _ => None,
-        };
-        let mut counts: BTreeMap<Status, u64> = BTreeMap::new();
-        let mut slices_out = Vec::new();
-        for slice in found {
-            let record = records.get(&slice.key).cloned();
-            let mut changed = Vec::new();
-            let (standing, reason) = if retired {
-                (Status::Unknown, Some("domain_retired"))
-            } else {
-                match &record {
-                    None => (Status::Missing, None),
-                    Some(record) if record.coverage == Coverage::Empty => (Status::Empty, None),
-                    Some(_) => match &judged[&slice.key] {
-                        Err(reason) => (Status::Unknown, Some(*reason)),
-                        Ok(found) if found.is_empty() => (Status::Current, None),
-                        Ok(found) => {
-                            changed = found.clone();
-                            (Status::Stale, None)
-                        }
-                    },
-                }
-            };
-            let producers: Vec<Producer> = working
-                .get(&slice.key)
-                .into_iter()
-                .chain(working.get(""))
-                .flatten()
-                .cloned()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            let status = if producers.is_empty() || retired {
-                standing
-            } else {
-                Status::InProgress
-            };
-            *counts.entry(status).or_default() += 1;
-            if query.only.is_some_and(|only| only != status) {
-                continue;
-            }
-            let window = time
-                .and_then(|time| time.window(&slice.key).ok())
-                .map(|window| SliceWindow {
-                    start_s: window.start_s,
-                    end_s: window.end_s,
-                });
-            slices_out.push(SliceStatus {
-                key: slice.key,
-                state: slice.state,
-                status,
-                standing,
-                reason,
-                record,
-                window,
-                changed,
-                producers,
-            });
-        }
-        let revision = domain.revision;
-        Ok(AssetStatus {
-            asset: asset.to_owned(),
-            domain,
-            revision,
-            slices: slices_out,
-            counts,
-            next_after,
-            open_runs_truncated,
-            now_ms,
-        })
+        read(&mut tx, query, limit, now_ms)
     }
+}
+
+/// [`Engine::partition_status`] inside an open transaction at database
+/// time `now_ms` (a backfill's reprocess rule reads it under its row
+/// lock). `query` is already checked.
+pub(crate) fn read<T: Tx + ?Sized>(
+    tx: &mut T,
+    query: &StatusQuery<'_>,
+    limit: usize,
+    now_ms: i64,
+) -> Result<AssetStatus> {
+    let asset = query.asset;
+    let binding = tx.load_asset_partition(asset)?.ok_or_else(|| {
+        refusal(
+            ASSET_NOT_PARTITIONED,
+            format!("asset {asset} is bound to no partition domain"),
+        )
+    })?;
+    let domain = tx.load_partition_domain(&binding.domain)?.ok_or_else(|| {
+        refusal(
+            PARTITION_DOMAIN_UNKNOWN,
+            format!(
+                "asset {asset} is bound to {}, which is not registered",
+                binding.domain
+            ),
+        )
+    })?;
+    let (revisions, documents) = current_domains(tx, &domain)?;
+    let pins = Pins::new(revisions, documents, Selections::new(), now_ms)
+        .map_err(|why| StoreError::Corrupt(format!("domain {}: {why}", domain.name)))?;
+    let extent: ExtentSpec = serde_json::from_str(&binding.document).map_err(|_| {
+        StoreError::Corrupt(format!("the partition binding of {asset} does not parse"))
+    })?;
+    let extent = extent
+        .extent(&pins.domains, &domain.name)
+        .map_err(library)?;
+    let (found, next_after) = span_slices(tx, &pins, &domain.name, &extent, query)?;
+    let keys: Vec<String> = found.iter().map(|slice| slice.key.clone()).collect();
+    let records: BTreeMap<String, MaterializationRow> = if keys.is_empty() {
+        BTreeMap::new()
+    } else {
+        let mut sorted = keys.clone();
+        sorted.sort();
+        sorted.dedup();
+        tx.load_slice_records(asset, &sorted)?
+            .into_iter()
+            .map(|record| (record.partition.clone().unwrap_or_default(), record))
+            .collect()
+    };
+    let (working, open_runs_truncated) = producers(tx, asset, &domain.name, limit)?;
+    // The value records of the page, by the invocation that wrote them.
+    let mut written: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for (key, record) in &records {
+        if record.coverage == Coverage::Value {
+            written
+                .entry((record.run.clone(), record.task.clone()))
+                .or_default()
+                .insert(key.clone());
+        }
+    }
+    let mut judged: BTreeMap<String, Verdict> = BTreeMap::new();
+    for ((run, task), keys) in &written {
+        judged.extend(judge(tx, run, task, asset, keys, limit)?);
+    }
+    let retired = domain.state == DomainState::Retired;
+    let time = match pins.domains.get(&domain.name) {
+        Ok(Domain::Time(time)) => Some(time),
+        _ => None,
+    };
+    let mut counts: BTreeMap<Status, u64> = BTreeMap::new();
+    let mut slices_out = Vec::new();
+    for slice in found {
+        let record = records.get(&slice.key).cloned();
+        let mut changed = Vec::new();
+        let (standing, reason) = if retired {
+            (Status::Unknown, Some("domain_retired"))
+        } else {
+            match &record {
+                None => (Status::Missing, None),
+                Some(record) if record.coverage == Coverage::Empty => (Status::Empty, None),
+                Some(_) => match &judged[&slice.key] {
+                    Err(reason) => (Status::Unknown, Some(*reason)),
+                    Ok(found) if found.is_empty() => (Status::Current, None),
+                    Ok(found) => {
+                        changed = found.clone();
+                        (Status::Stale, None)
+                    }
+                },
+            }
+        };
+        let producers: Vec<Producer> = working
+            .get(&slice.key)
+            .into_iter()
+            .chain(working.get(""))
+            .flatten()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let status = if producers.is_empty() || retired {
+            standing
+        } else {
+            Status::InProgress
+        };
+        *counts.entry(status).or_default() += 1;
+        if query.only.is_some_and(|only| only != status) {
+            continue;
+        }
+        let window = time
+            .and_then(|time| time.window(&slice.key).ok())
+            .map(|window| SliceWindow {
+                start_s: window.start_s,
+                end_s: window.end_s,
+            });
+        slices_out.push(SliceStatus {
+            key: slice.key,
+            state: slice.state,
+            status,
+            standing,
+            reason,
+            record,
+            window,
+            changed,
+            producers,
+        });
+    }
+    let revision = domain.revision;
+    Ok(AssetStatus {
+        asset: asset.to_owned(),
+        domain,
+        revision,
+        slices: slices_out,
+        counts,
+        next_after,
+        open_runs_truncated,
+        now_ms,
+    })
 }
 
 /// Whether `child` names only slices `parent` selects, per domain, at the

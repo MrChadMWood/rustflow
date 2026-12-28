@@ -35,8 +35,8 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings; `project/automation.rs` the automation actions and the timezone pin, `project/partitions.rs` the `partition_domain` actions (PT-05) |
 | `src/partition_domains.rs` | Partition domains as deployment state (PT-05): the definition document and its parse into `flow_core::slices::Domain`, `Engine::change_membership` with the shared in-transaction `membership_mutations`, and the domain reads (`list_partition_domains`, `show_partition_domain`) |
-| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/partition_completion.rs` the completion-with-partitions cases, `conformance/partition_status.rs` the partition status, slice rerun and fresh-run selection cases, `conformance/streams.rs` the stream operator cases and `conformance/faults.rs` the fault corpus |
+| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `slices.rs` partition campaigns (PT-09): the slice scan, chunks, status reprocess and coverage by slice, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/partition_completion.rs` the completion-with-partitions cases, `conformance/partition_status.rs` the partition status, slice rerun and fresh-run selection cases, `conformance/partition_backfills.rs` the partition campaign and AU-12 cases, `conformance/streams.rs` the stream operator cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -421,7 +421,7 @@ whose slices do not change binds, and a slice left out keeps the parent's record
 `RunRequest.context` is an optional document stored as `run.context`, immutable: what a
 schedule, sensor or manual submission says about why the run exists (design: automation
 key, interval, upstream event, parameters, cursor). The engine never interprets its
-fields, except `exclude` and `select` (above) and `partitions` (the run's selection, see "Partitions"). Rules (`plan::context_diagnostic`, checked by `validate` before anything is
+fields, except `exclude` and `select` (above) `partitions` (the run's selection, see "Partitions") and `partition_revisions` (`{DOMAIN: revision}`, the revisions a partition campaign pinned; `partition::context_revisions`). Rules (`plan::context_diagnostic`, checked by `validate` before anything is
 written):
 
 - it is canonical JSON of an object (keys sorted, no whitespace, `crate::project::canonical`
@@ -459,7 +459,8 @@ before anything is written:
 1. reads each domain row and binding without a lock (`partition::Snapshot`, its own read
    transaction; readers take no lock);
 2. `partition::pin`: a registered domain is pinned at its current revision (a linked run
-   copies its parent's revisions) and its definition at that revision must equal the plan's
+   copies its parent's revisions, and a run whose context has `partition_revisions` pins
+   those, never above the current revision: `PARTITION_SELECTION_INVALID`) and its definition at that revision must equal the plan's
    (`PARTITION_DOMAIN_CONFLICT`), a registered binding must equal the plan's
    (`ASSET_PARTITION_CONFLICT`), a retired domain is `PARTITION_DOMAIN_UNKNOWN`. A direct
    submission (no flow) registers an absent dynamic, static or multi domain with owner
@@ -997,6 +998,29 @@ is the document's `started-by` value.
   `MAX_EXCLUDED_BYTES` in all) is a value of the spec, so of its digest, and each member's
   context carries `exclude`; an empty one adds nothing, so operator digests
   are unchanged.
+- **Partition campaigns** (`Membership::Partitions`, `automation::slices`, PT-09). The
+  spec names a domain (inferred when the flow's non-reported outputs use exactly one;
+  a multi domain is refused), a selection (`keys`, `range` or `all`), `chunk` (default
+  1, at most `MAX_CHUNK`) and optional `assets` (outputs of that domain, the members'
+  `select`). `reprocess` is `missing`, `stale` or `all`; `failed` is refused for a
+  partition campaign and `stale` for any other. `pin` adds the derived values
+  `membership.domain`, `membership.revisions` (every registered domain of the plan at its
+  current revision), `membership.cut` and `membership.assets`; a selection over
+  `MAX_PARTITION_KEYS` keys is refused. No member row is written: each step pages the
+  selection lazily at the pinned revisions (`Scan`), so members retired, discovered or
+  reintroduced after creation change nothing. A slice is judged against PT-07 status
+  (`partition::status::read`) of the selected outputs: `in_progress` is passed over;
+  `missing` runs a slice with no record of a selected output, `stale` one a selected
+  output of which is stale, `all` every one; any other slice (`empty`, `current`,
+  `unknown`, and `missing` under `stale`) is kept. Kept slices are counted
+  by status in `cursor.kept`. Runnable slices are grouped up to `chunk` per member:
+  consecutive windows of a time domain as `{"range": [F, L]}`, otherwise `{"keys": [..]}`,
+  within `CONTEXT_BYTES`. A member is `NAME:KEY`, `KEY` its first key (or `p-` and 16 hex
+  digits when the key is longer than `MAX_MEMBER_KEY` or not a run-id segment); its
+  context carries `partitions`, `partition_revisions` and `select`. `cursor.slice` and
+  `cursor.consumed` are the last slice position taken. `show_backfill` adds
+  `slices` (`SliceCoverage`: requested slices, slices per member outcome, `materialized`
+  and `empty` from the member runs' records, `not_run` by status).
 
 ### Automatic backfill
 
@@ -1034,6 +1058,15 @@ evaluator's one `match` sends it to `fill::evaluate`, a trigger to `condition`).
   neither, a lost acknowledgement both, and a second evaluator waits on the row lock and
   then sees the cursor. The campaign is then an ordinary AU-07 backfill (holds,
   once-only admission, `max-active`) with the flow's revision at that evaluation pinned.
+- **Necessity (AU-12).** For a flow whose non-reported outputs use one partition domain
+  (not multi; several are `Failed`), the gaps are slices, not ticks: from the cursor's
+  `slice`/`at` (time windows ending by the evaluation, static keys by position, dynamic
+  members by ordinal at the current revision), at most `max-members` slices, a slice is a
+  gap when PT-07 status of every selected output is `missing` and no failed schedule
+  request selected it (a tick that ran is never a gap). An `in_progress` slice, or one an
+  open schedule request selected, stops the scan before it. The gaps start one partition
+  campaign over their keys (`reprocess: missing`), as a tick campaign does; the cursor
+  stores `domain`, `slice` and `at`. A flow without a domain keeps the tick path.
 
 ## Sensors
 

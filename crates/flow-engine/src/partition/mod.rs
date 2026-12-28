@@ -52,6 +52,12 @@ pub const DIRECT: &str = "direct";
 /// The run context field that names a run's selection.
 pub const CONTEXT_FIELD: &str = "partitions";
 
+/// The run context field that pins a fresh run's domains at earlier
+/// revisions, `{DOMAIN: REVISION}`: a backfill member's run reads the
+/// membership its campaign pinned at creation, so a key retired or
+/// reintroduced since does not change it (R32-S10, S12).
+pub const REVISIONS_FIELD: &str = "partition_revisions";
+
 /// A plan whose partition facet is malformed: a port of an unknown task, a
 /// binding to an undeclared domain, an output port on an asset the task
 /// does not materialize, and the like.
@@ -348,6 +354,35 @@ pub fn selections(context: Option<&str>) -> Result<Selections, Diagnostic> {
     }
 }
 
+/// A run's pinned domain revisions: `context.partition_revisions`, or
+/// none.
+pub fn context_revisions(context: Option<&str>) -> Result<BTreeMap<String, i64>, Diagnostic> {
+    let Some(value) = context.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(pinned) = value.get(REVISIONS_FIELD) else {
+        return Ok(BTreeMap::new());
+    };
+    let refused = || {
+        found(
+            Code::SelectionInvalid.as_str(),
+            None,
+            "partition_revisions is an object of domain revisions (each at least 1)",
+        )
+    };
+    let object = pinned.as_object().ok_or_else(refused)?;
+    let mut out = BTreeMap::new();
+    for (domain, revision) in object {
+        let revision = revision.as_i64().filter(|n| *n >= 1).ok_or_else(refused)?;
+        if !valid_domain_name(domain) {
+            return Err(refused());
+        }
+        out.insert(domain.clone(), revision);
+    }
+    Ok(out)
+}
+
 /// The domains a plan uses: those it declares (multi dimensions are
 /// declared too).
 fn used(plan: &PlanSpec) -> BTreeSet<&str> {
@@ -375,6 +410,15 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Pin a fresh run's domains at `revisions` (its context's
+    /// [`REVISIONS_FIELD`]); a linked run keeps its parent's. A revision
+    /// above the domain's current one is refused at [`pin`].
+    pub fn pin_revisions(&mut self, revisions: &BTreeMap<String, i64>) {
+        for (domain, revision) in revisions {
+            self.parent.entry(domain.clone()).or_insert(*revision);
+        }
+    }
+
     pub fn read<T: Tx + ?Sized>(
         tx: &mut T,
         plan: &PlanSpec,
@@ -459,6 +503,22 @@ pub fn pin<T: Tx + ?Sized>(
                 None,
                 format!("partition domain {name} is retired"),
             )),
+            Some(row)
+                if snapshot
+                    .parent
+                    .get(name)
+                    .is_some_and(|pinned| *pinned > row.revision) =>
+            {
+                refused.push(found(
+                    Code::SelectionInvalid.as_str(),
+                    None,
+                    format!(
+                        "the run pins partition domain {name} at revision {}, after its current \
+                         revision {}",
+                        snapshot.parent[name], row.revision
+                    ),
+                ))
+            }
             Some(row) => {
                 let revision = snapshot.parent.get(name).copied().unwrap_or(row.revision);
                 let Some(stored) = tx.load_partition_domain_revision(name, revision)? else {
