@@ -464,6 +464,74 @@ def report(): return 1
         self.assertEqual(self.flow("runs", "list", "--db", str(database), "--flow",
                                    "missing")[1]["runs"], [])
 
+    def test_runs_list_newest_state_and_project_target(self):
+        """Trial feedback: `runs list --newest` and `--state`, and `--target`
+        on `runs list`, `inspect-materialization` and `deploy submit`."""
+        project = self.directory / "listed"
+        (project / "flows").mkdir(parents=True)
+        (project / "rflow_project.yml").write_text(
+            "version: 1\nname: team\ntargets:\n  lite:\n    backend: {sqlite: lite.db}\n")
+        (project / "flows" / "daily.py").write_text(_DAG, encoding="utf-8")
+        database = project / "lite.db"
+        on_target = ("--target", "lite", "--project", str(project))
+        code, _, err = self.run_target(project, "daily", "--apply", "--run-id", "z-done")
+        self.assertEqual(code, 0, err)
+        # Key order differs from creation order: z-done, then m-two, a-three.
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            for run in ("m-two", "a-three"):
+                code, submitted = self.flow("deploy", "submit", "--flow", "daily", "--run-id",
+                                            run, *on_target)
+                self.assertEqual((code, submitted["state"]), (0, "active"), err.getvalue())
+        code, listed = self.flow("runs", "list", *on_target)
+        self.assertEqual([row["run"] for row in listed["runs"]], ["a-three", "m-two", "z-done"])
+        code, listed = self.flow("runs", "list", *on_target, "--newest")
+        self.assertEqual([(row["run"], row["state"]) for row in listed["runs"]],
+                         [("a-three", "active"), ("m-two", "active"), ("z-done", "succeeded")])
+        # The same query, page by page, with a state and a flow.
+        code, page = self.flow("runs", "list", *on_target, "--newest", "--state", "active",
+                               "--flow", "daily", "--limit", "1")
+        self.assertEqual(([row["run"] for row in page["runs"]], page["next"]),
+                         (["a-three"], "a-three"))
+        code, page = self.flow("runs", "list", *on_target, "--newest", "--state", "active",
+                               "--flow", "daily", "--limit", "1", "--after", "a-three")
+        self.assertEqual([row["run"] for row in page["runs"]], ["m-two"])
+        code, page = self.flow("runs", "list", "--db", str(database), "--state", "succeeded")
+        self.assertEqual([row["run"] for row in page["runs"]], ["z-done"])
+        # The SDK names the same deployment by target.
+        self.assertEqual(
+            [row["run"] for row in local.runs(target="lite", project=project, newest=True,
+                                              state="active")["runs"]],
+            ["a-three", "m-two"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            code, shown = self.flow("inspect-materialization", "team:none", *on_target)
+        self.assertEqual((code, shown), (1, {"version": 1, "route": "engine", "asset": "team:none",
+                                             "materialization": None}))
+        # --target with another way to name the deployment is a usage error.
+        before = database.read_bytes()
+        for args in (("runs", "list", *on_target, "--db", str(database)),
+                     ("runs", "list", *on_target, "--postgres"),
+                     ("runs", "list", "--db", str(database), "--project", str(project)),
+                     ("inspect-materialization", "team:none", *on_target, "--db", str(database)),
+                     ("deploy", "submit", "--flow", "daily", "--run-id", "x", *on_target,
+                      "--backend", "team"),
+                     ("deploy", "submit", "--flow", "daily", "--run-id", "x", "--backend", "team",
+                      "--project", str(project)),
+                     ("runs", "list", *on_target, "--state", "sleeping")):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    code = self.flow(*args)[0]
+                except SystemExit as exited:  # argparse's usage error
+                    code = exited.code
+                self.assertEqual(code, 2)
+        self.assertEqual(database.read_bytes(), before)
+        with self.assertRaisesRegex(ValueError, "one of db, postgres=True and target"):
+            local.runs(database, target="lite", project=project)
+        # A newest-first page continues only after a listed run.
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.flow("runs", "list", *on_target, "--newest", "--after",
+                                       "nobody")[0], 2)
+        self.assertIn("ENGINE_RUN_NOT_FOUND", err.getvalue())
+
     def test_a_retry_name_is_refused_with_why(self):
         source = self.directory / "named.py"
         source.write_text('from rflow.local import task\nR = {"delay_ms": 100}\n'

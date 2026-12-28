@@ -118,7 +118,8 @@ hooks keep their `after`-only shape. A data input of a join whose rule
 tolerates a failed predecessor must be declared `x: T | None = None` (or,
 with a [dependency default](../runbooks/local-python-tasks-details.md#declare-an-input-with-a-parameter-default),
 `x: T | None = producer.output`) and then receives None. `submit(source, db,
-run_id=None, new_run=False)` submits without executing. `runs(db)` (`rflow runs list`),
+run_id=None, new_run=False)` submits without executing. `runs(db, *, after=None, limit=None, flow=None, state=None, newest=False,
+target=None, project=None)` (`rflow runs list`),
 `inspect_run(run_id, db)` (`rflow inspect --run-id`), `explain_run(run_id,
 task, db, worker=None)` (`rflow explain --run-id R --task T`), `cancel(task,
 db, run_id=R)` and `cancel_run(db, run_id=R)` (`rflow cancel --run-id R

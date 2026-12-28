@@ -28,7 +28,185 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "a_started_run_keeps_running_and_a_held_run_counts_as_active",
             started_and_held,
         ),
+        (
+            "runs_list_newest_first_by_creation_pages_stably_and_filters_by_flow_and_state",
+            listing,
+        ),
     ]
+}
+
+/// The run keys of one [`Engine::list_runs`] page.
+fn keys_of<S: Store>(e: &mut Engine<S>, listing: RunListing<'_>) -> Vec<String> {
+    e.list_runs(&listing)
+        .unwrap()
+        .into_iter()
+        .map(|listed| listed.run.run)
+        .collect()
+}
+
+/// `rflow runs list`: key order by default, `--newest` by creation time
+/// then key, `--flow` and `--state` on the same query, and paging that
+/// neither repeats nor skips a run while others are created.
+fn listing<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let plan = plan_of(vec![task("a")]);
+    apply(&mut e, &plan, None);
+    // Creation order differs from key order. r-e and r-f are created with
+    // no clock advance between them: on a controlled clock they share an
+    // instant and order by key, on a real one r-f is later. Either way r-f
+    // lists first.
+    let mut runs = BTreeMap::new();
+    for key in ["r-c", "r-a", "r-b"] {
+        runs.insert(key, e.submit_as(&plan, &request(key), FLOW).unwrap());
+        h.controls.advance(1);
+    }
+    runs.insert("r-d", e.submit(&plan, &request("r-d")).unwrap());
+    h.controls.advance(1);
+    for key in ["r-e", "r-f"] {
+        runs.insert(key, e.submit_as(&plan, &request(key), FLOW).unwrap());
+    }
+    let worker = e.register_worker("worker", "host").unwrap();
+    let task_of = |key: &str| id(&runs[key], "a");
+    // r-c succeeds, r-a fails, r-b is cancelled, r-e is held; r-d and r-f
+    // stay ready.
+    let c = admit(&mut e, &worker, &task_of("r-c"));
+    e.complete(&succeed(&c, "c")).unwrap();
+    let a = admit(&mut e, &worker, &task_of("r-a"));
+    e.complete(&fail(&a, "a", "Boom")).unwrap();
+    drain(&mut e);
+    e.cancel_run("r-b").unwrap();
+    admit(&mut e, &worker, &task_of("r-e"));
+    h.controls.advance(i64::from(LEASE) + 1);
+    assert_eq!(e.recover_expired(&task_of("r-e")).unwrap(), Recovery::Held);
+
+    fn all(newest: bool, after: Option<&str>, limit: u32) -> RunListing<'_> {
+        RunListing {
+            newest,
+            after,
+            limit,
+            ..RunListing::default()
+        }
+    }
+    let states: Vec<(String, RunState)> = e
+        .list_runs(&all(false, None, 256))
+        .unwrap()
+        .into_iter()
+        .map(|listed| (listed.run.run, listed.state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("r-a".to_owned(), RunState::Failed),
+            ("r-b".to_owned(), RunState::Cancelled),
+            ("r-c".to_owned(), RunState::Succeeded),
+            ("r-d".to_owned(), RunState::Active),
+            ("r-e".to_owned(), RunState::Blocked),
+            ("r-f".to_owned(), RunState::Active),
+        ],
+        "key order by default, each run with its state"
+    );
+    assert_eq!(
+        keys_of(&mut e, all(true, None, 256)),
+        ["r-f", "r-e", "r-d", "r-b", "r-a", "r-c"],
+        "newest first, then by key, descending"
+    );
+    // Page by page, newest first, while a newer run is created between
+    // pages: it is on no later page, and no run repeats or is skipped.
+    let mut pages = vec![keys_of(&mut e, all(true, None, 2))];
+    e.submit_as(&plan, &request("r-0"), FLOW).unwrap();
+    loop {
+        let last = pages.last().unwrap().last().cloned();
+        let page = keys_of(&mut e, all(true, last.as_deref(), 2));
+        if page.is_empty() {
+            break;
+        }
+        pages.push(page);
+    }
+    assert_eq!(
+        pages,
+        [["r-f", "r-e"], ["r-d", "r-b"], ["r-a", "r-c"]],
+        "stable pages"
+    );
+    assert_eq!(keys_of(&mut e, all(true, None, 1)), ["r-0"]);
+    // A newest-first page continues only after a run of the deployment.
+    rejected(
+        e.list_runs(&all(true, Some("r-unknown"), 2)),
+        Rejection::Invalid,
+    );
+    // In key order an unknown key is a position like any other.
+    assert_eq!(keys_of(&mut e, all(false, Some("r-cc"), 1)), ["r-d"]);
+
+    fn filtered<'a>(
+        flow: Option<&'a str>,
+        state: RunState,
+        newest: bool,
+        after: Option<&'a str>,
+        limit: u32,
+    ) -> RunListing<'a> {
+        RunListing {
+            flow,
+            state: Some(state),
+            newest,
+            after,
+            limit,
+        }
+    }
+    assert_eq!(
+        keys_of(&mut e, filtered(None, RunState::Active, false, None, 256)),
+        ["r-0", "r-d", "r-f"]
+    );
+    assert_eq!(
+        keys_of(&mut e, filtered(None, RunState::Active, true, None, 256)),
+        ["r-0", "r-f", "r-d"]
+    );
+    // Composed with the flow, newest first, one page at a time: the plain
+    // run r-d is not the flow's.
+    assert_eq!(
+        keys_of(
+            &mut e,
+            filtered(Some(FLOW), RunState::Active, true, None, 1)
+        ),
+        ["r-0"]
+    );
+    assert_eq!(
+        keys_of(
+            &mut e,
+            filtered(Some(FLOW), RunState::Active, true, Some("r-0"), 1)
+        ),
+        ["r-f"]
+    );
+    assert!(
+        keys_of(
+            &mut e,
+            filtered(Some(FLOW), RunState::Active, true, Some("r-f"), 1)
+        )
+        .is_empty()
+    );
+    for (state, key) in [
+        (RunState::Failed, "r-a"),
+        (RunState::Cancelled, "r-b"),
+        (RunState::Succeeded, "r-c"),
+        (RunState::Blocked, "r-e"),
+    ] {
+        assert_eq!(
+            keys_of(&mut e, filtered(Some(FLOW), state, false, None, 256)),
+            [key],
+            "{state:?}"
+        );
+    }
+    assert!(
+        keys_of(
+            &mut e,
+            filtered(None, RunState::Cancelling, false, None, 256)
+        )
+        .is_empty()
+    );
+    // A cancelled ready run is listed as cancelled, newest first.
+    e.cancel_run("r-f").unwrap();
+    assert_eq!(
+        keys_of(&mut e, filtered(None, RunState::Cancelled, true, None, 256)),
+        ["r-f", "r-b"]
+    );
 }
 
 pub(super) const FLOW: &str = "etl.orders";
@@ -124,16 +302,24 @@ fn unlimited<B: Backend>(h: &mut Harness<B>) {
     let plain = e.submit(&plan, &request("plain")).unwrap();
     let mut keys = vec![one.run.clone(), two.run.clone(), "named".to_owned()];
     keys.sort();
-    let listed = |rows: Vec<flow_store_api::RunRow>| -> Vec<String> {
-        rows.into_iter().map(|row| row.run).collect()
+    let of_flow = |flow, after, limit| RunListing {
+        flow: Some(flow),
+        after,
+        limit,
+        ..RunListing::default()
     };
-    assert_eq!(listed(e.flow_runs(FLOW, None, 256).unwrap()), keys);
+    assert_eq!(keys_of(&mut e, of_flow(FLOW, None, 256)), keys);
     assert_eq!(
-        listed(e.flow_runs(FLOW, Some(&keys[0]), 1).unwrap()),
+        keys_of(&mut e, of_flow(FLOW, Some(&keys[0]), 1)),
         [keys[1].clone()]
     );
-    assert!(e.flow_runs("etl.other", None, 256).unwrap().is_empty());
-    assert!(listed(e.runs(None, 256).unwrap()).contains(&plain.run));
+    assert!(keys_of(&mut e, of_flow("etl.other", None, 256)).is_empty());
+    assert!(
+        e.runs(None, 256)
+            .unwrap()
+            .iter()
+            .any(|row| row.run == plain.run)
+    );
     assert_eq!(e.run_limit_view(&one.run).unwrap(), None);
     // Both runs' tasks are admitted at once, to two workers.
     let first = e.register_worker("first", "host").unwrap();

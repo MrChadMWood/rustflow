@@ -106,10 +106,20 @@ its worker is lost; otherwise a lost attempt is held for an operator. The
 same task can also declare `retry` for transient failures; a lost attempt
 spends no retry.
 
-`rflow runs list --db PATH` (or `--postgres`) lists the deployment's runs
-in run-key order, each with the `flow` it was submitted as;
-`--flow NAME` lists only that flow's runs. Sort on `created_at_ms` for the
-newest.
+`rflow runs list --db PATH` (or `--postgres`, or `--target T` on a
+project) lists the deployment's runs in run-key order, each with the `flow`
+it was submitted as and its `state` (`active`, `cancelling`, `blocked`,
+`cancelled`, `failed`, `succeeded` or `expiring`). `--newest` lists them
+newest first by creation time instead, `--flow NAME` only that flow's runs
+and `--state STATE` only the runs in that state; the three combine. A page
+holds at most `--limit N` runs (256 by default and at most); pass the
+reply's `next` as `--after` for the following page. Pages stay stable while
+runs are created or removed: a run created after the first page does not
+appear in a later newest-first page.
+
+```console
+$ rflow runs list --target prod --newest --state failed --limit 20
+```
 
 ### Run parameters
 

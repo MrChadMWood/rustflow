@@ -5,7 +5,9 @@
 Read one asset's stored report.
 
 ```text
-usage: rflow inspect-materialization [-h] (--db PATH | --postgres) ASSET
+usage: rflow inspect-materialization [-h] (--db PATH | --postgres |
+                                     --target T) [--project DIR]
+                                     ASSET
 
 Read one asset's stored report. On an execution-engine deployment (project
 targets and engine runs) it is the asset's newest materialization: the run and
@@ -13,10 +15,15 @@ task that recorded it, its check verdicts and a small plain value; exit 1 with
 "materialization": null when the asset has none.
 
 positional arguments:
-  ASSET       exact declared asset key
+  ASSET          exact declared asset key
 
 options:
-  -h, --help  show this help message and exit
-  --db PATH   existing SQLite database
-  --postgres  trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN
+  -h, --help     show this help message and exit
+  --db PATH      existing SQLite database
+  --postgres     trusted local PostgreSQL Unix socket via
+                 RUSTFLOW_POSTGRES_DSN
+  --target T     target T of the project (rflow_project.yml) instead of --db
+                 or --postgres
+  --project DIR  with --target, the project directory (default: found from the
+                 current one)
 ```

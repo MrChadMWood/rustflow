@@ -14,6 +14,7 @@ pub mod partitions;
 pub mod read;
 pub mod retention;
 pub mod rows;
+pub mod run_list;
 pub mod schema;
 pub mod testkit;
 mod tx;

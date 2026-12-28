@@ -130,6 +130,16 @@ impl From<StoreError> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// What [`Engine::list_runs`] lists: key order unless `newest`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunListing<'a> {
+    pub flow: Option<&'a str>,
+    pub state: Option<RunState>,
+    pub newest: bool,
+    pub after: Option<&'a str>,
+    pub limit: u32,
+}
+
 /// Capability document of a worker that measured nothing.
 pub const EMPTY_CAPABILITY: &str = "{}";
 /// Bound on a stored capability document.
@@ -1468,22 +1478,46 @@ impl<S: Store> Engine<S> {
         Ok(self.store.begin(Intent::Read)?.load_runs(after, limit)?)
     }
 
-    /// [`Engine::runs`] of the runs submitted as registered flow `flow`.
-    pub fn flow_runs(
-        &mut self,
-        flow: &str,
-        after: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<RunRow>> {
+    /// One page of `rflow runs list`: up to `listing.limit` runs, each with
+    /// its [`RunState`], in key order or newest first (by creation time,
+    /// then key), optionally only of registered flow `flow` and in one
+    /// state, from one read snapshot. A page continues after run
+    /// `listing.after`, the last run of the previous page; newest first,
+    /// that run's creation time fixes the position, so a run created or
+    /// removed between pages is neither repeated nor skipped. A newest-first
+    /// `after` names a run of the deployment, or one retention removed
+    /// (its tombstone keeps the creation time); any other is rejected
+    /// ([`Rejection::Invalid`]). A read: it locks nothing and decides
+    /// nothing.
+    pub fn list_runs(&mut self, listing: &RunListing<'_>) -> Result<Vec<ListedRun>> {
         require(
-            valid_key(flow)
-                && after.is_none_or(valid_key)
-                && (1..=MAX_DISCOVERY_PAGE).contains(&limit),
+            listing.flow.is_none_or(valid_key)
+                && listing.after.is_none_or(valid_key)
+                && (1..=MAX_DISCOVERY_PAGE).contains(&listing.limit),
         )?;
-        Ok(self
-            .store
-            .begin(Intent::Read)?
-            .load_flow_runs(flow, after, limit)?)
+        let mut tx = self.store.begin(Intent::Read)?;
+        let order = match (listing.newest, listing.after) {
+            (false, after) => RunOrder::Key { after },
+            (true, None) => RunOrder::Newest { before: None },
+            (true, Some(after)) => {
+                let created_at_ms = match tx.load_run_summary(after)? {
+                    Some(summary) => summary.run.created_at_ms,
+                    None => match tx.load_tombstone(after)? {
+                        Some(tombstone) => tombstone.created_at_ms,
+                        None => return Err(Rejection::Invalid.into()),
+                    },
+                };
+                RunOrder::Newest {
+                    before: Some((created_at_ms, after)),
+                }
+            }
+        };
+        Ok(tx.list_runs(&RunQuery {
+            flow: listing.flow,
+            state: listing.state,
+            order,
+            limit: listing.limit,
+        })?)
     }
 
     /// One page of a run's invocations in task order, each with the attempt

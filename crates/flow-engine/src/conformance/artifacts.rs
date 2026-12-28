@@ -469,12 +469,25 @@ fn unavailable_after_commit<B: Backend>(h: &mut Harness<B>) {
     e.return_unavailable(&admitted.fence, &[missing("producer")])
         .unwrap();
     assert_eq!(e.unavailable_inputs(None, 10).unwrap(), records);
+    // Its only ready task waits for the bytes: the run lists as blocked.
+    let listed = |e: &mut Engine<_>, state| {
+        e.list_runs(&RunListing {
+            state: Some(state),
+            limit: 10,
+            ..RunListing::default()
+        })
+        .unwrap()
+        .len()
+    };
+    assert_eq!(listed(&mut e, RunState::Blocked), 1);
+    assert_eq!(listed(&mut e, RunState::Active), 0);
 
     // Only a recorded verification lets consumers run again.
     assert!(!e.restore_input("p", "other-slot").unwrap());
     assert!(e.restore_input("p", "return").unwrap());
     assert!(!e.restore_input("p", "return").unwrap());
     assert!(e.unavailable_inputs(None, 10).unwrap().is_empty());
+    assert_eq!(listed(&mut e, RunState::Active), 1);
     assert_eq!(verdict(&mut e, &first, &other), Verdict::Admit);
     let again = admit(&mut e, &other, &first);
     assert_eq!(again.fence.epoch, 2);

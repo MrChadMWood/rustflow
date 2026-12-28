@@ -1005,22 +1005,62 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
-    fn load_flow_runs(
-        &mut self,
-        flow: &str,
-        after: Option<&str>,
-        limit: u32,
-    ) -> StoreResult<Vec<RunRow>> {
+    fn list_runs(&mut self, query: &RunQuery<'_>) -> StoreResult<Vec<ListedRun>> {
         let state = &*self.state;
         state.deployment()?;
-        Ok(state
+        let run_state = |row: &RunRow| {
+            if state.tombstones.contains_key(&row.run) {
+                return RunState::Expiring;
+            }
+            let tasks: Vec<&InvocationRow> = state
+                .invocations
+                .range((row.run.clone(), String::new())..)
+                .take_while(|((run, _), _)| *run == row.run)
+                .map(|(_, invocation)| invocation)
+                .collect();
+            let has = |wanted: InvocationState| tasks.iter().any(|i| i.state == wanted);
+            let waits_for_bytes = |task: &str| {
+                state
+                    .unavailable
+                    .values()
+                    .any(|u| u.state == InputFaultState::Open && u.run == row.run && u.task == task)
+            };
+            let movable_ready = tasks
+                .iter()
+                .any(|i| i.state == InvocationState::Ready && !waits_for_bytes(&i.id.task));
+            RunState::of(
+                has,
+                has(InvocationState::Ready) && !movable_ready,
+                row.cancel_requested_at_ms.is_some(),
+            )
+        };
+        let mut rows: Vec<ListedRun> = state
             .runs
             .values()
-            .filter(|row| row.flow.as_deref() == Some(flow))
-            .filter(|row| after.is_none_or(|after| row.run.as_str() > after))
-            .take(limit as usize)
-            .cloned()
-            .collect())
+            .filter(|row| {
+                query
+                    .flow
+                    .is_none_or(|flow| row.flow.as_deref() == Some(flow))
+            })
+            .filter(|row| match query.order {
+                RunOrder::Key { after } => after.is_none_or(|after| row.run.as_str() > after),
+                RunOrder::Newest { before } => {
+                    before.is_none_or(|(at, run)| (row.created_at_ms, row.run.as_str()) < (at, run))
+                }
+            })
+            .map(|row| ListedRun {
+                state: run_state(row),
+                run: row.clone(),
+            })
+            .filter(|listed| query.state.is_none_or(|state| listed.state == state))
+            .collect();
+        if let RunOrder::Newest { .. } = query.order {
+            rows.sort_by(|a, b| {
+                (b.run.created_at_ms, &b.run.run).cmp(&(a.run.created_at_ms, &a.run.run))
+            });
+        }
+        rows.truncate(query.limit as usize);
+        Ok(rows)
     }
 
     fn load_worker(&mut self, incarnation: &str) -> StoreResult<Option<WorkerRow>> {

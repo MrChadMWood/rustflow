@@ -1431,24 +1431,8 @@ impl Tx for SqliteTx<'_> {
             .map_err(db)
     }
 
-    fn load_flow_runs(
-        &mut self,
-        flow: &str,
-        after: Option<&str>,
-        limit: u32,
-    ) -> StoreResult<Vec<RunRow>> {
-        self.deployment()?;
-        self.tx
-            .prepare(&format!(
-                "SELECT {RUN} FROM run WHERE flow = ?1 AND (?2 IS NULL OR run > ?2)
-                 ORDER BY flow, run LIMIT ?3"
-            ))
-            .and_then(|mut query| {
-                query
-                    .query_map(params![flow, after, limit], run_row)
-                    .and_then(Iterator::collect)
-            })
-            .map_err(db)
+    fn list_runs(&mut self, query: &RunQuery<'_>) -> StoreResult<Vec<ListedRun>> {
+        flow_store_api::run_list::list(&mut self.session(), query)
     }
 
     fn load_worker(&mut self, incarnation: &str) -> StoreResult<Option<WorkerRow>> {

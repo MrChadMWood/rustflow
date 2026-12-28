@@ -26,12 +26,12 @@ use flow_engine::{
 };
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{
-    Cancellation, InvocationId, MAX_DISCOVERY_PAGE, RunCancellationOutcome, valid_key,
+    Cancellation, InvocationId, MAX_DISCOVERY_PAGE, Rejection, RunCancellationOutcome, valid_key,
 };
 use flow_model::ordinary_retry::RetryBackoff;
 use flow_runtime::exec::python::{CodeRef, KeptCode, PlanCode};
 use flow_store_api::{
-    AttemptRow, EdgeKind, InvocationRow, InvocationState, RunRow, Store, StoreError,
+    AttemptRow, EdgeKind, InvocationRow, InvocationState, RunRow, RunState, Store, StoreError,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -1061,6 +1061,8 @@ pub fn owns(args: &[OsString]) -> Result<bool> {
         Some("inspect" | "inspect-attempts" | "cancel-run") => holds_runs(rest)?,
         // An asset's latest materialization in an execution deployment.
         Some("inspect-materialization") => match rest.split_first() {
+            // A deployment named by a profile (`--target`) is an engine's.
+            Some((_, flags)) if profiled(flags) => true,
             Some((_, flags)) => holds_runs(flags)?,
             None => false,
         },
@@ -1075,6 +1077,13 @@ pub fn owns(args: &[OsString]) -> Result<bool> {
         Some("artifact-restore") => artifact::owns(args),
         _ => false,
     })
+}
+
+/// Whether a command line names its deployment by `--backend` or
+/// `--profile` (as `--target T` resolves to), which only the engine reads.
+fn profiled(args: &[OsString]) -> bool {
+    args.iter()
+        .any(|arg| arg == "--backend" || arg == "--profile")
 }
 
 /// Whether an old command form's only flags (`--db PATH` or `--postgres`)
@@ -1552,6 +1561,10 @@ struct Options {
     limit: Option<u32>,
     /// `runs list --flow NAME`: only the runs of this registered flow.
     flow: Option<String>,
+    /// `runs list --newest`: newest first by creation time.
+    newest: bool,
+    /// `runs list --state STATE`: only the runs in this state.
+    state: Option<RunState>,
     storage: Storage,
 }
 
@@ -1574,6 +1587,8 @@ fn parse_options(
         after: None,
         limit: None,
         flow: None,
+        newest: false,
+        state: None,
         storage: Storage::default(),
     };
     let mut positional = positional;
@@ -1623,6 +1638,10 @@ fn parse_options(
             options.new_run = true;
             continue;
         }
+        if name == "--newest" {
+            options.newest = true;
+            continue;
+        }
         let value = args
             .next()
             .filter(|value| !value.is_empty())
@@ -1665,6 +1684,14 @@ fn parse_options(
             "--worker" => options.worker = Some(key(value)?),
             "--after" => options.after = Some(key(value)?),
             "--flow" => options.flow = Some(key(value)?),
+            "--state" => {
+                options.state = Some(
+                    value
+                        .to_str()
+                        .and_then(RunState::parse)
+                        .ok_or(Error::Usage)?,
+                );
+            }
             "--limit" => {
                 options.limit = Some(
                     u32::try_from(number(value)?)
@@ -1787,38 +1814,22 @@ pub fn dispatch(
             if args.next().as_deref() != Some(std::ffi::OsStr::new("list")) {
                 return Err(Error::Usage);
             }
-            let options = parse_options(
-                args,
-                &["--db", "--postgres", "--after", "--limit", "--flow"],
-                None,
-            )?;
-            let target = Target::from_backend(options.sqlite, options.postgres)?;
-            let limit = options.limit.unwrap_or(MAX_DISCOVERY_PAGE);
-            let rows = with_reader!(&target, |engine| match options.flow.as_deref() {
-                Some(flow) => engine.flow_runs(flow, options.after.as_deref(), limit),
-                None => engine.runs(options.after.as_deref(), limit),
+            const FLAGS: &[&str] = &["--after", "--limit", "--flow", "--newest", "--state"];
+            let (profile, args) = super::deployment::profile_args(args.collect())?;
+            if let Some(profile) = profile {
+                let options = parse_options(args.into_iter(), FLAGS, None)?;
+                let reply = super::deployment::with_engine(&profile, ListRuns(&options))?;
+                return Ok(Outcome::Reply(reply, 0));
             }
-            .map_err(engine_error)?)?;
-            let next = (rows.len() == limit as usize)
-                .then(|| rows.last().map(|row| row.run.clone()))
-                .flatten();
-            Ok(Outcome::Reply(
-                json!({
-                    "version": 1,
-                    "route": "engine",
-                    // Each entry names the flow it was submitted as (or null).
-                    "runs": rows
-                        .iter()
-                        .map(|row| {
-                            let mut json = run_json(row);
-                            json["flow"] = row.flow.clone().into();
-                            json
-                        })
-                        .collect::<Vec<_>>(),
-                    "next": next,
-                }),
-                0,
-            ))
+            let allowed: Vec<&str> = ["--db", "--postgres"]
+                .iter()
+                .chain(FLAGS)
+                .copied()
+                .collect();
+            let options = parse_options(args.into_iter(), &allowed, None)?;
+            let target = Target::from_backend(options.sqlite.clone(), options.postgres)?;
+            let reply = with_reader!(&target, |engine| list_runs(engine, &options)?)?;
+            Ok(Outcome::Reply(reply, 0))
         }
         Some("inspect") => {
             let options = parse_options(args, &["--db", "--postgres", "--run"], None)?;
@@ -1834,9 +1845,18 @@ pub fn dispatch(
                 .next()
                 .and_then(|asset| asset.into_string().ok())
                 .ok_or(Error::Usage)?;
-            let options = parse_options(args, &["--db", "--postgres"], None)?;
-            let target = Target::from_backend(options.sqlite, options.postgres)?;
-            let reply = with_reader!(&target, |engine| materialization_json(engine, &asset)?)?;
+            let (profile, args) = super::deployment::profile_args(args.collect())?;
+            let reply = match profile {
+                Some(profile) => {
+                    parse_options(args.into_iter(), &[], None)?;
+                    super::deployment::with_engine(&profile, Materialization(&asset))?
+                }
+                None => {
+                    let options = parse_options(args.into_iter(), &["--db", "--postgres"], None)?;
+                    let target = Target::from_backend(options.sqlite, options.postgres)?;
+                    with_reader!(&target, |engine| materialization_json(engine, &asset)?)?
+                }
+            };
             let found = !reply["materialization"].is_null();
             Ok(Outcome::Reply(reply, if found { 0 } else { 1 }))
         }
@@ -2218,15 +2238,7 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     json["route"] = "engine".into();
     // Ready work that only waits for input bytes to be put back is
     // blocked like work behind a hold: no worker moves it on.
-    let mut movable = counts.clone();
-    match movable.get_mut("ready") {
-        Some(ready) if *ready == ready_blocked => {
-            movable.remove("ready");
-            movable.insert("held", ready_blocked);
-        }
-        _ => {}
-    }
-    json["state"] = run_state(&movable, row.cancel_requested_at_ms.is_some()).into();
+    json["state"] = run_state(&counts, ready_blocked, row.cancel_requested_at_ms.is_some()).into();
     json["counts"] = serde_json::to_value(&counts).map_err(|_| Error::Output)?;
     json["tasks"] = Value::Object(tasks);
     // Structural columns of the stored revision: what `inspect` shows of each
@@ -2328,31 +2340,82 @@ fn unavailable_inputs<S: Store>(
     }
 }
 
-fn run_state(counts: &BTreeMap<&'static str, u64>, cancel_requested: bool) -> &'static str {
-    // A waiting task of a sealed run waits on an unfinished predecessor;
-    // when none is ready, running or scheduled, that predecessor is held,
-    // and only resolving the hold (not a resume) moves the run on.
-    let held = counts.contains_key("held");
-    let active = ["ready", "running", "deferred", "retry_wait"]
-        .iter()
-        .any(|state| counts.contains_key(state))
-        || (counts.contains_key("waiting") && !held);
-    if active {
-        if cancel_requested {
-            "cancelling"
-        } else {
-            "active"
-        }
-    } else if held {
-        "blocked"
-    } else if cancel_requested && counts.contains_key("cancelled") {
-        // A run cancellation that cancelled nothing (every task had already
-        // settled) does not relabel a succeeded or failed run.
-        "cancelled"
-    } else if counts.contains_key("failed") || counts.contains_key("upstream_failed") {
-        "failed"
-    } else {
-        "succeeded"
+/// [`RunState::of`] over a run's invocation counts by state, where
+/// `ready_blocked` ready tasks wait for an input's bytes.
+fn run_state(
+    counts: &BTreeMap<&'static str, u64>,
+    ready_blocked: u64,
+    cancel_requested: bool,
+) -> &'static str {
+    let ready = counts.get("ready").copied().unwrap_or(0);
+    RunState::of(
+        |state| counts.contains_key(state.as_str()),
+        ready > 0 && ready == ready_blocked,
+        cancel_requested,
+    )
+    .as_str()
+}
+
+/// `runs list` on one deployment: a page of runs, each naming its flow (or
+/// null) and its state, and the key to continue after.
+fn list_runs<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<Value> {
+    let limit = options.limit.unwrap_or(MAX_DISCOVERY_PAGE);
+    let rows = engine
+        .list_runs(&flow_engine::RunListing {
+            flow: options.flow.as_deref(),
+            state: options.state,
+            newest: options.newest,
+            after: options.after.as_deref(),
+            limit,
+        })
+        .map_err(|error| match (error, options.after.as_deref()) {
+            (flow_engine::Error::Rejected(Rejection::Invalid), Some(after)) if options.newest => {
+                Error::Engine(format!(
+                    "ENGINE_RUN_NOT_FOUND: --after {after} names no run of this deployment; \
+                     a newest-first page continues after a run a previous page listed"
+                ))
+            }
+            (error, _) => engine_error(error),
+        })?;
+    let next = (rows.len() == limit as usize)
+        .then(|| rows.last().map(|row| row.run.run.clone()))
+        .flatten();
+    Ok(json!({
+        "version": 1,
+        "route": "engine",
+        // Each entry names the flow it was submitted as (or null) and its state.
+        "runs": rows
+            .iter()
+            .map(|listed| {
+                let mut json = run_json(&listed.run);
+                json["flow"] = listed.run.flow.clone().into();
+                json["state"] = listed.state.as_str().into();
+                json
+            })
+            .collect::<Vec<_>>(),
+        "next": next,
+    }))
+}
+
+/// `runs list` on a profile's deployment.
+struct ListRuns<'a>(&'a Options);
+
+impl super::deployment::EngineJob for ListRuns<'_> {
+    type Output = Value;
+
+    fn run<S: Store>(self, engine: &mut Engine<S>) -> Result<Value> {
+        list_runs(engine, self.0)
+    }
+}
+
+/// `inspect-materialization ASSET` on a profile's deployment.
+struct Materialization<'a>(&'a str);
+
+impl super::deployment::EngineJob for Materialization<'_> {
+    type Output = Value;
+
+    fn run<S: Store>(self, engine: &mut Engine<S>) -> Result<Value> {
+        materialization_json(engine, self.0)
     }
 }
 

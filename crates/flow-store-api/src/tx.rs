@@ -806,14 +806,11 @@ pub trait Tx {
     /// Locks nothing; for listing, not for decisions.
     fn load_runs(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<RunRow>>;
 
-    /// [`Tx::load_runs`] of the runs submitted as registered flow `flow`
-    /// (index `run_flow`).
-    fn load_flow_runs(
-        &mut self,
-        flow: &str,
-        after: Option<&str>,
-        limit: u32,
-    ) -> StoreResult<Vec<RunRow>>;
+    /// Up to `limit` runs in the query's order, each with its
+    /// [`RunState`], only of registered flow `flow` (index `run_flow`) and
+    /// in state `state` when given. Locks nothing; for listing, not for
+    /// decisions. The SQL backends answer with [`crate::run_list::list`].
+    fn list_runs(&mut self, query: &RunQuery<'_>) -> StoreResult<Vec<ListedRun>>;
 
     /// One registered worker incarnation, without lock: for its own drain
     /// check and for listing, never an input to a claim decision (the claim

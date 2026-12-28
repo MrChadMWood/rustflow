@@ -22,7 +22,15 @@ checks that:
    context in the run with one (its ``params``, an absent field as
    ``None``) and ``None`` in the run without; ``plain`` succeeded in both;
 4. ``rflow run --target dev sales.orders --run-id target-1 --param
-   day=2026-12-26`` starts the run with that context and its body reads it.
+   day=2026-12-26`` starts the run with that context and its body reads it;
+5. on the project target (``--target dev``, from the project directory or
+   with ``--project DIR``): ``rflow runs list --newest`` lists the runs newest
+   first by creation time, each with its state, ``--state`` and ``--flow``
+   compose with it and its pages follow ``next``; ``rflow deploy submit
+   --target dev`` submits a run that lists as ``active``; ``rflow
+   inspect-materialization`` reads the target's deployment; and ``--target``
+   together with ``--db``, ``--postgres``, ``--backend`` or ``--profile`` is
+   a usage error (exit 2) that writes nothing.
 """
 
 import argparse
@@ -183,6 +191,52 @@ def steps(case):
     require(target["tasks"]["report"]["value"]
             == {"context": want, "day": "2026-12-26", "automation": None},
             f"target-1 body: {target['tasks']['report']}")
+
+    # 5: the listing and read commands on the project target.
+    on_target = ("--target", "dev", "--project", case.project)
+
+    def listed(*args, cwd=None):
+        out = json.loads(case.command("runs list on the target", "runs", "list", *args,
+                                      cwd=cwd))
+        return [(row["run"], row["state"], row["flow"]) for row in out["runs"]], out["next"]
+
+    newest, _ = listed("--target", "dev", "--newest", cwd=case.project)
+    require(newest == [("target-1", "succeeded", "sales.orders"),
+                       ("plain-1", "succeeded", "sales.orders"),
+                       ("manual-1", "succeeded", "sales.orders")],
+            f"runs list --newest: {newest}")
+    keyed, _ = listed(*on_target)
+    require([run for run, _, _ in keyed] == ["manual-1", "plain-1", "target-1"],
+            f"runs list in key order: {keyed}")
+    pages, after = [], []
+    while True:
+        page, following = listed(*on_target, "--newest", "--state", "succeeded",
+                                 "--flow", "sales.orders", "--limit", "2", *after)
+        pages.append([run for run, _, _ in page])
+        if following is None:
+            break
+        after = ["--after", following]
+    require(pages == [["target-1", "plain-1"], ["manual-1"]], f"newest pages: {pages}")
+    case.command("deploy submit --target", "deploy", "submit", "--flow", "sales.orders",
+                 "--run-id", "target-2", *on_target)
+    active, _ = listed(*on_target, "--state", "active", "--newest")
+    require(active == [("target-2", "active", "sales.orders")], f"--state active: {active}")
+    require(listed(*on_target, "--state", "failed")[0] == [], "no failed run")
+    shown = case.command("inspect-materialization on the target", "inspect-materialization",
+                         "sales:none", *on_target, code=1)
+    require(json.loads(shown) == {"version": 1, "route": "engine", "asset": "sales:none",
+                                  "materialization": None}, f"materialization: {shown}")
+    before = case.runs()
+    for label, args in (
+        ("runs list --target --db", ("runs", "list", *on_target, *case.store)),
+        ("inspect-materialization --target --db",
+         ("inspect-materialization", "sales:none", *on_target, *case.store)),
+        ("deploy submit --target --profile",
+         ("deploy", "submit", "--flow", "sales.orders", "--run-id", "target-3", *on_target,
+          "--profile", case.profile)),
+    ):
+        case.command(label, *args, code=2)
+    require(case.runs() == before, f"a refused command wrote: {case.runs()}")
 
 
 def main():

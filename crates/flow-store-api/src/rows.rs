@@ -319,6 +319,93 @@ impl RunOutcome {
 }
 
 vocabulary! {
+    /// A run's state, as `inspect` and `runs list` name it: `active` while a
+    /// task can move (`cancelling` once cancellation was requested),
+    /// `blocked` when nothing moves until a hold is resolved or an input's
+    /// bytes are put back, then the outcome `cancelled`, `failed` or
+    /// `succeeded`; `expiring` while retention removes the run.
+    RunState {
+        Active => "active",
+        Cancelling => "cancelling",
+        Blocked => "blocked",
+        Cancelled => "cancelled",
+        Failed => "failed",
+        Succeeded => "succeeded",
+        Expiring => "expiring",
+    }
+}
+
+impl RunState {
+    /// The state of a run without a tombstone. `has(state)`: whether any of
+    /// its tasks is in `state`; `ready_blocked`: some task is `ready` and
+    /// every `ready` task waits for an input whose bytes are unavailable (an
+    /// open `input_unavailable` record of that task), which moves no more
+    /// than a hold does. A `waiting` task waits on an unfinished
+    /// predecessor; when nothing else can move, that predecessor is held.
+    /// [`crate::run_list`] renders the same rule in SQL.
+    pub fn of(
+        has: impl Fn(InvocationState) -> bool,
+        ready_blocked: bool,
+        cancel_requested: bool,
+    ) -> Self {
+        use InvocationState as I;
+        let held = has(I::Held) || ready_blocked;
+        let active = (has(I::Ready) && !ready_blocked)
+            || has(I::Running)
+            || has(I::Deferred)
+            || has(I::RetryWait)
+            || (has(I::Waiting) && !held);
+        if active {
+            if cancel_requested {
+                Self::Cancelling
+            } else {
+                Self::Active
+            }
+        } else if held {
+            Self::Blocked
+        } else if cancel_requested && has(I::Cancelled) {
+            // A cancellation that cancelled nothing (every task had already
+            // settled) does not relabel a succeeded or failed run.
+            Self::Cancelled
+        } else if has(I::Failed) || has(I::UpstreamFailed) {
+            Self::Failed
+        } else {
+            Self::Succeeded
+        }
+    }
+}
+
+/// The order of a run listing ([`crate::Tx::list_runs`]) and where its page
+/// starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOrder<'a> {
+    /// Ascending by run key, after this key.
+    Key { after: Option<&'a str> },
+    /// Newest first: descending by `(created_at_ms, run)`, strictly before
+    /// this position (index `run_created`). A position is fixed when its
+    /// run was created, so a page never repeats or skips a run because
+    /// others were created or removed meanwhile.
+    Newest { before: Option<(i64, &'a str)> },
+}
+
+/// One page of a deployment's runs: optionally of one registered flow
+/// and in one state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunQuery<'a> {
+    pub flow: Option<&'a str>,
+    pub state: Option<RunState>,
+    pub order: RunOrder<'a>,
+    pub limit: u32,
+}
+
+/// A listed run and its state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedRun {
+    pub run: RunRow,
+    pub state: RunState,
+}
+
+vocabulary! {
     /// A recorded check's verdict over one materialization: `Pass` and
     /// `Fail` were evaluated; `Error` is a check the task reported it could
     /// not evaluate, `NotRun` one it reported nothing for. Neither of the
