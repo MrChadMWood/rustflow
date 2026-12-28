@@ -1039,7 +1039,12 @@ is the document's `started-by` value.
   (`slices::earlier`; a `chunk: 1` prior by the member key of each slice, a chunked one
   by paging its requests and expanding each member's selection at its pins): the newest
   member covering the slice decides, failed or cancelled runs it, succeeded keeps it as
-  `succeeded`, still open passes it over as `in_progress`; a slice no prior member ran
+  `succeeded`, still open passes it over as `in_progress`. A failed or cancelled one is
+  also kept as `succeeded` when every selected output's current record of the slice (the
+  same status read) was accepted after that member's run ended (`slices::since`; the end
+  is the latest attempt end, cancellation or creation of the run, else its tombstone
+  time), so a slice another run wrote since, inside or outside a campaign, is not run
+  again; a slice no prior member ran
   (or only skipped) is judged as under `missing`. Kept slices are counted
   by status in `cursor.kept`. Runnable slices are grouped up to `chunk` per member:
   consecutive windows of a time domain as `{"range": [F, L]}`, otherwise `{"keys": [..]}`,

@@ -54,7 +54,10 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    of two fails its second member; a ``failed`` campaign of five days runs
    those two days again and the fifth, which no campaign ran, and passes
    the two that succeeded (``not_run: {succeeded: 2}``); one of the two
-   fails again, and a third ``failed`` campaign runs only it.
+   fails again, and a third ``failed`` campaign runs only it. The fifth day
+   then fails in a campaign of its own and is written by ``rflow run
+   --partition`` outside any campaign (``rflow partitions status``: current):
+   a last ``failed`` campaign runs nothing (``not_run: {succeeded: 5}``).
 """
 
 import argparse
@@ -644,8 +647,30 @@ def refailed(case):
     require([(r["key"], r["outcome"]) for r in shown["requests"]] == [(days[2], "succeeded")]
             and shown["slices"]["not_run"] == {"succeeded": 4}, f"flaky-again: {shown}")
     require(lines(seen)[before:] == [days[2]], f"flaky-again ran: {lines(seen)[before:]}")
+    # A day whose newest member failed, written since outside any campaign.
+    broken.write_text(f"{days[4]}\n")
+    case.backfills("create", "flaky", "--partitions", f"{days[4]}..{days[4]}", "--reprocess",
+                   "all", "--name", "flaky-broken")
+    Worker(case, "flaky-broken", "--idle-exit", "15").exited()
+    shown = case.show("flaky-broken")
+    require([(r["key"], r["outcome"]) for r in shown["requests"]] == [(days[4], "failed")],
+            f"flaky-broken: {shown}")
+    broken.write_text("")
+    target(case, "run", "flaky", "--run-id", "flaky-outside", "--partition", days[4])
+    status = json.loads(target(case, "partitions", "status", "sales:flaky", "--partitions", span))
+    found = {s["key"]: s["status"] for s in status["slices"]}
+    require(found == {day: "current" for day in days}, f"status: {status}")
+    before = len(lines(seen))
+    case.backfills("create", "flaky", "--partitions", span, "--reprocess", "failed",
+                   "--name", "flaky-last")
+    Worker(case, "flaky-last", "--idle-exit", "15").exited()
+    shown = case.show("flaky-last")
+    require(shown["backfill"]["state"] == "completed" and not shown["requests"]
+            and shown["slices"]["not_run"] == {"succeeded": 5}, f"flaky-last: {shown}")
+    require(lines(seen)[before:] == [], f"flaky-last ran: {lines(seen)[before:]}")
     print("refailed: --reprocess failed re-ran the days whose newest member failed and the day "
-          "no campaign ran, never one whose newest member succeeded")
+          "no campaign ran, never one whose newest member succeeded, nor a failed day "
+          "written since outside any campaign")
 
 
 def run(journey, postgres):

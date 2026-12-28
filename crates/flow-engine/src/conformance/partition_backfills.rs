@@ -12,7 +12,9 @@
 //! - `chunk` runs consecutive windows as one member selecting a range;
 //!   `reprocess missing|stale|all` is read per partition from PT-07's
 //!   status; `--asset` narrows the outputs and the run's selection;
-//!   coverage is reported by slice.
+//!   coverage is reported by slice. `reprocess failed` reads earlier
+//!   campaigns' members and passes a failed partition written since by
+//!   another run.
 //! - AU-12: the `backfill:` policy of a partitioned flow fills the
 //!   partitions its outputs are missing inside the lookback, stops at a
 //!   partition in progress, never fills one whose scheduled run failed,
@@ -53,6 +55,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         (
             "reprocess_failed_runs_the_partitions_whose_newest_earlier_member_failed",
             reprocess_failed,
+        ),
+        (
+            "reprocess_failed_passes_a_failed_partition_written_since_by_another_run",
+            reprocess_failed_written_since,
         ),
         (
             "a_partition_backfill_refuses_what_its_membership_cannot_run",
@@ -810,6 +816,75 @@ fn reprocess_failed<B: Backend>(h: &mut Harness<B>) {
     settle(&mut e, "third", &[]);
     pass(h, &mut e);
     assert_eq!(status(&mut e, ORDERS, &days), vec![Status::Current; 5]);
+}
+
+/// `--reprocess failed` passes a partition whose newest earlier member
+/// failed when an output record of it was accepted after that member's
+/// run ended, as `rflow partitions status` reads it. An ordinary run
+/// writes d2, then `first` runs d0..d2 and d1 and d2 fail; a later
+/// ordinary run writes d1. `again` (`failed`) runs only d2, whose record
+/// predates the failure, and counts d0 and d1 as `succeeded`.
+fn reprocess_failed_written_since<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let t0 = clock(h, &mut e);
+    apply(
+        &mut e,
+        &desired(plan(&[("loads", ORDERS, DAILY)], &[]), vec![]),
+    );
+    let worker = e.register_worker("worker", "host").unwrap();
+    let days: Vec<String> = (1..=3).rev().map(|n| day(t0 - n * DAY)).collect();
+    let ordinary = |e: &mut E<B>, name: &str, key: &String| {
+        let request = RunRequest::with_context(
+            Some(name.into()),
+            plan::context_document(&json!({"partitions": {DAILY: {"keys": [key]}}})).unwrap(),
+        );
+        e.submit_flow(FLOW, &request).unwrap();
+        finish(e, &worker, name, &|_| vec![key.clone()], true);
+    };
+    let spec = |name: &str, reprocess: Reprocess| BackfillSpec {
+        reprocess: Some(reprocess),
+        ..campaign(name, partitions(None, Selection::range(&days[0], &days[2])))
+    };
+    ordinary(&mut e, "before", &days[2]);
+    h.controls.advance(1_000);
+
+    e.create_backfill(&spec("first", Reprocess::All)).unwrap();
+    pass(h, &mut e);
+    let runs: Vec<String> = requests(&mut e, "first")
+        .into_iter()
+        .filter_map(|row| row.run)
+        .collect();
+    assert_eq!(runs.len(), 3);
+    for run in &runs {
+        let keys = selected(&mut e, run, DAILY);
+        let ok = keys == [days[0].clone()];
+        finish(&mut e, &worker, run, &|_| keys.clone(), ok);
+    }
+    pass(h, &mut e);
+    assert_eq!(row_of(&mut e, "first").state, AutomationState::Completed);
+    h.controls.advance(1_000);
+
+    ordinary(&mut e, "after", &days[1]);
+    h.controls.advance(1_000);
+    // Status agrees: d1 and d2 both hold a current record.
+    assert_eq!(status(&mut e, ORDERS, &days), vec![Status::Current; 3]);
+
+    e.create_backfill(&spec("again", Reprocess::Failed))
+        .unwrap();
+    pass(h, &mut e);
+    let ran: Vec<String> = requests(&mut e, "again")
+        .into_iter()
+        .map(|row| row.key)
+        .collect();
+    assert_eq!(
+        ran,
+        [days[2].clone()],
+        "d1 was written after its member failed; d2 only before"
+    );
+    assert_eq!(
+        cursor(&mut e, "again").kept,
+        BTreeMap::from([("succeeded".to_owned(), 2)])
+    );
 }
 
 fn refusals<B: Backend>(h: &mut Harness<B>) {

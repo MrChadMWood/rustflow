@@ -397,11 +397,13 @@ rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
   not run again, and a partition in progress is passed over.
 - `--reprocess failed` reads the earlier campaigns of the flow over the
   same domain, newest first: a partition whose newest member run failed or
-  was cancelled runs again, even if an older run recorded it; one whose
-  newest member run succeeded is not run (`not_run` counts it as
-  `succeeded`); one no earlier campaign ran is treated as under `missing`.
-  Runs outside campaigns are not read, so a failed partition that a
-  later `rflow run` outside a campaign wrote is still run.
+  was cancelled runs again, even if an older run recorded it, unless every
+  output the campaign judges has a record of it accepted after that member
+  run ended (as `rflow partitions status` shows it), for example one a
+  later `rflow run --partition` wrote outside any campaign. A partition so
+  written since, or whose newest member run succeeded, is not run
+  (`not_run` counts it as `succeeded`); one no earlier campaign ran is
+  treated as under `missing`.
 - `--asset KEY` (repeatable) runs only the tasks that record those assets,
   as `rflow run --asset` does, and judges the status of those assets only.
 - `show` adds `slices`: the domain and its pinned revision, the chunk, the
