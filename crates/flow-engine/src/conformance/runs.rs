@@ -120,6 +120,20 @@ fn unlimited<B: Backend>(h: &mut Harness<B>) {
     assert!(!named.replayed);
     // A run of the flow is recorded as one; a plain run of the same key is not.
     rejected(e.submit(&plan, &request("named")), Rejection::Conflict);
+    // The flow's runs list in key order, page by page, without a plain run.
+    let plain = e.submit(&plan, &request("plain")).unwrap();
+    let mut keys = vec![one.run.clone(), two.run.clone(), "named".to_owned()];
+    keys.sort();
+    let listed = |rows: Vec<flow_store_api::RunRow>| -> Vec<String> {
+        rows.into_iter().map(|row| row.run).collect()
+    };
+    assert_eq!(listed(e.flow_runs(FLOW, None, 256).unwrap()), keys);
+    assert_eq!(
+        listed(e.flow_runs(FLOW, Some(&keys[0]), 1).unwrap()),
+        [keys[1].clone()]
+    );
+    assert!(e.flow_runs("etl.other", None, 256).unwrap().is_empty());
+    assert!(listed(e.runs(None, 256).unwrap()).contains(&plain.run));
     assert_eq!(e.run_limit_view(&one.run).unwrap(), None);
     // Both runs' tasks are admitted at once, to two workers.
     let first = e.register_worker("first", "host").unwrap();

@@ -18,6 +18,13 @@ ships when it works end to end in the installed package.
 - Asset declarations and materialization of selected assets.
 - A PostgreSQL deployment shared by workers on several machines, with task
   groups and worker eligibility.
+- Projects (`rflow_project.yml`) applied to a SQLite or PostgreSQL target,
+  whose workers evaluate schedules, triggers on other flows' runs, sensors
+  (`@sensor` functions that start runs when they find new data), recovery
+  evaluators and backfill campaigns over schedule ticks or key lists. Asset
+  checks with severities are recorded on each run of such a target.
+  Partition domains are declared and listed (`rflow partitions`); tasks
+  that run per partition key are not in the SDK yet.
 - Inspection of runs, plans and limits without importing your workflow code,
   and a static catalog that works with RustFlow stopped. The catalog's web UI
   is the opt-in `rflow-ui` distribution, installed with `rflow[ui]` or

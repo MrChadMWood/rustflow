@@ -105,12 +105,19 @@ options:
 List the execution engine's runs in one deployment.
 
 ```text
-usage: rflow runs list [-h] (--db PATH | --postgres) [--after RUN] [--limit N]
+usage: rflow runs list [-h] (--db PATH | --postgres) [--flow NAME]
+                       [--after RUN] [--limit N]
+
+List a deployment's runs as JSON, in run-key order (not creation order: sort
+on created_at_ms for the newest), one page at a time. Each run names the flow
+it was submitted as (null for a submitted plan); `rflow inspect --run-id RUN`
+shows one run's state.
 
 options:
   -h, --help   show this help message and exit
   --db PATH    existing execution-engine SQLite database
   --postgres   PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --flow NAME  only the runs of this flow
   --after RUN  continue after this run key
   --limit N    at most N runs (1-256)
 ```

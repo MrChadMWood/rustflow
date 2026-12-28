@@ -283,6 +283,12 @@ queries! {
         tasks, sealed, cancel_requested_at_ms, flow, context FROM @run ORDER BY run LIMIT $1";
     RUNS_AFTER = "SELECT run, revision, parameters, created_at_ms, deadline_at_ms, max_running,
         tasks, sealed, cancel_requested_at_ms, flow, context FROM @run WHERE run > $2 ORDER BY run LIMIT $1";
+    FLOW_RUNS = "SELECT run, revision, parameters, created_at_ms, deadline_at_ms, max_running,
+        tasks, sealed, cancel_requested_at_ms, flow, context FROM @run WHERE flow = $2
+        ORDER BY flow, run LIMIT $1";
+    FLOW_RUNS_AFTER = "SELECT run, revision, parameters, created_at_ms, deadline_at_ms,
+        max_running, tasks, sealed, cancel_requested_at_ms, flow, context FROM @run
+        WHERE flow = $2 AND run > $3 ORDER BY flow, run LIMIT $1";
     EVENTS = "SELECT run, task, epoch, kind, commit_id, at_ms FROM @event_outbox
         ORDER BY seq LIMIT $1";
     RUN_PLAIN = "SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
@@ -1943,6 +1949,21 @@ impl Tx for PostgresTx<'_> {
         let rows = match after {
             None => self.query(Q::RUNS, &[&limit])?,
             Some(after) => self.query(Q::RUNS_AFTER, &[&limit, &after])?,
+        };
+        rows.iter().map(run_row).collect()
+    }
+
+    fn load_flow_runs(
+        &mut self,
+        flow: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<RunRow>> {
+        self.deployment()?;
+        let limit = i64::from(limit);
+        let rows = match after {
+            None => self.query(Q::FLOW_RUNS, &[&limit, &flow])?,
+            Some(after) => self.query(Q::FLOW_RUNS_AFTER, &[&limit, &flow, &after])?,
         };
         rows.iter().map(run_row).collect()
     }

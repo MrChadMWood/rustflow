@@ -1580,7 +1580,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(5),
         message: "loss_policy requires unconfigured scalar run or resume, without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task",
-        hint: "run retry-safe tasks unconfigured without an artifact root",
+        hint: "run them on a project target (rflow run --target T), or run retry-safe tasks unconfigured without an artifact root",
         check: |i| {
             let plan = i.plan;
             let ordinary = i.read.ordinary;

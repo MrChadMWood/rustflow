@@ -1468,6 +1468,24 @@ impl<S: Store> Engine<S> {
         Ok(self.store.begin(Intent::Read)?.load_runs(after, limit)?)
     }
 
+    /// [`Engine::runs`] of the runs submitted as registered flow `flow`.
+    pub fn flow_runs(
+        &mut self,
+        flow: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<RunRow>> {
+        require(
+            valid_key(flow)
+                && after.is_none_or(valid_key)
+                && (1..=MAX_DISCOVERY_PAGE).contains(&limit),
+        )?;
+        Ok(self
+            .store
+            .begin(Intent::Read)?
+            .load_flow_runs(flow, after, limit)?)
+    }
+
     /// One page of a run's invocations in task order, each with the attempt
     /// at its current epoch, from one read snapshot.
     pub fn run_page(&mut self, run: &str, after: Option<&str>, limit: u32) -> Result<RunPage> {

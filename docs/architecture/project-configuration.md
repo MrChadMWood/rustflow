@@ -185,7 +185,9 @@ drift is the difference between the applied `revision` value of the
 A plan that retires a flow lists the automations that target it
 (`automations`, each with its state and open requests). Schedules are
 project resources (PC-11, AU-04) and follow `schedules.on-missing`, by
-default `retire`; sensors are not project resources yet. A resource other
+default `retire`. Sensors and recovery evaluators are project resources
+read from `@sensor` and `@recovery` functions; a removed one is always
+retired (PC-11 sensors, below). A resource other
 than a flow or a schedule missing from the project is only warned about
 (`RESOURCE_MISSING`), never retired.
 

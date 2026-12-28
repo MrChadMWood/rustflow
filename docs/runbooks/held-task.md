@@ -151,8 +151,12 @@ def load(value):
 
 After a lost attempt, the next `rflow resume` runs the task again and its
 consumers continue. In YAML, write `loss_policy: retry_safe` under the task.
-A task that declares `loss_policy` cannot also declare `retry` or
-`deadline_at_ms`.
+A task that declares `loss_policy` cannot also declare `deadline_at_ms`.
+On a project target (`rflow run --target T`, `rflow deploy submit`) it can
+also declare `retry`, so the same task is re-run after a lost worker and
+retried after a `RetryTask` failure (a lost attempt spends no retry), and
+any task of the flow can use a trigger rule. A plain `rflow run FILE`
+refuses both combinations with `LOSS_POLICY_ROUTE`.
 
 ## Let code decide some holds
 

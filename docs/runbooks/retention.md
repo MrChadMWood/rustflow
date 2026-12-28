@@ -299,7 +299,10 @@ Maintenance that deletes runs on its own only where the target's
 for a PostgreSQL target. On a SQLite target, `rflow run --target` and `flow
 worker` still run your tasks, export catalogs and emit lineage, but no
 worker removes a worker registration, a run, a value, an artifact or an
-older catalog generation, however long it runs. `rflow run tasks.py` never
+older catalog generation, however long it runs. While the project sets a
+`retention.runs` or `retention.values` rule, `rflow project plan` on such a
+target warns `RETENTION_ON_DEMAND`, naming the `rflow maintenance run`
+command that applies it. `rflow run tasks.py` never
 runs maintenance. A worker
 started with declared roles (`--role maintenance`, `--role
 maintenance:KIND` or a worker profile's `roles`) takes the jobs those roles

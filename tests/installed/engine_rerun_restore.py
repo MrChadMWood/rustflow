@@ -154,7 +154,7 @@ def journey(root, wheel, env):
     command(
         "rflow run on the inactive copy",
         [flow, "run", "pipeline.py", "--db", copy, "--slots", "1", "--run-id", "early"],
-        root, env, code=2, error="Inactive",
+        root, env, code=2, error="the deployment is inactive",
     )
     activated = json.loads(command(
         "rflow restore activate",
@@ -179,7 +179,7 @@ def journey(root, wheel, env):
     command(
         "rflow run on the deactivated source",
         [flow, "run", "pipeline.py", "--db", db, "--slots", "1", "--run-id", "late"],
-        root, env, code=2, error="Inactive",
+        root, env, code=2, error="the deployment is inactive",
     )
     return {"parent": states, "rerun": "b+downstream", "restored": activated["incarnation"] != source}
 

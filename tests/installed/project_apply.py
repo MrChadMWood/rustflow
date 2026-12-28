@@ -316,11 +316,18 @@ def run(journey, postgres):
     (case.project / "flows" / "report.py").unlink()
     plan_f, missing = case.plan("missing")
     # The project sets retention.runs without a history destination, so
-    # every plan also carries HISTORY_NOT_ARCHIVED (PC-07).
+    # every plan also carries HISTORY_NOT_ARCHIVED (PC-07), and on the
+    # SQLite target, whose maintenance is not automatic, RETENTION_ON_DEMAND.
     require([warning for warning in missing["warnings"]
-             if warning["code"] != "HISTORY_NOT_ARCHIVED"]
+             if warning["code"] not in ("HISTORY_NOT_ARCHIVED", "RETENTION_ON_DEMAND")]
             == [{"code": "FLOW_MISSING", "flow": "report", "unfinished_runs": 1}],
             f"warnings: {missing['warnings']}")
+    on_demand = [warning for warning in missing["warnings"]
+                 if warning["code"] == "RETENTION_ON_DEMAND"]
+    require([(w["target"], w["setting"]) for w in on_demand]
+            == ([] if case.postgres else [("dev", "targets.dev.auto-maintenance")])
+            and all("rflow maintenance run --target dev" in w["message"] for w in on_demand),
+            f"on-demand retention warnings: {on_demand}")
     require(all(action["name"] != "report" for action in missing["actions"]),
             "a missing flow has an action")
     case.apply(plan_f)

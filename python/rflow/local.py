@@ -792,17 +792,24 @@ def task(
     reverse order before the attempt publishes an outcome.
 
     To opt in to retrying an exact ``RetryTask`` failure, use a literal ``retry``
-    dict with integer ``delay_ms`` (1–60000). Optional integer ``max_retries``
+    dict, written in the decorator, with integer ``delay_ms`` (1–60000). The
+    planner reads the source without running it, so ``retry=RETRY`` naming a
+    module constant is refused; write the dictionary on each task. Optional integer ``max_retries``
     (1–3, excluding the initial attempt) defaults to 1. Optional ``backoff``
     defaults to ``"fixed"``; ``"exponential"`` doubles the delay for each
     successive retry, starting with ``delay_ms``. Non-default values require
-    an unconfigured scalar or managed-object SQLite run or resume.
+    a project target (``rflow run --target``, ``rflow deploy submit``) or an
+    unconfigured scalar or managed-object SQLite run or resume.
 
     Set ``loss_policy="retry_safe"`` only if this task can safely repeat after
     losing a dispatched attempt, including when that attempt already acted
     or is still running. The default is to hold the lost attempt. This option
-    requires an unconfigured scalar Python SQLite or PostgreSQL run or resume and cannot
-    share a task with ``retry`` or ``deadline_at_ms``.
+    cannot share a task with ``deadline_at_ms``. On a project target each
+    task chooses it on its own, beside ``retry`` (a lost attempt spends no
+    retry) and trigger rules on any task. A plain ``rflow run FILE`` needs an
+    unconfigured scalar Python SQLite or PostgreSQL run or resume without
+    trigger rules, and refuses ``retry`` on the same task
+    (``LOSS_POLICY_ROUTE``).
 
     Set ``once={"asset": "warehouse:orders", "partition": "2026-11-29"}`` (or a
     list of up to eight such scopes; omit ``partition`` for the whole asset) to
@@ -938,8 +945,6 @@ def task(
             raise ValueError("once cannot be combined with loss_policy or deadline_at_ms")
     if loss_policy is not None and (type(loss_policy) is not str or loss_policy != "retry_safe"):
         raise ValueError('loss_policy must be "retry_safe"')
-    if loss_policy is not None and retry is not None:
-        raise ValueError("loss_policy and retry cannot be declared on the same task")
     if loss_policy is not None and deadline_at_ms is not _DEADLINE_OMITTED:
         raise ValueError("loss_policy and deadline_at_ms cannot be declared on the same task")
     if deadline_at_ms is not _DEADLINE_OMITTED and not _positive_i64(deadline_at_ms):
@@ -1195,7 +1200,11 @@ def _task_options(
             options[option] = _task_codec(value)
             continue
         if not isinstance(value, ast.Dict):
-            raise _declaration_error(value, f"{option} must be a literal dictionary")
+            raise _declaration_error(value, (
+                f"{option} must be a literal dictionary written in the decorator: the planner "
+                "reads the source without running it, so a name such as a module constant is "
+                "not resolved"
+            ) if isinstance(value, ast.Name) else f"{option} must be a literal dictionary")
         if option == "inputs":
             options["inputs"], slots = _task_inputs(value, direct_references)
             if slots:
@@ -1219,8 +1228,6 @@ def _task_options(
             options["retry"] = _task_retry(value)
     if function is not None:
         _merge_dependency_defaults(options, function, defined, seen)
-    if {"loss_policy", "retry"} <= seen:
-        raise _declaration_error(node, "loss_policy and retry cannot be declared on the same task")
     if "once" in seen and not seen.isdisjoint(
         ("loss_policy", "deadline_at_ms", "trigger_rule", "assets", "subsettable", "output_codec", "outputs")
     ):
@@ -4031,13 +4038,20 @@ def _engine_read(args):
     return _native((args, None), capture=True, diagnostic=True)
 
 
-def runs(db=None, *, postgres=False, after=None, limit=None):
+def runs(db=None, *, postgres=False, after=None, limit=None, flow=None):
     """List the execution engine's runs in one deployment, in run-key order.
 
     Return ``{"version": 1, "route": "engine", "runs": [...], "next": KEY}``;
-    pass ``after=next`` for the following page (``limit`` up to 256).
+    pass ``after=next`` for the following page (``limit`` up to 256). The
+    order is by run key, not by creation: sort on ``created_at_ms`` for the
+    newest. Each run names the registered ``flow`` it was submitted as, or
+    ``None``; ``flow=NAME`` lists only the runs of that flow.
     """
     args = ["runs", "list", *_backend_args(db, postgres)]
+    if flow is not None:
+        if not _native_key(flow):
+            raise ValueError("flow must be a registered flow name")
+        args.extend(("--flow", flow))
     if after is not None:
         if not _native_key(after):
             raise ValueError("after must be a run key from a previous page")
@@ -4060,9 +4074,13 @@ def runs(db=None, *, postgres=False, after=None, limit=None):
         ):
             raise ValueError
         for row in report["runs"]:
-            if type(row) is not dict or row.keys() != _ENGINE_RUN_FIELDS:
+            if type(row) is not dict or row.keys() != _ENGINE_RUN_FIELDS | {"flow"}:
                 raise ValueError
-            _check_engine_run({"version": 1, "route": "engine", **row})
+            listed = dict(row)
+            name = listed.pop("flow")
+            if not (name is None or _native_key(name)) or flow not in (None, name):
+                raise ValueError
+            _check_engine_run({"version": 1, "route": "engine", **listed})
     except (ValueError, RecursionError):
         raise LocalCommandError("local engine returned an invalid run list") from None
     return report

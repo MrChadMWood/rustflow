@@ -44,7 +44,7 @@ SEMANTIC_YIELD_OUTSIDE_MATERIALIZATION	wire	stage 6	semantic_yield applies only 
 PLAN_VERSION	wire	semantic: Plans of another version are not understood by this release.	the plan version must be 1	rebuild the plan with this SDK
 PLAN_EMPTY	wire	semantic: A plan without tasks has nothing to run.	the plan declares no tasks	declare at least one task
 REQUESTED_ASSET_AND_ASSETS	wire	stage 6	select one of requested_asset and requested_assets	select one asset selection
-LOSS_POLICY_ROUTE	wire	stage 5	loss_policy requires unconfigured scalar run or resume, without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task	run retry-safe tasks unconfigured without an artifact root
+LOSS_POLICY_ROUTE	wire	stage 5	loss_policy requires unconfigured scalar run or resume, without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task	run them on a project target (rflow run --target T), or run retry-safe tasks unconfigured without an artifact root
 OBJECTS_IN_MATERIALIZATION	wire	stage 6	materialization does not take managed objects	remove output_codec from the materialized plan
 OBJECTS_WITH_REPAIR	wire	stage 5	a managed-object plan is repaired only through a linked rerun	use rflow rerun with a repair source
 OBJECTS_WITH_UNRECORDED_ASSETS	wire	stage 6	a managed-object plan declares assets only on recording tasks	set record_assets, or remove the asset declarations

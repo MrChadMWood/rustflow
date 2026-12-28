@@ -7,6 +7,9 @@ Inspect mapped inputs or operate an owner-approved SQLite projection.
 ```text
 usage: rflow mapped [-h] COMMAND ...
 
+Owner-provisioned SQLite mapping and partition routes, each prepared by its
+own profile or registry. A project's partition domains are `rflow partitions`.
+
 positional arguments:
   COMMAND
     project             project the exact selected text once

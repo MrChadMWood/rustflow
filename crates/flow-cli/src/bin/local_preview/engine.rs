@@ -723,6 +723,56 @@ fn store_error(error: StoreError) -> Error {
     }
 }
 
+/// What a rejected command means, in words an operator reads.
+fn rejection_text(reason: flow_model::native_task::Rejection) -> &'static str {
+    use flow_model::native_task::Rejection;
+    match reason {
+        Rejection::Invalid => "the command's arguments are not valid for this deployment",
+        Rejection::Conflict => "the command conflicts with what the deployment already recorded",
+        Rejection::Stale => "the state the command expected has changed since it was read",
+        Rejection::Inactive => "the deployment is inactive (a copy not activated, or deactivated)",
+    }
+}
+
+/// Why a worker may not claim, in words an operator reads.
+fn refusal_text(refusal: &flow_engine::Refusal) -> String {
+    use flow_engine::Refusal;
+    match refusal {
+        Refusal::DeploymentInactive => "the deployment is inactive".to_owned(),
+        Refusal::WorkerNotRegistered => "this worker is not registered".to_owned(),
+        Refusal::WorkerOfOtherIncarnation => {
+            "this worker registered with another deployment incarnation".to_owned()
+        }
+        Refusal::WorkerDraining => "this worker is draining and admits no new work".to_owned(),
+        Refusal::Ineligible(reasons) => format!(
+            "this worker is not eligible for the task: {}",
+            reasons
+                .iter()
+                .map(|reason| match reason.detail() {
+                    Some(detail) => format!("{} ({detail})", reason.code()),
+                    None => reason.code().to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Refusal::NotDomainOwner {
+            domain,
+            generation,
+            owner,
+        } => format!(
+            "domain {domain} is owned by {} (generation {}), not this worker",
+            owner.as_deref().unwrap_or("no worker"),
+            generation.map_or("none".to_owned(), |g| g.to_string())
+        ),
+        Refusal::NotPreferred { fallback_at_ms } => {
+            format!("the task prefers other workers until {fallback_at_ms} (ms since the epoch)")
+        }
+        Refusal::InputUnreachable => {
+            "an input is in an artifact store this worker does not register".to_owned()
+        }
+    }
+}
+
 fn engine_error(error: flow_engine::Error) -> Error {
     match error {
         flow_engine::Error::Store(error) => store_error(error),
@@ -734,11 +784,13 @@ fn engine_error(error: flow_engine::Error) -> Error {
                 .collect::<Vec<_>>()
                 .join(" ")
         )),
-        flow_engine::Error::Rejected(reason) => {
-            Error::Engine(format!("ENGINE_REJECTED: {reason:?}; nothing was written"))
-        }
+        flow_engine::Error::Rejected(reason) => Error::Engine(format!(
+            "ENGINE_REJECTED: {}; nothing was written",
+            rejection_text(reason)
+        )),
         flow_engine::Error::Refused(refusal) => Error::Engine(format!(
-            "ENGINE_CLAIM_REFUSED: {refusal:?}; nothing was written"
+            "ENGINE_CLAIM_REFUSED: {}; nothing was written",
+            refusal_text(&refusal)
         )),
         flow_engine::Error::CommitUnknown => Error::Engine(
             "ENGINE_COMMIT_UNKNOWN: the outcome is unknown; repeat the same command (it is idempotent) or inspect the run".to_owned(),
@@ -1498,6 +1550,8 @@ struct Options {
     worker: Option<String>,
     after: Option<String>,
     limit: Option<u32>,
+    /// `runs list --flow NAME`: only the runs of this registered flow.
+    flow: Option<String>,
     storage: Storage,
 }
 
@@ -1519,6 +1573,7 @@ fn parse_options(
         worker: None,
         after: None,
         limit: None,
+        flow: None,
         storage: Storage::default(),
     };
     let mut positional = positional;
@@ -1609,6 +1664,7 @@ fn parse_options(
             }
             "--worker" => options.worker = Some(key(value)?),
             "--after" => options.after = Some(key(value)?),
+            "--flow" => options.flow = Some(key(value)?),
             "--limit" => {
                 options.limit = Some(
                     u32::try_from(number(value)?)
@@ -1731,12 +1787,18 @@ pub fn dispatch(
             if args.next().as_deref() != Some(std::ffi::OsStr::new("list")) {
                 return Err(Error::Usage);
             }
-            let options = parse_options(args, &["--db", "--postgres", "--after", "--limit"], None)?;
+            let options = parse_options(
+                args,
+                &["--db", "--postgres", "--after", "--limit", "--flow"],
+                None,
+            )?;
             let target = Target::from_backend(options.sqlite, options.postgres)?;
             let limit = options.limit.unwrap_or(MAX_DISCOVERY_PAGE);
-            let rows = with_reader!(&target, |engine| engine
-                .runs(options.after.as_deref(), limit)
-                .map_err(engine_error)?)?;
+            let rows = with_reader!(&target, |engine| match options.flow.as_deref() {
+                Some(flow) => engine.flow_runs(flow, options.after.as_deref(), limit),
+                None => engine.runs(options.after.as_deref(), limit),
+            }
+            .map_err(engine_error)?)?;
             let next = (rows.len() == limit as usize)
                 .then(|| rows.last().map(|row| row.run.clone()))
                 .flatten();
@@ -1744,7 +1806,15 @@ pub fn dispatch(
                 json!({
                     "version": 1,
                     "route": "engine",
-                    "runs": rows.iter().map(run_json).collect::<Vec<_>>(),
+                    // Each entry names the flow it was submitted as (or null).
+                    "runs": rows
+                        .iter()
+                        .map(|row| {
+                            let mut json = run_json(row);
+                            json["flow"] = row.flow.clone().into();
+                            json
+                        })
+                        .collect::<Vec<_>>(),
                     "next": next,
                 }),
                 0,
