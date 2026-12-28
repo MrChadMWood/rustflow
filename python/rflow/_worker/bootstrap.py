@@ -3,6 +3,9 @@
 The native gate embeds these bytes after durable launch permission. Only fd 0
 carries control; stdout/stderr are logs. Task imports require a bound typed
 EXECUTE_PERMISSION, retained-byte/AST checks and a top-level callable check.
+Frame waits have no worker timer: the parent enforces its task, owner and
+invocation deadlines, and parent loss reaches the worker as socket end of file
+(namespace init also exits on owner loss, which ends every namespace member).
 """
 
 import sys
@@ -15,7 +18,6 @@ import base64
 import hashlib
 import json
 import struct
-import time
 import unicodedata
 from typing import TYPE_CHECKING
 
@@ -29,7 +31,6 @@ if TYPE_CHECKING:
 
 FRAME = 16384
 TOTAL = 65536
-TIMEOUT = 3.0
 CAPABILITY = "bootstrap.shutdown.v1"
 TASK_CAPABILITY = "task.literal.v1"
 NATIVE_RESOLVE_CAPABILITY = "task.native-resolve.v1"
@@ -158,8 +159,7 @@ class Channel(_FramedChannel):
         super().__init__(TOTAL)
 
     def receive(self):
-        deadline = time.monotonic() + TIMEOUT
-        raw = self._receive_admitted(FRAME, deadline, require)
+        raw = self._receive_admitted(FRAME, require)
         value = json.loads(
             raw,
             object_pairs_hook=pairs,
@@ -167,13 +167,12 @@ class Channel(_FramedChannel):
             parse_constant=reject_number,
         )
         tree(value)
-        require(time.monotonic() < deadline)
         return value
 
     def send(self, value):
         raw = canonical(value)
         require(0 < len(raw) <= FRAME and len(raw) + 4 <= self.remaining)
-        self._send_admitted(struct.pack(">I", len(raw)) + raw, TIMEOUT)
+        self._send_admitted(struct.pack(">I", len(raw)) + raw)
 
 
 def parent_frame(channel, expected, sequence, kind):
@@ -293,13 +292,10 @@ def main():
         require(channel.remaining >= 2)
         channel.remaining -= 2
         initial["task"]["output_fds"] = [
-            _receive_descriptor(channel.socket, time.monotonic() + TIMEOUT)
-            for _ in outputs
+            _receive_descriptor(channel.socket) for _ in outputs
         ]
         if capability == NATIVE_CONSUMER_CAPABILITY:
-            initial["task"]["input_fd"] = _receive_descriptor(
-                channel.socket, time.monotonic() + TIMEOUT
-            )
+            initial["task"]["input_fd"] = _receive_descriptor(channel.socket)
     profile_id(initial["profile_id"])
     challenge = initial["challenge"]
     require(type(challenge) is str and len(challenge) == 32)

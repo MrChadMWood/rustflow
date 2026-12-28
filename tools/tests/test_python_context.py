@@ -224,8 +224,11 @@ with DAG('typed') as workflow:
             self.observations.append(dict(case=self.id(),field=field,exit_code=process.returncode,subject_mismatch=True))
             parent.close()
 
-    def test_valid_bundle_withheld_build_times_out_without_evaluating_sdk(self):
+    def test_valid_bundle_then_parent_loss_before_build_never_evaluates_sdk(self):
+        # The worker has no timer; a parent that withholds the build and ends
+        # reaches it as end of file.
         parent,process,send,_,grant,send_handle,marker=self.sdk_peer();send(grant);send_handle()
+        parent.close()
         self.assertEqual(process.wait(),125);self.assertFalse(marker.exists());self.assertFalse(self.task_marker.exists())
         self.observations.append(dict(case=self.id(),exit_code=process.returncode,sdk_not_evaluated_without_build=True))
         parent.close()
@@ -263,13 +266,14 @@ with DAG('typed') as workflow:
         self.observations.append(dict(case=self.id(),malformed_candidate_budget=True,sdk_and_project_not_evaluated=True,exit_code=process.returncode))
         parent.close()
 
-    def test_builder_sdk_withheld_candidate_slot_times_out_before_project(self):
+    def test_builder_sdk_parent_loss_before_candidate_slot_never_evaluates_project(self):
         parent,process,send,_,grant,send_handle,marker=self.sdk_peer()
         send(grant);send_handle()
         def withheld(value):
             value['candidate_slot']=dict(format=1,bytes='1048576',depth='32',nodes='100000',integer_digits='20')
             send(value)
         self.sdk_build(withheld)
+        parent.close()
         self.assertEqual(process.wait(),125)
         self.assertFalse(marker.exists());self.assertFalse(self.task_marker.exists())
         self.observations.append(dict(case=self.id(),withheld_candidate_slot=True,sdk_and_project_not_evaluated=True,exit_code=process.returncode))

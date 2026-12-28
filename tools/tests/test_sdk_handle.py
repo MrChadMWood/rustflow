@@ -68,6 +68,8 @@ print(json.dumps(result,sort_keys=True))
                             '\n'.join('    ' + line for line in probe.splitlines()))
         sender = subprocess.run([str(self.sender), self.interpreter], stdin=parent, capture_output=True,
                                 cwd=self.root, env={'PATH':'/nonexistent','HOME':str(self.root)})
+        # The sender was the parent; the worker now sees end of file, not a timer.
+        parent.close()
         output, error = worker.communicate()
         self.assertEqual(sender.returncode, 0, sender.stderr)
         self.assertEqual(worker.returncode, 0, error)
@@ -146,6 +148,8 @@ with load_sdk_handle(verified).install('builder'):
         worker = self.child(child, body)
         sender = subprocess.run([str(self.sender), self.interpreter], stdin=parent, capture_output=True,
                                 cwd=self.root, env={'PATH':'/nonexistent','HOME':str(self.root)})
+        # The sender was the parent; the worker now sees end of file, not a timer.
+        parent.close()
         output, error = worker.communicate()
         (self.root/'prepared-native.log').write_bytes(output+error)
         self.assertEqual(sender.returncode, 0, sender.stderr)
@@ -198,6 +202,8 @@ with load_sdk_handle(verified).install('builder') as sdk:
 assert not any(name=='rflow' or name.startswith('rflow.') for name in __import__('sys').modules)
 ''')
         sender = subprocess.run([str(self.sender),self.interpreter],stdin=parent,capture_output=True,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)})
+        # The sender was the parent; the worker now sees end of file, not a timer.
+        parent.close()
         self.assertEqual(sender.returncode,0,sender.stderr)
         output,error = worker.communicate()
         self.assertEqual(worker.returncode,0,error.decode())
@@ -290,6 +296,8 @@ else:
 '''.replace('SOURCE',repr(source)).replace('MODE',repr(mode))
             worker = self.child(child,body)
             sender = subprocess.run([str(self.sender),self.interpreter],stdin=parent,capture_output=True,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)})
+            # The sender was the parent; the worker now sees end of file, not a timer.
+            parent.close()
             self.assertEqual(sender.returncode,0,sender.stderr)
             output,error = worker.communicate()
             self.assertEqual(worker.returncode,0,error.decode())
@@ -343,6 +351,8 @@ except ValueError as error:
             worker = self.child(child, body)
             sender = subprocess.run([str(self.sender), self.interpreter], stdin=parent, capture_output=True,
                                     cwd=self.root, env={'PATH':'/nonexistent','HOME':str(self.root)})
+            # The sender was the parent; the worker now sees end of file, not a timer.
+            parent.close()
             self.assertEqual(sender.returncode, 0, sender.stderr)
             output, error = worker.communicate()
             self.assertEqual(worker.returncode, 0, error.decode())
@@ -389,22 +399,26 @@ except (ValueError,OSError):
                     os.close(fd)
                     parent.close();child.close()
 
-    def test_withheld_descriptor_hits_existing_finite_timeout_without_loading_code(self):
+    def test_parent_loss_before_descriptor_refuses_without_loading_code(self):
+        # The receiver has no timer; the parent's deadlines bound it and parent
+        # loss reaches it as end of file instead of a descriptor.
         parent,child=socket.socketpair()
-        self.addCleanup(parent.close);self.addCleanup(child.close)
+        self.addCleanup(child.close)
         process=self.child(child, '''
 try:
     receive_sdk_handle(connection,description)
     raise AssertionError('missing descriptor admitted')
-except TimeoutError:
-    print(json.dumps({'descriptor_timeout':True}))
+except ValueError as error:
+    assert str(error)=='SDK_HANDLE_REFUSED',error
+    print(json.dumps({'descriptor_refused_on_parent_loss':True}))
 ''')
+        child.close()
         description=dict(format=1,bundle_id='fingerprint:sha256:'+'0'*64,sha256='sha256:'+'0'*64,
             size_bytes=32,loader_offset=12,loader_bytes=1,loader_digest='sha256:'+'0'*64,budget={},python_paths=[])
         encoded=json.dumps(description).encode();parent.sendall(struct.pack('>I',len(encoded))+encoded)
+        parent.close()
         output,error=process.communicate()
-        self.assertEqual(process.returncode,0,error.decode());self.assertTrue(json.loads(output)['descriptor_timeout'])
+        self.assertEqual(process.returncode,0,error.decode());self.assertTrue(json.loads(output)['descriptor_refused_on_parent_loss'])
         self.observations.append(dict(case=self.id(),worker_exit_code=process.returncode,observed=json.loads(output)))
-
 
 if __name__ == '__main__':unittest.main()

@@ -202,11 +202,11 @@ pub fn parse_binding(value: &Value, limits: Limits) -> Result<Binding, Error> {
     Ok(binding)
 }
 
+/// The embedded worker fixes its frame and traffic caps. It has no frame-wait
+/// timer: the parent's task, owner and invocation deadlines bound the exchange,
+/// so `handshake_timeout_ms` stays a parent-side bound and is not pinned here.
 pub(crate) fn validate_profile(profile: &OperationalProfile) -> Result<(), Error> {
-    if profile.limit("ipc_frame_bytes")? != 16384
-        || profile.limit("ipc_total_bytes")? != 65536
-        || profile.limit("handshake_timeout_ms")? != 3000
-    {
+    if profile.limit("ipc_frame_bytes")? != 16384 || profile.limit("ipc_total_bytes")? != 65536 {
         return Err(Error("UNSUPPORTED_PROFILE"));
     }
     Ok(())

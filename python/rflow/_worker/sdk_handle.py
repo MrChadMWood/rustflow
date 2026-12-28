@@ -49,12 +49,11 @@ def receive_prepared_archive(connection, description):
     return _receive_sealed(connection, description["sha256"], size, retain=True)
 
 
-def _receive_descriptor(connection, deadline):
+def _receive_descriptor(connection):
     import array
     import os
     import socket
     import sys
-    import time
 
     def check(condition):
         if not condition:
@@ -63,7 +62,6 @@ def _receive_descriptor(connection, deadline):
     check(sys.platform == "linux")
     descriptors = array.array("i")
     try:
-        connection.settimeout(max(0, deadline - time.monotonic()))
         data, ancillary, flags, _ = connection.recvmsg(
             1, socket.CMSG_SPACE(8 * descriptors.itemsize), socket.MSG_CMSG_CLOEXEC
         )
@@ -94,9 +92,8 @@ def receive_candidate_slot(connection):
     import fcntl
     import os
     import stat
-    import time
 
-    fd = _receive_descriptor(connection, time.monotonic() + 3)
+    fd = _receive_descriptor(connection)
     try:
         info = os.fstat(fd)
         if not (
@@ -118,14 +115,12 @@ def _receive_sealed(connection, expected_digest, size, retain=False):
     import hashlib
     import os
     import stat
-    import time
 
     def check(condition):
         if not condition:
             raise ValueError("SDK_HANDLE_REFUSED")
 
-    deadline = time.monotonic() + 3
-    fd = _receive_descriptor(connection, deadline)
+    fd = _receive_descriptor(connection)
     try:
         info = os.fstat(fd)
         check(
@@ -143,7 +138,6 @@ def _receive_sealed(connection, expected_digest, size, retain=False):
         digest = hashlib.sha256() if retain else None
         offset = 0
         while offset < size:
-            check(time.monotonic() < deadline)
             part = os.pread(fd, min(65536, size - offset), offset)
             check(bool(part))
             offset += len(part)
@@ -152,8 +146,7 @@ def _receive_sealed(connection, expected_digest, size, retain=False):
             else:
                 raw.extend(part)
         check(
-            time.monotonic() < deadline
-            and "sha256:"
+            "sha256:"
             + (digest if retain else hashlib.sha256(raw)).hexdigest()
             == expected_digest
         )

@@ -108,3 +108,46 @@ def accept_while_alive(listener, process, interval=0.05):
             return listener.accept()
         if not running:
             return None
+
+
+# Linux syscall numbers, by machine: a blocked read of a socket (read,
+# recvfrom, recvmsg) and the poll a timed CPython socket wait sleeps in.
+_CONTROL_READS = {'x86_64': {0, 45, 47}, 'aarch64': {63, 207, 212}}
+_TIMED_WAITS = {'x86_64': {7, 271}, 'aarch64': {73}}
+
+
+def waiting_on_control(pid):
+    """Whether ``pid`` is asleep reading its fd 0 control socket.
+
+    A blocking read names fd 0 itself. A timed CPython socket wait sleeps in
+    poll instead; the embedded worker polls only its control socket, so that
+    state is the same wait under a worker timer.
+    """
+    machine = os.uname().machine
+    try:
+        fields = Path(f'/proc/{pid}/syscall').read_text().split()
+        state = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
+    except OSError:
+        return False
+    if state != 'S' or not fields or not fields[0].isdigit():
+        return False
+    number = int(fields[0])
+    return ((number in _CONTROL_READS.get(machine, ()) and int(fields[1], 16) == 0)
+            or number in _TIMED_WAITS.get(machine, ()))
+
+
+def gated_python_worker_waiting(pid):
+    """A Python worker of a native gate in ``pid``'s tree waiting for a parent frame.
+
+    The worker is the child of namespace init, whose command line names
+    ``__native_gate``. Returns its pid, or ``None``.
+    """
+    for member in process_tree(pid):
+        try:
+            parent = Path(f'/proc/{member}/stat').read_text().rsplit(')', 1)[1].split()[1]
+            gate = Path(f'/proc/{parent}/cmdline').read_bytes().split(b'\0')
+        except OSError:
+            continue
+        if b'__native_gate' in gate and waiting_on_control(member):
+            return member
+    return None

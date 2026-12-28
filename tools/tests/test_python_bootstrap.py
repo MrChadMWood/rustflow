@@ -109,6 +109,15 @@ class IsolatedBootstrap(unittest.TestCase):
         self.assertEqual(stdout,b'')
         self.assertFalse(self.marker.exists())
 
+    def test_parent_loss_while_waiting_for_accept_ends_worker(self):
+        # No worker timer bounds the wait; parent loss arrives as end of file.
+        process,peer = self.start()
+        peer.close()
+        stdout,stderr = process.communicate()
+        self.assertEqual(process.returncode,125,stderr)
+        self.assertEqual(stdout,b'')
+        self.assertFalse(self.marker.exists())
+
     def test_wrong_binding_version_sequence_and_unknown_capability_reject(self):
         variants = [dict(accept(),owner_generation='2'),dict(accept(),channel_id='channel:r128:'+'9'*32),
                     dict(accept(),minor=1),dict(accept(),major=True),dict(accept(),sequence='1'),

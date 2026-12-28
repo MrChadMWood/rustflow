@@ -17,7 +17,6 @@ def expect(function, kind):
     else: raise AssertionError('Expected refusal')
 class Socket:
     def __init__(self, fail=False):self.frames=[];self.fail=fail;self.closed=False
-    def settimeout(self, value):assert value==3
     def sendall(self, frame):
         self.frames.append(frame)
         if self.fail:raise OSError('partial transport failure')

@@ -10,7 +10,6 @@ import ast
 import json
 import struct
 import sysconfig
-import time
 import types
 import os
 import fcntl
@@ -86,9 +85,8 @@ class Channel(_FramedChannel):
         super().__init__(TOTAL)
 
     def receive(self):
-        deadline = time.monotonic() + 3
         value = json.loads(
-            self._receive_admitted(FRAME, deadline, require),
+            self._receive_admitted(FRAME, require),
             object_pairs_hook=pairs,
             parse_float=reject_number,
             parse_constant=reject_number,
@@ -107,7 +105,7 @@ class Channel(_FramedChannel):
 
     def send_prepared(self, frame):
         capacity(len(frame) <= self.remaining)
-        self._send_admitted(frame, 3)
+        self._send_admitted(frame)
 
     def send(self, value):
         self.send_prepared(self.prepare(value))
@@ -131,7 +129,7 @@ def reject_authoring(channel, initial, grant, code, diagnostic):
             raise
         rejection.update(diagnostic=None, diagnostic_omitted=True)
         frame = channel.prepare(rejection)
-    # An attempted send, partial frame, timeout or failed exit never permits a
+    # An attempted send, partial frame or failed exit never permits a
     # replacement response. Native must observe the successful complete outcome.
     channel.send_prepared(frame)
     channel.socket.close()
