@@ -16,7 +16,11 @@ stream     a stream name                         ``asset:KEY`` when the task
                                                  produces exactly one asset (or
                                                  the asset declares the order),
                                                  else ``task:FLOW.TASK``
-unit       ``strict``, ``group``                 ``strict``
+unit       ``strict``, ``group``                 ``strict``: a run covering several
+                                                 positions is refused; ``group``
+                                                 checks only the predecessor of
+                                                 the first and accepts them all
+                                                 with its one success
 start      a date or UTC instant                 derived when the stream is made
 ========== ===================================== =================================
 

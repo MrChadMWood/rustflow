@@ -757,7 +757,7 @@ or start computed from the flow, and `default` otherwise.
 | `requires` | `succeeded`, `materialized`, `checked`, `{any: [...]}` or `{all: [...]}` | `"succeeded"` | the evidence the predecessor's accepted success must show |
 | `otherwise` | `wait`, `skip` or `fail` | `"wait"` | what a definitively unsatisfied predecessor does to this task; a position nobody requested always waits |
 | `stream` | name | `derived` | the chain: `asset:KEY` for a task producing one asset or ordered by its asset, else `task:FLOW.TASK` |
-| `unit` | `strict` or `group` | `"strict"` | `strict`: each run's task occupies one position; `group`: one run covers several |
+| `unit` | `strict` or `group` | `"strict"` | `strict`: each run's task occupies one position, accepted before the next starts; `group`: one run occupies every position it covers, checks only the predecessor of the first, and gives each its facts when its one success is accepted |
 | `start` | a date `YYYY-MM-DD` or a UTC instant | `derived` | the stream's first position; derived from the earliest `start` of the flow's schedules, else set by the apply that creates the stream |
 
 Whether a task is ordered is its code's: the project file cannot turn
@@ -784,12 +784,24 @@ warning `ORDER_START_DIFFERS`.
 
 A run's task occupies one position of its stream, whoever submitted the
 run: a schedule, a backfill, a manual run or a rerun (a rerun occupies the
-position of the run it repairs). The latest accepted success of a position
+positions of the run it repairs). The latest accepted success of a position
 owns its facts, so a repair run satisfies the next position, which a
 waiting run then admits at once. A position skipped or failed by its order
 stays so after its predecessor's repair: rerun it to run it.
 
-Three plan warnings name the hazards of an ordered flow:
+`unit` chooses what one run's task is accepted as. A `strict` task (the
+default) accepts each position before the next one starts, so a run covering
+several positions of its stream is refused with `ORDER_UNIT_GROUPED`: split it
+into one run per position. A `group` task occupies every position its run
+covers, at most 256, as one unit. Its order checks only the predecessor of
+the first position; the order within the group is the task's own. No position
+of the group counts as a successful predecessor until the run's one success
+is accepted, and then each receives that success's facts, marked grouped. A
+later run at or after any of those positions waits for the group until then. A group cannot be once-only
+(`ORDER_WITH_ONCE_GROUP`). An interval-ordered run covers one tick, so its
+group is that one position.
+
+Four plan warnings name the hazards of an ordered flow:
 
 - `ORDER_WAIT_WITH_RUN_LIMIT`: the flow sets `max-active-runs` and an
   ordered task waits (`otherwise: wait`). A later run waiting for a failed
@@ -800,6 +812,9 @@ Three plan warnings name the hazards of an ordered flow:
   position then skips or fails each later position until a repair.
 - `ORDER_START_DIFFERS`: an ordered task's stream is stored with another
   start than the one declared or derived. The stored start stays.
+- `ORDER_GROUPED_UNIT`: an ordered task uses `unit: group`. The warning
+  states the group's contract above; use `unit: strict` to accept each
+  position before the next starts.
 
 A run of an ordered task needs a position: an interval-ordered task runs
 from a schedule or a backfill over its ticks (`ORDER_POSITION_MISSING`

@@ -44,6 +44,15 @@
 //!   `(accepted_at_ms, commit)` owns the facts; marks are kept. The ready
 //!   occupants of later positions are woken (a hint: the park recheck is
 //!   the guarantee).
+//! - A **strict** unit (the default) is one position: a run covering
+//!   several positions of its stream (an explicit `keys` list) is refused
+//!   at submission, `ORDER_UNIT_GROUPED`. A **group** (`unit: group`)
+//!   occupies all of them, at most [`MAX_GROUP`], as one invocation: guard
+//!   9 checks only the predecessor of its first position, the members'
+//!   order is the task's own, and no member has facts until its one
+//!   success is accepted; then every member receives them, marked
+//!   `grouped`. Until then an outside successor sees a live occupant and
+//!   waits, so an unexecuted member is never a successful predecessor.
 
 use crate::evidence::{
     self, Checks, Fact, Gate, GateSubjects, Leaf, Node, Requirement, Response, Standing, Subject,
@@ -79,6 +88,17 @@ pub const ORDER_STREAM_REQUIRED: &str = "ORDER_STREAM_REQUIRED";
 /// Project plan warning: an ordered task declares (or derives) a start
 /// that its stored stream does not have.
 pub const ORDER_START_DIFFERS: &str = "ORDER_START_DIFFERS";
+/// A strict ordered task of a run that covers several positions of its
+/// stream: a strict unit is one position.
+pub const ORDER_UNIT_GROUPED: &str = "ORDER_UNIT_GROUPED";
+/// A grouped ordered task of a run that covers more than [`MAX_GROUP`]
+/// positions.
+pub const ORDER_GROUP_TOO_LARGE: &str = "ORDER_GROUP_TOO_LARGE";
+/// A grouped ordered task that is once-only: one admission cannot cover
+/// several positions honestly.
+pub const ORDER_WITH_ONCE_GROUP: &str = "ORDER_WITH_ONCE_GROUP";
+/// Most positions one grouped unit occupies.
+pub const MAX_GROUP: usize = 256;
 /// Ready occupants of later positions one accepted unit wakes.
 pub const WAKE_LIMIT: u32 = 64;
 /// Longest stream name and position.
@@ -126,6 +146,34 @@ impl Relation {
     }
 }
 
+/// What one invocation of an ordered task occupies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitKind {
+    /// One position, accepted before the next position's task starts.
+    Strict,
+    /// Every position its run covers, as one unit: guard 9 checks only the
+    /// predecessor of the first, the members' order is the task's own, and
+    /// no member has facts until the one success is accepted.
+    Group,
+}
+
+impl UnitKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Group => "group",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "strict" => Some(Self::Strict),
+            "group" => Some(Self::Group),
+            _ => None,
+        }
+    }
+}
+
 /// An ordered task as a plan declares it ([`crate::PlanSpec::order`], the
 /// wire's resolved `order`): every field filled, `stream` absent for the
 /// derived `task:FLOW.TASK`.
@@ -136,6 +184,7 @@ pub struct OrderSpec {
     pub requires: Requirement,
     pub otherwise: Response,
     pub stream: Option<String>,
+    pub unit: UnitKind,
     /// The declared start position, which a stream created for this task
     /// starts at.
     pub start: Option<String>,
@@ -155,8 +204,8 @@ fn valid_position(text: &str) -> bool {
 }
 
 impl OrderSpec {
-    /// Parse a declared order. Missing fields take their defaults; the
-    /// grouped unit and partition dimensions are not available yet.
+    /// Parse a declared order. Missing fields take their defaults;
+    /// partition dimensions are not available yet.
     pub fn parse(value: &Json) -> Result<Self, String> {
         let Some(object) = value.as_object() else {
             return Err(format!("{value} is not an order mapping"));
@@ -207,13 +256,7 @@ impl OrderSpec {
         };
         let otherwise = Response::parse(&text("otherwise", "wait")?)
             .ok_or("otherwise is wait, skip or fail")?;
-        if text("unit", "strict")? != "strict" {
-            return Err(
-                "unit group (one run covering several positions) is not available yet; \
-                 each run's task occupies one position"
-                    .into(),
-            );
-        }
+        let unit = UnitKind::parse(&text("unit", "strict")?).ok_or("unit is strict or group")?;
         let stream = match object.get("stream") {
             None => None,
             Some(value) => Some(
@@ -245,6 +288,7 @@ impl OrderSpec {
             requires,
             otherwise,
             stream,
+            unit,
             start,
         })
     }
@@ -258,17 +302,38 @@ impl OrderSpec {
     }
 }
 
-/// The unit an invocation occupies, resolved once at submission.
+/// One position an invocation occupies.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unit {
-    pub stream: String,
+pub struct Member {
     pub position: String,
     /// Display label of a new unit row.
     pub label: String,
-    /// The dense predecessor's position: `run.context.interval.start` of an
-    /// interval position; `None` at a schedule's first tick and for an
+}
+
+/// The units an invocation occupies, resolved once at submission: one
+/// position of a strict unit, or every position of a group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unit {
+    pub stream: String,
+    /// Ascending and distinct; never empty.
+    pub members: Vec<Member>,
+    /// The dense predecessor of the first member: `run.context.interval.start`
+    /// of an interval position; `None` at a schedule's first tick and for an
     /// explicit position.
     pub previous: Option<String>,
+}
+
+impl Unit {
+    /// The first member's position: the one whose predecessor guard 9
+    /// reads.
+    pub fn first(&self) -> &str {
+        &self.members[0].position
+    }
+
+    /// The last member's position.
+    pub fn last(&self) -> &str {
+        &self.members[self.members.len() - 1].position
+    }
 }
 
 /// An ordered task's stored order: its unit, its predecessor and what the
@@ -277,45 +342,82 @@ pub struct Unit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrderGate {
     pub stream: String,
+    /// The first position the invocation occupies.
     pub position: String,
     pub previous: Option<String>,
     pub relation: Relation,
     pub requires: Requirement,
     pub otherwise: Response,
+    pub unit: UnitKind,
+    /// The last position a group occupies (`position` of a strict unit).
+    pub last: String,
+    /// How many positions it occupies (1 for a strict unit).
+    pub members: usize,
 }
 
 impl OrderGate {
     pub fn of(spec: &OrderSpec, unit: &Unit) -> Self {
         Self {
             stream: unit.stream.clone(),
-            position: unit.position.clone(),
+            position: unit.first().to_owned(),
             previous: unit.previous.clone(),
             relation: spec.relation,
             requires: spec.requires.clone(),
             otherwise: spec.otherwise,
+            unit: spec.unit,
+            last: unit.last().to_owned(),
+            members: unit.members.len(),
         }
     }
 
     fn canonical(&self) -> Json {
-        json!({
+        let mut out = json!({
             "stream": self.stream,
             "position": self.position,
             "previous": self.previous,
             "after": self.relation.as_str(),
             "is": self.requires.canonical(),
             "otherwise": self.otherwise.as_str(),
-        })
+            "unit": self.unit.as_str(),
+        });
+        if self.unit == UnitKind::Group {
+            out["last"] = json!(self.last);
+            out["members"] = json!(self.members);
+        }
+        out
     }
 
     fn parse(value: &Json) -> Option<Self> {
         let object = value.as_object()?;
-        let known = ["stream", "position", "previous", "after", "is", "otherwise"];
+        let unit = UnitKind::parse(object.get("unit")?.as_str()?)?;
+        let mut known = vec![
+            "stream",
+            "position",
+            "previous",
+            "after",
+            "is",
+            "otherwise",
+            "unit",
+        ];
+        if unit == UnitKind::Group {
+            known.extend(["last", "members"]);
+        }
         if object.len() != known.len() || !known.iter().all(|key| object.contains_key(*key)) {
             return None;
         }
+        let position = object["position"].as_str()?.to_owned();
+        let (last, members) = match unit {
+            UnitKind::Strict => (position.clone(), 1),
+            UnitKind::Group => (
+                object["last"].as_str()?.to_owned(),
+                usize::try_from(object["members"].as_u64()?)
+                    .ok()
+                    .filter(|n| (1..=MAX_GROUP).contains(n))?,
+            ),
+        };
         Some(Self {
             stream: object["stream"].as_str()?.to_owned(),
-            position: object["position"].as_str()?.to_owned(),
+            position,
             previous: match &object["previous"] {
                 Json::Null => None,
                 value => Some(value.as_str()?.to_owned()),
@@ -323,6 +425,9 @@ impl OrderGate {
             relation: Relation::parse(object["after"].as_str()?)?,
             requires: Requirement::parse(&object["is"]).ok()?,
             otherwise: Response::parse(object["otherwise"].as_str()?)?,
+            unit,
+            last,
+            members,
         })
     }
 
@@ -424,10 +529,20 @@ fn order_refused(code: &'static str, task: &str, message: impl Into<String>) -> 
 }
 
 /// Why the order `declared` of `task` is not admissible.
-pub fn order_problem(task: &str, declared: &Json) -> Option<Diagnostic> {
-    OrderSpec::parse(declared)
-        .err()
-        .map(|message| order_refused(ORDER_INVALID, task, message))
+pub fn order_problem(task: &TaskSpec, declared: &Json) -> Option<Diagnostic> {
+    match OrderSpec::parse(declared) {
+        Err(message) => Some(order_refused(ORDER_INVALID, &task.task, message)),
+        Ok(spec) if spec.unit == UnitKind::Group && task.once => Some(order_refused(
+            ORDER_WITH_ONCE_GROUP,
+            &task.task,
+            format!(
+                "{} is ordered with unit group and is once-only: one admission cannot \
+                 cover several positions honestly; use unit strict",
+                task.task
+            ),
+        )),
+        Ok(_) => None,
+    }
 }
 
 fn context_field<'a>(context: &'a Json, path: &[&str]) -> Option<&'a str> {
@@ -493,30 +608,78 @@ pub fn resolve(
             };
             Ok(Unit {
                 stream,
-                position: tick::key(at.1),
-                label: at.0.to_owned(),
+                members: vec![Member {
+                    position: tick::key(at.1),
+                    label: at.0.to_owned(),
+                }],
                 previous,
             })
         }
         Source::Explicit => {
-            let key = context_field(&context, &["key"])
-                .filter(|key| valid_position(key))
-                .ok_or_else(|| missing("an explicit position (run context key)"))?;
+            // A run covering several positions lists them as `keys`.
+            let keys = match context.get("keys") {
+                None => context_field(&context, &["key"]).map(|key| vec![key]),
+                Some(Json::Array(keys)) if !keys.is_empty() => {
+                    keys.iter().map(Json::as_str).collect::<Option<Vec<_>>>()
+                }
+                Some(_) => None,
+            }
+            .filter(|keys| keys.iter().all(|key| valid_position(key)))
+            .ok_or_else(|| missing("an explicit position (run context key, or keys)"))?;
+            let keys: BTreeSet<&str> = keys.into_iter().collect();
             Ok(Unit {
                 stream,
-                position: key.to_owned(),
-                label: key.to_owned(),
+                members: keys
+                    .into_iter()
+                    .map(|key| Member {
+                        position: key.to_owned(),
+                        label: key.to_owned(),
+                    })
+                    .collect(),
                 previous: None,
             })
         }
     }
 }
 
-/// The unit a linked run's task inherits from its parent's same task,
-/// whose stored gate is `parent`: the parent's own unit, so a repair
-/// occupies the position it repairs. `None` when the parent's task was not
-/// ordered or the declaration names another stream.
-pub fn inherit(spec: &OrderSpec, parent: &str) -> Option<Unit> {
+/// Why `unit` does not fit `spec`'s unit kind: several positions for a
+/// strict unit, or more than [`MAX_GROUP`] for a group.
+fn unit_problem(spec: &OrderSpec, task: &str, unit: &Unit) -> Option<Diagnostic> {
+    let count = unit.members.len();
+    match spec.unit {
+        UnitKind::Strict if count > 1 => Some(order_refused(
+            ORDER_UNIT_GROUPED,
+            task,
+            format!(
+                "{task} is ordered with unit strict, and this run covers {count} positions of \
+                 {} ({} to {}): a strict position is accepted before the next one starts, so \
+                 submit one run per position, or declare order unit: group, which checks \
+                 only the predecessor of the first position and leaves the order of the \
+                 others to the task",
+                unit.stream,
+                unit.first(),
+                unit.last()
+            ),
+        )),
+        UnitKind::Group if count > MAX_GROUP => Some(order_refused(
+            ORDER_GROUP_TOO_LARGE,
+            task,
+            format!(
+                "{task} is ordered with unit group, and this run covers {count} positions of \
+                 {}: a group covers at most {MAX_GROUP}; split the run",
+                unit.stream
+            ),
+        )),
+        _ => None,
+    }
+}
+
+/// The units a linked run's task inherits from its parent's same task,
+/// whose stored gate is `parent` and whose `order_member` rows are
+/// `members`: the parent's own units, so a repair occupies the positions it
+/// repairs. `None` when the parent's task was not ordered or the
+/// declaration names another stream.
+pub fn inherit(spec: &OrderSpec, parent: &str, members: &[OrderMemberRow]) -> Option<Unit> {
     let order = GateSpec::parse(parent).ok()?.order?;
     if spec
         .stream
@@ -525,22 +688,34 @@ pub fn inherit(spec: &OrderSpec, parent: &str) -> Option<Unit> {
     {
         return None;
     }
+    let mut positions: BTreeSet<&str> = members
+        .iter()
+        .filter(|member| member.stream == order.stream)
+        .map(|member| member.position.as_str())
+        .collect();
+    positions.insert(&order.position);
     Some(Unit {
-        label: order.position.clone(),
-        stream: order.stream,
-        position: order.position,
+        members: positions
+            .into_iter()
+            .map(|position| Member {
+                position: position.to_owned(),
+                label: position.to_owned(),
+            })
+            .collect(),
+        stream: order.stream.clone(),
         previous: order.previous,
     })
 }
 
 /// The units of every ordered task of `plan` for one run: inherited from
-/// `parents` (the parent's stored gate per task, for a linked run), else
-/// resolved from the run's flow and context.
+/// `parents` (the parent's stored gate and `order_member` rows per task,
+/// for a linked run), else resolved from the run's flow and context. A
+/// strict task covering several positions is `ORDER_UNIT_GROUPED`.
 pub fn units(
     plan: &PlanSpec,
     flow: Option<&str>,
     context: Option<&str>,
-    parents: &BTreeMap<String, String>,
+    parents: &BTreeMap<String, (String, Vec<OrderMemberRow>)>,
 ) -> Result<BTreeMap<String, (OrderSpec, Unit)>, Vec<Diagnostic>> {
     let mut out = BTreeMap::new();
     let mut refused = Vec::new();
@@ -548,8 +723,13 @@ pub fn units(
         let Ok(spec) = OrderSpec::parse(declared) else {
             continue;
         };
-        let inherited = parents.get(task).and_then(|parent| inherit(&spec, parent));
-        match inherited.map_or_else(|| resolve(&spec, flow, task, context), Ok) {
+        let inherited = parents
+            .get(task)
+            .and_then(|(parent, members)| inherit(&spec, parent, members));
+        let unit = inherited
+            .map_or_else(|| resolve(&spec, flow, task, context), Ok)
+            .and_then(|unit| unit_problem(&spec, task, &unit).map_or(Ok(unit), Err));
+        match unit {
             Ok(unit) => {
                 out.insert(task.clone(), (spec, unit));
             }
@@ -564,7 +744,7 @@ pub fn units(
 }
 
 /// The ordering rows of one submitted page: each ordered task's
-/// `order_member` row, then the absent `order_unit` rows ascending (lock
+/// `order_member` rows (one per position it occupies), then the absent `order_unit` rows ascending (lock
 /// 9), then the absent streams a declared start names.
 pub fn submission(
     run: &str,
@@ -575,20 +755,22 @@ pub fn submission(
     let mut units = BTreeMap::new();
     let mut streams = BTreeMap::new();
     for (task, spec, unit) in tasks {
-        members.push(Mutation::Orders(OrderMutation::InsertOrderMember(
-            OrderMemberRow {
-                run: run.to_owned(),
-                task,
-                stream: unit.stream.clone(),
-                position: unit.position.clone(),
-            },
-        )));
         if let Some(start) = spec.start {
             streams.entry(unit.stream.clone()).or_insert(start);
         }
-        units
-            .entry((unit.stream, unit.position))
-            .or_insert(unit.label);
+        for member in unit.members {
+            members.push(Mutation::Orders(OrderMutation::InsertOrderMember(
+                OrderMemberRow {
+                    run: run.to_owned(),
+                    task: task.clone(),
+                    stream: unit.stream.clone(),
+                    position: member.position.clone(),
+                },
+            )));
+            units
+                .entry((unit.stream.clone(), member.position))
+                .or_insert(member.label);
+        }
     }
     let units = units.into_iter().map(|((stream, position), label)| {
         Mutation::Orders(OrderMutation::PutOrderUnit {
@@ -831,6 +1013,14 @@ pub fn standing(order: &OrderGate, read: &StreamStanding) -> Standing {
     let evidence = &mut standing.evidence;
     evidence.insert("stream".into(), json!(order.stream));
     evidence.insert("position".into(), json!(order.position));
+    if order.unit == UnitKind::Group {
+        // The group's contract: only the first member's predecessor is
+        // checked; the members' order is the task's own.
+        evidence.insert(
+            "group".into(),
+            json!({"last": order.last, "members": order.members}),
+        );
+    }
     let Some(start) = read.stream.as_ref().and_then(|row| row.start.clone()) else {
         standing.pending = true;
         standing.reason = Some("no_start_boundary");
@@ -927,8 +1117,8 @@ pub fn accept<T: Tx + ?Sized>(
     known: Option<&InvocationRow>,
     now_ms: i64,
 ) -> Result<Vec<Mutation>, StoreError> {
-    let mut writes: BTreeMap<(String, String), (BTreeSet<Fact>, &flow_store_api::AcceptanceRow)> =
-        BTreeMap::new();
+    type Write<'a> = (BTreeSet<Fact>, &'a flow_store_api::AcceptanceRow, bool);
+    let mut writes: BTreeMap<(String, String), Write> = BTreeMap::new();
     for mutation in mutations {
         let Mutation::InsertAcceptance(accepted) = mutation else {
             continue;
@@ -964,13 +1154,18 @@ pub fn accept<T: Tx + ?Sized>(
             .collect();
         let mut facts = BTreeSet::from([Fact::Succeeded]);
         judge_checks(&own, &checks, &mut facts, &mut serde_json::Map::new());
+        // Every member of a group receives the one success's facts.
+        let grouped = members.len() > 1;
         for member in members {
-            writes.insert((member.stream, member.position), (facts.clone(), accepted));
+            writes.insert(
+                (member.stream, member.position),
+                (facts.clone(), accepted, grouped),
+            );
         }
     }
     let mut out = Vec::new();
     let mut wakes = BTreeMap::new();
-    for ((stream, position), (facts, accepted)) in writes {
+    for ((stream, position), (facts, accepted, grouped)) in writes {
         let unit = tx.lock_order_unit(&stream, &position)?.ok_or_else(|| {
             StoreError::Corrupt(format!(
                 "an occupied order unit {stream}/{position} has no row"
@@ -992,7 +1187,7 @@ pub fn accept<T: Tx + ?Sized>(
             row: OrderUnitRow {
                 revision: unit.revision + 1,
                 facts: kept.into_iter().collect(),
-                grouped: false,
+                grouped,
                 commit: Some(accepted.commit.clone()),
                 run: Some(accepted.invocation.run.clone()),
                 task: Some(accepted.invocation.task.clone()),
@@ -1347,8 +1542,10 @@ mod tests {
             unit,
             Unit {
                 stream: "task:etl.load".into(),
-                position: "20260102T000000Z".into(),
-                label: "2026-01-02T00:00:00Z".into(),
+                members: vec![Member {
+                    position: "20260102T000000Z".into(),
+                    label: "2026-01-02T00:00:00Z".into(),
+                }],
                 previous: Some("20260101T000000Z".into()),
             }
         );
@@ -1360,9 +1557,12 @@ mod tests {
         assert_eq!(GateSpec::parse(&text).unwrap(), stored);
         // A linked run inherits the unit, not the run's own context.
         assert_eq!(
-            inherit(&spec, &text),
+            inherit(&spec, &text, &[]),
             Some(Unit {
-                label: unit.position.clone(),
+                members: vec![Member {
+                    position: unit.first().to_owned(),
+                    label: unit.first().to_owned(),
+                }],
                 ..unit.clone()
             })
         );
@@ -1370,8 +1570,8 @@ mod tests {
             stream: Some("other".into()),
             ..spec.clone()
         };
-        assert_eq!(inherit(&elsewhere, &text), None);
-        assert_eq!(inherit(&spec, "{}"), None);
+        assert_eq!(inherit(&elsewhere, &text, &[]), None);
+        assert_eq!(inherit(&spec, "{}", &[]), None);
         // The first tick has no previous position.
         let first = json!({"scheduled_at": "2026-01-01T00:00:00Z", "interval": {"start": null}})
             .to_string();
@@ -1402,6 +1602,9 @@ mod tests {
             relation: Relation::Previous,
             requires: Requirement::Fact(Fact::Succeeded),
             otherwise: Response::Skip,
+            unit: UnitKind::Strict,
+            last: "20260103T000000Z".into(),
+            members: 1,
         };
         let started = |start: &str| OrderStreamRow {
             stream: "s".into(),
@@ -1470,5 +1673,198 @@ mod tests {
             ),
         );
         assert!(!failed.pending && !failed.boundary && failed.facts.is_empty());
+    }
+
+    fn explicit(keys: Json) -> String {
+        json!({"kind": "manual", "keys": keys}).to_string()
+    }
+
+    #[test]
+    fn a_run_covering_several_positions_is_a_group_or_refused_when_strict() {
+        let group = OrderSpec::parse(&json!({"by": "explicit", "after": "recorded",
+            "unit": "group", "stream": "batches"}))
+        .unwrap();
+        assert_eq!(group.unit, UnitKind::Group);
+        let strict = OrderSpec {
+            unit: UnitKind::Strict,
+            ..group.clone()
+        };
+        // Members are positions: ascending and distinct, whatever the list.
+        let context = explicit(json!(["b3", "b1", "b2", "b1"]));
+        let unit = resolve(&group, None, "load", Some(&context)).unwrap();
+        assert_eq!(
+            unit.members
+                .iter()
+                .map(|member| member.position.as_str())
+                .collect::<Vec<_>>(),
+            ["b1", "b2", "b3"]
+        );
+        assert_eq!((unit.first(), unit.last()), ("b1", "b3"));
+        let plan = |declared: &OrderSpec| {
+            let mut plan = PlanSpec::new(Vec::new());
+            plan.order = BTreeMap::from([(
+                "load".to_owned(),
+                json!({"by": "explicit", "after": "recorded", "stream": "batches",
+                    "unit": declared.unit.as_str()}),
+            )]);
+            plan
+        };
+        let none = BTreeMap::new();
+        let units_of = |declared: &OrderSpec, context: &str| {
+            units(&plan(declared), None, Some(context), &none)
+        };
+        assert_eq!(units_of(&group, &context).unwrap()["load"].1, unit);
+        // A strict unit is one position: the run must be split, or grouped.
+        let refused = units_of(&strict, &context).unwrap_err();
+        assert_eq!(refused[0].code, ORDER_UNIT_GROUPED);
+        assert!(refused[0].message.contains("unit: group"));
+        assert!(
+            units_of(&strict, &explicit(json!(["b1"])))
+                .unwrap()
+                .contains_key("load")
+        );
+        // At most MAX_GROUP positions.
+        let wide: Vec<String> = (0..=MAX_GROUP).map(|n| format!("b{n:04}")).collect();
+        let refused = units_of(&group, &explicit(json!(wide))).unwrap_err();
+        assert_eq!(refused[0].code, ORDER_GROUP_TOO_LARGE);
+        assert!(units_of(&group, &explicit(json!(wide[..MAX_GROUP]))).is_ok());
+        for bad in [json!([]), json!("b1"), json!(["b1", 2]), json!([""])] {
+            assert_eq!(
+                resolve(&group, None, "load", Some(&explicit(bad)))
+                    .unwrap_err()
+                    .code,
+                ORDER_POSITION_MISSING
+            );
+        }
+    }
+
+    #[test]
+    fn a_group_round_trips_in_its_stored_gate_and_a_linked_run_inherits_every_member() {
+        let spec = OrderSpec::parse(&json!({"by": "explicit", "after": "recorded",
+            "unit": "group", "stream": "batches"}))
+        .unwrap();
+        let unit = resolve(&spec, None, "load", Some(&explicit(json!(["b2", "b3"])))).unwrap();
+        let stored = GateSpec {
+            requires: None,
+            order: Some(OrderGate::of(&spec, &unit)),
+        };
+        let text = stored.text();
+        assert_eq!(
+            text,
+            r#"{"order":{"after":"recorded","is":"succeeded","last":"b3","members":2,"otherwise":"wait","position":"b2","previous":null,"stream":"batches","unit":"group"}}"#
+        );
+        assert_eq!(GateSpec::parse(&text).unwrap(), stored);
+        // A strict gate stores no group bounds; a group's must be whole.
+        let strict = OrderGate {
+            unit: UnitKind::Strict,
+            last: "b2".into(),
+            members: 1,
+            ..stored.order.clone().unwrap()
+        };
+        let strict_text = GateSpec {
+            requires: None,
+            order: Some(strict.clone()),
+        }
+        .text();
+        assert!(!strict_text.contains("last"));
+        assert_eq!(GateSpec::parse(&strict_text).unwrap().order, Some(strict));
+        for broken in [
+            text.replace(r#""members":2,"#, ""),
+            text.replace(r#""members":2"#, r#""members":0"#),
+            text.replace(r#""unit":"group""#, r#""unit":"strict""#),
+        ] {
+            assert!(GateSpec::parse(&broken).is_err(), "{broken}");
+        }
+        let member = |position: &str, stream: &str| OrderMemberRow {
+            run: "parent".into(),
+            task: "load".into(),
+            stream: stream.into(),
+            position: position.into(),
+        };
+        let inherited = inherit(
+            &spec,
+            &text,
+            &[
+                member("b2", "batches"),
+                member("b3", "batches"),
+                member("x", "other"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            inherited
+                .members
+                .iter()
+                .map(|member| member.position.as_str())
+                .collect::<Vec<_>>(),
+            ["b2", "b3"]
+        );
+        // A strict declaration of a grouped parent is refused at the child.
+        let strict = OrderSpec {
+            unit: UnitKind::Strict,
+            ..spec.clone()
+        };
+        assert_eq!(
+            unit_problem(&strict, "load", &inherited).map(|d| d.code),
+            Some(ORDER_UNIT_GROUPED)
+        );
+    }
+
+    #[test]
+    fn a_once_only_group_is_refused_and_a_group_explains_its_contract() {
+        let once = TaskSpec {
+            task: "load".into(),
+            definition: String::new(),
+            inputs: String::new(),
+            outputs: Vec::new(),
+            loss_policy: LossPolicy::Hold,
+            queue: crate::plan::DEFAULT_QUEUE.into(),
+            trigger_rule: TriggerRule::AllSuccess,
+            retry: None,
+            deadline_at_ms: None,
+            attempt_timeout_ms: None,
+            after: Vec::new(),
+            writes: Vec::new(),
+            once: true,
+            checkpoint: None,
+        };
+        let declared = json!({"unit": "group"});
+        assert_eq!(
+            order_problem(&once, &declared).map(|d| d.code),
+            Some(ORDER_WITH_ONCE_GROUP)
+        );
+        assert_eq!(order_problem(&once, &json!({"unit": "strict"})), None);
+        assert_eq!(
+            order_problem(&once, &json!({"unit": "batch"})).map(|d| d.code),
+            Some(ORDER_INVALID)
+        );
+        let gate = OrderGate {
+            stream: "s".into(),
+            position: "b2".into(),
+            previous: None,
+            relation: Relation::Recorded,
+            requires: Requirement::Fact(Fact::Succeeded),
+            otherwise: Response::Wait,
+            unit: UnitKind::Group,
+            last: "b4".into(),
+            members: 3,
+        };
+        let read = StreamStanding {
+            stream: Some(OrderStreamRow {
+                stream: "s".into(),
+                start: Some("b1".into()),
+                revision: 1,
+                created_at_ms: 0,
+                changed_at_ms: 0,
+            }),
+            unit: None,
+            occupancy: Vec::new(),
+        };
+        let standing = standing(&gate, &read);
+        assert!(standing.boundary);
+        assert_eq!(
+            standing.evidence["group"],
+            json!({"last": "b4", "members": 3})
+        );
     }
 }

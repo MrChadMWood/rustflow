@@ -73,7 +73,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
 /// Far beyond any real elapsed time of a case (see `SLACK`).
 const RECHECK: u32 = 600_000;
 
-fn limits() -> Limits {
+pub(super) fn limits() -> Limits {
     Limits {
         gate_recheck_ms: RECHECK,
         ..Limits::default()
@@ -116,7 +116,7 @@ fn order(stream: &str, requires: &str, otherwise: &str) -> Json {
         "otherwise": otherwise, "unit": "strict", "stream": stream, "start": key(1)})
 }
 
-fn ordered(tasks: Vec<(TaskSpec, Json)>) -> PlanSpec {
+pub(super) fn ordered(tasks: Vec<(TaskSpec, Json)>) -> PlanSpec {
     let mut order = BTreeMap::new();
     let mut specs = Vec::new();
     for (spec, declared) in tasks {
@@ -128,13 +128,17 @@ fn ordered(tasks: Vec<(TaskSpec, Json)>) -> PlanSpec {
     plan
 }
 
-fn decisions<B: Backend>(h: &mut Harness<B>, run: &str, task: &str) -> Vec<OrderDecisionRow> {
+pub(super) fn decisions<B: Backend>(
+    h: &mut Harness<B>,
+    run: &str,
+    task: &str,
+) -> Vec<OrderDecisionRow> {
     let mut store = h.connect();
     let mut tx = store.begin(Intent::Read).unwrap();
     tx.load_order_decisions(run, Some(task)).unwrap()
 }
 
-fn tree(row: &OrderDecisionRow) -> Json {
+pub(super) fn tree(row: &OrderDecisionRow) -> Json {
     serde_json::from_str(&row.gates).unwrap()
 }
 
@@ -147,7 +151,7 @@ fn stream<B: Backend>(
     tx.load_order_stream(name).unwrap()
 }
 
-fn unit<B: Backend>(
+pub(super) fn unit<B: Backend>(
     h: &mut Harness<B>,
     stream: &str,
     position: &str,
@@ -160,7 +164,7 @@ fn unit<B: Backend>(
         .find(|row| row.position == position)
 }
 
-fn waits(subject: &str, reason: &'static str) -> Verdict {
+pub(super) fn waits(subject: &str, reason: &'static str) -> Verdict {
     Verdict::Wait(Wait::Gate {
         subject: format!("previous:{subject}"),
         reason,
@@ -168,7 +172,7 @@ fn waits(subject: &str, reason: &'static str) -> Verdict {
     })
 }
 
-fn invalid<T: std::fmt::Debug>(result: Result<T>) -> Vec<&'static str> {
+pub(super) fn invalid<T: std::fmt::Debug>(result: Result<T>) -> Vec<&'static str> {
     match result {
         Err(Error::Invalid(found)) => found.iter().map(|d| d.code).collect(),
         other => panic!("expected a refusal, got {other:?}"),
@@ -176,7 +180,7 @@ fn invalid<T: std::fmt::Debug>(result: Result<T>) -> Vec<&'static str> {
 }
 
 /// The admission of `at` and its one retained decision, which must admit.
-fn admitted<B: Backend>(
+pub(super) fn admitted<B: Backend>(
     h: &mut Harness<B>,
     e: &mut E<B>,
     worker: &str,
@@ -206,7 +210,7 @@ fn failed_prior_day<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(
         row(&mut first, &id(&day1, "w")).gate,
         format!(
-            r#"{{"order":{{"after":"previous","is":"succeeded","otherwise":"wait","position":"{}","previous":"{}","stream":"waits"}}}}"#,
+            r#"{{"order":{{"after":"previous","is":"succeeded","otherwise":"wait","position":"{}","previous":"{}","stream":"waits","unit":"strict"}}}}"#,
             key(1),
             "20251231T000000Z"
         )
@@ -365,7 +369,7 @@ fn empty_prior_day<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(state(&mut e, &loads), InvocationState::Skipped);
 }
 
-fn rerun(parent: &Submitted, seeds: &[&str]) -> Rerun {
+pub(super) fn rerun(parent: &Submitted, seeds: &[&str]) -> Rerun {
     Rerun {
         parent: parent.run.clone(),
         seeds: seeds.iter().map(|seed| (*seed).into()).collect(),
@@ -754,10 +758,10 @@ fn refused_orders<B: Backend>(h: &mut Harness<B>) {
         invalid(e.submit(&plan, &day("day1", 1))),
         [ORDER_STREAM_REQUIRED]
     );
-    // Malformed declarations, the grouped unit and unknown tasks.
+    // Malformed declarations and unknown tasks.
     for declared in [
         json!({"by": "explicit", "after": "previous"}),
-        json!({"unit": "group"}),
+        json!({"unit": "batch"}),
         json!({"by": "region"}),
         json!({"group": ["region"]}),
         json!({"otherwise": "later"}),

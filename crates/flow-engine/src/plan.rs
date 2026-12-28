@@ -348,7 +348,7 @@ pub struct RunRequest {
     /// `run.context` and handed to every admission of the run. `None` for
     /// a run without one. The engine reads only its `exclude`
     /// ([`RunRequest::excluded`]) and an ordered task's position
-    /// (`scheduled_at`, `interval.start` or `key`, [`crate::order::resolve`]).
+    /// (`scheduled_at`, `interval.start`, `key` or `keys`, [`crate::order::resolve`]).
     pub context: Option<String>,
 }
 
@@ -881,7 +881,7 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
                 Some(task),
                 "an order is declared for a task that is not in this plan",
             )),
-            Some(_) => crate::order::order_problem(task, declared),
+            Some(at) => crate::order::order_problem(&plan.tasks[*at], declared),
         };
         found.extend(problem);
     }

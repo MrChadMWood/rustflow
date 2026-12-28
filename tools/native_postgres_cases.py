@@ -262,6 +262,7 @@ SOCKET = (
             "overlapping_scope_claims_have_one_winner_and_never_wait_on_the_scope",
             "a_gate_never_skips_on_a_completion_paused_in_its_commit",
             "an_ordered_day_parked_during_its_predecessors_commit_is_admitted_at_the_recheck",
+            "a_groups_success_paused_in_its_commit_admits_no_member_successor_early",
             "two_successes_of_one_unit_serialize_on_its_row_and_the_newer_owns_it",
             "resolutions_serialize_with_claims_and_with_each_other",
             "claims_and_placement_writes_have_one_transactional_order",

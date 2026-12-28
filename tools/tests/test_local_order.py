@@ -371,6 +371,15 @@ class Project(unittest.TestCase):
         codes = [w["code"] for w in document["warnings"] if w["code"].startswith("ORDER_")]
         self.assertEqual(codes, ["ORDER_EVALUATOR_MAY_ABANDON"])
 
+    def test_a_grouped_unit_states_its_contract(self):
+        flow = _FLOW.replace("@task(order=True)", '@task(order={"unit": "group"})')
+        document = self.load("", flow)
+        [warning] = [w for w in document["warnings"] if w["code"] == "ORDER_GROUPED_UNIT"]
+        self.assertEqual((warning["flow"], warning["tasks"]), ("orders", ["extract"]))
+        self.assertIn("only the predecessor of its first position", warning["message"])
+        unit = self.tasks(document)["extract"]["order"]["unit"]
+        self.assertEqual((unit["value"], unit["origin"]), ("group", "explicit"))
+
 
 class Execution(unittest.TestCase):
     def setUp(self):
