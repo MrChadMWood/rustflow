@@ -267,7 +267,7 @@ TASK_FIELDS = (
 # declared with the task or its asset; `requires`, `otherwise` and `start`
 # may also be set by `flows.settings.F.tasks.T.order`.
 ORDER_FIELDS = (
-    ("by", "source", "interval", "what a position is: the run's tick (`scheduled_at` of its schedule)"),
+    ("by", "source", "interval", "what a position is: the run's tick (`scheduled_at` of its schedule or backfill)"),
     ("after", "previous|recorded", "previous", "`previous`: the position just before is required; `recorded`: the nearest earlier position work was submitted for"),
     ("requires", "requirement", "succeeded", "the evidence the predecessor's accepted success must show"),
     ("otherwise", "wait|skip|fail", "wait", "what a definitively unsatisfied predecessor does to this task; a position nobody requested always waits"),
