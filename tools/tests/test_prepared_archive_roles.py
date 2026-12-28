@@ -211,7 +211,10 @@ raise SystemExit(result or 0)
                         task = self.task_start(sock, description)
                     fd = memfd(archive, sealed=mode != "mutable")
                     try:
-                        if mode != "withheld": send_fd(sock, fd, mode)
+                        # A withholding parent that ends: the worker has no
+                        # timer, so parent loss arrives as end of file.
+                        if mode == "withheld": sock.shutdown(socket.SHUT_WR)
+                        else: send_fd(sock, fd, mode)
                         if mode == "good":
                             if role == "builder":
                                 self.assertEqual(read_frame(sock)["kind"], "CODE_IDENTITY")
@@ -233,9 +236,6 @@ raise SystemExit(result or 0)
                         self.assertEqual(self.marker.read_text(), role)
                     else:
                         self.assertEqual(process.returncode, 125, stderr.decode())
-                        expected = (b"ARCHIVE_GATE_REJECTED:TimeoutError:"
-                                    if mode == "withheld" else
-                                    b"ARCHIVE_GATE_REJECTED:ValueError:SDK_HANDLE_REFUSED")
-                        self.assertIn(expected, stderr)
+                        self.assertIn(b"ARCHIVE_GATE_REJECTED:ValueError:SDK_HANDLE_REFUSED", stderr)
                         self.assertIn(b":clean=True", stderr)
                         self.assertFalse(self.marker.exists())

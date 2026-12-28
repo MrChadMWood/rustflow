@@ -10,12 +10,14 @@ import signal
 import resource
 import hashlib
 import base64
+import time
 import test_runtime_context_worker as context_fixture
 import test_source_cli as source
 from source_journey import call_source, setup_workspace, source_argv
 import test_http_version_driver as http_fixture
 import test_secret_worker as secret_fixture
 from store_fixtures import database
+from process_waits import gated_python_worker_waiting, observe_while_alive, process_tree, wait_for_pidfds
 from wall_clock_profile import wall_clock_incidental, wall_clock_subject
 
 
@@ -348,3 +350,52 @@ print(json.dumps(result))
         with database(self.workspace/'metadata.sqlite') as connection:
             self.assertEqual(connection.execute('SELECT count(*) FROM accepted_events').fetchone()[0],1)
             self.assertEqual(connection.execute('SELECT reason FROM accepted_events').fetchone()[0],'GENESIS')
+
+    # The worker has no frame-wait timer; the parent's deadlines bound the
+    # exchange. These stop the host once a gated Python worker is observed
+    # asleep on its control socket, so the stall falls between frames.
+    def host_with_waiting_worker(self):
+        process=subprocess.Popen(self.argv(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=self.environment)
+        handles=[]
+        def cleanup():
+            for handle in handles:
+                try:signal.pidfd_send_signal(handle,signal.SIGKILL)
+                except ProcessLookupError:pass
+            if process.poll() is None:
+                os.kill(process.pid,signal.SIGCONT);process.kill()
+            process.communicate()
+            for handle in handles:os.close(handle)
+        self.addCleanup(cleanup)
+        worker=observe_while_alive(lambda:gated_python_worker_waiting(process.pid),lambda:process.poll() is None)
+        self.assertIsNotNone(worker,'no gated worker was observed waiting for a parent frame')
+        os.kill(process.pid,signal.SIGSTOP)
+        # Stopped, the host sends no frame, so the observed wait persists.
+        tree={}
+        for member in process_tree(process.pid)[1:]:
+            try:handle=os.pidfd_open(member)
+            except ProcessLookupError:continue
+            handles.append(handle);tree[member]=handle
+        self.assertIn(worker,tree)
+        self.assertEqual(gated_python_worker_waiting(process.pid),worker)
+        return process,worker,tree
+
+    def test_host_stall_between_worker_frames_is_bounded_only_by_parent_deadlines(self):
+        process,worker,_=self.host_with_waiting_worker()
+        # Longer than the removed 3 s worker frame timer.
+        time.sleep(4)
+        os.kill(process.pid,signal.SIGCONT)
+        stdout,stderr=process.communicate()
+        self.observations.append(dict(case=self.id(),worker=worker,exit_code=process.returncode,stdout=stdout,stderr=stderr))
+        self.assertNotIn('IPC_IO',stdout+stderr)
+        if process.returncode:
+            self.assertIn(json.loads(stdout)['error']['code'],{'TASK_DEADLINE','INVOCATION_DEADLINE','IPC_DEADLINE'},stdout+stderr)
+        else:
+            task=json.loads(stdout)['data']['workflow']['tasks']['http_version']
+            self.assertEqual(task['execution'],'SUCCEEDED')
+
+    def test_host_death_while_worker_waits_for_a_frame_ends_the_worker(self):
+        process,worker,tree=self.host_with_waiting_worker()
+        process.kill();process.communicate()
+        # Owner loss: end of file on the control socket and namespace-init exit.
+        wait_for_pidfds(list(tree.values()))
+        self.observations.append(dict(case=self.id(),worker=worker,host_exit=process.returncode,tree=sorted(tree)))

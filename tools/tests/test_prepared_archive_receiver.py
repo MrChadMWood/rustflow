@@ -92,25 +92,6 @@ class PreparedArchiveReceiver(unittest.TestCase):
             receive(receiver, {"sha256": "sha256:" + "0" * 64, "size_bytes": 1048577})
         self.assertEqual(receiver.recv(1), b"x")
 
-    def test_deadline_still_refuses_after_read_before_digest_acceptance(self):
-        # Start, descriptor receive, first read, final acceptance.
-        with patch("time.monotonic", side_effect=[0, 0, 0, 4]):
-            with self.assertRaisesRegex(ValueError, "SDK_HANDLE_REFUSED"):
-                self.transfer(b"deadline")
-
-    def test_deadline_between_multiple_reads_closes_received_descriptor(self):
-        calls = []
-        original = os.pread
-
-        def observed(fd, count, offset):
-            calls.append(offset)
-            return original(fd, count, offset)
-
-        with patch("time.monotonic", side_effect=[0, 0, 0, 0, 4]):
-            with self.assertRaisesRegex(ValueError, "SDK_HANDLE_REFUSED"):
-                self.transfer(b"x" * (3 * 65536), pread=observed)
-        self.assertEqual(calls, [0, 65536])
-
     def test_concurrent_write_and_resize_cannot_change_verified_bytes(self):
         original = os.pread
         payload = bytes(range(256)) * 2048

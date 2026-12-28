@@ -71,18 +71,44 @@ Unknown versions, capabilities, kinds and fields fail closed. The worker exits
 without waiting for a terminal ACK; the owner independently observes shutdown
 and commits local quiescence through the existing store boundary.
 
-This startup subset uses the finite gate candidate's 16 KiB frames, 64 KiB traffic
-cap and 3-second handshake bound. Python enforces absolute per-frame deadlines,
-duplicate-key rejection, UTF-8/scalar checks and finite depth/node caps. Parent
-negotiation writes/reads also obey the original task-release deadline; waiting
-after ACCEPT cannot extend it. Arbitrary bootstrap profile limits are unsupported.
+This startup subset uses the finite gate candidate's 16 KiB frames and 64 KiB
+traffic cap; the native launcher refuses any other frame or traffic cap before
+launch. Python enforces duplicate-key rejection, UTF-8/scalar checks and finite
+depth/node caps.
+
+The worker has no timer of its own on any wait for a parent frame, descriptor or
+sealed handle, during or after the handshake. The parent is the trusted side of
+this channel and owns every lifetime: its task, owner and invocation deadlines
+bound the whole exchange, negotiation writes/reads obey the original
+task-release deadline (waiting after ACCEPT cannot extend it), and the parent
+stops the worker through its retained handles when a deadline passes. A stalled
+or slow parent therefore ends with the parent's own deadline code, never with the
+worker abandoning the channel. `handshake_timeout_ms` is a parent-side bound
+only: it limits the gate's process-identity report before the worker exists and
+the parent's own per-frame reads; it is not pinned for the worker.
+
+A gated worker cannot outlive its parent. Parent loss reaches a waiting worker as end
+of file on fd 0, and the worker exits refused. Independently, namespace init
+watches the same socket for hangup and exits with `OWNER_LOST`, and the kernel
+then kills every namespace member, including a worker that is running task code
+rather than waiting for a frame. The named SDK pair worker
+([named-executable-origin.md](../development/named-executable-origin.md)) is an
+owned socketpair child launched outside the gate: parent loss reaches it as end
+of file on a frame wait or as a failed send, and its owner kills it on every
+error return, but no namespace stops its task code while that owner is killed.
 
 ## Executed controls
 
 ```sh
 .venv-dev/bin/python -B -m unittest discover -s tools/tests -p test_python_bootstrap.py -v
 .venv-dev/bin/python -B -m unittest discover -s tools/tests -p test_gate.py -k native_python -v
+.venv-dev/bin/python -B -m unittest discover -s tools/tests -p test_credential_driver_workflow.py -k host_ -v
 ```
+
+The two `host_` cases stop the real host once a gated worker is observed asleep
+on its control socket. A 4-second stop, longer than the former worker frame
+timer, ends in success or a parent deadline code and never `IPC_IO`; killing the
+stopped host ends the worker and its namespace.
 
 Native tests observe no interpreter child before permission, validate HELLO in
 Rust, observe the Python pidfd alive after ACCEPT and dead after owner loss, and
