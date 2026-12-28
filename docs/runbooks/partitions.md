@@ -147,6 +147,67 @@ recorded asset does not name its partitions yet (`"partition": null` in the
 run report). Running a body per partition and reading a selected
 partition's data are not in the SDK yet.
 
+## Run only some assets
+
+`--asset KEY` (repeatable) runs only the tasks that record those assets,
+with the tasks they need through their dependencies; the other tasks of the
+flow are skipped (`not_selected`). An asset a task reads is not rerun for
+it: the task reads the stored partitions.
+
+```sh
+rflow run --target dev orders --partition 2024-03-01 --asset sales:report
+```
+
+An asset no task of the flow records is refused with
+`SELECT_UNKNOWN_ASSET`.
+
+## Check partition status
+
+`rflow partitions status ASSET` lists the asset's partitions, each with a
+status:
+
+| Status | Meaning |
+| --- | --- |
+| `missing` | No record of the partition |
+| `empty` | The partition was accepted as empty (an empty partition is not missing) |
+| `current` | It holds a value, and every partition it was computed from is unchanged |
+| `stale` | A partition it was computed from has a newer record now (`changed` names it) |
+| `in_progress` | An unfinished run will write it (`producers`); `standing` keeps the status underneath |
+| `unknown` | Its domain is retired, or the run that wrote it, or the inputs it read, are gone |
+
+```sh
+rflow partitions status sales:report --target dev
+rflow partitions status sales:report --partitions 2024-03-01..2024-03-07 --target dev
+rflow partitions status sales:report --last 7 --only stale --target dev
+```
+
+`--partition KEY`, `--partitions FIRST..LAST` or `--last N` (the last N
+partitions; for a time domain, the last N closed windows) choose the
+partitions; without one the command lists every partition, a page at a
+time (`--after KEY` continues from `next_after`). `--only STATUS` keeps one
+status (a partition in progress is `in_progress`, not `missing`). The answer also counts each status on the page and shows each
+partition's current record. Nothing is inferred from code versions or
+times: staleness compares the records a partition read with the records
+of those partitions now.
+
+## Rerun a partition
+
+`rflow rerun --partition KEY` (or `--partitions FIRST..LAST`) reruns only
+those partitions of the parent run: the selected tasks, and every task of
+the parent whose partitions the narrower selection changes, run on them;
+tasks the selection does not change are bound to the parent's results.
+The other partitions are not touched and keep the parent's records.
+
+```sh
+rflow rerun flows/orders.py --parent march --run-id march-fix --from load \
+    --downstream --partition 2024-03-02 --target dev
+```
+
+A partition outside the parent's selection is refused with
+`RERUN_PARTITION_OUTSIDE_PARENT`. After an upstream partition is rerun,
+`rflow partitions status` shows the partitions computed from its old
+record as `stale` until they are run again.
+
 ## Inspect partitions after a run
 
 The static catalog, the OpenLineage export and the history archive read

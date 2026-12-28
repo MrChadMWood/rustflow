@@ -290,6 +290,7 @@ fn expiry_and_restore<B: Backend>(h: &mut Harness<B>) {
         seeds: vec!["consumer".into()],
         downstream: false,
         upstream: false,
+        partitions: None,
     };
     match e.preview_rerun(&plan, &only) {
         Err(Error::Invalid(found)) => {

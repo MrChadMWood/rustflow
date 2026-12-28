@@ -1007,8 +1007,16 @@ fn asset_standing(read: &AssetStanding) -> Standing {
             "version".into(),
             json!([record.accepted_at_ms, record.commit]),
         );
+        // An accepted empty slice is not a materialization (decision 9.3):
+        // the newest record being empty satisfies no `materialized` leaf.
+        let own: Vec<&MaterializationRow> = std::iter::once(record)
+            .filter(|row| row.coverage == flow_store_api::partitions::Coverage::Value)
+            .collect();
+        if own.is_empty() {
+            standing.evidence.insert("coverage".into(), json!("empty"));
+        }
         judge_checks(
-            &[record],
+            &own,
             &read.checks,
             &mut standing.facts,
             &mut standing.evidence,
@@ -1529,6 +1537,37 @@ mod tests {
 
     fn gate(value: Json) -> Gate {
         Gate::parse(&value).unwrap()
+    }
+
+    /// An asset gate leaf reading an accepted empty slice as the newest
+    /// record is not materialized (decision 9.3); a value record is.
+    #[test]
+    fn an_empty_newest_record_is_not_a_materialization_of_an_asset_leaf() {
+        let record = |coverage| MaterializationRow {
+            commit: "c".into(),
+            asset: "x".into(),
+            partition: Some("2026-12-01".into()),
+            run: "run".into(),
+            task: "parent".into(),
+            epoch: 1,
+            attempt: "a".into(),
+            slot: String::new(),
+            size: 0,
+            digest: String::new(),
+            accepted_at_ms: 1,
+            coverage,
+            order_key: 0,
+        };
+        let read = |coverage| AssetStanding {
+            materialization: Some(record(coverage)),
+            checks: Vec::new(),
+            reserved: false,
+        };
+        let empty = asset_standing(&read(flow_store_api::partitions::Coverage::Empty));
+        assert!(!empty.facts.contains(&Fact::Materialized));
+        assert_eq!(empty.evidence.get("coverage"), Some(&json!("empty")));
+        let value = asset_standing(&read(flow_store_api::partitions::Coverage::Value));
+        assert!(value.facts.contains(&Fact::Materialized));
     }
 
     use crate::decide::{GUARDS, Settlement, Verdict, Wait, verdicts};

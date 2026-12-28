@@ -215,6 +215,7 @@ fn linked_rerun_carries_context<B: Backend>(h: &mut Harness<B>) {
         seeds: vec!["b".into()],
         downstream: false,
         upstream: false,
+        partitions: None,
     };
 
     // Without its own context the linked run takes the parent's, and its

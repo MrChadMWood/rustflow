@@ -42,7 +42,13 @@ deployment. Through the installed ``rflow``:
    the task's slices and writes nothing, an unknown key is
    ``PARTITION_KEY_INVALID``, ``rflow deploy submit --flow sales
    --partition KEY`` submits a run whose context names the partition, and
-   ``rflow explain`` shows the run's ``partitions``.
+   ``rflow explain`` shows the run's ``partitions``;
+7. (PT07) ``rflow partitions status sales:daily`` shows the submitted
+   partition ``in_progress`` (standing ``missing``, the run as its
+   producer) and the next one ``missing``, ``--only missing`` keeps that
+   one, an unpartitioned asset is ``ASSET_NOT_PARTITIONED``, and ``rflow
+   deploy submit --asset`` naming an asset no task records is
+   ``SELECT_UNKNOWN_ASSET`` with nothing written.
 """
 
 import argparse
@@ -68,7 +74,8 @@ GATE_LANES = {
         "the `partitions:` domains' plan and apply actions, their revisions and dynamic "
         "membership are native engine behaviour in the plan, apply and membership transactions "
         "on SQLite and PostgreSQL, driven through the installed `rflow partitions` commands; "
-        "a flow's partitioned asset is registered by apply and selected by `--partition`."
+        "a flow's partitioned asset is registered by apply and selected by `--partition`, "
+        "and `rflow partitions status` reads its partitions' status."
     ),
     "lanes": {
         "project_partitions": (),
@@ -339,6 +346,23 @@ def lowered(journey, postgres):
     require(output["domain"] == "daily"
             and output["slices"] == [{"key": "2024-03-01", "state": "required"}],
             f"explain: {explained['partitions']}")
+
+    # 7. The partitions' status: the submitted one is in progress.
+    status = case.partitions("status", "sales:daily", "--partitions", "2024-03-01..2024-03-02")
+    found = {s["key"]: (s["status"], s["standing"]) for s in status["slices"]}
+    require(found == {"2024-03-01": ("in_progress", "missing"),
+                      "2024-03-02": ("missing", "missing")}
+            and status["slices"][0]["producers"][0]["run"] == "march-1"
+            and status["counts"] == {"in_progress": 1, "missing": 1}, f"status: {status}")
+    only = case.partitions("status", "sales:daily", "--partitions", "2024-03-01..2024-03-02",
+                           "--only", "missing")
+    require([s["key"] for s in only["slices"]] == ["2024-03-02"], f"--only missing: {only}")
+    case.partitions("status", "sales:other", code=2, error="ASSET_NOT_PARTITIONED")
+    before = case.dump()
+    case.command("unknown asset", "deploy", "submit", "--flow", "sales", "--run-id", "march-2",
+                 "--partition", "2024-03-02", "--asset", "sales:nothing", "--target", "shared",
+                 code=2, error="SELECT_UNKNOWN_ASSET")
+    require(case.dump() == before, "a refused selection wrote rows")
 
 
 def run(journey, postgres):

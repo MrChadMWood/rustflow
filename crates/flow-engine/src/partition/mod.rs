@@ -27,6 +27,7 @@ pub mod completion;
 pub mod document;
 pub mod pins;
 pub mod ports;
+pub mod status;
 
 pub use document::{AssetPartitionSpec, Dimension, DomainSpec, ExtentSpec, valid_domain_name};
 pub use pins::{Pins, StoreMembership};
@@ -369,6 +370,8 @@ pub struct Snapshot {
     domains: BTreeMap<String, Option<PartitionDomainRow>>,
     bindings: BTreeMap<String, Option<AssetPartitionRow>>,
     parent: BTreeMap<String, i64>,
+    /// A linked run's parent's selection.
+    pub parent_selections: Selections,
 }
 
 impl Snapshot {
@@ -387,9 +390,22 @@ impl Snapshot {
             snapshot.bindings.insert(asset.clone(), row);
         }
         if let Some(parent) = parent {
+            let mut selected = serde_json::Map::new();
             for row in tx.load_run_partitions(parent)? {
+                let selection: serde_json::Value =
+                    serde_json::from_str(&row.selection).map_err(|_| {
+                        StoreError::Corrupt(format!(
+                            "run {parent}: selection of {} does not parse",
+                            row.domain
+                        ))
+                    })?;
+                if !selection.is_null() {
+                    selected.insert(row.domain.clone(), selection);
+                }
                 snapshot.parent.insert(row.domain, row.revision);
             }
+            snapshot.parent_selections = Selections::parse(&serde_json::Value::Object(selected))
+                .map_err(|why| StoreError::Corrupt(format!("run {parent}: selection: {why}")))?;
         }
         Ok(snapshot)
     }
@@ -576,6 +592,31 @@ pub fn pin<T: Tx + ?Sized>(
         )));
     }
     Ok(Pinned { pins, mutations })
+}
+
+/// Refuse a linked run whose own selection (`Rerun.partitions`) names a
+/// slice its parent's selection does not: `RERUN_PARTITION_OUTSIDE_PARENT`.
+/// The child is pinned at its parent's revisions, so both selections page
+/// over the same members.
+pub fn check_within<T: Tx + ?Sized>(
+    tx: &mut T,
+    pins: &Pins,
+    snapshot: &Snapshot,
+    limit: usize,
+) -> Result<(), PinError> {
+    let membership = StoreMembership::new(&mut *tx, &pins.revisions);
+    let verdict = status::within(pins, &snapshot.parent_selections, &membership, limit);
+    if let Some(error) = membership.finish() {
+        return Err(error.into());
+    }
+    match verdict.map_err(|error| library(None, error))? {
+        Ok(()) => Ok(()),
+        Err(why) => Err(PinError::Invalid(vec![found(
+            crate::link::RERUN_PARTITION_OUTSIDE_PARENT,
+            None,
+            why,
+        )])),
+    }
 }
 
 /// The number of keys each selection names, bounded by `limit`.

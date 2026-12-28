@@ -264,6 +264,7 @@ fn union_of_rules<B: Backend>(h: &mut Harness<B>) {
             seeds: vec!["a".into()],
             downstream: false,
             upstream: false,
+            partitions: None,
         },
     ));
     assert!(e.run_summary("again").unwrap().is_none(), "nothing created");
@@ -307,6 +308,7 @@ fn guards_keep<B: Backend>(h: &mut Harness<B>) {
                 seeds: vec!["b".into()],
                 downstream: false,
                 upstream: false,
+                partitions: None,
             },
         )
         .unwrap();
@@ -502,6 +504,7 @@ fn forbidden_deletes<B: Backend>(h: &mut Harness<B>) {
                 seeds: vec!["b".into()],
                 downstream: false,
                 upstream: false,
+                partitions: None,
             },
         )
         .unwrap();

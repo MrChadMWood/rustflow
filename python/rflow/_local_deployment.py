@@ -42,7 +42,8 @@ _USAGE = """usage:
   rflow deploy check (--backend NAME | --profile FILE | --target T)
   rflow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN [--param KEY=VALUE]...
                      [--partition [DOMAIN=]KEY]... [--partitions [DOMAIN=]FIRST..LAST|all]
-                     [--dry-run] (--backend NAME | --profile FILE | --target T)
+                     [--asset KEY]... [--dry-run]
+                     (--backend NAME | --profile FILE | --target T)
   rflow deploy submit --flow NAME --run-id RUN [--param KEY=VALUE]...
                      [--schedule S --tick INSTANT] [partition options]
                      (--backend NAME | --profile FILE | --target T)
@@ -57,7 +58,7 @@ _USAGE = """usage:
               [--profile-name P] [--no-maintenance] [--once]
   rflow run --target T [FLOW] [--run-id RUN] [--param KEY=VALUE]...
            [--partition [DOMAIN=]KEY]... [--partitions [DOMAIN=]FIRST..LAST|all]
-           [--dry-run] [--schedule S --tick INSTANT] [--project DIR] [--apply]
+           [--asset KEY]... [--dry-run] [--schedule S --tick INSTANT] [--project DIR] [--apply]
            [worker options]
   rflow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]
@@ -125,6 +126,10 @@ _USAGE = """usage:
                     (--backend NAME | --profile FILE | --target T)
   rflow partitions add DOMAIN KEY... (--backend NAME | --profile FILE | --target T)
   rflow partitions retire DOMAIN KEY... --reason TEXT
+                    (--backend NAME | --profile FILE | --target T)
+  rflow partitions status ASSET [--partition KEY | --partitions FIRST..LAST | --last N]
+                    [--only missing|empty|current|stale|in-progress|unknown]
+                    [--after KEY] [--limit N]
                     (--backend NAME | --profile FILE | --target T)
   rflow streams list [--waiting] [--after NAME] [--limit N]
                     (--backend NAME | --profile FILE | --target T)
@@ -290,6 +295,11 @@ commands:
                         unchanged, so repeating the command writes nothing
   partitions retire     retire keys of a dynamic domain at a new revision;
                         runs pinned to an earlier revision still see them
+  partitions status     a page of an asset's partitions, each missing (no
+                        record), empty (accepted empty), current, stale (an
+                        input it read has a newer record), in_progress (an
+                        unfinished run will write it) or unknown, with the
+                        current record and the inputs that changed
   streams list          list the deployment's ordered streams: start
                         boundary, latest unit with facts, and how many
                         unfinished tasks occupy the stream (live) and can be
@@ -466,17 +476,21 @@ def _param_args(params):
 
 
 def _partition_args(options):
-    """The native ``--partition``, ``--partitions`` and ``--dry-run``
-    arguments of a run command: the partitions the run covers, as given
-    (``[DOMAIN=]KEY``, ``[DOMAIN=]FIRST..LAST`` or ``[DOMAIN=]all``)."""
+    """The native ``--partition``, ``--partitions``, ``--asset`` and
+    ``--dry-run`` arguments of a run command: the partitions the run covers,
+    as given (``[DOMAIN=]KEY``, ``[DOMAIN=]FIRST..LAST`` or
+    ``[DOMAIN=]all``), and the assets it is restricted to (the tasks that
+    materialize them and what those need; the rest are skipped)."""
     args = [arg for key in options.partition for arg in ("--partition", key)]
     args += [arg for span in options.partitions for arg in ("--partitions", span)]
+    args += [arg for asset in options.asset for arg in ("--asset", asset)]
     return args + (["--dry-run"] if options.dry_run else [])
 
 
 def _add_partition_flags(parser):
     parser.add_argument("--partition", action="append", default=[])
     parser.add_argument("--partitions", action="append", default=[])
+    parser.add_argument("--asset", action="append", default=[])
     parser.add_argument("--dry-run", action="store_true")
 
 
@@ -845,8 +859,9 @@ def _run_target(argv):
         parser.add_argument(flag, action="store_true")
     options = parser.parse_args(argv)
     if (options.run_id is not None or options.param or options.partition or options.partitions
-            or options.dry_run) and options.flow is None:
-        parser.error("--run-id, --param, --partition, --partitions and --dry-run require FLOW")
+            or options.asset or options.dry_run) and options.flow is None:
+        parser.error("--run-id, --param, --partition, --partitions, --asset and --dry-run "
+                     "require FLOW")
     if (options.schedule is None) != (options.tick is None):
         parser.error("--schedule and --tick go together")
     if options.schedule is not None and options.flow is None:

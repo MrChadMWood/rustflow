@@ -377,6 +377,7 @@ pub(super) fn rerun(parent: &Submitted, seeds: &[&str]) -> Rerun {
         seeds: seeds.iter().map(|seed| (*seed).into()).collect(),
         downstream: false,
         upstream: false,
+        partitions: None,
     }
 }
 

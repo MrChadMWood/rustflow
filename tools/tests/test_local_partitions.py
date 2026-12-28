@@ -182,10 +182,10 @@ class Planner(unittest.TestCase):
         """)
         args, _ = local._run_request(source, source.with_name("r.db"), 1,
                                      partition=["us", "region=eu"], partitions=["all"],
-                                     dry_run=True)
+                                     select_assets=["sales:daily"], dry_run=True)
         self.assertEqual(args[args.index("--partition"):],
                          ["--partition", "us", "--partition", "region=eu",
-                          "--partitions", "all", "--dry-run"])
+                          "--partitions", "all", "--asset", "sales:daily", "--dry-run"])
 
 
 _YAML = """\

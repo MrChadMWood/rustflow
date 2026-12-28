@@ -209,6 +209,24 @@ class SqlitePartitionedFlows(unittest.TestCase):
         self.assertEqual(code, 0, err)
         explained = json.loads(text)["partitions"]["outputs"][0]
         self.assertEqual(explained["slices"], [{"key": "2024-03-02", "state": "required"}])
+        # PT-07: the submitted partition is in progress, the one before missing.
+        code, text, err = self.cli("partitions", "status", "sales:daily", "--partitions",
+                                   "2024-03-01..2024-03-02", *where)
+        self.assertEqual(code, 0, err)
+        status = json.loads(text)
+        self.assertEqual([(s["key"], s["status"], s["standing"]) for s in status["slices"]],
+                         [("2024-03-01", "missing", "missing"),
+                          ("2024-03-02", "in_progress", "missing")])
+        self.assertEqual(status["slices"][1]["producers"],
+                         [{"run": "d1", "task": "total", "reserved": False}])
+        code, text, err = self.cli("partitions", "status", "sales:daily", "--last", "1",
+                                   "--only", "stale", *where)
+        self.assertEqual((code, json.loads(text)["slices"]), (0, []), err)
+        code, _, err = self.cli("deploy", "submit", "--flow", "orders", "--run-id", "d2",
+                                "--partition", "2024-03-02", "--asset", "sales:nothing",
+                                "--target", "lite", "--project", str(project))
+        self.assertEqual(code, 2)
+        self.assertIn("SELECT_UNKNOWN_ASSET", err)
 
     def test_flows_that_bind_an_asset_differently_are_refused(self):
         project = _project_dir(self, "", flows=("orders", "late"))

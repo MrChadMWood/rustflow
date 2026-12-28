@@ -480,6 +480,7 @@ impl<S: Store> Engine<S> {
     ) -> Result<(Submitted, RerunDecision)> {
         require(request.run.as_ref().is_some_and(|run| *run != rerun.parent))?;
         require(valid_key(&rerun.parent))?;
+        let rerun = &Self::canonical_rerun(rerun)?;
         let carried;
         let request = match &request.context {
             Some(_) => request,
@@ -500,8 +501,75 @@ impl<S: Store> Engine<S> {
                 None => request,
             },
         };
+        let narrowed;
+        let request = match &rerun.partitions {
+            None => request,
+            Some(partitions) => {
+                narrowed = Self::narrowed(request, partitions)?;
+                &narrowed
+            }
+        };
         self.submit_linked(plan, request, Some(rerun), None)
             .map(|(submitted, decision)| (submitted, decision.expect("linked runs decide")))
+    }
+
+    /// `rerun` with its `partitions` as the canonical selection document;
+    /// one that does not parse is refused with the library's code.
+    fn canonical_rerun(rerun: &Rerun) -> Result<Rerun> {
+        let Some(partitions) = &rerun.partitions else {
+            return Ok(rerun.clone());
+        };
+        let selections = flow_core::slices::Selections::parse(partitions).map_err(|error| {
+            Error::Invalid(vec![match error {
+                flow_core::slices::Error::Diagnostic(why) => partition::diagnostic(None, why),
+                flow_core::slices::Error::Membership(why) => partition::diagnostic(
+                    None,
+                    flow_core::slices::Diagnostic::new(
+                        flow_core::slices::Code::SelectionInvalid,
+                        why,
+                    ),
+                ),
+            }])
+        })?;
+        if selections.is_empty() {
+            return Err(Error::Invalid(vec![partition::diagnostic(
+                None,
+                flow_core::slices::Diagnostic::new(
+                    flow_core::slices::Code::SelectionInvalid,
+                    "a rerun's partitions select at least one domain",
+                ),
+            )]));
+        }
+        Ok(Rerun {
+            partitions: Some(selections.to_json()),
+            ..rerun.clone()
+        })
+    }
+
+    /// `request` with `partitions` as its context's selection, and its
+    /// `parameters` the new context's digest.
+    fn narrowed(request: &RunRequest, partitions: &serde_json::Value) -> Result<RunRequest> {
+        let mut context = match &request.context {
+            Some(text) => serde_json::from_str::<serde_json::Value>(text)
+                .ok()
+                .filter(serde_json::Value::is_object)
+                .ok_or_else(|| {
+                    Error::Invalid(vec![Diagnostic {
+                        code: plan::INVALID_RUN_CONTEXT,
+                        task: None,
+                        message: "the run context is not a JSON object".into(),
+                    }])
+                })?,
+            None => serde_json::Value::Object(serde_json::Map::new()),
+        };
+        context[partition::CONTEXT_FIELD] = partitions.clone();
+        let document =
+            plan::context_document(&context).map_err(|found| Error::Invalid(vec![found]))?;
+        Ok(RunRequest {
+            parameters: plan::context_digest(&document),
+            context: Some(document),
+            ..request.clone()
+        })
     }
 
     /// The decision [`Engine::rerun`] would take now, without writing.
@@ -522,15 +590,21 @@ impl<S: Store> Engine<S> {
         if tx.load_tombstone(&rerun.parent)?.is_some() {
             return Err(retention::expired(&rerun.parent));
         }
+        let rerun = &Self::canonical_rerun(rerun)?;
         let parent = link::load(&mut tx, &rerun.parent, self.artifacts.as_ref())?
             .ok_or_else(|| unknown_parent(rerun))?;
-        // A partitioned child is previewed with its parent's selection and
-        // pinned revisions.
+        // A partitioned child is previewed with its parent's pinned
+        // revisions and its own selection (the parent's, or the rerun's
+        // subset of it).
         let digests = if plan.partitions.is_empty() {
             BTreeMap::new()
         } else {
-            let selections = partition::selections(parent.run.context.as_deref())
-                .map_err(|found| Error::Invalid(vec![found]))?;
+            let selections = match &rerun.partitions {
+                Some(partitions) => flow_core::slices::Selections::parse(partitions)
+                    .map_err(|_| StoreError::Corrupt("canonical selection".into()))?,
+                None => partition::selections(parent.run.context.as_deref())
+                    .map_err(|found| Error::Invalid(vec![found]))?,
+            };
             let snapshot = partition::Snapshot::read(&mut tx, plan, Some(&rerun.parent))?;
             let now_ms = tx.load_deployment()?.1;
             let partition::Pinned { pins, .. } = partition::pin(
@@ -544,6 +618,10 @@ impl<S: Store> Engine<S> {
                 self.limits.port_slices,
             )
             .map_err(pin_error)?;
+            if rerun.partitions.is_some() {
+                partition::check_within(&mut tx, &pins, &snapshot, self.limits.port_slices)
+                    .map_err(pin_error)?;
+            }
             let planned = partition::plan_tasks(&mut tx, plan, &pins, self.limits.port_slices)
                 .map_err(pin_error)?;
             slice_digests(Some(&planned))
@@ -587,8 +665,27 @@ impl<S: Store> Engine<S> {
         let exclude = request
             .excluded()
             .map_err(|found| Error::Invalid(vec![found]))?;
-        let fresh = match rerun {
-            None if !exclude.is_empty() => Some(RerunDecision {
+        // A fresh run's selection runs its seeds and what they need; the
+        // exclusion then removes work from it.
+        let select = match rerun {
+            None => request
+                .selected()
+                .map_err(|found| Error::Invalid(vec![found]))?,
+            Some(_) => None,
+        };
+        let fresh = match (rerun, select) {
+            (None, Some(select)) => {
+                let mut decided = RerunDecision {
+                    parent: String::new(),
+                    parent_revision: String::new(),
+                    tasks: link::select(plan, &select).map_err(Error::Invalid)?,
+                };
+                if !exclude.is_empty() {
+                    link::restrict(plan, &exclude, &mut decided).map_err(Error::Invalid)?;
+                }
+                Some(decided)
+            }
+            (None, None) if !exclude.is_empty() => Some(RerunDecision {
                 parent: String::new(),
                 parent_revision: String::new(),
                 tasks: link::exclude(plan, &exclude).map_err(Error::Invalid)?,
@@ -736,6 +833,15 @@ impl<S: Store> Engine<S> {
                             self.limits.port_slices,
                         )
                         .map_err(pin_error)?;
+                        if rerun.is_some_and(|rerun| rerun.partitions.is_some()) {
+                            partition::check_within(
+                                &mut tx,
+                                &pins,
+                                snapshot,
+                                self.limits.port_slices,
+                            )
+                            .map_err(pin_error)?;
+                        }
                         planned = Some(
                             partition::plan_tasks(&mut tx, plan, &pins, self.limits.port_slices)
                                 .map_err(pin_error)?,

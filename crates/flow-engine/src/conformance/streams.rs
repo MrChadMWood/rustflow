@@ -155,6 +155,7 @@ fn seed_and_pass<B: Backend>(h: &mut Harness<B>) {
                 seeds: vec!["load".into()],
                 downstream: false,
                 upstream: false,
+                partitions: None,
             },
         )
         .unwrap();

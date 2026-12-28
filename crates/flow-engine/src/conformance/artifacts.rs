@@ -680,6 +680,7 @@ fn linked_external<B: Backend>(h: &mut Harness<B>) {
         seeds: vec!["consumer".into()],
         downstream: false,
         upstream: false,
+        partitions: None,
     };
     refused(e.preview_rerun(&plan, &selection));
     e.verify_artifacts_with(check.clone());

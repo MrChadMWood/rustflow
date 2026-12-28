@@ -36,6 +36,7 @@ mod observed;
 mod order;
 mod order_automation;
 mod partition_completion;
+mod partition_status;
 mod partitions;
 mod partitions_orders;
 mod project;
@@ -241,6 +242,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(streams::cases::<B>());
     cases.extend(partitions::cases::<B>());
     cases.extend(partition_completion::cases::<B>());
+    cases.extend(partition_status::cases::<B>());
     cases.extend(admission::cases::<B>());
     cases
 }

@@ -571,6 +571,10 @@ pub enum AssetEvidence {
     },
     /// Materialized by partition: unknown until mapped slices exist.
     Partitioned,
+    /// Its newest whole-asset record is accepted evidence that the asset is
+    /// empty (an optional output left out): it satisfies no
+    /// materialization predicate and is not missing (decision 9.3).
+    Empty { version: Version, run: String },
 }
 
 impl AssetEvidence {
@@ -578,7 +582,7 @@ impl AssetEvidence {
     /// judged (partitioned).
     pub fn facts(&self) -> Option<BTreeSet<Fact>> {
         match self {
-            Self::Missing => Some(BTreeSet::new()),
+            Self::Missing | Self::Empty { .. } => Some(BTreeSet::new()),
             Self::Partitioned => None,
             Self::Materialized { checks, .. } => {
                 let mut facts = BTreeSet::from([Fact::Materialized]);
@@ -592,7 +596,7 @@ impl AssetEvidence {
 
     pub fn version(&self) -> Option<&Version> {
         match self {
-            Self::Materialized { version, .. } => Some(version),
+            Self::Materialized { version, .. } | Self::Empty { version, .. } => Some(version),
             _ => None,
         }
     }
@@ -708,6 +712,7 @@ fn asset(key: &str, is: AssetIs, subjects: &Subjects, deltas: &dyn Deltas) -> No
     let mut check = None;
     let (value, reason) = match (is, evidence) {
         (_, AssetEvidence::Partitioned) => (Truth::Unknown, "partitioned"),
+        (_, AssetEvidence::Empty { .. }) => (Truth::False, "empty"),
         (AssetIs::Missing, AssetEvidence::Missing) => (Truth::True, "no_materialization"),
         (AssetIs::Missing, AssetEvidence::Materialized { .. }) => (Truth::False, "materialized"),
         (AssetIs::Updated, AssetEvidence::Missing) => (Truth::False, "no_materialization"),
@@ -1120,6 +1125,13 @@ mod tests {
         Expr::parse(&value).unwrap()
     }
 
+    fn empty(at: i64, commit: &str) -> AssetEvidence {
+        AssetEvidence::Empty {
+            version: (at, commit.into()),
+            run: "r".into(),
+        }
+    }
+
     fn materialized(at: i64, commit: &str, checks: Option<Checks>) -> AssetEvidence {
         AssetEvidence::Materialized {
             version: (at, commit.to_owned()),
@@ -1375,6 +1387,10 @@ mod tests {
                 "no_materialization",
             ),
             ("updated", materialized(5, "c1", None), Unknown, "no_cursor"),
+            ("materialized", empty(5, "c1"), False, "empty"),
+            ("checked", empty(5, "c1"), False, "empty"),
+            ("missing", empty(5, "c1"), False, "empty"),
+            ("updated", empty(5, "c1"), False, "empty"),
             (
                 "updated",
                 AssetEvidence::Missing,
