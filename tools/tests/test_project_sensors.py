@@ -87,6 +87,33 @@ class Values(unittest.TestCase):
                          {"requests": [], "cursor": None, "more": False})
         with self.assertRaises(TypeError):
             _engine_worker._evaluate(lambda: 1, {"cursor": None})
+        # Partitions, discoveries and retirements (PT-08).
+        reply = _engine_worker._evaluate(lambda: Evaluation(
+            [RunRequest("bill", key="acme", partitions={"customers": ["acme", "acme"]})],
+            discoveries={"customers": ["bolt", "acme"]}, retirements={"customers": ["cole"]}),
+            {"cursor": None})
+        self.assertEqual(reply["evaluation"], {
+            "requests": [{"flow": "bill", "key": "acme", "params": {},
+                          "partitions": {"customers": {"keys": ["acme"]}}}],
+            "cursor": None, "more": False, "discoveries": {"customers": ["bolt", "acme"]},
+            "retirements": {"customers": ["cole"]}})
+
+    def test_partitions_discoveries_and_retirements_are_checked(self):
+        selected = RunRequest("x", key="k", partitions={
+            "daily": {"range": ["2024-03-01", "2024-03-02"]}, "customers": "all"})
+        self.assertEqual(list(selected.partitions), ["customers", "daily"])
+        self.assertNotEqual(selected, RunRequest("x", key="k"))
+        for bad in ({}, {"customers": []}, {"bad name": ["a"]}, {"customers": ["a b"]},
+                    {"customers": {"keys": ["a"], "range": ["a", "b"]}}, ["a"]):
+            with self.subTest(partitions=bad), self.assertRaises((TypeError, ValueError)):
+                RunRequest("x", key="k", partitions=bad)
+        for bad in ({"discoveries": {"c": ["a"]}, "retirements": {"c": ["a"]}},
+                    {"discoveries": {"c": ["k"] * 2}},
+                    {"discoveries": {"c": [f"k{n}" for n in range(257)]}},
+                    {"discoveries": {f"d{n}": ["a"] for n in range(17)}},
+                    {"retirements": {"c": "a"}}):
+            with self.subTest(bad=bad), self.assertRaises((TypeError, ValueError)):
+                Evaluation(**bad)
 
 
 class Discovery(unittest.TestCase):

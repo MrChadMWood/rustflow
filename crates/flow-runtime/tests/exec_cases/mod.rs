@@ -1954,10 +1954,13 @@ fn sensor_pass<D: Deployment>(h: &Harness<D>) {
                     flow: "etl.orders".into(),
                     key: "file-1".into(),
                     params: canonical(&json!({"file": "a.csv"})),
+                    partitions: None,
                 }],
                 cursor: Some(canonical(&json!("a.csv"))),
                 more: false,
                 recovery: None,
+                discoveries: Default::default(),
+                retirements: Default::default(),
             },
             report: Default::default(),
         }

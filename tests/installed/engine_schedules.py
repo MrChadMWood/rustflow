@@ -39,7 +39,14 @@ adds are left out of the expectations.
    none and records them as missed; ``deadline`` (``all`` with
    ``start-deadline: 90m``) records the ticks older than 90 minutes as
    ``missed_deadline`` and runs the rest;
-6. every run a schedule started succeeded, ``rflow schedules show`` lists
+   ``parts`` (``every: 1h``, ``partitions: previous``) runs the latest tick
+   of the flow ``hours``, whose asset is partitioned by the hourly UTC
+   domain: its request and run select the hour before the tick, which the
+   run pins; without ``partitions`` the plan is refused with
+   ``SCHEDULE_PARTITION_REQUIRED`` (PT-08, the S09 tick-to-partition
+   clause). Its run's outcome is not checked until a partitioned body
+   returns its partitions' outputs (PT-06b);
+6. every other run a schedule started succeeded, ``rflow schedules show`` lists
    recent requests newest first and its evaluations, and ``ahead``'s next
    ticks carry the gap.
 """
@@ -104,6 +111,10 @@ schedules:
     catchup: all
     start-deadline: 90m
     start: '{deadline}'
+  parts:
+    flow: hours
+    every: 1h
+{rule}    start: '{parts}'
 """
 FLOW = """\
 from rflow.local import task
@@ -113,6 +124,24 @@ from rflow.local import task
 def step():
     return 1
 """
+
+
+HOURS = """\
+from rflow.local import asset, hourly, task
+
+hours = asset("sales:hours", partitions=hourly(), start="2024-01-01T00:00Z")
+
+
+@task(assets=["sales:hours"], record_assets=True)
+def load():
+    return {"sales:hours": 1}
+"""
+RULE = "    partitions: previous\n"
+
+
+def hour_key(at_s):
+    """The hourly UTC domain's key of the hour starting at ``at_s``."""
+    return datetime.fromtimestamp(at_s, timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
 
 
 def rfc3339(at_s):
@@ -146,6 +175,7 @@ class Case:
         self.project = self.root / "project"
         (self.project / "flows").mkdir(parents=True)
         (self.project / "flows" / "orders.py").write_text(FLOW)
+        (self.project / "flows" / "hours.py").write_text(HOURS)
         if postgres:
             journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
             url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{DATABASE}"
@@ -156,7 +186,7 @@ class Case:
         # ticks: no expectation sits on a boundary.
         now = int(time.time()) // 60 * 60
         self.starts = {"latest": now - 4 * HOUR - 1800, "none": now - 3 * HOUR - 1800,
-                       "deadline": now - 4 * HOUR - 1800}
+                       "deadline": now - 4 * HOUR - 1800, "parts": now - 3 * HOUR - 1800}
         today = datetime.now(timezone.utc).date()
         self.year = today.year if today > date(today.year, 10, 31) else today.year - 1
         upcoming = today.year if today < date(today.year, 3, 24) else today.year + 1
@@ -165,10 +195,11 @@ class Case:
         self.spring = self.civil(3, last_sunday(self.year, 3))
         self.autumn = self.civil(10, last_sunday(self.year, 10))
         days = lambda ticks: ",".join(str(t["day"]) for t in ticks)  # noqa: E731
-        (self.project / "rflow_project.yml").write_text(PROJECT.format(
+        self.text = lambda rule: PROJECT.format(  # noqa: E731
             backend=backend, year=self.year, spring_days=days(self.spring),
             autumn_days=days(self.autumn), ahead=f"{self.ahead.isoformat()}T00:00:00Z",
-            **{name: rfc3339(at) for name, at in self.starts.items()}))
+            rule=rule, **{name: rfc3339(at) for name, at in self.starts.items()})
+        (self.project / "rflow_project.yml").write_text(self.text(RULE))
 
     def civil(self, month, change):
         """The 02:30 Europe/Berlin ticks of three days around the clock
@@ -241,6 +272,11 @@ def project(case):
             and gap["local"] == f"{day.isoformat()}T03:00:00+02:00"
             and gap["at"] == f"{day.isoformat()}T01:00:00Z", f"ahead gap: {gap}")
     case.command("deploy init", "deploy", "init", "--target", "shared")
+    # A schedule of a partitioned flow names the partitions its ticks select.
+    (case.project / "rflow_project.yml").write_text(case.text(""))
+    case.command("plan without partitions", "project", "plan", "--out", case.root / "no.json",
+                 code=2, error="SCHEDULE_PARTITION_REQUIRED")
+    (case.project / "rflow_project.yml").write_text(case.text(RULE))
     plan = case.root / "plan.json"
     case.command("project plan", "project", "plan", "--out", plan)
     case.command("project apply", "project", "apply", plan)
@@ -347,6 +383,30 @@ def modes(case):
     requests = case.requests("deadline")
     require(sorted(requests) == [key(t) for t in fresh], f"deadline rows: {sorted(requests)}")
     runs.extend(r["run"] for r in requests.values())
+
+    # The partitioned flow's latest tick selects the hour before it.
+    first, = case.evaluations("parts")
+    ticks = hourly(case.starts["parts"], seconds(first["explanation"]["through"]))
+    tick = ticks[-1]
+    selection = {"hourly": {"keys": [hour_key(tick - HOUR)]}}
+    require(first["explanation"]["requested"] == [key(tick)]
+            and first["explanation"]["partitions"] == {key(tick): selection},
+            f"parts: {first}")
+    request, = case.schedules("show", "parts")["requests"]
+    require(request["key"] == key(tick), f"parts requests: {request}")
+    require(request["state"] == "dispatched"
+            and request["context"]["partitions"] == selection, f"parts request: {request}")
+    state = case.run_state(request["run"])
+    require(state["context"]["partitions"] == selection, f"parts run: {state}")
+    explained = json.loads(case.command(
+        "explain parts", "explain", "--run-id", request["run"], "--task", "load", "--target",
+        "shared"))
+    [output] = explained["partitions"]["outputs"]
+    require(output["domain"] == "hourly"
+            and [s["key"] for s in output["slices"]] == [hour_key(tick - HOUR)],
+            f"parts explain: {explained['partitions']}")
+    # The run's outcome is not checked: a partitioned task's body does not
+    # yet return its per-partition outputs (PT-06b), so it fails.
     return runs
 
 

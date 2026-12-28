@@ -49,8 +49,10 @@ An evaluator task (a sensor's body, ``"evaluator": "sensor"``) has no
 outputs: it is called with the cursor of the run context (``"cursor"``)
 when it takes an argument, and returns an ``Evaluation`` (or ``None``, an
 empty one keeping the cursor). Its succeeded reply carries
-``"evaluation": {"requests": [{"flow", "key", "params"}], "cursor": JSON,
-"more": bool}``; the cursor is the one read when the body kept it.
+``"evaluation": {"requests": [{"flow", "key", "params", "partitions"?}],
+"cursor": JSON, "more": bool, "discoveries"?: {DOMAIN: [KEY]},
+"retirements"?: {DOMAIN: [KEY]}}`` (the marked fields only when set); the
+cursor is the one read when the body kept it.
 A recovery evaluator's body (``"evaluator": "recovery"``, AU-11) is called
 with a ``Hold`` over the run context and returns a ``Recovery`` (or
 ``None``, no action); its reply's evaluation is ``{"recovery": {"action",
@@ -310,14 +312,21 @@ def _evaluate(function, context):
     return {
         "version": 1, "status": "succeeded",
         "evaluation": {
-            "requests": [
-                {"flow": request.flow, "key": request.key, "params": request.params}
-                for request in value.requests
-            ],
+            "requests": [_request(request) for request in value.requests],
             "cursor": cursor if value.cursor is _KEEP_CURSOR else value.cursor,
             "more": value.more,
+            **{field: getattr(value, field) for field in ("discoveries", "retirements")
+               if getattr(value, field)},
         },
     }
+
+
+def _request(request):
+    """One ``RunRequest`` on the wire; ``partitions`` only when it selects."""
+    wire = {"flow": request.flow, "key": request.key, "params": request.params}
+    if request.partitions is not None:
+        wire["partitions"] = request.partitions
+    return wire
 
 
 # AU-11 recovery evaluators.

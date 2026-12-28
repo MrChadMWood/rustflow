@@ -783,6 +783,24 @@ A worker following one run (`execute`, `resume`) does not.
   (`RunRequest::with_context`, AU-03). A tick that already has a
   request row (an operator skip written ahead of time) keeps it and is listed as
   `recorded`.
+- **Tick partitions** (PT-08 part a, `automation/partitions.rs`). A schedule's
+  `partitions` value is a rule (`previous`, `current`, `all`, `{last: N}`,
+  `{offset: -K}`) or a mapping of domain to rule. `partitions::resolve` checks it against
+  the flow's plan at project plan (the binding domains of its materialized outputs and its
+  inputs; `SCHEDULE_PARTITION_REQUIRED` for a needed rule that is missing or ambiguous,
+  `SCHEDULE_PARTITION_INVALID` for the wrong kind, an unused domain, or a rule on an
+  unpartitioned flow); at evaluation `Mapper::read` resolves it again against the stored
+  flow's current plan and each time domain's current definition revision, and
+  `Mapper::select(tick)` maps the tick through `TimeDomain::containing` and `shift`
+  (`all` for a static or dynamic domain). The selection is the request context's
+  `partitions` (the field `partition::selections` reads at submission), so the run pins
+  it like `--partition`; a tick past the domain's horizon fails the evaluation. Under
+  `all`, the lazy member iterator computes the next due tick's selection ahead (across
+  pages): a tick whose successor selects the same partitions is recorded `skipped:
+  same_partition` without using backlog room, so each group of consecutive equal
+  selections runs once, at its latest due tick. The evaluation explanation lists the
+  selections of its requests (`partitions`, first 32). A schedule without `partitions`
+  reads no plan.
 - **Cursor and due time.** The cursor (decimal Unix ms, "evaluated through") moves to now,
   except when `all` stopped short of the due ticks, where it holds at the last admitted
   tick. `due_at_ms` is the next tick, now for a full batch with more to page, or ten
@@ -989,6 +1007,20 @@ own current evaluation run.
   conflicting keys (first 32) in its explanation. The task's own outcome is accepted as
   succeeded either way; the decision is on the evaluation row. An envelope with no
   evaluation keeps the cursor.
+- **Membership** (PT-08 part c). `Evaluation.discoveries` and `retirements` (domain to
+  keys, at most 16 domains and `MAX_MEMBERSHIP_KEYS` keys per domain each way, part of
+  the envelope digest only when present) are applied by
+  `partition_domains::membership_mutations` with source `sensor:NAME`, after the
+  requests are checked and before they are admitted, domain by domain in name order
+  (lock 10, after the automation and request rows): one new revision per changing domain,
+  nothing for repeats. A refusal (`PARTITION_MEMBERSHIP_FIXED`, `PARTITION_KEY_INVALID`,
+  `PARTITION_KEY_UNKNOWN`, `PARTITION_DOMAIN_RETIRED`, an unregistered domain) makes the
+  evaluation `failed` and applies nothing of it. A request's `partitions` (canonical
+  `Selections` JSON) goes to its context's `partitions`, so the run selects and pins it at
+  dispatch, after the membership commit: a request never sees a key its own evaluation
+  has not yet made a member, and a later retirement leaves a run's pinned revision as it
+  was (P12). The explanation's `membership` lists per domain the revision and the keys
+  added, reintroduced, retired and unchanged (first 32 each).
 - **Operator** (`sensor_evaluation`, `pause_sensor`, `resume_sensor`,
   `reset_sensor_cursor`): reset bumps the revision, so an evaluation in flight is
   superseded at acceptance; requests already made stay, so an old key replays.
@@ -1154,6 +1186,13 @@ and an evaluator group second.
   continuation after a lost commit while membership grows (S12 at the engine), a fresh
   run at the new revision, replay with another selection conflicting, explanation and dry
   run; direct registration once; refusals before anything is written; slice write scopes.
+- `conformance/automation_partitions.rs`: automation hooks of partitions (PT-08 a and c)
+  on every store: `previous`, `{last: N}`, `{offset: -K}` by domain and `current` mapped
+  per tick and pinned by the dispatched run; `catchup: all` hourly ticks over a daily
+  domain grouped with `same_partition` skips; the plan refusals; a sensor discovering,
+  retiring and requesting keys with a run's pinned revision kept, every membership
+  refusal applying nothing, and a lost commit or acknowledgement of the accepting
+  completion applying the membership once.
 - `conformance/partition_completion.rs`: completion with partitions (PT-04b) on every
   store: value and empty slices with per-slice checks and requested versus actual
   coverage, every contradiction refused with nothing written, an optional keyed slot left

@@ -731,10 +731,13 @@ mod sensors {
                         flow: FLOW.into(),
                         key: format!("k{n}"),
                         params: canonical(&json!({})),
+                        partitions: None,
                     }],
                     cursor: Some(canonical(&json!(n + 1))),
                     more: false,
                     recovery: None,
+                    discoveries: Default::default(),
+                    retirements: Default::default(),
                 }
             });
             let envelope = Envelope {

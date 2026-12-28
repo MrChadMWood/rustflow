@@ -30,6 +30,16 @@ the evaluator and the worker through the installed ``rflow``:
    evaluation returns all three files; the two already requested replay and
    only the new one runs. ``sensors show --evaluation N`` prints the
    replayed keys. ``pause`` stops evaluation and ``resume`` restarts it.
+5. (PT-08, P12 and the S13 catalog clause) the project adds the flow
+   ``bill``, whose asset is partitioned by the dynamic domain ``customers``,
+   and the sensor ``tenants.watch``, which discovers a tenant directory's
+   names as members of ``customers``, retires those listed in a ``gone``
+   file, and asks for one ``bill`` run per new tenant selecting it. The
+   accepting completion adds the members (source ``sensor:tenants.watch``)
+   with the requests and the cursor; each requested run selects its key,
+   which ``rflow explain`` lists at the run's pinned revision. A later
+   evaluation retires one key: the current revision no longer lists it,
+   the earlier one still does.
 """
 
 import argparse
@@ -95,6 +105,37 @@ def watch(cursor):
 """
 
 
+BILL = """\
+from rflow.local import asset, dynamic, task
+
+customers = asset("sales:bills", partitions=dynamic("customers"))
+
+
+@task(assets=["sales:bills"], record_assets=True)
+def bill():
+    return {{"sales:bills": 1}}
+"""
+TENANTS = """\
+import os
+
+from rflow.local import Evaluation, RunRequest, sensor
+
+
+@sensor(every="1m")
+def watch(cursor):
+    gone = open({gone!r}).read().split() if os.path.exists({gone!r}) else []
+    names = sorted(n for n in os.listdir({tenants!r}) if n not in gone)
+    new = [n for n in names if cursor is None or n > cursor]
+    return Evaluation(
+        [RunRequest("bill", key=n, partitions={{"customers": [n]}}) for n in new],
+        cursor=names[-1] if names else cursor,
+        discoveries={{"customers": names}} if names else {{}},
+        retirements={{"customers": gone}} if gone else {{}},
+    )
+"""
+TENANT_SENSOR = "tenants.watch"
+
+
 class Case:
     def __init__(self, journey, postgres):
         self.journey, self.postgres = journey, postgres
@@ -116,6 +157,7 @@ class Case:
         else:
             self.database = self.root / "deployment.db"
             backend = f"{{sqlite: {json.dumps(str(self.database))}}}"
+        self.backend = backend
         (self.project / "rflow_project.yml").write_text(PROJECT.format(backend=backend))
 
     def command(self, label, *args, code=0, error=None):
@@ -126,6 +168,10 @@ class Case:
         stdout = self.command(f"sensors {' '.join(args)}", "sensors", *args, "--target",
                               "shared", code=code, error=error)
         return json.loads(stdout) if code == 0 else None
+
+    def partitions_show(self):
+        return json.loads(self.command("partitions show", "partitions", "show", "customers",
+                                       "--target", "shared"))["domain"]
 
     def show(self):
         return self.sensors("show", SENSOR)
@@ -309,12 +355,78 @@ def reset_and_replay(case):
     case.sensors("show", "absent", code=2, error="SENSOR_NOT_FOUND")
 
 
+def membership(case):
+    # 5. A sensor's discoveries and retirements, with its requests.
+    tenants, gone = case.root / "tenants", case.root / "gone"
+    tenants.mkdir()
+    for name in ("acme", "bolt"):
+        (tenants / name).mkdir()
+    (case.project / "flows" / "bill.py").write_text(BILL)
+    (case.project / "flows" / "tenants.py").write_text(TENANTS.format(
+        gone=str(gone), tenants=str(tenants)))
+    (case.project / "rflow_project.yml").write_text(
+        PROJECT.format(backend=case.backend) + "partitions:\n  customers: {kind: dynamic}\n")
+    out = case.root / "plan-tenants.json"
+    case.command("plan tenants", "project", "plan", "--out", out, "--json")
+    case.command("apply tenants", "project", "apply", out, "--json")
+    shown = lambda: case.sensors("show", TENANT_SENSOR)  # noqa: E731
+    members = lambda *revision: json.loads(case.command(  # noqa: E731
+        "partitions list", "partitions", "list", "--domain", "customers", *revision,
+        "--target", "shared"))["keys"]
+    require(members() == [], "customers has members before any evaluation")
+    for _ in range(4):
+        case.run("evaluate tenants", "--role", "automation")
+        case.run("work tenants", "--role", "tasks")
+        if shown()["sensor"]["cursor"] == '"bolt"':
+            break
+    row = shown()["sensor"]
+    require((row["cursor"], row["last_result"]) == ('"bolt"', "requested"), f"tenants: {row}")
+    listed = members()
+    require([(k["key"], k["source"]) for k in listed]
+            == [("acme", f"sensor:{TENANT_SENSOR}"), ("bolt", f"sensor:{TENANT_SENSOR}")],
+            f"members: {listed}")
+    domain = case.partitions_show()
+    discovered = domain["revision"]
+    explained = case.sensors("show", TENANT_SENSOR, "--evaluation",
+                             str(row["evaluation"]))["evaluation"]["explanation"]
+    require(explained["membership"]["customers"]["revision"] == discovered
+            and explained["membership"]["customers"]["added"]["keys"] == ["acme", "bolt"],
+            f"explained: {explained}")
+    requests = {r["key"]: r for r in shown()["requests"] if not r["key"].startswith("eval-")}
+    require(sorted(requests) == ["acme", "bolt"], f"tenant requests: {requests}")
+    case.run("dispatch tenants", "--role", "automation")
+    for name in ("acme", "bolt"):
+        request = requests[name]
+        require(request["context"]["partitions"] == {"customers": {"keys": [name]}},
+                f"{name}: {request}")
+        explained = json.loads(case.command(
+            f"explain {name}", "explain", "--run-id", f"{TENANT_SENSOR}:{name}", "--task", "bill",
+            "--target", "shared"))
+        [output] = explained["partitions"]["outputs"]
+        require(output["domain"] == "customers"
+                and [s["key"] for s in output["slices"]] == [name],
+                f"{name} explain: {explained['partitions']}")
+    # A later evaluation retires bolt; the earlier revision still lists it.
+    gone.write_text("bolt\n")
+    case.sensors("pause", TENANT_SENSOR)
+    case.sensors("resume", TENANT_SENSOR)
+    for _ in range(4):
+        case.run("evaluate retirement", "--role", "automation")
+        case.run("work retirement", "--role", "tasks")
+        if [k["key"] for k in members()] == ["acme"]:
+            break
+    require([k["key"] for k in members()] == ["acme"], f"after retirement: {members()}")
+    require([k["key"] for k in members("--revision", str(discovered))] == ["acme", "bolt"],
+            "the discovering revision changed")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres)
     applied(case)
     before_acceptance(case)
     before_dispatch(case)
     reset_and_replay(case)
+    membership(case)
 
 
 def main():

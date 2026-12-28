@@ -143,7 +143,8 @@ mod tests {
         assert_eq!(started.nominal(), None);
         // The work a sensor requested is not an evaluation.
         let requested =
-            super::super::sensor::request_context("files", "f-1", &json!({"path": "a"})).unwrap();
+            super::super::sensor::request_context("files", "f-1", &json!({"path": "a"}), None)
+                .unwrap();
         let started = StartedBy::of(Some(&requested)).unwrap();
         assert!(!started.evaluation);
         assert_eq!(

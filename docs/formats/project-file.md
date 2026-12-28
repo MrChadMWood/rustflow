@@ -372,6 +372,7 @@ automations. `schedules.on-missing` (above) is a setting, not a schedule.
 | `start-deadline` | an age such as `6h` | `null` | a tick evaluated later than this after its time is recorded as missed and not run |
 | `max-backlog` | positive integer | `16` | most requests of the schedule outstanding at once; the schedule waits beyond it |
 | `start` | UTC instant | `null` | `YYYY-MM-DDTHH:MM:SSZ`: ticks from this instant; by default the first tick after apply |
+| `partitions` | partition rule | `null` | the partitions each tick's run selects: `previous`, `current`, `{last: N}`, `{offset: -K}` (time domains) or `all` (static and dynamic); `{DOMAIN: RULE}` for a flow with several domains; required when the flow's assets are partitioned |
 | `paused` | true or false | `null` | `true` pauses and `false` resumes; unset, pausing is the operator's |
 | `protect` | true or false | `false` | a plan that would retire the schedule fails |
 
@@ -407,6 +408,19 @@ Rules:
 - `catchup` is `latest`, `all` or `none`, or a mapping
   `{mode, order, on-failure, batch}`. `order` and `batch` need mode `all`;
   `on-failure` needs order `sequential`.
+- `partitions` names what each tick's run selects when the flow's assets
+  are partitioned (see "Schedule partitioned flows" in
+  [Run flows on a schedule](../runbooks/schedules.md)). A time domain
+  takes `previous` (the window before the tick, the default choice),
+  `current` (the window the tick starts, open until it ends), `{last: N}`
+  (the N windows before the tick, 1 to 1000) or `{offset: -K}` (the window
+  K before the tick's, 0 to -1000); a static or dynamic domain takes `all`
+  (its members when the run is submitted). A flow over several domains
+  names each: `{hourly: previous, regions: all}`. The rule is checked
+  against the flow's domains at plan: a partitioned flow's schedule
+  without one is refused with `SCHEDULE_PARTITION_REQUIRED`, a rule of the
+  wrong kind, for a domain the flow does not use, or on an unpartitioned
+  flow with `SCHEDULE_PARTITION_INVALID`.
 - Conditions (`triggers:`, below), backfills and recovery are not schedule fields; an unknown
   field is refused with its file and line.
 
