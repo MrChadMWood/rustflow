@@ -401,7 +401,7 @@ impl<S: Store> Engine<S> {
         else {
             return Ok(None);
         };
-        Self::load_inputs(&mut tx, &mut ctx)?;
+        Self::load_inputs(&mut tx, &mut ctx, self.limits.port_slices)?;
         Self::load_scopes(&mut tx, &mut ctx)?;
         crate::runs::ClaimLimits::default().fill(&mut tx, &mut ctx)?;
         ctx.placement = Self::load_placement(&mut tx, None)?;

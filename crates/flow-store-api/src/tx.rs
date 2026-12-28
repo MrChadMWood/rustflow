@@ -149,6 +149,11 @@ pub struct ClaimContext {
     /// from [`Tx::load_gate`] and [`Tx::load_asset_records`] for an
     /// invocation whose `gate` is not `{}`.
     pub gate: crate::orders::GateEvidence,
+    /// What guard 8 reads of asset input ports. A backend returns it
+    /// empty; the engine fills it from [`Tx::load_asset_inputs`] (pins of
+    /// an earlier admission) or [`Tx::load_slice_records`] (a first
+    /// admission) for an invocation whose partition document has inputs.
+    pub asset_inputs: crate::partitions::AssetInputContext,
 }
 
 /// The active-run limit of a run's flow and the run's place under it.
@@ -283,8 +288,10 @@ pub struct HoldDetail {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dependent {
     pub invocation: InvocationRow,
-    /// `(predecessor task, state)`, ordered by task.
-    pub predecessors: Vec<(String, InvocationState)>,
+    /// `(predecessor task, state, edge kind)` of each first edge
+    /// (`binding = 0`), ordered by task. An `asset` edge orders but does
+    /// not count in the trigger rule.
+    pub predecessors: Vec<(String, InvocationState, EdgeKind)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

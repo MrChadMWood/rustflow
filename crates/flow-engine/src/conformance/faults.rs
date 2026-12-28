@@ -21,10 +21,21 @@
 //! task: every crash point around the deferral commit and the re-entry
 //! claim, under both loss policies. There the failure to prevent is a
 //! segment started cold, or from any checkpoint but the latest committed.
+//!
+//! A third list ([`admission_scenarios`]) drives a task with an asset
+//! input through every crash point around its first admission, under both
+//! loss policies, with and without a newer record of its input accepted
+//! after it. There the failure to prevent is an input that moves (S07): a
+//! dispatch given other slices than the first committed admission pinned.
 
+use super::admission::{record, slices, source};
+use super::automation::write;
 use super::protected::{asset, repeat, resolution, scoped};
 use super::*;
+use crate::decide::AssetInput;
+use crate::partition::{AssetPartitionSpec, DomainSpec, ExtentSpec, InputPort, Missing, TaskPorts};
 use flow_store_api::HoldReason;
+use flow_store_api::partitions::AssetInputState;
 
 /// Where the worker, or the commit of a command, is lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,7 +211,8 @@ pub fn scenarios() -> Vec<Scenario> {
 /// Size of [`scenarios`].
 pub const EXPECTED_PROTECTED_SCENARIOS: usize = 327;
 /// Both corpora; every backend runs exactly this many.
-pub const EXPECTED_SCENARIOS: usize = EXPECTED_PROTECTED_SCENARIOS + EXPECTED_CHECKPOINT_SCENARIOS;
+pub const EXPECTED_SCENARIOS: usize =
+    EXPECTED_PROTECTED_SCENARIOS + EXPECTED_CHECKPOINT_SCENARIOS + EXPECTED_ADMISSION_SCENARIOS;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Report {
@@ -725,6 +737,18 @@ pub fn run_all<B: Backend>(h: &mut Harness<B>) -> Report {
     for (ordinal, scenario) in checkpoint_scenarios().iter().enumerate() {
         run_checkpoint(h, &mut e, (&worker, &other), ordinal, scenario, &mut report);
     }
+    let mut store = h.connect();
+    for (ordinal, scenario) in admission_scenarios().iter().enumerate() {
+        run_admission(
+            h,
+            &mut store,
+            &mut e,
+            &worker,
+            ordinal,
+            scenario,
+            &mut report,
+        );
+    }
     report
 }
 
@@ -1202,4 +1226,308 @@ pub fn run_checkpoint<B: Backend>(
     assert_eq!(rival.checkpoint, None, "{}", w.label);
     w.e.complete(&succeed(&rival, &format!("d{ordinal}-rival")))
         .unwrap();
+}
+
+/// Where an asset-input consumer's worker, or the commit of a command, is
+/// lost around its first admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmitCrash {
+    /// The first claim's commit is lost: nothing was admitted or pinned.
+    ClaimCommitLost,
+    /// The first claim committed (and pinned) but the worker never learned
+    /// it; the lease ends.
+    ClaimAcknowledgementLost,
+    /// Admitted; the worker dies and the lease ends.
+    DispatchLost,
+    /// The recovery of a lost dispatch loses its commit once.
+    RecoveryCommitLost,
+    /// An accepted retryable failure; the retry is admitted.
+    FailedThenRetried,
+}
+
+pub const ADMIT_CRASHES: &[AdmitCrash] = &[
+    AdmitCrash::ClaimCommitLost,
+    AdmitCrash::ClaimAcknowledgementLost,
+    AdmitCrash::DispatchLost,
+    AdmitCrash::RecoveryCommitLost,
+    AdmitCrash::FailedThenRetried,
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmissionScenario {
+    pub crash: AdmitCrash,
+    /// The task's loss policy is `retry_safe` rather than the default hold.
+    pub retry_safe: bool,
+    /// A newer record of the input slice is accepted after the crash.
+    pub newer: bool,
+}
+
+/// The admission corpus, in a fixed order.
+pub fn admission_scenarios() -> Vec<AdmissionScenario> {
+    let mut all = Vec::new();
+    for &crash in ADMIT_CRASHES {
+        for retry_safe in [false, true] {
+            for newer in [false, true] {
+                all.push(AdmissionScenario {
+                    crash,
+                    retry_safe,
+                    newer,
+                });
+            }
+        }
+    }
+    all
+}
+
+/// Size of [`admission_scenarios`].
+pub const EXPECTED_ADMISSION_SCENARIOS: usize = 20;
+
+const CORPUS_ASSET: &str = "corpus:inputs";
+const CORPUS_DOMAIN: &str = "corpus";
+
+/// `consumer` reads slice `s{ordinal}` of `corpus:inputs` (one static
+/// domain of a key per scenario), retrying once.
+fn admission_plan(retry_safe: bool) -> PlanSpec {
+    let mut consumer = task("consumer");
+    consumer.retry = Some(RetryPolicy::fixed(1, DELAY as u64));
+    if retry_safe {
+        consumer.loss_policy = LossPolicy::RetrySafe;
+    }
+    let mut plan = plan_of(vec![consumer]);
+    plan.partitions.domains.insert(
+        CORPUS_DOMAIN.into(),
+        DomainSpec::Static {
+            keys: (0..EXPECTED_ADMISSION_SCENARIOS)
+                .map(|ordinal| format!("s{ordinal:02}"))
+                .collect(),
+        },
+    );
+    plan.partitions.assets.insert(
+        CORPUS_ASSET.into(),
+        AssetPartitionSpec {
+            domain: CORPUS_DOMAIN.into(),
+            extent: ExtentSpec::default(),
+        },
+    );
+    plan.partitions.ports.insert(
+        "consumer".into(),
+        TaskPorts {
+            inputs: vec![InputPort {
+                parameter: "inputs".into(),
+                asset: CORPUS_ASSET.into(),
+                mapping: None,
+                missing: Missing::Fail,
+                from: None,
+            }],
+            outputs: Default::default(),
+        },
+    );
+    plan
+}
+
+/// The truth of one consumer: the slices its first committed admission
+/// pinned. Every dispatch is given exactly those.
+struct Pinned<'a, B: Backend> {
+    h: &'a Harness<B>,
+    e: &'a mut E<B>,
+    worker: String,
+    target: InvocationId,
+    label: String,
+    pinned: Option<Vec<AssetInput>>,
+    report: &'a mut Report,
+}
+
+impl<B: Backend> Pinned<'_, B> {
+    fn fault(&mut self, fault: CommitFault) {
+        self.h.controls.fail_next_commit(fault);
+        self.report.faults += 1;
+    }
+
+    fn dispatch(&mut self) -> Admission {
+        let admission = admit(self.e, &self.worker, &self.target);
+        match &self.pinned {
+            None => self.pinned = Some(admission.asset_inputs.clone()),
+            Some(pinned) => {
+                assert_eq!(
+                    &admission.asset_inputs, pinned,
+                    "{}: inputs moved",
+                    self.label
+                );
+            }
+        }
+        self.report.dispatches += 1;
+        self.report.effects += 1;
+        admission
+    }
+
+    /// A lost dispatch is recovered by its loss policy: `retry_safe` is
+    /// ready again, `hold` is held until an operator authorises a repeat.
+    fn recover(&mut self, retry_safe: bool, epoch: i64) {
+        self.h.controls.advance(i64::from(LEASE) + SLACK);
+        let recovered = self.e.recover_expired(&self.target).unwrap();
+        if retry_safe {
+            assert_eq!(recovered, Recovery::Ready, "{}", self.label);
+        } else {
+            assert_eq!(recovered, Recovery::Held, "{}", self.label);
+            self.report.held += 1;
+            self.e
+                .resolve(&resolution(&self.target, epoch, repeat()))
+                .unwrap();
+            self.report.resolutions += 1;
+        }
+        self.h.controls.advance(DELAY + SLACK);
+    }
+}
+
+/// Run one admission scenario on its own consumer and input slice.
+pub fn run_admission<B: Backend>(
+    h: &Harness<B>,
+    store: &mut B::Store,
+    e: &mut E<B>,
+    worker: &str,
+    ordinal: usize,
+    scenario: &AdmissionScenario,
+    report: &mut Report,
+) {
+    let label = format!("admission scenario {ordinal} {scenario:?}");
+    let key = format!("s{ordinal:02}");
+    let first = source(e, worker, &format!("a{ordinal}-first"));
+    let at = record(e, CORPUS_ASSET, &first, &key, 10);
+    write(store, vec![at]).unwrap();
+    let context = plan::context_document(
+        &serde_json::json!({ "partitions": { CORPUS_DOMAIN: { "keys": [key] } } }),
+    )
+    .unwrap();
+    let run = e
+        .submit(
+            &admission_plan(scenario.retry_safe),
+            &RunRequest::with_context(Some(format!("a{ordinal}")), context),
+        )
+        .unwrap();
+    let mut w = Pinned {
+        h,
+        e,
+        worker: worker.to_owned(),
+        target: id(&run, "consumer"),
+        label,
+        pinned: None,
+        report,
+    };
+    w.report.scenarios += 1;
+    let newer = |w: &mut Pinned<'_, B>, store: &mut B::Store| {
+        if scenario.newer {
+            let commit = source(w.e, &w.worker, &format!("a{ordinal}-newer"));
+            let at = record(w.e, CORPUS_ASSET, &commit, &key, 20);
+            write(store, vec![at]).unwrap();
+        }
+    };
+    let stored = |store: &mut B::Store, target: &InvocationId| {
+        super::automation::read(store, |tx| {
+            tx.load_asset_inputs(&target.run, Some(&target.task))
+        })
+    };
+
+    use AdmitCrash::*;
+    let last = match scenario.crash {
+        ClaimCommitLost => {
+            w.fault(CommitFault::CommitLost);
+            let lost = w.e.claim(&w.worker, &Selector::only(&w.target), LEASE);
+            assert!(matches!(lost, Err(Error::CommitUnknown)), "{}", w.label);
+            assert!(stored(store, &w.target).is_empty(), "{}", w.label);
+            // Nothing was pinned: the admission that commits resolves the
+            // input afresh, the newer record included.
+            newer(&mut w, store);
+            let admission = w.dispatch();
+            let expected = if scenario.newer {
+                format!("a{ordinal}-newer")
+            } else {
+                first.clone()
+            };
+            assert_eq!(
+                slices(&admission.asset_inputs),
+                [(
+                    key.as_str(),
+                    AssetInputState::Bound,
+                    Some(expected.as_str())
+                )],
+                "{}",
+                w.label
+            );
+            admission
+        }
+        ClaimAcknowledgementLost => {
+            w.fault(CommitFault::AcknowledgementLost);
+            let lost = w.e.claim(&w.worker, &Selector::only(&w.target), LEASE);
+            assert!(matches!(lost, Err(Error::CommitUnknown)), "{}", w.label);
+            // The pins are committed though the worker never saw them.
+            let pins = stored(store, &w.target);
+            assert_eq!(
+                pins.iter()
+                    .map(|row| (row.commit.as_deref(), row.epoch))
+                    .collect::<Vec<_>>(),
+                [(Some(first.as_str()), 1)],
+                "{}",
+                w.label
+            );
+            newer(&mut w, store);
+            w.recover(scenario.retry_safe, 1);
+            let admission = w.dispatch();
+            assert_eq!(
+                admission.asset_inputs[0].commit.as_deref(),
+                Some(first.as_str()),
+                "{}",
+                w.label
+            );
+            admission
+        }
+        DispatchLost | RecoveryCommitLost => {
+            w.dispatch();
+            newer(&mut w, store);
+            if scenario.crash == RecoveryCommitLost {
+                w.h.controls.advance(i64::from(LEASE) + SLACK);
+                w.fault(CommitFault::CommitLost);
+                let lost = w.e.recover_expired(&w.target);
+                assert!(matches!(lost, Err(Error::CommitUnknown)), "{}", w.label);
+            }
+            w.recover(scenario.retry_safe, 1);
+            w.dispatch()
+        }
+        FailedThenRetried => {
+            let admission = w.dispatch();
+            newer(&mut w, store);
+            w.e.complete(&fail(
+                &admission,
+                &format!("a{ordinal}-failed"),
+                "transient",
+            ))
+            .unwrap();
+            w.h.controls.advance(DELAY + SLACK);
+            w.dispatch()
+        }
+    };
+    w.e.complete(&succeed(&last, &format!("a{ordinal}-done")))
+        .unwrap();
+    assert_eq!(
+        state(w.e, &w.target),
+        InvocationState::Succeeded,
+        "{}",
+        w.label
+    );
+    // The stored pins are the first committed admission's, at its epoch.
+    let pinned = w.pinned.clone().expect("dispatched");
+    let rows = stored(store, &w.target);
+    assert_eq!(rows.len(), pinned.len(), "{}", w.label);
+    for (row, input) in rows.iter().zip(&pinned) {
+        assert_eq!(
+            (&row.partition_key, &row.commit, row.state),
+            (&input.key, &input.commit, input.state),
+            "{}",
+            w.label
+        );
+    }
+    assert!(
+        rows.iter().all(|row| row.epoch == rows[0].epoch),
+        "{}",
+        w.label
+    );
 }

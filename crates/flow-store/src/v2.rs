@@ -664,14 +664,18 @@ impl SqliteTx<'_> {
         let mut query = self
             .tx
             .prepare(
-                "SELECT e.predecessor, p.state FROM edge e
+                "SELECT e.predecessor, p.state, e.kind FROM edge e
                  JOIN invocation p ON (p.run, p.task) = (e.run, e.predecessor)
                  WHERE (e.run, e.task) = (?1, ?2) AND e.binding = 0 ORDER BY e.predecessor",
             )
             .map_err(db)?;
         let predecessors = query
             .query_map(params![row.id.run, row.id.task], |r| {
-                Ok((r.get(0)?, word(r, 1, InvocationState::parse)?))
+                Ok((
+                    r.get(0)?,
+                    word(r, 1, InvocationState::parse)?,
+                    word(r, 2, EdgeKind::parse)?,
+                ))
             })
             .and_then(Iterator::collect)
             .map_err(db)?;
@@ -867,6 +871,7 @@ impl Tx for SqliteTx<'_> {
             checkpoint: None,
             run_limit: None,
             gate: Default::default(),
+            asset_inputs: Default::default(),
         }))
     }
 

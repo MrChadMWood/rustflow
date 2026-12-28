@@ -42,6 +42,18 @@ impl Pins {
         })
     }
 
+    /// No domain: the pins of a run whose plan has partition ports but
+    /// uses no domain (every port on an unpartitioned asset).
+    pub fn empty(created_at_ms: i64) -> Self {
+        Self::new(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Selections::new(),
+            created_at_ms,
+        )
+        .expect("no domain builds")
+    }
+
     /// The pins `run` stored at submission, or `None` for a run without
     /// partitions.
     pub fn load<T: Tx + ?Sized>(tx: &mut T, run: &RunRow) -> StoreResult<Option<Self>> {

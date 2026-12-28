@@ -1620,6 +1620,7 @@ mod tests {
             checkpoint: None,
             run_limit: None,
             gate: Default::default(),
+            asset_inputs: Default::default(),
         };
         let spec = GateSpec::parse(&ctx.invocation.gate).unwrap();
         for commit in commits(&spec, &ctx) {

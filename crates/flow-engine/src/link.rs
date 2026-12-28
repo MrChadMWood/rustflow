@@ -531,15 +531,29 @@ fn topological(plan: &PlanSpec) -> Vec<&str> {
 }
 
 /// The state a linked run's invocation starts in.
-pub fn initial_state(decision: &RerunDecision, spec: &plan::TaskSpec) -> InvocationState {
+/// `producers` are the tasks the invocation has `asset` edges from: they
+/// order only, so a producer that is bound or skipped (terminal from the
+/// start) does not hold the task back.
+pub fn initial_state(
+    decision: &RerunDecision,
+    spec: &plan::TaskSpec,
+    producers: &[String],
+) -> InvocationState {
+    let decided = |task: &str, ready: &[Action]| {
+        decision
+            .task(task)
+            .is_some_and(|d| ready.contains(&d.action))
+    };
     match decision.task(&spec.task).map(|d| d.action) {
         Some(Action::Bind) => InvocationState::Succeeded,
         Some(Action::Skip) => InvocationState::Skipped,
-        _ if spec.after.iter().all(|edge| {
-            decision
-                .task(&edge.predecessor)
-                .is_some_and(|d| d.action == Action::Bind)
-        }) =>
+        _ if spec
+            .after
+            .iter()
+            .all(|edge| decided(&edge.predecessor, &[Action::Bind]))
+            && producers
+                .iter()
+                .all(|producer| decided(producer, &[Action::Bind, Action::Skip])) =>
         {
             InvocationState::Ready
         }

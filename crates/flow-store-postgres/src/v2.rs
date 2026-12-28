@@ -203,7 +203,7 @@ queries! {
           ON i.run = k.run AND i.task = k.task
         WHERE i.state = 'waiting' ORDER BY i.run, i.task /*lock*/ FOR UPDATE OF i";
     // Always a statement after `WAITING`, so it sees every commit before the lock.
-    DEPENDANT_PREDECESSORS = "SELECT e.run, e.task, e.predecessor, p.state
+    DEPENDANT_PREDECESSORS = "SELECT e.run, e.task, e.predecessor, p.state, e.kind
         FROM @edge e JOIN unnest($1::text[], $2::text[]) AS k(run, task)
           ON e.run = k.run AND e.task = k.task
         JOIN @invocation p ON p.run = e.run AND p.task = e.predecessor
@@ -1275,9 +1275,11 @@ impl PostgresTx<'_> {
                 .iter_mut()
                 .find(|d| d.invocation.id.run == run && d.invocation.id.task == task)
                 .ok_or_else(|| corrupt("predecessor of an unlocked dependant"))?;
-            dependent
-                .predecessors
-                .push((get(edge, 2)?, word(edge, 3, InvocationState::parse)?));
+            dependent.predecessors.push((
+                get(edge, 2)?,
+                word(edge, 3, InvocationState::parse)?,
+                word(edge, 4, EdgeKind::parse)?,
+            ));
         }
         Ok(dependents)
     }
@@ -1442,6 +1444,7 @@ impl Tx for PostgresTx<'_> {
             checkpoint: None,
             run_limit: None,
             gate: Default::default(),
+            asset_inputs: Default::default(),
         }))
     }
 

@@ -16,6 +16,10 @@ use flow_model::native_task::{
     OutcomeStatus, PredecessorEvidence, Receipt, Recovery, Rejection,
 };
 use flow_store_api::orders::OrderDecisionKind;
+use flow_store_api::partitions::{
+    AssetInputContext, AssetInputRow, AssetInputState, MissingPolicy, PartitionMutation,
+    SliceWindow,
+};
 use flow_store_api::*;
 
 /// Why a claimable-looking invocation is not admitted now. Nothing is written.
@@ -79,7 +83,26 @@ pub enum Wait {
         reason: &'static str,
         held: bool,
     },
+    /// Guard 8: an asset input port with `missing: wait` has required
+    /// slices with no record at the invocation's first admission. `keys`
+    /// names them (at most [`MISSING_NAMED`]); `count` is how many. A
+    /// `ready` invocation is parked ([`ClaimDecision::Park`]) like a gate
+    /// wait; nothing is pinned until it is admitted.
+    InputMissing {
+        parameter: String,
+        asset: String,
+        keys: Vec<String>,
+        count: usize,
+    },
 }
+
+/// The most missing keys a [`Wait::InputMissing`] names.
+pub const MISSING_NAMED: usize = 16;
+
+/// `failure` of an invocation settled `failed` at its first admission
+/// because an asset input port with `missing: fail` (the default) has
+/// required slices with no record. User code did not run.
+pub const FAILURE_INPUT_MISSING: &str = "input_missing";
 
 /// Why this worker may not claim at all (guard 1), or may not claim this
 /// task (guards 5 and 6; the task stays `ready` for other workers).
@@ -138,6 +161,10 @@ pub enum Settlement {
     /// Guard 9: the gate is definitively false under `otherwise: fail`.
     /// `upstream_failed` with `failure = "gate_failed"` and a decision row.
     GateFailed,
+    /// Guard 8: a required input slice of a `missing: fail` port has no
+    /// record at the first admission. `failed` with failure
+    /// [`FAILURE_INPUT_MISSING`] at an unchanged epoch; nothing is pinned.
+    InputMissing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,14 +234,39 @@ fn guard_deadline(ctx: &ClaimContext) -> Verdict {
     }
 }
 
+/// The trigger rule over the first edges (`binding = 0`) of a task, with
+/// `asset` edges ordering only: they keep a task that would be ready
+/// pending until their producer is terminal, and count for nothing else.
+pub fn readiness(
+    rule: TriggerRule,
+    edges: impl IntoIterator<Item = (InvocationState, EdgeKind)>,
+) -> Readiness {
+    let mut ordering = false;
+    let counted: Vec<InvocationState> = edges
+        .into_iter()
+        .filter_map(|(state, kind)| {
+            if kind == EdgeKind::Asset {
+                ordering |= !state.is_terminal();
+                None
+            } else {
+                Some(state)
+            }
+        })
+        .collect();
+    match evaluate(rule, counted) {
+        Readiness::Ready if ordering => Readiness::Pending,
+        decided => decided,
+    }
+}
+
 fn guard_dependencies(ctx: &ClaimContext) -> Verdict {
     // A producer bound to several parameters is one dependency.
-    let states = ctx
+    let edges = ctx
         .predecessors
         .iter()
         .filter(|predecessor| predecessor.edge.binding == 0)
-        .map(|predecessor| predecessor.state);
-    match evaluate(ctx.invocation.trigger_rule, states) {
+        .map(|predecessor| (predecessor.state, predecessor.edge.kind));
+    match readiness(ctx.invocation.trigger_rule, edges) {
         Readiness::Ready => Verdict::Admit,
         Readiness::Pending => Verdict::Wait(Wait::Predecessors),
         Readiness::Skip => Verdict::Settle(Settlement::Skipped),
@@ -345,8 +397,42 @@ fn bound_output<'a>(inputs: &'a InputContext, predecessor: &Predecessor) -> Opti
 /// makes every consumer wait, whichever worker asks; a value in a store the
 /// asking worker cannot read refuses that worker only.
 fn guard_inputs(ctx: &ClaimContext) -> Verdict {
+    if let Some(verdict) = missing_inputs(&ctx.asset_inputs) {
+        return verdict;
+    }
     let mut reachable: Option<Vec<String>> = None;
     let mut unreachable = false;
+    for row in ctx
+        .asset_inputs
+        .rows()
+        .filter(|row| row.state == AssetInputState::Bound)
+    {
+        let (Some(commit), Some(slot)) = (&row.commit, &row.slot) else {
+            continue;
+        };
+        if let Some(record) = ctx.inputs.open(commit, slot) {
+            return Verdict::Wait(Wait::InputUnavailable {
+                predecessor: format!("asset:{}", row.asset),
+                slot: slot.clone(),
+                commit: commit.clone(),
+                fault: record.fault,
+            });
+        }
+        if let Some(store) = ctx
+            .inputs
+            .output(commit, slot)
+            .and_then(|o| o.store.as_ref())
+        {
+            let reachable = reachable.get_or_insert_with(|| {
+                ctx.placement
+                    .capability
+                    .as_deref()
+                    .map(reachable_stores)
+                    .unwrap_or_default()
+            });
+            unreachable |= !reachable.contains(store);
+        }
+    }
     for predecessor in &ctx.predecessors {
         let Some(output) = bound_output(&ctx.inputs, predecessor) else {
             continue;
@@ -389,6 +475,45 @@ fn guard_inputs(ctx: &ClaimContext) -> Verdict {
     } else {
         Verdict::Admit
     }
+}
+
+/// Guard 8 on asset input ports at a first admission: a required slice
+/// with no record fails the invocation (`missing: fail`, the default,
+/// which wins over a wait), waits (`missing: wait`) or is admitted absent
+/// (`missing: allow`). Pinned inputs never move, so a later admission
+/// decides nothing here: a slice pinned `missing` stays absent.
+fn missing_inputs(assets: &AssetInputContext) -> Option<Verdict> {
+    if assets.pinned {
+        return None;
+    }
+    let mut wait = None;
+    for port in &assets.ports {
+        let missing: Vec<&AssetInputRow> = port
+            .rows
+            .iter()
+            .filter(|row| row.state == AssetInputState::Missing)
+            .collect();
+        if missing.is_empty() {
+            continue;
+        }
+        match port.missing {
+            MissingPolicy::Fail => return Some(Verdict::Settle(Settlement::InputMissing)),
+            MissingPolicy::Wait => {
+                wait.get_or_insert_with(|| Wait::InputMissing {
+                    parameter: port.parameter.clone(),
+                    asset: port.asset.clone(),
+                    keys: missing
+                        .iter()
+                        .take(MISSING_NAMED)
+                        .map(|row| row.partition_key.clone())
+                        .collect(),
+                    count: missing.len(),
+                });
+            }
+            MissingPolicy::Allow => {}
+        }
+    }
+    wait.map(Verdict::Wait)
 }
 
 /// Guard 9: the task's gate over its predecessors' facts and assets'
@@ -507,8 +632,55 @@ pub struct Admission {
     /// The applied settings the attempt runs under: what its report keeps.
     pub generation: GenerationSettings,
     /// The run's context document (`run.context`), canonical JSON, or
-    /// `None` for a run without one. The engine does not read it.
+    /// `None` for a run without one. The engine reads only its
+    /// `partitions` field.
     pub context: Option<String>,
+    /// Every asset input slice, pinned at the first admission and the same
+    /// on every later one, in port (parameter) then key order. The worker
+    /// reads a `bound` slice's value by `(commit, slot)`, as it does a
+    /// bound predecessor's.
+    pub asset_inputs: Vec<AssetInput>,
+}
+
+/// One pinned input slice of an asset input port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetInput {
+    pub parameter: String,
+    pub asset: String,
+    /// `""` for the whole asset.
+    pub key: String,
+    /// The slice's window, for a time domain.
+    pub window: Option<SliceWindow>,
+    /// `bound` (a value), `empty` (accepted as intentionally empty:
+    /// delivered as absent, not missing), `missing` (admitted under
+    /// `missing: allow`) or `out_of_range` (outside the asset's extent).
+    pub state: AssetInputState,
+    pub commit: Option<String>,
+    pub slot: Option<String>,
+    /// The run whose record is pinned.
+    pub source_run: Option<String>,
+}
+
+impl AssetInput {
+    /// The admission's view of every row guard 8 read.
+    pub fn of_context(assets: &AssetInputContext) -> Vec<Self> {
+        assets
+            .rows()
+            .map(|row| Self {
+                parameter: row.parameter.clone(),
+                asset: row.asset.clone(),
+                key: row.partition_key.clone(),
+                window: assets
+                    .windows
+                    .get(&(row.asset.clone(), row.partition_key.clone()))
+                    .copied(),
+                state: row.state,
+                commit: row.commit.clone(),
+                slot: row.slot.clone(),
+                source_run: row.source_run.clone(),
+            })
+            .collect()
+    }
 }
 
 pub enum ClaimDecision {
@@ -633,7 +805,9 @@ pub fn decide_claim(
             .map(|(gate, node)| crate::order::decision(ctx, kind, epoch, gate, node))
     };
     Ok(match verdict {
-        Verdict::Wait(wait @ Wait::Gate { .. }) if row.state == InvocationState::Ready => {
+        Verdict::Wait(wait @ (Wait::Gate { .. } | Wait::InputMissing { .. }))
+            if row.state == InvocationState::Ready =>
+        {
             let parked = update(row, |set| {
                 set.not_before_ms = ctx.now_ms.saturating_add(i64::from(gate_recheck_ms));
             });
@@ -660,6 +834,12 @@ pub fn decide_claim(
             Settlement::UpstreamFailed => {
                 settle(row, InvocationState::UpstreamFailed, None, ctx.now_ms)
             }
+            Settlement::InputMissing => settle(
+                row,
+                InvocationState::Failed,
+                Some(FAILURE_INPUT_MISSING),
+                ctx.now_ms,
+            ),
             Settlement::GateSkipped | Settlement::GateFailed => {
                 let (state, failure, kind) = if settlement == Settlement::GateSkipped {
                     (
@@ -777,6 +957,24 @@ pub fn decide_claim(
             ];
             mutations.extend(protect::admit(ctx, epoch)?);
             mutations.extend(decided(OrderDecisionKind::Admitted, epoch));
+            // A first admission pins its asset inputs; every later one reads
+            // them back. A bound slice names an output that exists.
+            let assets = &ctx.asset_inputs;
+            for bound in assets.rows().filter(|r| r.state == AssetInputState::Bound) {
+                match (&bound.commit, &bound.slot) {
+                    (Some(commit), Some(slot)) if ctx.inputs.output(commit, slot).is_some() => {}
+                    _ => return corrupt("a bound asset input without its output"),
+                }
+            }
+            if !assets.pinned {
+                mutations.extend(assets.rows().map(|row| {
+                    Mutation::Partitions(PartitionMutation::InsertAssetInput(AssetInputRow {
+                        epoch,
+                        resolved_at_ms: ctx.now_ms,
+                        ..row.clone()
+                    }))
+                }));
+            }
             let admission = Admission {
                 fence,
                 invocation: Invocation {
@@ -796,6 +994,7 @@ pub fn decide_claim(
                 checkpoint: ctx.checkpoint.clone(),
                 generation: generation.clone(),
                 context: ctx.run.context.clone(),
+                asset_inputs: AssetInput::of_context(&ctx.asset_inputs),
             };
             ClaimDecision::Admit(Box::new(admission), mutations)
         }
@@ -974,14 +1173,14 @@ pub fn advance_dependents(
         if row.state != InvocationState::Waiting {
             continue;
         }
-        let states = dependent
+        let edges = dependent
             .predecessors
             .iter()
-            .map(|(task, state)| match settled {
-                Some((settled, state)) if settled == task => state,
-                _ => *state,
+            .map(|(task, state, kind)| match settled {
+                Some((settled, state)) if settled == task => (state, *kind),
+                _ => (*state, *kind),
             });
-        match evaluate(row.trigger_rule, states) {
+        match readiness(row.trigger_rule, edges) {
             Readiness::Pending => {}
             Readiness::Ready => mutations.push(update(row, |set| {
                 set.state = InvocationState::Ready;

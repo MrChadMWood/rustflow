@@ -11,6 +11,7 @@
 //! (`flow-store/src/native_task/tests*`, `preview_retry/tests.rs`). Real
 //! races between connections are backend-specific and live with each backend.
 
+mod admission;
 mod artifacts;
 mod assets;
 mod automation;
@@ -236,6 +237,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(grouped::cases::<B>());
     cases.extend(streams::cases::<B>());
     cases.extend(partitions::cases::<B>());
+    cases.extend(admission::cases::<B>());
     cases
 }
 

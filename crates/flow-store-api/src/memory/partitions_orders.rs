@@ -94,6 +94,16 @@ impl State {
             .count() as i64
     }
 
+    /// `RunValue::consumed` of the output `(commit, slot)`.
+    pub(super) fn consumed(&self, commit: &str, slot: &str) -> bool {
+        self.partitions_orders.asset_inputs.values().any(|input| {
+            input.state == AssetInputState::Bound
+                && input.commit.as_deref() == Some(commit)
+                && input.slot.as_deref() == Some(slot)
+                && self.unfinished(&input.run)
+        })
+    }
+
     /// `RetentionFacts::pending_consumers` of `run`.
     pub(super) fn pending_consumers(&self, run: &str) -> i64 {
         self.partitions_orders

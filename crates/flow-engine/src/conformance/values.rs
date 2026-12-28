@@ -52,7 +52,7 @@ const SWEEP: &[MaintenanceKind] = &[MaintenanceKind::ArtifactsSweep];
 const OLD: i64 = 1;
 const YOUNG: i64 = 4_000_000_000_000;
 
-fn rule(path: &str, value: Json) -> Setting {
+pub(super) fn rule(path: &str, value: Json) -> Setting {
     Setting {
         path: path.into(),
         value,
@@ -62,7 +62,7 @@ fn rule(path: &str, value: Json) -> Setting {
 }
 
 /// Apply these `retention_policy` resources (and nothing else).
-fn apply<S: Store>(e: &mut Engine<S>, resources: Vec<(&str, Vec<Setting>)>) {
+pub(super) fn apply<S: Store>(e: &mut Engine<S>, resources: Vec<(&str, Vec<Setting>)>) {
     let desired = Desired {
         project: "values".into(),
         target: "prod".into(),
@@ -147,7 +147,7 @@ fn inline_value() -> Output {
 }
 
 /// Make `kinds` due and run steps until the job is not due now; the items.
-fn run_job<S: Store>(
+pub(super) fn run_job<S: Store>(
     e: &mut Engine<S>,
     controls: &Controls,
     worker: &str,

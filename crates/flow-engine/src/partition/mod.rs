@@ -17,6 +17,7 @@
 //!    document (`invocation.assets`) and one asset write scope per
 //!    required output slice (`invocation.writes`).
 
+pub mod admit;
 pub mod document;
 pub mod pins;
 pub mod ports;
@@ -619,6 +620,9 @@ fn register(name: &str, spec: &DomainSpec, document: &str, now_ms: i64) -> Vec<M
 pub struct Planned {
     pub partitions: TaskPartitions,
     pub slices: TaskSlices,
+    /// The tasks of the plan this one gets an `asset` edge from
+    /// ([`asset_edges`]), ascending.
+    pub producers: Vec<String>,
 }
 
 /// The partition document of `task` in `plan` (ports and the bindings they
@@ -702,7 +706,14 @@ fn plan_with(
                     }
                 }
                 partitions.digest = slices.digest();
-                out.insert(task.task.clone(), Planned { partitions, slices });
+                out.insert(
+                    task.task.clone(),
+                    Planned {
+                        partitions,
+                        slices,
+                        producers: Vec::new(),
+                    },
+                );
             }
             Err(slices::Error::Diagnostic(why)) => refused.push(diagnostic(Some(&task.task), why)),
             Err(slices::Error::Membership(why)) => {
@@ -722,8 +733,133 @@ fn plan_with(
         refused.push(diagnostic(None, why));
     }
     if refused.is_empty() {
+        refused.extend(asset_edges(plan, &mut out));
+    }
+    if refused.is_empty() {
         Ok(out)
     } else {
         Err(PinError::Invalid(refused))
     }
+}
+
+/// The slices a producer `task` of the plan writes of `asset` at these
+/// pins: its output port's required slices; `None` for a reported output,
+/// whose slices only its body names; the whole asset when the task has no
+/// partition document (the asset is unpartitioned).
+fn produced<'a>(
+    planned: &'a BTreeMap<String, Planned>,
+    task: &str,
+    asset: &str,
+) -> Option<BTreeSet<&'a str>> {
+    match planned.get(task).and_then(|p| p.slices.outputs.get(asset)) {
+        Some(port) if port.reported => None,
+        Some(port) => Some(port.required().collect()),
+        None => Some(BTreeSet::from([""])),
+    }
+}
+
+/// Derive the `asset` edges (R32-M4-01, 4.2): a task gets one edge of kind
+/// `asset` from each other task of the plan that materializes an asset
+/// one of its input ports reads, when the producer's output slices (at
+/// these pins) meet the port's required slices, and the task declares no
+/// edge from that producer already. An `asset` edge orders (the consumer
+/// waits until the producer is terminal) but does not count in the
+/// trigger rule; whether the input exists is guard 8's decision. A
+/// reported output may write any slice, so it always orders. A task never
+/// orders after itself (`window(offset=-1)` onto its own asset). Declared
+/// and derived edges together must be acyclic (`DEPENDENCY_CYCLE`).
+fn asset_edges(plan: &PlanSpec, planned: &mut BTreeMap<String, Planned>) -> Vec<Diagnostic> {
+    let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (task, consumer) in planned.iter() {
+        let Some(spec) = plan.tasks.iter().find(|spec| &spec.task == task) else {
+            continue;
+        };
+        let mut producers = BTreeSet::new();
+        for input in &consumer.partitions.ports.inputs {
+            let Some(port) = consumer.slices.inputs.get(&input.parameter) else {
+                continue;
+            };
+            let wanted: BTreeSet<&str> = port
+                .slices
+                .iter()
+                .filter(|slice| slice.state != slices::SliceState::OutOfRange)
+                .map(|slice| slice.key.as_str())
+                .collect();
+            for (producer, assets) in &plan.assets {
+                if producer == task
+                    || !assets.outputs.contains_key(&input.asset)
+                    || spec.after.iter().any(|edge| &edge.predecessor == producer)
+                {
+                    continue;
+                }
+                let meets = match produced(planned, producer, &input.asset) {
+                    None => true,
+                    Some(written) => written.iter().any(|key| wanted.contains(key)),
+                };
+                if meets {
+                    producers.insert(producer.clone());
+                }
+            }
+        }
+        if !producers.is_empty() {
+            found.insert(task.clone(), producers.into_iter().collect());
+        }
+    }
+    // Declared and derived edges together: Kahn's algorithm.
+    let mut blocked: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut successors: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for spec in &plan.tasks {
+        let derived = found.get(&spec.task).into_iter().flatten();
+        let predecessors: BTreeSet<&str> = spec
+            .after
+            .iter()
+            .map(|edge| edge.predecessor.as_str())
+            .chain(derived.map(String::as_str))
+            .collect();
+        blocked.insert(&spec.task, predecessors.len());
+        for predecessor in predecessors {
+            successors.entry(predecessor).or_default().push(&spec.task);
+        }
+    }
+    let mut free: Vec<&str> = blocked
+        .iter()
+        .filter(|(_, n)| **n == 0)
+        .map(|(task, _)| *task)
+        .collect();
+    let mut ordered = 0;
+    while let Some(task) = free.pop() {
+        ordered += 1;
+        for successor in successors.get(task).into_iter().flatten() {
+            let left = blocked.get_mut(successor).expect("a plan task");
+            *left -= 1;
+            if *left == 0 {
+                free.push(successor);
+            }
+        }
+    }
+    if ordered < plan.tasks.len() {
+        let stuck: Vec<&str> = blocked
+            .iter()
+            .filter(|(_, n)| **n > 0)
+            .map(|(task, _)| *task)
+            .collect();
+        return vec![found_cycle(&stuck)];
+    }
+    for (task, producers) in found {
+        if let Some(entry) = planned.get_mut(&task) {
+            entry.producers = producers;
+        }
+    }
+    Vec::new()
+}
+
+fn found_cycle(stuck: &[&str]) -> Diagnostic {
+    found(
+        "DEPENDENCY_CYCLE",
+        None,
+        format!(
+            "task dependencies with the asset edges of input ports form a cycle among {}",
+            stuck.join(", ")
+        ),
+    )
 }

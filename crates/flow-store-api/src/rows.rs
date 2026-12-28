@@ -1296,6 +1296,10 @@ pub struct RunValue {
     /// the same asset and partition was accepted after it. `None` for an
     /// output that materializes no asset.
     pub materialization: Option<bool>,
+    /// An unfinished run without a tombstone pinned this output as a
+    /// `bound` asset input (`asset_input`): its admission's inputs, which
+    /// every later dispatch of that invocation reads.
+    pub consumed: bool,
 }
 
 /// A plan revision no run row and no flow names, with what is left of
