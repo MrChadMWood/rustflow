@@ -53,7 +53,7 @@ pub struct Dispatched {
     /// Requests recorded `skipped` by a refusal.
     pub skipped: u32,
     /// Requests left `pending` for later (run limit under `catchup: all`,
-    /// an undecided commit).
+    /// a refusal a later state can clear, an undecided commit).
     pub deferred: u32,
 }
 
@@ -247,7 +247,12 @@ impl<S: Store> Engine<S> {
                     // AU-11 recovery evaluators: begin
                     Some(recovery::HOLD_CLOSED) => Mark::Skip(RequestReason::HoldClosed),
                     // AU-11 recovery evaluators: end
-                    _ => Mark::Later,
+                    // A refusal of the selection itself is final (PT-08):
+                    // no later state admits it. Any other may clear, and
+                    // is tried again later.
+                    code => code
+                        .and_then(RequestReason::of_refusal)
+                        .map_or(Mark::Later, Mark::Skip),
                 },
                 Err(error) => return Err(error),
             };

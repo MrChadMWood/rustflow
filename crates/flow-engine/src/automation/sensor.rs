@@ -739,10 +739,16 @@ impl<S: Store> Engine<S> {
     ) -> Result<Option<AutomationEvaluationRow>> {
         require(valid_key(name) && n >= 1)?;
         let mut tx = self.store.begin(Intent::Read)?;
-        Ok(tx
+        let Some(mut found) = tx
             .load_evaluations(name, Some(n - 1), 1)?
             .into_iter()
-            .find(|row| row.evaluation == n))
+            .find(|row| row.evaluation == n)
+        else {
+            return Ok(None);
+        };
+        let mut budget = MAX_DISCOVERY_PAGE as usize;
+        crate::project::annotate_refused(&mut tx, name, &mut found, &mut budget)?;
+        Ok(Some(found))
     }
 
     /// Pause sensor `name`: no evaluation starts until it is resumed. An

@@ -6,7 +6,7 @@
 //! | Rule | Selects, for the partition `P` containing the tick |
 //! | --- | --- |
 //! | `previous` | the partition before `P`: the last one whose window ended at or before the tick |
-//! | `current` | `P` itself (open until it ends: its asset needs `include-open`) |
+//! | `current` | `P` itself, open until it ends: refused at plan unless each asset it selects has `include-open` |
 //! | `{last: N}` | the `N` partitions before `P`, as one range |
 //! | `{offset: -K}` | the partition `K` before `P` (`0` is `current`) |
 //! | `all` | every member of a static or dynamic domain at the run's pin |
@@ -28,7 +28,7 @@ use crate::*;
 use flow_core::slices::{self, Domain, Selection, Selections, TimeDomain};
 use flow_store_api::partitions::DomainState;
 use serde_json::Value as Json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A schedule of a flow whose partitioned assets need a selection, without
 /// `partitions:`; or a rule that names no domain the flow can select.
@@ -113,12 +113,13 @@ impl Spec {
     }
 }
 
-/// The domains a plan's runs must select: the domain of each partitioned
-/// asset a task materializes through a port that is not `reported`, or
-/// reads through an input port. Ascending, without repeats.
-pub fn selected_domains(plan: &PlanSpec) -> Vec<String> {
+/// The domains a plan's runs must select, each with the partitioned
+/// assets that make it so: an asset a task materializes through a port
+/// that is not `reported`, or reads through an input port. Ascending,
+/// without repeats.
+fn selecting_assets(plan: &PlanSpec) -> BTreeMap<String, BTreeSet<String>> {
     let facet = &plan.partitions;
-    let mut out = std::collections::BTreeSet::new();
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (task, assets) in &plan.assets {
         for asset in assets.outputs.keys() {
             let Some(binding) = facet.assets.get(asset) else {
@@ -130,18 +131,22 @@ pub fn selected_domains(plan: &PlanSpec) -> Vec<String> {
                 .and_then(|ports| ports.outputs.get(asset))
                 .is_some_and(|port| port.reported);
             if !reported {
-                out.insert(binding.domain.clone());
+                out.entry(binding.domain.clone())
+                    .or_default()
+                    .insert(asset.clone());
             }
         }
     }
     for ports in facet.ports.values() {
         for input in &ports.inputs {
             if let Some(binding) = facet.assets.get(&input.asset) {
-                out.insert(binding.domain.clone());
+                out.entry(binding.domain.clone())
+                    .or_default()
+                    .insert(input.asset.clone());
             }
         }
     }
-    out.into_iter().collect()
+    out
 }
 
 fn kind_fits(rule: Rule, spec: &DomainSpec) -> bool {
@@ -159,7 +164,8 @@ pub fn resolve(
     spec: Option<&Spec>,
     plan: &PlanSpec,
 ) -> std::result::Result<BTreeMap<String, Rule>, (&'static str, String)> {
-    let needed = selected_domains(plan);
+    let selecting = selecting_assets(plan);
+    let needed: Vec<String> = selecting.keys().cloned().collect();
     let domains = &plan.partitions.domains;
     let resolved = match spec {
         None if needed.is_empty() => return Ok(BTreeMap::new()),
@@ -211,6 +217,33 @@ pub fn resolve(
                     spec.describe()
                 ),
             ));
+        }
+        // `current` selects the window still open at the tick: a member
+        // only of an asset that includes open windows.
+        if *rule == Rule::Offset(0) {
+            let closed: Vec<&str> = selecting
+                .get(domain)
+                .into_iter()
+                .flatten()
+                .filter(|asset| {
+                    plan.partitions
+                        .assets
+                        .get(*asset)
+                        .is_some_and(|binding| !binding.extent.include_open)
+                })
+                .map(String::as_str)
+                .collect();
+            if !closed.is_empty() {
+                return Err((
+                    SCHEDULE_PARTITION_INVALID,
+                    format!(
+                        "partitions of {domain}: current selects the window still open at each \
+                         tick, which is no partition of {} without open windows; give it \
+                         include-open, or use previous",
+                        closed.join(", ")
+                    ),
+                ));
+            }
         }
     }
     Ok(resolved)

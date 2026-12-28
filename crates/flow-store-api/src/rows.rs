@@ -563,6 +563,15 @@ vocabulary! {
         HoldClosed => "hold_closed",
         MissedDeadline => "missed_deadline",
         Operator => "operator",
+        // A submission refused the request's partition selection itself
+        // (PT-08): final, never tried again. Each is its refusal code in
+        // lower case ([`RequestReason::refusal_code`]).
+        PartitionKeyInvalid => "partition_key_invalid",
+        PartitionRangeUnordered => "partition_range_unordered",
+        PartitionSelectionInvalid => "partition_selection_invalid",
+        PartitionSelectionRequired => "partition_selection_required",
+        PartitionSelectionTooLarge => "partition_selection_too_large",
+        PartitionSelectionUnbounded => "partition_selection_unbounded",
         PredecessorFailed => "predecessor_failed",
         RunConflict => "run_conflict",
         RunExpired => "run_expired",
@@ -572,6 +581,50 @@ vocabulary! {
         // already answers.
         SamePartition => "same_partition",
         SliceCurrent => "slice_current",
+    }
+}
+
+impl RequestReason {
+    /// The submission refusals of a request's partition selection itself,
+    /// by code: dispatch records the request `skipped` with this reason
+    /// instead of trying it again. A refusal a later state can clear (a
+    /// run limit, an unregistered or retired domain, a binding to apply, an
+    /// unknown dynamic key, a key past the pinned calendar) is not one.
+    pub const SELECTION_REFUSALS: &'static [(&'static str, Self)] = &[
+        ("PARTITION_KEY_INVALID", Self::PartitionKeyInvalid),
+        ("PARTITION_RANGE_UNORDERED", Self::PartitionRangeUnordered),
+        (
+            "PARTITION_SELECTION_INVALID",
+            Self::PartitionSelectionInvalid,
+        ),
+        (
+            "PARTITION_SELECTION_REQUIRED",
+            Self::PartitionSelectionRequired,
+        ),
+        (
+            "PARTITION_SELECTION_TOO_LARGE",
+            Self::PartitionSelectionTooLarge,
+        ),
+        (
+            "PARTITION_SELECTION_UNBOUNDED",
+            Self::PartitionSelectionUnbounded,
+        ),
+    ];
+
+    /// The reason a final selection refusal `code` records.
+    pub fn of_refusal(code: &str) -> Option<Self> {
+        Self::SELECTION_REFUSALS
+            .iter()
+            .find(|(known, _)| *known == code)
+            .map(|(_, reason)| *reason)
+    }
+
+    /// The refusal code of a selection-refusal reason.
+    pub fn refusal_code(self) -> Option<&'static str> {
+        Self::SELECTION_REFUSALS
+            .iter()
+            .find(|(_, reason)| *reason == self)
+            .map(|(code, _)| *code)
     }
 }
 

@@ -1366,8 +1366,12 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
-        let evaluations =
+        let mut evaluations =
             tx.load_evaluations(name, Some(row.evaluation - i64::from(limit)), limit)?;
+        let mut budget = MAX_DISCOVERY_PAGE as usize;
+        for evaluation in evaluations.iter_mut().rev() {
+            annotate_refused(&mut tx, name, evaluation, &mut budget)?;
+        }
         let (_, now_ms) = tx.load_deployment()?;
         let mut recent: Vec<AutomationRequestRow> = Vec::new();
         let mut ahead = Vec::new();
@@ -1553,6 +1557,51 @@ pub struct AutomationView {
     pub waiting: Vec<RequestWait>,
     /// The database time of the read.
     pub now_ms: i64,
+}
+
+/// Add `refused` to an evaluation's explanation as read: each request it
+/// `requested` that dispatch then recorded `skipped` because submission
+/// refused its partition selection, with the refusal code. The evaluation
+/// row is immutable and dispatch decides after it, so the requests' state
+/// says. At most `budget` requests are read, over all evaluations shown.
+pub(crate) fn annotate_refused<T: Tx + ?Sized>(
+    tx: &mut T,
+    name: &str,
+    evaluation: &mut AutomationEvaluationRow,
+    budget: &mut usize,
+) -> Result<()> {
+    let Ok(mut explanation) = serde_json::from_str::<Json>(&evaluation.explanation) else {
+        return Ok(());
+    };
+    let keys: Vec<String> = explanation["requested"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .filter(|key| valid_key(key))
+        .map(str::to_owned)
+        .collect();
+    let mut refused = Vec::new();
+    for key in keys {
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
+        let Some(request) = tx.load_request(name, &key)? else {
+            continue;
+        };
+        if request.state == RequestState::Skipped
+            && request.evaluation == evaluation.evaluation
+            && let Some(code) = request.reason.and_then(RequestReason::refusal_code)
+        {
+            refused.push(json!({"key": key, "code": code}));
+        }
+    }
+    if !refused.is_empty() {
+        explanation["refused"] = Json::Array(refused);
+        evaluation.explanation = canonical(&explanation);
+    }
+    Ok(())
 }
 
 /// One waiting task of an outstanding request's run.

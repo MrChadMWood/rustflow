@@ -39,7 +39,10 @@ the evaluator and the worker through the installed ``rflow``:
    with the requests and the cursor; each requested run selects its key,
    which ``rflow explain`` lists at the run's pinned revision. A later
    evaluation retires one key: the current revision no longer lists it,
-   the earlier one still does.
+   the earlier one still does. A request of ``bill`` selecting no customer
+   is recorded ``skipped`` (reason ``partition_selection_required``, code
+   ``PARTITION_SELECTION_REQUIRED``) at its first dispatch and never tried
+   again; ``sensors show --evaluation N`` lists it under ``refused``.
 """
 
 import argparse
@@ -126,8 +129,10 @@ def watch(cursor):
     gone = open({gone!r}).read().split() if os.path.exists({gone!r}) else []
     names = sorted(n for n in os.listdir({tenants!r}) if n not in gone)
     new = [n for n in names if cursor is None or n > cursor]
+    # A request selecting no customer, which a run of bill needs.
+    unselected = [RunRequest("bill", key="unselected")] if os.path.exists({bad!r}) else []
     return Evaluation(
-        [RunRequest("bill", key=n, partitions={{"customers": [n]}}) for n in new],
+        [RunRequest("bill", key=n, partitions={{"customers": [n]}}) for n in new] + unselected,
         cursor=names[-1] if names else cursor,
         discoveries={{"customers": names}} if names else {{}},
         retirements={{"customers": gone}} if gone else {{}},
@@ -362,8 +367,9 @@ def membership(case):
     for name in ("acme", "bolt"):
         (tenants / name).mkdir()
     (case.project / "flows" / "bill.py").write_text(BILL)
+    bad = case.root / "unselected"
     (case.project / "flows" / "tenants.py").write_text(TENANTS.format(
-        gone=str(gone), tenants=str(tenants)))
+        gone=str(gone), tenants=str(tenants), bad=str(bad)))
     (case.project / "rflow_project.yml").write_text(
         PROJECT.format(backend=case.backend) + "partitions:\n  customers: {kind: dynamic}\n")
     out = case.root / "plan-tenants.json"
@@ -418,6 +424,32 @@ def membership(case):
     require([k["key"] for k in members()] == ["acme"], f"after retirement: {members()}")
     require([k["key"] for k in members("--revision", str(discovered))] == ["acme", "bolt"],
             "the discovering revision changed")
+    # A request whose selection submission refuses is skipped with the code
+    # at its first dispatch, never tried again; the requesting evaluation
+    # names it under `refused`.
+    bad.write_text("")
+    case.sensors("pause", TENANT_SENSOR)
+    case.sensors("resume", TENANT_SENSOR)
+    unselected = lambda: next((r for r in shown()["requests"]  # noqa: E731
+                               if r["key"] == "unselected"), None)
+    for _ in range(4):
+        case.run("evaluate unselected", "--role", "automation")
+        case.run("work unselected", "--role", "tasks")
+        if unselected() is not None:
+            break
+    case.run("dispatch unselected", "--role", "automation")
+    request = unselected()
+    require(request is not None
+            and (request["state"], request["reason"], request["code"], request["run"])
+            == ("skipped", "partition_selection_required", "PARTITION_SELECTION_REQUIRED", None),
+            f"unselected: {request}")
+    explained = case.sensors("show", TENANT_SENSOR, "--evaluation",
+                             str(request["evaluation"]))["evaluation"]["explanation"]
+    require(explained.get("refused") == [{"key": "unselected",
+                                          "code": "PARTITION_SELECTION_REQUIRED"}],
+            f"refused: {explained}")
+    case.run("dispatch again", "--role", "automation")
+    require(unselected() == request, f"unselected changed: {unselected()}")
 
 
 def run(journey, postgres):
