@@ -962,7 +962,7 @@ watched flow's finished runs, each asset's newest materialization and, for
 a `checked` subject, the check results of that materialization's own
 commit (`Tx::load_asset_records`). The grammar, the evaluation and the
 explanation are the pure evidence kernel `flow_engine::evidence`, which
-the gates of claim guard 9 will share (R32-M4-04); the trigger keeps where
+the gates of claim guard 9 share (R32-M4-04); the trigger keeps where
 a run predicate stands, the cursor, the candidates and admission.
 
 - Facts: `materialized` is true while the asset has a whole-asset

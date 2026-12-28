@@ -192,6 +192,7 @@ fn plan(tasks: &[&str]) -> PlanSpec {
         codecs: Default::default(),
         assets: Default::default(),
         evaluator: None,
+        requires: Default::default(),
     }
 }
 

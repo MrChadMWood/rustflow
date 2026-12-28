@@ -24,7 +24,8 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
 | `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
 | `src/assets.rs` | Recorded assets (G-04): a task's asset declaration (`TaskAssets`: asset to slot, declared checks), its validation, and the `materialization` and `check_result` rows an accepted success writes in its own transaction |
-| `src/evidence.rs` | The evidence kernel (R32-M4-04 OR-02), pure: facts (`succeeded`, `materialized`, `checked`, reserved `covered`, `changed`, `consumed`, marks `seeded`, `passed`), requirements over them, the expression grammar, Kleene truth and the explained `evaluate` over one cut's subjects; triggers use it now and claim guard 9's gates later |
+| `src/order.rs` | Claim guard 9: the stored gate (`GateSpec`), plan validation of `requires`, the subjects' standings from one claim's context, evaluation, settlements and the `order_decision` row |
+| `src/evidence.rs` | The evidence kernel (R32-M4-04 OR-02), pure: facts (`succeeded`, `materialized`, `checked`, reserved `covered`, `changed`, `consumed`, marks `seeded`, `passed`), requirements over them, the expression grammar, Kleene truth and the explained `evaluate` over one cut's subjects; triggers and claim guard 9's gates (`src/order.rs`) share it |
 | `src/destination.rs` | A lineage or history destination's applied location (`Location`): an absolute directory, or an S3 bucket, prefix, endpoint, region and credentials reference (`S3Location`) |
 | `src/history.rs` | `history.export`: the applied history destination (`HistoryExport`) a claim carries, the destination refusal, and where a removed run's archived manifest is (`Engine::history_archive`) |
 | `src/observed.rs` | Observed schemas (G-05): the bounded reader of an encoded `arrow/1` IPC stream's schema and record batch headers and an `npy/1` header (never a value buffer), the canonical schema body and digest, and the `observed_schema` and `output_schema` rows an accepted success writes under `generate.observed-schema` |
@@ -34,7 +35,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings; `project/automation.rs` the automation actions and the timezone pin, `project/partitions.rs` the `partition_domain` actions (PT-05) |
 | `src/partition_domains.rs` | Partition domains as deployment state (PT-05): the definition document and its parse into `flow_core::slices::Domain`, `Engine::change_membership` with the shared in-transaction `membership_mutations`, and the domain reads (`list_partition_domains`, `show_partition_domain`) |
 | `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases and `conformance/faults.rs` the fault corpus |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -82,9 +83,28 @@ them), call them again.
 and `explain` reports every answer from the same functions. Present now: 1 deployment and
 worker, 2 run and invocation state, 3 deadline, 4 dependencies, 5 hard eligibility, 6 owned
 domain, 7 budgets (the active-run limit of the run's flow, then the run's `max_running`), 8
-input availability, 10 write scopes, 12 once admission. Guards 9 and 11 arrive with their
-facets and slot into the same table. A guard is `fn(&ClaimContext) -> Verdict`; what it needs
-must be in the context.
+input availability, 9 evidence and order, 10 write scopes, 12 once admission. Guard 11
+arrives with its facet and slots into the same table. A guard is `fn(&ClaimContext) ->
+Verdict`; what it needs must be in the context.
+
+Guard 9 (R32-M4-04, `src/order.rs`) reads the invocation's stored gate
+(`invocation.gate`: `{}` or the canonical `{"requires": GATE}` from `PlanSpec.requires`,
+which the local preview lowers from the wire task's `gate`, the canonical form of
+`rflow._order.gate`; admission still refuses such a plan with `ORDER_NOT_ADMITTED`) and
+`ClaimContext.gate`, which the engine fills: `Tx::load_gate` for asset subjects (whole asset;
+pending while a write scope reservation covers it) and `Tx::load_asset_records` for each
+commit a task or asset subject names. A task subject must be a predecessor edge of the task
+(`GATE_UNKNOWN_TASK` otherwise; malformed gates are `GATE_INVALID`); its facts come from the
+predecessor's accepted outcome. The gate is the evidence kernel's Kleene `all`/`any`/`not`
+over leaves `{task|asset, is, otherwise: wait|skip|fail}`; the decisive leaf picks the
+response. Unknown (pending, held, not read) always waits (`Wait::Gate`); false waits, or
+settles without a dispatch: `skip` to `skipped` with failure `gate_unsatisfied`, `fail` to
+`upstream_failed` with `gate_failed`, at an unchanged epoch. A refusal at guard 9 reserves no
+scope and consumes no once admission. A `ready` invocation whose gate waits is parked:
+`not_before_ms` moves to now plus `Limits::gate_recheck_ms` (10 s by default), and it counts
+toward `eligibility_scan`, not the claim scan. Each admission or settlement writes one
+`order_decision` row (`admitted` at the new epoch, `skipped` or `failed`) with the bounded
+explained gate tree; a wait writes none. `explain` reports the tree as `Explanation.gate`.
 
 Guard 7 reads `ClaimContext.run_limit`, which the engine fills (`runs.rs`) for a run whose
 `run.flow` names a flow with an applied `max-active-runs`: `Tx::load_run_admission` counts

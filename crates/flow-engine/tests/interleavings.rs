@@ -902,3 +902,293 @@ mod sensors {
         assert_eq!(visited, 8 + 64 + 512 + 4096);
     }
 }
+
+/// Guard 9 in a run: `loads` after `poll` with the gate
+/// `{task: poll, is: materialized, otherwise: skip}`. Two workers claim,
+/// complete `poll` with rows, empty or failed, let leases expire, and the
+/// controller propagates and moves the clock past the gate recheck, in
+/// every order up to a fixed depth. After every step `loads` ran only
+/// over an accepted success of `poll` that materialized, citing it in an
+/// `admitted` decision of that epoch; it was skipped by its gate only
+/// over an empty success, with a `skipped` decision and no dispatch; and
+/// no decision names a commit that was not accepted.
+mod gates {
+    use flow_engine::*;
+    use flow_model::identity::blob_digest;
+    use flow_model::native_task::{InvocationId, LossPolicy, OutcomeStatus, Rejection};
+    use flow_store_api::memory::MemoryStore;
+    use flow_store_api::orders::OrderDecisionKind;
+    use flow_store_api::*;
+    use serde_json::{Value as Json, json};
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// How many explored states had `loads` admitted, and skipped by its gate.
+    static ADMITTED: AtomicU64 = AtomicU64::new(0);
+    static SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+    const LEASE: u32 = 1_000;
+    const RECHECK: u32 = 500;
+    const OPS: usize = 8;
+
+    #[derive(Clone)]
+    struct World {
+        store: MemoryStore,
+        run: Submitted,
+        workers: [String; 2],
+        holding: [Option<Admission>; 2],
+        /// Accepted successes of `poll`: commit and whether it had rows.
+        polls: BTreeMap<String, bool>,
+        commits: u32,
+    }
+
+    fn task(name: &str) -> TaskSpec {
+        TaskSpec {
+            task: name.into(),
+            definition: blob_digest(name.as_bytes()),
+            inputs: blob_digest(b"inputs"),
+            outputs: Vec::new(),
+            loss_policy: LossPolicy::RetrySafe,
+            queue: "default".into(),
+            trigger_rule: TriggerRule::AllSuccess,
+            retry: Some(RetryPolicy::fixed(1, 10)),
+            deadline_at_ms: None,
+            attempt_timeout_ms: None,
+            after: Vec::new(),
+            writes: Vec::new(),
+            once: false,
+            checkpoint: None,
+        }
+    }
+
+    fn limits() -> Limits {
+        Limits {
+            gate_recheck_ms: RECHECK,
+            ..Limits::default()
+        }
+    }
+
+    impl World {
+        fn new() -> Self {
+            let store = MemoryStore::initialize("deployment");
+            let mut engine = Engine::open_with(store.clone(), limits()).unwrap();
+            let mut poll = task("poll");
+            poll.outputs = vec![SlotContract {
+                slot: "asset.0".into(),
+                codec_contract: blob_digest(b"codec"),
+                required: false,
+            }];
+            let mut loads = task("loads");
+            loads.after = vec![EdgeSpec::control("poll")];
+            let mut plan = PlanSpec::new(vec![loads, poll]);
+            plan.assets.insert(
+                "poll".into(),
+                TaskAssets {
+                    outputs: BTreeMap::from([("sales:inbox".into(), "asset.0".into())]),
+                    checks: BTreeMap::new(),
+                },
+            );
+            plan.requires.insert(
+                "loads".into(),
+                json!({"task": "poll", "is": "materialized", "otherwise": "skip"}),
+            );
+            let request = RunRequest {
+                run: Some("run".into()),
+                parameters: blob_digest(b"parameters"),
+                deadline_at_ms: None,
+                max_running: None,
+                context: None,
+            };
+            let run = engine.submit(&plan, &request).unwrap();
+            let workers = [
+                engine.register_worker("a", "host").unwrap(),
+                engine.register_worker("b", "host").unwrap(),
+            ];
+            Self {
+                store,
+                run,
+                workers,
+                holding: [None, None],
+                polls: BTreeMap::new(),
+                commits: 0,
+            }
+        }
+
+        fn fork(&self) -> Self {
+            Self {
+                store: self.store.fork(),
+                ..self.clone()
+            }
+        }
+
+        fn id(&self, task: &str) -> InvocationId {
+            InvocationId {
+                run: self.run.run.clone(),
+                revision: self.run.revision.clone(),
+                task: task.into(),
+            }
+        }
+
+        fn row(&self, engine: &mut Engine<MemoryStore>, task: &str) -> InvocationRow {
+            engine
+                .explain(&self.id(task), "observer")
+                .unwrap()
+                .unwrap()
+                .invocation
+        }
+
+        fn decisions(&self) -> Vec<orders::OrderDecisionRow> {
+            let mut store = self.store.clone();
+            let mut tx = store.begin(Intent::Read).unwrap();
+            tx.load_order_decisions(&self.run.run, Some("loads"))
+                .unwrap()
+        }
+
+        fn claim(&mut self, engine: &mut Engine<MemoryStore>, worker: usize) {
+            let Some(admission) = engine
+                .claim(&self.workers[worker], &Selector::default(), LEASE)
+                .unwrap()
+            else {
+                return;
+            };
+            if admission.invocation.id.task == "loads" {
+                let parent = &admission.inputs[0];
+                let commit = parent.evidence.as_ref().map(|e| e.commit.clone());
+                assert!(
+                    commit
+                        .as_ref()
+                        .is_some_and(|c| self.polls.get(c) == Some(&true)),
+                    "loads ran without a materialized poll"
+                );
+                let admitted: Vec<Json> = self
+                    .decisions()
+                    .iter()
+                    .filter(|row| {
+                        row.kind == OrderDecisionKind::Admitted
+                            && row.epoch == admission.fence.epoch
+                    })
+                    .map(|row| serde_json::from_str(&row.gates).unwrap())
+                    .collect();
+                assert_eq!(admitted.len(), 1, "an admission without its decision");
+                assert_eq!(admitted[0]["commit"].as_str(), commit.as_deref());
+            }
+            self.holding[worker] = Some(admission);
+        }
+
+        fn complete(&mut self, engine: &mut Engine<MemoryStore>, worker: usize, outcome: u8) {
+            let Some(admission) = self.holding[worker].clone() else {
+                return;
+            };
+            self.commits += 1;
+            let commit = format!("commit-{}", self.commits);
+            let codec = blob_digest(b"codec");
+            let envelope = Envelope {
+                fence: admission.fence.clone(),
+                commit: commit.clone(),
+                status: if outcome == 2 {
+                    Status::Failed {
+                        class: "error".into(),
+                        body_started: BodyStarted::Yes,
+                    }
+                } else {
+                    Status::Succeeded
+                },
+                outputs: if outcome == 0 && admission.invocation.id.task == "poll" {
+                    vec![Output::inline("asset.0", &codec, *b"[1]")]
+                } else {
+                    Vec::new()
+                },
+                report: Vec::new(),
+                checks: Vec::new(),
+                evaluation: None,
+            };
+            match engine.complete(&envelope) {
+                Ok(receipt) => {
+                    if admission.invocation.id.task == "poll"
+                        && receipt.completion.status == OutcomeStatus::Succeeded
+                    {
+                        self.polls.insert(commit, outcome == 0);
+                    }
+                }
+                Err(Error::Rejected(Rejection::Stale)) => {}
+                Err(other) => panic!("unexpected completion result: {other}"),
+            }
+        }
+
+        fn step(&mut self, op: usize) {
+            let mut engine = Engine::open_with(self.store.clone(), limits()).unwrap();
+            match op {
+                0 | 1 => self.claim(&mut engine, op),
+                2 => self.complete(&mut engine, 0, 0),
+                3 => self.complete(&mut engine, 1, 1),
+                4 => self.complete(&mut engine, 0, 2),
+                5 => {
+                    self.store.advance(i64::from(LEASE) + 1);
+                    for id in engine.expired(8).unwrap() {
+                        engine.recover_expired(&id).unwrap();
+                    }
+                }
+                6 => while engine.propagate(4).unwrap() {},
+                _ => self.store.advance(i64::from(RECHECK) + 1),
+            }
+            self.check(&mut engine);
+        }
+
+        fn check(&self, engine: &mut Engine<MemoryStore>) {
+            let loads = self.row(engine, "loads");
+            let decisions = self.decisions();
+            for row in &decisions {
+                let tree: Json = serde_json::from_str(&row.gates).unwrap();
+                let commit = tree["commit"]
+                    .as_str()
+                    .expect("a decision cites its commit");
+                let rows = self.polls.get(commit).copied();
+                assert!(rows.is_some(), "a decision cites an unaccepted commit");
+                match row.kind {
+                    OrderDecisionKind::Admitted => assert_eq!(rows, Some(true)),
+                    OrderDecisionKind::Skipped => assert_eq!(rows, Some(false)),
+                    OrderDecisionKind::Failed => panic!("no gate of this world fails"),
+                }
+            }
+            if loads.failure.as_deref() == Some(order::FAILURE_GATE_UNSATISFIED) {
+                SKIPPED.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(loads.state, InvocationState::Skipped);
+                assert_eq!(loads.epoch, 0, "a gate skip after a dispatch");
+                assert!(
+                    decisions
+                        .iter()
+                        .any(|row| row.kind == OrderDecisionKind::Skipped)
+                );
+            }
+            if loads.epoch > 0 {
+                ADMITTED.fetch_add(1, Ordering::Relaxed);
+                assert!(
+                    decisions
+                        .iter()
+                        .any(|row| row.kind == OrderDecisionKind::Admitted && row.epoch == 1)
+                );
+            }
+        }
+    }
+
+    fn explore(world: &World, depth: u32, visited: &mut u64) {
+        for op in 0..OPS {
+            let mut next = world.fork();
+            next.step(op);
+            *visited += 1;
+            if depth > 1 {
+                explore(&next, depth - 1, visited);
+            }
+        }
+    }
+
+    #[test]
+    fn every_short_interleaving_admits_or_settles_a_gated_task_only_on_its_evidence() {
+        let mut visited = 0;
+        explore(&World::new(), 5, &mut visited);
+        assert_eq!(visited, 8 + 64 + 512 + 4096 + 32_768);
+        // Both outcomes are reached, so the invariants are not vacuous.
+        assert!(ADMITTED.load(Ordering::Relaxed) > 0);
+        assert!(SKIPPED.load(Ordering::Relaxed) > 0);
+    }
+}

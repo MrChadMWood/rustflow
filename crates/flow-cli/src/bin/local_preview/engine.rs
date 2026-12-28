@@ -383,6 +383,12 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             codecs,
             assets,
             evaluator: None,
+            // The canonical gate of `rflow._order.gate`, read by guard 9.
+            requires: plan
+                .tasks
+                .iter()
+                .filter_map(|task| Some((task.name.clone(), task.gate.clone()?)))
+                .collect(),
         },
         request: RunRequest {
             run: run.map(str::to_owned),
@@ -2625,7 +2631,7 @@ fn explain<S: Store>(
         .iter()
         .find(|guard| !matches!(guard["verdict"].as_str(), Some("admit" | "not_evaluated")))
         .cloned();
-    Ok(json!({
+    let mut found = json!({
         "version": 1,
         "route": "engine",
         "run": run,
@@ -2640,7 +2646,12 @@ fn explain<S: Store>(
             .collect::<Vec<_>>(),
         "guards": guards,
         "decisive": decisive,
-    }))
+    });
+    // Guard 9's evaluated gate tree, for a task that declares one.
+    if let Some(gate) = explanation.gate {
+        found["gate"] = gate.json;
+    }
+    Ok(found)
 }
 
 fn verdict_name(verdict: &flow_engine::Verdict) -> &'static str {

@@ -260,6 +260,7 @@ SOCKET = (
             "exchanges_and_latency_per_command_stay_within_the_claim_budget",
             "postgres_store_never_duplicates_an_effect_across_the_fault_corpus",
             "overlapping_scope_claims_have_one_winner_and_never_wait_on_the_scope",
+            "a_gate_never_skips_on_a_completion_paused_in_its_commit",
             "resolutions_serialize_with_claims_and_with_each_other",
             "claims_and_placement_writes_have_one_transactional_order",
             "postgres_store_passes_every_publication_fault_case",
