@@ -27,7 +27,9 @@
 
 use super::admit::{self, Member, OnFailure, Order, Policy, Standing};
 use super::schedule::{FAILURE_RETRY_MS, TARGET_RETRY_MS};
-use crate::envelope::{CURSOR_BYTES, EVALUATION_REQUESTS};
+use crate::envelope::{
+    CURSOR_BYTES, EVALUATION_DOMAINS, EVALUATION_MEMBERSHIP_KEYS, EVALUATION_REQUESTS,
+};
 use crate::project::{canonical, duration_ms, refusal, stored_values};
 use crate::*;
 use serde_json::{Value as Json, json};
@@ -106,20 +108,48 @@ pub fn evaluator_context(name: &str, n: i64, cursor: Option<&str>, revision: i64
     crate::context_document(&document).expect("an evaluator context is bounded")
 }
 
-/// The run context of a requested run: the sensor, the key and the
-/// request's `params`. The evaluation number is not in it, so the same key
-/// and params in a later evaluation is the same payload (a replay).
+/// The run context of a requested run: the sensor, the key, the
+/// request's `params` and its partition selection (`partitions`, when it
+/// names one). The evaluation number is not in it, so the same key, params
+/// and selection in a later evaluation is the same payload (a replay).
 pub fn request_context(
     name: &str,
     key: &str,
     params: &Json,
+    partitions: Option<&Json>,
 ) -> std::result::Result<String, Diagnostic> {
-    crate::context_document(&json!({
+    let mut document = json!({
         "automation": name,
         "kind": "sensor",
         "key": key,
         "params": params,
-    }))
+    });
+    if let Some(partitions) = partitions {
+        document[crate::partition::CONTEXT_FIELD] = partitions.clone();
+    }
+    crate::context_document(&document)
+}
+
+/// A request's selection as JSON: `Ok(None)` when it names none.
+fn request_partitions(request: &EvaluationRequest) -> std::result::Result<Option<Json>, String> {
+    let Some(text) = &request.partitions else {
+        return Ok(None);
+    };
+    let value: Json = serde_json::from_str(text)
+        .map_err(|_| format!("partitions of {} are not JSON", request.key))?;
+    let parsed = flow_core::slices::Selections::parse(&value)
+        .map_err(|error| format!("partitions of {}: {error}", request.key))?;
+    if parsed.is_empty() {
+        return Err(format!("partitions of {} select no domain", request.key));
+    }
+    let canonical_selection = parsed.to_json();
+    if canonical(&canonical_selection) != *text {
+        return Err(format!(
+            "partitions of {} are not canonical (sorted domains, sorted unique keys)",
+            request.key
+        ));
+    }
+    Ok(Some(canonical_selection))
 }
 
 /// Why a returned request is refused, if it is.
@@ -143,12 +173,52 @@ fn request_problem(name: &str, request: &EvaluationRequest) -> Option<String> {
     if canonical(&params) != request.params {
         return Some(format!("params of {key} are not canonical JSON"));
     }
-    match request_context(name, key, &params) {
+    let partitions = match request_partitions(request) {
+        Ok(partitions) => partitions,
+        Err(why) => return Some(why),
+    };
+    match request_context(name, key, &params, partitions.as_ref()) {
         Ok(context) if context.len() <= CONTEXT_BYTES => None,
         _ => Some(format!(
             "the run context of {key} exceeds {CONTEXT_BYTES} bytes"
         )),
     }
+}
+
+/// Why an evaluation's discoveries and retirements are refused before
+/// any domain is read: too many domains, a key named twice or both
+/// discovered and retired, an empty list.
+fn membership_problems(evaluation: &Evaluation) -> Vec<String> {
+    let mut out = Vec::new();
+    let domains: std::collections::BTreeSet<&String> = evaluation
+        .discoveries
+        .keys()
+        .chain(evaluation.retirements.keys())
+        .collect();
+    if domains.len() > EVALUATION_DOMAINS {
+        out.push(format!(
+            "membership of more than {EVALUATION_DOMAINS} partition domains"
+        ));
+    }
+    for domain in domains {
+        if !crate::partition::valid_domain_name(domain) {
+            out.push(format!("{domain:?} is not a partition domain name"));
+            continue;
+        }
+        let add = evaluation.discoveries.get(domain);
+        let retire = evaluation.retirements.get(domain);
+        if add.is_some_and(Vec::is_empty) || retire.is_some_and(Vec::is_empty) {
+            out.push(format!("membership of {domain} lists no keys"));
+        }
+        let total = add.map_or(0, Vec::len) + retire.map_or(0, Vec::len);
+        if total > EVALUATION_MEMBERSHIP_KEYS {
+            out.push(format!(
+                "membership of {domain} names more than {EVALUATION_MEMBERSHIP_KEYS} keys; \
+                 discover the rest in the next evaluation (more=True)"
+            ));
+        }
+    }
+    out
 }
 
 fn listed(keys: &[String]) -> Json {
@@ -452,6 +522,7 @@ pub(crate) fn accept<T: Tx>(
     if evaluation.recovery.is_some() {
         problems.push("a sensor returns requests, not a recovery action".to_owned());
     }
+    problems.extend(membership_problems(evaluation));
     if !problems.is_empty() {
         let failed = record(
             &mut next,
@@ -479,7 +550,9 @@ pub(crate) fn accept<T: Tx>(
             continue;
         }
         let params: Json = serde_json::from_str(&request.params).expect("checked params");
-        let context = request_context(name, &request.key, &params).expect("checked context");
+        let partitions = request_partitions(request).expect("checked partitions");
+        let context = request_context(name, &request.key, &params, partitions.as_ref())
+            .expect("checked context");
         // Locks the request row, after the automation row, in key order.
         match tx.load_request(name, &request.key)? {
             Some(stored)
@@ -508,6 +581,70 @@ pub(crate) fn accept<T: Tx>(
         );
         return Ok(vec![refused, update(next)]);
     }
+    // Membership (PT-08): each domain the evaluation discovers or retires
+    // keys of, locked after the automation and request rows, in name order
+    // (lock 9 is a leaf). Accepted with the requests and the cursor, or the
+    // whole evaluation is refused and nothing is applied.
+    let source = format!("sensor:{name}");
+    let mut membership_mutations = Vec::new();
+    let mut membership = serde_json::Map::new();
+    let domains: std::collections::BTreeSet<&String> = evaluation
+        .discoveries
+        .keys()
+        .chain(evaluation.retirements.keys())
+        .collect();
+    for domain in domains {
+        let add = evaluation
+            .discoveries
+            .get(domain)
+            .cloned()
+            .unwrap_or_default();
+        let retire = evaluation
+            .retirements
+            .get(domain)
+            .cloned()
+            .unwrap_or_default();
+        let changed = match tx.load_partition_domain(domain)? {
+            None => Err(format!("partition domain {domain} is not registered")),
+            Some(stored) => match crate::partition_domains::membership_mutations(
+                tx, &stored, &add, &retire, &source, None, now_ms,
+            ) {
+                Ok(changed) => Ok(changed),
+                Err(Error::Invalid(found)) => Err(found
+                    .iter()
+                    .map(|d| format!("{}: {}", d.code, d.message))
+                    .collect::<Vec<_>>()
+                    .join("; ")),
+                Err(error) => return Err(error),
+            },
+        };
+        match changed {
+            Ok((mutations, outcome)) => {
+                membership_mutations.extend(mutations);
+                let count = |keys: &[String]| json!({"count": keys.len(), "keys": listed(keys)});
+                membership.insert(
+                    domain.clone(),
+                    json!({
+                        "revision": outcome.domain.revision,
+                        "added": count(&outcome.added),
+                        "reintroduced": count(&outcome.reintroduced),
+                        "retired": count(&outcome.retired),
+                        "unchanged": outcome.unchanged.len(),
+                    }),
+                );
+            }
+            Err(why) => {
+                let refused = record(
+                    &mut next,
+                    EvaluationResult::Failed,
+                    json!({"refused": [format!("membership of {domain}: {why}")]}),
+                    0,
+                );
+                return Ok(vec![refused, update(next)]);
+            }
+        }
+    }
+    let changed_membership = !membership_mutations.is_empty();
     let policy = Policy {
         order: Order::Any,
         on_failure: OnFailure::Wait,
@@ -530,8 +667,8 @@ pub(crate) fn accept<T: Tx>(
         next.due_at_ms = Some(now_ms);
     }
     let keys: Vec<String> = admitted.requests.iter().map(|r| r.key.clone()).collect();
-    let mut out = Vec::new();
-    if !keys.is_empty() || moved {
+    let mut out = membership_mutations;
+    if !keys.is_empty() || moved || changed_membership {
         let result = if keys.is_empty() {
             EvaluationResult::Advanced
         } else {
@@ -541,6 +678,9 @@ pub(crate) fn accept<T: Tx>(
             "requested": listed(&keys),
             "requested_count": keys.len(),
         });
+        if !membership.is_empty() {
+            explanation["membership"] = Json::Object(membership);
+        }
         if !replayed.is_empty() {
             explanation["replayed"] = listed(&replayed);
             explanation["replayed_count"] = json!(replayed.len());

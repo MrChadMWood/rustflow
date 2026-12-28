@@ -24,6 +24,7 @@ pub mod fill;
 pub mod recovery;
 // AU-11 recovery evaluators: end
 pub mod operator;
+pub mod partitions;
 pub mod retention;
 pub mod schedule;
 pub mod sensor;

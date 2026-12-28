@@ -1578,7 +1578,7 @@ them share a name with different definitions.
 
 ```python
 class Evaluation
-Evaluation(requests=(), *, cursor=..., more=False)
+Evaluation(requests=(), *, cursor=..., more=False, discoveries=None, retirements=None)
 ```
 
 What one sensor evaluation decided: the runs it requests and its new
@@ -1587,9 +1587,17 @@ cursor.
 `requests` is a list of `RunRequest` (at most 256). `cursor` is
 any JSON value of at most 3072 bytes (`None` clears it); omitted, the
 cursor the evaluation read is kept. `more=True` evaluates again at
-once instead of after `every`. The requests and cursor are recorded
-together, or not at all: if the cursor changed since the evaluation
-read it, nothing is recorded and the next evaluation reads the new one.
+once instead of after `every`.
+
+`discoveries` adds keys to dynamic partition domains and
+`retirements` retires members, each `{domain: [key, ...]}` (at most
+16 domains and 256 keys per domain). Only a key named in
+`retirements` is retired: one the sensor no longer lists stays a
+member.
+
+The requests, membership changes and cursor are recorded together, or
+not at all: if the cursor changed since the evaluation read it, nothing
+is recorded and the next evaluation reads the new one.
 
 ### Hold
 
@@ -1678,7 +1686,7 @@ Decide nothing: the hold stays for the operator.
 
 ```python
 class RunRequest
-RunRequest(flow, *, key, params=None)
+RunRequest(flow, *, key, params=None, partitions=None)
 ```
 
 One run a sensor asks for: a run of flow `flow` keyed `key`.
@@ -1689,6 +1697,10 @@ run, and the same key with other `params` is refused as a conflict.
 `params` is a JSON object the run reads as `run_context().params`.
 A key is 1 to 64 letters, digits, `_`, `.`, `:` or `-`; keys
 `eval-N` are the sensor's own.
+
+`partitions` selects the run's partitions, by domain:
+`{"customers": ["acme"]}`, `{"daily": {"range": ["2024-03-01", "2024-03-07"]}}` or `{"customers": "all"}`. A key the same
+evaluation discovers is a member when the run starts.
 
 ### daily
 

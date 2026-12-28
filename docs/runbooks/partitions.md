@@ -132,6 +132,11 @@ rflow run --target dev orders --partitions 2024-03-01..2024-03-02 --dry-run
 `rflow explain --run-id RUN --task TASK` shows the same `partitions` for a
 submitted run.
 
+A schedule selects partitions per tick with its `partitions` rule (see
+"Schedule partitioned flows" in [Run flows on a schedule](schedules.md)), and
+a sensor adds and retires dynamic members and requests runs of them (see
+"Sensors" in [Run workers on a shared deployment](shared-deployments.md)).
+
 A run without a project (`rflow run flow.py --db run.db --partition us`)
 registers its static, dynamic and multi domains and its bindings on its
 first run. A time domain needs its pinned timezone data, so an asset in a

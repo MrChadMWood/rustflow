@@ -494,11 +494,16 @@ class RunRequest:
     ``params`` is a JSON object the run reads as ``run_context().params``.
     A key is 1 to 64 letters, digits, ``_``, ``.``, ``:`` or ``-``; keys
     ``eval-N`` are the sensor's own.
+
+    ``partitions`` selects the run's partitions, by domain:
+    ``{"customers": ["acme"]}``, ``{"daily": {"range": ["2024-03-01",
+    "2024-03-07"]}}`` or ``{"customers": "all"}``. A key the same
+    evaluation discovers is a member when the run starts.
     """
 
-    __slots__ = ("flow", "key", "params")
+    __slots__ = ("flow", "key", "params", "partitions")
 
-    def __init__(self, flow, *, key, params=None):
+    def __init__(self, flow, *, key, params=None, partitions=None):
         if type(flow) is not str or not _FLOW_NAME.fullmatch(flow):
             raise ValueError("RunRequest flow must be a flow name")
         if type(key) is not str or not _REQUEST_KEY.fullmatch(key) or _EVALUATOR_KEY.fullmatch(key):
@@ -511,18 +516,84 @@ class RunRequest:
         object.__setattr__(self, "flow", flow)
         object.__setattr__(self, "key", key)
         object.__setattr__(self, "params", params)
+        object.__setattr__(self, "partitions", _selection(partitions))
 
     def __setattr__(self, name, value):
         raise AttributeError("a RunRequest is read-only")
 
     def __eq__(self, other):
         return (type(other) is RunRequest
-                and (self.flow, self.key, self.params) == (other.flow, other.key, other.params))
+                and (self.flow, self.key, self.params, self.partitions)
+                == (other.flow, other.key, other.params, other.partitions))
 
     __hash__ = None
 
     def __repr__(self):
-        return f"RunRequest({self.flow!r}, key={self.key!r}, params={self.params!r})"
+        partitions = "" if self.partitions is None else f", partitions={self.partitions!r}"
+        return f"RunRequest({self.flow!r}, key={self.key!r}, params={self.params!r}{partitions})"
+
+
+_PARTITION_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+_PARTITION_SLICE = re.compile(r"(?=.{1,128}$)[A-Za-z0-9_.:-]+(?:\|[A-Za-z0-9_.:-]+)*")
+_DOMAIN_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,63}")
+_EVALUATION_DOMAINS = 16
+_MEMBERSHIP_KEYS = 256
+
+
+def _keys(value, what, *, slices=False):
+    pattern = _PARTITION_SLICE if slices else _PARTITION_KEY
+    if type(value) not in (list, tuple) or not value:
+        raise ValueError(f"{what} is a nonempty list of partition keys")
+    for key in value:
+        if type(key) is not str or not pattern.fullmatch(key):
+            raise ValueError(f"{what}: {key!r} is not a partition key (letters, digits, "
+                             "_ . : or -)")
+    return list(value)
+
+
+def _selection(partitions):
+    """A RunRequest's ``partitions`` as the engine's canonical selection:
+    domains sorted, a key list sorted and deduplicated."""
+    if partitions is None:
+        return None
+    if type(partitions) is not dict or not partitions:
+        raise TypeError("RunRequest partitions is a dict of domain selections")
+    out = {}
+    for domain, selection in partitions.items():
+        if type(domain) is not str or not _DOMAIN_NAME.fullmatch(domain):
+            raise ValueError(f"RunRequest partitions: {domain!r} is not a domain name")
+        what = f"RunRequest partitions[{domain!r}]"
+        if selection == "all":
+            out[domain] = "all"
+        elif type(selection) in (list, tuple):
+            out[domain] = {"keys": sorted(set(_keys(selection, what, slices=True)))}
+        elif type(selection) is dict and set(selection) == {"keys"}:
+            out[domain] = {"keys": sorted(set(_keys(selection["keys"], what, slices=True)))}
+        elif type(selection) is dict and set(selection) == {"range"}:
+            bounds = _keys(selection["range"], what, slices=True)
+            if len(bounds) != 2:
+                raise ValueError(f"{what}: range is [FIRST, LAST]")
+            out[domain] = {"range": bounds}
+        else:
+            raise ValueError(f'{what} is a list of keys, {{"range": [FIRST, LAST]}} or "all"')
+    return {domain: out[domain] for domain in sorted(out)}
+
+
+def _membership(changes, what):
+    """``discoveries`` or ``retirements``: ``{domain: [key, ...]}``."""
+    if changes is None:
+        return {}
+    if type(changes) is not dict:
+        raise TypeError(f"Evaluation {what} is a dict of domain to keys")
+    out = {}
+    for domain, keys in changes.items():
+        if type(domain) is not str or not _DOMAIN_NAME.fullmatch(domain):
+            raise ValueError(f"Evaluation {what}: {domain!r} is not a domain name")
+        keys = _keys(keys, f"Evaluation {what}[{domain!r}]")
+        if len(set(keys)) != len(keys):
+            raise ValueError(f"Evaluation {what}[{domain!r}] names a key twice")
+        out[domain] = keys
+    return out
 
 
 _KEEP_CURSOR = object()
@@ -535,14 +606,23 @@ class Evaluation:
     ``requests`` is a list of ``RunRequest`` (at most 256). ``cursor`` is
     any JSON value of at most 3072 bytes (``None`` clears it); omitted, the
     cursor the evaluation read is kept. ``more=True`` evaluates again at
-    once instead of after ``every``. The requests and cursor are recorded
-    together, or not at all: if the cursor changed since the evaluation
-    read it, nothing is recorded and the next evaluation reads the new one.
+    once instead of after ``every``.
+
+    ``discoveries`` adds keys to dynamic partition domains and
+    ``retirements`` retires members, each ``{domain: [key, ...]}`` (at most
+    16 domains and 256 keys per domain). Only a key named in
+    ``retirements`` is retired: one the sensor no longer lists stays a
+    member.
+
+    The requests, membership changes and cursor are recorded together, or
+    not at all: if the cursor changed since the evaluation read it, nothing
+    is recorded and the next evaluation reads the new one.
     """
 
-    __slots__ = ("requests", "cursor", "more")
+    __slots__ = ("requests", "cursor", "more", "discoveries", "retirements")
 
-    def __init__(self, requests=(), *, cursor=_KEEP_CURSOR, more=False):
+    def __init__(self, requests=(), *, cursor=_KEEP_CURSOR, more=False, discoveries=None,
+                 retirements=None):
         requests = list(requests)
         if len(requests) > _EVALUATION_REQUESTS:
             raise ValueError(f"an Evaluation has at most {_EVALUATION_REQUESTS} requests")
@@ -554,16 +634,32 @@ class Evaluation:
                 raise ValueError(f"an Evaluation cursor is at most {_CURSOR_BYTES} bytes of JSON")
         if type(more) is not bool:
             raise TypeError("Evaluation more must be True or False")
+        discoveries = _membership(discoveries, "discoveries")
+        retirements = _membership(retirements, "retirements")
+        domains = set(discoveries) | set(retirements)
+        if len(domains) > _EVALUATION_DOMAINS:
+            raise ValueError(f"an Evaluation changes at most {_EVALUATION_DOMAINS} domains")
+        for domain in domains:
+            found, retired = discoveries.get(domain, []), retirements.get(domain, [])
+            if set(found) & set(retired):
+                raise ValueError(f"an Evaluation both discovers and retires a key of {domain}")
+            if len(found) + len(retired) > _MEMBERSHIP_KEYS:
+                raise ValueError(f"an Evaluation changes at most {_MEMBERSHIP_KEYS} keys of "
+                                 f"{domain}; return more=True and change the rest next")
         object.__setattr__(self, "requests", tuple(requests))
         object.__setattr__(self, "cursor", cursor)
         object.__setattr__(self, "more", more)
+        object.__setattr__(self, "discoveries", discoveries)
+        object.__setattr__(self, "retirements", retirements)
 
     def __setattr__(self, name, value):
         raise AttributeError("an Evaluation is read-only")
 
     def __repr__(self):
         cursor = "" if self.cursor is _KEEP_CURSOR else f", cursor={self.cursor!r}"
-        return f"Evaluation({list(self.requests)!r}{cursor}, more={self.more!r})"
+        changes = "".join(f", {name}={getattr(self, name)!r}"
+                          for name in ("discoveries", "retirements") if getattr(self, name))
+        return f"Evaluation({list(self.requests)!r}{cursor}, more={self.more!r}{changes})"
 
 
 def sensor(function=None, *, every=None):

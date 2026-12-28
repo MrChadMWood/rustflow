@@ -10,6 +10,7 @@ use crate::plan::{Limits, SlotContract};
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{Completion, Fence, OutcomeStatus, valid_digest, valid_key};
 use flow_store_api::{ArtifactRef, CheckpointRow, OutputRow, Representation};
+use std::collections::BTreeMap;
 
 /// Whether the task body may have run. Recorded with the outcome; protected
 /// work decides on it once that facet exists.
@@ -294,6 +295,11 @@ pub fn valid_instance(name: &str) -> bool {
 
 /// Most requests one evaluation returns.
 pub const EVALUATION_REQUESTS: usize = 256;
+/// Most partition domains one evaluation discovers or retires keys of.
+pub const EVALUATION_DOMAINS: usize = 16;
+/// Most keys one evaluation discovers and retires in one domain: one
+/// membership change's page ([`crate::partition_domains::MAX_MEMBERSHIP_KEYS`]).
+pub const EVALUATION_MEMBERSHIP_KEYS: usize = crate::partition_domains::MAX_MEMBERSHIP_KEYS;
 /// Largest cursor document, in bytes: small enough that the cursor and its
 /// run context fit the run context bound ([`crate::CONTEXT_BYTES`]).
 pub const CURSOR_BYTES: usize = 3072;
@@ -307,6 +313,12 @@ pub struct Evaluation {
     pub cursor: Option<String>,
     /// More is ready: evaluate again at once instead of after `every`.
     pub more: bool,
+    /// Keys of dynamic partition domains the sensor found, by domain
+    /// (PT-08): members from the transaction that accepts the evaluation.
+    pub discoveries: BTreeMap<String, Vec<String>>,
+    /// Members of dynamic domains the sensor retires, by domain, each named
+    /// explicitly: a key the sensor no longer lists is not retired.
+    pub retirements: BTreeMap<String, Vec<String>>,
     // AU-11 recovery evaluators: begin
     /// A recovery evaluator's decision on its one hold (AU-11); `None` for
     /// a sensor, and for a recovery evaluator that returned nothing (no
@@ -363,6 +375,9 @@ pub struct EvaluationRequest {
     pub key: String,
     /// Canonical JSON object.
     pub params: String,
+    /// The run's partition selection (`context.partitions`), canonical
+    /// JSON; `None`: none.
+    pub partitions: Option<String>,
 }
 
 impl Evaluation {
@@ -379,7 +394,18 @@ impl Evaluation {
                 request.flow.len() <= 256
                     && request.key.len() <= 256
                     && request.params.len() <= 4096
+                    && request.partitions.as_ref().is_none_or(|p| p.len() <= 4096)
             })
+            && self.discoveries.len() + self.retirements.len() <= 2 * EVALUATION_DOMAINS
+            && self
+                .discoveries
+                .iter()
+                .chain(&self.retirements)
+                .all(|(domain, keys)| {
+                    domain.len() <= 256
+                        && keys.len() <= EVALUATION_MEMBERSHIP_KEYS
+                        && keys.iter().all(|key| key.len() <= 256)
+                })
             && self
                 .recovery
                 .as_ref()
@@ -395,6 +421,21 @@ impl Evaluation {
                 "\0{}\0{}\0{}",
                 request.flow, request.key, request.params
             ));
+            if let Some(partitions) = &request.partitions {
+                text.push_str(&format!("\0partitions\0{partitions}"));
+            }
+        }
+        // Membership changes, by domain and key (absent: none, as before).
+        for (word, changes) in [
+            ("discoveries", &self.discoveries),
+            ("retirements", &self.retirements),
+        ] {
+            for (domain, keys) in changes {
+                text.push_str(&format!("\0{word}\0{domain}"));
+                for key in keys {
+                    text.push_str(&format!("\0{key}"));
+                }
+            }
         }
         match &self.cursor {
             Some(cursor) => text.push_str(&format!("\0cursor\0{cursor}")),

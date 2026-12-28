@@ -369,7 +369,17 @@ pub(super) fn plan<T: Tx>(
         // AU-11 recovery evaluators: end
         let values = sorted(values, &format!("{kind} {}", automation.name))?;
         if automation.kind == AutomationKind::Schedule {
-            checked(&automation.name, &values)?;
+            let definition = checked(&automation.name, &values)?;
+            // The tick-to-partition rule against the flow's plan (PT-08).
+            let plan = &desired
+                .flows
+                .iter()
+                .find(|flow| flow.name == automation.flow)
+                .expect("the target flow is declared")
+                .plan;
+            crate::automation::partitions::resolve(definition.partitions.as_ref(), plan).map_err(
+                |(code, why)| refusal(code, format!("schedule {}: {why}", automation.name)),
+            )?;
         }
         if value(&values, "flow") != Some(&json!(automation.flow)) {
             return Err(refusal(

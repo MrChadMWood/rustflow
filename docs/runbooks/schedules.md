@@ -175,6 +175,52 @@ previous tick's run finished, and `on-failure` says what a failed one does
 to the ticks after it. Backfilling ranges a schedule never covered is a
 separate operation, not a catch-up mode.
 
+## Schedule partitioned flows
+
+A schedule of a flow whose assets are partitioned
+([Partition assets](partitions.md)) says which partitions each tick's run
+selects, with `partitions`:
+
+```yaml
+schedules:
+  hourly-load:
+    flow: load          # its asset uses hourly()
+    every: 1h
+    partitions: previous
+```
+
+| `partitions` | The tick at T selects |
+| --- | --- |
+| `previous` | the time window before the one containing T: the hour that just ended |
+| `current` | the window containing T, which is still open |
+| `{last: N}` | the N windows before the one containing T (1 to 1000), as one range |
+| `{offset: -K}` | the window K before the one containing T (0 to -1000) |
+| `all` | for a static or dynamic domain: every member when the run is submitted |
+
+A flow over several domains names each: `partitions: {hourly: previous,
+regions: all}`. The request key stays the tick, and the selection is the
+run's `context.partitions`, pinned when the run is submitted, as
+`--partition` pins it for `rflow run`. `rflow schedules show NAME` lists
+each pending request's selection in the evaluation's `partitions`.
+
+The plan checks the rule against the flow's domains: a partitioned flow's
+schedule without `partitions` is refused with
+`SCHEDULE_PARTITION_REQUIRED`, and a rule of the wrong kind (`all` for a
+time domain, a time rule for a static one), for a domain the flow does not
+use, or on an unpartitioned flow with `SCHEDULE_PARTITION_INVALID`.
+
+`current` selects an open window, which a run is refused unless the asset
+allows open windows (`include-open`); the request then stays pending.
+Prefer `previous`.
+
+With `catchup: all`, missed ticks that select the same partitions are one
+group: the latest tick of each group runs and the others are recorded
+`skipped` with reason `same_partition`. An hourly schedule over a daily
+domain that missed a day runs that day once, not 24 times. The grouping
+covers the ticks due at one evaluation: in normal running each tick
+evaluates alone, so an hourly schedule with `previous` over a daily domain
+runs the previous day every hour. Give such a flow a daily schedule.
+
 ## Daylight saving time
 
 A `cron` schedule follows the wall clock of its `timezone`:

@@ -6,11 +6,13 @@
 //! The definition is the document project apply writes (PC-11): the
 //! values `cron` or `every`, `timezone`, `calendar`, `catchup.mode`,
 //! `catchup.order`, `catchup.on-failure`, `catchup.batch`,
-//! `start-deadline` and `max-backlog`. The cursor is decimal Unix
+//! `start-deadline`, `max-backlog` and `partitions` (the tick-to-partition
+//! rule, [`super::partitions`]). The cursor is decimal Unix
 //! milliseconds, "evaluated through"; a schedule without one starts at its
 //! row's `changed_at_ms`.
 
 use super::admit::{self, Member, OnFailure, Order, Policy, Stop};
+use super::partitions::{self as tick_partitions, Mapper};
 use crate::project::{canonical, duration_ms, refusal, stored_values};
 use crate::*;
 use flow_core::tick::{self, CivilRule, Cron, Offsets, Schedule, Spec, Tick, TickError};
@@ -25,6 +27,8 @@ pub const TARGET_RETRY_MS: i64 = 60_000;
 pub const FAILURE_RETRY_MS: i64 = 3_600_000;
 /// The default `max-backlog`.
 pub const DEFAULT_MAX_BACKLOG: u32 = 16;
+/// Requested ticks whose selection one evaluation's explanation lists.
+const EXPLAINED_SELECTIONS: usize = 32;
 
 /// What happens when an evaluation finds more than one tick due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +71,8 @@ pub struct Definition {
     pub batch: Option<u32>,
     pub start_deadline_ms: Option<i64>,
     pub max_backlog: u32,
+    /// The tick-to-partition rule (PT-08); `None`: ticks select nothing.
+    pub partitions: Option<tick_partitions::Spec>,
 }
 
 /// Read a schedule definition document.
@@ -152,6 +158,9 @@ pub fn definition(document: &str) -> std::result::Result<Definition, String> {
         },
         start_deadline_ms,
         max_backlog: positive("max-backlog", DEFAULT_MAX_BACKLOG)?,
+        partitions: get("partitions")
+            .map(tick_partitions::Spec::parse)
+            .transpose()?,
     })
 }
 
@@ -165,6 +174,17 @@ pub fn keeps_pending_at_limit(row: &AutomationRow) -> bool {
 /// started, as the canonical document [`crate::context_document`] makes
 /// (AU-03). A schedule has no `params`.
 pub fn context(automation: &str, tick: &Tick, previous: Option<&Tick>) -> String {
+    context_with(automation, tick, previous, None)
+}
+
+/// [`context`] with the tick's partition selection (`context.partitions`,
+/// canonical [`flow_core::slices::Selections::to_json`]).
+pub fn context_with(
+    automation: &str,
+    tick: &Tick,
+    previous: Option<&Tick>,
+    partitions: Option<&Json>,
+) -> String {
     let at = tick::rfc3339(tick.at_s);
     let mut civil = json!({"rule": tick.rule.as_str()});
     if let Some(local) = tick.local_s {
@@ -184,8 +204,13 @@ pub fn context(automation: &str, tick: &Tick, previous: Option<&Tick>) -> String
         },
         "civil": civil,
     });
-    // Every field is bounded (a resource name, a UTC key and timestamps), so
-    // the object is far below the 4096-byte limit.
+    let mut document = document;
+    if let Some(partitions) = partitions {
+        document[crate::partition::CONTEXT_FIELD] = partitions.clone();
+    }
+    // Every field is bounded (a resource name, a UTC key, timestamps and at
+    // most a few domains with one key or one range each), so the object is
+    // far below the 4096-byte limit.
     crate::context_document(&document).expect("a tick context is a small object")
 }
 
@@ -285,7 +310,8 @@ pub(crate) fn evaluate<T: Tx>(
     };
     // The target: a retired or missing flow admits no run, so its ticks
     // are passed over, and a reactivated flow resumes from then on.
-    let target = match tx.load_flow(&flow)? {
+    let stored_flow = tx.load_flow(&flow)?;
+    let target = match &stored_flow {
         None => Some(EvaluationResult::TargetMissing),
         Some(flow) if flow.state == FlowState::Retired => Some(EvaluationResult::TargetRetired),
         Some(_) => None,
@@ -304,6 +330,27 @@ pub(crate) fn evaluate<T: Tx>(
         });
         return Ok(finish(mutations, next, Some(result), evaluation, 0));
     }
+    // The tick-to-partition rule, against the flow's current plan and each
+    // domain's current revision (PT-08).
+    let mapper = match &definition.partitions {
+        None => None,
+        Some(spec) => {
+            let revision = &stored_flow.as_ref().expect("an active target").revision;
+            match Mapper::read(tx, Some(spec), revision)? {
+                Ok(mapper) => mapper,
+                Err(why) => return Ok(failed(mutations, next, why)),
+            }
+        }
+    };
+    let select = |tick: &Tick| -> std::result::Result<Option<Json>, String> {
+        match &mapper {
+            None => Ok(None),
+            Some(mapper) => mapper
+                .select(tick.at_s)
+                .map(|selections| Some(selections.to_json()))
+                .map_err(|error| format!("tick {}: {error}", tick::rfc3339(tick.at_s))),
+        }
+    };
     let after_s = cursor.div_euclid(1000);
     let through_s = now_ms.div_euclid(1000);
     let ticks = (|| -> std::result::Result<_, TickError> {
@@ -334,10 +381,13 @@ pub(crate) fn evaluate<T: Tx>(
             .start_deadline_ms
             .is_some_and(|deadline| now_ms - tick.at_s * 1000 > deadline)
     };
-    let member = |tick: &Tick, previous: Option<&Tick>, skip: Option<RequestReason>| Member {
+    let member = |tick: &Tick,
+                  previous: Option<&Tick>,
+                  partitions: Option<&Json>,
+                  skip: Option<RequestReason>| Member {
         key: tick::key(tick.at_s),
         flow: flow.clone(),
-        context: context(name, tick, previous),
+        context: context_with(name, tick, previous, partitions),
         ordinal: None,
         skip,
     };
@@ -346,7 +396,7 @@ pub(crate) fn evaluate<T: Tx>(
         "catchup": definition.catchup.as_str(),
         "through": tick::rfc3339(through_s),
     });
-    let mut members: Vec<std::result::Result<Member, TickError>> = Vec::new();
+    let mut members: Vec<std::result::Result<Member, String>> = Vec::new();
     let paged = definition.catchup == Catchup::All;
     let mut start = first;
     let mut tick_error = None;
@@ -360,7 +410,11 @@ pub(crate) fn evaluate<T: Tx>(
             if only || definition.catchup == Catchup::Latest {
                 let previous = schedule.before(last.at_s).ok().flatten();
                 let skip = late(&last).then_some(RequestReason::MissedDeadline);
-                members.push(Ok(member(&last, previous.as_ref(), skip)));
+                members.push(
+                    select(&last).map(|partitions| {
+                        member(&last, previous.as_ref(), partitions.as_ref(), skip)
+                    }),
+                );
             } else {
                 explanation["missed"] = range(&first, &last);
             }
@@ -402,17 +456,42 @@ pub(crate) fn evaluate<T: Tx>(
     };
     let evaluation = row.evaluation + 1;
     let admitted = if paged {
-        // Lazily, oldest first: a long outage is never enumerated.
+        // Lazily, oldest first: a long outage is never enumerated. Due
+        // ticks that map to the same selection are one group: the latest
+        // runs, the earlier ones are `skipped: same_partition` (the next
+        // due tick is computed ahead to tell).
         let mut previous = schedule.before(start.at_s).ok().flatten();
         let mut cursor_tick = Some(start);
+        let mut ahead: Option<(Tick, Option<Json>)> = None;
         let lazy = std::iter::from_fn(|| {
             let tick = cursor_tick.take().filter(|tick| tick.at_s <= through_s)?;
-            let item = member(&tick, previous.as_ref(), None);
-            previous = Some(tick);
-            match schedule.next_after(tick.at_s) {
-                Ok(next) => cursor_tick = next,
-                Err(error) => return Some(Err(error)),
+            let partitions = match ahead.take() {
+                Some((at, partitions)) if at.at_s == tick.at_s => partitions,
+                _ => match select(&tick) {
+                    Ok(partitions) => partitions,
+                    Err(why) => return Some(Err(why)),
+                },
+            };
+            let next = match schedule.next_after(tick.at_s) {
+                Ok(next) => next,
+                Err(error) => return Some(Err(error.to_string())),
+            };
+            let mut skip = None;
+            if let Some(selected) = &partitions
+                && let Some(due) = next.filter(|next| next.at_s <= through_s)
+            {
+                let following = match select(&due) {
+                    Ok(following) => following,
+                    Err(why) => return Some(Err(why)),
+                };
+                if following.as_ref() == Some(selected) {
+                    skip = Some(RequestReason::SamePartition);
+                }
+                ahead = Some((due, following));
             }
+            let item = member(&tick, previous.as_ref(), partitions.as_ref(), skip);
+            previous = Some(tick);
+            cursor_tick = next;
             Some(Ok(item))
         });
         admit::admit(name, evaluation, now_ms, &policy, standing, lazy)
@@ -421,7 +500,7 @@ pub(crate) fn evaluate<T: Tx>(
     };
     let admitted = match admitted {
         Ok(admitted) => admitted,
-        Err(error) => return Ok(failed(mutations, next, error.to_string())),
+        Err(why) => return Ok(failed(mutations, next, why)),
     };
     if admitted.requests.is_empty() && admitted.stopped.is_some() {
         // Nothing admitted: the cursor waits for room.
@@ -478,6 +557,21 @@ pub(crate) fn evaluate<T: Tx>(
             .map(|row| row.key.clone())
             .collect::<Vec<_>>()
     );
+    // Each requested tick's selection, bounded as the keys are.
+    let selected: serde_json::Map<String, Json> = admitted
+        .requests
+        .iter()
+        .filter(|row| row.state == RequestState::Pending)
+        .filter_map(|row| {
+            let context: Json = serde_json::from_str(&row.context).ok()?;
+            let partitions = context.get(crate::partition::CONTEXT_FIELD)?.clone();
+            Some((row.key.clone(), partitions))
+        })
+        .take(EXPLAINED_SELECTIONS)
+        .collect();
+    if !selected.is_empty() {
+        explanation["partitions"] = Json::Object(selected);
+    }
     let skipped: Vec<Json> = admitted
         .requests
         .iter()

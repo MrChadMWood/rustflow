@@ -764,9 +764,10 @@ struct Reply {
     evaluation: Option<WireEvaluation>,
 }
 
-/// An evaluator's reply: `{"requests": [{"flow", "key", "params"}],
-/// "cursor": JSON, "more": bool}`. The cursor is the evaluation's new
-/// cursor (`null` clears it).
+/// An evaluator's reply: `{"requests": [{"flow", "key", "params",
+/// "partitions"}], "cursor": JSON, "more": bool, "discoveries": {DOMAIN:
+/// [KEY]}, "retirements": {DOMAIN: [KEY]}}`. The cursor is the evaluation's
+/// new cursor (`null` clears it).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireEvaluation {
@@ -780,6 +781,11 @@ struct WireEvaluation {
     more: bool,
     #[serde(default)]
     recovery: Option<WireRecovery>,
+    /// PT-08: dynamic partition keys found and retired, by domain.
+    #[serde(default)]
+    discoveries: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    retirements: BTreeMap<String, Vec<String>>,
 }
 
 // AU-11 recovery evaluators: `{"action": NAME | null, "reason": TEXT,
@@ -828,6 +834,9 @@ struct WireRequest {
     flow: String,
     key: String,
     params: Value,
+    /// PT-08: the run's partition selection, or `null`.
+    #[serde(default)]
+    partitions: Value,
 }
 
 impl WireEvaluation {
@@ -847,11 +856,15 @@ impl WireEvaluation {
                     flow: request.flow,
                     key: request.key,
                     params: canonical(&request.params),
+                    partitions: (!request.partitions.is_null())
+                        .then(|| canonical(&request.partitions)),
                 })
                 .collect(),
             cursor: (!self.cursor.is_null()).then(|| canonical(&self.cursor)),
             more: self.more,
             recovery,
+            discoveries: self.discoveries,
+            retirements: self.retirements,
         })
     }
 }

@@ -667,6 +667,7 @@ fn only_through_resolve<B: Backend>(h: &mut Harness<B>) {
             flow: HELD_FLOW.into(),
             key: "again".into(),
             params: "{}".into(),
+            partitions: None,
         }],
         ..Evaluation::default()
     };

@@ -160,6 +160,7 @@ fn ask(key: &str, params: Json) -> EvaluationRequest {
         flow: FLOW.into(),
         key: key.into(),
         params: canonical(&params),
+        partitions: None,
     }
 }
 
@@ -169,6 +170,8 @@ fn evaluation(requests: Vec<EvaluationRequest>, cursor: Option<Json>) -> Evaluat
         cursor: cursor.as_ref().map(canonical),
         more: false,
         recovery: None,
+        discoveries: Default::default(),
+        retirements: Default::default(),
     }
 }
 
@@ -299,6 +302,8 @@ fn requests_and_cursor<B: Backend>(h: &mut Harness<B>) {
         &second,
         Evaluation {
             recovery: None,
+            discoveries: Default::default(),
+            retirements: Default::default(),
             requests: Vec::new(),
             cursor: kept,
             more: true,
@@ -494,12 +499,15 @@ fn failed_evaluation<B: Backend>(h: &mut Harness<B>) {
     // object) fails the evaluation: nothing applies, the cursor stays.
     let refused = Evaluation {
         recovery: None,
+        discoveries: Default::default(),
+        retirements: Default::default(),
         requests: vec![
             ask("eval-9", json!({})),
             EvaluationRequest {
                 flow: FLOW.into(),
                 key: "ok".into(),
                 params: "[1]".into(),
+                partitions: None,
             },
         ],
         cursor: Some(canonical(&json!("moved"))),

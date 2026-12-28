@@ -419,6 +419,45 @@ returned with other params than before refuses the whole evaluation
 in flight; runs already requested are not run again. `rflow run --target T
 inbox.new_files` is refused with `FLOW_IS_EVALUATOR`.
 
+A sensor of a partitioned flow can also maintain its dynamic domain's
+members ([Partition assets](partitions.md)) and request runs of the members
+it found. `discoveries` adds keys, `retirements` retires keys, and a
+request's `partitions` selects them, as `--partition` does for `rflow run`:
+
+```python
+@sensor(every="5m")
+def tenants(cursor):
+    names = sorted(list_tenants())
+    gone = sorted(list_closed_tenants())
+    new = [name for name in names if cursor is None or name > cursor]
+    return Evaluation(
+        [RunRequest("bill", key=name, partitions={"customers": [name]}) for name in new],
+        cursor=names[-1] if names else cursor,
+        discoveries={"customers": names},
+        retirements={"customers": gone},
+    )
+```
+
+The accepting transaction applies the membership changes with the requests
+and the cursor, as one new revision per domain whose members carry the
+source `sensor:NAME`: a request of a key it discovers is never dispatched
+before the key is a member, and each run pins the revision it was submitted
+at, so a later retirement does not change a run that already selected the
+key. Keys already present (or already retired) change nothing; a key the
+evaluation does not list stays. `rflow sensors show --evaluation N` lists
+the keys each evaluation added, reintroduced and retired. A partitions
+value is a domain mapped to a key list, `{"keys": [...]}`, `{"range": [FIRST,
+LAST]}` or `"all"`; at most 16 domains and 256 keys per domain each way.
+
+A membership change the domain refuses fails the whole evaluation, so its
+requests and cursor are not applied either and the next evaluation tries
+again: a static domain (`PARTITION_MEMBERSHIP_FIXED`), a domain the
+deployment has not registered, a retired domain (`PARTITION_DOMAIN_RETIRED`), a key that
+is not valid, or both discovered and retired (`PARTITION_KEY_INVALID`), and
+a retirement of a key that was never a member (`PARTITION_KEY_UNKNOWN`).
+The domain itself is declared in the project file (`partitions:
+customers: {kind: dynamic}`).
+
 Run volume: every evaluation is a run of the evaluator flow, so a sensor
 every minute adds 1,440 runs a day to the deployment, beside the runs it
 requests. Keep their history short with a `keep-last` rule; it counts per

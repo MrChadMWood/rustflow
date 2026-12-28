@@ -192,9 +192,14 @@ SCHEDULE_FIELDS = (
     ("start-deadline", "deadline", None, "a tick evaluated later than this after its time is recorded as missed and not run"),
     ("max-backlog", "int", 16, "most requests of the schedule outstanding at once; the schedule waits beyond it"),
     ("start", "instant", None, "`YYYY-MM-DDTHH:MM:SSZ`: ticks from this instant; by default the first tick after apply"),
+    ("partitions", "partition-rule", None, "the partitions each tick's run selects: `previous`, `current`, `{last: N}`, `{offset: -K}` (time domains) or `all` (static and dynamic); `{DOMAIN: RULE}` for a flow with several domains; required when the flow's assets are partitioned"),
     ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
     ("protect", "bool", False, "a plan that would retire the schedule fails"),
 )
+# A schedule's `partitions` rule (PT-08): previous, current, all, {last: N}
+# or {offset: -K}; the engine checks it against the flow at plan.
+_RULE_WORDS = ("previous", "current", "all")
+_RULE_SPAN = 1000
 # Fields of a `triggers.NAME` entry (PC-11, AU-06): a condition over runs
 # and unpartitioned assets that starts `flow`.
 TRIGGER_FIELDS = (
@@ -1638,7 +1643,35 @@ def _confirm_crons(crons):
             _fail(node, f"{path}: AUTOMATION_CRON: {error}")
 
 
+def _partition_rule(node, path, by_domain=True):
+    """A schedule's ``partitions`` rule, or a mapping of domain to rule."""
+    form = (f"{path} is previous, current, all, {{last: N}} (1 to {_RULE_SPAN}), "
+            f"{{offset: -K}} (0 to -{_RULE_SPAN}), or {{DOMAIN: RULE}}")
+    if node.kind == "text" and node.value in _RULE_WORDS:
+        return node.value
+    if node.kind != "map" or not node.value:
+        _fail(node, f"SCHEDULE_PARTITION_INVALID: {form}")
+    fields = {key: child for key, (child, _) in node.value.items()}
+    if len(fields) == 1 and next(iter(fields)) in ("last", "offset"):
+        (name, child), = fields.items()
+        low, high = (1, _RULE_SPAN) if name == "last" else (-_RULE_SPAN, 0)
+        if child.kind != "int" or not low <= child.value <= high:
+            _fail(child, f"SCHEDULE_PARTITION_INVALID: {path}.{name} is an integer from "
+                  f"{low} to {high}")
+        return {name: child.value}
+    if not by_domain:
+        _fail(node, f"SCHEDULE_PARTITION_INVALID: {form}")
+    out = {}
+    for domain, child in fields.items():
+        if not _DOMAIN.fullmatch(domain) or domain in ("last", "offset"):
+            _fail(child, f"SCHEDULE_PARTITION_INVALID: {path}: {domain!r} is not a domain name")
+        out[domain] = _partition_rule(child, f"{path}.{domain}", by_domain=False)
+    return out
+
+
 def _schedule_value(node, path, kind):
+    if kind == "partition-rule":
+        return _partition_rule(node, path)
     if kind == "cron":
         return _cron(node, path)
     if kind == "interval":
@@ -1694,13 +1727,13 @@ def _schedules(document, flows):
             _set(resolved, field, leaf)
 
         for field in ("flow", "cron", "every", "timezone", "start-deadline", "max-backlog",
-                      "start", "paused", "protect"):
+                      "start", "partitions", "paused", "protect"):
             kind, default = fields[field]
             if field in given:
                 child = given[field][0]
                 put(field, _leaf(_schedule_value(child, f"{path}.{field}", kind), "explicit",
                                  child.where))
-            elif field not in ("cron", "every"):
+            elif field not in ("cron", "every", "partitions"):
                 put(field, _default(default))
         if "flow" not in given:
             _fail(entry, f"{path} needs flow")
@@ -1721,6 +1754,8 @@ def _schedules(document, flows):
     return out
 
 
+# A domain name: the engine's key charset, at most 63 bytes.
+_DOMAIN = re.compile(r"[A-Za-z0-9_.:-]{1,63}")
 # A partition key: the engine's key charset (flow_core::slices::key).
 _PARTITION_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 # The most keys a static domain declares.
@@ -2141,6 +2176,7 @@ _ACCEPTS = {
     "deadline": "an age such as `6h`",
     "instant": "UTC instant",
     "condition": "condition mapping",
+    "partition-rule": "partition rule",
     "poll": "an interval such as `30s` (at least `1s`)",
     "source": "`interval`",
     "requirement": "`succeeded`, `materialized`, `checked`, `{any: [...]}` or `{all: [...]}`",

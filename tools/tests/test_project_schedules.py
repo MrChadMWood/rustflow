@@ -70,6 +70,20 @@ class Parsing(unittest.TestCase):
         self.assertEqual(schedules["b"]["catchup"]["batch"]["value"], 4)
         self.assertEqual(schedules["b"]["timezone"]["value"], "UTC")
 
+    def test_partitions_is_a_rule_or_a_rule_per_domain(self):
+        document = self.load("schedules:\n  a:\n    flow: orders\n    every: 1h\n"
+                             "    partitions: previous\n  b:\n    flow: orders\n"
+                             "    every: 1h\n    partitions: {last: 3}\n  c:\n"
+                             "    flow: orders\n    every: 1h\n"
+                             "    partitions: {hourly: {offset: -2}, regions: all}\n"
+                             "  d:\n    flow: orders\n    every: 1h\n")
+        schedules = document["settings"]["schedules"]
+        self.assertEqual(schedules["a"]["partitions"]["value"], "previous")
+        self.assertEqual(schedules["b"]["partitions"]["value"], {"last": 3})
+        self.assertEqual(schedules["c"]["partitions"]["value"],
+                         {"hourly": {"offset": -2}, "regions": "all"})
+        self.assertNotIn("partitions", schedules["d"])
+
     def test_invalid_schedules_are_refused_with_their_line(self):
         cases = {
             "flow: orders\n    cron: '0 2 * *'": "AUTOMATION_CRON: a cron expression has five",
@@ -96,6 +110,12 @@ class Parsing(unittest.TestCase):
             "flow: orders\n    every: 1h\n    when: {asset: x}": "when",
             "flow: orders\n    every: 1h\n    backfill: {}": "backfill",
             "flow: orders\n    every: 1h\n    max-backlog: 0": "max-backlog",
+            "flow: orders\n    every: 1h\n    partitions: yesterday":
+                "SCHEDULE_PARTITION_INVALID",
+            "flow: orders\n    every: 1h\n    partitions: {last: 0}": "last is an integer",
+            "flow: orders\n    every: 1h\n    partitions: {offset: 1}": "offset is an integer",
+            "flow: orders\n    every: 1h\n    partitions: {daily: {hourly: previous}}":
+                "SCHEDULE_PARTITION_INVALID",
         }
         for body, message in cases.items():
             with self.subTest(body=body):
