@@ -9,11 +9,15 @@ import unittest
 import test_mapped_execution as mapped
 import test_time_axes as axes
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
 ROOT = mapped.ROOT
 
 
+# No case here is about elapsed time: each proves impact, replay or history
+# identity, so a loaded host must not end it on a candidate deadline.
+@wall_clock_incidental
 class PredecessorExecution(unittest.TestCase):
     setUpClass = classmethod(mapped.MappedExecution.setUpClass.__func__)
 
