@@ -29,6 +29,16 @@ the installed ``rflow``, ``rflow project`` and ``rflow worker`` only:
    it (``T-1d`` is not admitted) and never dispatch it again; only ``rflow
    recovery resolve --action authorise-repeat`` releases it, and the
    campaign completes with both members succeeded.
+3. (R32-PT09-5, AU-12) the flow ``sales`` writes the daily asset
+   ``sales:daily``; its schedule ``nightly`` starts at ``T`` selecting the
+   previous day, whose run fails, and its ``backfill:`` block has the fixed
+   lookback ``T-5d``. Before any worker runs, ``T-4d`` is recorded by
+   ``rflow run --partition`` and a run of ``T-3d`` is submitted, whose body
+   then waits. The policy starts one partition campaign
+   (``reprocess: missing``) of ``T-5d`` only, stopping before ``T-3d`` in
+   progress; once that body is released, a second campaign of ``T-2d``
+   only. ``T-1d``, failed by the schedule, is never filled and stays
+   ``missing``; every day's body ran once.
 
 Killing the process inside the evaluation transaction itself is engine
 conformance (``a_policy_starts_one_backfill_through_lost_commits_and_a_
@@ -37,6 +47,7 @@ cursor, a lost acknowledgement both).
 """
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -92,6 +103,35 @@ def post():
             time.sleep(1)
     return 1
 """
+# A daily asset. The body fails for FAIL; for STALL it waits, while the
+# file STALLED exists, until RELEASE exists.
+SALES = """\
+import time
+from pathlib import Path
+
+from rflow.local import asset, daily, partition_keys, task
+
+FAIL = {fail!r}
+STALL = {stall!r}
+STALLED = Path({stalled!r})
+RELEASE = Path({release!r})
+SEEN = Path({seen!r})
+sales = asset("sales:daily", partitions=daily(), start={start!r})
+
+
+@task(assets=["sales:daily"], record_assets=True)
+def tally():
+    keys = partition_keys(sales)
+    with SEEN.open("a", encoding="utf-8") as seen:
+        seen.write(",".join(keys) + "\\n")
+    if FAIL in keys:
+        raise ValueError(f"{{FAIL}} is broken")
+    if STALL in keys and STALLED.exists():
+        STALLED.write_text("started")
+        while not RELEASE.exists():
+            time.sleep(0.05)
+    return {{key: 1 for key in keys}}
+"""
 
 
 def day(at_s):
@@ -102,7 +142,7 @@ def instant(at_s):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at_s))
 
 
-def project(case, ledger):
+def project(case, ledger, sales=False):
     t = case.t
     text = (f"schedules:\n  daily:\n    flow: orders\n    every: 1d\n"
             f"    start: '{instant(t - 10 * DAY)}'\n")
@@ -114,6 +154,10 @@ def project(case, ledger):
                  f"    start: '{instant(t - 3 * DAY)}'\n")
         settings += ("    ledger:\n      backfill:\n        lookback: 3d\n"
                      "        order: sequential\n        max-active: 1\n")
+    if sales:
+        text += (f"  nightly:\n    flow: sales\n    every: 1d\n"
+                 f"    start: '{instant(t)}'\n    partitions: previous\n")
+        settings += f"    sales:\n      backfill:\n        lookback: '{day(t - 5 * DAY)}'\n"
     path = case.project / "rflow_project.yml"
     base = path.read_text().split("schedules:")[0]
     path.write_text(base + text + settings)
@@ -228,12 +272,77 @@ def held(case):
     print("held: the policy backfill's held member blocked the campaign until authorise-repeat")
 
 
+def partitioned(case):
+    # 3. AU-12: partition gaps; a failed or in-progress partition is none.
+    t = case.t
+    days = {n: day(t - n * DAY) for n in range(1, 6)}
+    stalled, release = case.root / "sales.stalled", case.root / "sales.release"
+    seen = case.root / "sales.seen"
+    case.flow_file("sales", SALES.format(fail=days[1], stall=days[3], stalled=str(stalled),
+                                         release=str(release), seen=str(seen),
+                                         start=day(t - 30 * DAY)))
+    case.apply()
+
+    def target(*args):
+        return case.journey.command(
+            f"rflow {' '.join(str(a) for a in args[:2])}",
+            [case.journey.flow, *args, "--target", "shared"],
+            cwd=case.project, env=case.env)
+
+    # Before the schedule and its policy exist: T-4d recorded, T-3d submitted.
+    target("run", "sales", "--run-id", "seed-sales", "--partition", days[4])
+    stalled.write_text("")
+    target("deploy", "submit", "--flow", "sales", "--run-id", "working", "--partition",
+           days[3])
+    project(case, ledger=True, sales=True)
+    case.apply()
+
+    def campaigns():
+        return [b for b in policy_backfills(case) if b["started_by"] == "policy nightly.fill"]
+
+    def completed(n):
+        found = campaigns()
+        return len(found) == n and all(b["state"] == "completed" for b in found) and found
+
+    worker = Worker(case, "sales", "--slots", "2", "--idle-exit", "15")
+    case.wait("the held T-3d body", lambda: stalled.read_text() == "started", worker)
+    (first,) = case.wait("the first partition campaign", lambda: completed(1), worker)
+    scheduled = inspect(case, f"nightly:{key(t)}")
+    require(scheduled["state"] == "failed", f"the scheduled run of T-1d: {scheduled}")
+    shown = case.show(first["name"])
+    values = shown["backfill"]["values"]
+    require(values["membership.selection"] == {"keys": [days[5]]}
+            and values["reprocess"] == "missing"
+            and [r["key"] for r in shown["requests"]] == [days[5]]
+            and shown["requests"][0]["outcome"] == "succeeded",
+            f"the first campaign: {values} {shown['requests']}")
+    release.touch()
+    found = case.wait("the second partition campaign", lambda: completed(2), worker)
+    second = next(b for b in found if b["name"] != first["name"])
+    shown = case.show(second["name"])
+    require(shown["backfill"]["values"]["membership.selection"] == {"keys": [days[2]]}
+            and [(r["key"], r["outcome"]) for r in shown["requests"]]
+            == [(days[2], "succeeded")], f"the second campaign: {shown}")
+    worker.exited()
+    require(len(campaigns()) == 2, f"a third campaign: {campaigns()}")
+    status = json.loads(target("partitions", "status", "sales:daily", "--partitions",
+                               f"{days[5]}..{days[1]}"))
+    found = {s["key"]: s["status"] for s in status["slices"]}
+    require(found == {days[5]: "current", days[4]: "current", days[3]: "current",
+                      days[2]: "current", days[1]: "missing"}, f"status: {status}")
+    require(sorted(seen.read_text().splitlines()) == sorted(days.values()),
+            f"bodies ran: {seen.read_text()}")
+    print("partitioned: the policy filled T-5d, stopped before T-3d in progress, then filled "
+          "T-2d; the scheduled T-1d failed and was never filled")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres, "policy")
     case.t = int(time.time()) // DAY * DAY
     try:
         gaps(case)
         held(case)
+        partitioned(case)
     finally:
         case.stop_all()
 

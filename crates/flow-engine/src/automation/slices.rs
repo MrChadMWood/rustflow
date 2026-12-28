@@ -21,9 +21,14 @@
 //!   of the flow's partitioned outputs in the domain
 //!   ([`crate::partition::status`], PT-07): `missing` runs a partition one
 //!   of them has no record of, `stale` one some of them is stale at, `all`
-//!   every partition. A partition in progress elsewhere is passed over, as
-//!   is one the rule does not run; each is counted by why in the cursor
-//!   (`kept`).
+//!   every partition. `failed` reads the members of the earlier campaigns
+//!   of the flow over the same domain (`prior`, latest first, as a `--keys`
+//!   campaign does): a partition whose newest member run failed or was
+//!   cancelled runs, one whose newest member run succeeded does not
+//!   (`succeeded`), and one no earlier member ran falls back to `missing`.
+//!   A partition in progress elsewhere (by its status, or an earlier
+//!   member still open) is passed over, as is one the rule does not run;
+//!   each is counted by why in the cursor (`kept`).
 //! - **Coverage by slice** ([`slice_coverage`]): the partitions of the
 //!   campaign's requests by state and outcome, and those whose member run
 //!   recorded a value or an accepted empty slice.
@@ -434,10 +439,11 @@ impl Scan {
         &mut self,
         tx: &mut T,
         campaign: &Campaign,
-        reprocess: Reprocess,
+        definition: &Definition,
         now_ms: i64,
         limit: usize,
     ) -> Result<()> {
+        let reprocess = definition.reprocess;
         let room = PAGE.min(SLICE_SCAN - self.scanned);
         let page = {
             let membership = StoreMembership::new(&mut *tx, &campaign.revisions);
@@ -473,7 +479,15 @@ impl Scan {
         let decided = if reprocess == Reprocess::All || candidates.is_empty() {
             BTreeMap::new()
         } else {
-            decide(tx, campaign, reprocess, &candidates, now_ms, limit)?
+            decide(
+                tx,
+                campaign,
+                reprocess,
+                &definition.prior,
+                &candidates,
+                now_ms,
+                limit,
+            )?
         };
         for slice in page.slices {
             self.at += 1;
@@ -532,7 +546,7 @@ impl Scan {
                 if self.exhausted || self.scanned >= SLICE_SCAN {
                     break;
                 }
-                self.fill(tx, campaign, definition.reprocess, now_ms, limit)?;
+                self.fill(tx, campaign, definition, now_ms, limit)?;
                 continue;
             }
             let scanned = self.buffer.pop_front().expect("not empty");
@@ -717,15 +731,21 @@ pub(crate) fn admit_chunks<T: Tx>(
 }
 
 /// Why each of `keys` is not run under `reprocess` (`None`: it runs), from
-/// the status of the campaign's outputs now.
+/// the status of the campaign's outputs now and, under `failed`, the
+/// member runs of the `prior` campaigns.
 fn decide<T: Tx>(
     tx: &mut T,
     campaign: &Campaign,
     reprocess: Reprocess,
+    prior: &[String],
     keys: &[String],
     now_ms: i64,
     limit: usize,
 ) -> Result<BTreeMap<String, Option<&'static str>>> {
+    let earlier = match reprocess {
+        Reprocess::Failed => earlier(tx, campaign, prior, keys, now_ms)?,
+        _ => BTreeMap::new(),
+    };
     let mut seen: BTreeMap<String, Vec<(Status, Status)>> = BTreeMap::new();
     for asset in &campaign.assets {
         let read = status::read(
@@ -763,25 +783,48 @@ fn decide<T: Tx>(
         .iter()
         .map(|key| {
             let found = seen.get(key).map(Vec::as_slice).unwrap_or(&[]);
-            (key.clone(), judge(reprocess, found))
+            (
+                key.clone(),
+                judge(reprocess, found, earlier.get(key).copied()),
+            )
         })
         .collect())
 }
 
+/// Where the newest member run of an earlier campaign leaves a partition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Earlier {
+    Succeeded,
+    Failed,
+    Open,
+}
+
+/// Why `reprocess failed` does not run a partition whose newest earlier
+/// member run succeeded.
+pub const SUCCEEDED: &str = "succeeded";
+
 /// Whether a partition with the outputs' `(status, standing)` runs under
-/// `reprocess`: `None` runs it, else why not.
-pub(crate) fn judge(reprocess: Reprocess, found: &[(Status, Status)]) -> Option<&'static str> {
+/// `reprocess`: `None` runs it, else why not. Under `failed`, `earlier` is
+/// where the newest member run of an earlier campaign left it (`None`: no
+/// earlier member ran it, and the `missing` rule decides).
+pub(crate) fn judge(
+    reprocess: Reprocess,
+    found: &[(Status, Status)],
+    earlier: Option<Earlier>,
+) -> Option<&'static str> {
     if found
         .iter()
         .any(|(status, _)| *status == Status::InProgress)
     {
         return Some(Status::InProgress.as_str());
     }
-    let wanted = match reprocess {
-        Reprocess::All => return None,
-        Reprocess::Stale => Status::Stale,
-        // `failed` is refused at creation for a partition campaign.
-        Reprocess::Missing | Reprocess::Failed => Status::Missing,
+    let wanted = match (reprocess, earlier) {
+        (Reprocess::All, _) => return None,
+        (Reprocess::Failed, Some(Earlier::Failed)) => return None,
+        (Reprocess::Failed, Some(Earlier::Succeeded)) => return Some(SUCCEEDED),
+        (Reprocess::Failed, Some(Earlier::Open)) => return Some(Status::InProgress.as_str()),
+        (Reprocess::Stale, _) => Status::Stale,
+        (Reprocess::Missing | Reprocess::Failed, _) => Status::Missing,
     };
     if found.iter().any(|(_, standing)| *standing == wanted) {
         return None;
@@ -797,6 +840,106 @@ pub(crate) fn judge(reprocess: Reprocess, found: &[(Status, Status)]) -> Option<
     .find(|status| found.iter().any(|(_, standing)| standing == status))
     .map(Status::as_str)
     .or(Some(Status::Unknown.as_str()))
+}
+
+/// Where the newest member run of the `prior` campaigns (latest first)
+/// that are partition campaigns over `campaign`'s domain leaves each of
+/// `keys`; a key no such member ran (or only skipped) is absent. A prior
+/// of `chunk: 1` names each partition's member by its key; a chunked one
+/// is read whole, its members' selections expanded at its pins.
+fn earlier<T: Tx>(
+    tx: &mut T,
+    campaign: &Campaign,
+    prior: &[String],
+    keys: &[String],
+    now_ms: i64,
+) -> Result<BTreeMap<String, Earlier>> {
+    let mut out: BTreeMap<String, Earlier> = BTreeMap::new();
+    let wanted: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+    for name in prior {
+        if out.len() == wanted.len() {
+            break;
+        }
+        let Some(row) = tx.load_automation(name)? else {
+            continue;
+        };
+        let other = match super::backfill::definition(&row.document) {
+            Ok(Definition {
+                pinned: super::backfill::Pinned::Partitions(other),
+                ..
+            }) if other.domain == campaign.domain => other,
+            _ => continue,
+        };
+        let domains = domains_at(tx, &other.revisions)?;
+        let mut found: Vec<(Vec<String>, AutomationRequestRow)> = Vec::new();
+        if other.chunk == 1 {
+            for key in keys {
+                if out.contains_key(key) {
+                    continue;
+                }
+                if let Some(request) = tx.load_request(name, &member_key(key))? {
+                    found.push((vec![key.clone()], request));
+                }
+            }
+        } else {
+            let mut after: Option<String> = None;
+            loop {
+                let page = tx.load_requests(name, after.as_deref(), MAX_DISCOVERY_PAGE)?;
+                let full = page.len() == MAX_DISCOVERY_PAGE as usize;
+                after = page.last().map(|request| request.key.clone());
+                for request in page {
+                    let covered: Vec<String> = request_keys(&domains, &other.domain, &request)
+                        .into_iter()
+                        .filter(|key| wanted.contains(key.as_str()) && !out.contains_key(key))
+                        .collect();
+                    if !covered.is_empty() {
+                        found.push((covered, request));
+                    }
+                }
+                if !full {
+                    break;
+                }
+            }
+        }
+        for (covered, request) in found {
+            // A member key names its first partition: read what it ran.
+            let ran = request_keys(&domains, &other.domain, &request);
+            let outcome = match (request.state, &request.run, request.outcome) {
+                (RequestState::Skipped, ..) => continue,
+                (RequestState::Pending, ..) => Earlier::Open,
+                (_, _, Some(outcome)) => of(outcome),
+                (_, Some(run), None) => match super::admit::run_outcome(tx, run, now_ms)? {
+                    Some((outcome, _)) => of(outcome),
+                    None => Earlier::Open,
+                },
+                (_, None, None) => Earlier::Open,
+            };
+            for key in covered {
+                if ran.contains(&key) {
+                    out.entry(key).or_insert(outcome);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn of(outcome: RunOutcome) -> Earlier {
+    match outcome {
+        RunOutcome::Succeeded => Earlier::Succeeded,
+        RunOutcome::Failed | RunOutcome::Cancelled => Earlier::Failed,
+    }
+}
+
+/// The partitions of `domain` a member request's run selects.
+fn request_keys(domains: &Domains, domain: &str, request: &AutomationRequestRow) -> Vec<String> {
+    let context: Json = serde_json::from_str(&request.context).unwrap_or(Json::Null);
+    context
+        .get(crate::partition::CONTEXT_FIELD)
+        .and_then(|value| Selections::parse(value).ok())
+        .and_then(|parsed| parsed.get(domain).cloned())
+        .map(|selection| member_keys(domains, domain, &selection))
+        .unwrap_or_default()
 }
 
 /// A partition campaign's coverage by slice (`rflow backfills show`).
@@ -872,15 +1015,10 @@ pub(crate) fn slice_coverage<T: Tx>(
         let full = page.len() == MAX_DISCOVERY_PAGE as usize;
         after = page.last().map(|request| request.key.clone());
         for request in page {
-            let context: Json = serde_json::from_str(&request.context).unwrap_or(Json::Null);
-            let selection = context
-                .get(crate::partition::CONTEXT_FIELD)
-                .and_then(|value| Selections::parse(value).ok())
-                .and_then(|parsed| parsed.get(&campaign.domain).cloned());
-            let Some(selection) = selection else {
+            let keys = request_keys(&domains, &campaign.domain, &request);
+            if keys.is_empty() {
                 continue;
-            };
-            let keys = member_keys(&domains, &campaign.domain, &selection);
+            }
             let n = keys.len() as u64;
             let outcome = match (request.state, &request.run, request.outcome) {
                 (RequestState::Skipped, ..) => {
@@ -974,16 +1112,48 @@ mod tests {
     fn the_rule_runs_missing_or_stale_partitions_and_passes_work_in_progress() {
         use Status::*;
         let missing = [(Missing, Missing), (Current, Current)];
-        assert_eq!(judge(Reprocess::Missing, &missing), None);
-        assert_eq!(judge(Reprocess::Stale, &missing), Some("missing"));
-        assert_eq!(judge(Reprocess::Stale, &[(Stale, Stale)]), None);
-        assert_eq!(judge(Reprocess::Missing, &[(Empty, Empty)]), Some("empty"));
+        assert_eq!(judge(Reprocess::Missing, &missing, None), None);
+        assert_eq!(judge(Reprocess::Stale, &missing, None), Some("missing"));
+        assert_eq!(judge(Reprocess::Stale, &[(Stale, Stale)], None), None);
         assert_eq!(
-            judge(Reprocess::Missing, &[(InProgress, Missing)]),
+            judge(Reprocess::Missing, &[(Empty, Empty)], None),
+            Some("empty")
+        );
+        assert_eq!(
+            judge(Reprocess::Missing, &[(InProgress, Missing)], None),
             Some("in_progress")
         );
-        assert_eq!(judge(Reprocess::All, &[(Current, Current)]), None);
-        assert_eq!(judge(Reprocess::Missing, &[]), Some("unknown"));
+        assert_eq!(judge(Reprocess::All, &[(Current, Current)], None), None);
+        assert_eq!(judge(Reprocess::Missing, &[], None), Some("unknown"));
+    }
+
+    #[test]
+    fn failed_runs_a_partition_whose_newest_earlier_member_failed() {
+        use Status::*;
+        let current = [(Current, Current)];
+        let failed = Some(Earlier::Failed);
+        assert_eq!(judge(Reprocess::Failed, &current, failed), None);
+        assert_eq!(
+            judge(
+                Reprocess::Failed,
+                &[(Missing, Missing)],
+                Some(Earlier::Succeeded)
+            ),
+            Some(SUCCEEDED)
+        );
+        assert_eq!(
+            judge(Reprocess::Failed, &current, Some(Earlier::Open)),
+            Some("in_progress")
+        );
+        assert_eq!(
+            judge(Reprocess::Failed, &[(InProgress, Missing)], failed),
+            Some("in_progress")
+        );
+        // No earlier member: the `missing` rule.
+        assert_eq!(judge(Reprocess::Failed, &[(Missing, Missing)], None), None);
+        assert_eq!(judge(Reprocess::Failed, &current, None), Some("current"));
+        // Only `failed` reads earlier members.
+        assert_eq!(judge(Reprocess::Missing, &current, failed), Some("current"));
     }
 
     #[test]

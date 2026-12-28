@@ -9,7 +9,7 @@
 //!                             [--name NAME]
 //! rflow backfills create FLOW --keys FILE [...]
 //! rflow backfills create FLOW (--partitions [DOMAIN=](FIRST..LAST|all) | --partition [DOMAIN=]KEY...)
-//!                             [--chunk N] [--asset K]... [--reprocess missing|stale|all] [...]
+//!                             [--chunk N] [--asset K]... [--reprocess missing|failed|stale|all] [...]
 //! rflow backfills list [--after NAME] [--limit N]
 //! rflow backfills show NAME [--after KEY] [--limit N]
 //! rflow backfills pause|resume NAME

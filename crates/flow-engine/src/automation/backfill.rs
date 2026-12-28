@@ -436,9 +436,7 @@ pub fn definition(document: &str) -> std::result::Result<Definition, String> {
     };
     let reprocess = Reprocess::parse(text("reprocess")?).ok_or("bad reprocess")?;
     let partitioned = matches!(pinned, Pinned::Partitions(_));
-    if (reprocess == Reprocess::Stale && !partitioned)
-        || (reprocess == Reprocess::Failed && partitioned)
-    {
+    if reprocess == Reprocess::Stale && !partitioned {
         return Err("bad reprocess for the membership".to_owned());
     }
     Ok(Definition {
@@ -618,12 +616,6 @@ fn spec_values(spec: &BackfillSpec) -> Result<Vec<Setting>> {
         Some(Reprocess::Stale) if !partitioned => {
             return Err(invalid(
                 "--reprocess stale is for a partition backfill (--partitions)",
-            ));
-        }
-        Some(Reprocess::Failed) if partitioned => {
-            return Err(invalid(
-                "a partition backfill reads each partition's status: --reprocess is \
-                 missing, stale or all",
             ));
         }
         _ => {}
@@ -1328,9 +1320,8 @@ fn pin<T: Tx>(
             &assets,
             values,
         )?;
-        // The reprocess rule reads partition status, not earlier runs.
-        values.push(derived("spec-digest", json!(digest)));
-        return Ok(flow.revision);
+        // The reprocess rule reads partition status, and under `failed`
+        // the member runs of the earlier campaigns recorded below.
     }
     if let Membership::Keys(keys) = &spec.membership {
         let tasks = ordered_tasks(tx, &flow.revision)?;
