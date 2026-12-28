@@ -1,10 +1,9 @@
 """Prepared real-process CLI witness, not collection-consuming asset support."""
 
 import json
+from fixture_retention import retain
 import os
-import shutil
 import subprocess
-import sys
 import unittest
 
 import test_python_file_workflow as files
@@ -25,14 +24,8 @@ class NativeOutputImpactCli(files.FileWorkflow):
 
         def preserve_failed():
             if not self.passed:
-                destination = files.ROOT / "target" / (
-                    "native-output-impact-cli-failed-" + self.root.name
-                )
-                shutil.copytree(self.root, destination)
-                print(
-                    "native_output_impact_cli_failed_evidence=" + str(destination),
-                    file=sys.stderr,
-                )
+                retain(self.root, "native-output-impact-cli-failed-" + self.root.name,
+                       label="native_output_impact_cli_failed_evidence")
 
         self.addCleanup(preserve_failed)
 

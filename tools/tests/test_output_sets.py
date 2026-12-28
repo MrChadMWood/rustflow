@@ -1,11 +1,11 @@
 """Real public output-set production, exact input ports and atomic refusal."""
 
 import json
+from fixture_retention import retain
 import os
 from pathlib import Path
 import subprocess
 import resource
-import shutil
 import signal
 import struct
 import hashlib
@@ -36,12 +36,9 @@ class OutputSets(unittest.TestCase):
         case = self.id()
 
         def preserve():
-            destination = (
-                ROOT / "target" / "worker-fixtures"
-                / (self._testMethodName + "-" + root.name)
-            )
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(root, destination)
+            destination = retain(root, "worker-fixtures/" + self._testMethodName + "-" + root.name)
+            if destination is None:
+                return
             with (destination / "output-set-observations.json").open("x") as stream:
                 json.dump(
                     dict(

@@ -1,12 +1,14 @@
 """Real mapped DATA workers through the ordinary native SOURCE workflow path."""
 
 import json
+import os
 import copy
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from fixture_retention import retain
 
 from jsonschema import Draft202012Validator
 import test_asset_authoring as authoring
@@ -36,11 +38,17 @@ class MappedExecution(unittest.TestCase):
             == "test_python_and_prepared_yaml_execute_same_mapping_through_thin_sdk"
         ):
             self.profile = ROOT / "profiles/candidates/prepared-python-linux-dx008.json"
-        # Retain failed composed workspaces rather than deleting the evidence at
-        # unittest cleanup. Engine process/stage cleanup is asserted separately.
-        self.root = Path(
-            tempfile.mkdtemp(prefix="mapped-execution-", dir=ROOT / "target")
+        # The composed workspace is removed at unittest cleanup, pass or fail;
+        # FLOW_NATIVE_TEST_RETAIN_FIXTURES keeps a copy for debugging. Engine
+        # process/stage cleanup is asserted separately.
+        temporary = tempfile.TemporaryDirectory(
+            prefix="mapped-execution-",
+            dir=os.environ.get("FLOW_NATIVE_TEST_FIXTURE_ROOT", ROOT / "target"),
         )
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        root = self.root
+        self.addCleanup(lambda: retain(root, "mapped-execution/" + root.name))
         self.workspace = self.root / "workspace"
         self.source = self.root / "mapped.py"
         self.profile = getattr(
@@ -75,10 +83,7 @@ class MappedExecution(unittest.TestCase):
         self.assertEqual(
             initialized.returncode, 0, initialized.stdout + initialized.stderr
         )
-        self.observations.append(
-            dict(case=self.id(), retained_workspace=str(self.root))
-        )
-        print(f"mapped_execution_workspace={self.root}", flush=True)
+        self.observations.append(dict(case=self.id(), workspace=str(self.root)))
 
     def argv(self, operation="run", intent=None, trust=True, interpreter=None):
         argv = authoring.AssetAuthoring.argv(

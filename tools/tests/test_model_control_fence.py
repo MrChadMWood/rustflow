@@ -1,9 +1,9 @@
 """Actual portable2 Model positives followed by unconditional native refusal."""
 import hashlib
+from fixture_retention import retain
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import unittest
 
@@ -89,10 +89,9 @@ class NativeModelFence(declared.DeclaredExpansion):
         self.payload_path = self.root / 'portable-payload.json'
         self.case_records = []
         def preserve():
-            folder = ROOT / 'target' / 'model-control-fixtures' / (self._testMethodName + '-' + self.root.name)
-            folder.parent.mkdir(exist_ok=True)
-            shutil.copytree(self.root, folder)
-            (folder / 'control-receipt.json').write_text(json.dumps(self.case_records, indent=2) + '\n')
+            folder = retain(self.root, 'model-control-fixtures/' + self._testMethodName + '-' + self.root.name)
+            if folder is not None:
+                (folder / 'control-receipt.json').write_text(json.dumps(self.case_records, indent=2) + '\n')
         self.addCleanup(preserve)
 
     def source_for(self, version, dependent):

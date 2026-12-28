@@ -1,10 +1,10 @@
 """Actual ordinary workers under the unshipped native terminal-handler contract."""
 
 import copy
+from fixture_retention import retain
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -97,11 +97,8 @@ class TerminalHandlers(files.FileWorkflow):
 
         def preserve_failed():
             if not self.passed:
-                destination = (
-                    files.ROOT / "target" / ("handler-failed-" + self.root.name)
-                )
-                shutil.copytree(self.root, destination)
-                print("handler_failed_evidence=" + str(destination), file=sys.stderr)
+                retain(self.root, "handler-failed-" + self.root.name,
+                       label="handler_failed_evidence")
 
         self.addCleanup(preserve_failed)
 

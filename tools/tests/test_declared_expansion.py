@@ -1,11 +1,11 @@
 """Real workers under Definition-declared native keyed expansion; not task exit."""
 import hashlib
+from fixture_retention import retain
 import json
 import os
 from pathlib import Path
 import select
 import signal
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,9 +49,8 @@ class DeclaredExpansion(files.FileWorkflow):
 
         def preserve():
             if not self.passed:
-                destination = files.ROOT / 'target' / ('declared-expansion-failed-' + self.root.name)
-                shutil.copytree(self.root, destination)
-                print('declared_expansion_failed_evidence=' + str(destination), file=sys.stderr)
+                retain(self.root, 'declared-expansion-failed-' + self.root.name,
+                       label='declared_expansion_failed_evidence')
 
         self.addCleanup(preserve)
 
