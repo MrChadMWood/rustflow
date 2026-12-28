@@ -76,6 +76,10 @@ const PACKAGE_FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../../../../python/rflow/_structure.py"),
     ),
     (
+        "_partitions.py",
+        include_bytes!("../../../../../python/rflow/_partitions.py"),
+    ),
+    (
         "_order.py",
         include_bytes!("../../../../../python/rflow/_order.py"),
     ),

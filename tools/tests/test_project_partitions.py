@@ -117,5 +117,120 @@ class SqlitePartitions(unittest.TestCase):
                          (2, ["eu", "apac"]))
 
 
+_PARTITIONED = """\
+from rflow.local import asset, daily, multi, static, task
+
+days = asset("sales:daily", partitions=daily(timezone="America/New_York"), start="2024-01-01")
+regional = asset("sales:regional", partitions=multi(date=daily(timezone="America/New_York"),
+                                                    region=static(["us", "eu"])))
+
+@task(assets=["sales:daily"], record_assets=True)
+def total():
+    return {"sales:daily": 1}
+"""
+
+# A second flow records the regional asset: its domains are applied too.
+_REGIONAL = _PARTITIONED.replace('assets=["sales:daily"]', 'assets=["sales:regional"]').replace(
+    'return {"sales:daily": 1}', 'return {"sales:regional": 1}')
+
+
+class SqlitePartitionedFlows(unittest.TestCase):
+    """PT-06: a flow's partitioned assets. `project plan` derives the code's
+    domains (with a time domain's calendar) and shows each binding; apply
+    registers them; `rflow run --target T FLOW --partition KEY` submits a
+    run of that partition and `--dry-run` shows its slices."""
+    setUp = test_project_schedules.SqliteSchedules.setUp
+    cli = test_project_schedules.SqliteSchedules.cli
+
+    def test_plan_apply_dry_run_and_submit(self):
+        project = _project_dir(self, "partitions:\n  region: {kind: static, keys: [us, eu]}\n",
+                               flows=("orders", "regions"))
+        (project / "flows" / "orders.py").write_text(_PARTITIONED, encoding="utf-8")
+        (project / "flows" / "regions.py").write_text(_REGIONAL, encoding="utf-8")
+        where = ("--target", "lite", "--project", str(project))
+        frame = _project._desired(_project.load(project, target="lite"), project, "lite")
+        domains = {d["name"]: d for d in frame["partitions"]["domains"]}
+        self.assertEqual(sorted(domains), ["daily.America.New_York", "date.region", "region"])
+        daily = domains["daily.America.New_York"]
+        self.assertEqual(daily["calendar"]["zone"], "America/New_York")
+        self.assertEqual(daily["values"][0]["source"], "flow orders")
+        # Declared in both places alike: the project file's line is its source.
+        self.assertIn("rflow_project.yml:", domains["region"]["values"][0]["source"])
+        self.assertEqual(domains["date.region"]["values"][0]["value"],
+                         [["date", "daily.America.New_York"], ["region", "region"]])
+        self.assertEqual(self.cli("deploy", "init", *where)[0], 0)
+        # Not applied yet: a project flow's bindings are the project's.
+        plan = project / "plan.json"
+        code, text, err = self.cli("project", "plan", *where, "--out", str(plan))
+        self.assertEqual(code, 0, err)
+        self.assertIn("create partition_domain daily.America.New_York", text)
+        self.assertIn("create asset_partition sales:daily (domain daily.America.New_York)",
+                      text)
+        self.assertEqual(self.cli("project", "apply", str(plan), *where)[0], 0, err)
+        code, text, _ = self.cli("project", "plan", *where, "--out", str(plan))
+        self.assertIn("0 changes", text)
+
+        code, text, err = self.cli("run", *where, "orders", "--partition", "2024-03-01",
+                                   "--dry-run")
+        self.assertEqual(code, 0, err)
+        slices = json.loads(text)
+        self.assertTrue(slices["dry_run"])
+        [output] = slices["tasks"]["total"]["outputs"]
+        self.assertEqual((output["asset"], output["domain"], output["slices"]),
+                         ("sales:daily", "daily.America.New_York",
+                          [{"key": "2024-03-01", "state": "required"}]))
+        code, text, err = self.cli("run", *where, "orders", "--partitions",
+                                   "2023-12-30..2024-01-02", "--dry-run")
+        self.assertEqual(code, 0, err)
+        keys = [s["key"] for s in json.loads(text)["tasks"]["total"]["outputs"][0]["slices"]]
+        self.assertEqual(keys, ["2023-12-30", "2023-12-31", "2024-01-01", "2024-01-02"])
+        code, _, err = self.cli("run", *where, "orders", "--partition", "nope=x", "--dry-run")
+        self.assertEqual(code, 2)
+        self.assertIn("PARTITION_SELECTION_INVALID", err)
+        # Every partitioned output needs a selection that reaches it.
+        code, _, err = self.cli("run", *where, "regions", "--partition",
+                                "daily.America.New_York=2024-03-01", "--dry-run")
+        self.assertEqual(code, 2)
+        self.assertIn("PARTITION_SELECTION_REQUIRED", err)
+        code, text, err = self.cli("run", *where, "regions", "--partition", "2024-03-01|eu",
+                                   "--dry-run")
+        self.assertEqual(code, 0, err)
+        [output] = json.loads(text)["tasks"]["total"]["outputs"]
+        self.assertEqual((output["domain"], output["slices"]),
+                         ("date.region", [{"key": "2024-03-01|eu", "state": "required"}]))
+        code, text, err = self.cli("deploy", "submit", "--flow", "orders", "--run-id", "d1",
+                                   "--partition", "2024-03-02", "--target", "lite",
+                                   "--project", str(project))
+        self.assertEqual(code, 0, err)
+        report = json.loads(text)
+        self.assertEqual(report["context"]["partitions"],
+                         {"daily.America.New_York": {"keys": ["2024-03-02"]}})
+        code, text, err = self.cli("explain", "--run-id", "d1", "--task", "total", *where)
+        self.assertEqual(code, 0, err)
+        explained = json.loads(text)["partitions"]["outputs"][0]
+        self.assertEqual(explained["slices"], [{"key": "2024-03-02", "state": "required"}])
+
+    def test_flows_that_bind_an_asset_differently_are_refused(self):
+        project = _project_dir(self, "", flows=("orders", "late"))
+        (project / "flows" / "orders.py").write_text(_PARTITIONED, encoding="utf-8")
+        (project / "flows" / "late.py").write_text(
+            _PARTITIONED.replace('start="2024-01-01"', 'start="2024-02-01"'), encoding="utf-8")
+        where = ("--target", "lite", "--project", str(project))
+        self.assertEqual(self.cli("deploy", "init", *where)[0], 0)
+        code, _, err = self.cli("project", "plan", *where, "--out", str(project / "p.json"))
+        self.assertEqual(code, 2)
+        self.assertIn("ASSET_PARTITION_CONFLICT: asset sales:daily", err)
+        self.assertIn("by flow late", err)
+        self.assertIn("by flow orders", err)
+
+    def test_a_changed_domain_is_refused(self):
+        project = _project_dir(self, "partitions:\n  region: {kind: static, keys: [us]}\n",
+                               flows=("regions",))
+        (project / "flows" / "regions.py").write_text(_REGIONAL, encoding="utf-8")
+        with self.assertRaisesRegex(_project.ProjectError,
+                                    "PARTITION_DOMAIN_CONFLICT: partition domain region"):
+            _project._desired(_project.load(project, target="lite"), project, "lite")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,5 @@
-"""Partition domains as project resources (PT-05), from an exact installed wheel.
+"""Partition domains as project resources (PT-05) and partitioned assets
+(PT-06 lowering), from an exact installed wheel.
 
     python3 -B tests/installed/project_partitions.py WHEEL [--postgres]
 
@@ -33,7 +34,15 @@ deployment. Through the installed ``rflow``:
 5. (PT05-5) ``kind: time`` in the file is ``PARTITION_DOMAIN_INVALID``, a
    changed kind ``PARTITION_DOMAIN_CONFLICT``, and a second project that
    declares ``regions`` is refused with ``RESOURCE_OWNED_ELSEWHERE`` until
-   ``--take-ownership`` plans ``adopt``.
+   ``--take-ownership`` plans ``adopt``;
+6. (PT06) in a second project and deployment, a flow whose recorded asset
+   declares ``partitions=daily()``: ``rflow project plan`` creates the
+   ``daily`` domain and the ``asset_partition`` binding, the apply registers
+   them, ``rflow run --target shared sales --partition KEY --dry-run`` shows
+   the task's slices and writes nothing, an unknown key is
+   ``PARTITION_KEY_INVALID``, ``rflow deploy submit --flow sales
+   --partition KEY`` submits a run whose context names the partition, and
+   ``rflow explain`` shows the run's ``partitions``.
 """
 
 import argparse
@@ -58,7 +67,8 @@ GATE_LANES = {
     "summary": (
         "the `partitions:` domains' plan and apply actions, their revisions and dynamic "
         "membership are native engine behaviour in the plan, apply and membership transactions "
-        "on SQLite and PostgreSQL, driven through the installed `rflow partitions` commands."
+        "on SQLite and PostgreSQL, driven through the installed `rflow partitions` commands; "
+        "a flow's partitioned asset is registered by apply and selected by `--partition`."
     ),
     "lanes": {
         "project_partitions": (),
@@ -85,6 +95,16 @@ def step():
     return 1
 """
 CUSTOMERS = "  customers: {kind: dynamic}\n"
+PARTITIONED = """\
+from rflow.local import asset, daily, task
+
+days = asset("sales:daily", partitions=daily(), start="2024-01-01")
+
+
+@task(assets=["sales:daily"], record_assets=True)
+def total():
+    return {"sales:daily": 1}
+"""
 
 
 def regions(*keys):
@@ -92,15 +112,17 @@ def regions(*keys):
 
 
 class Case:
-    def __init__(self, journey, postgres):
-        self.journey, self.postgres = journey, postgres
-        self.root = journey.root / "partitions"
+    def __init__(self, journey, postgres, place="partitions", database=DATABASE,
+                 flows=(("orders", FLOW),)):
+        self.journey, self.postgres, self.database_name = journey, postgres, database
+        self.root = journey.root / place
         self.project = self.root / "project"
         (self.project / "flows").mkdir(parents=True)
-        (self.project / "flows" / "orders.py").write_text(FLOW)
+        for name, text in flows:
+            (self.project / "flows" / f"{name}.py").write_text(text)
         if postgres:
-            journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
-            url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{DATABASE}"
+            journey.sql("postgres", f"CREATE DATABASE {database}")
+            url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{database}"
             self.backend = f"{{postgres: {{url: {json.dumps(url)}, schema: {SCHEMA}}}}}"
         else:
             self.database = self.root / "deployment.db"
@@ -152,7 +174,7 @@ class Case:
         if self.postgres:
             return self.journey.command("pg_dump", [
                 *self.journey.docker, "exec", self.journey.name, "pg_dump", "-h",
-                "/run/rustflow", "-U", "postgres", "-d", DATABASE, "--data-only", "--schema",
+                "/run/rustflow", "-U", "postgres", "-d", self.database_name, "--data-only", "--schema",
                 SCHEMA, "--no-owner"])
         connection = sqlite3.connect(self.database)
         try:
@@ -284,6 +306,41 @@ def refusals(case):
             and shown["domain"]["revision"] == 2, f"adopted: {shown}")
 
 
+def lowered(journey, postgres):
+    # 6. A flow's partitioned asset: registered by apply, selected by a run.
+    case = Case(journey, postgres, place="lowered", database="lowered",
+                flows=(("sales", PARTITIONED),))
+    case.write("")
+    case.command("deploy init", "deploy", "init", "--target", "shared")
+    plan = case.apply("partitioned apply")
+    kinds = {(a["kind"], a["name"]): a["action"] for a in plan["actions"]}
+    require(kinds.get(("partition_domain", "daily")) == "create"
+            and kinds.get(("asset_partition", "sales:daily")) == "create", f"plan: {kinds}")
+    require(case.plan("plan again")["changes"] == 0, "a second plan changed something")
+    before = case.dump()
+    stdout = case.command("dry run", "run", "--target", "shared", "sales", "--partitions",
+                          "2024-03-01..2024-03-02", "--dry-run")
+    slices = json.loads(stdout)
+    [output] = slices["tasks"]["total"]["outputs"]
+    require(slices["dry_run"] and (output["asset"], output["domain"]) == ("sales:daily", "daily")
+            and [s["key"] for s in output["slices"]] == ["2024-03-01", "2024-03-02"],
+            f"dry run: {slices}")
+    require(case.dump() == before, "a dry run wrote rows")
+    case.command("unknown key", "run", "--target", "shared", "sales", "--partition", "march",
+                 "--dry-run", code=2, error="PARTITION_KEY_INVALID")
+    report = json.loads(case.command(
+        "submit", "deploy", "submit", "--flow", "sales", "--run-id", "march-1", "--partition",
+        "2024-03-01", "--target", "shared"))
+    require(report["context"]["partitions"] == {"daily": {"keys": ["2024-03-01"]}},
+            f"submit: {report}")
+    explained = json.loads(case.command(
+        "explain", "explain", "--run-id", "march-1", "--task", "total", "--target", "shared"))
+    [output] = explained["partitions"]["outputs"]
+    require(output["domain"] == "daily"
+            and output["slices"] == [{"key": "2024-03-01", "state": "required"}],
+            f"explain: {explained['partitions']}")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres)
     created(case)
@@ -291,6 +348,7 @@ def run(journey, postgres):
     definition(case)
     removal(case)
     refusals(case)
+    lowered(journey, postgres)
 
 
 def main():

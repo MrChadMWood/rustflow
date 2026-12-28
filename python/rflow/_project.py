@@ -2555,6 +2555,67 @@ def _automations(settings):
     return out
 
 
+def _domain_values(spec, source):
+    """The effective values of a domain a flow's plan declares
+    (``PlanSpec.partitions.domains``), by the paths the engine stores."""
+    values = []
+    for path, value in sorted(spec.items()):
+        if path == "dimensions":
+            value = [[dimension["name"], dimension["domain"]] for dimension in value]
+        values.append({"path": path, "value": value, "origin": "derived", "source": source})
+    return values
+
+
+def _partition_domains(settings, flows):
+    """The ``domains`` of the desired state's ``partitions``: those of the
+    ``partitions:`` section and those the flows' code declares (every time
+    domain is one), with a time domain's timezone data. A domain declared
+    twice with different definitions is refused, naming both places."""
+    import base64
+    domains, where, starts = {}, {}, {}
+    for name, subtree in sorted(settings["partitions"].items()):
+        if name == "on-missing":
+            continue
+        domains[name] = [_entry(path, leaf) for path, leaf in _flatten(subtree)]
+        where[name] = subtree["kind"]["source"]
+    for flow in flows:
+        facet = json.loads(flow["sdk"]).get("partitions", {})
+        source = f"flow {flow['name']}"
+        for name, spec in sorted(facet.get("domains", {}).items()):
+            values = _domain_values(spec, source)
+            if name in domains:
+                stated = {value["path"]: value["value"] for value in domains[name]}
+                if stated != {value["path"]: value["value"] for value in values}:
+                    raise ProjectError(
+                        f"PARTITION_DOMAIN_CONFLICT: partition domain {name} is declared by "
+                        f"{where[name]} and differently by {source}; give one of them "
+                        "another name")
+                continue
+            domains[name], where[name] = values, source
+        # The earliest extent start of each domain's assets sets the start
+        # of its pinned calendar horizon.
+        for binding in facet.get("assets", {}).values():
+            start = binding.get("extent", {}).get("start")
+            if start is None:
+                continue
+            spec = facet["domains"].get(binding["domain"], {})
+            names = [binding["domain"]] + [d["domain"] for d in spec.get("dimensions", [])]
+            for name in names:
+                starts[name] = min(start, starts.get(name, start))
+    out = []
+    for name, values in sorted(domains.items()):
+        stated = {value["path"]: value["value"] for value in values}
+        calendar = None
+        if stated.get("kind") == "time":
+            zone = stated.get("timezone", "UTC")
+            tzif = _tzif(zone)
+            start_utc, end_utc = _horizon(starts.get(name))
+            calendar = {"zone": zone, "start_utc": start_utc, "end_utc": end_utc,
+                        "tzif": base64.b64encode(tzif).decode("ascii") if tzif else None}
+        out.append({"name": name, "calendar": calendar, "values": values})
+    return out
+
+
 def _desired(document, root, target, prune=False, take_ownership=False):
     """The desired-state frame of ``flow-local project plan``. ``prune``
     retires missing flows whatever ``flows.on-missing`` says."""
@@ -2615,12 +2676,7 @@ def _desired(document, root, target, prune=False, take_ownership=False):
         "take_ownership": take_ownership,
         "partitions": {
             "on_missing": "retire" if prune else settings["partitions"]["on-missing"]["value"],
-            "domains": [
-                {"name": domain, "calendar": None,
-                 "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)]}
-                for domain, subtree in sorted(settings["partitions"].items())
-                if domain != "on-missing"
-            ],
+            "domains": _partition_domains(settings, flows),
         },
     }
 
@@ -2726,6 +2782,9 @@ def _plan_command(options):
             if action["kind"] == "schedule" and action["action"] in ("update", "adopt") \
                     and "state" in action:
                 line += f" (now {action['state']})"
+            if action["kind"] == "asset_partition" and action["action"] == "create":
+                bound = {value["path"]: value.get("value") for value in action["values"]}
+                line += f" (domain {bound['domain']})"
             if action["kind"] == "partition_domain" and "keys" in action:
                 keys = action["keys"]
                 line += (f" (keys added: {', '.join(keys['added']) or 'none'}; "

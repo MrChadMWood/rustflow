@@ -1123,8 +1123,10 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                     grants::check(&parse(args, &with_flags(&["--json"]), false)?.profile()?)
                 }
                 Some("submit") => {
+                    // `--partition`, `--partitions` and `--dry-run`.
+                    let (selection, args) = engine::partitions::Selection::take(args.collect())?;
                     let mut options = parse(
-                        args,
+                        args.into_iter(),
                         &with_flags(&[
                             "--run",
                             "--flow",
@@ -1142,10 +1144,26 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                         (None, None) => None,
                         _ => return Err(Error::Usage),
                     };
+                    // A tick's run context is the schedule's, partitions
+                    // included.
+                    if tick.is_some() && (!selection.is_empty() || selection.dry_run) {
+                        return Err(Error::Usage);
+                    }
                     match (options.flow.take(), options.as_flow.take()) {
                         (Some(flow), None) => {
-                            let run = run.ok_or(Error::Usage)?;
-                            submit_flow(options.profile()?, &flow, &run, &params, tick.as_ref())
+                            let run = match (run, selection.dry_run) {
+                                (Some(run), _) => run,
+                                (None, true) => "dry-run".to_owned(),
+                                (None, false) => return Err(Error::Usage),
+                            };
+                            submit_flow(
+                                options.profile()?,
+                                &flow,
+                                &run,
+                                &params,
+                                tick.as_ref(),
+                                &selection,
+                            )
                         }
                         (None, Some(flow)) => submit_as(
                             options.profile()?,
@@ -1153,12 +1171,14 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                             run.as_deref(),
                             &params,
                             tick.as_ref(),
+                            &selection,
                             std::io::stdin().lock(),
                         ),
                         (None, None) if tick.is_none() => submit(
                             options.profile()?,
                             run.as_deref(),
                             &params,
+                            &selection,
                             std::io::stdin().lock(),
                         ),
                         _ => Err(Error::Usage),
@@ -1768,6 +1788,7 @@ fn submit(
     profile: Profile,
     run: Option<&str>,
     params: &BTreeMap<String, String>,
+    selection: &engine::partitions::Selection,
     stdin: impl Read,
 ) -> Result<u8> {
     let mut raw = Vec::new();
@@ -1778,11 +1799,24 @@ fn submit(
     let postgres = matches!(profile.backend, Backend::Postgres { .. });
     let mut lowered = lower_submission(raw, postgres, run)?;
     lowered.request = with_params(lowered.request, params)?;
+    lowered.request = engine::partitions::with_selection(
+        lowered.request,
+        Some(&lowered.plan.partitions),
+        selection,
+    )?;
+    if selection.dry_run {
+        return dry_run(&profile, &lowered.plan, &lowered.request);
+    }
     let revision = lowered.plan.revision();
+    let context = lowered
+        .request
+        .context
+        .clone()
+        .filter(|_| !selection.is_empty());
     let (report, action) = with_profile!(profile, |engine| {
         let mut continued = false;
         if run.is_none() {
-            match engine::choose_run(engine, &revision)? {
+            match engine::choose_run_of(engine, &revision, context.as_deref())? {
                 engine::Choice::Continue(row) if row.sealed => {
                     return Ok((engine::report_with(engine, &row.run)?, "continued"));
                 }
@@ -1897,6 +1931,7 @@ fn submit_flow(
     run: &str,
     params: &BTreeMap<String, String>,
     tick: Option<&Tick>,
+    selection: &engine::partitions::Selection,
 ) -> Result<u8> {
     let request = with_params(
         flow_engine::RunRequest {
@@ -1910,6 +1945,18 @@ fn submit_flow(
     )?;
     let reply = with_profile!(profile, |engine| {
         let request = at_tick(engine, request.clone(), flow, params, tick)?;
+        let request = if selection.is_empty() && !selection.dry_run {
+            request
+        } else {
+            let plan = flow_plan(engine, flow)?;
+            let request =
+                engine::partitions::with_selection(request, Some(&plan.partitions), selection)?;
+            if selection.dry_run {
+                let slices = engine.plan_slices(&plan, &request).map_err(project_error)?;
+                return Ok(Ok(engine::partitions::dry_run_json(&slices)));
+            }
+            request
+        };
         let submitted = match engine.submit_flow(flow, &request) {
             Err(error) => return skipped(error, flow).map(Err),
             Ok(submitted) => submitted,
@@ -1999,6 +2046,7 @@ fn submit_as(
     run: Option<&str>,
     params: &BTreeMap<String, String>,
     tick: Option<&Tick>,
+    selection: &engine::partitions::Selection,
     stdin: impl Read,
 ) -> Result<u8> {
     let mut raw = Vec::new();
@@ -2009,6 +2057,14 @@ fn submit_as(
     let postgres = matches!(profile.backend, Backend::Postgres { .. });
     let mut lowered = lower_submission(raw, postgres, run)?;
     lowered.request = with_params(lowered.request, params)?;
+    lowered.request = engine::partitions::with_selection(
+        lowered.request,
+        Some(&lowered.plan.partitions),
+        selection,
+    )?;
+    if selection.dry_run {
+        return dry_run(&profile, &lowered.plan, &lowered.request);
+    }
     let reply = with_profile!(profile, |engine| {
         let request = at_tick(engine, lowered.request.clone(), flow, params, tick)?;
         let submitted = match engine.submit_as(&lowered.plan, &request, flow) {
@@ -2026,6 +2082,43 @@ fn submit_as(
         Ok(Ok(json))
     })?;
     finish_submission(reply)
+}
+
+/// `deploy submit --dry-run`: the port slices the run would have; writes
+/// nothing.
+fn dry_run(
+    profile: &Profile,
+    plan: &flow_engine::PlanSpec,
+    request: &flow_engine::RunRequest,
+) -> Result<u8> {
+    let slices = with_profile!(profile, |engine| engine
+        .plan_slices(plan, request)
+        .map_err(project_error))?;
+    write_response(&engine::partitions::dry_run_json(&slices))?;
+    Ok(0)
+}
+
+/// The plan of registered flow `flow`'s current revision.
+fn flow_plan<S: Store>(engine: &mut Engine<S>, flow: &str) -> Result<flow_engine::PlanSpec> {
+    use flow_store_api::Tx as _;
+    let mut tx = engine
+        .store_mut()
+        .begin(flow_store_api::Intent::Read)
+        .map_err(store_error)?;
+    let revision = match tx.load_flow(flow).map_err(store_error)? {
+        Some(row) => row.revision,
+        None => {
+            return Err(refused(
+                "FLOW_NOT_REGISTERED",
+                format!("no applied project registers flow {flow}"),
+            ));
+        }
+    };
+    let document = tx
+        .load_plan(&revision)
+        .map_err(store_error)?
+        .ok_or(Error::Contract)?;
+    flow_engine::PlanSpec::parse(&document).ok_or(Error::Contract)
 }
 
 /// An engine refusal with its stable code, for the project commands.

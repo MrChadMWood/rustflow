@@ -923,6 +923,8 @@ fn check_request(mut args: impl Iterator<Item = OsString>) -> Result<wire::rules
             | "--workers"
             | "--slots"
             | "--run"
+            | "--partition"
+            | "--partitions"
             | "--max-attempts" => {
                 let value = args.next().ok_or(Error::Usage)?;
                 match flag.as_str() {

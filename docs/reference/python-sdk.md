@@ -359,6 +359,11 @@ def asset(
     owners: Sequence[Union[str, Mapping[str, str]]] | None = None,
     tags: Sequence[Union[str, Mapping[str, str]]] | None = None,
     order: Union[bool, Mapping[str, object], None] = None,
+    partitions=None,
+    start: str | None = None,
+    end: str | None = None,
+    exclude: Sequence[str] | None = None,
+    include_open: bool | None = None,
 ) -> AssetView
 ```
 
@@ -381,6 +386,15 @@ makes every task that produces this asset (`assets=[key]`) ordered on
 the stream `asset:KEY`: each waits for the previous position's
 evidence. It is declared once here; no producer restates it, and a
 producer's own `order` fields refine it.
+
+`partitions` binds the asset to one partition domain for life:
+`hourly()`, `daily()`, `weekly(week_start=...)`, `monthly()`,
+`static([...])`, `dynamic("name")` or `multi(...)`. `start` and
+`end` (keys of a time domain, inclusive), `exclude` (keys) and
+`include_open` (whether a window that has not ended is a partition)
+are the asset's extent in that domain. A task that records the asset
+(`assets=[key], record_assets=True`) then runs per partition: a run
+names its partitions (`rflow run --partition KEY`).
 
 ### AssetView
 
@@ -1486,18 +1500,69 @@ the stable `code`, which is also the exception message.
 
 | Name | Summary |
 | --- | --- |
+| [`Partitions`](#partitions) | A partition domain: what `hourly()`, `daily()`, `weekly()`, `monthly()`, `static()`, `dynamic()` and `multi()` return, for `asset(partitions=...)`. |
 | [`Evaluation`](#evaluation) | What one sensor evaluation decided: the runs it requests and its new cursor. |
 | [`Hold`](#hold) | The held task a recovery evaluator reads: `run`, `task`, `epoch`, `reason`, `flow`, `opened_at_ms` and `commit` of the hold; `loss_policy`, `once`, `scopes`, `retries_used` and `cancel_requested` of the task; `attempt` and `worker` (dicts, or `None`) of the lost dispatch; `resolutions` already recorded on the hold, `automatic_actions` already taken on the task, and the held run's own `run_context` (a dict or `None`). `context` is the whole document. |
 | [`REPEAT_RISK`](#repeat_risk) | The exact acknowledgement `Recovery.authorise_repeat(..., risk=...)` must carry: running the held task again may overlap its lost attempt and repeat its effects. |
 | [`Recovery`](#recovery) | What a recovery evaluator decided about one hold: one resolution action, or none. Build it with `Recovery.established_non_start`, `release_exclusion`, `authorise_repeat`, `abandon` or `no_action`. `reason` is one line, the resolution's explanation. `evidence` is text recorded by its digest (the evaluator's own record of what it checked) and is required by `established_non_start` and `release_exclusion`. `authorise_repeat` needs `risk` to be exactly `REPEAT_RISK`. `reconcile_completion` is not offered: the held attempt's result is something only an operator can supply. |
 | [`RunRequest`](#runrequest) | One run a sensor asks for: a run of flow `flow` keyed `key`. |
+| [`daily`](#daily) | Civil-day partitions of `timezone` (23, 24 or 25 hours); keys are dates (`2024-11-03`). `offset` (such as `"6h"`) starts each day at that time of day. |
 | [`decisions`](#decisions) | Guard 9's record of run `run_id` on target `target`: for each ordered or gated task (only `task` when given), `order`, the stream units it occupies with their facts, and `gate_decisions`, the retained decisions (`admitted`, `failed` or `skipped`, each with the gate tree it was decided on), as `rflow inspect --run-id RUN --attempts` reads them. A task that still waits has no decision yet; `stream` shows why it waits. |
+| [`dynamic`](#dynamic) | A domain whose members are operational state: added and retired with `rflow partitions add|retire` (or by the project that declares it), never by code. `name` names it. |
+| [`hourly`](#hourly) | Hour partitions of `timezone`: each the longest UTC interval in which civil hour and offset are constant. Keys are UTC instants (`2024-11-03T05:00Z`), so a repeated civil hour gives two keys and a skipped one none. `offset` (minutes, such as `"30m"`) starts each hour that far past the civil hour. |
+| [`monthly`](#monthly) | Month partitions of `timezone`; keys are `YYYY-MM`. `day` (1 to 31, clamped to each month's last day) starts each month on that day. |
+| [`multi`](#multi) | Named dimensions, in declared order, each a domain of another kind: `multi(date=daily(), region=static(["us", "eu"]))`. A key joins the dimension keys with `|` (`2024-01-01|eu`). A static dimension without a name is named after its dimension. |
 | [`pass_unit`](#pass_unit) | Mark unit `position` of stream `name` passed: it satisfies every successor's requirement, whatever its runs did, and keeps its evidence. A unit nobody requested is created. Write scopes, once admissions and holds still apply to the successors. Once per unit: the identical pass replays, any other is refused (`ORDER_UNIT_PASSED`). |
 | [`recovery`](#recovery) | Declare a recovery evaluator: a function that reads one held task and returns a `Recovery` (an action, or `Recovery.no_action`). |
 | [`sensor`](#sensor) | Declare a sensor: a function that looks for new work and returns an `Evaluation` of `RunRequest` objects and a new cursor. |
 | [`set_stream_start`](#set_stream_start) | Set stream `name`'s start boundary to position `at` (a unit key, or a date or UTC instant for an interval stream): the first unit that needs no predecessor. It creates the stream when nothing has yet. Repeating the start in effect replays it; repeating a superseded one is refused (`ORDER_MARK_SUPERSEDED`). Return the recorded `mark`, `replayed` and the `stream` row. Needs a login that may write. |
+| [`static`](#static) | A fixed, ordered key list (1 to 4096 keys): a key's order is its position. Changing the list changes the domain. |
 | [`stream`](#stream) | One ordered stream of target `target`'s deployment. |
 | [`streams`](#streams) | The ordered streams of target `target`'s deployment, by name. |
+| [`weekly`](#weekly) | Week partitions of `timezone` starting on `week_start` (`"monday"` to `"sunday"`; there is no default); keys are each week's first date. |
+
+### Partitions
+
+```python
+class Partitions
+Partitions(name, definition, dimensions=(), derived=False)
+```
+
+A partition domain: what `hourly()`, `daily()`, `weekly()`,
+`monthly()`, `static()`, `dynamic()` and `multi()` return, for
+`asset(partitions=...)`.
+
+`name` is the domain's name; `definition` its key-space definition
+as the plan names it; `domains()` every domain it needs by name (a
+multi domain's dimensions too). Frozen; equal when both are equal.
+
+#### Partitions.name
+
+```python
+def name(self) -> str
+```
+
+#### Partitions.definition
+
+```python
+def definition(self) -> dict
+```
+
+#### Partitions.kind
+
+```python
+def kind(self) -> str
+```
+
+#### Partitions.domains
+
+```python
+def domains(self) -> dict
+```
+
+Every domain this one needs, by name: itself and, for a multi
+domain, its dimensions' domains. Raises `ValueError` when two of
+them share a name with different definitions.
 
 ### Evaluation
 
@@ -1615,6 +1680,21 @@ run, and the same key with other `params` is refused as a conflict.
 A key is 1 to 64 letters, digits, `_`, `.`, `:` or `-`; keys
 `eval-N` are the sensor's own.
 
+### daily
+
+```python
+def daily(
+    timezone: str = 'UTC',
+    *,
+    offset: str | None = None,
+    name: str | None = None,
+) -> Partitions
+```
+
+Civil-day partitions of `timezone` (23, 24 or 25 hours); keys are
+dates (`2024-11-03`). `offset` (such as `"6h"`) starts each day at
+that time of day.
+
 ### decisions
 
 ```python
@@ -1628,6 +1708,59 @@ decisions (`admitted`, `failed` or `skipped`, each with the gate
 tree it was decided on), as `rflow inspect --run-id RUN --attempts`
 reads them. A task that still waits has no decision yet; `stream`
 shows why it waits.
+
+### dynamic
+
+```python
+def dynamic(name: str) -> Partitions
+```
+
+A domain whose members are operational state: added and retired with
+`rflow partitions add|retire` (or by the project that declares it),
+never by code. `name` names it.
+
+### hourly
+
+```python
+def hourly(
+    timezone: str = 'UTC',
+    *,
+    offset: str | None = None,
+    name: str | None = None,
+) -> Partitions
+```
+
+Hour partitions of `timezone`: each the longest UTC interval in which
+civil hour and offset are constant. Keys are UTC instants
+(`2024-11-03T05:00Z`), so a repeated civil hour gives two keys and a
+skipped one none. `offset` (minutes, such as `"30m"`) starts each hour
+that far past the civil hour.
+
+### monthly
+
+```python
+def monthly(
+    timezone: str = 'UTC',
+    *,
+    day: int | None = None,
+    offset: str | None = None,
+    name: str | None = None,
+) -> Partitions
+```
+
+Month partitions of `timezone`; keys are `YYYY-MM`. `day` (1 to
+31, clamped to each month's last day) starts each month on that day.
+
+### multi
+
+```python
+def multi(*, name: str | None = None, **dimensions: Partitions) -> Partitions
+```
+
+Named dimensions, in declared order, each a domain of another kind:
+`multi(date=daily(), region=static(["us", "eu"]))`. A key joins the
+dimension keys with `|` (`2024-01-01|eu`). A static dimension
+without a name is named after its dimension.
 
 ### pass_unit
 
@@ -1695,6 +1828,15 @@ start in effect replays it; repeating a superseded one is refused
 (`ORDER_MARK_SUPERSEDED`). Return the recorded `mark`, `replayed`
 and the `stream` row. Needs a login that may write.
 
+### static
+
+```python
+def static(keys: Sequence[str], *, name: str | None = None) -> Partitions
+```
+
+A fixed, ordered key list (1 to 4096 keys): a key's order is its
+position. Changing the list changes the domain.
+
 ### stream
 
 ```python
@@ -1722,6 +1864,21 @@ operator or the project sets one), its `latest` unit with facts, and
 how many tasks occupy its units and are not finished (`live`) or can
 be claimed now (`ready`). `waiting=True` lists only streams with a
 live occupant; pass `after=next_after` for the next page.
+
+### weekly
+
+```python
+def weekly(
+    timezone: str = 'UTC',
+    *,
+    week_start: str,
+    offset: str | None = None,
+    name: str | None = None,
+) -> Partitions
+```
+
+Week partitions of `timezone` starting on `week_start` (`"monday"`
+to `"sunday"`; there is no default); keys are each week's first date.
 
 ## Other public definitions
 

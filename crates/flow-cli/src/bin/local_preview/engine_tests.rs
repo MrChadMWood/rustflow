@@ -1946,3 +1946,74 @@ fn explain_lists_a_ports_first_slices_and_counts_every_state() {
     assert_eq!(shown["more"], true);
     assert_eq!(shown["mapping"]["kind"], "window");
 }
+
+/// PT-06: the SDK's partition facet reaches `PlanSpec.partitions`, a run
+/// names its partitions (`--partition`, `--partitions`) as part of its
+/// identity, and `--dry-run` shows the slices without writing.
+#[test]
+fn a_partitioned_plan_lowers_selects_and_dry_runs() {
+    let partitions = r#""partitions":{"domains":{"region":{"kind":"static","keys":["us","eu","apac"]}},"assets":{"sales:regional":{"domain":"region"}}}"#;
+    let raw = format!(
+        r#"{{"version":1,"source":{},"tasks":[{{"name":"a","inputs":{{}},"assets":["sales:regional"],"record_assets":true}}],{partitions}}}"#,
+        serde_json::to_string(SOURCE).unwrap(),
+    );
+    let plan = parse(&raw);
+    assert!(legacy_facets(&plan, false).is_empty());
+    let lowered = lower(&plan, None).unwrap();
+    assert_eq!(
+        lowered.plan.partitions.assets["sales:regional"].domain,
+        "region"
+    );
+    let unpartitioned = lower(&parse(&frame(&CHAIN)), None).unwrap();
+    assert!(unpartitioned.plan.partitions.is_empty());
+
+    let scratch = Scratch::new("partitions");
+    let db = scratch.db();
+    let call = |extra: &[&str]| {
+        let mut words = RUN.to_vec();
+        words.extend(extra);
+        dispatch(args(&words, &db), raw.as_bytes(), None)
+    };
+    // A dry run of a deployment that does not exist writes nothing.
+    let (shown, code) = reply(call(&["--partition", "us", "--dry-run"]));
+    assert_eq!(code, 0);
+    assert_eq!(
+        shown["tasks"]["a"]["outputs"][0]["slices"],
+        json!([{"key": "us", "state": "required"}])
+    );
+    assert!(!db.exists());
+    let (us, _) = reply(call(&["--partition", "us", "--slots", "0"]));
+    assert_eq!(
+        us["context"],
+        json!({"partitions": {"region": {"keys": ["us"]}}})
+    );
+    // The same selection continues its run; another starts its own.
+    let (again, _) = reply(call(&["--partition", "us", "--slots", "0"]));
+    assert_eq!(again["run"], us["run"]);
+    let (all, _) = reply(call(&["--partitions", "region=all", "--slots", "0"]));
+    assert_ne!(all["run"], us["run"]);
+    assert_eq!(all["context"], json!({"partitions": {"region": "all"}}));
+    // A static domain's keys have no order.
+    let refused = failure(call(&["--partitions", "us..eu", "--slots", "0"]));
+    assert!(refused.contains("PARTITION_RANGE_UNORDERED"), "{refused}");
+    let refused = failure(call(&["--partition", "xx", "--slots", "0"]));
+    assert!(refused.contains("PARTITION_KEY_INVALID"), "{refused}");
+    let refused = failure(call(&["--partition", "other=us", "--slots", "0"]));
+    assert!(refused.contains("PARTITION_SELECTION_INVALID"), "{refused}");
+    // A plan without partitioned assets has no partitions to name.
+    let chain = frame(&CHAIN);
+    let mut words = RUN.to_vec();
+    words.extend(["--partition", "us", "--slots", "0"]);
+    let refused = failure(dispatch(args(&words, &db), chain.as_bytes(), None));
+    assert!(refused.contains("has none"), "{refused}");
+    // An old route would ignore the facet: a partitioned plan never goes there.
+    let legacy = raw.replace(
+        r#""record_assets":true"#,
+        r#""record_assets":true,"loss_policy":"retry_safe""#,
+    );
+    let refused = failure(dispatch(args(RUN, &db), legacy.as_bytes(), None));
+    assert!(
+        refused.contains("ENGINE_ROUTE_UNAVAILABLE: a plan with partitioned assets"),
+        "{refused}"
+    );
+}

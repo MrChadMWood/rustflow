@@ -486,6 +486,7 @@ fn state_digest(
     policy: Option<&PolicyHead>,
     automations: &[AutomationRow],
     domains: &[flow_store_api::partitions::PartitionDomainRow],
+    bindings: &[flow_store_api::partitions::AssetPartitionRow],
 ) -> String {
     let flows: Vec<Json> = state
         .flows
@@ -505,7 +506,7 @@ fn state_digest(
         .iter()
         .map(|row| json!([row.kind.as_str(), row.name, row.digest, row.managed_by]))
         .collect();
-    let document = json!({
+    let mut document = json!({
         "flows": flows,
         "resources": resources,
         "automations": automation::digest_entries(automations),
@@ -513,6 +514,10 @@ fn state_digest(
         "policy": policy.map(|head| head.policy.revision.clone()),
         "project": state.head.as_ref().map(|head| head.generation),
     });
+    // Only when there is one: a deployment without bindings keeps its digest.
+    if !bindings.is_empty() {
+        document["asset_partitions"] = json!(partitions::binding_entries(bindings));
+    }
     blob_digest(format!("rflow/project-state/v1\0{}", canonical(&document)).as_bytes())
 }
 
@@ -523,13 +528,14 @@ fn base(
     policy: Option<&PolicyHead>,
     automations: &[AutomationRow],
     domains: &[flow_store_api::partitions::PartitionDomainRow],
+    bindings: &[flow_store_api::partitions::AssetPartitionRow],
 ) -> (Json, Json) {
     (
         json!(deployment.incarnation),
         json!({
             "project_generation": state.head.as_ref().map_or(0, |head| head.generation),
             "policy_generation": policy.map_or(0, |head| head.policy.generation),
-            "state_digest": state_digest(state, policy, automations, domains),
+            "state_digest": state_digest(state, policy, automations, domains, bindings),
         }),
     )
 }
@@ -608,8 +614,9 @@ impl<S: Store> Engine<S> {
         let policy = tx.load_policy()?;
         let automations = automation::load_all(&mut tx)?;
         let domains = partitions::load_all(&mut tx)?;
+        let bindings = partitions::load_bindings(&mut tx)?;
         Ok(ProjectStatus {
-            state_digest: state_digest(&state, policy.as_ref(), &automations, &domains),
+            state_digest: state_digest(&state, policy.as_ref(), &automations, &domains, &bindings),
             policy_generation: policy.map_or(0, |head| head.policy.generation),
             deployment,
             state,
@@ -632,6 +639,7 @@ impl<S: Store> Engine<S> {
         let policy_head = tx.load_policy()?;
         let automations = automation::load_all(&mut tx)?;
         let domains = partitions::load_all(&mut tx)?;
+        let bindings = partitions::load_bindings(&mut tx)?;
         let mut planned = Vec::new();
         let mut documents = Map::new();
         let mut warnings = desired.warnings.clone();
@@ -886,6 +894,7 @@ impl<S: Store> Engine<S> {
             &mut planned,
             &mut warnings,
         )?;
+        partitions::plan_bindings(desired, &owner, &bindings, &mut planned)?;
         for row in &state.resources {
             if row.managed_by == owner
                 && !planned
@@ -918,6 +927,7 @@ impl<S: Store> Engine<S> {
             policy_head.as_ref(),
             &automations,
             &domains,
+            &bindings,
         );
         let changes = planned
             .iter()
@@ -983,12 +993,14 @@ impl<S: Store> Engine<S> {
         let policy_head = tx.load_policy()?;
         let automations = automation::load_all(&mut tx)?;
         let domains = partitions::load_all(&mut tx)?;
+        let bindings = partitions::load_bindings(&mut tx)?;
         let (incarnation, base) = base(
             &deployment,
             &state,
             policy_head.as_ref(),
             &automations,
             &domains,
+            &bindings,
         );
         if incarnation != parsed.incarnation || base != parsed.base {
             return Err(refusal(
@@ -1004,6 +1016,8 @@ impl<S: Store> Engine<S> {
         let mut changes = 0;
         // Domain rows are lock 10: taken last, by name, after the loop.
         let mut domain_actions = Vec::new();
+        // Asset bindings follow the domains they name.
+        let mut binding_actions = Vec::new();
         // The streams of the applied flows' ordered tasks (lock 9), by
         // name, with the start each would be created at.
         let mut streams: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -1014,6 +1028,16 @@ impl<S: Store> Engine<S> {
             changes += 1;
             if action.kind == partitions::ACTION_KIND {
                 domain_actions.push(action);
+                continue;
+            }
+            if action.kind == partitions::ASSET_ACTION_KIND {
+                if action.action == "retire" {
+                    return Err(refusal(
+                        "PROJECT_PLAN_DIGEST",
+                        "an asset partition binding is never retired",
+                    ));
+                }
+                binding_actions.push(action);
                 continue;
             }
             let digest = values_digest(&action.values);
@@ -1148,6 +1172,12 @@ impl<S: Store> Engine<S> {
             &owner,
             generation,
             now_ms,
+        )?);
+        mutations.extend(partitions::apply_bindings(
+            &mut tx,
+            &mut binding_actions,
+            &owner,
+            generation,
         )?);
         mutations.push(Mutation::InsertProjectRevision(ProjectRevisionRow {
             generation,

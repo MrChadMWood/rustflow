@@ -34,6 +34,19 @@
 //!
 //! Apply takes the domain rows (lock 10) last, ascending by name, after
 //! every other row of the apply.
+//!
+//! Asset bindings (PT-06): the binding of every partitioned asset the
+//! applied flows' plans record (`PlanSpec.partitions.assets`) is a project
+//! resource of kind `asset_partition`, beside the domains. Its values are
+//! its `domain` and `extent`. Flows that bind one asset differently are
+//! refused (`ASSET_PARTITION_CONFLICT`, naming both flows), as is a change
+//! of a stored binding's domain, which never changes; an extent change is
+//! an `update`. A `direct` binding (registered by a submission without a
+//! project) is adopted, one another project applied is refused
+//! (`RESOURCE_OWNED_ELSEWHERE`) unless the plan takes ownership. A binding
+//! no applied flow records any more stays: runs pinned to it keep reading
+//! it. Apply writes the binding rows after the domain rows, ascending by
+//! asset.
 
 use super::*;
 use crate::partition_domains::{
@@ -41,8 +54,8 @@ use crate::partition_domains::{
 };
 use flow_core::slices::Domain;
 use flow_store_api::partitions::{
-    DomainKind, DomainRevisionRow, DomainState, PartitionDomainRow, PartitionMemberRow,
-    PartitionMutation,
+    AssetPartitionRow, DomainKind, DomainRevisionRow, DomainState, PartitionDomainRow,
+    PartitionMemberRow, PartitionMutation,
 };
 
 /// The plan action kind of a domain.
@@ -56,6 +69,12 @@ pub const PARTITION_DOMAIN_CONFLICT: &str = "PARTITION_DOMAIN_CONFLICT";
 /// A time domain's timezone the planning host has no data for, or whose
 /// TZif data is refused.
 pub const PARTITION_DOMAIN_TIMEZONE: &str = "PARTITION_DOMAIN_TIMEZONE";
+
+/// The plan action kind of an asset's partition binding.
+pub const ASSET_ACTION_KIND: &str = "asset_partition";
+/// Two flows that bind one asset differently, or a binding whose domain
+/// would change.
+pub const ASSET_PARTITION_CONFLICT: &str = "ASSET_PARTITION_CONFLICT";
 
 /// Open run selections counted for a plan's display, at most.
 const COUNT_PAGE: u32 = MAX_DISCOVERY_PAGE;
@@ -519,4 +538,160 @@ fn static_changes<T: Tx>(
         }
     }
     Ok(changes)
+}
+
+/// Every asset binding row, by asset.
+pub(super) fn load_bindings<T: Tx>(tx: &mut T) -> Result<Vec<AssetPartitionRow>> {
+    let mut rows: Vec<AssetPartitionRow> = Vec::new();
+    loop {
+        let after = rows.last().map(|row| row.asset.clone());
+        let page = tx.load_asset_partitions(after.as_deref(), MAX_DISCOVERY_PAGE)?;
+        let full = page.len() == MAX_DISCOVERY_PAGE as usize;
+        rows.extend(page);
+        if !full {
+            return Ok(rows);
+        }
+    }
+}
+
+/// What the plan base covers of the bindings: each binding and its owner.
+pub(super) fn binding_entries(rows: &[AssetPartitionRow]) -> Vec<Json> {
+    rows.iter()
+        .map(|row| json!([row.asset, row.domain, row.digest, row.managed_by]))
+        .collect()
+}
+
+/// The values of a binding: its `domain` and `extent`.
+fn binding_values(domain: &str, extent: Json, source: &str) -> Vec<Value> {
+    let value = |path: &str, value: Json| Value {
+        path: path.to_owned(),
+        value,
+        origin: "derived".to_owned(),
+        source: source.to_owned(),
+    };
+    vec![value("domain", json!(domain)), value("extent", extent)]
+}
+
+/// The extent document of a binding's values (`asset_partition.document`).
+fn extent_of(values: &[Value]) -> Option<crate::partition::ExtentSpec> {
+    serde_json::from_value(value(values, "extent")?.clone()).ok()
+}
+
+/// Plan the bindings of the desired flows' partitioned assets against the
+/// stored rows.
+pub(super) fn plan_bindings(
+    desired: &Desired,
+    owner: &str,
+    rows: &[AssetPartitionRow],
+    planned: &mut Vec<Planned>,
+) -> Result<()> {
+    // asset -> (flow, binding), from the first flow that records it.
+    let mut wanted: BTreeMap<&str, (&str, &crate::partition::AssetPartitionSpec)> = BTreeMap::new();
+    for flow in &desired.flows {
+        for (asset, binding) in &flow.plan.partitions.assets {
+            match wanted.get(asset.as_str()) {
+                Some((first, earlier)) if *earlier != binding => {
+                    return Err(refusal(
+                        ASSET_PARTITION_CONFLICT,
+                        format!(
+                            "asset {asset} is bound to domain {} with extent {} by flow {first} \
+                             and to domain {} with extent {} by flow {}; declare it once",
+                            earlier.domain,
+                            earlier.extent.text(),
+                            binding.domain,
+                            binding.extent.text(),
+                            flow.name
+                        ),
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    wanted.insert(asset, (&flow.name, binding));
+                }
+            }
+        }
+    }
+    for (asset, (flow, binding)) in wanted {
+        let extent: Json = serde_json::from_str(&binding.extent.text()).expect("extent JSON");
+        let values = binding_values(&binding.domain, extent, &format!("flow {flow}"));
+        let row = rows.iter().find(|row| row.asset == asset);
+        let stored = row
+            .map(|row| {
+                let extent: Json = serde_json::from_str(&row.document).map_err(|_| {
+                    StoreError::Corrupt(format!("document of asset partition {asset}"))
+                })?;
+                let values = binding_values(&row.domain, extent, "stored");
+                Ok::<_, Error>((values_digest(&values), values, row.changed_generation))
+            })
+            .transpose()?;
+        let mut entry = Planned::new(ASSET_ACTION_KIND, asset.to_owned(), values, stored);
+        if let Some(row) = row {
+            if row.domain != binding.domain {
+                return Err(refusal(
+                    ASSET_PARTITION_CONFLICT,
+                    format!(
+                        "asset {asset} is bound to partition domain {} for life; flow {flow} \
+                         binds it to {}: give the asset another key",
+                        row.domain, binding.domain
+                    ),
+                ));
+            }
+            ownership(&mut entry, &row.managed_by, owner, desired)?;
+        }
+        planned.push(entry);
+    }
+    Ok(())
+}
+
+/// The mutations of the applied binding actions, ascending by asset.
+pub(super) fn apply_bindings<T: Tx>(
+    tx: &mut T,
+    actions: &mut [&CheckedAction],
+    owner: &str,
+    generation: i64,
+) -> Result<Vec<Mutation>> {
+    let stale = || {
+        refusal(
+            "PROJECT_PLAN_STALE",
+            "the deployment changed since this plan was computed; plan again",
+        )
+    };
+    actions.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut mutations = Vec::new();
+    for action in actions.iter() {
+        let edited = || {
+            refusal(
+                "PROJECT_PLAN_DIGEST",
+                format!("asset partition {}: the values were edited", action.name),
+            )
+        };
+        let domain = value(&action.values, "domain")
+            .and_then(Json::as_str)
+            .ok_or_else(edited)?
+            .to_owned();
+        let spec = crate::partition::AssetPartitionSpec {
+            domain,
+            extent: extent_of(&action.values).ok_or_else(edited)?,
+        };
+        let stored = tx.load_asset_partition(&action.name)?;
+        let expect_generation = match (action.action.as_str(), &stored) {
+            ("create", None) => None,
+            ("update" | "adopt", Some(row)) if row.domain == spec.domain => {
+                Some(row.changed_generation)
+            }
+            _ => return Err(stale()),
+        };
+        mutations.push(Mutation::Partitions(PartitionMutation::PutAssetPartition {
+            expect_generation,
+            row: AssetPartitionRow {
+                asset: action.name.clone(),
+                domain: spec.domain.clone(),
+                digest: spec.digest(),
+                document: spec.extent.text(),
+                managed_by: owner.to_owned(),
+                changed_generation: generation,
+            },
+        }));
+    }
+    Ok(mutations)
 }

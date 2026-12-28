@@ -156,6 +156,8 @@ database and none of your code.
 
 - Read the [YAML guide](../runbooks/yaml-dag.md) for retries, `after`
   dependencies, generated fragments and more.
+- Split an asset by day, region or customer with
+  [partitions](../runbooks/partitions.md): `partitions: daily` on an asset.
 - Learn the vocabulary in [Concepts](../get-started/concepts.md).
 - Write the same tasks in Python with `@task` in the
   [first tutorial](first-workflow.md).

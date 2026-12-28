@@ -14,9 +14,10 @@ usage:
                      (--backend NAME | --profile FILE | --target T)
   rflow deploy check (--backend NAME | --profile FILE | --target T)
   rflow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN [--param KEY=VALUE]...
-                     (--backend NAME | --profile FILE | --target T)
+                     [--partition [DOMAIN=]KEY]... [--partitions [DOMAIN=]FIRST..LAST|all]
+                     [--dry-run] (--backend NAME | --profile FILE | --target T)
   rflow deploy submit --flow NAME --run-id RUN [--param KEY=VALUE]...
-                     [--schedule S --tick INSTANT]
+                     [--schedule S --tick INSTANT] [partition options]
                      (--backend NAME | --profile FILE | --target T)
   rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
   rflow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
@@ -28,7 +29,8 @@ usage:
               [--role R]... [--max-wall DURATION] [--max-items N]
               [--profile-name P] [--no-maintenance] [--once]
   rflow run --target T [FLOW] [--run-id RUN] [--param KEY=VALUE]...
-           [--schedule S --tick INSTANT] [--project DIR] [--apply]
+           [--partition [DOMAIN=]KEY]... [--partitions [DOMAIN=]FIRST..LAST|all]
+           [--dry-run] [--schedule S --tick INSTANT] [--project DIR] [--apply]
            [worker options]
   rflow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]

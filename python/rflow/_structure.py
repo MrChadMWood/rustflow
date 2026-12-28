@@ -37,6 +37,8 @@ MAX_TAGS = 32
 MAX_LABEL_BYTES = 256
 MAX_OWNER_TYPE_BYTES = 64
 METADATA_KEYS = ("description", "owners", "tags")
+# The partition declaration of an asset (``_partitions.normalize``'s order).
+PARTITION_KEYS = ("partitions", "start", "end", "exclude", "include_open")
 
 
 def _identifier(value):
@@ -276,6 +278,11 @@ def asset(
     owners: Sequence[Union[str, Mapping[str, str]]] | None = None,
     tags: Sequence[Union[str, Mapping[str, str]]] | None = None,
     order: Union[bool, Mapping[str, object], None] = None,
+    partitions=None,
+    start: str | None = None,
+    end: str | None = None,
+    exclude: Sequence[str] | None = None,
+    include_open: bool | None = None,
 ) -> AssetView:
     """Declare the roles of one asset and return its view.
 
@@ -297,8 +304,20 @@ def asset(
     the stream ``asset:KEY``: each waits for the previous position's
     evidence. It is declared once here; no producer restates it, and a
     producer's own ``order`` fields refine it.
+
+    ``partitions`` binds the asset to one partition domain for life:
+    ``hourly()``, ``daily()``, ``weekly(week_start=...)``, ``monthly()``,
+    ``static([...])``, ``dynamic("name")`` or ``multi(...)``. ``start`` and
+    ``end`` (keys of a time domain, inclusive), ``exclude`` (keys) and
+    ``include_open`` (whether a window that has not ended is a partition)
+    are the asset's extent in that domain. A task that records the asset
+    (``assets=[key], record_assets=True``) then runs per partition: a run
+    names its partitions (``rflow run --partition KEY``).
     """
     normalize_metadata(key, description, owners, tags)
+    from . import _partitions
+
+    _partitions.normalize(key, partitions, start, end, exclude, include_open)
     if order is not None:
         from . import _order
 
@@ -392,25 +411,39 @@ def _call_of(node, name):
 
 def asset_declaration(node):
     """``(key, roles, metadata)`` for ``asset("ns:key", roles={...},
-    description=..., owners=[...], tags=[...], order=...)``, else ``None``.
-    ``metadata`` holds only the declared descriptive fields
+    description=..., owners=[...], tags=[...], order=..., partitions=...)``,
+    else ``None``. ``metadata`` holds only the declared descriptive fields
     (``normalize_metadata``) and, when declared, the asset's ``order``
-    fields (``_order.fields``)."""
+    fields (``_order.fields``) and ``partitions`` (``_partitions.normalize``)."""
     if not _call_of(node, "asset"):
         return None
     message = (
         "asset(...) takes a literal key and optional literal roles=, description=, "
-        "owners=, tags= and order="
+        "owners=, tags=, order=, start=, end=, exclude=, include_open= and a "
+        "partitions= constructor call"
     )
     names = [keyword.arg for keyword in node.keywords]
-    unknown = sorted(str(name) for name in set(names) - {"roles", "order", *METADATA_KEYS})
+    unknown = sorted(
+        str(name) for name in set(names) - {"roles", "order", *METADATA_KEYS, *PARTITION_KEYS}
+    )
     if unknown:
         raise _error(node, f"{message}, not {', '.join(unknown)}")
     if len(node.args) != 1 or len(set(names)) != len(names):
         raise _error(node, message)
     key = _literal(node.args[0], message)
-    given = {keyword.arg: _literal(keyword.value, message) for keyword in node.keywords}
+    from . import _partitions
+
+    given = {
+        keyword.arg: (
+            _partitions.from_ast(keyword.value) if keyword.arg == "partitions"
+            else _literal(keyword.value, message)
+        )
+        for keyword in node.keywords
+    }
     try:
+        partitioned = _partitions.normalize(
+            key, *(given.pop(name, None) for name in PARTITION_KEYS)
+        )
         roles = normalize_roles(key, given.pop("roles", None))
         order = given.pop("order", None)
         metadata = normalize_metadata(key, **given)
@@ -419,6 +452,9 @@ def asset_declaration(node):
 
             # Not descriptive: the planner takes it out of the metadata.
             metadata["order"] = _order.fields(order)
+        if partitioned is not None:
+            # Not descriptive either: the plan's partitions facet.
+            metadata["partitions"] = partitioned
         return key, roles, metadata
     except ValueError as exc:
         raise _error(node, str(exc)) from None

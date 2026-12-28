@@ -66,7 +66,7 @@ PYTHON_MODULES = (
     "_engine_worker.py", "_values.py",
     "observations.py",
     "schedule_timer.py", "capture.py", "_protected_recovery.py", "_inbox_resolution.py",
-    "_dependency.py", "_structure.py", "_order.py", "_ui.py", "py.typed",
+    "_dependency.py", "_structure.py", "_partitions.py", "_order.py", "_ui.py", "py.typed",
 )
 NATIVE = "rflow/_bin/flow-local"
 # The opt-in web UI: the pure-Python ``rflow-ui`` companion, selected by the

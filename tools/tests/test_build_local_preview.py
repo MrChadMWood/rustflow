@@ -460,6 +460,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             "python/rflow/_inbox_resolution.py": INBOX_CLIENT.read_text(),
             "python/rflow/_dependency.py": "fixture = 'dependency markers'\n",
             "python/rflow/_structure.py": "fixture = 'asset structure'\n",
+            "python/rflow/_partitions.py": "fixture = 'partition domains'\n",
             "python/rflow/_order.py": "fixture = 'ordered tasks'\n",
             "python/rflow/_ui.py": "fixture = 'web ui lookup'\n",
             "python/rflow/py.typed": "",
@@ -632,7 +633,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             "_local_deployment.py", "_local_engine_rerun.py", "_task_changes.py",
             "_engine_worker.py", "_values.py", "observations.py",
             "schedule_timer.py", "capture.py", "_protected_recovery.py", "_inbox_resolution.py",
-            "_dependency.py", "_structure.py", "_order.py", "_ui.py", "py.typed",
+            "_dependency.py", "_structure.py", "_partitions.py", "_order.py", "_ui.py", "py.typed",
         )
         native = "rflow/_bin/flow-local"
         manifest = '[package]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'
