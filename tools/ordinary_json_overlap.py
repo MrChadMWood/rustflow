@@ -228,7 +228,7 @@ def collect(wheel, manifest, parent):
         sqlite_samples = batch(False)
         verify_artifact(wheel, manifest)
         start = perf_counter_ns()
-        with redirect_stdout(sys.stderr), journey.server(image, persistent=True, expected_major=16) as version:
+        with redirect_stdout(sys.stderr), journey.server(image, persistent=True, on_disk=True, expected_major=16) as version:
             server_start_ns = perf_counter_ns() - start
             settings = fixture_settings(journey, image, version)
             settings["writer_synchronous_commit_from_pinned_source"] = "SET LOCAL synchronous_commit TO on"

@@ -151,8 +151,8 @@ class Journey:
             )
 
     @contextmanager
-    def server(self, image, *, persistent=False, expected_major=None, namespace_loopback=False,
-               owner_private=False):
+    def server(self, image, *, persistent=False, on_disk=False, expected_major=None,
+               namespace_loopback=False, owner_private=False):
         # The server user can create the socket; the host's 0700 parent keeps it
         # private. Trust authentication is confined to this throwaway cluster.
         # With owner_private the server runs as the invoking Unix user and its
@@ -175,6 +175,26 @@ class Journey:
         # explicitly under the image's volume so tmpfs and restart cover it.
         volume = "/var/lib/postgresql" if major >= 18 else "/var/lib/postgresql/data"
         data = f"{volume}/rustflow"
+        # A persistent cluster must survive `crash_and_reopen`, so its data
+        # directory lives on the host, by default in host memory (/dev/shm)
+        # rather than on its disk: the server keeps fsync on (the product
+        # refuses a cluster without it), and on tmpfs an fsync costs nothing,
+        # as it does for every --tmpfs cluster. On the host's disk the old
+        # route's first schema install alone took 2.2-3.4 s of its fixed 5 s
+        # plan exchange when idle, and failed it under the gate's concurrent
+        # disk load ("PostgreSQL control exchange unacknowledged"). A fixture
+        # that records disk-backed storage settings asks for `on_disk`: a
+        # dedicated local docker volume.
+        retained = (
+            Path(tempfile.mkdtemp(prefix=f"{self.name}-", dir="/dev/shm"))
+            if persistent and not on_disk else None
+        )
+        if retained:
+            retained.chmod(0o711)  # the server's user traverses it to PGDATA
+        storage = (
+            ["--mount", f"type=bind,src={retained},dst={volume}"] if retained
+            else [] if persistent else ["--tmpfs", volume]
+        )
         try:
             self.command(
                 f"start disposable PostgreSQL {major}",
@@ -188,7 +208,7 @@ class Journey:
                     self.name,
                     "--cidfile",
                     cid,
-                    *([] if persistent else ["--tmpfs", volume]),
+                    *storage,
                     "--env",
                     f"PGDATA={data}",
                     "--mount",
@@ -231,6 +251,18 @@ class Journey:
                     "remove disposable cluster",
                     [*self.docker, "rm", "-fv", cid.read_text().strip()],
                 )
+            if retained:
+                # The server's user owns the data directory; remove it as
+                # that image's root, then the empty host directory.
+                self.command(
+                    "remove retained cluster data",
+                    [
+                        *self.docker, "run", "--rm", "--pull=never", "--network=none",
+                        "--mount", f"type=bind,src={retained},dst=/retained",
+                        "--entrypoint=rm", image, "-rf", "/retained/rustflow",
+                    ],
+                )
+                retained.rmdir()
 
     def wait_for_server(self):
         self.command(

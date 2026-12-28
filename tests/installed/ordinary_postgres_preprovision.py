@@ -312,7 +312,7 @@ def main():
         journey.install(wheel)
         runtime = json.loads(journey.command("installed runtime", [journey.flow.with_name("python"), "-IB", "-c", PROBE]))
         artifact = verify_install(wheel, journey.flow.parents[1], runtime)
-        with redirect_stdout(sys.stderr), journey.server(IMAGE, persistent=True, expected_major=16) as version:
+        with redirect_stdout(sys.stderr), journey.server(IMAGE, persistent=True, on_disk=True, expected_major=16) as version:
             fixture = fixture_settings(journey, IMAGE_ID, version)
             rows = measure(journey, workload, options.pairs)
             check_refusals(journey, workload[0])
