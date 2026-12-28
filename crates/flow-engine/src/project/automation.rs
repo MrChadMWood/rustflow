@@ -352,7 +352,24 @@ pub(super) fn plan<T: Tx>(
                     code: condition::CONDITION_INVALID,
                     message: "it has no when".to_owned(),
                 })
-                .and_then(|when| condition::check(when, &automation.flow));
+                .and_then(|when| condition::check(when, &automation.flow))
+                .and_then(|expr| {
+                    let flows: Vec<(&str, &crate::plan::PlanSpec)> = desired
+                        .flows
+                        .iter()
+                        .map(|flow| (flow.name.as_str(), &flow.plan))
+                        .collect();
+                    condition::check_slices(&expr, &automation.flow, &flows)
+                })
+                .and_then(|()| match value(&values, "max-candidates") {
+                    Some(n) if !n.as_u64().is_some_and(|n| (1..=256).contains(&n)) => {
+                        Err(condition::Refused {
+                            code: condition::CONDITION_INVALID,
+                            message: format!("max-candidates is 1 to 256; found {n}"),
+                        })
+                    }
+                    _ => Ok(()),
+                });
             if let Err(refused) = checked {
                 return Err(refusal(
                     refused.code,

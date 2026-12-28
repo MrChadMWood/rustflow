@@ -7,15 +7,14 @@
 //!   evidence kernel's ([`crate::evidence`]); this module keeps the
 //!   trigger's rules: where a run predicate stands, the cursor, the
 //!   candidates and admission.
-//! - Predicates: `{run: FLOW, is: succeeded | failed | finished}` and, for
-//!   unpartitioned assets, `{asset: KEY, is: missing | updated |
-//!   materialized | checked}`. `checked` reads the check results of the
-//!   newest materialization's own commit.
+//! - Predicates: `{run: FLOW, is: succeeded | failed | finished}`,
+//!   `{asset: KEY, is: missing | updated | materialized | checked | stale |
+//!   in-progress}` and `{deps: KEY, any | all: PREDICATE}`. `checked` reads
+//!   the check results of the newest materialization's own commit.
 //!   Operators: `{all: [...]}`, `{any: [...]}`, `{not: E}`.
 //! - Three values: true, false and unknown, combined as Kleene logic. An
-//!   absent subject (a watched flow that is not registered) or one this
-//!   part cannot judge (a partitioned asset) is unknown, and unknown never
-//!   requests work.
+//!   absent subject (a watched flow that is not registered) or one that
+//!   cannot be judged is unknown, and unknown never requests work.
 //! - One cut: one evaluation reads in one transaction and records the cut
 //!   (database time and the newest evidence per subject).
 //! - The run predicate (at most one, at the root or directly under a root
@@ -39,19 +38,32 @@
 //!   and reason. A row is recorded only when the result or the explanation
 //!   changes, so polling an unchanged state adds no rows.
 //!
-//! Part b, predicates over mapped partition slices, waits for R32-M4-01:
-//! a partition key in an expression is refused (`CONDITION_PARTITIONED`)
-//! and an asset materialized by partition is unknown (`partitioned`).
+//! Part b, predicates over partition slices (R32-M4-01 section 6.2): a
+//! trigger without a run predicate whose subjects are bound to a partition
+//! domain is evaluated per candidate slice ([`super::slice_condition`]
+//! reads them). Each true candidate requests one run whose
+//! `context.partitions` selects it, keyed by the digest of the
+//! slice and the evidence read for it, so polling the same evidence never
+//! requests twice and a slice whose run failed is not requested again
+//! until its evidence changes. A true candidate with an open request of
+//! the trigger is `suppressed: in_flight`. `updated` of a slice is a
+//! current record accepted at or after the trigger's start that its own
+//! runs did not write. The stored explanation counts the candidates per
+//! value and leaf reason and keeps the first 16 of each value with their
+//! tree; the cut names the domain revision. A run-scoped trigger reads
+//! whole assets: `partitions:` and `deps` are refused there, and a leaf on
+//! an asset materialized by partition is unknown (`partitioned`).
 //!
 //! The cursor is canonical JSON `{"from_ms", "seen": {asset: [accepted_at_ms,
 //! commit]}, "explained"}`; the decimal milliseconds project apply writes
 //! read as `from_ms` with nothing seen.
 
 use super::admit::{self, Member, OnFailure, Order, Policy, Stop};
+use super::slice_condition::{DEFAULT_MAX_CANDIDATES, Prefetch, SliceCut};
 use crate::evidence::{self, Delta, Deltas, Subjects, invalid};
 pub use crate::evidence::{
-    AssetEvidence, AssetIs, CONDITION_INVALID, CONDITION_PARTITIONED, Checks, Expr, MAX_DEPTH,
-    MAX_NODES, Node, Refused, RunIs, Truth, Version,
+    AssetEvidence, AssetIs, CONDITION_INVALID, Checks, Expr, MAX_DEPTH, MAX_NODES, Node, Refused,
+    RunIs, Scope, Truth, Version,
 };
 use crate::project::{canonical, duration_ms, stored_values};
 use crate::*;
@@ -94,6 +106,12 @@ pub fn parse_when(value: &Json) -> std::result::Result<Expr, Refused> {
     if runs == 1 && expr.run().is_none() {
         return Err(invalid(
             "a run predicate stands at the root of when, or directly in its all",
+        ));
+    }
+    if runs == 1 && (expr.scope().is_some() || !expr.deps().is_empty()) {
+        return Err(invalid(
+            "a run-scoped trigger reads whole assets: partitions and deps are for a condition \
+             without a run predicate",
         ));
     }
     Ok(expr)
@@ -167,6 +185,16 @@ impl Deltas for Since<'_> {
             Delta::NotUpdated
         })
     }
+
+    fn slice_updated(&self, _: &str, version: &Version, run: &str) -> Option<Delta> {
+        Some(if own_run(self.name, run) {
+            Delta::OwnRun
+        } else if version.0 >= self.cursor.from_ms {
+            Delta::Updated
+        } else {
+            Delta::NotUpdated
+        })
+    }
 }
 
 /// Evaluate `expr` over `cut` and `cursor` for trigger `name` with the
@@ -211,6 +239,8 @@ pub struct Definition {
     pub when: Expr,
     pub every_ms: i64,
     pub max_backlog: u32,
+    /// Most candidate slices one evaluation reads.
+    pub max_candidates: u32,
 }
 
 /// Read a trigger definition document.
@@ -240,10 +270,19 @@ pub fn definition(document: &str) -> std::result::Result<Definition, String> {
             .filter(|n| *n >= 1)
             .ok_or("max-backlog must be a positive integer")?,
     };
+    let max_candidates = match get("max-candidates") {
+        None => DEFAULT_MAX_CANDIDATES,
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| (1..=DEFAULT_MAX_CANDIDATES).contains(n))
+            .ok_or("max-candidates must be an integer from 1 to 256")?,
+    };
     Ok(Definition {
         when,
         every_ms,
         max_backlog,
+        max_candidates,
     })
 }
 
@@ -259,6 +298,73 @@ pub fn check(when: &Json, target: &str) -> std::result::Result<Expr, Refused> {
         )));
     }
     Ok(expr)
+}
+
+/// Check a trigger's slices at plan time against the project's flows
+/// (`flows`: each declared flow's plan): its subjects bound to partition
+/// domains are bound to one, a domain other than time needs a
+/// `partitions:` scope, the trigger's flow `target` selects that domain,
+/// and each `deps` subject is materialized by a task of `target`. A
+/// run-scoped trigger reads no partitioned asset. Subjects no declared
+/// flow binds are judged at evaluation.
+pub fn check_slices(
+    expr: &Expr,
+    target: &str,
+    flows: &[(&str, &crate::plan::PlanSpec)],
+) -> std::result::Result<(), Refused> {
+    let mut bound: BTreeMap<String, (String, &crate::partition::DomainSpec)> = BTreeMap::new();
+    for subject in expr.assets().into_iter().chain(expr.deps()) {
+        for (_, plan) in flows {
+            if let Some(binding) = plan.partitions.assets.get(&subject)
+                && let Some(spec) = plan.partitions.domains.get(&binding.domain)
+            {
+                bound.insert(subject.clone(), (binding.domain.clone(), spec));
+                break;
+            }
+        }
+    }
+    let Some((domain, spec)) = bound.values().next().cloned() else {
+        return Ok(());
+    };
+    if expr.run().is_some() {
+        let subject = bound.keys().next().expect("one bound subject");
+        return Err(invalid(format!(
+            "a run-scoped trigger reads whole assets; {subject} is partitioned by {domain}"
+        )));
+    }
+    if let Some((other, _)) = bound.values().find(|(other, _)| *other != domain) {
+        return Err(invalid(format!(
+            "the condition's subjects are bound to the domains {domain} and {other}; a \
+             trigger evaluates the slices of one domain"
+        )));
+    }
+    if expr.scope().is_none() && !matches!(spec, crate::partition::DomainSpec::Time(_)) {
+        return Err(invalid(format!(
+            "{domain} is {}: name the slices to evaluate, partitions: all, {{keys: [...]}} or \
+             {{range: [FIRST, LAST]}}",
+            spec.describe()
+        )));
+    }
+    let Some((_, plan)) = flows.iter().find(|(name, _)| *name == target) else {
+        return Ok(());
+    };
+    if !super::partitions::selecting_assets(plan).contains_key(&domain) {
+        return Err(invalid(format!(
+            "the trigger requests partitions of {domain}, which flow {target} does not select"
+        )));
+    }
+    for subject in expr.deps() {
+        let produced = plan
+            .assets
+            .values()
+            .any(|assets| assets.outputs.contains_key(&subject));
+        if !produced {
+            return Err(invalid(format!(
+                "deps {subject}: no task of flow {target} materializes it"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The run context of a request (section 2.2 of the design).
@@ -283,28 +389,49 @@ fn context(name: &str, key: &str, upstream: Option<&FinishedRun>) -> String {
     crate::context_document(&document).expect("a condition context is a small object")
 }
 
+/// One subject's evidence, for the cut and the key: what changes it is
+/// what makes another request (in-progress work is not evidence).
+fn fact_json(fact: &AssetEvidence) -> Json {
+    match fact {
+        AssetEvidence::Missing => Json::Null,
+        AssetEvidence::Materialized {
+            version: (at, commit),
+            ..
+        } => json!([at, commit]),
+        AssetEvidence::Partitioned => json!("partitioned"),
+        AssetEvidence::Empty {
+            version: (at, commit),
+            ..
+        } => json!({"empty": [at, commit]}),
+        AssetEvidence::Slice(slice) => json!({
+            "standing": slice.standing.as_str(),
+            "version": slice.version.as_ref().map(|(at, commit)| json!([at, commit])),
+            "changed": slice.changed,
+        }),
+    }
+}
+
 /// The evidence of the asset subjects, for the cut and the key.
 fn evidence(cut: &Cut) -> Json {
     let assets: Map<String, Json> = cut
         .assets
         .iter()
-        .map(|(asset, fact)| {
-            let value = match fact {
-                AssetEvidence::Missing => Json::Null,
-                AssetEvidence::Materialized {
-                    version: (at, commit),
-                    ..
-                } => json!([at, commit]),
-                AssetEvidence::Partitioned => json!("partitioned"),
-                AssetEvidence::Empty {
-                    version: (at, commit),
-                    ..
-                } => json!({"empty": [at, commit]}),
-            };
-            (asset.clone(), value)
-        })
+        .map(|(asset, fact)| (asset.clone(), fact_json(fact)))
         .collect();
-    Json::Object(assets)
+    let mut out = Json::Object(assets);
+    for (subject, upstream) in &cut.deps {
+        let value = match upstream {
+            Ok(inputs) => Json::Array(
+                inputs
+                    .iter()
+                    .map(|(label, fact)| json!([label, fact_json(fact)]))
+                    .collect(),
+            ),
+            Err(reason) => json!({ "unknown": reason }),
+        };
+        out[format!("deps:{subject}")] = value;
+    }
+    out
 }
 
 /// Read each asset subject's newest materialization and, for a `checked`
@@ -341,13 +468,193 @@ fn read_cut<T: Tx>(tx: &mut T, expr: &Expr) -> Result<Cut> {
     Ok(cut)
 }
 
+/// The run context of a request over slices: [`context`] with the
+/// selection of `keys` in `domain`; `None` when it does not fit a context.
+fn slice_context(name: &str, key: &str, domain: &str, keys: &[String]) -> Option<String> {
+    let mut document = json!({
+        "automation": name,
+        "kind": "condition",
+        "key": key,
+        "evidence": key,
+    });
+    document[crate::partition::CONTEXT_FIELD] = flow_core::slices::Selections::new()
+        .with(
+            domain,
+            flow_core::slices::Selection::keys(keys.iter().cloned()),
+        )
+        .to_json();
+    crate::context_document(&document).ok()
+}
+
+/// The keys a request's context selects in `domain`.
+fn selected(request: &AutomationRequestRow, domain: &str) -> Vec<String> {
+    let context: Option<Json> = serde_json::from_str(&request.context).ok();
+    context
+        .as_ref()
+        .and_then(|context| context.get(crate::partition::CONTEXT_FIELD))
+        .and_then(|partitions| partitions.get(domain))
+        .and_then(|selection| selection.get("keys"))
+        .and_then(Json::as_array)
+        .map(|keys| {
+            keys.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The most candidates of each value an explanation keeps.
+pub const MAX_EXPLAINED: usize = 16;
+
+/// What the slice evaluation found, for admission.
+struct SliceStep {
+    members: Vec<Member>,
+    explanation: Json,
+    /// A true candidate was suppressed by an open request.
+    suppressed: bool,
+}
+
+/// Evaluate `expr` per candidate slice of `read` (AU-06 part b): its
+/// members in candidate order, and the explanation.
+#[allow(clippy::too_many_arguments)]
+fn evaluate_slices<T: Tx>(
+    tx: &mut T,
+    name: &str,
+    flow: &str,
+    expr: &Expr,
+    cut: &Cut,
+    cursor: &Cursor,
+    read: &SliceCut,
+    open: &[AutomationRequestRow],
+) -> Result<std::result::Result<SliceStep, String>> {
+    let in_flight: std::collections::BTreeSet<String> = open
+        .iter()
+        .flat_map(|request| selected(request, &read.domain))
+        .collect();
+    let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let mut reasons: BTreeMap<&'static str, BTreeMap<String, u64>> = BTreeMap::new();
+    let mut shown: BTreeMap<&'static str, Vec<Json>> = BTreeMap::new();
+    let mut suppressed = Vec::new();
+    let mut recorded = Vec::new();
+    let mut members = Vec::new();
+    for key in &read.candidates {
+        let mut subjects = cut.clone();
+        for (asset, slices) in &read.slices {
+            let fact = slices
+                .get(key)
+                .cloned()
+                .map_or(AssetEvidence::Partitioned, AssetEvidence::Slice);
+            subjects.assets.insert(asset.clone(), fact);
+        }
+        for (subject, by_key) in &read.deps {
+            subjects.deps.insert(
+                subject.clone(),
+                by_key.get(key).cloned().unwrap_or(Err("not_read")),
+            );
+        }
+        let node = evaluate_expr(expr, &subjects, cursor, name);
+        let value = node.value.as_str();
+        *counts.entry(value).or_default() += 1;
+        let mut leaves = Vec::new();
+        leaf_reasons(&node.json, value, &mut leaves);
+        // Each reason counts a slice once.
+        leaves.sort();
+        leaves.dedup();
+        for reason in leaves {
+            *reasons.entry(value).or_default().entry(reason).or_default() += 1;
+        }
+        let list = shown.entry(value).or_default();
+        if list.len() < MAX_EXPLAINED {
+            list.push(json!({"partition": key, "tree": node.json}));
+        }
+        if node.value != Truth::True {
+            continue;
+        }
+        if in_flight.contains(key) {
+            suppressed.push(key.clone());
+            continue;
+        }
+        let digest = sha256_hex(
+            canonical(&json!({"partition": key, "evidence": evidence(&subjects)})).as_bytes(),
+        );
+        if tx.load_request(name, &digest)?.is_some() {
+            recorded.push(key.clone());
+            continue;
+        }
+        let Some(context) = slice_context(name, &digest, &read.domain, std::slice::from_ref(key))
+        else {
+            return Ok(Err(format!("partition {key} does not fit a run context")));
+        };
+        members.push(Member {
+            key: digest,
+            flow: flow.to_owned(),
+            context,
+            ordinal: None,
+            skip: None,
+        });
+    }
+    let first = |keys: &[String]| keys.iter().take(MAX_EXPLAINED).cloned().collect::<Vec<_>>();
+    let explanation = json!({
+        "domain": read.domain,
+        "revision": read.revision,
+        "scope": read.scope.canonical(),
+        "candidates": read.candidates.len(),
+        "truncated": read.truncated,
+        "counts": counts,
+        "reasons": reasons,
+        "true": shown.remove("true").unwrap_or_default(),
+        "false": shown.remove("false").unwrap_or_default(),
+        "unknown": shown.remove("unknown").unwrap_or_default(),
+        "suppressed": first(&suppressed),
+        "recorded": first(&recorded),
+    });
+    Ok(Ok(SliceStep {
+        members,
+        explanation,
+        suppressed: !suppressed.is_empty(),
+    }))
+}
+
+/// The reasons of the leaves of `tree` whose value is `value`: why the
+/// candidate is what it is.
+fn leaf_reasons(tree: &Json, value: &str, out: &mut Vec<String>) {
+    let children = ["all", "any"]
+        .iter()
+        .find_map(|op| tree.get(*op).and_then(Json::as_array));
+    if let Some(children) = children {
+        for child in children {
+            if child["value"] == value {
+                leaf_reasons(child, value, out);
+            }
+        }
+        return;
+    }
+    if let Some(inner) = tree.get("not") {
+        let flipped = match value {
+            "true" => "false",
+            "false" => "true",
+            other => other,
+        };
+        let mut found = Vec::new();
+        leaf_reasons(inner, flipped, &mut found);
+        out.extend(found.into_iter().map(|reason| format!("not {reason}")));
+        return;
+    }
+    if let Some(reason) = tree.get("reason").and_then(Json::as_str) {
+        out.push(reason.to_owned());
+    }
+}
+
 /// Evaluate the locked, due, active trigger `row` at `now_ms`, admitting
-/// at most `items` requests.
+/// at most `items` requests. `prefetch` is what a read transaction found
+/// for a condition over slices ([`super::slice_condition::read`]).
 pub(crate) fn evaluate<T: Tx>(
     tx: &mut T,
     row: &AutomationRow,
     now_ms: i64,
     items: u32,
+    prefetch: Option<Prefetch>,
 ) -> Result<super::schedule::Step> {
     let name = row.name.as_str();
     let flow = row
@@ -366,6 +673,23 @@ pub(crate) fn evaluate<T: Tx>(
         Some(text) => Cursor::parse(text),
     };
     let (mutations, standing) = admit::track(tx, name, now_ms, backlog, None)?;
+    // The requests `track` closes are no longer open.
+    let closed: std::collections::BTreeSet<&str> = mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::UpdateRequest { key, set, .. } if set.outcome.is_some() => Some(key.as_str()),
+            _ => None,
+        })
+        .collect();
+    let open: Vec<AutomationRequestRow> =
+        if matches!(prefetch, Some(Prefetch::Slices(_))) && standing.outstanding > 0 {
+            tx.load_open_requests(name, backlog.clamp(1, MAX_DISCOVERY_PAGE))?
+                .into_iter()
+                .filter(|request| !closed.contains(request.key.as_str()))
+                .collect()
+        } else {
+            Vec::new()
+        };
     let mut next = row.clone();
     next.last_evaluated_at_ms = Some(now_ms);
     let finish = |mut mutations: Vec<Mutation>,
@@ -465,6 +789,8 @@ pub(crate) fn evaluate<T: Tx>(
     let mut explanation = json!({});
     let mut members: Vec<(Member, Cursor)> = Vec::new();
     let mut result = EvaluationResult::NoAction;
+    let mut cut_json = None;
+    let mut sliced = false;
     match expr.run() {
         Some((watched, is)) => {
             let registered = tx.load_flow(watched)?.is_some();
@@ -530,6 +856,60 @@ pub(crate) fn evaluate<T: Tx>(
                 due_ms = due_ms.min(now_ms + WATCH_MS);
             }
         }
+        None if matches!(prefetch, Some(Prefetch::Failed(_))) => {
+            let Some(Prefetch::Failed(why)) = prefetch else {
+                unreachable!("matched above")
+            };
+            next.due_at_ms = Some(due_ms);
+            return Ok(finish(
+                mutations,
+                next,
+                Some(cursor),
+                EvaluationResult::Failed,
+                json!({"failed": why}),
+                base_cut,
+                Vec::new(),
+            ));
+        }
+        None if matches!(prefetch, Some(Prefetch::Slices(_))) => {
+            let Some(Prefetch::Slices(read)) = &prefetch else {
+                unreachable!("matched above")
+            };
+            sliced = true;
+            let step = evaluate_slices(tx, name, &flow, expr, &cut, &cursor, read, &open)?;
+            let step = match step {
+                Ok(step) => step,
+                Err(why) => {
+                    next.due_at_ms = Some(due_ms);
+                    return Ok(finish(
+                        mutations,
+                        next,
+                        Some(cursor),
+                        EvaluationResult::Failed,
+                        json!({"failed": why}),
+                        base_cut,
+                        Vec::new(),
+                    ));
+                }
+            };
+            explanation["slices"] = step.explanation;
+            if step.suppressed {
+                explanation["suppressed"] = json!("in_flight");
+            }
+            let mut after = cursor.clone();
+            consume(&mut after, expr, &cut, name, true);
+            members.extend(
+                step.members
+                    .into_iter()
+                    .map(|member| (member, after.clone())),
+            );
+            cut_json = Some(json!({
+                "at_ms": read.at_ms,
+                "domain": read.domain,
+                "revision": read.revision,
+                "assets": evidence(&cut),
+            }));
+        }
         None => {
             let node = evaluate_expr(expr, &cut, &cursor, name);
             let value = node.value;
@@ -564,7 +944,11 @@ pub(crate) fn evaluate<T: Tx>(
         order: Order::Any,
         on_failure: OnFailure::Wait,
         batch: items.max(1),
-        max_outstanding: if expr.run().is_some() { backlog } else { 1 },
+        max_outstanding: if expr.run().is_some() || sliced {
+            backlog
+        } else {
+            1
+        },
     };
     let cursors: Vec<Cursor> = members.iter().map(|(_, after)| after.clone()).collect();
     let admitted = admit::admit::<std::convert::Infallible>(
@@ -583,6 +967,10 @@ pub(crate) fn evaluate<T: Tx>(
     } else if matches!(admitted.stopped, Some(Stop::Backlog)) {
         explanation["suppressed"] = json!("max_backlog");
     }
+    if sliced && matches!(admitted.stopped, Some(Stop::Batch)) {
+        // More true slices wait: look again at once.
+        due_ms = now_ms;
+    }
     if explanation.get("suppressed").is_some() && taken == 0 {
         result = EvaluationResult::BacklogFull;
     }
@@ -596,7 +984,7 @@ pub(crate) fn evaluate<T: Tx>(
             .collect::<Vec<_>>()
     );
     next.due_at_ms = Some(due_ms);
-    let cut_json = json!({"at_ms": now_ms, "assets": evidence(&cut)});
+    let cut_json = cut_json.unwrap_or_else(|| json!({"at_ms": now_ms, "assets": evidence(&cut)}));
     Ok(finish(
         mutations,
         next,
@@ -794,6 +1182,7 @@ mod tests {
                 .map(|(key, fact)| ((*key).to_owned(), fact.clone()))
                 .collect(),
             candidate: candidate.map(|run| run.map(str::to_owned)),
+            deps: BTreeMap::new(),
         }
     }
 
@@ -826,10 +1215,7 @@ mod tests {
         assert_eq!(gated.assets(), ["sales:a", "sales:b", "sales:orders"]);
         let cases = [
             (json!({"run": "x", "is": "started"}), CONDITION_INVALID),
-            (
-                json!({"asset": "a", "is": "in-progress"}),
-                CONDITION_INVALID,
-            ),
+            (json!({"asset": "a", "is": "started"}), CONDITION_INVALID),
             (
                 json!({"asset": "a", "is": "updated", "extra": 1}),
                 CONDITION_INVALID,
@@ -850,11 +1236,29 @@ mod tests {
             ),
             (
                 json!({"asset": "a", "is": "updated", "partition": "2026-12-01"}),
-                CONDITION_PARTITIONED,
+                CONDITION_INVALID,
             ),
             (
-                json!({"all": [{"asset": "a", "is": "missing", "partitions": "latest"}]}),
-                CONDITION_PARTITIONED,
+                json!({"asset": "a", "is": "missing", "partitions": {"last": 0}}),
+                CONDITION_INVALID,
+            ),
+            (
+                json!({"all": [
+                    {"asset": "a", "is": "missing", "partitions": "latest"},
+                    {"asset": "b", "is": "missing", "partitions": "all"},
+                ]}),
+                CONDITION_INVALID,
+            ),
+            (
+                json!({"all": [
+                    {"run": "x", "is": "failed"},
+                    {"asset": "a", "is": "missing", "partitions": "latest"},
+                ]}),
+                CONDITION_INVALID,
+            ),
+            (
+                json!({"all": [{"run": "x", "is": "failed"}, {"deps": "a", "any": "updated"}]}),
+                CONDITION_INVALID,
             ),
         ];
         for (value, code) in cases {

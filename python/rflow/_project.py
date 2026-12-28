@@ -200,20 +200,23 @@ SCHEDULE_FIELDS = (
 # or {offset: -K}; the engine checks it against the flow at plan.
 _RULE_WORDS = ("previous", "current", "all")
 _RULE_SPAN = 1000
-# Fields of a `triggers.NAME` entry (PC-11, AU-06): a condition over runs
-# and unpartitioned assets that starts `flow`.
+# Fields of a `triggers.NAME` entry (PC-11, AU-06): a condition over runs,
+# assets and partition slices that starts `flow`.
 TRIGGER_FIELDS = (
     ("flow", "name", None, "the flow the trigger starts; required"),
-    ("when", "condition", None, "the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: STATE}` (`missing`, `updated`, `materialized` or `checked`), or `all`, `any` and `not` of them; required"),
+    ("when", "condition", None, "the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: STATE}` (`missing`, `updated`, `materialized`, `checked`, `stale` or `in-progress`), `{deps: KEY, all: STATE}` or `{deps: KEY, any: STATE}` (the upstream slices of a partitioned asset), or `all`, `any` and `not` of them; a partitioned asset's leaf may name the slices it evaluates, `partitions: latest`, `all`, `{last: N}`, `{range: [FIRST, LAST]}` or `{keys: [...]}`; required"),
     ("every", "poll", "30s", "how often the condition is evaluated (at least `1s`); a throttle, not a latency promise"),
     ("max-backlog", "int", 16, "most requests of the trigger outstanding at once; it waits beyond it"),
+    ("max-candidates", "int", 256, "most slices one evaluation of a partitioned condition reads (1 to 256)"),
     ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
     ("protect", "bool", False, "a plan that would retire the trigger fails"),
 )
 # The predicates and operators of a trigger's `when`.
 _RUN_IS = ("succeeded", "failed", "finished")
-_ASSET_IS = ("missing", "updated", "materialized", "checked")
-_PARTITION_KEYS = ("partition", "partitions", "mapping", "slice", "slices")
+_ASSET_IS = ("missing", "updated", "materialized", "checked", "stale", "in-progress")
+# The slices a partitioned leaf evaluates (`partitions:`), at most 256.
+_SCOPE_WORDS = ("latest", "all")
+_MAX_SCOPE = 256
 _CONDITION_NODES = 32
 _ASSET_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _CONDITION_DEPTH = 8
@@ -1844,6 +1847,8 @@ def _triggers(document, flows):
                     value = child.value
                 else:
                     value = _schedule_value(child, f"{path}.{field}", kind)
+                    if field == "max-candidates" and value > _MAX_SCOPE:
+                        _fail(child, f"{path}.max-candidates must be at most {_MAX_SCOPE}")
                 resolved[field] = _leaf(value, "explicit", child.where)
             else:
                 resolved[field] = _default(default)
@@ -1902,12 +1907,38 @@ def _watched(when):
     return None
 
 
+def _scope(node, path):
+    """A leaf's ``partitions``: latest, all, {last: N}, {range: [FIRST, LAST]}
+    or {keys: [...]}; the engine checks the keys against the domain."""
+    form = (f"CONDITION_INVALID: {path} is latest, all, {{last: N}} (1 to {_MAX_SCOPE}), "
+            f"{{range: [FIRST, LAST]}} or {{keys: [...]}} (1 to {_MAX_SCOPE} keys)")
+    if node.kind == "text" and node.value in _SCOPE_WORDS:
+        return node.value
+    if node.kind != "map" or len(node.value) != 1:
+        _fail(node, form)
+    (name, (item, _)), = node.value.items()
+    if name == "last" and item.kind == "int" and 1 <= item.value <= _MAX_SCOPE:
+        return {"last": item.value}
+    if name == "range" and item.kind == "list" and len(item.value) == 2 \
+            and all(key.kind == "text" for key in item.value):
+        return {"range": [key.value for key in item.value]}
+    if name == "keys" and item.kind == "list" and item.value \
+            and all(key.kind == "text" for key in item.value):
+        keys = sorted({key.value for key in item.value})
+        if len(keys) <= _MAX_SCOPE:
+            return {"keys": keys}
+    _fail(node, form)
+
+
 def _condition(node, path):
     """A trigger's ``when``, checked: the grammar, the bounds, at most one run
-    predicate at the root or directly in a root ``all``, and no partition
-    (mapped slices are not available yet)."""
+    predicate at the root or directly in a root ``all``, one ``partitions``
+    scope, and no slice (a scope or ``deps``) beside a run predicate. The
+    engine checks the slices against the flows at plan."""
     count = [0]
     runs = []
+    scopes = []
+    sliced = []
 
     def walk(node, path, depth, place):
         count[0] += 1
@@ -1921,10 +1952,6 @@ def _condition(node, path):
             _fail(node, f"CONDITION_INVALID: {path} must be a mapping such as "
                   "{run: extract, is: succeeded}")
         keys = sorted(node.value)
-        for key in keys:
-            if key in _PARTITION_KEYS:
-                _fail(node.value[key][0], f"CONDITION_PARTITIONED: {path}.{key}: conditions "
-                      "over partitions (mapped slices) are not available yet")
         child = {key: grand for key, (grand, _) in node.value.items()}
         if keys in (["all"], ["any"]):
             items = child[keys[0]]
@@ -1950,18 +1977,37 @@ def _condition(node, path):
                 _fail(node, f"CONDITION_INVALID: {path}: a condition has at most one run "
                       "predicate")
             return {"run": flow.value, "is": child["is"].value}
-        if keys == ["asset", "is"]:
-            asset = child["asset"]
+        scoped = "partitions" in child
+        leaf = [key for key in keys if key != "partitions"]
+        if leaf in (["asset", "is"], ["all", "deps"], ["any", "deps"]):
+            subject = "asset" if leaf[0] == "asset" else "deps"
+            asset = child[subject]
             if asset.kind != "text" or not _ASSET_KEY.fullmatch(asset.value):
-                _fail(asset, f"CONDITION_INVALID: {path}.asset names an asset key")
-            if child["is"].kind != "text" or child["is"].value not in _ASSET_IS:
-                _fail(child["is"], f"CONDITION_INVALID: {path}.is of an asset is one of "
-                      f"{', '.join(_ASSET_IS)} (in-progress is not available yet)")
-            return {"asset": asset.value, "is": child["is"].value}
-        _fail(node, f"CONDITION_INVALID: {path} is one of {{run, is}}, {{asset, is}}, {{all}}, "
-              f"{{any}} and {{not}}; found {', '.join(keys) or 'nothing'}")
+                _fail(asset, f"CONDITION_INVALID: {path}.{subject} names an asset key")
+            word = "is" if subject == "asset" else leaf[0]
+            state = child[word]
+            if state.kind != "text" or state.value not in _ASSET_IS:
+                _fail(state, f"CONDITION_INVALID: {path}.{word} of an asset is one of "
+                      f"{', '.join(_ASSET_IS)}")
+            out = {subject: asset.value, word: state.value}
+            if scoped:
+                out["partitions"] = _scope(child["partitions"], f"{path}.partitions")
+                if scopes and scopes[0] != out["partitions"]:
+                    _fail(child["partitions"], f"CONDITION_INVALID: {path}.partitions: the "
+                          "leaves of one condition name one partitions: scope")
+                scopes.append(out["partitions"])
+            if scoped or subject == "deps":
+                sliced.append(node)
+            return out
+        _fail(node, f"CONDITION_INVALID: {path} is one of {{run, is}}, {{asset, is}}, "
+              f"{{deps, all}}, {{deps, any}}, {{all}}, {{any}} and {{not}}; found "
+              f"{', '.join(keys) or 'nothing'}")
 
-    return walk(node, path, 0, "root")
+    out = walk(node, path, 0, "root")
+    if runs and sliced:
+        _fail(sliced[0], f"CONDITION_INVALID: {path}: a run-scoped trigger reads whole "
+              "assets; it names no partitions: or deps")
+    return out
 
 
 def _catchup(node, path, fields, put):

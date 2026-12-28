@@ -92,7 +92,7 @@ pub fn diagnostic(task: Option<&str>, diagnostic: slices::Diagnostic) -> Diagnos
 }
 
 /// The output asset keys a task materializes.
-fn outputs<'a>(plan: &'a PlanSpec, task: &str) -> Vec<&'a str> {
+pub(crate) fn outputs<'a>(plan: &'a PlanSpec, task: &str) -> Vec<&'a str> {
     plan.assets
         .get(task)
         .map(|assets| assets.outputs.keys().map(String::as_str).collect())
@@ -730,7 +730,7 @@ pub struct Planned {
 
 /// The partition document of `task` in `plan` (ports and the bindings they
 /// name), without its digest; `None` when the task touches no partition.
-fn task_document(plan: &PlanSpec, task: &str) -> Option<TaskPartitions> {
+pub(crate) fn task_document(plan: &PlanSpec, task: &str) -> Option<TaskPartitions> {
     if !involved(plan, task) {
         return None;
     }

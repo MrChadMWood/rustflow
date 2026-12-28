@@ -26,7 +26,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/assets.rs` | Recorded assets (G-04): a task's asset declaration (`TaskAssets`: asset to slot, declared checks), its validation, and the `materialization` and `check_result` rows an accepted success writes in its own transaction |
 | `src/order.rs` | Claim guard 9: the stored gate (`GateSpec`), plan validation of `requires`, the subjects' standings from one claim's context, evaluation, settlements and the `order_decision` row; `decide_mark`, the pure decision of an operator mark |
 | `src/streams.rs` | The ordered streams' operator commands: `list_streams`, `show_stream` (units, live occupants with the order leaf a claim would evaluate, marks), `mark_stream` (`start`, `pass`) and `schedule_tick_context`, the run context of a manual run at one tick |
-| `src/evidence.rs` | The evidence kernel (R32-M4-04 OR-02), pure: facts (`succeeded`, `materialized`, `checked`, reserved `covered`, `changed`, `consumed`, marks `seeded`, `passed`), requirements over them, the expression grammar, Kleene truth and the explained `evaluate` over one cut's subjects; triggers and claim guard 9's gates (`src/order.rs`) share it |
+| `src/evidence.rs` | The evidence kernel (R32-M4-04 OR-02), pure: facts (`succeeded`, `materialized`, `checked`, reserved `covered`, `changed`, `consumed`, marks `seeded`, `passed`), requirements over them, the expression grammar, Kleene truth and the explained `evaluate` over one cut's subjects (a whole asset or one partition slice with PT-07's status, and `deps` over a slice's inputs); triggers and claim guard 9's gates (`src/order.rs`) share it |
 | `src/destination.rs` | A lineage or history destination's applied location (`Location`): an absolute directory, or an S3 bucket, prefix, endpoint, region and credentials reference (`S3Location`) |
 | `src/history.rs` | `history.export`: the applied history destination (`HistoryExport`) a claim carries, the destination refusal, and where a removed run's archived manifest is (`Engine::history_archive`) |
 | `src/observed.rs` | Observed schemas (G-05): the bounded reader of an encoded `arrow/1` IPC stream's schema and record batch headers and an `npy/1` header (never a value buffer), the canonical schema body and digest, and the `observed_schema` and `output_schema` rows an accepted success writes under `generate.observed-schema` |
@@ -35,8 +35,8 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings; `project/automation.rs` the automation actions and the timezone pin, `project/partitions.rs` the `partition_domain` actions (PT-05) |
 | `src/partition_domains.rs` | Partition domains as deployment state (PT-05): the definition document and its parse into `flow_core::slices::Domain`, `Engine::change_membership` with the shared in-transaction `membership_mutations`, and the domain reads (`list_partition_domains`, `show_partition_domain`) |
-| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/partition_completion.rs` the completion-with-partitions cases, `conformance/partition_status.rs` the partition status, slice rerun and fresh-run selection cases, `conformance/streams.rs` the stream operator cases and `conformance/faults.rs` the fault corpus |
+| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `condition.rs` trigger conditions, `slice_condition.rs` their read of partition slices (PT-07 statuses, `deps` inputs) before the write, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/partition_completion.rs` the completion-with-partitions cases, `conformance/partition_status.rs` the partition status, slice rerun and fresh-run selection cases, `conformance/condition_slices.rs` the trigger conditions over partition slices, `conformance/streams.rs` the stream operator cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -877,12 +877,32 @@ A worker following one run (`execute`, `resume`) does not.
   evidence of an empty asset (`Coverage::Empty`, `AssetEvidence::Empty`) makes every
   asset predicate false with reason `empty`, `missing` included (decision 9.3), and a
   fill's `materialized` count (`automation::admit::coverage`) counts value records only.
-  A partitioned asset is unknown and a
-  partition key is refused at plan (part b waits for R32-M4-01). The evaluation row (tree
+  Read whole, a partitioned asset is unknown (`partitioned`). The evaluation row (tree
   with values and reasons, cut) is written only when requests are created or the digest
   of result and explanation changes; due again after `every` (default 30 s), within 1 s
   while the watched flow has unfinished runs. `Engine::pause_trigger` and
   `resume_trigger` (`--catch-up latest|all|none`) change the row.
+- **Slice conditions** (AU-06 part b, `automation/slice_condition.rs`). Without a run
+  predicate, a trigger whose subjects are bound to a partition domain (a `partitions:`
+  scope on a leaf, `{deps: KEY, all|any: STATE}`, or a subject bound in a registered
+  plan) is evaluated per candidate slice. `evaluate_one` first reads a `Prefetch` in an
+  `Intent::Read` transaction: the candidates (the scope over the first bound subject's
+  slices, `latest` by default on a time domain, at most `max-candidates`) and every
+  subject's `SliceEvidence` from `partition::status::read`, PT-07's computation (status,
+  standing, `changed`, in-progress), plus check results for `checked` and, for `deps`,
+  each candidate's upstream slices (`task_slices` of the subject's producer task in the
+  target plan at the current domain revisions). The write transaction locks the row,
+  evaluates only if it equals the row the read saw, and judges each candidate with
+  `evidence::evaluate` over `Subjects` whose assets are that slice (`AssetEvidence::Slice`)
+  and whose `deps` are its inputs. A true slice requests one run selecting it
+  (`context.partitions`) keyed by SHA-256 of the slice key and its evidence, unless a
+  request of the trigger for that slice is open (`suppressed: in_flight`) or the key was
+  already requested (`recorded`); at most `max-backlog` outstanding. The read before the
+  write keeps the lock order: the status reads take invocation, run and scope rows that
+  sort before the automation row. A condition that cannot be evaluated over slices is
+  `failed` with its reason (no bound subject, several domains, an unregistered domain, a
+  static or dynamic domain without a scope); `condition::check_slices` refuses those it
+  can at plan.
 - **Bounded admission** (`admit::admit`, shared with backfills and backfill policies):
   members in lazily with a key, flow, context and optional ordinal; requests out, at most
   `batch` per step and never more than `max-backlog` minus the requests still open
@@ -1267,6 +1287,12 @@ and an evaluator group second.
   record, and `RERUN_PARTITION_OUTSIDE_PARENT`; a fresh run selecting a task or asset and
   its refusals. `conformance/conditions.rs` covers an accepted empty record against every
   asset predicate.
+- `conformance/condition_slices.rs`: slice conditions (AU-06 part b, R32-S15's engine
+  clauses) on every store: a `deps`/`missing`/`stale` trigger requesting exactly the
+  regions whose upstream slices are materialized, one run each, suppressed while open,
+  empty not missing, a stale slice requested alone after its upstream rerun, a failed
+  slice's evidence not requested twice; `updated` and `in-progress` slices, an unknown
+  leaf's reason; a daily domain's latest closed day by default; plan refusals.
 - Unit tests in `trigger.rs` and `retry.rs` for the rule and timing tables.
 - `tests/fault_corpus.rs`: `conformance::faults::scenarios()` enumerates every crash point
   between admission, dispatch, completion and resolution, every truthful order of

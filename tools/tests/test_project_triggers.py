@@ -1,7 +1,7 @@
 """`triggers:` in the project file (PC-11, AU-06 part a).
 
 Parsing: fields and defaults, the condition grammar and its refusals with
-their line (the partition refusal of part b included), and the desired-state
+their line (partition scopes and deps of part b included), and the desired-state
 frame. A SQLite target is planned and applied, its trigger listed, shown,
 paused and resumed, and a run of the watched flow starts the target once.
 Every case uses a built ``flow-local`` (``RUSTFLOW_LOCAL_ENGINE`` or the
@@ -66,7 +66,8 @@ class Parsing(unittest.TestCase):
                          [("condition", "refresh", "load")])
         self.assertNotIn("calendar", frame[0])
         paths = [entry["path"] for entry in frame[0]["values"]]
-        self.assertEqual(paths, ["every", "flow", "max-backlog", "paused", "protect", "when"])
+        self.assertEqual(paths, ["every", "flow", "max-backlog", "max-candidates", "paused",
+                                 "protect", "when"])
 
     def test_fact_predicates_materialized_and_checked_are_accepted(self):
         document = self.load(
@@ -78,6 +79,32 @@ class Parsing(unittest.TestCase):
         self.assertEqual(when["all"][1:], [{"asset": "sales:orders", "is": "checked"},
                                            {"asset": "sales:fx", "is": "materialized"}])
 
+    def test_slice_predicates_scopes_and_deps_are_accepted(self):
+        document = self.load(
+            "triggers:\n  refresh:\n    flow: load\n    max-candidates: 32\n    when:\n"
+            "      all:\n"
+            "        - {deps: 'sales:report', all: materialized, partitions: {last: 3}}\n"
+            "        - any:\n"
+            "          - {asset: 'sales:report', is: missing, partitions: {last: 3}}\n"
+            "          - {asset: 'sales:report', is: stale}\n"
+            "        - not: {asset: 'sales:report', is: in-progress}\n")
+        entry = document["settings"]["triggers"]["refresh"]
+        self.assertEqual(entry["max-candidates"]["value"], 32)
+        when = entry["when"]["value"]
+        self.assertEqual(when["all"][0], {"deps": "sales:report", "all": "materialized",
+                                          "partitions": {"last": 3}})
+        self.assertEqual(when["all"][2], {"not": {"asset": "sales:report", "is": "in-progress"}})
+        for scope, value in (("latest", "latest"), ("all", "all"),
+                             ("{keys: [us, eu, us]}", {"keys": ["eu", "us"]}),
+                             ("{range: ['2026-12-01', '2026-12-03']}",
+                              {"range": ["2026-12-01", "2026-12-03"]})):
+            with self.subTest(scope=scope):
+                document = self.load(
+                    "triggers:\n  t:\n    flow: load\n"
+                    f"    when: {{asset: x, is: missing, partitions: {scope}}}\n")
+                self.assertEqual(
+                    document["settings"]["triggers"]["t"]["when"]["value"]["partitions"], value)
+
     def test_invalid_triggers_are_refused_with_their_line(self):
         cases = {
             "flow: load": "needs when",
@@ -85,9 +112,22 @@ class Parsing(unittest.TestCase):
             "flow: nope\n    when: {run: extract, is: succeeded}": "AUTOMATION_TARGET_MISSING",
             "flow: load\n    when: {run: load, is: succeeded}": "each run would request the next",
             "flow: load\n    when: {run: extract, is: started}": "CONDITION_INVALID",
-            "flow: load\n    when: {asset: x, is: in-progress}": "in-progress is not available",
+            "flow: load\n    when: {asset: x, is: started}": "CONDITION_INVALID",
             "flow: load\n    when: {asset: x, is: updated, partition: '2026-12-01'}":
-                "CONDITION_PARTITIONED",
+                "CONDITION_INVALID",
+            "flow: load\n    when: {asset: x, is: missing, partitions: {last: 0}}":
+                "partitions is latest",
+            "flow: load\n    when: {asset: x, is: missing, partitions: {keys: []}}":
+                "partitions is latest",
+            "flow: load\n    when: {asset: x, is: missing, partitions: newest}":
+                "partitions is latest",
+            "flow: load\n    when: {all: [{asset: x, is: missing, partitions: all},"
+            " {asset: z, is: missing, partitions: latest}]}": "one partitions: scope",
+            "flow: load\n    when: {all: [{run: extract, is: failed},"
+            " {deps: x, any: updated}]}": "run-scoped trigger reads whole assets",
+            "flow: load\n    when: {deps: x, some: updated}": "CONDITION_INVALID",
+            "flow: load\n    when: {asset: x, is: missing}\n    max-candidates: 257":
+                "at most 256",
             "flow: load\n    when: {not: {run: extract, is: failed}}": "at the root",
             "flow: load\n    when: {all: [{run: extract, is: failed}, {run: x, is: failed}]}":
                 "at most one run",

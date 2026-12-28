@@ -282,6 +282,38 @@ partition's current record. Nothing is inferred from code versions or
 times: staleness compares the records a partition read with the records
 of those partitions now.
 
+## Run partitions when their inputs change
+
+A trigger (`triggers:` in the project file) can watch partitions: its
+condition is evaluated once per partition, with the statuses `rflow
+partitions status` shows, and it starts one run of its flow for each
+partition where it is true, selecting that partition.
+
+```yaml
+triggers:
+  refresh-report:
+    flow: report
+    every: 1m
+    when:
+      all:
+        - {deps: "sales:report", all: materialized, partitions: {last: 7}}
+        - any:
+            - {asset: "sales:report", is: missing, partitions: {last: 7}}
+            - {asset: "sales:report", is: stale, partitions: {last: 7}}
+```
+
+`{deps: "sales:report", all: materialized}` is true for a partition of
+`sales:report` when every partition `report` reads to compute it has a
+value; with `missing` and `stale`, the trigger runs each report that was
+never written or whose inputs changed. An empty partition is not
+`missing`. `partitions:` names the partitions to consider (`latest`, the
+default for a time domain, `all`, `{last: N}`, `{range: [FIRST, LAST]}` or
+`{keys: [...]}`). A partition whose run is still open is not requested
+again, and one whose run failed is requested again only when its inputs
+change. `rflow triggers show refresh-report --target dev` counts the
+partitions that were true, false or unknown, with their reasons.
+The fields are in [the project file reference](../formats/project-file.md#triggers).
+
 ## Rerun a partition
 
 `rflow rerun --partition KEY` (or `--partitions FIRST..LAST`) reruns only

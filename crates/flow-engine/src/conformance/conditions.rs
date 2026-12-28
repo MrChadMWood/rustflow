@@ -12,7 +12,7 @@
 //! never answers for v2 (R32-M4-04 OR-02).
 
 use super::*;
-use crate::automation::condition::{CONDITION_INVALID, CONDITION_PARTITIONED, Resume};
+use crate::automation::condition::{CONDITION_INVALID, Resume};
 use crate::eligibility::PolicySpec;
 use crate::project::{CalendarSource, Desired, DesiredAutomation, DesiredFlow, OnMissing, Value};
 use serde_json::{Value as Json, json};
@@ -600,7 +600,15 @@ fn project<B2: Backend>(h: &mut Harness<B2>) {
             &mut e,
             json!({"asset": ORDERS, "is": "updated", "partition": "2026-12-01"})
         ),
-        CONDITION_PARTITIONED
+        CONDITION_INVALID
+    );
+    assert_eq!(
+        refused(
+            &mut e,
+            json!({"all": [{"run": A, "is": "succeeded"}, {"deps": ORDERS, "any": "updated"}]})
+        ),
+        CONDITION_INVALID,
+        "a run-scoped trigger reads whole assets"
     );
     assert_eq!(
         refused(&mut e, json!({"run": B, "is": "succeeded"})),

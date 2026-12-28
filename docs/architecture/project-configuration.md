@@ -944,7 +944,7 @@ and the schedule's timezone with gap and fold marks; JSON adds
 
 The schedules runbook is [`docs/runbooks/schedules.md`](../runbooks/schedules.md).
 
-## PC-11 triggers: conditions over runs and assets (AU-06)
+## PC-11 triggers: conditions over runs, assets and slices (AU-06)
 
 Design: `evidence/development/r32-automation-design/REPORT.md` sections
 2.1, 2.4 and 2.8. AU-06 part a makes `triggers.NAME` a project resource
@@ -954,14 +954,19 @@ the condition grammar are in
 [the project-file reference](../formats/project-file.md#triggers).
 
 Desired state. `rflow._project` resolves `TRIGGER_FIELDS` with origin and
-source and checks the grammar (`CONDITION_INVALID`, partitions
-`CONDITION_PARTITIONED`, with file and line; a flow that is not declared
+source and checks the grammar (`CONDITION_INVALID` with file and line: scopes,
+`deps`, one scope per condition, none beside a run predicate,
+`max-candidates` at most 256; a flow that is not declared
 `AUTOMATION_TARGET_MISSING`). The frame carries kind `condition` with its
 values and no calendar. `flow_engine::project::automation` plans the
 `automation` rows of kind `condition` as it plans schedules (create,
 update, reactivate, adopt, retire, protect, ownership), checks `when` again
 (`automation::condition::check`: the grammar, and no run predicate on the
-trigger's own flow) and adds no derived value. A trigger missing from the
+trigger's own flow), checks its slices against the desired flows' plans
+(`automation::condition::check_slices`: the subjects bound to one domain,
+a scope for a static or dynamic domain, the trigger's flow selecting the
+domain, each `deps` subject produced by it, no partitioned subject beside
+a run predicate) and adds no derived value. A trigger missing from the
 project is always retired; `schedules.on-missing` governs only schedules.
 
 Evaluation (`flow_engine::automation::condition`, one arm of the pass).
@@ -1002,8 +1007,42 @@ a run predicate stands, the cursor, the candidates and admission.
   it; a materialization by the trigger's own run (`NAME:` prefix) is
   absorbed (`own_run`).
 - Unknown: a watched flow that is not registered (`flow_not_registered`)
-  or an asset materialized by partition (`partitioned`; part b, mapped
-  partitions, waits for R32-M4-01). Unknown never requests.
+  or, read whole, an asset materialized by partition (`partitioned`).
+  Unknown never requests.
+- Slices (part b, R32-M4-01 section 6.2,
+  `flow_engine::automation::slice_condition`): a trigger without a run
+  predicate whose subjects are bound to a partition domain is evaluated
+  per candidate slice. A read transaction before the evaluation's write
+  transaction (as the recovery evaluators do, so the lock order of the
+  status reads is kept) reads the candidates and every subject's slices
+  with PT-07's status computation (`partition::status::read`, the same
+  one `rflow partitions status` uses: no second staleness rule), the
+  check results of each valued slice's commit and, for `{deps: KEY,
+  all|any: STATE}`, the upstream slices the producer task of `KEY` in the
+  trigger's flow maps each candidate to (`task_slices` on the current
+  domain revisions). The write transaction re-reads the automation row
+  and evaluates only if it is unchanged. Candidates: the scope
+  (`latest` by default on a time domain, one closed slice), at most
+  `max-candidates` (default 256; `truncated` when more). Leaves:
+  `missing` (no record; an empty slice is false `empty`), `materialized`
+  and `checked` (an empty newest record is false `empty`), `updated`
+  (the slice's record newer than the cursor's `from_ms`, absorbing the
+  trigger's own runs), `stale` (`changed` lists the inputs), `in-progress`
+  (an unfinished run selects the slice); a slice of unknown status is
+  unknown with PT-07's reason for every predicate but `in-progress`. Each
+  true slice requests one run selecting it (`context.partitions`), keyed
+  by the SHA-256 of the slice key and its evidence, so the same evidence
+  never requests twice (a failed slice is requested again only when its
+  evidence changes, `recorded`), and a slice with an open request of the
+  trigger is skipped (`suppressed: in_flight`). Up to `max-backlog`
+  requests are outstanding. The explanation's `slices` holds the domain
+  and revision, the scope, the candidates, counts per value and per
+  value and reason (each reason once per slice), the first 16 slices of
+  each value with their trees, and the suppressed and recorded slices;
+  the cut adds the domain and revision and each subject's slice versions.
+  A partitioned condition that cannot be evaluated (no bound subject,
+  several domains, an unregistered domain, a static or dynamic domain
+  without a scope) is `failed` with its reason.
 - Explanation: the evaluation row stores the tree (value and reason per
   node), the candidate or `waiting` run, and the cut. A row is written only
   when requests are created or the digest of result and explanation
@@ -1028,8 +1067,9 @@ finished while paused, `all` keeps it, `none` moves it to now and absorbs
 every asset's current materialization. Plural command names follow the
 user's decision for every automation kind.
 
-Not yet: part b (mapped partition slices, R32-M4-01), in-progress and
-dependency predicates, and the triggers runbook.
+Not yet: the triggers runbook, and `group: one-run` (one run selecting
+every true slice of an evaluation), which the design names and part b
+leaves out.
 ## PC-11 automation lineage, catalog, history and retention (AU-08)
 
 What a run an automation started carries, and how automation records go.
@@ -1486,8 +1526,9 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC11-16 shared cron parser and start horizon | A cron the SDK pre-check passes but the engine refuses (`0 0 30 2 *`) fails `rflow project show` with `AUTOMATION_CRON` and its line, and the plan refuses an invalid cron naming the schedule and field; a `start` at or after the pinned calendar's end is refused with `AUTOMATION_START` |
 | PC11-11 dispatch refusals | Engine conformance on every store: at the run limit with `on-limit: skip` a `latest` tick is `skipped: run_limit` and an `all` tick stays pending and runs once the limit frees; a run of the tick's id with other content is `run_conflict`; a retired flow is `flow_retired`, and its schedule passes later ticks over as `target_retired`, recorded once; the worker pass runs only on workers holding `automation` |
 | AU06-1 one run per upstream run | Engine conformance on the memory, SQLite and PostgreSQL stores: a trigger `{run: A, is: succeeded}` applied through project plan and apply requests B once per succeeded run of A created after the apply, none for a failed one; two evaluators and two dispatchers write one request and one run `NAME:KEY` with the upstream context; a 128-byte upstream run id is keyed by its 64-character digest; a lost evaluation commit or acknowledgement requests nothing twice |
-| AU06-2 reasons and suppression | Engine conformance on every store: an unregistered watched flow and a partitioned asset are `unknown` (`flow_not_registered`, `partitioned`), no finished run and no materialization are `false` with their reasons in the stored tree, nothing is requested, and re-evaluating an unchanged state stores no second evaluation; an asset update requests once per version across two evaluators of the same cut, a newer update while that run is outstanding is `suppressed: in_flight`, and an update by the trigger's own run is absorbed |
-| AU06-3 gates, pause and resume | Engine conformance on every store: a run-scoped candidate gated by an asset waits (`waiting`) until the asset is updated; paused, nothing is evaluated; `resume --catch-up none` never requests a run finished while paused, `latest` only the newest, `all` every one; partition keys are refused `CONDITION_PARTITIONED`, a run predicate on the trigger's own flow `CONDITION_INVALID`; a removed trigger is retired even with `schedules.on-missing: warn` |
+| AU06-2 reasons and suppression | Engine conformance on every store: an unregistered watched flow and a partitioned asset read whole are `unknown` (`flow_not_registered`, `partitioned`), no finished run and no materialization are `false` with their reasons in the stored tree, nothing is requested, and re-evaluating an unchanged state stores no second evaluation; an asset update requests once per version across two evaluators of the same cut, a newer update while that run is outstanding is `suppressed: in_flight`, and an update by the trigger's own run is absorbed |
+| AU06-3 gates, pause and resume | Engine conformance on every store: a run-scoped candidate gated by an asset waits (`waiting`) until the asset is updated; paused, nothing is evaluated; `resume --catch-up none` never requests a run finished while paused, `latest` only the newest, `all` every one; an unknown key such as `partition` and slices beside a run predicate are refused `CONDITION_INVALID`, as is a run predicate on the trigger's own flow; a removed trigger is retired even with `schedules.on-missing: warn` |
+| AU06-5 slices | Engine conformance on the memory, SQLite and PostgreSQL stores (`conformance::condition_slices`): over the static domain `regions`, a trigger true where every upstream slice (`deps`) is materialized and the slice is missing or stale requests exactly those regions, one run each selecting it and pinning the domain; two evaluators of the cut and later evaluations while the requests are open add none (`suppressed: in_flight`); an empty slice is not missing and no materialization; an upstream rerun makes one slice stale and requests it alone with the changed input; a failed slice's run is not requested again for the same evidence (`recorded`); `updated` requests once per slice record, `in-progress` reads an unfinished run's slice, an unknown leaf leaves its slice unknown with the reason; a daily domain without a scope reads only the latest closed day; the plan refuses a static domain without a scope, `deps` the trigger's flow does not produce, and slices beside a run predicate. The installed `engine_conditions` journey (step 6) on SQLite and PostgreSQL requests the report of exactly the materialized regions, then only the stale one |
 | AU06-4 installed run after run | From the installed wheel on SQLite and PostgreSQL: `triggers:` plans `create condition`, `rflow triggers list` shows it; `rflow run --target T A` runs A and starts B; the job is killed (SIGKILL) while B's body runs, and later jobs recover it: one request, one run of B, succeeded with the trigger's context; a failed A requests nothing; `pause` and `resume --catch-up none` skip a run of A finished while paused |
 | PC11-12 pinned, lazy campaign (R32-AU07-1) | `rflow backfills create FLOW --every 1h --from A --to B` pins the flow's revision; a repeat replays, another spec under the name is `BACKFILL_CONFLICT`; `list` shows `started_by: operator`; after a later apply the members still run the pinned revision, at most `max-active` and `batch` at a time, and the campaign completes with every member `succeeded` |
 | PC11-13 resume without regeneration (R32-AU07-2) | A `--keys` campaign whose creation lost a commit or an acknowledgement continues from the missing page and seals once; a 100000-member range writes no member row; after a killed engine handle or worker and lost evaluation commits the campaign continues from its cursor, admitted keys in order, none twice, each kept with its run; `pause` and `cancel` keep every admitted member |
