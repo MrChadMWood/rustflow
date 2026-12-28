@@ -150,7 +150,9 @@ class StartupMeasurement(unittest.TestCase):
         data=json.loads(result.stdout); measurement=data['measurement']; witness=data['witness']
         self.assertFalse(measurement['fixture_cleanup']['removed'])
         self.assertEqual(measurement['fixture_cleanup']['reason'],'SHUTDOWN_UNRESOLVED')
-        self.assertTrue(all(row['status']=='NOT_RUN' for row in measurement['samples'][1:]))
+        statuses=[row['status'] for row in measurement['samples']]; held=statuses.index('SHUTDOWN_UNRESOLVED')
+        self.assertTrue(all(status=='SAMPLE_DEADLINE' for status in statuses[:held]),statuses)
+        self.assertTrue(all(status=='NOT_RUN' for status in statuses[held+1:]),statuses)
         self.assertTrue(witness['holder_reaped']); self.assertTrue(witness['holder_pidfd_dead'])
         self.assertEqual(witness['holder_exit_code'],-9)
         self.assertTrue(witness['retained_fixture_removed_after_reap'])
