@@ -830,8 +830,9 @@ A worker following one run (`execute`, `resume`) does not.
   `{offset: -K}`) or a mapping of domain to rule. `partitions::resolve` checks it against
   the flow's plan at project plan (the binding domains of its materialized outputs and its
   inputs; `SCHEDULE_PARTITION_REQUIRED` for a needed rule that is missing or ambiguous,
-  `SCHEDULE_PARTITION_INVALID` for the wrong kind, an unused domain, or a rule on an
-  unpartitioned flow); at evaluation `Mapper::read` resolves it again against the stored
+  `SCHEDULE_PARTITION_INVALID` for the wrong kind, an unused domain, a rule on an
+  unpartitioned flow, or `current` (`{offset: 0}`) over a selecting asset without
+  `include_open`); at evaluation `Mapper::read` resolves it again against the stored
   flow's current plan and each time domain's current definition revision, and
   `Mapper::select(tick)` maps the tick through `TimeDomain::containing` and `shift`
   (`all` for a static or dynamic domain). The selection is the request context's
@@ -895,7 +896,14 @@ A worker following one run (`execute`, `resume`) does not.
   Refusals: `RUN_LIMIT_REACHED` records `skipped: run_limit` for a schedule with
   `catchup` `latest` or `none` and keeps the request pending ten seconds on otherwise;
   `FLOW_RETIRED` and `FLOW_NOT_REGISTERED` record `flow_retired`, `RUN_EXPIRED` records
-  `run_expired`, a run of that id with other content records `run_conflict`. An undecided
+  `run_expired`, a run of that id with other content records `run_conflict`. A refusal of
+  the selection itself (`RequestReason::SELECTION_REFUSALS`: `PARTITION_SELECTION_INVALID`,
+  `_REQUIRED`, `_TOO_LARGE`, `_UNBOUNDED`, `PARTITION_RANGE_UNORDERED`, `PARTITION_KEY_INVALID`)
+  records the code in lower case and is final (PT-08); every other refusal keeps the request
+  pending ten seconds, since a later state (a run limit, a domain or binding to apply, a key
+  past the pinned calendar) can clear it. The evaluation row is immutable, so
+  `show_schedule` and `sensor_evaluation` add `refused` (`{key, code}`) to an evaluation's
+  explanation as read, from the requests it `requested`. An undecided
   commit leaves the request pending for the next pass.
 
 Every step is a short transaction and every write is keyed, so a crash or a lost commit at
@@ -1233,9 +1241,12 @@ and an evaluator group second.
   run at the new revision, replay with another selection conflicting, explanation and dry
   run; direct registration once; refusals before anything is written; slice write scopes.
 - `conformance/automation_partitions.rs`: automation hooks of partitions (PT-08 a and c)
-  on every store: `previous`, `{last: N}`, `{offset: -K}` by domain and `current` mapped
-  per tick and pinned by the dispatched run; `catchup: all` hourly ticks over a daily
-  domain grouped with `same_partition` skips; the plan refusals; a sensor discovering,
+  on every store: `previous`, `{last: N}`, `{offset: -K}` by domain and `current` (over
+  an asset with open windows) mapped per tick and pinned by the dispatched run; `catchup:
+  all` hourly ticks over a daily domain grouped with `same_partition` skips; the plan
+  refusals, `current` without `include_open` among them; sensor requests whose selection
+  submission refuses (`PARTITION_SELECTION_INVALID`, `_REQUIRED`) skipped with the code
+  once and listed under `refused` as shown; a sensor discovering,
   retiring and requesting keys with a run's pinned revision kept, every membership
   refusal applying nothing, and a lost commit or acknowledgement of the accepting
   completion applying the membership once.

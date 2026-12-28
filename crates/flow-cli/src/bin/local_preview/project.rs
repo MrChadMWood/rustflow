@@ -307,8 +307,11 @@ pub fn request_json(request: &flow_store_api::AutomationRequestRow) -> Json {
     json!({
         "key": request.key,
         "flow": request.flow,
+        "evaluation": request.evaluation,
         "state": request.state.as_str(),
         "reason": request.reason.map(|reason| reason.as_str()),
+        // A refused partition selection's code (PT-08).
+        "code": request.reason.and_then(|reason| reason.refusal_code()),
         "run": request.run,
         "revision": request.revision,
         "created_at_ms": request.created_at_ms,

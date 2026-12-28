@@ -102,8 +102,8 @@ evaluated through), next due time and last result. `show` adds:
 | Field | What it holds |
 | --- | --- |
 | `next_ticks` | the next ticks, each `{at, key, rule, local, offset_s}`; `rule` is `exact`, `civil_gap` (with `named`, the local time that does not exist) or `civil_fold`; `skipped` when an operator skipped it ahead |
-| `recent_requests` | the requests the latest evaluations made or found, newest first, with their state, run and outcome |
-| `evaluations` | each evaluation's result and explanation: what it requested, coalesced, missed or skipped, and why it stopped |
+| `recent_requests` | the requests the latest evaluations made or found, newest first, with the evaluation that made them, their state, reason, run and outcome; `code` for a [refused selection](#refused-selections) |
+| `evaluations` | each evaluation's result and explanation: what it requested, coalesced, missed or skipped, why it stopped, and which requests dispatch then skipped for a refused selection (`refused`) |
 | `skipped_ahead` | ticks an operator skipped that the schedule has not reached |
 | `requests` | a page of requests by tick key (`--after KEY`, `--limit N`) |
 | `waiting` | the outstanding runs (up to `--limit`) whose ready tasks wait, each `{key, run, task, guard, reason, hazard}`: guard `7 budgets` with reason `run_limit` (and `flow`, `active`, `limit`), or guard `9 evidence and order` with `subject` (`previous:STREAM` for an order), `held` and reason `pending`, `unsatisfied`, `no_start_boundary`, `missing` or `unreadable`; `hazard` is `ORDER_WAIT_WITH_RUN_LIMIT` when the run waits for the limit behind a run waiting on its order |
@@ -209,9 +209,12 @@ schedule without `partitions` is refused with
 time domain, a time rule for a static one), for a domain the flow does not
 use, or on an unpartitioned flow with `SCHEDULE_PARTITION_INVALID`.
 
-`current` selects an open window, which a run is refused unless the asset
-allows open windows (`include-open`); the request then stays pending.
-Prefer `previous`.
+`current` (and `{offset: 0}`) selects the window still open at the tick,
+which is a partition only of an asset that includes open windows
+(`include-open`). The plan refuses `current` over any asset the flow
+materializes or reads in that domain without it, with
+`SCHEDULE_PARTITION_INVALID` naming the asset and `include-open`. Prefer
+`previous`, which selects a window that has ended.
 
 With `catchup: all`, missed ticks that select the same partitions are one
 group: the latest tick of each group runs and the others are recorded
@@ -220,6 +223,34 @@ domain that missed a day runs that day once, not 24 times. The grouping
 covers the ticks due at one evaluation: in normal running each tick
 evaluates alone, so an hourly schedule with `previous` over a daily domain
 runs the previous day every hour. Give such a flow a daily schedule.
+
+### Refused selections
+
+When a run's submission refuses the partition selection of a schedule's
+or a sensor's request itself, dispatch records the request `skipped` with
+the refusal as its reason and does not try it again: no later state of the
+deployment admits that selection. These codes are final:
+
+| Code | Reason recorded | The selection |
+| --- | --- | --- |
+| `PARTITION_SELECTION_INVALID` | `partition_selection_invalid` | is malformed, or names a domain the flow does not use |
+| `PARTITION_SELECTION_REQUIRED` | `partition_selection_required` | selects nothing of a domain the flow needs |
+| `PARTITION_SELECTION_TOO_LARGE` | `partition_selection_too_large` | names more keys than one run takes; split it with `rflow backfills` |
+| `PARTITION_SELECTION_UNBOUNDED` | `partition_selection_unbounded` | cannot be enumerated (`all` over a multi domain) |
+| `PARTITION_RANGE_UNORDERED` | `partition_range_unordered` | is a range over keys with no order, or with its ends reversed |
+| `PARTITION_KEY_INVALID` | `partition_key_invalid` | names a key that is not a key of its domain |
+
+`rflow schedules show` and `rflow sensors show` print such a request with
+`state: skipped`, the `reason` and the `code`, and the evaluation that
+requested it lists it under `refused` (`{key, code}`) in its explanation.
+`refused` is read from the requests when the evaluation is shown; the
+stored evaluation does not change.
+
+Any other refusal can clear and keeps its behaviour: at the run limit
+under `catchup: all` the request stays pending and is tried again ten
+seconds later, as it is for an unregistered, retired or conflicting
+domain, a binding to apply (`ASSET_PARTITION_CONFLICT`) or a key past the
+pinned calendar (`PARTITION_HORIZON`).
 
 ## Daylight saving time
 

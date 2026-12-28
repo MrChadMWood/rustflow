@@ -45,6 +45,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             plan_refusals,
         ),
         (
+            "a_request_whose_selection_submission_refuses_is_skipped_with_the_code",
+            refused_selections,
+        ),
+        (
             "a_sensor_discovers_and_retires_members_with_its_requests_and_cursor",
             sensor_membership,
         ),
@@ -92,6 +96,14 @@ fn partitioned(domain: &str, spec: DomainSpec) -> PlanSpec {
             extent: ExtentSpec::default(),
         },
     );
+    plan
+}
+
+/// [`partitioned`] with open windows included: `current` may select one.
+fn open_windows(mut plan: PlanSpec) -> PlanSpec {
+    for binding in plan.partitions.assets.values_mut() {
+        binding.extent.include_open = true;
+    }
     plan
 }
 
@@ -230,15 +242,19 @@ fn clock<B: Backend>(h: &mut Harness<B>, e: &mut E<B>) -> i64 {
     t0
 }
 
-/// `previous`, `{last: 3}`, `{offset: -2}` by domain and `current`: the
-/// tick at T selects the hour before T, the three before it, the one two
-/// before it and the one it starts; the request key stays the tick, the
-/// run pins the selection, and the evaluation lists it.
+/// `previous`, `{last: 3}`, `{offset: -2}` by domain and `current` (the
+/// asset includes open windows): the tick at T selects the hour before T,
+/// the three before it, the one two before it and the one it starts; the
+/// request key stays the tick, the run pins the selection, and the
+/// evaluation lists it.
 fn tick_rules<B: Backend>(h: &mut Harness<B>) {
     let mut e = h.engine();
     let t0 = clock(h, &mut e);
     let want = desired(
-        vec![flow(FLOW, partitioned("hourly", utc(Grain::Hour)))],
+        vec![flow(
+            FLOW,
+            open_windows(partitioned("hourly", utc(Grain::Hour))),
+        )],
         vec![
             hourly("prev", &[("partitions", json!("previous"))]),
             hourly("last3", &[("partitions", json!({"last": 3}))]),
@@ -277,9 +293,10 @@ fn tick_rules<B: Backend>(h: &mut Harness<B>) {
             serde_json::from_str(&evaluations(&mut e, name)[0].explanation).unwrap();
         assert_eq!(explained["partitions"][&rows[0].key], *selection, "{name}");
     }
-    // Dispatch: each closed selection becomes a run that pins it.
-    e.dispatch_requests(16).unwrap();
-    for (name, selection) in &expect[..3] {
+    // Dispatch: each selection, the open one too, becomes a run that pins
+    // it.
+    assert_eq!(e.dispatch_requests(16).unwrap().dispatched, 4);
+    for (name, selection) in &expect {
         let row = &requests(&mut e, name)[0];
         assert_eq!(row.state, RequestState::Dispatched, "{name}");
         let run = row.run.clone().unwrap();
@@ -361,7 +378,8 @@ fn grouped_ticks<B: Backend>(h: &mut Harness<B>) {
 
 /// A partitioned flow's schedule without `partitions:` is
 /// SCHEDULE_PARTITION_REQUIRED; a rule of the wrong kind or for a domain
-/// the flow does not use is SCHEDULE_PARTITION_INVALID; an unpartitioned
+/// the flow does not use, and `current` (or `{offset: 0}`) over an asset
+/// without `include-open`, is SCHEDULE_PARTITION_INVALID; an unpartitioned
 /// flow's schedule needs none and may not name one.
 fn plan_refusals<B: Backend>(h: &mut Harness<B>) {
     let mut e = h.engine();
@@ -386,6 +404,30 @@ fn plan_refusals<B: Backend>(h: &mut Harness<B>) {
     );
     assert_eq!(code(&mut e, Some(json!({"last": 0}))), "PROJECT_INVALID");
     assert!(e.plan_project(&plan_with(Some(json!("previous")))).is_ok());
+    // `current` selects the open window: the asset must include it.
+    for rule in [
+        json!("current"),
+        json!({"offset": 0}),
+        json!({"hourly": "current"}),
+    ] {
+        match e.plan_project(&plan_with(Some(rule.clone()))) {
+            Err(Error::Invalid(found)) => {
+                assert_eq!(found[0].code, "SCHEDULE_PARTITION_INVALID", "{rule}");
+                assert!(found[0].message.contains("include-open"), "{found:?}");
+                assert!(found[0].message.contains(ASSET), "{found:?}");
+            }
+            other => panic!("{rule}: expected a refusal, got {other:?}"),
+        }
+    }
+    let open = desired(
+        vec![flow(
+            FLOW,
+            open_windows(partitioned("hourly", utc(Grain::Hour))),
+        )],
+        vec![hourly("hours", &[("partitions", json!("current"))])],
+        vec![time_domain("hourly", "hour")],
+    );
+    assert!(e.plan_project(&open).is_ok());
     let plain = desired(
         vec![flow(FLOW, plan_of(vec![task("a")]))],
         vec![hourly("hours", &[("partitions", json!("previous"))])],
@@ -404,6 +446,113 @@ fn plan_refusals<B: Backend>(h: &mut Harness<B>) {
 }
 
 // Sensors.
+
+/// A sensor's requests whose selection submission refuses: one selecting
+/// a domain its flow does not use (PARTITION_SELECTION_INVALID) and one
+/// selecting nothing of a partitioned flow (PARTITION_SELECTION_REQUIRED)
+/// are recorded `skipped` with the code at their first dispatch, never
+/// tried again; the evaluation that requested them lists them under
+/// `refused` as `rflow sensors show` reads it. A request whose selection is
+/// admitted runs. A refusal a later state can clear is not final.
+fn refused_selections<B: Backend>(h: &mut Harness<B>) {
+    let (mut e, worker) = sensor_start(h);
+    let run = begin(&mut e);
+    let mut other_domain = ask("eu-1", &[]);
+    other_domain.partitions = Some(canonical(&json!({"regions": {"keys": ["eu"]}})));
+    let mut none = ask("none-1", &[]);
+    none.partitions = None;
+    answer(
+        &mut e,
+        &worker,
+        &run,
+        found(
+            vec![ask("acme-1", &["acme"]), other_domain, none],
+            json!(1),
+            &[(CUSTOMERS, &["acme"])],
+            &[],
+        ),
+    );
+    let done = e.dispatch_requests(16).unwrap();
+    assert_eq!(
+        (done.dispatched, done.skipped, done.deferred),
+        (1, 2, 0),
+        "{done:?}"
+    );
+    let decided = |e: &mut E<B>| -> Vec<(String, RequestState, Option<RequestReason>)> {
+        requests(e, SENSOR)
+            .into_iter()
+            .filter(|r| !r.key.starts_with("eval-"))
+            .map(|r| (r.key, r.state, r.reason))
+            .collect()
+    };
+    let want = vec![
+        ("acme-1".to_owned(), RequestState::Dispatched, None),
+        (
+            "eu-1".to_owned(),
+            RequestState::Skipped,
+            Some(RequestReason::PartitionSelectionInvalid),
+        ),
+        (
+            "none-1".to_owned(),
+            RequestState::Skipped,
+            Some(RequestReason::PartitionSelectionRequired),
+        ),
+    ];
+    assert_eq!(decided(&mut e), want);
+    assert_eq!(
+        RequestReason::PartitionSelectionInvalid.refusal_code(),
+        Some("PARTITION_SELECTION_INVALID")
+    );
+    // Final: a later pass submits nothing of them.
+    h.controls.advance(crate::automation::DISPATCH_RETRY_MS * 2);
+    let again = e.dispatch_requests(16).unwrap();
+    assert_eq!((again.dispatched, again.skipped), (0, 0), "{again:?}");
+    assert_eq!(decided(&mut e), want);
+    // The requesting evaluation, as shown, names each refused key's code.
+    let refused = json!([
+        {"key": "eu-1", "code": "PARTITION_SELECTION_INVALID"},
+        {"key": "none-1", "code": "PARTITION_SELECTION_REQUIRED"},
+    ]);
+    let requesting = |explanation: &str| {
+        let explained: Json = serde_json::from_str(explanation).unwrap();
+        explained["requested"]
+            .as_array()
+            .is_some_and(|keys| keys.contains(&json!("eu-1")))
+    };
+    let stored = evaluations(&mut e, SENSOR)
+        .into_iter()
+        .find(|evaluation| requesting(&evaluation.explanation))
+        .unwrap();
+    let explained: Json = serde_json::from_str(&stored.explanation).unwrap();
+    assert!(
+        explained.get("refused").is_none(),
+        "the stored row is unchanged"
+    );
+    let view = e.show_automation(SENSOR, None, 20).unwrap().unwrap();
+    let shown = view
+        .evaluations
+        .iter()
+        .find(|evaluation| evaluation.evaluation == stored.evaluation)
+        .unwrap();
+    let explained: Json = serde_json::from_str(&shown.explanation).unwrap();
+    assert_eq!(explained["refused"], refused, "{explained}");
+    let one = e
+        .sensor_evaluation(SENSOR, stored.evaluation)
+        .unwrap()
+        .unwrap();
+    let explained: Json = serde_json::from_str(&one.explanation).unwrap();
+    assert_eq!(explained["refused"], refused);
+    // Only the selection's own refusals are final.
+    for code in [
+        "RUN_LIMIT_REACHED",
+        "PARTITION_DOMAIN_UNKNOWN",
+        "PARTITION_DOMAIN_CONFLICT",
+        "ASSET_PARTITION_CONFLICT",
+        "PARTITION_HORIZON",
+    ] {
+        assert_eq!(RequestReason::of_refusal(code), None, "{code}");
+    }
+}
 
 /// The evaluator flow's plan, as the planner lowers an `@sensor` function.
 fn evaluator_plan() -> PlanSpec {

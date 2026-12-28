@@ -43,8 +43,9 @@ adds are left out of the expectations.
    of the flow ``hours``, whose asset is partitioned by the hourly UTC
    domain: its request and run select the hour before the tick, which the
    run pins; without ``partitions`` the plan is refused with
-   ``SCHEDULE_PARTITION_REQUIRED`` (PT-08, the S09 tick-to-partition
-   clause). Its run's outcome is not checked until a partitioned body
+   ``SCHEDULE_PARTITION_REQUIRED``, and with ``partitions: current`` (the
+   asset has no ``include-open``) with ``SCHEDULE_PARTITION_INVALID``
+   naming ``include-open`` (PT-08, the S09 tick-to-partition clause). Its run's outcome is not checked until a partitioned body
    returns its partitions' outputs (PT-06b);
 6. every other run a schedule started succeeded, ``rflow schedules show`` lists
    recent requests newest first and its evaluations, and ``ahead``'s next
@@ -276,6 +277,11 @@ def project(case):
     (case.project / "rflow_project.yml").write_text(case.text(""))
     case.command("plan without partitions", "project", "plan", "--out", case.root / "no.json",
                  code=2, error="SCHEDULE_PARTITION_REQUIRED")
+    # `current` selects the open hour, which the asset does not include.
+    (case.project / "rflow_project.yml").write_text(case.text("    partitions: current\n"))
+    for expected in ("SCHEDULE_PARTITION_INVALID", "include-open"):
+        case.command(f"plan with current ({expected})", "project", "plan", "--out",
+                     case.root / "current.json", code=2, error=expected)
     (case.project / "rflow_project.yml").write_text(case.text(RULE))
     plan = case.root / "plan.json"
     case.command("project plan", "project", "plan", "--out", plan)

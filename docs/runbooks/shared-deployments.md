@@ -458,6 +458,10 @@ a retirement of a key that was never a member (`PARTITION_KEY_UNKNOWN`).
 The domain itself is declared in the project file (`partitions:
 customers: {kind: dynamic}`).
 
+A request whose selection the run's submission refuses is recorded
+`skipped` at its first dispatch and never tried again; see
+[Refused selections](schedules.md#refused-selections).
+
 Run volume: every evaluation is a run of the evaluator flow, so a sensor
 every minute adds 1,440 runs a day to the deployment, beside the runs it
 requests. Keep their history short with a `keep-last` rule; it counts per

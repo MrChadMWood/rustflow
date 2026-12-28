@@ -211,8 +211,12 @@ rows from the project file (PC-11 schedules as project resources).
   `dispatched` (its run exists; one request per run) or `skipped` with a
   reason (`already_succeeded`, `cancelled`, `flow_retired`,
   `hold_closed`, `missed_deadline`, `operator`, `predecessor_failed`,
-  `run_conflict`, `run_expired`, `run_limit`), and the run's outcome once
-  recorded.
+  `run_conflict`, `run_expired`, `run_limit`, `same_partition`,
+  `slice_current`, or a refused partition selection's code in lower case:
+  `partition_key_invalid`, `partition_range_unordered`,
+  `partition_selection_invalid`, `partition_selection_required`,
+  `partition_selection_too_large`, `partition_selection_unbounded`), and
+  the run's outcome once recorded.
 - `automation_evaluation` (one per evaluation that decided something:
   result `advanced`, `backlog_full`, `cursor_superseded`, `failed`,
   `membership_unsupported`, `no_action`, `requested`, `request_conflict`,
@@ -287,7 +291,11 @@ pending request as work. The worker's exit event reports `automation`
   a `latest` or `none` tick is `skipped: run_limit` and an `all` tick stays
   pending and is tried again ten seconds later. A retired or unregistered
   flow skips the tick `flow_retired`; an expired run id `run_expired`; a
-  run of that id with other content `run_conflict`. A schedule whose flow
+  run of that id with other content `run_conflict`. A refusal of the
+  request's partition selection itself (`PARTITION_SELECTION_INVALID`,
+  `_REQUIRED`, `_TOO_LARGE`, `_UNBOUNDED`, `PARTITION_RANGE_UNORDERED`,
+  `PARTITION_KEY_INVALID`) records the code in lower case and is final;
+  any other refusal leaves the request pending ten seconds. A schedule whose flow
   is retired or missing passes its ticks over (`target_retired`,
   `target_missing`, recorded once) and does not catch them up when the flow
   is declared again.
