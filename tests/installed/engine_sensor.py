@@ -428,6 +428,8 @@ def membership(case):
     # at its first dispatch, never tried again; the requesting evaluation
     # names it under `refused`.
     bad.write_text("")
+    case.sensors("pause", TENANT_SENSOR)
+    case.sensors("resume", TENANT_SENSOR)
     unselected = lambda: next((r for r in shown()["requests"]  # noqa: E731
                                if r["key"] == "unselected"), None)
     for _ in range(4):
