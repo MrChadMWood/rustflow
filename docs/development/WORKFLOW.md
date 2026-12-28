@@ -48,10 +48,12 @@ Catalog checks, source scans and test enumeration are not product execution.
 Show that the task's exit criteria hold on integrated source.
 
 For a changed installed or native interface, `tools/qualify_local_preview.py
---list` shows the maintained selectors. On a clean checkout run
+--rehearse-list` shows every gate lane selector. On a clean checkout run
 `tools/qualify_local_preview.py <full-commit> --out-dir <external-directory>
---rehearse <selector>`. An installed rehearsal takes `--wheel`, the independently
-recorded `--wheel-sha256` and a matching `--rehearsal-python`; a native rehearsal
+--rehearse <selector>` (a lane, a comma-separated list, a group or `all`; see
+"Rehearse gate lanes" in build-and-test.md). An installed lane takes `--wheel`
+and the independently recorded `--wheel-sha256` of a wheel built from that
+cut and runs on the gate's interpreter option for its minor; a native rehearsal
 takes `--cargo-target-dir` and uses a cut-specific build cache. Rehearsals record
 the selector, source cut, wheel digest (when applicable), result and elapsed
 time. A fixture revision can rehearse against an older exact wheel; retain both

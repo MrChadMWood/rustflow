@@ -409,7 +409,7 @@ What to run in each situation:
 | When | Run |
 | --- | --- |
 | Local edit | the owning focused test (see Select tests) and, for qualifier changes, `test-tools --module test_qualify_local_preview.py` |
-| Worker exit | focused tests, `--rehearse` of each changed or added lane, `test_acceptance_bindings.py` and `check-contracts` |
+| Worker exit | focused tests, `--rehearse` of each changed or added lane (`--rehearse all` after adding, moving or rebinding lanes; see Rehearse gate lanes), `test_acceptance_bindings.py` and `check-contracts` |
 | Pre-merge | the same as worker exit, on the integrated branch |
 | Release gate | the exact-cut command above (blocking tier), with `--local-hij-browser` and `--installed-supplements` |
 | Nightly or asynchronous | `--tier scale` (or `--tier nightly`) on the same exact cut, and its results recorded beside the gate's |
@@ -421,6 +421,61 @@ are blocking checks. `--list --tier scale` prints its checks, and
 `--dry-run --tier scale` prints the steps in order with their recorded
 durations without building or running anything. `--list` without `--tier`
 prints every tier and marks the non-blocking checks with `tier=scale`.
+
+### Rehearse gate lanes
+
+`--rehearse` runs the gate itself restricted to the selected lanes, so each
+lane runs with the gate's command, environment, scratch, interpreter and
+scheduling. A selector is the step name the gate records for the lane;
+`--rehearse-list` prints every one (add `--publication` or `--tier` for those
+runs' lanes):
+
+- `native/<check>`, `focused-native/<check>`, `native-postgres/<case>`,
+  `native-postgres-restart/<case>`, `native-minio/<case>` and
+  `workspace/workspace-regression`. A PostgreSQL case also runs the cases
+  that seed its databases;
+- `source/<check>`, and `source/tools-tests/<module>` for one developer
+  module (the gate shards the modules; a rehearsal shards the selected ones
+  the same way);
+- `wheels/<arch>` for a cross-built wheel;
+- `python<minor>/<journey>`, `python<minor>/python<minor>-<consumer>`,
+  `python<minor>/local-hij/<chain>` (named by its first step) and
+  `python<minor>/supplements/<supplement>`, for each lane the gate runs
+  them on.
+
+`--rehearse` takes one selector, a comma-separated list, a group (any
+selector prefix ending before a `/`, such as `python3.14/local-hij`,
+`python3.11`, `native-postgres` or `source`) or `all`, every lane of the
+gate including local H/I/J and the supplements. A lane's interpreter is
+the gate option for its minor (`--python311`, `--python314`, ...), and must be
+that CPython; the source lanes also use `--python313`. Installed lanes take
+`--wheel` and `--wheel-sha256` of a wheel built from the exact cut
+(`tools/build_local_preview.py --offline --out-dir <dir>`; its rflow-ui wheel,
+source archive and debug file are read from the same directory) in place of
+the gate's build. Local H/I/J lanes take `--local-hij-browser`; other native
+work takes `--cargo-target-dir`. For example:
+
+```sh
+python3 -B tools/qualify_local_preview.py "$EXACT_COMMIT" \
+  --rehearse python3.14/supplements/paired-exact-resume,python3.14/local-hij/workspace-postgres-browser \
+  --wheel "$WHEEL" --wheel-sha256 "$WHEEL_SHA256" \
+  --python314 /absolute/path/to/python3.14 \
+  --local-hij-browser /absolute/path/to/playwright-python \
+  --out-dir "$QUALIFICATION_ROOT" --cargo-target-dir "$NATIVE_TARGET" --tmp-dir "$FIXTURE_SCRATCH"
+```
+
+`--rehearse all` with the release gate's interpreter options is a full
+gate run against the retained wheel; it takes as long as the gate. The job
+options (`--cpus`, `--python-jobs`, `--installed-jobs`, `--native-jobs`,
+`--hij-jobs`, `--tools-jobs`) apply as they do to the gate. The evidence
+directory's `rehearsal.json` records the selector, the lanes, the source
+cut, the wheel digest, the interpreters, the failed and blocked steps and
+the result. `test_qualify_local_preview.py` checks that the gate runs
+exactly the `--rehearse-list` lanes and that each one runs alone.
+
+The older selectors in `--list` (a bare journey name with
+`--rehearsal-python`, a bare PostgreSQL case, `workspace-regression` and the
+`rehearsal/` checks) still run as before.
 
 `tools/tests/test_acceptance_bindings.py` keeps the gate and the acceptance
 bindings in step. Every installed journey variant that an acceptance command

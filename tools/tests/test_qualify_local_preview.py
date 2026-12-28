@@ -1632,6 +1632,189 @@ class QualificationTests(unittest.TestCase):
         self.assertTrue(all(decisions.runs_on({}, "new-check", minor, full)
                             for full in (False, True) for minor in decisions.run_lanes(full)))
 
+    def gate_run_lanes(self, only, full=False):
+        """The lanes a gate run executes, recorded by the leaf runner of each.
+
+        Everything below the lane schedule is mocked; the gate's own lane
+        selection, filtering, hashing and H/I/J and supplement chains run.
+        """
+        out = Path(tempfile.mkdtemp(dir=self.root))
+        args = SimpleNamespace(**vars(self.gate.args))
+        args.local_hij_browser, args.installed_supplements = Path("/mock/playwright"), True
+        args.python313 = args.python314 = "/mock/python"
+        args.publication = full
+        gate = qualify.Gate(args, out, {"TMPDIR": str(out), "CARGO_TARGET_DIR": str(out / "target"),
+                                        "CARGO_BUILD_BUILD_DIR": str(out / "build")})
+        gate.only = only
+        executed = []
+        record = executed.append
+        host = qualify.build_local_preview.HOST_ARCH
+
+        def build(gate, interpreters, arch=host):
+            if arch != host:
+                return record(f"wheels/{arch}")
+            built = qualify.wheel_directory(out)
+            built.mkdir(parents=True)
+            wheel = built / f"rflow-0.1.0.dev0+g{self.cut}-py3-none-manylinux_2_28_x86_64.whl"
+            wheel.write_bytes(b"wheel")
+            (built / f"rustflow-source-{self.cut}.tar.gz").write_bytes(b"source")
+            (built / qualify.build_local_preview.NATIVE_DEBUG).write_bytes(b"symbols")
+            ui_wheel(wheel)
+
+        def hashes(gate, minor, lane):
+            built = qualify.wheel_directory(out)
+            wheel, archive = qualify.wheel_artifacts(built, self.cut)
+            expected = [(path, qualify.sha256(path)) for path in (
+                wheel, ui_wheel(wheel), archive, built / qualify.build_local_preview.NATIVE_DEBUG)]
+            (lane / "SHA256SUMS").write_text("".join(f"{digest}  {path.name}\n" for path, digest in expected))
+            return wheel, expected
+
+        supplements = {"observation.log": "observation", "deferral-lifecycle.log": "deferral-lifecycle",
+                       "paired-exact-resume.log": "paired-exact-resume"}
+
+        def command(gate, argv, log, *, capture=False, **kwargs):
+            log = log() if callable(log) else log
+            if capture and "_NATIVE" in str(argv):
+                engine = argv[0].parents[1] / "site-packages/rflow/_bin/flow-local"
+                engine.parent.mkdir(parents=True, exist_ok=True)
+                engine.touch()
+                installed_ui(engine)
+                return SimpleNamespace(stdout=f"{engine}\n")
+            if log.name in supplements:
+                record(f"{log.parent.name}/supplements/{supplements[log.name]}")
+            if log.name == "observation.log":
+                log.write_text("test_pinned_snapshot_excludes_late_ingestion_and_poison (fixture) "
+                               "... skipped 'requires the staged native snapshot fixture'\n")
+            return SimpleNamespace(stdout="{}\n")
+
+        def shard(gate, spec, env):
+            record_modules = [spec.args[index + 1] for index, arg in enumerate(spec.args) if arg == "--module"]
+            executed.extend(f"source/{qualify.TOOLS_TESTS}/{module}" for module in record_modules)
+
+        def workspace(gate):
+            record(f"workspace/{qualify.WORKSPACE.name}")
+            return [(1, 0, 0)]
+
+        interpreters = tuple((minor, f"/mock/python{minor}")
+                             for minor in qualify.qualify_interpreters.run_lanes(full))
+        with (
+            patch.object(qualify, "clean_cut"),
+            patch.object(qualify, "workspace_summary"),
+            patch.object(qualify.Gate, "build_wheels", autospec=True, side_effect=build),
+            patch.object(qualify.Gate, "lane_hashes", autospec=True, side_effect=hashes),
+            patch.object(qualify.Gate, "command", autospec=True, side_effect=command),
+            patch.object(qualify.Gate, "installed_check", autospec=True, side_effect=lambda gate, python, lane,
+                         wheel, digest, spec: record(f"{lane.name}/{spec.name}")),
+            patch.object(qualify.Gate, "check", autospec=True,
+                         side_effect=lambda gate, phase, spec, env=None: record(f"{phase}/{spec.name}")),
+            patch.object(qualify.Gate, "tools_test_shard", autospec=True, side_effect=shard),
+            patch.object(qualify.Gate, "native_postgres", autospec=True, side_effect=lambda gate, phase, checks,
+                         **kwargs: executed.extend(f"{phase}/{spec.name}" for spec in checks)),
+            patch.object(qualify.Gate, "workspace_regression", autospec=True, side_effect=workspace),
+            patch.object(qualify.Gate, "tail_native", autospec=True,
+                         return_value=(("fixture", "sidecar", "flow"), "build")),
+            patch.object(qualify.Gate, "hij_units", autospec=True, side_effect=lambda gate, log, work, units,
+                         current: executed.extend(f"{log.parent.name}/local-hij/{label}" for label, _ in units)),
+        ):
+            gate.run(interpreters)
+        return executed
+
+    def test_every_gate_lane_has_a_rehearsal_selector_and_runs_alone(self):
+        blocking = qualify.TIERS[qualify.BLOCKING]
+        for full in (False, True):
+            with self.subTest(full=full):
+                lanes = qualify.gate_lanes(blocking, full)
+                self.assertEqual(len(lanes), len(set(lanes)))
+                # The gate, with local H/I/J and the supplements, runs exactly these lanes, once each.
+                self.assertEqual(sorted(self.gate_run_lanes(None, full)), sorted(lanes))
+        lanes = qualify.gate_lanes()
+        for minor in qualify.qualify_interpreters.RELEASE_LANES:
+            for part, table in (("local-hij", qualify.qualify_interpreters.HIJ),
+                                ("supplements", qualify.qualify_interpreters.SUPPLEMENTS)):
+                self.assertEqual(
+                    {lane for lane in lanes if lane.startswith(f"python{minor}/{part}/")},
+                    {f"python{minor}/{part}/{name}" for name in table
+                     if qualify.qualify_interpreters.runs_on(table, name, minor, False)})
+        self.assertIn("python3.14/supplements/paired-exact-resume", lanes)
+        self.assertIn("python3.14/local-hij/workspace-postgres-browser", lanes)
+        self.assertIn("python3.11/local-hij/attested-catalog", lanes)
+        self.assertIn("focused-native/absolute-deadline", lanes)
+        self.assertIn("native/format", lanes)
+        # Every lane runs alone (with the PostgreSQL cases that seed it), and so does every group.
+        groups = {"python3.14/local-hij", "python3.11/supplements", "source", "native-postgres-restart"}
+        for selector in (*lanes, *groups):
+            with self.subTest(selector=selector):
+                selected = qualify.resolve_rehearsal(selector, lanes)
+                self.assertTrue(selected)
+                self.assertEqual(sorted(self.gate_run_lanes(frozenset(selected))), sorted(selected))
+        self.assertEqual(qualify.resolve_rehearsal("all", lanes), lanes)
+        self.assertEqual(qualify.resolve_rehearsal("python3.14/supplements/observation,native/format", lanes),
+                         ["native/format", "python3.14/supplements/observation"])
+        self.assertIsNone(qualify.resolve_rehearsal("python3.14/local-hij/nope", lanes))
+        self.assertIsNone(qualify.resolve_rehearsal("python3.1", lanes))
+
+    def test_lane_rehearsal_installs_the_retained_wheel_on_the_lane_interpreter(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(qualify.main(["--rehearse-list"]), 0)
+        self.assertEqual(output.getvalue().splitlines(), qualify.gate_lanes())
+        built = self.root / "built"
+        built.mkdir()
+        wheel = built / f"rflow-0.1.0.dev0+g{self.cut}-py3-none-manylinux_2_28_x86_64.whl"
+        wheel.write_bytes(b"wheel")
+        write_ui_wheel(wheel)
+        (built / f"rustflow-source-{self.cut}.tar.gz").write_bytes(b"source")
+        (built / qualify.build_local_preview.NATIVE_DEBUG).write_bytes(b"symbols")
+        digest = qualify.sha256(wheel)
+        base = [self.cut, "--out-dir", str(self.root / "out"), "--tmp-dir", str(self.root),
+                "--cargo-target-dir", str(self.root / "targets"), "--python314", "/mock/python314"]
+        retained = ["--wheel", str(wheel), "--wheel-sha256", digest]
+        runs = []
+
+        def run(gate, interpreters):
+            runs.append((sorted(gate.only), interpreters, gate.args.installed_supplements))
+            gate.retain_wheel(interpreters)
+            placed = qualify.wheel_directory(gate.out)
+            self.assertEqual(sorted(path.name for path in placed.iterdir()),
+                             sorted(path.name for path in built.iterdir()))
+
+        for argv, lanes, interpreters, supplements in (
+            (["--rehearse", "python3.14/supplements/paired-exact-resume", *retained],
+             ["python3.14/supplements/paired-exact-resume"], (("3.14", "/mock/python314"),), True),
+            (["--rehearse", "python3.14/local-hij/workspace-postgres-browser", *retained,
+              "--local-hij-browser", "/mock/playwright"],
+             ["python3.14/local-hij/workspace-postgres-browser"], (("3.14", "/mock/python314"),), False),
+            (["--rehearse", "python3.11/ordinary_retry,python3.14/ordinary_retry", *retained,
+              "--python311", "/mock/python311"],
+             ["python3.11/ordinary_retry", "python3.14/ordinary_retry"],
+             (("3.11", "/mock/python311"), ("3.14", "/mock/python314")), False),
+        ):
+            with (
+                self.subTest(argv=argv),
+                patch.object(qualify, "clean_cut"),
+                patch.object(qualify, "check_interpreter") as checked,
+                patch.object(qualify, "check_browser"),
+                patch.object(qualify, "install_web_app"),
+                patch.object(qualify.subprocess, "run"),
+                patch.object(qualify.os, "sched_setaffinity"),
+                patch.object(qualify.Gate, "run", autospec=True, side_effect=run),
+            ):
+                runs.clear()
+                self.assertEqual(qualify.main([*base, *argv]), 0)
+                self.assertEqual(runs, [(lanes, interpreters, supplements)])
+                self.assertEqual([call.args[:2] for call in checked.call_args_list], list(interpreters))
+                [record] = (self.root / "out").glob("rehearsal-*/rehearsal.json")
+                record.unlink()
+        for argv in (
+            ["--rehearse", "python3.14/supplements/paired-exact-resume"],
+            ["--rehearse", "python3.14/local-hij/workspace-postgres-browser", *retained],
+            ["--rehearse", "native/format", *retained],
+            ["--rehearse", "python3.14/nope", *retained],
+            ["--rehearse", "python3.14/ordinary_retry", *retained, "--installed-supplements"],
+        ):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                qualify.main([*base, *argv])
+
     def test_journey_files_declare_their_own_lanes(self):
         decisions = qualify.qualify_interpreters
         journeys = [spec for _, checks in qualify.JOURNEYS for spec in checks]
@@ -2148,9 +2331,13 @@ class PostgresFixtureInventoryTests(unittest.TestCase):
         self.assertEqual(checks[0].name, "schedule_wakes_race_and_leave_a_bounded_backlog")
         _, checks = qualify.postgres_rehearsal("acknowledged_decisions_after_restart")
         self.assertEqual(len(checks), 5)
-        self.assertEqual(qualify.postgres_rehearsal("native-minio")[1],
-                         dict(qualify.NATIVE)["native-minio"])
         self.assertIsNone(qualify.postgres_rehearsal("format"))
+        lanes = qualify.gate_lanes()
+        self.assertEqual(qualify.resolve_rehearsal("native-minio", lanes),
+                         [f"native-minio/{spec.name}" for spec in dict(qualify.NATIVE)["native-minio"]])
+        self.assertEqual(qualify.resolve_rehearsal("native-postgres/restore_retains_once_admission", lanes),
+                         ["native-postgres/seed_once_restore_source",
+                          "native-postgres/restore_retains_once_admission"])
 
 
 class StockFormatTests(unittest.TestCase):
