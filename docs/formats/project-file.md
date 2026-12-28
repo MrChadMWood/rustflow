@@ -804,7 +804,7 @@ Three plan warnings name the hazards of an ordered flow:
 A run of an ordered task needs a position: an interval-ordered task runs
 from a schedule or a backfill over its ticks (`ORDER_POSITION_MISSING`
 otherwise). Ordered tasks and gates run only on the execution engine; a
-flow that another of its features keeps on an old route is refused with
+flow that another of its features keeps off the execution engine is refused with
 `ORDER_NOT_ADMITTED`. `rflow project show` and `rflow plan` print the
 declarations.
 

@@ -1191,7 +1191,7 @@ pub static RULES: &[Rule] = &[
             "Ordered admission and evidence gates are decided only by the execution engine's claim.",
         ),
         message: "a task declares order or gate, which only the execution engine admits",
-        hint: "remove the features that keep this plan on an old route, or remove order and gate",
+        hint: "remove the features that keep this plan off the execution engine, or remove order and gate",
         check: |i| {
             if i.read.engine {
                 return None;

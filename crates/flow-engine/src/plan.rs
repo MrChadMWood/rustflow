@@ -243,7 +243,7 @@ pub struct PlanSpec {
     /// one, so a plan without gates keeps its revision.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub requires: BTreeMap<String, serde_json::Value>,
-    /// Ordered tasks (R32-M4-04): each task's order, the wire's resolved
+    /// Ordered tasks: each task's order, the wire's resolved
     /// `order` with every field filled ([`crate::order::OrderSpec`]); an
     /// absent `stream` is `task:FLOW.TASK` of the run's registered flow.
     /// Guard 9 admits the task only after the previous unit of its stream.

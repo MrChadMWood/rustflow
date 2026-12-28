@@ -945,7 +945,7 @@ def task(
     ``order`` and ``gate`` are literal and read without running the module. ``rflow plan``
     shows them. They run on the execution engine: a run of an ordered task
     needs a position (a schedule's or backfill's tick for ``by: interval``), and a
-    flow that another feature keeps on an old route is refused with
+    flow that another feature keeps off the execution engine is refused with
     ``ORDER_NOT_ADMITTED``.
 
     One function can back several tasks, each with its own bindings:
