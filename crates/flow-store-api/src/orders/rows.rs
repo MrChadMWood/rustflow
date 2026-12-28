@@ -124,6 +124,19 @@ pub struct OrderMemberRow {
     pub position: String,
 }
 
+/// An invocation that occupies a unit and is not terminal
+/// ([`crate::Tx::load_order_occupants`]): its member row and what of its
+/// invocation an operator reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderOccupant {
+    pub member: OrderMemberRow,
+    pub state: InvocationState,
+    pub epoch: i64,
+    pub not_before_ms: i64,
+    /// The invocation's stored gate (`invocation.gate`).
+    pub gate: String,
+}
+
 /// Guard 9's retained decision for one dispatch: the gate tree with its
 /// evidence, at the cut it read. `epoch` is the invocation's epoch after
 /// the transition. Immutable; deleted with its run.

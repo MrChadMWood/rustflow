@@ -1292,6 +1292,21 @@ pub trait Tx {
         limit: u32,
     ) -> StoreResult<Vec<crate::orders::OrderUnitRow>>;
 
+    /// The newest unit of `stream` that has facts, by position.
+    fn load_order_latest(
+        &mut self,
+        stream: &str,
+    ) -> StoreResult<Option<crate::orders::OrderUnitRow>>;
+
+    /// Up to `limit` invocations that occupy a unit of `stream` and are not
+    /// terminal, by `(position, run, task)` after `after`.
+    fn load_order_occupants(
+        &mut self,
+        stream: &str,
+        after: Option<(&str, &str, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::orders::OrderOccupant>>;
+
     /// One unit, row-locked (lock 9: PostgreSQL `FOR UPDATE`; SQLite's
     /// writer lock) for a writer that replaces its facts expecting its
     /// revision. Take several in ascending `(stream, position)`.

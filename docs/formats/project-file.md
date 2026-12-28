@@ -778,9 +778,9 @@ flows:
 still pending, held or retrying, and a position nobody ever requested,
 always wait. A position before the stream's start has no predecessor to
 wait for, and a stream without a start waits for one. A stream's start is
-stored when an apply creates the stream; a later apply never moves it, and
-a declared or derived start that differs from the stored one is the plan
-warning `ORDER_START_DIFFERS`.
+stored when an apply creates the stream; a later apply never moves it
+(`rflow streams start` does), and a declared or derived start that differs
+from the stored one is the plan warning `ORDER_START_DIFFERS`.
 
 A run's task occupies one position of its stream, whoever submitted the
 run: a schedule, a backfill, a manual run or a rerun (a rerun occupies the
@@ -830,8 +830,10 @@ backfill those ticks with `--schedule` or `--every` over a range. Either
 refusal is `BACKFILL_KEY_UNORDERED`.
 
 A run of an ordered task needs a position: an interval-ordered task runs
-from a schedule or a backfill over its ticks (`ORDER_POSITION_MISSING`
-otherwise). Ordered tasks and gates run only on the execution engine; a
+from a schedule or a backfill over its ticks, or from `rflow run --target T
+FLOW --schedule NAME --tick INSTANT` (`ORDER_POSITION_MISSING` otherwise).
+Operating a stream (seeding it, passing a unit, reading why a run waits) is
+in [Operate ordered streams](../runbooks/schedules.md#operate-ordered-streams). Ordered tasks and gates run only on the execution engine; a
 flow that another of its features keeps off the execution engine is refused with
 `ORDER_NOT_ADMITTED`. `rflow project show` and `rflow plan` print the
 declarations.

@@ -464,6 +464,7 @@ mod eligibility;
 mod grants;
 mod maintenance_run;
 mod partitions;
+mod streams;
 // `pub(super)` for `rflow recovery evaluators` (AU-11).
 pub(super) mod project;
 
@@ -542,6 +543,7 @@ pub fn owns(args: &[OsString]) -> bool {
                 | "backfills"
                 | "sensors"
                 | "partitions"
+                | "streams"
         )
     )
 }
@@ -559,6 +561,10 @@ struct Options {
     /// `deploy submit --param KEY=VALUE` (repeatable): the run's context
     /// `{"params": {KEY: VALUE}}`.
     params: BTreeMap<String, String>,
+    /// `deploy submit --schedule NAME --tick INSTANT` (`rflow run --target T
+    /// FLOW --schedule NAME --tick INSTANT`): the run context of that tick.
+    schedule: Option<String>,
+    tick: Option<i64>,
     /// `project apply --actor | --source-ref`: recorded with the revision.
     actor: Option<String>,
     source_ref: Option<String>,
@@ -753,6 +759,15 @@ fn parse(
             "--run" => options.run = Some(key(value)?),
             "--flow" => options.flow = Some(key(value)?),
             "--as-flow" => options.as_flow = Some(key(value)?),
+            "--schedule" => options.schedule = Some(key(value)?),
+            "--tick" => {
+                options.tick = Some(flow_core::tick::parse_rfc3339(&value).ok_or_else(|| {
+                    refused(
+                        "SCHEDULE_NOT_A_TICK",
+                        format!("--tick {value:?} is not a UTC instant YYYY-MM-DDTHH:MM:SSZ"),
+                    )
+                })?);
+            }
             "--param" => {
                 let (name, text) = value.split_once('=').ok_or(Error::Usage)?;
                 if !param_name(name)
@@ -1110,24 +1125,37 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 Some("submit") => {
                     let mut options = parse(
                         args,
-                        &with_flags(&["--run", "--flow", "--as-flow", "--param"]),
+                        &with_flags(&[
+                            "--run",
+                            "--flow",
+                            "--as-flow",
+                            "--param",
+                            "--schedule",
+                            "--tick",
+                        ]),
                         false,
                     )?;
                     let run = options.run.take();
                     let params = std::mem::take(&mut options.params);
+                    let tick = match (options.schedule.take(), options.tick.take()) {
+                        (Some(schedule), Some(at_s)) => Some(Tick { schedule, at_s }),
+                        (None, None) => None,
+                        _ => return Err(Error::Usage),
+                    };
                     match (options.flow.take(), options.as_flow.take()) {
                         (Some(flow), None) => {
                             let run = run.ok_or(Error::Usage)?;
-                            submit_flow(options.profile()?, &flow, &run, &params)
+                            submit_flow(options.profile()?, &flow, &run, &params, tick.as_ref())
                         }
                         (None, Some(flow)) => submit_as(
                             options.profile()?,
                             &flow,
                             run.as_deref(),
                             &params,
+                            tick.as_ref(),
                             std::io::stdin().lock(),
                         ),
-                        (None, None) => submit(
+                        (None, None) if tick.is_none() => submit(
                             options.profile()?,
                             run.as_deref(),
                             &params,
@@ -1246,6 +1274,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
         }
         Some("backfills") => backfills::command(args.collect()),
         Some("partitions") => partitions::command(args.collect()),
+        Some("streams") => streams::command(args.collect()),
         Some("schedules") => {
             let operation = args.next().and_then(|verb| verb.into_string().ok());
             match operation.as_deref() {
@@ -1831,6 +1860,35 @@ fn with_params(
     })
 }
 
+/// `--schedule NAME --tick INSTANT`: the run is the one that schedule
+/// would start at that tick.
+struct Tick {
+    schedule: String,
+    at_s: i64,
+}
+
+/// `request` with the run context of `tick` of schedule `tick.schedule`,
+/// which must run `flow`, and `params`; unchanged without a tick.
+fn at_tick<S: Store>(
+    engine: &mut Engine<S>,
+    request: flow_engine::RunRequest,
+    flow: &str,
+    params: &BTreeMap<String, String>,
+    tick: Option<&Tick>,
+) -> Result<flow_engine::RunRequest> {
+    let Some(tick) = tick else {
+        return Ok(request);
+    };
+    let context = engine
+        .schedule_tick_context(&tick.schedule, flow, tick.at_s, params)
+        .map_err(project_error)?;
+    Ok(flow_engine::RunRequest {
+        deadline_at_ms: request.deadline_at_ms,
+        max_running: request.max_running,
+        ..flow_engine::RunRequest::with_context(request.run, context)
+    })
+}
+
 /// `rflow deploy submit --flow NAME`: a run of the registered flow's current
 /// revision, with nothing read from this node.
 fn submit_flow(
@@ -1838,6 +1896,7 @@ fn submit_flow(
     flow: &str,
     run: &str,
     params: &BTreeMap<String, String>,
+    tick: Option<&Tick>,
 ) -> Result<u8> {
     let request = with_params(
         flow_engine::RunRequest {
@@ -1850,6 +1909,7 @@ fn submit_flow(
         params,
     )?;
     let reply = with_profile!(profile, |engine| {
+        let request = at_tick(engine, request.clone(), flow, params, tick)?;
         let submitted = match engine.submit_flow(flow, &request) {
             Err(error) => return skipped(error, flow).map(Err),
             Ok(submitted) => submitted,
@@ -1938,6 +1998,7 @@ fn submit_as(
     flow: &str,
     run: Option<&str>,
     params: &BTreeMap<String, String>,
+    tick: Option<&Tick>,
     stdin: impl Read,
 ) -> Result<u8> {
     let mut raw = Vec::new();
@@ -1949,7 +2010,8 @@ fn submit_as(
     let mut lowered = lower_submission(raw, postgres, run)?;
     lowered.request = with_params(lowered.request, params)?;
     let reply = with_profile!(profile, |engine| {
-        let submitted = match engine.submit_as(&lowered.plan, &lowered.request, flow) {
+        let request = at_tick(engine, lowered.request.clone(), flow, params, tick)?;
+        let submitted = match engine.submit_as(&lowered.plan, &request, flow) {
             Err(error) => return skipped(error, flow).map(Err),
             Ok(submitted) => submitted,
         };

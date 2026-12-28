@@ -1,7 +1,7 @@
 """`rflow deploy`, `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`,
 `rflow domains`, `rflow maintenance`, `rflow schedules`, `rflow triggers`,
-`rflow backfills`, `rflow sensors`, `rflow partitions` and `rflow run --target`:
-shared deployments.
+`rflow backfills`, `rflow sensors`, `rflow partitions`, `rflow streams` and
+`rflow run --target`: shared deployments.
 
 A backend profile names one deployment (a SQLite file, or one schema of a
 PostgreSQL database over a Unix socket or verified TLS). The native engine
@@ -43,6 +43,7 @@ _USAGE = """usage:
   rflow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN [--param KEY=VALUE]...
                      (--backend NAME | --profile FILE | --target T)
   rflow deploy submit --flow NAME --run-id RUN [--param KEY=VALUE]...
+                     [--schedule S --tick INSTANT]
                      (--backend NAME | --profile FILE | --target T)
   rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
   rflow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
@@ -54,7 +55,8 @@ _USAGE = """usage:
               [--role R]... [--max-wall DURATION] [--max-items N]
               [--profile-name P] [--no-maintenance] [--once]
   rflow run --target T [FLOW] [--run-id RUN] [--param KEY=VALUE]...
-           [--project DIR] [--apply] [worker options]
+           [--schedule S --tick INSTANT] [--project DIR] [--apply]
+           [worker options]
   rflow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]
   rflow workers drain INCARNATION (--backend NAME | --profile FILE)
@@ -122,6 +124,14 @@ _USAGE = """usage:
   rflow partitions add DOMAIN KEY... (--backend NAME | --profile FILE | --target T)
   rflow partitions retire DOMAIN KEY... --reason TEXT
                     (--backend NAME | --profile FILE | --target T)
+  rflow streams list [--waiting] [--after NAME] [--limit N]
+                    (--backend NAME | --profile FILE | --target T)
+  rflow streams show STREAM [--after POSITION] [--to POSITION] [--limit N]
+                    (--backend NAME | --profile FILE | --target T)
+  rflow streams start STREAM --at POSITION --actor NAME --reason TEXT
+                    (--backend NAME | --profile FILE | --target T)
+  rflow streams pass STREAM POSITION --actor NAME --reason TEXT
+                    (--backend NAME | --profile FILE | --target T)
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -140,7 +150,13 @@ commands:
                         the run as its context ({"params": {KEY: VALUE}},
                         at most 4096 bytes, else RUN_CONTEXT_TOO_LARGE) and
                         read in a task body with rflow.local.run_context();
-                        the same run id with other parameters is refused
+                        the same run id with other parameters is refused;
+                        with --schedule S --tick INSTANT, the run carries
+                        the context schedule S gives its run at that tick
+                        (refused: SCHEDULE_NOT_FOUND, SCHEDULE_FLOW_MISMATCH,
+                        SCHEDULE_NOT_A_TICK), so an ordered task occupies
+                        that tick's unit; no automation is recorded as its
+                        starter
   deploy inspect        show the state of run RUN and its tasks
   deploy cancel         cancel run RUN, or only its task TASK (exit 1: no such run)
   worker                register a worker and run tasks until it is drained
@@ -272,6 +288,24 @@ commands:
                         unchanged, so repeating the command writes nothing
   partitions retire     retire keys of a dynamic domain at a new revision;
                         runs pinned to an earlier revision still see them
+  streams list          list the deployment's ordered streams: start
+                        boundary, latest unit with facts, and how many
+                        unfinished tasks occupy the stream (live) and can be
+                        claimed now (ready); --waiting lists only streams
+                        with an unfinished occupant
+  streams show          a page of one stream's units in position order with
+                        facts and evidence, the unfinished tasks on each
+                        with the order verdict a claim would see and what
+                        to do about it, and every operator mark
+  streams start         set the stream's start boundary (its first unit
+                        that needs no predecessor), creating the stream;
+                        the start in effect replays, a superseded one is
+                        refused (ORDER_MARK_SUPERSEDED)
+  streams pass          mark one unit passed: it satisfies every
+                        successor's requirement and keeps its evidence; a
+                        unit nobody requested is created; write scopes,
+                        once admissions and holds still apply; once per
+                        unit (ORDER_UNIT_PASSED)
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)
@@ -321,7 +355,9 @@ current directory (or --project DIR). With FLOW, each invocation starts a new
 run of the flow under a generated run id, also while other runs of it are
 unfinished; with --run-id RUN, that run is submitted, or replayed with
 nothing written. --param KEY=VALUE (with FLOW) gives the new run parameters,
-as for deploy submit. Without FLOW, repeated on a deployment with nothing left
+as for deploy submit. --schedule S --tick INSTANT (with FLOW) runs the flow
+at one tick of schedule S, as the schedule would, for example to fill a gap
+an ordered stream waits on. Without FLOW, repeated on a deployment with nothing left
 to do, it writes nothing. Schedule it as one job, for example:
   */15 * * * *  cd /srv/project && rflow run --target prod orders --max-wall 14m
 
@@ -427,6 +463,12 @@ def _param_args(params):
     return [arg for param in params for arg in ("--param", param)]
 
 
+def _tick_args(schedule, tick):
+    """The native ``--schedule NAME --tick INSTANT`` arguments: the run is
+    the one schedule NAME would start at tick INSTANT, with its context."""
+    return [] if schedule is None else ["--schedule", schedule, "--tick", tick]
+
+
 class _Usage(Exception):
     """A command line the usage text answers."""
 
@@ -438,6 +480,8 @@ def _submit(argv):
     parser.add_argument("--flow")
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--param", action="append", default=[])
+    parser.add_argument("--schedule")
+    parser.add_argument("--tick")
     backend = parser.add_mutually_exclusive_group(required=True)
     backend.add_argument("--backend")
     backend.add_argument("--profile")
@@ -446,7 +490,10 @@ def _submit(argv):
     options = parser.parse_args(argv)
     if (options.flow is None) == (options.source is None) or (
         options.flow is not None and options.yaml is not None
-    ) or (options.project is not None and options.target is None):
+    ) or (options.project is not None and options.target is None) or (
+        (options.schedule is None) != (options.tick is None)
+        or (options.schedule is not None and options.flow is None)
+    ):
         print(_USAGE, file=sys.stderr, end="")
         return 2
     try:
@@ -454,7 +501,8 @@ def _submit(argv):
     except _Usage as exc:
         print(f"flow: {exc}", file=sys.stderr)
         return 2
-    args = ["deploy", "submit", "--run", options.run_id, *params]
+    args = ["deploy", "submit", "--run", options.run_id, *params,
+            *_tick_args(options.schedule, options.tick)]
     if options.target is not None:
         # The target's deployment, through a profile that lives as long as
         # the submission.
@@ -756,6 +804,8 @@ def _run_target(argv):
     parser.add_argument("--target", required=True)
     parser.add_argument("--run-id")
     parser.add_argument("--param", action="append", default=[])
+    parser.add_argument("--schedule")
+    parser.add_argument("--tick")
     parser.add_argument("--project")
     parser.add_argument("--apply", action="store_true")
     for flag in _WORKER_VALUES:
@@ -767,6 +817,10 @@ def _run_target(argv):
     options = parser.parse_args(argv)
     if (options.run_id is not None or options.param) and options.flow is None:
         parser.error("--run-id and --param require FLOW")
+    if (options.schedule is None) != (options.tick is None):
+        parser.error("--schedule and --tick go together")
+    if options.schedule is not None and options.flow is None:
+        parser.error("--schedule and --tick require FLOW")
     try:
         params = _param_args(options.param)
     except _Usage as exc:
@@ -831,7 +885,8 @@ def _run_target(argv):
                       file=sys.stderr)
             _check_applied(options.target, frame, backend, options.apply, run_args)
             if plan is not None:
-                args = ["deploy", "submit", *backend, "--as-flow", options.flow, *params]
+                args = ["deploy", "submit", *backend, "--as-flow", options.flow, *params,
+                        *_tick_args(options.schedule, options.tick)]
                 if options.run_id is not None:
                     args += ["--run", options.run_id]
                 code = _status(local._native((args, plan), capture=False).returncode)

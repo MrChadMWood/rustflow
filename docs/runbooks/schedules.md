@@ -242,3 +242,65 @@ rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
   any run, whoever started that one; `show` lists it under `waiting` with
   the order and its reason (`held: true` while the earlier position is
   held).
+
+## Operate ordered streams
+
+An ordered task (see [ordered tasks and
+gates](../formats/project-file.md#ordered-tasks-and-gates)) runs a position
+only after the position before it shows the evidence it requires. When a
+run waits on its stream, `rflow streams` says why and what to do:
+
+```text
+rflow streams list --waiting --target prod
+rflow streams show asset:sales:daily --after 2026-12-01T00:00:00Z --target prod
+```
+
+`list` prints each stream's `start`, its `latest` unit with facts, and how
+many unfinished tasks occupy it (`live`) and can be claimed now (`ready`).
+`show` prints a page of units in position order (`--after` is exclusive,
+`--to` inclusive, `--limit` up to 256): each unit's facts, the commit and
+run that own them, and the unfinished tasks on it with the order verdict a
+claim would see (`gate.reason`) and a `next` step. A position is a unit key
+(`20261201T000000Z`), the UTC instant of its tick, or a date (its midnight
+UTC). `rflow inspect --run-id RUN --attempts` shows an ordered task's
+`order` (its stream units) and `gate_decisions`, each retained decision
+with the evidence it was decided on.
+
+| `gate.reason` | The run waits because | Do |
+| --- | --- | --- |
+| `no_start_boundary` | the stream has no start | `rflow streams start STREAM --at POSITION` |
+| `missing` | nobody requested the position before | run it (`rflow run --target T FLOW --schedule NAME --tick INSTANT`, or a backfill), or pass it |
+| `unsatisfied` | the position before ended without the required facts | repair it (`rflow rerun --parent RUN`), or pass it |
+| `pending` | the position before has not finished | wait; with `held: true` it is held: resolve the hold (`rflow recovery list`) or pass it |
+
+Two operator marks change a stream. Each needs `--actor NAME` and `--reason
+TEXT`, is recorded with the stream (`streams show` prints every mark) and
+wakes the runs waiting on it:
+
+```text
+rflow streams start asset:sales:daily --at 2026-12-01 --actor alice \
+    --reason "first day with complete source data" --target prod
+rflow streams pass asset:sales:daily 2026-12-07T00:00:00Z --actor alice \
+    --reason "source outage; restated by hand" --target prod
+```
+
+- `start` sets the stream's first position, the one that needs no
+  predecessor, and creates the stream when nothing has. It is how a stream
+  without a start begins, and how you move a start an apply stored.
+  Repeating the start in effect replays; repeating one a later start
+  superseded is refused (`ORDER_MARK_SUPERSEDED`): give a new reason.
+- `pass` marks one unit `passed`: it satisfies every successor's
+  requirement, whatever its runs did, and keeps their evidence and
+  decisions. A unit nobody requested (a gap) is created. A unit is passed
+  once: the identical pass replays, another is refused
+  (`ORDER_UNIT_PASSED`). A later success of the unit keeps the mark beside
+  its facts. Passing a unit of a stream with no row is refused
+  (`ORDER_STREAM_UNKNOWN`).
+
+A mark only answers the order: a successor still waits for another run's
+write scope, a consumed once admission or a hold, as any task does. A
+recovery evaluator cannot mark (`RESOLUTION_ACTOR_RESERVED`). Reading
+streams needs the deployment's read role; a mark writes, so it needs a
+login that may write (the runtime role, or the schema owner).
+`rflow.local.streams`, `stream`, `set_stream_start`, `pass_unit` and
+`decisions` do the same from Python.

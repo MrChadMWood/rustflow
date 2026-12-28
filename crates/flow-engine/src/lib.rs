@@ -31,6 +31,7 @@ mod restore;
 pub mod retention;
 pub mod retry;
 pub mod runs;
+pub mod streams;
 pub mod structure;
 pub mod trigger;
 pub mod values;

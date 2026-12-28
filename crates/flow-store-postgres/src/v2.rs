@@ -2598,6 +2598,22 @@ impl Tx for PostgresTx<'_> {
         self.retention(|session| flow_store_api::orders::units(session, stream, after, limit))
     }
 
+    fn load_order_latest(
+        &mut self,
+        stream: &str,
+    ) -> StoreResult<Option<flow_store_api::orders::OrderUnitRow>> {
+        self.retention(|session| flow_store_api::orders::latest(session, stream))
+    }
+
+    fn load_order_occupants(
+        &mut self,
+        stream: &str,
+        after: Option<(&str, &str, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::orders::OrderOccupant>> {
+        self.retention(|session| flow_store_api::orders::occupants(session, stream, after, limit))
+    }
+
     fn lock_order_unit(
         &mut self,
         stream: &str,

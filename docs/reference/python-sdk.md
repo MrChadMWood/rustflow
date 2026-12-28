@@ -1489,8 +1489,13 @@ the stable `code`, which is also the exception message.
 | [`REPEAT_RISK`](#repeat_risk) | The exact acknowledgement `Recovery.authorise_repeat(..., risk=...)` must carry: running the held task again may overlap its lost attempt and repeat its effects. |
 | [`Recovery`](#recovery) | What a recovery evaluator decided about one hold: one resolution action, or none. Build it with `Recovery.established_non_start`, `release_exclusion`, `authorise_repeat`, `abandon` or `no_action`. `reason` is one line, the resolution's explanation. `evidence` is text recorded by its digest (the evaluator's own record of what it checked) and is required by `established_non_start` and `release_exclusion`. `authorise_repeat` needs `risk` to be exactly `REPEAT_RISK`. `reconcile_completion` is not offered: the held attempt's result is something only an operator can supply. |
 | [`RunRequest`](#runrequest) | One run a sensor asks for: a run of flow `flow` keyed `key`. |
+| [`decisions`](#decisions) | Guard 9's record of run `run_id` on target `target`: for each ordered or gated task (only `task` when given), `order`, the stream units it occupies with their facts, and `gate_decisions`, the retained decisions (`admitted`, `failed` or `skipped`, each with the gate tree it was decided on), as `rflow inspect --run-id RUN --attempts` reads them. A task that still waits has no decision yet; `stream` shows why it waits. |
+| [`pass_unit`](#pass_unit) | Mark unit `position` of stream `name` passed: it satisfies every successor's requirement, whatever its runs did, and keeps its evidence. A unit nobody requested is created. Write scopes, once admissions and holds still apply to the successors. Once per unit: the identical pass replays, any other is refused (`ORDER_UNIT_PASSED`). |
 | [`recovery`](#recovery) | Declare a recovery evaluator: a function that reads one held task and returns a `Recovery` (an action, or `Recovery.no_action`). |
 | [`sensor`](#sensor) | Declare a sensor: a function that looks for new work and returns an `Evaluation` of `RunRequest` objects and a new cursor. |
+| [`set_stream_start`](#set_stream_start) | Set stream `name`'s start boundary to position `at` (a unit key, or a date or UTC instant for an interval stream): the first unit that needs no predecessor. It creates the stream when nothing has yet. Repeating the start in effect replays it; repeating a superseded one is refused (`ORDER_MARK_SUPERSEDED`). Return the recorded `mark`, `replayed` and the `stream` row. Needs a login that may write. |
+| [`stream`](#stream) | One ordered stream of target `target`'s deployment. |
+| [`streams`](#streams) | The ordered streams of target `target`'s deployment, by name. |
 
 ### Evaluation
 
@@ -1608,6 +1613,32 @@ run, and the same key with other `params` is refused as a conflict.
 A key is 1 to 64 letters, digits, `_`, `.`, `:` or `-`; keys
 `eval-N` are the sensor's own.
 
+### decisions
+
+```python
+def decisions(run_id, target, *, task=None, project=None)
+```
+
+Guard 9's record of run `run_id` on target `target`: for each
+ordered or gated task (only `task` when given), `order`, the stream
+units it occupies with their facts, and `gate_decisions`, the retained
+decisions (`admitted`, `failed` or `skipped`, each with the gate
+tree it was decided on), as `rflow inspect --run-id RUN --attempts`
+reads them. A task that still waits has no decision yet; `stream`
+shows why it waits.
+
+### pass_unit
+
+```python
+def pass_unit(name, position, *, actor, reason, target, project=None)
+```
+
+Mark unit `position` of stream `name` passed: it satisfies every
+successor's requirement, whatever its runs did, and keeps its evidence.
+A unit nobody requested is created. Write scopes, once admissions and
+holds still apply to the successors. Once per unit: the identical pass
+replays, any other is refused (`ORDER_UNIT_PASSED`).
+
 ### recovery
 
 ```python
@@ -1648,6 +1679,47 @@ A lost attempt is evaluated again: a sensor body only reads and
 returns, the engine records what it returned. Returning `None` is an
 empty evaluation that keeps the cursor. Calling the function still
 runs the plain body.
+
+### set_stream_start
+
+```python
+def set_stream_start(name, at, *, actor, reason, target, project=None)
+```
+
+Set stream `name`'s start boundary to position `at` (a unit key, or
+a date or UTC instant for an interval stream): the first unit that needs no
+predecessor. It creates the stream when nothing has yet. Repeating the
+start in effect replays it; repeating a superseded one is refused
+(`ORDER_MARK_SUPERSEDED`). Return the recorded `mark`, `replayed`
+and the `stream` row. Needs a login that may write.
+
+### stream
+
+```python
+def stream(name, target, *, project=None, after=None, to=None, limit=None)
+```
+
+One ordered stream of target `target`'s deployment.
+
+Return its `stream` row, a page of `units` in position order (after
+`after`, through `to`; `limit` up to 256, default 20) with their
+facts, evidence and live `occupants` (each with the order `gate` a
+claim would evaluate and, when it waits, the `next` step), every
+operator `marks` entry, and `next_after` for the next page.
+
+### streams
+
+```python
+def streams(target, *, project=None, waiting=False, after=None, limit=None)
+```
+
+The ordered streams of target `target`'s deployment, by name.
+
+Return `{"version": 1, "deployment": ..., "streams": [...], "next_after": NAME}`. Each stream has its `start` boundary (`None` until an
+operator or the project sets one), its `latest` unit with facts, and
+how many tasks occupy its units and are not finished (`live`) or can
+be claimed now (`ready`). `waiting=True` lists only streams with a
+live occupant; pass `after=next_after` for the next page.
 
 ## Other public definitions
 

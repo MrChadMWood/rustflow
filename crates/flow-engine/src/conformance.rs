@@ -46,6 +46,7 @@ mod runs;
 mod schedule_operations;
 mod schedules;
 mod sensors;
+mod streams;
 mod values;
 
 use crate::*;
@@ -232,6 +233,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(order::cases::<B>());
     cases.extend(order_automation::cases::<B>());
     cases.extend(grouped::cases::<B>());
+    cases.extend(streams::cases::<B>());
     cases
 }
 

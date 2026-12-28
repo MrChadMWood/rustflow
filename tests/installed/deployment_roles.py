@@ -19,8 +19,9 @@ installed ``rflow``:
 3. a login that is no member yet, and a read member, get the named refusal
    ``DEPLOY_PERMISSION`` for ``project apply``, ``deploy submit`` and a
    worker's registration (before any claim), and nothing is written; the read
-   member plans the project, inspects a run, lists runs and exports the
-   catalog;
+   member plans the project, inspects a run, lists runs and ordered streams
+   and exports the catalog, and its ``streams start`` is refused with
+   ``DEPLOY_PERMISSION`` while the runtime member's is recorded;
 4. ``project apply`` and ``rflow run --target T FLOW`` as the runtime member:
    the flow completes and the worker does the due maintenance, the applied
    retention pass and catalog export included; the orphan sweep runs as the
@@ -167,7 +168,7 @@ class Case:
     def counts(self, db="roles"):
         query = "SELECT " + ", ".join(
             f"(SELECT count(*) FROM {SCHEMA}.{table})"
-            for table in ("run", "attempt", "worker", "project_revision", "plan"))
+            for table in ("run", "attempt", "worker", "project_revision", "plan", "order_mark"))
         return self.journey.sql(db, query).strip()
 
     def privileges(self, db="roles"):
@@ -300,6 +301,19 @@ def runtime(case):
     listed = case.json("runs list as the read member", "runs", "list", "--postgres", env=env)
     require(sorted(run["run"] for run in listed["runs"]) == ["nightly", "queued"],
             f"runs: {listed}")
+    # Ordered streams: the read member lists them; a mark writes, so it is
+    # refused with nothing written; the runtime member marks.
+    streams = case.json("streams list as the read member", "streams", "list",
+                        "--target", "dash")
+    require(streams["streams"] == [], f"streams: {streams}")
+    before = case.counts()
+    mark = ("--at", "2026-12-01", "--actor", "ops", "--reason", "first day")
+    case.flow("streams start as the read member", "streams", "start", "loads", *mark,
+              "--target", "dash", code=2, error="DEPLOY_PERMISSION")
+    require(case.counts() == before, "a refused mark wrote rows")
+    started = case.json("streams start as the runtime member", "streams", "start", "loads",
+                        *mark, "--target", "shared")
+    require(started["stream"]["start"] == "20261201T000000Z", f"start: {started}")
     (case.root / "read-site").mkdir(mode=0o700)
     exported = case.json("catalog export as the read member", "catalog", "export-engine",
                          case.root / "read-site", "--postgres", env=env)

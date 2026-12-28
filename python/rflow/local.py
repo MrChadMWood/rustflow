@@ -53,6 +53,7 @@ __all__ = [
     "asset",
     "cancel",
     "cancel_run",
+    "decisions",
     "defer",
     "environment",
     "explain_run",
@@ -62,6 +63,7 @@ __all__ = [
     "limits",
     "list_tasks",
     "materialize",
+    "pass_unit",
     "plan",
     "preview_materialization",
     "provision_postgres",
@@ -73,6 +75,9 @@ __all__ = [
     "run_context",
     "runs",
     "sensor",
+    "set_stream_start",
+    "stream",
+    "streams",
     "submit",
     "recovery_validate",
     "rerun",
@@ -4271,6 +4276,179 @@ def runs(db=None, *, postgres=False, after=None, limit=None, flow=None, state=No
     except (ValueError, RecursionError):
         raise LocalCommandError("local engine returned an invalid run list") from None
     return report
+
+
+def _stream_name(name):
+    """A plausible stream name; the engine checks the rest."""
+    if type(name) is not str or not _valid_audit_text(name, 128) or name.startswith("-"):
+        raise ValueError("stream must be a stream name as rflow streams list prints it")
+    return name
+
+
+def _stream_position(position, what):
+    if type(position) is not str or not _valid_audit_text(position, 128) or position.startswith("-"):
+        raise ValueError(
+            f"{what} must be a stream position (a unit key, or a date YYYY-MM-DD or "
+            "UTC instant YYYY-MM-DDTHH:MM:SSZ for an interval stream)"
+        )
+    return position
+
+
+def _streams_command(args, target, project, what):
+    """``rflow streams ...`` on target ``target``: its decoded version-1 reply,
+    or LocalCommandError carrying the native refusal (``CODE: message``)."""
+    if target is None:
+        raise ValueError("target must name a target of the project")
+    with _deployment_args(None, False, target, project) as backend:
+        result = _engine_read([*args, *backend])
+    if result.returncode != 0:
+        line = (result.stderr or b"").decode("utf-8", errors="replace").strip()
+        match = re.fullmatch(r"flow-local: ([A-Z][A-Z0-9_]{0,63}: .{1,2048})", line)
+        if match:
+            raise LocalCommandError(match.group(1))
+        raise LocalCommandError(f"rflow {' '.join(args[:2])} exited with status "
+                                f"{result.returncode}; no usable {what}")
+    try:
+        report = _decode(result.stdout)
+        if not _version_one(report) or type(report.get("deployment")) is not dict:
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError(f"local engine returned an invalid {what}") from None
+    return report
+
+
+def streams(target, *, project=None, waiting=False, after=None, limit=None):
+    """The ordered streams of target ``target``'s deployment, by name.
+
+    Return ``{"version": 1, "deployment": ..., "streams": [...], "next_after":
+    NAME}``. Each stream has its ``start`` boundary (``None`` until an
+    operator or the project sets one), its ``latest`` unit with facts, and
+    how many tasks occupy its units and are not finished (``live``) or can
+    be claimed now (``ready``). ``waiting=True`` lists only streams with a
+    live occupant; pass ``after=next_after`` for the next page.
+    """
+    args = ["streams", "list"]
+    if type(waiting) is not bool:
+        raise ValueError("waiting must be True or False")
+    if waiting:
+        args.append("--waiting")
+    if after is not None:
+        args.extend(("--after", _stream_name(after)))
+    if limit is not None:
+        if type(limit) is not int or not 1 <= limit <= 256:
+            raise ValueError("limit must be an integer from 1 to 256")
+        args.extend(("--limit", str(limit)))
+    report = _streams_command(args, target, project, "stream list")
+    if type(report.get("streams")) is not list:
+        raise LocalCommandError("local engine returned an invalid stream list")
+    return report
+
+
+def stream(name, target, *, project=None, after=None, to=None, limit=None):
+    """One ordered stream of target ``target``'s deployment.
+
+    Return its ``stream`` row, a page of ``units`` in position order (after
+    ``after``, through ``to``; ``limit`` up to 256, default 20) with their
+    facts, evidence and live ``occupants`` (each with the order ``gate`` a
+    claim would evaluate and, when it waits, the ``next`` step), every
+    operator ``marks`` entry, and ``next_after`` for the next page.
+    """
+    args = ["streams", "show", _stream_name(name)]
+    if after is not None:
+        args.extend(("--after", _stream_position(after, "after")))
+    if to is not None:
+        args.extend(("--to", _stream_position(to, "to")))
+    if limit is not None:
+        if type(limit) is not int or not 1 <= limit <= 256:
+            raise ValueError("limit must be an integer from 1 to 256")
+        args.extend(("--limit", str(limit)))
+    report = _streams_command(args, target, project, "stream")
+    if type(report.get("units")) is not list or type(report.get("marks")) is not list:
+        raise LocalCommandError("local engine returned an invalid stream")
+    return report
+
+
+def _mark(args, actor, reason, target, project):
+    if not _valid_audit_text(actor, 256) or any(c.isspace() for c in actor):
+        raise ValueError("actor must be a name without spaces or control characters")
+    if not _valid_audit_text(reason, 2048) or not reason.strip():
+        raise ValueError("reason must be one line of text")
+    report = _streams_command(
+        [*args, "--actor", actor, "--reason", reason], target, project, "mark"
+    )
+    if type(report.get("mark")) is not dict or type(report.get("replayed")) is not bool:
+        raise LocalCommandError("local engine returned an invalid mark")
+    return report
+
+
+def _valid_audit_text(value, limit):
+    return (
+        type(value) is str and 0 < len(value.encode()) <= limit
+        and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+    )
+
+
+def set_stream_start(name, at, *, actor, reason, target, project=None):
+    """Set stream ``name``'s start boundary to position ``at`` (a unit key, or
+    a date or UTC instant for an interval stream): the first unit that needs no
+    predecessor. It creates the stream when nothing has yet. Repeating the
+    start in effect replays it; repeating a superseded one is refused
+    (``ORDER_MARK_SUPERSEDED``). Return the recorded ``mark``, ``replayed``
+    and the ``stream`` row. Needs a login that may write.
+    """
+    return _mark(
+        ["streams", "start", _stream_name(name), "--at", _stream_position(at, "at")],
+        actor, reason, target, project,
+    )
+
+
+def pass_unit(name, position, *, actor, reason, target, project=None):
+    """Mark unit ``position`` of stream ``name`` passed: it satisfies every
+    successor's requirement, whatever its runs did, and keeps its evidence.
+    A unit nobody requested is created. Write scopes, once admissions and
+    holds still apply to the successors. Once per unit: the identical pass
+    replays, any other is refused (``ORDER_UNIT_PASSED``).
+    """
+    return _mark(
+        ["streams", "pass", _stream_name(name), _stream_position(position, "position")],
+        actor, reason, target, project,
+    )
+
+
+def decisions(run_id, target, *, task=None, project=None):
+    """Guard 9's record of run ``run_id`` on target ``target``: for each
+    ordered or gated task (only ``task`` when given), ``order``, the stream
+    units it occupies with their facts, and ``gate_decisions``, the retained
+    decisions (``admitted``, ``failed`` or ``skipped``, each with the gate
+    tree it was decided on), as ``rflow inspect --run-id RUN --attempts``
+    reads them. A task that still waits has no decision yet; ``stream``
+    shows why it waits.
+    """
+    if not _native_key(run_id):
+        raise ValueError("run_id must be a run key")
+    if task is not None and not _identifier(task):
+        raise ValueError("task must be an ASCII identifier up to 64 characters")
+    if target is None:
+        raise ValueError("target must name a target of the project")
+    with _deployment_args(None, False, target, project) as backend:
+        result = _engine_read(["__engine_read", "inspect", "--run", run_id, *backend])
+    if result.returncode != 0:
+        raise _engine_failure(result, "run read")
+    try:
+        report = _decode(result.stdout)
+        if report.get("schema") != "rustflow.engine-inspect/1":
+            raise ValueError
+        found = {
+            row["task"]: {"order": row["order"], "gate_decisions": row["gate_decisions"]}
+            for row in report["invocations"]
+            if (row["order"] or row["gate_decisions"]) and task in (None, row["task"])
+        }
+        if not all(type(v["order"]) is list and type(v["gate_decisions"]) is list
+                   for v in found.values()):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise LocalCommandError("local engine returned an invalid run read") from None
+    return found
 
 
 def inspect_run(run_id, db=None, *, postgres=False, target=None, project=None):
