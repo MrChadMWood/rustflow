@@ -242,10 +242,17 @@ class NamedPlanConstruction(unittest.TestCase):
                 native, shim = site / "rflow/_bin/flow-local", venv / "bin/rflow"
                 native.parent.mkdir(parents=True)
                 shutil.copy2(source_native, native)
-                for module in ("local", "_local_cli", "_local_worker", "_local_repair",
-                               "_local_object"):
-                    shutil.copyfile(ROOT / f"python/rflow/{module}.py",
-                                    native.parent.parent / f"{module}.py")
+                # Every package module and subpackage the wheel ships, with the
+                # package initialiser left bare (it imports the authoring API).
+                package = native.parent.parent
+                for module in sorted((ROOT / "python/rflow").iterdir()):
+                    if module.name in ("__init__.py", "__pycache__"):
+                        continue
+                    if module.is_dir():
+                        shutil.copytree(module, package / module.name,
+                                        ignore=shutil.ignore_patterns("__pycache__"))
+                    else:
+                        shutil.copyfile(module, package / module.name)
                 (native.parent.parent / "__init__.py").touch()
                 shim.write_text(
                     f"#!{staged_python} -IB\n"

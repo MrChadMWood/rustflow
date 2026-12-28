@@ -1035,6 +1035,24 @@ class QualificationTests(unittest.TestCase):
                     self.assertTrue(all(not root.exists() for root in roots.values()))
                     self.assertEqual(self.gate.env["TMPDIR"], str(self.root))
 
+    def test_selection_without_installed_lanes_builds_no_wheel(self):
+        self.gate.only = {"source/clean-cut"}
+        with (
+            patch.object(qualify, "NATIVE", ()),
+            patch.object(qualify, "SOURCE", ()),
+            patch.object(qualify, "clean_cut"),
+            patch.object(qualify, "workspace_summary"),
+            patch.object(self.gate, "build_wheels") as build,
+            patch.object(self.gate, "retain_wheel") as retain,
+            patch.object(self.gate, "workspace_regression", return_value=[(1, 0, 0)]),
+            patch.object(qualify.Gate, "wheel_lane") as lane,
+        ):
+            self.gate.run(())
+        build.assert_not_called()
+        retain.assert_not_called()
+        lane.assert_not_called()
+        self.assertFalse(self.gate.outcomes)
+
     def test_failed_wheel_build_blocks_every_lane_step_but_not_the_native_track(self):
         interpreters = (("3.11", "/mock/python311"), ("3.14", "/mock/python314"))
 
