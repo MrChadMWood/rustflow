@@ -23,18 +23,9 @@ use std::time::Instant;
 mod apply;
 #[path = "backfill_campaign_history.rs"]
 pub(super) mod history;
-#[path = "backfill_campaign_predecessor.rs"]
-mod predecessor;
-#[path = "backfill_campaign_repair.rs"]
-mod repair;
 pub use apply::CampaignApply;
 pub(super) use apply::apply_allowed;
 pub use history::SettledCampaignEvidence;
-pub use predecessor::{
-    CampaignDayDisposition, CampaignDayGate, DayOutcome, PredecessorBasis, UnsatisfiedPredecessor,
-};
-pub(super) use repair::REPAIR_RUN_PREFIX;
-pub use repair::{CampaignRepairProgress, CampaignStageRepair};
 pub(super) const APPLY_RUN_PREFIX: &str = "daily-backfill-apply-v1:";
 const INVALID_PINNED_ROWS: &[u8] = b"rustflow/daily-campaign-invalid-pinned-rows/v1";
 
@@ -59,15 +50,8 @@ pub struct CampaignMemberProgress {
     pub stage_succeeded: Option<bool>,
     pub apply_state: Option<String>,
     pub apply_commit: Option<String>,
-    /// An explicit owner repair of this member's failed stage. The failed
-    /// `stage_commit` above is retained unchanged.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repair: Option<CampaignRepairProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settled_evidence: Option<SettledCampaignEvidence>,
-    /// The day settled without an apply under the declared predecessor policy.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub disposition: Option<CampaignDayDisposition>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
@@ -259,9 +243,7 @@ impl SqliteTaskStore {
                     stage_succeeded: None,
                     apply_state: None,
                     apply_commit: None,
-                    repair: None,
                     settled_evidence: None,
-                    disposition: None,
                 };
                 if let Some(row) = next
                     && row.get::<_, i64>(0)? == index
@@ -273,26 +255,7 @@ impl SqliteTaskStore {
                     member.apply_commit = row.get(5)?;
                     next = retained.next()?;
                 }
-                if member.stage_succeeded == Some(false)
-                    && let Some(binding) = repair::member_repair(&tx, key, index)?
-                {
-                    repair::verified_repair(&tx, &campaign, &binding)?;
-                    member.repair = Some(CampaignRepairProgress {
-                        state: read_invocation(&tx, &binding.id)?
-                            .ok_or(CommandError::Format)?
-                            .state,
-                        authorization: binding.authorization,
-                        stage_commit: binding.stage_commit,
-                    });
-                }
-                member.disposition = predecessor::verified_disposition(
-                    &tx,
-                    &self.deployment.namespace,
-                    &current,
-                    index,
-                )?;
                 if member.settled
-                    && member.disposition.is_none()
                     && let Some(registration) = inactive_registration
                 {
                     member.settled_evidence = Some(
@@ -391,15 +354,12 @@ impl SqliteTaskStore {
     pub fn abandon_daily_campaign_fetch(&mut self, fence: &Fence) -> Result<()> {
         require(matches!(self.schema, NativeSchema::Configured) && valid_fence(fence))?;
         self.write(|tx, deployment| {
-            let (id, key, index, repair) =
-                fetch_binding(tx, &fence.invocation.run)?.ok_or(Rejection::Stale)?;
+            let (id, key, index) =
+                stage_binding(tx, &fence.invocation.run)?.ok_or(Rejection::Stale)?;
             let campaign = registration(tx, &key)?
                 .ok_or(CommandError::Format)?
                 .campaign;
-            let expected = match &repair {
-                Some(binding) => repair::verified_repair(tx, &campaign, binding)?,
-                None => stage_invocation(&campaign, index, id.run.clone()),
-            };
+            let expected = stage_invocation(&campaign, index, id.run.clone());
             require(
                 id == fence.invocation
                     && expected.loss_policy == LossPolicy::RetrySafe
@@ -440,15 +400,12 @@ impl SqliteTaskStore {
         deadline: Instant,
     ) -> Result<Receipt> {
         require(matches!(self.schema, NativeSchema::Configured) && valid_fence(fence))?;
-        let (id, key, index, repair) =
-            fetch_binding(&self.conn, &fence.invocation.run)?.ok_or(Rejection::Stale)?;
+        let (id, key, index) =
+            stage_binding(&self.conn, &fence.invocation.run)?.ok_or(Rejection::Stale)?;
         require(id == fence.invocation)?;
         let campaign = registration(&self.conn, &key)?
             .ok_or(CommandError::Format)?
             .campaign;
-        if let Some(binding) = &repair {
-            require(binding.authorization.admits(stage))?;
-        }
         let proposal = stage_bundle(&self.deployment.namespace, &campaign, index, stage)?;
         let completion = Completion {
             fence: fence.clone(),
@@ -555,36 +512,20 @@ fn registration(conn: &Connection, key: &str) -> Result<Option<Registration>> {
 fn active_fetches(conn: &Connection, key: &str) -> Result<i64> {
     // Uses the partial index, independent of acknowledged or settled history.
     Ok(conn.query_row(
-        "SELECT (SELECT count(*) FROM daily_campaign_stage WHERE trigger_key = ?1 AND stage_commit IS NULL)
-              + (SELECT count(*) FROM daily_campaign_stage_repair WHERE trigger_key = ?1 AND stage_commit IS NULL)",
+        "SELECT count(*) FROM daily_campaign_stage WHERE trigger_key = ?1 AND stage_commit IS NULL",
         [key],
         |row| row.get(0),
     )?)
 }
 
-fn stage_binding(conn: &Connection, run: &str) -> Result<Option<(InvocationId, String, i64)>> {
+pub(super) fn stage_binding(
+    conn: &Connection,
+    run: &str,
+) -> Result<Option<(InvocationId, String, i64)>> {
     Ok(conn.query_row(
         "SELECT run,revision,task,trigger_key,member_index FROM daily_campaign_stage WHERE run = ?1",
         [run], |row| Ok((read_id(row)?, row.get(3)?, row.get(4)?)),
     ).optional()?)
-}
-
-/// Invocation, campaign key, member index and any owner repair record.
-type FetchBinding = (InvocationId, String, i64, Option<repair::RepairBinding>);
-
-/// The original stage fetch or an owner repair fetch for one member.
-fn fetch_binding(conn: &Connection, run: &str) -> Result<Option<FetchBinding>> {
-    if run.starts_with(REPAIR_RUN_PREFIX) {
-        return Ok(repair::repair_binding(conn, run)?.map(|binding| {
-            (
-                binding.id.clone(),
-                binding.key.clone(),
-                binding.index,
-                Some(binding),
-            )
-        }));
-    }
-    Ok(stage_binding(conn, run)?.map(|(id, key, index)| (id, key, index, None)))
 }
 
 pub(super) fn stage_claim_allowed(
@@ -595,11 +536,10 @@ pub(super) fn stage_claim_allowed(
     if !id
         .run
         .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
-        && !id.run.starts_with(REPAIR_RUN_PREFIX)
     {
         return Ok(!campaign_route);
     }
-    let Some((stored, key, _, _)) = fetch_binding(conn, &id.run)? else {
+    let Some((stored, key, _)) = stage_binding(conn, &id.run)? else {
         return Ok(!campaign_route);
     };
     Ok(campaign_route
@@ -714,28 +654,16 @@ pub(super) fn validate_stage_completion(
     verified_artifact: bool,
 ) -> Result<bool> {
     let run = &completion.fence.invocation.run;
-    if !run.starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
-        && !run.starts_with(REPAIR_RUN_PREFIX)
-    {
+    if !run.starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX) {
         return Ok(false);
     }
-    let Some((id, key, index, repair)) = fetch_binding(tx, run)? else {
+    let Some((id, key, index)) = stage_binding(tx, run)? else {
         return Ok(false);
     };
     require(id == completion.fence.invocation)?;
     let campaign = registration(tx, &key)?
         .ok_or(CommandError::Format)?
         .campaign;
-    if let Some(binding) = &repair {
-        // A repair is accepted only as the exact authorized replacement.
-        repair::verified_repair(tx, &campaign, binding)?;
-        let bundle = bundle.ok_or(Rejection::Conflict)?;
-        require(
-            completion.status == OutcomeStatus::Succeeded
-                && completion.commit == stage_commit(&completion.fence)
-                && binding.authorization.admits(&read_stage_value(bundle)?),
-        )?;
-    }
     if completion.status == OutcomeStatus::Failed {
         require(
             bundle.is_none()
@@ -760,21 +688,9 @@ pub(super) fn validate_stage_completion(
 }
 
 pub(super) fn record_stage_completion(tx: &Connection, completion: &Completion) -> Result<()> {
-    let table = if completion
-        .fence
-        .invocation
-        .run
-        .starts_with(REPAIR_RUN_PREFIX)
-    {
-        "daily_campaign_stage_repair"
-    } else {
-        "daily_campaign_stage"
-    };
     require(
         tx.execute(
-            &format!(
-                "UPDATE {table} SET stage_commit = ?1 WHERE run = ?2 AND stage_commit IS NULL"
-            ),
+            "UPDATE daily_campaign_stage SET stage_commit = ?1 WHERE run = ?2 AND stage_commit IS NULL",
             params![completion.commit, completion.fence.invocation.run],
         )? == 1,
     )

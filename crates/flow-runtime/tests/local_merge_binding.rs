@@ -281,15 +281,6 @@ fn installed_ordered_sensor_and_daily_root_races() {
 }
 
 #[test]
-#[ignore = "run with the split-role launcher --ordered-daily-policy"]
-fn installed_ordered_wake_checks_daily_predecessor_policy() {
-    require_split_roles();
-    let capture = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE").unwrap());
-    assert!(capture.is_absolute() && fs::symlink_metadata(&capture).unwrap().is_file());
-    sparse_sequence::check_daily_policy(&capture);
-}
-
-#[test]
 #[ignore = "run with the split-role launcher --cross-run-hold"]
 fn installed_scheduled_cross_run_confirmation_and_hold() {
     require_split_roles();

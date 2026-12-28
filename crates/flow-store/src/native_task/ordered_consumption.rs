@@ -15,14 +15,10 @@ use flow_model::{
 };
 use serde::{Deserialize, Serialize};
 
-mod daily;
-pub use daily::{DailyDecision, DailyDisposition, DailyPredecessorPolicy, DailySchedulePoint};
 mod sensor;
 #[cfg(target_os = "linux")]
 pub(super) use sensor::validate_passive_history;
-pub use sensor::{
-    OrderedCaptureWake, OrderedSensorDecision, OrderedSensorRequest, ordered_sensor_run_id,
-};
+pub use sensor::{OrderedCaptureWake, OrderedSensorRequest, ordered_sensor_run_id};
 pub(super) use sensor::{SENSOR_TRIGGER_PREFIX, is_sensor_trigger};
 #[cfg(target_os = "linux")]
 pub(super) use sensor::{verify_catalog_pass_admission, verify_catalog_sensor_admission};

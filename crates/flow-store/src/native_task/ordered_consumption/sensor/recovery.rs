@@ -168,7 +168,6 @@ pub(in crate::native_task) fn validate_passive_history(
                 trigger: &trigger,
                 expected_revision,
                 source_cut: cursor.cut,
-                daily: None,
                 required_pass: required.as_ref().map(|(_, pass)| pass),
             },
             &exact,
@@ -176,10 +175,7 @@ pub(in crate::native_task) fn validate_passive_history(
         )?;
         require(
             evaluation.record == retained
-                && matches!(
-                    evaluation.resolve(conn, namespace, &prepared)?,
-                    Some(OrderedSensorDecision::Admit(_, None))
-                ),
+                && evaluation.resolve(conn, namespace, &prepared)?.is_some(),
         )?;
         if row.get::<_, bool>(6)? {
             require(scope_count == 2 && checks.is_empty() && held.is_none())?;

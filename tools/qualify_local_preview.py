@@ -1988,8 +1988,7 @@ class Gate:
                       run(*ordered, "--two-ordered-held-passive-static", flow, restored),
                       catalog / "independent_delivery_browser_test.py", "--inactive-copy",
                       restored / "catalog")
-            for mode in ("--ordered-daily-policy", "--ordered-sensor-race"):
-                chain((mode.removeprefix("--"), run(*ordered, mode, engine, python)))
+            chain(("ordered-sensor-race", run(*ordered, "--ordered-sensor-race", engine, python)))
             chain(("ordered-hold-audit",
                    run(*mapped, "tools.tests.ordered_hold_audit", "--restore",
                        fixture, sidecar, engine, recovery_cli)))

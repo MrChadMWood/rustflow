@@ -5,8 +5,8 @@ use crate::{
 };
 use flow_core::partition::backfill_campaign::{
     AdmissionPolicy, ApplyOrdering, DailyCampaign, DailyCampaignSpec, LOCAL_APPLY_DEFINITION,
-    LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, PredecessorPolicy, RegisteredDaySelection,
-    Reprocessing, StageProducer,
+    LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, RegisteredDaySelection, Reprocessing,
+    StageProducer,
 };
 use flow_model::{
     Error,
@@ -24,9 +24,7 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
         CommandError, SqliteTaskStore,
-        backfill_campaign::{
-            CampaignApplyTarget, CampaignDayGate, CampaignStageRepair, DayOutcome, StagedDay,
-        },
+        backfill_campaign::{CampaignApplyTarget, StagedDay},
     },
 };
 use serde::Deserialize;
@@ -66,8 +64,6 @@ struct Selection {
     admission: AdmissionPolicy,
     #[serde(default)]
     registered_source: Option<RegisteredSource>,
-    #[serde(default)]
-    predecessor: Option<PredecessorPolicy>,
 }
 
 #[derive(Deserialize)]
@@ -159,7 +155,6 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         ordering: campaign.ordering,
         admission: campaign.admission,
         registered_selection: None,
-        predecessor: campaign.predecessor,
     };
     let db = workspace.join("native.sqlite");
     validate_private_database(&db, uid)?;
@@ -261,15 +256,6 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
                 json!({"status":"held","invocation":plan.invocation.id,"attempt":held.hold.summary.attempt}),
             )
         }
-        (Some("repair"), [index, authorization, replacement]) => repair(
-            &mut store,
-            &campaign,
-            &workspace,
-            member_index(index)?,
-            Path::new(authorization),
-            Path::new(replacement),
-            uid,
-        ),
         (Some("apply" | "recover"), [index]) => apply(
             &mut store,
             &campaign,
@@ -337,20 +323,6 @@ fn apply(
 ) -> Result<Value, Error> {
     let key = campaign.trigger();
     let member = campaign.member(index).ok_or(INVALID)?;
-    match native(store.gate_daily_campaign_day(key, index))? {
-        CampaignDayGate::Proceed => {}
-        CampaignDayGate::WaitForRepair(predecessor) => {
-            return Ok(json!({"status":"waiting","predecessor":predecessor}));
-        }
-        CampaignDayGate::Settled(disposition) => {
-            let status = match disposition.outcome {
-                DayOutcome::StageFailed => "stage_failed",
-                DayOutcome::Skipped => "skipped",
-                DayOutcome::FailedBeforeExecution => "failed_before_execution",
-            };
-            return Ok(json!({"status":status,"disposition":disposition}));
-        }
-    }
     let Some((stage, value)) = native(store.daily_campaign_stage_result(key, index))? else {
         return Ok(json!({"status":"waiting"}));
     };
@@ -449,83 +421,6 @@ fn apply(
     Ok(
         json!({"status":"settled","stage_receipt":stage,"receipt":receipt,"confirmation":confirmation}),
     )
-}
-
-/// Owner repair of one definitively failed day from authorized replacement
-/// bytes. The failed stage stays retained; ordered apply then resumes at the
-/// first unsettled day. An exact replay needs only the authorization.
-fn repair(
-    store: &mut SqliteTaskStore,
-    campaign: &DailyCampaign,
-    workspace: &Path,
-    index: i64,
-    authorization: &Path,
-    replacement: &Path,
-    uid: u32,
-) -> Result<Value, Error> {
-    let key = campaign.trigger();
-    campaign.member(index).ok_or(INVALID)?;
-    let authorization: CampaignStageRepair = read_private_config(authorization, uid, 4096)?;
-    let repaired = |store: &SqliteTaskStore| -> Result<Option<Value>, Error> {
-        let Some((failed, retained, Some(_))) =
-            native(store.daily_campaign_stage_repair(key, index))?
-        else {
-            return Ok(None);
-        };
-        if retained != authorization {
-            return Err(NATIVE);
-        }
-        let (receipt, value) =
-            native(store.daily_campaign_stage_result(key, index))?.ok_or(NATIVE)?;
-        Ok(Some(json!({"status":"repaired","failed_receipt":failed,
-            "authorization":retained,"stage":staged(&receipt, &value)})))
-    };
-    if let Some(replay) = repaired(store)? {
-        return Ok(replay);
-    }
-    let limit = campaign.spec().admission.max_stage_bytes_per_day;
-    let bytes = read_private_file(replacement, uid, limit)?;
-    // Refuse a crossed or invalid replacement before any native write.
-    if blob_digest(&bytes) != authorization.replacement {
-        return Err(INVALID);
-    }
-    let empty = rows(&bytes).map_err(|_| INVALID)?.is_empty();
-    let Some(invocation) =
-        native(store.issue_daily_campaign_stage_repair(key, index, &authorization))?
-    else {
-        return Ok(json!({"status":"waiting"}));
-    };
-    native(store.recover_expired(&invocation.id))?;
-    let worker = native(store.register_worker("daily-backfill-repair"))?;
-    let Some(admission) =
-        native(store.claim_daily_campaign_stage(&invocation.id, &worker, LEASE_MS))?
-    else {
-        if let Some(replay) = repaired(store)? {
-            return Ok(replay);
-        }
-        return Ok(json!({"status":"unsettled","invocation":invocation.id}));
-    };
-    let namespace = store.deployment().namespace.clone();
-    let installed = (|| {
-        let artifacts = LocalArtifacts::open(&workspace.join("cas"), &namespace)?;
-        let value = if empty {
-            StagedDay::CompletedEmpty
-        } else {
-            StagedDay::Artifact {
-                reference: artifacts.install(bytes.as_slice(), limit, deadline())?,
-            }
-        };
-        Ok::<_, Error>((artifacts, value))
-    })();
-    let (artifacts, value) = match installed {
-        Ok(pair) => pair,
-        Err(error) => {
-            native(store.abandon_daily_campaign_fetch(&admission.fence))?;
-            return Err(error);
-        }
-    };
-    native(store.complete_daily_campaign_stage(&admission.fence, &value, &artifacts, deadline()))?;
-    repaired(store)?.ok_or(NATIVE)
 }
 
 enum FetchError {

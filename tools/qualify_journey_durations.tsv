@@ -112,7 +112,6 @@ postgres-ordinary_hooks	34.862
 tools-tests/test_task_failure_diagnostics.py	34.592
 ordinary_mixed_materialization	34.253
 ordinary_hooks	33.958
-local-hij/ordered-daily-policy	33.789
 tools-tests/test_ordinary_external_operations.py	33.778
 ordinary_two_scalar_materialization	33.506
 local-hij/ordered-pass-correction	33.244

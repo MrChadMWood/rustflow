@@ -17,9 +17,7 @@ use flow_model::{
     native_task::{Deployment, InvocationId, TaskCommands},
 };
 use flow_runtime::operator_recovery::unix_inbox::{endpoint_mode, trusted_parents};
-use flow_store::native_task::{
-    DailyPredecessorPolicy, OrderedCapturePass, SqliteTaskStore, ordered_sensor_run_id,
-};
+use flow_store::native_task::{OrderedCapturePass, SqliteTaskStore, ordered_sensor_run_id};
 use rustix::fs::{CWD, Gid, Mode, RenameFlags, Uid, fchmod, fchown, renameat_with};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,8 +53,6 @@ pub(super) struct Config {
     sensor_trigger: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     initial_declaration_digest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    daily_predecessor: Option<DailyPredecessorPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     required_pass: Option<OrderedCapturePass>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,7 +193,6 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
     if let Some(pass) = &cfg.required_pass
         && (!pass.is_valid()
             || cfg.sensor_trigger.is_none()
-            || cfg.daily_predecessor.is_some()
             || !cfg.operations.iter().any(|op| {
                 op.commit == pass.slot.subject_commit
                     && op.materialization == pass.slot.subject.materialization_id
@@ -225,14 +220,6 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
         return Err(CONFIG);
     }
     store.check_reconciliation_authority().map_err(|_| CONFIG)?;
-    if let Some(policy) = &cfg.daily_predecessor {
-        if cfg.sensor_trigger.is_none() {
-            return Err(CONFIG);
-        }
-        store
-            .check_daily_predecessor_policy(policy)
-            .map_err(|_| CONFIG)?;
-    }
     let sel = &cfg.selection;
     let order = AuthorizedOrder {
         namespace: &deployment.namespace,
@@ -353,7 +340,6 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
             trigger,
             native_db: cfg.native_db,
             artifact_root: cfg.artifact_root,
-            daily_predecessor: cfg.daily_predecessor,
             initial_declaration_digest: cfg.initial_declaration_digest,
             required_pass: cfg.required_pass,
             required_correction_pass: cfg.required_correction_pass,

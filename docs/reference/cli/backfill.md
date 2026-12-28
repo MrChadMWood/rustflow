@@ -20,7 +20,6 @@ positional arguments:
     apply        apply one staged day to the destination, in day order
     hold         hold one staged day's apply for an operator
     recover      settle a held or interrupted apply of one day
-    repair       accept authorized corrected bytes for one failed day
     cancel       cancel the campaign with a reason
 
 options:
@@ -142,23 +141,6 @@ positional arguments:
 
 options:
   -h, --help  show this help message and exit
-```
-
-## rflow backfill repair
-
-Accept authorized corrected bytes for one failed day.
-
-```text
-usage: rflow backfill repair [-h] PROFILE index AUTHORIZATION REPLACEMENT
-
-positional arguments:
-  PROFILE
-  index
-  AUTHORIZATION
-  REPLACEMENT
-
-options:
-  -h, --help     show this help message and exit
 ```
 
 ## rflow backfill cancel

@@ -77,7 +77,6 @@ impl SqliteTaskStore {
             pin,
             false,
             false,
-            false,
         )
     }
 
@@ -91,16 +90,7 @@ impl SqliteTaskStore {
         require(matches!(&pin, CompletionPin::ProtectedConsumption {
             gated_dispatch: true, gated_recipe: Some(recipe), ..
         } if super::ordered_consumption::is_ordered_recipe(recipe)))?;
-        Self::prepare_submission(
-            invocation,
-            &[],
-            Some(writes),
-            None,
-            Some(pin),
-            true,
-            false,
-            false,
-        )
+        Self::prepare_submission(invocation, &[], Some(writes), None, Some(pin), true, false)
     }
 
     #[cfg(target_os = "linux")]
@@ -108,31 +98,14 @@ impl SqliteTaskStore {
         invocation: &'a Invocation,
         writes: &'a flow_model::protected_admission::WriteSet,
     ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'a>> {
-        Self::prepare_submission(
-            invocation,
-            &[],
-            Some(writes),
-            None,
-            None,
-            true,
-            false,
-            false,
-        )
+        Self::prepare_submission(invocation, &[], Some(writes), None, None, true, false)
     }
 
     #[cfg(target_os = "linux")]
     pub(super) fn prepare_campaign_stage_submission(
         invocation: &Invocation,
     ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'_>> {
-        Self::prepare_submission(invocation, &[], None, None, None, true, false, false)
-    }
-
-    /// One owner-authorized replacement fetch for a definitively failed day.
-    #[cfg(target_os = "linux")]
-    pub(super) fn prepare_campaign_repair_submission(
-        invocation: &Invocation,
-    ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'_>> {
-        Self::prepare_submission(invocation, &[], None, None, None, false, false, true)
+        Self::prepare_submission(invocation, &[], None, None, None, true, false)
     }
 
     #[cfg(target_os = "linux")]
@@ -149,16 +122,7 @@ impl SqliteTaskStore {
                 ..
             }
         ))?;
-        Self::prepare_submission(
-            invocation,
-            &[],
-            Some(writes),
-            None,
-            Some(pin),
-            false,
-            true,
-            false,
-        )
+        Self::prepare_submission(invocation, &[], Some(writes), None, Some(pin), false, true)
     }
 
     /// Format-77 transaction only, after the caller has checked fenced sensor
@@ -177,16 +141,7 @@ impl SqliteTaskStore {
                 ..
             }
         ))?;
-        Self::prepare_submission(
-            invocation,
-            &[],
-            Some(writes),
-            None,
-            Some(pin),
-            true,
-            false,
-            false,
-        )
+        Self::prepare_submission(invocation, &[], Some(writes), None, Some(pin), true, false)
     }
 
     #[allow(clippy::too_many_arguments, reason = "native submission route pins")]
@@ -198,7 +153,6 @@ impl SqliteTaskStore {
         pin: Option<CompletionPin<'a>>,
         sensor_root: bool,
         campaign_apply: bool,
-        campaign_repair: bool,
     ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'a>> {
         require(
             invocation.is_valid()
@@ -238,16 +192,8 @@ impl SqliteTaskStore {
                 .starts_with(super::backfill_campaign::APPLY_RUN_PREFIX)
                 == campaign_apply,
         )?;
-        #[cfg(target_os = "linux")]
-        require(
-            invocation
-                .id
-                .run
-                .starts_with(super::backfill_campaign::REPAIR_RUN_PREFIX)
-                == campaign_repair,
-        )?;
         #[cfg(not(target_os = "linux"))]
-        require(!campaign_apply && !campaign_repair)?;
+        require(!campaign_apply)?;
         #[cfg(not(target_os = "linux"))]
         let origin_required = false;
         #[cfg(target_os = "linux")]

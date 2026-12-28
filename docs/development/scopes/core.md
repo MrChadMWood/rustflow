@@ -1002,18 +1002,13 @@ rebind the original trusted request; a successor selection is not an exact
 replay. The caller still authenticates the lineage and output's non-TIME
 binding and supplies exact inputs and a body. No public planner is wired here.
 
-### Read-only daily predecessor policy (R32-J / W21–W22)
+### Read-only daily predecessor condition
 
 `partition::predecessor::condition::Daily` uses the existing civil predecessor
 planner and native `AllSuccess` control predicate. It resolves a current or
 one-day-lag requirement in the pinned TIME space, preserving every other
 partition axis. An initial boundary requires explicit seed policy; missing
 evidence does not establish one. This is separate from sparse batch order.
-
-The [owner-approved ordered wake](store.md#owner-approved-daily-task-success-on-the-ordered-wake)
-reuses the single-predecessor task-success predicate for an exact registered
-prior-day schedule. SQLite owns the evidence checks and retains the decision in
-the trigger ledger; the ordinary task runner keeps its existing contract.
 
 The query names the exact deployment, immutable evidence revision, required
 producer invocation, and evidence type. Task success uses the settled accepted
@@ -1026,65 +1021,11 @@ closed missing point, or a proven missing output follows the configured
 wait-for-repair, skip, or fail-before-execution policy. The report retains the
 exact reason and distinguishes a policy decision from an executed task outcome.
 
-The Linux SQLite fixture derives the relation from registered partition and
-TIME records and reads genuine native receipts after reopen. Day 10 and day 12
-have successful inline null returns but no materialization; day 11 has an
-accepted failure. The fixture retains the failed view, accepts a fresh day-11
-repair via the existing standalone sliced materialization route, and selects
-that exact receipt at a later view. The failed view does not change. A
-same-byte output from another tenant cannot substitute, and an unrelated
-invocation remains ready and can complete. These are read-side decisions;
-the dependent is not submitted or run by the fixture.
-
-```sh
-cargo test --offline --locked -j1 -p flow-store --lib \
-  daily_condition_reopens_exact_failed_and_repaired_native_predecessor -- --test-threads=1
-```
-
-The **fixture controller** selects approved producer and repair invocations
-and retains cut membership and missing-point closure. Those are not stock
-native capabilities. A catalog `captured_at` is observation time, not a
-reopenable outcome cut. The installed ordinary success-edge admission only
-resolves parents within the same run/revision. Cross-run enforcement needs a
-trusted retained association from the ordered workflow/partition and policy
-to the exact compatible producer (including authorized repairs), plus a
-complete outcome view distinguishing unknown from closed absence and held from
-settled. The native admission owner must verify those inputs when reserving a
-dependent and retain the matched reason; this planner alone does not record
-skip/failure, establish non-start, or grant a dispatch or repeat.
-
-#### Checked custody for one cross-run repair
-
-The Linux unit-test contract exercises one prior-day `up.result`
-materialization from a separate native run for a workspace workflow's `down`
-task. It separates four authorities:
-
-- **Producer:** At the selected workspace sequence, reopen the validated
-  immutable workflow intention (Definition, Plan, Run, task commands and
-  TIME-bound anchor) and the registered produced asset binding. The fixture
-  submitter derives the separate native declaration from that planned
-  producer, the required prior-day assignment and the reviewed native run
-  identity. The native reader checks that declaration, the settled receipt and,
-  on success, its complete one-slot outcome bundle in one read transaction.
-- **Condition:** The trusted fixture controller selects the consumer,
-  original producer, registered output slot and wait-for-repair, skip or
-  fail-before-execution action. The civil planner proves the prior coordinate
-  from the consumer's retained assignment. A same-coordinate, same-byte
-  success from another native run is not an approved producer.
-- **Cut:** The controller retains the one-point revision and exact receipt
-  (or unresolved classification) separately from the workspace sequence.
-  The point is not a timestamp or a query for the latest outcome; reopening
-  an unresolved point does not refresh it. A receipt without the checked
-  success bundle refuses rather than becoming a successful or absent output.
-- **Repair:** The controller reviews a named native replacement against
-  the exact original settled failure. Accepted failure under an unreleased
-  producer scope still waits; the fixture separately exercises the existing
-  stopped-and-assessed release before repair selection. The replacement's
-  native declaration commits to the original failure point and the same
-  producer Definition and required coordinate/output. Naming an already
-  accepted, unbound run as a repair cannot supply that declaration. Reopen
-  checks the original failure and the exact accepted repair at a strictly
-  newer workspace cut; the original cut and its configured action stay unchanged.
+Its native-store unit check is the dense half of
+[one native SQLite history](store.md#sparse-versus-dense-order-over-one-history-r32-w23-w02).
+The engine's ordered tasks (`@task(order=...)`, guard 9) carry the
+cross-run prior-day policy and its repair; see the
+`engine_ordered_days` installed journey.
 
 ### Sparse accepted-capture ordering (R32-M4-04)
 

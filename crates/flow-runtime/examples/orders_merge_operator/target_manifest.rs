@@ -43,8 +43,6 @@ pub(super) struct Sensor {
     pub native_db: PathBuf,
     pub artifact_root: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub daily_predecessor: Option<flow_store::native_task::DailyPredecessorPolicy>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_declaration_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_pass: Option<flow_store::native_task::OrderedCapturePass>,

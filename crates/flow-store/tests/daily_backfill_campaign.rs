@@ -64,7 +64,6 @@ fn campaign(target: &CampaignApplyTarget) -> DailyCampaign {
         reprocessing: Reprocessing::AllSelected,
         ordering: ApplyOrdering::PreviousDayFromScopeOrigin,
         registered_selection: None,
-        predecessor: None,
         admission: AdmissionPolicy {
             request_page_days: 2,
             max_active_fetches: 2,

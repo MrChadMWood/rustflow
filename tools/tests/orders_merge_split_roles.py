@@ -258,7 +258,6 @@ def run(detached):
     cross_run_sensor = recency or checked_catalog or (len(sys.argv) == 6 and sys.argv[3] == "--cross-run-sensor-static")
     cross_run_static = pass_catalog or cross_run_sensor or (len(sys.argv) == 6 and sys.argv[3] == "--cross-run-static")
     cross_run = cross_run_static or (len(sys.argv) == 5 and sys.argv[3] == "--cross-run-hold")
-    daily_policy = len(sys.argv) == 6 and sys.argv[3] == "--ordered-daily-policy"
     sensor_race = len(sys.argv) == 6 and sys.argv[3] == "--ordered-sensor-race"
     checked_ordered = len(sys.argv) == 5 and sys.argv[3] == "--checked-ordered-sensor"
     held_static = len(sys.argv) == 6 and sys.argv[3] == "--two-ordered-held-passive-static"
@@ -282,7 +281,7 @@ def run(detached):
     detached_catalog = cross_run_static or independent or correction_static
     exact_pass = pass_catalog or (len(sys.argv) == 5 and sys.argv[3] == "--exact-pass-sensor")
     ordered_sensor = (
-        daily_policy or sensor_race or checked_ordered or exact_pass or two_consumers
+        sensor_race or checked_ordered or exact_pass or two_consumers
         or (len(sys.argv) == 5 and sys.argv[3] == "--ordered-sensor")
     )
     sparse = installed_capture or cross_run or ordered_sensor or (
@@ -301,7 +300,7 @@ def run(detached):
         "| --two-ordered-consumers-static FLOW FRESH_OUTPUT_DIR "
         "| --ordinary-capture-consumers-static FLOW FRESH_OUTPUT_DIR "
         "| --two-ordered-held-passive-static FLOW FRESH_OUTPUT_DIR "
-        "| [--ordered-daily-policy | --ordered-sensor-race] FLOW_LOCAL PYTHON "
+        "| --ordered-sensor-race FLOW_LOCAL PYTHON "
         "| --cross-run-hold FLOW_LOCAL "
         "| [--cross-run-static | --cross-run-sensor-static | --checked-ordered-static "
         "| --checked-ordered-archive-static] FLOW_LOCAL FRESH_OUTPUT_DIR "
@@ -399,7 +398,7 @@ def run(detached):
             engine = Path(sys.argv[4] if cross_run or ordered_sensor else sys.argv[5])
             stage(root, engine, "flow-local")
             stage_ui(root, engine)
-        if daily_policy or sensor_race:
+        if sensor_race:
             stage_daily_python(root, Path(sys.argv[5]), Path(sys.argv[4]))
         if static:
             stage(root, Path(sys.argv[4]), "reconciled-static-publisher")
@@ -438,8 +437,6 @@ def run(detached):
             )
         elif sensor_race:
             test = "installed_ordered_sensor_and_daily_root_races"
-        elif daily_policy:
-            test = "installed_ordered_wake_checks_daily_predecessor_policy"
         elif checked_ordered:
             test = "installed_checked_capture_and_ordered_sensor_restore"
         elif two_consumers:
@@ -482,7 +479,7 @@ def run(detached):
             env["RUSTFLOW_TEST_CHECKED_ORDERED"] = "1"
         if managed_capture:
             env["RUSTFLOW_TEST_MANAGED_CAPTURE_CATALOG"] = "1"
-        if daily_policy or sensor_race:
+        if sensor_race:
             env["RUSTFLOW_TEST_DAILY_PYTHON"] = "/daily-venv/bin/python"
         if runtime:
             env["RUSTFLOW_TEST_SENSOR_HELD_LOOKUP"] = "/sensor-held-lookup"

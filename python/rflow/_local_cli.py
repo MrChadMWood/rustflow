@@ -1505,7 +1505,6 @@ def build_parser():
         ("apply", "apply one staged day to the destination, in day order"),
         ("hold", "hold one staged day's apply for an operator"),
         ("recover", "settle a held or interrupted apply of one day"),
-        ("repair", "accept authorized corrected bytes for one failed day"),
         ("cancel", "cancel the campaign with a reason"),
     ):
         operation = backfill_commands.add_parser(verb, help=help_text, allow_abbrev=False)
@@ -1516,10 +1515,6 @@ def build_parser():
             operation.add_argument("index", nargs="?", type=int)
         elif verb == "cancel":
             operation.add_argument("reason")
-        elif verb == "repair":
-            operation.add_argument("index", type=int)
-            operation.add_argument("authorization", metavar="AUTHORIZATION")
-            operation.add_argument("replacement", metavar="REPLACEMENT")
     schedule = commands.add_parser(
         "schedule", help="provision or operate one owner-provisioned SQLite schedule profile",
         description=(
@@ -2152,8 +2147,6 @@ def _main(argv, deployments):
                 args.append(str(options.index))
             elif options.operation == "cancel":
                 args.append(options.reason)
-            elif options.operation == "repair":
-                args.extend((str(options.index), options.authorization, options.replacement))
             request = args, None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]

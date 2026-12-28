@@ -46,6 +46,9 @@ An empty day: in ``quiet`` a plain task's success records the fact
 (require materialized) wait, skip and fail; ``full``, whose own day did
 materialize its asset, runs. ``rflow streams pass`` of the empty first day
 lets the waiting day through, and reruns admit the skipped and failed ones.
+That empty success stands only for the next day: run the fourth day before
+the third and its ``count`` waits with gate reason ``missing``; running the
+third day lets it through.
 
 Within one run (``checks``): a gate on a plain task that succeeded admits
 ``is: succeeded`` and refuses ``is: materialized`` (skip, fail). A gate on
@@ -569,8 +572,21 @@ class Days:
         report = self.rerun(self.b, "quiet", runs[1], "quiet-2-admitted", "note_skip",
                             "note_fail")["report"]
         require(report["state"] == "succeeded", f"passed empty day rerun: {report}")
+        # The second day's empty success stands for the third day only: with
+        # the third day never run, the fourth day's `count` waits on it.
+        self.a.rflow("run", "--target", "shared", "quiet", "--schedule", "quiet-ticks",
+                     "--tick", instant(self.days[3]), "--run-id", "quiet-4")
+        require(self.states(self.a, "quiet-4")["count"] == ("ready", None),
+                f"day after a gap: {self.states(self.a, 'quiet-4')}")
+        gate = self.unit(self.b, "task:quiet.count", self.keys[3])["occupants"][0]["gate"]
+        require(gate["reason"] == "missing", f"day after a gap: {gate}")
+        self.b.rflow("run", "--target", "shared", "quiet", "--schedule", "quiet-ticks",
+                     "--tick", instant(self.days[2]), "--run-id", "quiet-3")
+        self.settle(self.a, "gap filled", lambda: self.states(self.a, "quiet-4")["count"],
+                    lambda state: state == ("succeeded", None))
         print("empty: a success without materialization satisfied succeeded only; a pass let "
-              "each response through", flush=True)
+              "each response through; it did not stand for a later day's own predecessor",
+              flush=True)
 
     def gates(self):
         expected = {"poll": ("succeeded", None), "counts": ("succeeded", None),

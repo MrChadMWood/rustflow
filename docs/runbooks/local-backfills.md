@@ -124,46 +124,12 @@ offline. Authenticated bytes that fail row validation instead record an
 immutable failed stage, release the active fetch slot, and block apply at
 that day.
 
-### Repair one failed day
-
 A failed day blocks apply for itself and every later selected day; a new
 campaign over the same destination scope, including one that selects only
-later days, is refused. To repair the day, the owner writes a mode-0600
-authorization naming the exact failed stage and the corrected bytes:
-
-```json
-{
-  "failed_stage_commit": "<receipt.completion.commit from the failed stage>",
-  "replacement": "sha256:<digest of the corrected day file>",
-  "actor": "local-owner",
-  "reason": "corrected-vendor-export"
-}
-```
-
-```sh
-rflow backfill repair "$profile" 1 "$authorization" "$corrected_day_json"
-```
-
-The corrected file is a private row array in the same format. An empty
-repair is exactly `[]`. A crossed commit, another day, a digest mismatch,
-invalid rows or an unknown field is refused before any native write. The
-repair runs one fenced, retry-safe fetch under the campaign's active-fetch
-limit and accepts only the authorized bytes. The original failed stage,
-its attempt and receipt are kept. `inspect` still shows the failed
-`stage_commit` with `stage_succeeded: false`, plus a `repair` object with
-the authorization, state and repair commit. `stage` then returns the
-repair receipt. An exact replay of `repair` returns the original result
-using only the authorization. A different authorization for the same day
-is refused.
-
-Resume with the usual `apply` commands. The repaired day is still the first
-unsettled day, so later days wait until it settles. Accepted unaffected
-days keep their original stage receipts and are not fetched again.
-Each day has at most one repair, and only a stage that failed definitively
-can be repaired. The pinned `source_snapshot` stays unchanged. The repair
-is recorded beside it. A repaired campaign is outside the supported
-inactive restore copy, so `recovery-status` and `recovery-deactivate`
-refuse it.
+later days, is refused. This campaign route has no repair command. To repair a
+failed day that later days wait for, declare the task ordered in a project
+flow ([ordered tasks and gates](../formats/project-file.md#ordered-tasks-and-gates))
+and use `rflow backfills repair`.
 
 The active limit counts reserved fetch days, including a day waiting to
 recover, and allows one live fence per reserved day. The staged budget
@@ -182,47 +148,6 @@ does not reapply the input. `cancel PROFILE REASON` closes fresh admissions;
 it does not stop an already authorized process or erase its evidence.
 Stock scheduled catch-up and retained-occurrence selection remain available
 for their original schedule-owned decisions; they are not campaign paging.
-
-### Declare what a failed or empty prior day means
-
-By default a failed day blocks every later day until it is repaired, and a
-completed-empty day lets the next day apply. To choose another response,
-add a `predecessor` object to `campaign` before `provision`:
-
-```json
-"predecessor": {"satisfied_by": "materialization", "on_unsatisfied": "skip"}
-```
-
-`satisfied_by` names what the previous selected day must have produced:
-
-- `task_success`: its stage succeeded and the day settled. A completed-empty
-  day counts.
-- `materialization`: its stage produced rows and their apply was confirmed.
-  A completed-empty day does not count.
-
-`on_unsatisfied` names what happens to the next day when the previous day
-failed, was skipped or failed before execution, or (for `materialization`)
-completed empty:
-
-- `wait_for_repair`: the day waits. `apply` returns `"status":"waiting"`
-  with a `predecessor` object naming the previous day and its evidence.
-- `skip`: `apply` records `"status":"skipped"` and settles the day.
-- `fail_before_execution`: `apply` records
-  `"status":"failed_before_execution"` and settles the day.
-
-A skipped or failed day is not a successful predecessor, so the following
-days receive the same decision. Neither outcome runs the day's apply or
-changes the destination. Under `skip` or `fail_before_execution`, a day
-whose own stage failed settles with `"status":"stage_failed"` when it
-reaches `apply`; that settled failure can no longer be repaired. A day
-whose predecessor is still unsettled, running or held always waits. The
-first selected day starts the scope and has no predecessor.
-
-`apply` from any process or installation sharing the workspace returns the
-one retained decision. `inspect` shows it as each member's `disposition`.
-The policy is part of the pinned declaration: a profile with another
-policy is refused. A campaign with a recorded disposition is outside the
-inactive restore copy.
 
 ### Admit a campaign from registered sparse UTC days
 
