@@ -192,8 +192,15 @@ takes the scope locks. A claim never waits for a scope lock: a scope another tra
 holds is `Wait::ScopeBusy` and the candidate is passed over.
 
 Guard 8 reads `ClaimContext.inputs`, filled the same way with `Tx::load_inputs` for the
-commits of succeeded data predecessors: output rows without their values and the
-unavailability records of those outputs.
+commits of succeeded data predecessors and of bound asset inputs: output rows without their
+values and the unavailability records of those outputs. It also reads
+`ClaimContext.asset_inputs` (`partition::admit::fill`, see [Partitions](#partitions)).
+
+Guard 4 evaluates the trigger rule over every first edge (`binding = 0`) except those of
+kind `asset`: an `asset` edge only orders, so it keeps a task the rule would admit pending
+(`Wait::Predecessors`) until its producer is terminal and counts for nothing else
+(`decide::readiness`, used by the guard and by `advance_dependents`; `Dependent.predecessors`
+carries each edge's kind).
 
 A `Wait` writes nothing. A `Settle` (deadline passed, trigger rule can no longer be met)
 commits a terminal state without running user code. A `Refuse` is `Rejection::Stale`,
@@ -472,6 +479,47 @@ from the stored rows; `plan_slices` is the dry run (nothing written). A linked r
 re-executes a task whose port-slices digest differs from the one its parent invocation
 stored.
 
+### Asset inputs (guard 8)
+
+A task's input ports are admitted per slice at the run's pins (`partition::admit`). The
+engine fills `ClaimContext.asset_inputs` for an invocation whose stored partition document
+has input ports: when `Tx::load_asset_inputs` returns rows for it, those (`pinned`); else
+each port's slices (`ports::task_slices` at `Pins::load`, or no domain for a plan whose
+ports use none) resolved against the current records (`Tx::load_slice_records`, the newest
+per key by `(accepted_at_ms, commit)` whatever run wrote it), as the rows an admission at the
+next epoch would insert: `bound` (a value: commit, slot, source run), `empty` (an empty
+record: commit and source run, delivered absent, not missing), `missing` (no record) or
+`out_of_range` (outside the extent, no record read). A retired (`nonexistent`) slice is
+still required. Time-domain slices carry their window. Records are immutable and read
+without a lock; the invocation lock orders the pin.
+
+At a first admission (not `pinned`) a `missing` slice decides by its port's `missing`
+policy: `fail` (the default, which wins over a wait) settles the invocation `failed` with
+failure `input_missing` (`FAILURE_INPUT_MISSING`) at an unchanged epoch, without user code
+and with nothing pinned; `wait` is `Wait::InputMissing {parameter, asset, keys, count}`
+(at most `MISSING_NAMED` keys), and a `ready` invocation is parked like a gate wait
+(`Limits::gate_recheck_ms`); `allow` admits with the slice `missing`. A bound slice's
+output is then checked like a data edge's: an open unavailability record is
+`Wait::InputUnavailable` (predecessor `asset:ASSET`), an unreachable external store is
+`Refusal::InputUnreachable`. The admission inserts one `asset_input` row per slice at the
+new epoch (`PartitionMutation::InsertAssetInput`); a bound slice without its output row is
+corrupt. Every later admission (retry, re-entry, recovery, resume) reads the pins back and
+re-checks only availability and reachability, so inputs never move (S07): a newer record
+is seen by a new run, or by a linked run's re-executed task, which resolves afresh.
+`Admission.asset_inputs` (`AssetInput {parameter, asset, key, window, state, commit, slot,
+source_run}`, port then key order) is what the worker delivers; `Explanation.asset_inputs`
+and `asset_inputs_pinned` show the same, naming a required slice that has no record.
+
+`partition::plan_tasks` derives the `asset` edges (`partition::asset_edges`,
+`Planned.producers`): a task gets one from every other plan task materializing an asset one
+of its input ports reads, when the producer's output slices at the pins meet the port's
+non-`out_of_range` slices (a `reported` output always meets them; a producer without a
+partition document writes the whole asset), unless the task declares an edge from it. A
+task never orders after itself. Declared and derived edges together must be acyclic
+(`DEPENDENCY_CYCLE`). Submission inserts them (`EdgeKind::Asset`, no slot or parameter)
+and starts such a task `waiting`; in a linked run it starts `ready` only when each producer
+is bound or skipped (`link::initial_state`).
+
 ### Completion with partitions (PT-04b)
 
 A plan slot holding a partitioned asset is keyed: submission derives
@@ -606,8 +654,8 @@ bounded step and completes it. Nothing runs while no worker runs.
   acknowledged batch while run events are emitted, a sensor's latest evaluator run, and
   `current_record` (the run holds the newest record of a slice; an explicit
   `keep-current: false` policy value opts out; project configuration does not expose it
-  yet) and `pending_consumer` (an unfinished run pinned an
-  input slice to one of its records)) keep a run, and the tombstone records
+  yet) and `pending_consumer` (an unfinished run without a tombstone pinned an
+  input slice to one of its records, `asset_input` state `bound`)) keep a run, and the tombstone records
   the run's history batch (`archive_batch`); otherwise the explicit rules `keep-for`, `keep-last` and
   `failed.keep-for` are a union, and a run no explicit rule covers is kept. Its interval
   is `MaintenanceSettings::retention_interval_ms` (15 minutes). `explain_retention`,
@@ -640,7 +688,9 @@ bounded step and completes it. Nothing runs while no worker runs.
   generation); `values::asset_kept` keeps the value of an asset's current
   materialization (reason `asset`), lets a superseded one follow the value rules, and
   (`asset_bound`) keeps every value of a task with a write scope that records none; a
-  run kept for a `pending_consumer` keeps its values (reason `pending_consumer`). The sweep is external: the worker lists its publication store and
+  value an unfinished run pinned as a `bound` asset input (`RunValue::consumed`) is kept
+  (reason `pending_consumer`), and only that value: run retention's `pending_consumer`
+  keeps the producer's run rows, not its other values. The sweep is external: the worker lists its publication store and
   calls `sweep_page` per page and `sweep_deleted` after deleting; `complete` and `defer`
   answer `Error::StoreAgain` when a value names a swept object, and `stored_again`
   removes an unchanged, not-`deleting` row once the worker confirmed the object.

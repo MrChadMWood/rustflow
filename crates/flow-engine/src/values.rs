@@ -226,8 +226,9 @@ pub enum ValueReason {
     UnfinishedRun,
     Pinned,
     LinkedRerun,
-    /// An unfinished run pinned an input slice to one of the
-    /// run's records (PT-04a narrows this to the pinned values).
+    /// An unfinished run pinned this value as an input slice
+    /// (`RunValue::consumed`): only the pinned values, not the rest of
+    /// their run's.
     PendingConsumer,
     Asset,
     KeepFor,
@@ -258,11 +259,14 @@ fn run_guards(facts: &RetentionFacts, runs: &RunPolicy) -> Vec<ValueReason> {
         let mapped = match reason {
             Reason::Pinned => ValueReason::Pinned,
             Reason::LinkedRerun => ValueReason::LinkedRerun,
-            Reason::PendingConsumer => ValueReason::PendingConsumer,
             // History export and an automation hold the run's rows, not
             // its values; a slice's current record keeps its value through
-            // the asset rule.
-            Reason::UnexportedHistory | Reason::AutomationEvaluator | Reason::CurrentRecord => {
+            // the asset rule, and a pending consumer keeps only the values
+            // it pinned (`RunValue::consumed`).
+            Reason::UnexportedHistory
+            | Reason::AutomationEvaluator
+            | Reason::CurrentRecord
+            | Reason::PendingConsumer => {
                 continue;
             }
             _ => ValueReason::UnfinishedRun,
@@ -292,6 +296,13 @@ fn decide_value(
         && policy.store_expiry_ms.is_some_and(|ms| age >= ms)
     {
         return Ok(());
+    }
+    if value.consumed {
+        let mut kept = guards.to_vec();
+        kept.push(ValueReason::PendingConsumer);
+        kept.sort();
+        kept.dedup();
+        return Err(kept);
     }
     if !guards.is_empty() {
         return Err(guards.to_vec());

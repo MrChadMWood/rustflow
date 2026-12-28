@@ -161,6 +161,55 @@ pub struct AssetInputRow {
     pub resolved_at_ms: i64,
 }
 
+vocabulary! {
+    /// What a required input slice with no record does at an invocation's
+    /// first admission (guard 8): fail before the body runs, wait for a
+    /// record, or admit without it.
+    MissingPolicy {
+        Allow => "allow",
+        Fail => "fail",
+        Wait => "wait",
+    }
+}
+
+/// One asset input port of an invocation as guard 8 reads it: the rows
+/// its admission pins (or pinned), one per input slice, ascending by key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetPort {
+    pub parameter: String,
+    pub asset: String,
+    pub missing: MissingPolicy,
+    pub rows: Vec<AssetInputRow>,
+}
+
+/// The time window `[start_s, end_s)` of one input slice of a time domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SliceWindow {
+    pub start_s: i64,
+    pub end_s: i64,
+}
+
+/// What guard 8 reads of an invocation's asset inputs. A backend returns
+/// it empty; the engine fills it for an invocation with asset input ports.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssetInputContext {
+    /// The rows are an earlier admission's `asset_input` pins: they are
+    /// the inputs, whatever the records say now. Otherwise they are the
+    /// current records of the required slices, which an admission pins.
+    pub pinned: bool,
+    /// In port (parameter) order.
+    pub ports: Vec<AssetPort>,
+    /// The window of each time-domain slice, by `(asset, key)`.
+    pub windows: std::collections::BTreeMap<(String, String), SliceWindow>,
+}
+
+impl AssetInputContext {
+    /// Every row of every port, in port then key order.
+    pub fn rows(&self) -> impl Iterator<Item = &AssetInputRow> {
+        self.ports.iter().flat_map(|port| port.rows.iter())
+    }
+}
+
 /// One reserved history export batch of an automation's evaluations
 /// `(first_evaluation, last_evaluation]`. The manifest pin is recorded
 /// once, at acknowledgement. Never deleted.

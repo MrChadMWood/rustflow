@@ -1793,3 +1793,344 @@ mod grouped {
         assert!(SKIPPED.load(Ordering::Relaxed) > 0);
     }
 }
+
+/// Guard 8's asset inputs (R32-M4-01, PT-04a): `report` reads slice `eu`
+/// of `sales:orders` with `missing: wait`; no record exists at first. Two
+/// workers claim, complete with success or a retryable failure, let leases
+/// expire, a writer accepts a newer record of `eu`, and the controller
+/// moves the clock past the park recheck, in every order up to a fixed
+/// depth. After every step: the first admission pinned the record newest
+/// when it committed, and no admission waited on a record that existed;
+/// every later admission is given exactly those pins (S07: inputs never
+/// move); the stored pins are those, at the first admission's epoch, and
+/// nothing is pinned before an admission.
+mod admissions {
+    use flow_engine::partition::{
+        AssetPartitionSpec, DomainSpec, ExtentSpec, InputPort, Missing, TaskPorts,
+    };
+    use flow_engine::*;
+    use flow_model::identity::blob_digest;
+    use flow_model::native_task::{InvocationId, LossPolicy, Rejection};
+    use flow_store_api::memory::MemoryStore;
+    use flow_store_api::partitions::{AssetInputState, Coverage};
+    use flow_store_api::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// How many explored states admitted `report` with a record, and how
+    /// many re-admitted it after a newer record.
+    static ADMITTED: AtomicU64 = AtomicU64::new(0);
+    static KEPT: AtomicU64 = AtomicU64::new(0);
+
+    const LEASE: u32 = 1_000;
+    const RECHECK: u32 = 500;
+    const OPS: usize = 7;
+    const ORDERS: &str = "sales:orders";
+
+    #[derive(Clone)]
+    struct World {
+        store: MemoryStore,
+        run: Submitted,
+        workers: [String; 2],
+        holding: [Option<Admission>; 2],
+        /// The commits of the records of `eu`, oldest first.
+        records: Vec<String>,
+        /// The first admission's pins.
+        pinned: Option<(i64, Vec<AssetInput>)>,
+        commits: u32,
+    }
+
+    fn task(name: &str) -> TaskSpec {
+        TaskSpec {
+            task: name.into(),
+            definition: blob_digest(name.as_bytes()),
+            inputs: blob_digest(b"inputs"),
+            outputs: Vec::new(),
+            loss_policy: LossPolicy::RetrySafe,
+            queue: "default".into(),
+            trigger_rule: TriggerRule::AllSuccess,
+            retry: Some(RetryPolicy::fixed(1, 10)),
+            deadline_at_ms: None,
+            attempt_timeout_ms: None,
+            after: Vec::new(),
+            writes: Vec::new(),
+            once: false,
+            checkpoint: None,
+        }
+    }
+
+    fn limits() -> Limits {
+        Limits {
+            gate_recheck_ms: RECHECK,
+            ..Limits::default()
+        }
+    }
+
+    fn codec() -> String {
+        blob_digest(b"codec")
+    }
+
+    impl World {
+        fn new() -> Self {
+            let store = MemoryStore::initialize("deployment");
+            let mut engine = Engine::open_with(store.clone(), limits()).unwrap();
+            let mut plan = PlanSpec::new(vec![task("report")]);
+            plan.partitions.domains.insert(
+                "regions".into(),
+                DomainSpec::Static {
+                    keys: vec!["eu".into()],
+                },
+            );
+            plan.partitions.assets.insert(
+                ORDERS.into(),
+                AssetPartitionSpec {
+                    domain: "regions".into(),
+                    extent: ExtentSpec::default(),
+                },
+            );
+            plan.partitions.ports.insert(
+                "report".into(),
+                TaskPorts {
+                    inputs: vec![InputPort {
+                        parameter: "orders".into(),
+                        asset: ORDERS.into(),
+                        mapping: None,
+                        missing: Missing::Wait,
+                        from: None,
+                    }],
+                    outputs: BTreeMap::new(),
+                },
+            );
+            let context =
+                plan::context_document(&json!({ "partitions": { "regions": { "keys": ["eu"] } } }))
+                    .unwrap();
+            let run = engine
+                .submit(
+                    &plan,
+                    &RunRequest::with_context(Some("run".into()), context),
+                )
+                .unwrap();
+            let workers = [
+                engine.register_worker("a", "host").unwrap(),
+                engine.register_worker("b", "host").unwrap(),
+            ];
+            Self {
+                store,
+                run,
+                workers,
+                holding: [None, None],
+                records: Vec::new(),
+                pinned: None,
+                commits: 0,
+            }
+        }
+
+        fn fork(&self) -> Self {
+            Self {
+                store: self.store.fork(),
+                ..self.clone()
+            }
+        }
+
+        fn id(&self) -> InvocationId {
+            InvocationId {
+                run: self.run.run.clone(),
+                revision: self.run.revision.clone(),
+                task: "report".into(),
+            }
+        }
+
+        fn stored(&self) -> Vec<partitions::AssetInputRow> {
+            let mut store = self.store.clone();
+            let mut tx = store.begin(Intent::Read).unwrap();
+            tx.load_asset_inputs(&self.run.run, Some("report")).unwrap()
+        }
+
+        /// A writer run accepts a value; a newer record of `eu` names it.
+        fn write(&mut self, engine: &mut Engine<MemoryStore>) {
+            let name = format!("writer-{}", self.records.len());
+            let mut source = task("source");
+            source.outputs = vec![SlotContract {
+                slot: "return".into(),
+                codec_contract: codec(),
+                required: true,
+                keyed: false,
+            }];
+            let request = RunRequest {
+                run: Some(name.clone()),
+                parameters: blob_digest(b"parameters"),
+                deadline_at_ms: None,
+                max_running: None,
+                context: None,
+            };
+            let run = engine
+                .submit(&PlanSpec::new(vec![source]), &request)
+                .unwrap();
+            let id = InvocationId {
+                run: run.run.clone(),
+                revision: run.revision.clone(),
+                task: "source".into(),
+            };
+            let admission = engine
+                .claim(&self.workers[0], &Selector::only(&id), LEASE)
+                .unwrap()
+                .expect("the writer is admitted");
+            engine
+                .complete(&Envelope {
+                    fence: admission.fence.clone(),
+                    commit: name.clone(),
+                    status: Status::Succeeded,
+                    outputs: vec![Output::inline("return", &codec(), *b"[1]")],
+                    report: Vec::new(),
+                    checks: Vec::new(),
+                    empty: Vec::new(),
+                    evaluation: None,
+                })
+                .unwrap();
+            let output = engine.outputs(&name).unwrap().remove(0);
+            let mut store = self.store.clone();
+            let mut tx = store.begin(Intent::Write).unwrap();
+            tx.apply(vec![Mutation::InsertMaterialization(MaterializationRow {
+                commit: name.clone(),
+                asset: ORDERS.into(),
+                partition: Some("eu".into()),
+                run: name.clone(),
+                task: "source".into(),
+                epoch: 1,
+                attempt: format!("{name}-attempt"),
+                slot: "return".into(),
+                size: output.size,
+                digest: output.digest,
+                accepted_at_ms: self.records.len() as i64 + 1,
+                coverage: Coverage::Value,
+                order_key: 0,
+            })])
+            .unwrap();
+            assert_eq!(tx.commit().unwrap(), CommitOutcome::Committed);
+            self.records.push(name);
+        }
+
+        fn claim(&mut self, engine: &mut Engine<MemoryStore>, worker: usize) {
+            let admission = engine
+                .claim(&self.workers[worker], &Selector::only(&self.id()), LEASE)
+                .unwrap();
+            let Some(admission) = admission else {
+                // Waiting on a missing slice only while no record exists.
+                let row = engine.explain(&self.id(), "observer").unwrap().unwrap();
+                let missing = row.guards.iter().any(|(_, verdict)| {
+                    matches!(verdict, Verdict::Wait(Wait::InputMissing { .. }))
+                });
+                assert!(
+                    !missing || self.records.is_empty(),
+                    "a wait on a recorded slice"
+                );
+                return;
+            };
+            match &self.pinned {
+                None => {
+                    let newest = self.records.last().expect("admitted without a record");
+                    assert_eq!(admission.asset_inputs.len(), 1);
+                    let input = &admission.asset_inputs[0];
+                    assert_eq!(input.state, AssetInputState::Bound);
+                    assert_eq!(input.commit.as_ref(), Some(newest), "not the newest record");
+                    ADMITTED.fetch_add(1, Ordering::Relaxed);
+                    self.pinned = Some((admission.fence.epoch, admission.asset_inputs.clone()));
+                }
+                Some((_, pinned)) => {
+                    assert_eq!(&admission.asset_inputs, pinned, "inputs moved");
+                    if self.records.last() != pinned[0].commit.as_ref() {
+                        KEPT.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            self.holding[worker] = Some(admission);
+        }
+
+        fn complete(&mut self, engine: &mut Engine<MemoryStore>, worker: usize, succeed: bool) {
+            let Some(admission) = self.holding[worker].clone() else {
+                return;
+            };
+            self.commits += 1;
+            let envelope = Envelope {
+                fence: admission.fence.clone(),
+                commit: format!("commit-{}", self.commits),
+                status: if succeed {
+                    Status::Succeeded
+                } else {
+                    Status::Failed {
+                        class: "error".into(),
+                        body_started: BodyStarted::Yes,
+                    }
+                },
+                outputs: Vec::new(),
+                report: Vec::new(),
+                checks: Vec::new(),
+                empty: Vec::new(),
+                evaluation: None,
+            };
+            match engine.complete(&envelope) {
+                Ok(_) | Err(Error::Rejected(Rejection::Stale)) => {}
+                Err(other) => panic!("unexpected completion result: {other}"),
+            }
+        }
+
+        fn step(&mut self, op: usize) {
+            let mut engine = Engine::open_with(self.store.clone(), limits()).unwrap();
+            match op {
+                0 | 1 => self.claim(&mut engine, op),
+                2 => self.complete(&mut engine, 0, true),
+                3 => self.complete(&mut engine, 1, false),
+                4 => {
+                    self.store.advance(i64::from(LEASE) + 1);
+                    for id in engine.expired(8).unwrap() {
+                        engine.recover_expired(&id).unwrap();
+                    }
+                }
+                5 => self.write(&mut engine),
+                _ => self.store.advance(i64::from(RECHECK) + 11),
+            }
+            self.check();
+        }
+
+        fn check(&self) {
+            let stored = self.stored();
+            match &self.pinned {
+                None => assert!(stored.is_empty(), "pinned before an admission"),
+                Some((epoch, pinned)) => {
+                    assert_eq!(stored.len(), pinned.len());
+                    for (row, input) in stored.iter().zip(pinned) {
+                        assert_eq!(row.epoch, *epoch, "pins rewritten");
+                        assert_eq!(
+                            (&row.commit, row.state),
+                            (&input.commit, input.state),
+                            "stored pins moved"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn explore(world: &World, depth: u32, visited: &mut u64) {
+        for op in 0..OPS {
+            let mut next = world.fork();
+            next.step(op);
+            *visited += 1;
+            if depth > 1 {
+                explore(&next, depth - 1, visited);
+            }
+        }
+    }
+
+    #[test]
+    fn every_short_interleaving_pins_the_newest_record_once_and_never_moves_it() {
+        let mut visited = 0;
+        explore(&World::new(), 6, &mut visited);
+        assert_eq!(visited, 7 + 49 + 343 + 2_401 + 16_807 + 117_649);
+        // Admissions and re-admissions over a newer record are reached, so
+        // the invariants are not vacuous.
+        assert!(ADMITTED.load(Ordering::Relaxed) > 0);
+        assert!(KEPT.load(Ordering::Relaxed) > 0);
+    }
+}

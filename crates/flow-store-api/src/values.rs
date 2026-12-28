@@ -22,9 +22,11 @@ fn statement(session: &dyn Session, sql: &str, columns: Vec<Type>) -> Statement 
 
 /// `Tx::load_run_values`.
 pub fn run_values(session: &mut dyn Session, run: &str) -> StoreResult<Vec<RunValue>> {
+    let terminal = crate::partitions::terminal_states();
     let query = statement(
         session,
-        "SELECT a.\"task\", a.\"epoch\", a.\"accepted_at_ms\", i.\"writes\",
+        &format!(
+            "SELECT a.\"task\", a.\"epoch\", a.\"accepted_at_ms\", i.\"writes\",
                 o.\"commit_id\", o.\"slot\", o.\"codec_contract\", o.\"representation\",
                 o.\"store\", o.\"size\", o.\"digest\", o.\"expired_at_ms\",
                 CAST(CASE WHEN m.\"commit_id\" IS NULL THEN NULL
@@ -34,14 +36,29 @@ pub fn run_values(session: &mut dyn Session, run: &str) -> StoreResult<Vec<RunVa
                                     AND (n.\"accepted_at_ms\" > m.\"accepted_at_ms\"
                                          OR (n.\"accepted_at_ms\" = m.\"accepted_at_ms\"
                                              AND n.\"commit_id\" > m.\"commit_id\")))
-                     THEN 0 ELSE 1 END AS BIGINT)
+                     THEN 0 ELSE 1 END AS BIGINT),
+                CAST(CASE WHEN m.\"commit_id\" IS NOT NULL AND EXISTS (
+                         SELECT 1 FROM @asset_input c
+                         WHERE c.\"asset\" = m.\"asset\"
+                           AND c.\"partition_key\" = m.\"partition_key\"
+                           AND c.\"commit_id\" = m.\"commit_id\"
+                           AND c.\"slot\" = o.\"slot\" AND c.\"state\" = 'bound'
+                           AND NOT EXISTS (SELECT 1 FROM @run_tombstone t
+                                           WHERE t.\"run\" = c.\"run\")
+                           AND (EXISTS (SELECT 1 FROM @run r
+                                        WHERE r.\"run\" = c.\"run\" AND NOT r.\"sealed\")
+                                OR EXISTS (SELECT 1 FROM @invocation u
+                                           WHERE u.\"run\" = c.\"run\"
+                                             AND u.\"state\" NOT IN ({terminal}))))
+                     THEN 1 ELSE 0 END AS BIGINT)
          FROM @acceptance a
          JOIN @output o ON o.\"commit_id\" = a.\"commit_id\"
          JOIN @invocation i ON i.\"run\" = a.\"run\" AND i.\"task\" = a.\"task\"
          LEFT JOIN @materialization m
            ON m.\"commit_id\" = o.\"commit_id\" AND m.\"slot\" = o.\"slot\"
          WHERE a.\"run\" = ?1
-         ORDER BY a.\"task\", o.\"slot\"",
+         ORDER BY a.\"task\", o.\"slot\""
+        ),
         vec![
             Type::Text,
             Type::Int,
@@ -54,6 +71,7 @@ pub fn run_values(session: &mut dyn Session, run: &str) -> StoreResult<Vec<RunVa
             Type::Text,
             Type::Int,
             Type::Text,
+            Type::Int,
             Type::Int,
             Type::Int,
         ],
@@ -79,6 +97,7 @@ pub fn run_values(session: &mut dyn Session, run: &str) -> StoreResult<Vec<RunVa
                     expired_at_ms: c.opt_int()?,
                 },
                 materialization: c.opt_int()?.map(|current| current != 0),
+                consumed: c.int()? != 0,
             })
         })
         .collect()

@@ -41,8 +41,9 @@ mod workers;
 pub use assets::{CheckSpec, ReportedCheck, TaskAssets};
 pub use automation::{AutomationPass, AutomationWork, Dispatched, Evaluated};
 pub use decide::{
-    Admission, CAPABILITY_ARTIFACT_STORES, FAILURE_INPUT_UNAVAILABLE, Input, InputReport, Refusal,
-    Settlement, Verdict, Wait, reachable_stores,
+    Admission, AssetInput, CAPABILITY_ARTIFACT_STORES, FAILURE_INPUT_MISSING,
+    FAILURE_INPUT_UNAVAILABLE, Input, InputReport, Refusal, Settlement, Verdict, Wait,
+    reachable_stores,
 };
 pub use envelope::{
     BodyStarted, Deferral, Deferred, Envelope, Evaluation, EvaluationRequest, Output,
@@ -218,6 +219,12 @@ pub struct Explanation {
     pub hazard: Option<&'static str>,
     /// Each port's slices at the run's pins, for a task with partitions.
     pub partitions: Option<partition::TaskSlices>,
+    /// Guard 8's asset input slices: the pins of an earlier admission, or
+    /// what an admission now would pin (a `missing` slice is a required
+    /// slice with no record), in port then key order.
+    pub asset_inputs: Vec<decide::AssetInput>,
+    /// Whether [`Self::asset_inputs`] are an earlier admission's pins.
+    pub asset_inputs_pinned: bool,
 }
 
 /// Why a claim would leave one ready task of a run waiting now, for the
@@ -792,9 +799,9 @@ impl<S: Store> Engine<S> {
                 && snapshot.is_some()
                 && let Some(row) = &ctx.run
             {
-                let pins = partition::Pins::load(&mut tx, row)?.ok_or_else(|| {
-                    StoreError::Corrupt(format!("partitioned run {name} has no pins"))
-                })?;
+                // A plan whose ports use no domain pins none.
+                let pins = partition::Pins::load(&mut tx, row)?
+                    .unwrap_or_else(|| partition::Pins::empty(row.created_at_ms));
                 planned = Some(
                     partition::plan_tasks(&mut tx, plan, &pins, self.limits.port_slices)
                         .map_err(pin_error)?,
@@ -802,6 +809,7 @@ impl<S: Store> Engine<S> {
             }
             for task in &plan.tasks[start..end] {
                 let task_planned = planned.as_ref().and_then(|all| all.get(&task.task));
+                let producers: &[String] = task_planned.map_or(&[], |found| &found.producers);
                 let writes = match task_planned {
                     Some(found) => partition::merge_scopes(&task.writes, found.slices.scopes()),
                     None => task.writes.clone(),
@@ -834,8 +842,10 @@ impl<S: Store> Engine<S> {
                     // task without predecessors starts out ready; in a
                     // linked run, also one whose predecessors are all bound.
                     state: match &decision {
-                        Some(decision) => link::initial_state(decision, task),
-                        None if task.after.is_empty() => InvocationState::Ready,
+                        Some(decision) => link::initial_state(decision, task, producers),
+                        None if task.after.is_empty() && producers.is_empty() => {
+                            InvocationState::Ready
+                        }
                         None => InvocationState::Waiting,
                     },
                     epoch: 0,
@@ -881,6 +891,20 @@ impl<S: Store> Engine<S> {
                         parameter: edge.parameter.clone(),
                         optional: edge.optional,
                         binding: edge.binding,
+                    })
+                }));
+                // The derived `asset` edges: they order, the trigger rule
+                // ignores them (`partition::asset_edges`).
+                mutations.extend(producers.iter().map(|producer| {
+                    Mutation::InsertEdge(EdgeRow {
+                        run: name.clone(),
+                        task: task.task.clone(),
+                        predecessor: producer.clone(),
+                        kind: EdgeKind::Asset,
+                        slot: None,
+                        parameter: None,
+                        optional: false,
+                        binding: 0,
                     })
                 }));
                 if let Some(bound) = decision
@@ -961,7 +985,7 @@ impl<S: Store> Engine<S> {
                     ctx.now_ms,
                 ));
             }
-            Self::load_inputs(&mut tx, &mut ctx)?;
+            Self::load_inputs(&mut tx, &mut ctx, self.limits.port_slices)?;
             Self::load_gate(&mut tx, &mut ctx)?;
             Self::load_scopes(&mut tx, &mut ctx)?;
             limits.fill(&mut tx, &mut ctx)?;
@@ -1069,16 +1093,27 @@ impl<S: Store> Engine<S> {
         Ok(None)
     }
 
-    /// Fill what guard 8 reads: the output rows, without values, and the
-    /// unavailability records of every succeeded data predecessor.
-    fn load_inputs(tx: &mut S::Tx<'_>, ctx: &mut ClaimContext) -> Result<()> {
-        let commits: Vec<String> = ctx
+    /// Fill what guard 8 reads: the asset input slices
+    /// ([`partition::admit::fill`]), and the output rows, without values,
+    /// and the unavailability records of every succeeded data predecessor
+    /// and every bound asset input.
+    fn load_inputs(tx: &mut S::Tx<'_>, ctx: &mut ClaimContext, limit: usize) -> Result<()> {
+        partition::admit::fill(tx, ctx, limit)?;
+        let mut commits: Vec<String> = ctx
             .predecessors
             .iter()
             .filter(|predecessor| predecessor.edge.kind == EdgeKind::Data)
             .filter_map(|predecessor| predecessor.acceptance.as_ref())
             .map(|accepted| accepted.commit.clone())
+            .chain(
+                ctx.asset_inputs
+                    .rows()
+                    .filter(|row| row.state == flow_store_api::partitions::AssetInputState::Bound)
+                    .filter_map(|row| row.commit.clone()),
+            )
             .collect();
+        commits.sort();
+        commits.dedup();
         if !commits.is_empty() {
             ctx.inputs = tx.load_inputs(&commits)?;
         }
@@ -1317,7 +1352,7 @@ impl<S: Store> Engine<S> {
             return Err(Rejection::Stale.into());
         };
         Self::active(&self.deployment, &claim.deployment)?;
-        Self::load_inputs(&mut tx, &mut claim)?;
+        Self::load_inputs(&mut tx, &mut claim, self.limits.port_slices)?;
         let ctx = tx.load_completion_context(fence, None, 0)?;
         match decide::decide_return(&claim, &ctx, &self.deployment, fence, reports)? {
             decide::ReturnDecision::Replay => Ok(()),
@@ -1756,7 +1791,7 @@ impl<S: Store> Engine<S> {
         let mut tx = self.store.begin(Intent::Read)?;
         let mut ctx = Self::load_only(&mut tx, id, worker)?;
         if let Some(ctx) = &mut ctx {
-            Self::load_inputs(&mut tx, ctx)?;
+            Self::load_inputs(&mut tx, ctx, self.limits.port_slices)?;
             Self::load_gate(&mut tx, ctx)?;
             Self::load_scopes(&mut tx, ctx)?;
             runs::ClaimLimits::default().fill(&mut tx, ctx)?;
@@ -1794,6 +1829,8 @@ impl<S: Store> Engine<S> {
                 .filter(|predecessor| predecessor.edge.binding == 0)
                 .map(|predecessor| (predecessor.edge.predecessor.clone(), predecessor.state))
                 .collect(),
+            asset_inputs: decide::AssetInput::of_context(&ctx.asset_inputs),
+            asset_inputs_pinned: ctx.asset_inputs.pinned,
             invocation: ctx.invocation,
             partitions,
         }))

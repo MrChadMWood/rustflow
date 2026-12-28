@@ -58,6 +58,20 @@ fn the_corpus_enumerates_every_crash_point_and_truthful_resolution() {
         }
     }
     assert_eq!(checkpoints.len(), faults::EXPECTED_CHECKPOINT_SCENARIOS);
+    let admissions = faults::admission_scenarios();
+    for crash in faults::ADMIT_CRASHES {
+        for retry_safe in [false, true] {
+            for newer in [false, true] {
+                assert!(
+                    admissions.iter().any(|scenario| scenario.crash == *crash
+                        && scenario.retry_safe == retry_safe
+                        && scenario.newer == newer),
+                    "{crash:?} {retry_safe} {newer}"
+                );
+            }
+        }
+    }
+    assert_eq!(admissions.len(), faults::EXPECTED_ADMISSION_SCENARIOS);
 }
 
 #[test]

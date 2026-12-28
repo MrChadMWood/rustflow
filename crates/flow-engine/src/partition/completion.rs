@@ -85,8 +85,8 @@ pub fn stored<T: Tx + ?Sized>(
     let Some(partitions) = &assets.partitions else {
         return Ok(None);
     };
-    let pins = Pins::load(tx, run)?
-        .ok_or_else(|| StoreError::Corrupt(format!("partitioned run {} has no pins", run.run)))?;
+    // A plan whose ports use no domain stores no pins.
+    let pins = Pins::load(tx, run)?.unwrap_or_else(|| Pins::empty(run.created_at_ms));
     let outputs: Vec<&str> = assets.outputs.keys().map(String::as_str).collect();
     let membership = StoreMembership::new(tx, &pins.revisions);
     let slices = task_slices(&outputs, partitions, &pins, &membership, limit);

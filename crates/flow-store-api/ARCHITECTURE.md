@@ -167,7 +167,9 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
   `dependents` is `Loaded(vec![])`. With a commit, `prior` is the attempt that already
   carries that commit id on **any** invocation, and `dependents` is `Deferred` when the
   task has more than `fanout` direct successors in any state (then none is loaded or
-  locked), else the `waiting` ones.
+  locked), else the `waiting` ones. Each dependent lists every first edge's predecessor
+  with its state and edge kind, so the engine can leave `asset` edges out of the trigger
+  rule.
 - `load_propagation` examines up to `limit` successors after the row's cursor, returns the
   `waiting` ones among them, and sets `next` to the last examined successor only when
   more remain.
@@ -200,7 +202,9 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
   `RunTable`; `load_tombstone`, `load_tombstones` and `load_pin` read those rows.
 - Value and sweep loads take no locks and run their SQL once (`src/values.rs`):
   `load_run_values(run)` the accepted outputs of one run with their task's
-  epoch, acceptance time and write scopes; `load_condemned(store, after, limit)` and
+  epoch, acceptance time and write scopes, whether the output is its slice's current
+  record, and `consumed`: whether a `bound` `asset_input` row of an untombstoned run that
+  is unsealed or has a non-terminal invocation names it; `load_condemned(store, after, limit)` and
   `load_condemned_object(store, digest)` the sweep rows; `load_referenced(store,
   digests)` the digests an unexpired output or a checkpoint names;
   `load_plan_candidates(after, limit)` the plan revisions no run or flow names and
@@ -228,7 +232,10 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
 - `load_inputs(commits)` returns the `output` rows of those commits without their value
   bytes, ordered by `(commit, slot)`, and every `input_unavailable` row of those commits,
   whatever its state. It takes no locks. `load_claim_context` leaves
-  `ClaimContext.inputs` empty. `load_unavailable(after, limit)` pages the `open` records
+  `ClaimContext.inputs` and `ClaimContext.asset_inputs` empty; the engine fills the
+  latter from `load_asset_inputs` and `load_slice_records` (`AssetInputContext`:
+  `pinned`, one `AssetPort {parameter, asset, missing, rows}` per input port, time
+  windows by slice). `load_unavailable(after, limit)` pages the `open` records
   in `(commit, slot)` order. `PutInputUnavailable` inserts or replaces the row of its key;
   it is applied after the invocation and attempt rows of its transaction, so it adds no
   lock ahead of the order above.

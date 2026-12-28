@@ -178,7 +178,9 @@ retention:
 
 As with runs, the rules are a union and only rules written in the file count:
 with no `retention.values` nothing expires. A value always stays while its
-run is unfinished, pinned, or linked from a retained rerun. **Every value of
+run is unfinished, pinned, or linked from a retained rerun, and while an
+unfinished run holds it as an asset input slice (`pending_consumer`; only the
+values that run took, not the rest of their run's). **Every value of
 a task that writes an asset is kept**: until asset-version retention decides
 which versions of an asset go, the deployment cannot tell an asset's current
 value from an old one, so it keeps them all.

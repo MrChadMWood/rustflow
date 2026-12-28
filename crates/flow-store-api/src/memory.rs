@@ -540,6 +540,7 @@ impl State {
                 Ok((
                     edge.predecessor.clone(),
                     self.state_of(&edge.run, &edge.predecessor)?,
+                    edge.kind,
                 ))
             })
             .collect::<StoreResult<_>>()?;
@@ -668,6 +669,7 @@ impl Tx for MemoryTx<'_> {
             placement: PlacementContext::default(),
             run_limit: None,
             gate: Default::default(),
+            asset_inputs: Default::default(),
         }))
     }
 
@@ -1468,6 +1470,8 @@ impl Tx for MemoryTx<'_> {
                                 && (n.accepted_at_ms, &n.commit) > (m.accepted_at_ms, &m.commit)
                         })
                     });
+                let consumed =
+                    materialization.is_some() && state.consumed(&output.commit, &output.slot);
                 found.push(RunValue {
                     task: acceptance.invocation.task.clone(),
                     epoch: acceptance.epoch,
@@ -1475,6 +1479,7 @@ impl Tx for MemoryTx<'_> {
                     writes: invocation.writes.clone(),
                     output: output.head(),
                     materialization,
+                    consumed,
                 });
             }
         }
