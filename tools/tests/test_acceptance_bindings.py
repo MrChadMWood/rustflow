@@ -227,6 +227,9 @@ _FOCUSED = ('focused native proof of a component the installed journeys rely on;
 _SCHEDULED = ('the scheduled-job contract that one repeated plain `rflow run` continues the '
               'one unfinished run or starts the next (the decision that orchestration is '
               'decoupled from scheduling); no r3.2 acceptance case states it yet')
+_OLD_ORDER = ('the earlier daily-campaign and capture-order route; its cases (W02, W21, W22, '
+              'W24) are bound to the engine_ordered_days journey and the order, gates and '
+              'streams conformance cases, and the route is removed with its lanes')
 
 # Blocking gate lanes no acceptance case binds, each with its reason: the
 # behaviour the lane proves (an installed journey's own summary) without a
@@ -234,6 +237,10 @@ _SCHEDULED = ('the scheduled-job contract that one repeated plain `rflow run` co
 # and a lane that becomes bound must leave the list.
 UNBOUND_LANES = {
     'installed/ordinary_scheduled_reentry': _SCHEDULED,
+    'installed/daily_backfill_prior_day_policy': _OLD_ORDER,
+    'installed/daily_backfill_stage_repair': _OLD_ORDER,
+    'installed-capture/wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox': _OLD_ORDER,
+    'installed-capture/wheel_installed_sealed_json_capture_feeds_exact_inbox': _OLD_ORDER,
     'installed/postgres-ordinary_scheduled_reentry': _SCHEDULED,
     'native/format': _LINT,
     'native/clippy': _LINT,
