@@ -317,7 +317,7 @@ fn check_request(subject: &NativeMaterialization) -> LocalTextCheck {
 fn checked_ordered_binding_refuses_fresh_authority_when_pin_is_changed() {
     use crate::native_task::{
         OrderedCaptureBoundary, OrderedCaptureLoad, OrderedCapturePass, OrderedCaptureWake,
-        OrderedSensorDecision, ordered_sensor_run_id,
+        ordered_sensor_run_id,
     };
     use flow_core::capture_order::InitialBoundary;
     use flow_model::{
@@ -424,7 +424,6 @@ fn checked_ordered_binding_refuses_fresh_authority_when_pin_is_changed() {
                 trigger,
                 expected_revision: 0,
                 source_cut: 1,
-                daily: None,
                 required_pass: None,
             },
             OrderedCaptureLoad {
@@ -463,10 +462,7 @@ fn checked_ordered_binding_refuses_fresh_authority_when_pin_is_changed() {
         TriggerCursor::default()
     );
     set_pin(&store, Some(commit), Some(&pin));
-    assert!(matches!(
-        wake(&mut store).unwrap(),
-        Some(OrderedSensorDecision::Admit(_, None))
-    ));
+    assert!(wake(&mut store).unwrap().is_some());
 
     let worker = store.register_worker("load-worker").unwrap();
     let reserve = |store: &mut SqliteTaskStore| {

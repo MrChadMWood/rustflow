@@ -1284,51 +1284,6 @@ pub(in crate::native_task) fn read_cut(
     Ok(cut)
 }
 
-/// Read an ordinary producer behind a verified schedule occurrence, without
-/// interpreting a source capture receipt as a destination confirmation.
-pub(in crate::native_task) fn read_daily_task(
-    tx: &Connection,
-    deployment: &Deployment,
-    schedule: &DailyCivilSchedule<'_>,
-    evaluation: &TriggerEvaluation,
-    key: &str,
-) -> Result<Option<flow_model::native_task::InvocationId>> {
-    let (registration, cut) = require_registration(tx, schedule)?;
-    require(!reserved_capture_cut(&cut))?;
-    let request = evaluation
-        .requests
-        .iter()
-        .find(|request| request.key == key)
-        .ok_or(CommandError::Format)?;
-    let binding = read_binding(tx, schedule.trigger(), key)?.ok_or(CommandError::Format)?;
-    if binding.payload != request.payload {
-        return Err(Rejection::Conflict.into());
-    }
-    let Some(run) = binding.run_id else {
-        require(binding.pending)?;
-        return Ok(None);
-    };
-    require(
-        !binding.pending
-            && trigger_run_id(&deployment.namespace, schedule.trigger(), key).as_deref()
-                == Some(&run),
-    )?;
-    read_admission(tx, schedule.trigger(), key)?
-        .ok_or(CommandError::Format)?
-        .check_replay(&deployment.namespace, &registration, evaluation)?;
-    let task = catalog_root(&cut, &run)?;
-    check_planned(tx, &task)?;
-    Ok(Some(task.id))
-}
-
-pub(in crate::native_task) fn check_daily_task_registration(
-    tx: &Connection,
-    schedule: &DailyCivilSchedule<'_>,
-) -> Result<()> {
-    let (_, cut) = require_registration(tx, schedule)?;
-    require(!reserved_capture_cut(&cut))
-}
-
 fn pinned_task(tx: &Connection, run: &TriggerRun, pin: &str) -> Result<Option<Invocation>> {
     let Some(cut) = read_cut(tx, pin)? else {
         return Ok(None);

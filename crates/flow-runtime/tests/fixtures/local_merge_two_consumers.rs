@@ -3,7 +3,7 @@ use super::*;
 use flow_model::native_task::Rejection;
 use flow_store::native_task::{
     CommandError, OrderedCaptureBoundary, OrderedCaptureLoad, OrderedCaptureWake,
-    OrderedSensorDecision,
+    OrderedSensorRequest,
 };
 
 struct Consumer<'a> {
@@ -136,7 +136,7 @@ fn native_wake(
     trigger: &str,
     member: usize,
     required_pass: Option<&OrderedCapturePass>,
-) -> Result<Option<OrderedSensorDecision>, CommandError> {
+) -> Result<Option<OrderedSensorRequest>, CommandError> {
     let mut store = SqliteTaskStore::open(native).unwrap();
     let namespace = &store.deployment().namespace;
     let mut id = consumer.invocation(member);
@@ -178,7 +178,6 @@ fn native_wake(
             trigger,
             expected_revision: member as i64,
             source_cut: if member == 0 { 3 } else { 4 },
-            daily: None,
             required_pass,
         },
         OrderedCaptureLoad {

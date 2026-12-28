@@ -217,8 +217,8 @@ CONSUMERS = {
 HIJ_SDK = (
     # incremental_capture.py authors and runs captures with the lane's SDK.
     "attested-catalog", "inactive-attested-catalog",
-    # These stage the lane's installed Python as the daily task interpreter.
-    "ordered-daily-policy", "ordered-sensor-race",
+    # This stages the lane's installed Python as the daily task interpreter.
+    "ordered-sensor-race",
 )
 HIJ_NATIVE = (
     "installed-archive-roots", "sealed-json-capture", "stopped-transitive-browser",

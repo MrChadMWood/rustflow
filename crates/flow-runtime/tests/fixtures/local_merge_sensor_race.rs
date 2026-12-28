@@ -152,9 +152,108 @@ pub(super) fn assert_single_request(
     assert_eq!(requests, [run.request]);
 }
 
+/// One owner-approved daily ordinary root, provisioned and admitted by its
+/// schedule's wake in the merge workspace.
+struct DailyRoot {
+    profile: PathBuf,
+    trigger: &'static str,
+    evaluation: String,
+    request: String,
+    id: InvocationId,
+    workspace: PathBuf,
+}
+
+fn daily_command(action: &str, profile: &Path) -> Command {
+    let python = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_DAILY_PYTHON").unwrap());
+    let mut cmd = command_as(&python, profile.parent().unwrap(), Some(OPERATOR));
+    cmd.args(["-I", "-m", "rflow._local_cli", "schedule", action])
+        .arg(profile);
+    cmd
+}
+
+impl DailyRoot {
+    fn admit(native: &Path) -> Self {
+        let workspace = native.parent().unwrap();
+        let deployment = SqliteTaskStore::open_read_only(native)
+            .unwrap()
+            .deployment()
+            .clone();
+        let plan = workspace.join("daily-plan.json");
+        let inputs = workspace.join("daily-inputs.json");
+        let source = r#"from rflow.local import task
+
+@task
+def validate():
+    from pathlib import Path
+    from time import sleep
+    mode = Path("daily-mode").read_text()
+    with Path("daily-entries").open("a") as entered:
+        entered.write(mode + "\n")
+    if mode == "hold":
+        while not Path("daily-release").exists():
+            sleep(0.01)
+    return False
+"#;
+        write_config(
+            &plan,
+            &json!({"version":1,"source":source,"tasks":[{"name":"validate","inputs":{}}]}),
+        );
+        write_config(&inputs, &json!({}));
+        for path in [&plan, &inputs] {
+            assign_role(path, OPERATOR);
+        }
+        let trigger = "orders-daily-validation";
+        let profile = workspace.join(format!("{trigger}.json"));
+        let handoff = workspace.join(trigger);
+        fs::DirBuilder::new().mode(0o700).create(&handoff).unwrap();
+        assign_role(&handoff, OPERATOR);
+        write_config(
+            &profile,
+            &json!({
+                "version":1, "native_db":native, "commands_dir":handoff,
+                "namespace":deployment.namespace, "incarnation":deployment.incarnation, "trigger":trigger,
+                "first_day":1, "last_day":1, "second_of_day":0, "max_lateness_seconds":60,
+                "tzif":utc_calendar(), "horizon_start_utc":0, "horizon_end_utc":5 * 86_400,
+                "task":"validate", "ordinary_root":{"plan":plan,"retained_inputs":inputs},
+                "wake":{"observed_utc":86_400,"page_days":1,"after_revision":0,
+                    "evaluation_limit":2,"expected_cursor_revision":0}
+            }),
+        );
+        assign_role(&profile, OPERATOR);
+        let provisioned = json_reply(daily_command("provision-task", &profile).output().unwrap());
+        assert_eq!(provisioned["status"], "provisioned");
+        let wake = json_reply(daily_command("wake-once", &profile).output().unwrap());
+        assert_eq!(wake["status"], "admitted");
+        Self {
+            profile,
+            trigger,
+            evaluation: wake["evaluation"]["id"].as_str().unwrap().to_owned(),
+            request: wake["selected"]["request_key"].as_str().unwrap().into(),
+            id: serde_json::from_value(wake["selected"]["invocation"].clone()).unwrap(),
+            workspace: workspace.into(),
+        }
+    }
+
+    fn command(&self, action: &str) -> Command {
+        let mut cmd = daily_command(action, &self.profile);
+        cmd.args([&self.evaluation, &self.request]);
+        cmd
+    }
+
+    fn resolve(&self) -> Value {
+        json_reply(self.command("resolve-task").output().unwrap())
+    }
+
+    fn mode(&self, mode: &str) {
+        let path = self.workspace.join("daily-mode");
+        fs::write(&path, mode).unwrap();
+        assign_role(&path, OPERATOR);
+    }
+}
+
 pub(super) fn independent_daily(native: &Path) {
-    let daily = DailyFixture::prepare(native, DailyCase::Held);
-    let root = daily.original.as_ref().unwrap();
+    let root = DailyRoot::admit(native);
+    let daily = &root;
     assert_eq!(root.resolve()["status"], "inconclusive");
     daily.mode("hold"); // The authored body waits on the fixture's release marker.
     let mut command = root.command("launch-task");
@@ -184,7 +283,7 @@ pub(super) fn independent_daily(native: &Path) {
     assert_eq!(accepted.tasks[0].receipt, receipt);
     assert_single_request(
         &read,
-        &daily.policy.original.trigger,
+        root.trigger,
         &root.evaluation,
         &root.request,
         &root.id,

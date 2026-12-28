@@ -203,47 +203,7 @@ completed-empty stage has its original receipt and no apply binding. Stopped
 inspection exposes this evidence in bounded pages without requiring the
 source, destination, CAS or running workers.
 
-An explicit owner repair can replace one definitively failed stage
-(`issue_daily_campaign_stage_repair`, format 97 `daily_campaign_stage_repair`).
-The authorization names the exact accepted failed commit, the replacement
-digest, actor and reason; its digest is the repair invocation's run, revision
-and inputs. The repair is a separate retry-safe fetch, claimed only on the
-campaign stage route, counted against the active-fetch limit, and accepted
-only with the authorized bytes (exactly `[]` for empty). The failed stage
-row, attempt and receipt are unchanged. The day's effective stage is the
-repair receipt only through this record. Ordered apply, its protected
-selection and settlement then use that receipt from the unchanged settled
-prefix. Later days wait until the repaired day settles, and unaffected
-accepted days keep their receipts. A day can have at most one repair.
-Replay of the same authorization is exact. Another authorization, a
-crossed commit or day, a successful stage, or cancellation refuses before
-any write. A repaired campaign is outside the inactive copy boundary below.
-
-A campaign can declare a prior-day `predecessor` policy (format 100
-`daily_campaign_disposition`): `satisfied_by` is `task_success` (the previous
-member's stage succeeded and its day settled, including completed empty) or
-`materialization` (its stage accepted a materialization of the day slot that
-settled through a confirmed apply). `on_unsatisfied` is `wait_for_repair`,
-`skip` or `fail_before_execution`; the decision is the shared single-day
-`partition::predecessor::condition::decide` over the settled predecessor.
-The first selected member is the scope origin. Because a day reaches the
-frontier only after its predecessor settles, a running, held or unaccepted
-predecessor always waits. `gate_daily_campaign_day` decides the frontier day
-in one write: wait-for-repair reports the exact unsatisfied evidence and
-leaves the prefix; skip or failure before execution inserts the disposition
-and advances the prefix without preparing, reserving or dispatching an apply.
-Without wait-for-repair, a day whose own stage failed definitively (and has no
-issued repair) settles as `stage_failed`, so later days see a failed
-predecessor; a settled failure can no longer be repaired. A skip or failure
-before execution is not success, so it leaves the next day unsatisfied too.
-Apply preparation, claim and dispatch gating, and settlement recompute the
-same decision; a completed-empty day cannot settle past an unsatisfied
-materialization condition. Each retained disposition is recomputed from the
-immutable predecessor evidence on read; a crossed outcome or reason is a
-format error. Concurrent writers in separate processes return the one retained
-decision. An absent policy keeps the original declaration bytes and behavior.
-
-Partial, failed, repaired, disposed, unresolved or mixed execution histories are outside this
+Partial, failed, unresolved or mixed execution histories are outside this
 passive boundary. Both the original's deactivation and the new identity fence
 native writes; neither establishes physical stop. Activation remains refused
 until there is supported old-side fencing and an exact destination handoff.
@@ -1301,14 +1261,7 @@ The installed stock route binds this boundary for a strict plain inbox with
 The empty and successor plans supply the exact windows, so the predicate is
 part of the scope policy. The SQLite `operator-inbox-delivery` route accepts the
 same boundary as an `after_completed_empty` order
-([runtime](runtime.md#sqlite-materialization-inbox-destination)). The SQLite
-route's installed check over one empty poll is `local_capture_inbox
-empty_predicate::wheel_installed_completed_empty_poll_satisfies_task_success_but_not_materialization`,
-run by part 3 of `tests/installed/worked_case_sqlite.py`.
-Under `task-success` the successor is accepted at epoch 1; under
-`materialization` it reports `not_admitted` with no attempt, application key,
-consumption or inbox row, and a declaration with the other predicate is
-refused.
+([runtime](runtime.md#sqlite-materialization-inbox-destination)).
 
 `PostgresTasks::pending_capture_page` (and `plan_pending_capture_inputs`)
 read locally verified stock orders landings for the stock local ordered
@@ -2924,64 +2877,6 @@ qualify a crash before the evaluation commit or a two-host race.
 The [sensor handoff below](#private-sensor-to-protected-load-handoff) checks a
 typed prerequisite and exercises refusal at the same native planned-route
 preflight, not this executable or its receipt authority.
-
-##### Owner-approved daily task success on the ordered wake
-
-The owner may set `daily_predecessor` in `orders_merge_operator provision-pair`
-when `sensor_trigger` is configured. The owner manifest binds this policy to
-the second exact operation. Its `consumer_day` is the approved civil-day
-assignment for that operation, expressed as days since 1970-01-01
-independently of the source revision. The other policy fields are:
-
-- `tzif` (an array of bytes), `horizon_start_utc`, and `horizon_end_utc`
-  identify the pinned calendar.
-- `second_of_day`, `max_lateness_seconds`, and `target_digest` match the
-  registered one-day schedule and its ordinary task cut.
-- `original` is `{trigger, evaluation}` for the previous civil day. The
-  optional `repair` uses the same fields to name a distinct registered
-  trigger and exact evaluation for that same day, calendar, and task cut.
-
-Provision and launch the original and repair with the
-[ordinary Python schedule commands](../trigger-launch-binding.md#operating-one-root).
-Use their published cut digest and exact evaluation IDs in the owner policy.
-`resolve-task` returns the native accepted receipt or original hold selected
-by that handoff.
-
-The wake first checks the sparse destination predecessor as usual. It then
-checks the exact daily evaluation and ordinary task evidence in the native
-wake transaction. An unknown evaluation, pending or running task, or recovery
-hold still waits, with no trigger advance. Only a verified missed deadline
-or civil gap, or an accepted failed task without a recovery hold, is definitive.
-The configured `on_unsatisfied` action is `wait_for_repair`, `skip`, or
-`fail_before_execution`. A before-execution result retains the exact reason
-under the trigger evaluation, with no run, invocation, attempt, reservation,
-or destination effect. `sensor-resolve` with the original profile reads
-that decision back. These records are not completed task receipts.
-
-For `wait_for_repair`, a subsequent wake uses the next trigger revision
-and the same observation and operation. Only success from the preapproved
-repair admits it, using the original sparse ordering and reservation path.
-The earlier wait and its original evidence remain readable. A daily ordinary
-success is not a sparse destination confirmation and cannot substitute for
-one. Skip and fail do not mark any capture input consumed.
-
-```sh
-unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- \
-  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge" \
-  --ordered-daily-policy "$installed_flow_local" "$installed_python"
-```
-
-This mapped control uses the installed package and its Python interpreter with
-the separately built sidecar. It covers a missed-day skip, a running then held
-Python producer, a settled Python failure, and a failed prior day repaired by
-its exact preapproved scheduled Python replacement. A fifth run makes the
-prior-day root a once-only loader (`once=` keyed by `occurrence.period`). Its
-lost acknowledgement holds the scope; its relaunch and another schedule's
-`wake-once` of the same day are refused with `DAILY_TASK_ONCE_SCOPE_HELD`, and
-the merge waits. After `rflow recovery reconcile-once`, the reconciled success
-satisfies the policy and the merge applies, while the other schedule's wake is
-refused with `DAILY_TASK_ONCE_SCOPE_RETAINED`. It uses one local SQLite
-workspace and does not exercise two-node scheduling or general backfills.
 
 ### Native trigger acceptance
 

@@ -106,10 +106,7 @@ impl SqliteTaskStore {
         )?;
         self.write(|tx, deployment| {
             let registration = registration(tx, key)?.ok_or(Rejection::Stale)?;
-            if index != registration.settled
-                || registration.cancellation.is_some()
-                || !predecessor::day_proceeds(tx, &deployment.namespace, &registration, index)?
-            {
+            if index != registration.settled || registration.cancellation.is_some() {
                 return Ok(None);
             }
             let Some(plan) = apply_plan(tx, &deployment.namespace, &registration, index)? else {
@@ -209,11 +206,7 @@ impl SqliteTaskStore {
         )?;
         self.write(|tx, deployment| {
             let registration = registration(tx, key)?.ok_or(Rejection::Stale)?;
-            // A disposition settles without an apply; it is not a settlement
-            // of the stage. The frontier settles only a proceeding day.
-            if index > registration.settled
-                || !predecessor::day_proceeds(tx, &deployment.namespace, &registration, index)?
-            {
+            if index > registration.settled {
                 return Ok(false);
             }
             let Some((receipt, value, _)) =
@@ -285,39 +278,8 @@ pub(super) fn stage_result(
     Ok(Some((receipt, value, materialization)))
 }
 
-/// The day's effective stage outcome: the original stage, unless it is an
-/// accepted definitive failure with an accepted owner repair.
+/// The receipt of the member's stage fetch.
 fn accepted_stage_receipt(
-    tx: &Connection,
-    namespace: &str,
-    campaign: &DailyCampaign,
-    index: i64,
-) -> Result<Option<Receipt>> {
-    let original = original_stage_receipt(tx, namespace, campaign, index)?;
-    let Some(failed) = original
-        .as_ref()
-        .filter(|receipt| receipt.completion.status == OutcomeStatus::Failed)
-    else {
-        return Ok(original);
-    };
-    let Some(binding) = repair::member_repair(tx, campaign.trigger(), index)? else {
-        return Ok(original);
-    };
-    repair::verified_repair(tx, campaign, &binding)?;
-    require(binding.authorization.failed_stage_commit == failed.completion.commit)?;
-    let Some(commit) = &binding.stage_commit else {
-        return Ok(original);
-    };
-    let receipt = lookup(tx, namespace, commit)?.ok_or(CommandError::Format)?;
-    require(
-        receipt.completion.fence.invocation == binding.id
-            && receipt.completion.status == OutcomeStatus::Succeeded,
-    )?;
-    Ok(Some(receipt))
-}
-
-/// The receipt of the member's original stage fetch, never a repair.
-pub(super) fn original_stage_receipt(
     tx: &Connection,
     namespace: &str,
     campaign: &DailyCampaign,
@@ -460,10 +422,7 @@ pub(in crate::native_task) fn apply_allowed(
     };
     let registration = registration(tx, &key)?.ok_or(CommandError::Format)?;
     if id != &stored
-        || (!settle_only
-            && (registration.cancellation.is_some()
-                || index != registration.settled
-                || !predecessor::day_proceeds(tx, &deployment.namespace, &registration, index)?))
+        || (!settle_only && (registration.cancellation.is_some() || index != registration.settled))
     {
         return Ok(false);
     }

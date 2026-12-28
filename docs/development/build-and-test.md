@@ -144,7 +144,7 @@ handoff across a real delay. Do not substitute virtual time for process-kill or
 commit/rollback boundaries, where the actual durable cut is the evidence.
 
 Composed native debug fixtures (the `flow-store` genuine dependency, collection,
-discovery, port-registry, routing and daily-predecessor fixtures) keep one
+discovery, port-registry, routing and predecessor fixtures) keep one
 reader or writer open across many unoptimized proof phases. Their oracles are
 work, bytes, rows, identity and rollback, not elapsed time, so on a loaded host
 the candidate 1024 ms reader lifetime or owner invocation deadline used to
@@ -584,7 +584,7 @@ Wheel-installed native consumers: `wheel-installed-mapped-sensor` stages the lan
 and runs on both release-gate lanes. `wheel_installed_schedule_timer_restart`, `wheel_installed_timer_launches_original_daily_root_once`, `wheel_installed_missed_tick_policy_across_fall_fold`, `wheel_installed_timer_accepts_one_exact_empty_poll`, `wheel_installed_history_resumes_after_link_loss`, `wheel_installed_stock_pack_resumes_after_link_loss` drive only the installed CLI and engine and run on 3.14 in
 the release gate, on every lane in the full matrix.
 
-Local H/I/J: the lane install always runs. `attested-catalog`, `inactive-attested-catalog`, `ordered-daily-policy`, `ordered-sensor-race` author captures or run daily tasks
+Local H/I/J: the lane install always runs. `attested-catalog`, `inactive-attested-catalog`, `ordered-sensor-race` author captures or run daily tasks
 with the lane's SDK and run on both release-gate lanes. These native chains run on 3.14 in the
 release gate and on every lane in the full matrix: `installed-archive-roots`, `sealed-json-capture`, `stopped-transitive-browser`, `workspace-sqlite-browser`, `observed-transform-browser`, `ordered-sparse-associated`, `two-ordered-consumers`, `two-ordered-pass-sensors`, `ordered-pass-correction`, `ordered-fail-correction`, `independent-destinations`, `ordinary-capture-consumers`, `independent-destinations-restored`, `ordered-hold-audit`, `ordered-detached`, `capture-recency`, `checked-ordered`, `checked-ordered-archive`, `postgres-history`, `postgres-operator-fixture`. These install the wheel into the 3.14
 Playwright interpreter or read 3.14-only fixtures and never run on another lane: `asset-edges`, `postgres-pack-pages-browser`, `postgres-ordered-browser`, `postgres-ordered-browser-worked-case`, `workspace-postgres-browser`, `capture-ancestry-browser`, `retained-ancestry-browser`, `named-ancestry-browser`, `named-ancestry-browser--linked`, `named-ancestry-browser--inactive-linked`, `named-ancestry-browser--postgres`, `named-ancestry-browser--postgres--linked`, `named-ancestry-browser--postgres--inactive-linked`, `named-ancestry-browser--postgres--passive-copy`.

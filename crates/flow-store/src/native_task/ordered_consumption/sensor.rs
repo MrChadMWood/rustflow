@@ -1,5 +1,4 @@
 //! One bounded ordered-capture wake on the existing trigger ledger.
-use super::daily::{DailyDecision, DailyDisposition};
 use super::*;
 use crate::native_task::trigger::{
     TriggerEvaluation, TriggerRequest, accept_ordered_capture,
@@ -44,7 +43,6 @@ pub struct OrderedCaptureWake<'a> {
     pub trigger: &'a str,
     pub expected_revision: i64,
     pub source_cut: i64,
-    pub daily: Option<&'a DailyPredecessorPolicy>,
     /// Pinned by the deployment owner and compared with the native scope.
     pub required_pass: Option<&'a OrderedCapturePass>,
 }
@@ -70,7 +68,6 @@ fn approved_pass(
             && prior.1 == original.slot.subject_commit
             && first.1 == requested.slot.subject_commit
             && first.1 != original.slot.subject_commit
-            && wake.daily.is_none()
         {
             require(requested.is_valid())?;
             // A separately provisioned successor has no recipe until its
@@ -84,10 +81,7 @@ fn approved_pass(
             }
             return Ok(None);
         }
-        require(
-            required.as_ref().map(|(_, pin)| pin) == wake.required_pass
-                && (required.is_none() || wake.daily.is_none()),
-        )?;
+        require(required.as_ref().map(|(_, pin)| pin) == wake.required_pass)?;
         Ok(Some((
             required.map(|(digest, _)| digest),
             !checks.is_empty(),
@@ -109,19 +103,6 @@ pub struct OrderedSensorRequest {
     pub revision: i64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum OrderedSensorDecision {
-    Admit(OrderedSensorRequest, Option<DailyDecision>),
-    BeforeExecution(OrderedSensorRequest, DailyDecision),
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DailyPayload {
-    plan: String,
-    decision: DailyDecision,
-}
-
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 struct Cursor {
     scope: String,
@@ -133,8 +114,6 @@ struct Cursor {
 struct Evaluation {
     cursor: Cursor,
     record: TriggerEvaluation,
-    plan: String,
-    daily: bool,
 }
 
 impl Evaluation {
@@ -167,16 +146,13 @@ impl Evaluation {
             cut: wake.source_cut,
         };
         let encode = |result: serde_json::Result<Vec<u8>>| result.map_err(|_| CommandError::Format);
-        let mut plan = blob_digest(&encode(serde_json::to_vec(&(
+        let plan = blob_digest(&encode(serde_json::to_vec(&(
             "rustflow/ordered-capture-sensor-plan/v1",
             deployment,
             &prepared.invocation,
             &prepared.admission,
             &prepared.raw,
         )))?);
-        if let Some(policy) = wake.daily {
-            plan = blob_digest(&encode(serde_json::to_vec(&(plan, &cursor, policy)))?);
-        }
         let id = blob_digest(&encode(serde_json::to_vec(&(
             "rustflow/ordered-capture-sensor-evaluation/v1",
             wake.trigger,
@@ -196,8 +172,6 @@ impl Evaluation {
                 }],
             },
             cursor,
-            plan,
-            daily: wake.daily.is_some(),
         })
     }
 
@@ -213,81 +187,30 @@ impl Evaluation {
         })
     }
 
-    fn wait_key(&self) -> String {
-        // Retain the first definitive wait without consuming the key that
-        // the repaired admission must use for its original logical run.
-        blob_digest(
-            format!(
-                "rustflow/ordered-capture-sensor-repair-wait/v1\0{}",
-                self.record.requests[0].key
-            )
-            .as_bytes(),
-        )
-    }
-
-    fn daily_payload(&self, bytes: &[u8]) -> Result<DailyDecision> {
-        let data: DailyPayload = serde_json::from_slice(bytes).map_err(|_| CommandError::Format)?;
-        if data.plan != self.plan
-            || serde_json::to_vec(&data).map_err(|_| CommandError::Format)? != bytes
-        {
-            return Err(Rejection::Conflict.into());
-        }
-        Ok(data.decision)
-    }
-
     fn resolve(
         &self,
         tx: &Connection,
         namespace: &str,
         prepared: &OrderedSubmission,
-    ) -> Result<Option<OrderedSensorDecision>> {
+    ) -> Result<Option<OrderedSensorRequest>> {
         let trigger = &self.record.trigger;
         let original = &self.record.requests[0];
         let Some(retained) = read_evaluation(tx, trigger, &self.record.id)? else {
             if read_binding(tx, trigger, &original.key)?.is_some() {
                 return Err(Rejection::Conflict.into());
             }
-            if let Some(wait) = read_binding(tx, trigger, &self.wait_key())? {
-                require(
-                    self.daily
-                        && !wait.pending
-                        && wait.run_id.is_none()
-                        && self.daily_payload(&wait.payload)?.disposition
-                            == DailyDisposition::WaitForRepair,
-                )?;
-            }
             return Ok(None);
         };
         let [request] = retained.requests.as_slice() else {
             return Err(CommandError::Format);
         };
-        let mut expected = self.record.clone();
-        let daily = if self.daily {
-            let decision = self.daily_payload(&request.payload)?;
-            if decision.disposition == DailyDisposition::WaitForRepair {
-                expected.requests[0].key = self.wait_key();
-            }
-            expected.requests[0].payload = request.payload.clone();
-            Some(decision)
-        } else {
-            None
-        };
-        if retained != expected {
+        if retained != self.record {
             return Err(Rejection::Conflict.into());
         }
         let binding = read_binding(tx, trigger, &request.key)?.ok_or(CommandError::Format)?;
         require(!binding.pending && binding.payload == request.payload)?;
         let report = self.request(prepared, &request.key)?;
         let id = &prepared.invocation.id;
-        let daily = match daily {
-            Some(decision) if decision.disposition != DailyDisposition::Satisfied => {
-                require(binding.run_id.is_none())?;
-                return Ok(Some(OrderedSensorDecision::BeforeExecution(
-                    report, decision,
-                )));
-            }
-            daily => daily,
-        };
         if binding.run_id.as_deref() != Some(id.run.as_str())
             || !read_invocation(tx, id)?.is_some_and(|row| row.invocation == prepared.invocation)
             || consumption::read_gated_recipe(tx, id)?.as_deref() != Some(&prepared.raw)
@@ -297,7 +220,7 @@ impl Evaluation {
         {
             return Err(CommandError::Format);
         }
-        Ok(Some(OrderedSensorDecision::Admit(report, daily)))
+        Ok(Some(report))
     }
 
     fn check_cursor(&self, tx: &Connection) -> Result<()> {
@@ -504,18 +427,15 @@ fn catalog_evaluation(
             trigger: &trigger,
             expected_revision: retained.expected_revision,
             source_cut: cursor.cut,
-            daily: None,
             required_pass,
         },
         exact,
         prepared,
     )?;
     require(retained == evaluation.record)?;
-    let Some(OrderedSensorDecision::Admit(admission, None)) =
-        evaluation.resolve(tx, &deployment.namespace, prepared)?
-    else {
-        return Err(CommandError::Format);
-    };
+    let admission = evaluation
+        .resolve(tx, &deployment.namespace, prepared)?
+        .ok_or(CommandError::Format)?;
     Ok((trigger, admission))
 }
 
@@ -527,7 +447,7 @@ impl SqliteTaskStore {
         &mut self,
         wake: &OrderedCaptureWake<'_>,
         load: OrderedCaptureLoad<'_>,
-    ) -> Result<Option<OrderedSensorDecision>> {
+    ) -> Result<Option<OrderedSensorRequest>> {
         self.write(|tx, deployment| {
             let (exact, writes, scope) = (load.exact, load.writes, load.scope);
             let Some((pass, checked)) = approved_pass(tx, deployment, &load, wake)? else {
@@ -546,14 +466,14 @@ impl SqliteTaskStore {
             let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
             // A checked scope keeps its original trigger. The second exact
             // PASS scope may use a distinct trigger with its own revision 1.
-            if checked && (wake.daily.is_some() || tx.query_row(
+            if checked && tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM trigger_evaluation
                  WHERE substr(trigger_key, 1, length(?1)) = ?1 AND trigger_key <> ?2
                    AND ((SELECT count(*) FROM ordered_capture_scope) = 1
                         OR (revision = 1 AND json_extract(CAST(cursor AS TEXT), '$.scope') IS ?3)))",
                 params![SENSOR_TRIGGER_PREFIX, wake.trigger, evaluation.cursor.scope],
                 |row| row.get::<_, bool>(0),
-            )?) {
+            )? {
                 return Err(Rejection::Conflict.into());
             }
             if !check(tx, &deployment.namespace, &active, &prepared.intent, exact, &prepared.recipe)? {
@@ -583,45 +503,17 @@ impl SqliteTaskStore {
             {
                 return Ok(None);
             }
-            let mut record = evaluation.record.clone();
-            let daily = if let Some(policy) = wake.daily {
-                let Some(decision) = policy.assess(tx, deployment)? else {
-                    return Ok(None);
-                };
-                let waiting = decision.disposition == DailyDisposition::WaitForRepair;
-                if waiting {
-                    let key = evaluation.wait_key();
-                    if read_binding(tx, wake.trigger, &key)?.is_some() {
-                        return Ok(None);
-                    }
-                    record.requests[0].key = key;
-                }
-                let payload = DailyPayload { plan: evaluation.plan.clone(), decision };
-                record.requests[0].payload = serde_json::to_vec(&payload).map_err(|_| CommandError::Format)?;
-                Some(payload.decision)
-            } else {
-                None
-            };
+            let record = &evaluation.record;
             let request = evaluation.request(&prepared, &record.requests[0].key)?;
-            accept_ordered_capture(tx, deployment, &record)?;
-            let result = match daily {
-                Some(decision) if decision.disposition != DailyDisposition::Satisfied => {
-                    require(read_invocation(tx, &request.invocation)?.is_none())?;
-                    OrderedSensorDecision::BeforeExecution(request, decision)
-                }
-                daily => {
-                    insert_run(tx, &request.invocation.run, wake.trigger, &request.request)?;
-                    Self::prepare_ordered_sensor_submission(
-                        &prepared.invocation, writes, prepared.pin(),
-                    )?(tx, deployment)?;
-                    OrderedSensorDecision::Admit(request, daily)
-                }
-            };
-            // Acknowledge the trigger decision even when it produced no run.
+            accept_ordered_capture(tx, deployment, record)?;
+            insert_run(tx, &request.invocation.run, wake.trigger, &request.request)?;
+            Self::prepare_ordered_sensor_submission(
+                &prepared.invocation, writes, prepared.pin(),
+            )?(tx, deployment)?;
             if mark_delivered(tx, wake.trigger, &record.requests[0].key)? != 1 {
                 return Err(CommandError::Format);
             }
-            Ok(Some(result))
+            Ok(Some(request))
         })
     }
 
@@ -630,7 +522,7 @@ impl SqliteTaskStore {
         &self,
         wake: &OrderedCaptureWake<'_>,
         load: OrderedCaptureLoad<'_>,
-    ) -> Result<Option<OrderedSensorDecision>> {
+    ) -> Result<Option<OrderedSensorRequest>> {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let exact = load.exact;
