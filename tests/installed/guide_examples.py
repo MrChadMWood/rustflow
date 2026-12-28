@@ -40,7 +40,13 @@ FIRST_WORKFLOW = ROOT / "examples/tutorials/first-workflow"
 # Documented commands this journey does not run, by page, with the reason.
 EXPECTED_UNRUN = {
     "retry.md": {},
-    "cancel.md": {},
+    "cancel.md": {
+        line: "the project-target forms run in the engine_run_context journey"
+        for line in (
+            "rflow cancel transform --run-id orders-2026-12-25 --target prod",
+            "rflow cancel --run-id orders-2026-12-25 --target prod    # the whole run",
+        )
+    },
     "held-task.md": {},
     "resume.md": {},
     "control-dag.md": {},
