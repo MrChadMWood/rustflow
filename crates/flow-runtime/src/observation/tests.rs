@@ -21,14 +21,21 @@ impl Fixture {
         ));
         fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        eprintln!("OWNED_OBSERVATION_FIXTURE {}", path.display());
         Self(path)
     }
     fn put(&self, name: &str, bytes: &[u8]) {
         fs::write(self.0.join(name), bytes).unwrap();
     }
 }
-// Retain fresh owned fixtures, including failures, for coordinator inspection.
+// Tests narrow the fixture's mode (0500, 0100); a failing assertion unwinds
+// before any restore it would have reached. Dropping the fixture, on success
+// or failure, gives its owner write and search access again and removes it.
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 fn budget() -> CaptureBudget {
     CaptureBudget {
         work: 100_000,
@@ -231,9 +238,4 @@ fn direct_read_does_not_demand_ambient_ancestor_list_permissions() {
         .unwrap();
     assert_eq!(captured.bytes(), b"data");
     assert_eq!(fs::metadata(&fixture.0).unwrap().mode() & 0o777, 0o100);
-    drop(captured);
-    drop(scope);
-    // Fixture-owner cleanup only, after the permission-preservation assertion
-    // and handle closure; leave evidence accessible to ordinary backups.
-    fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
 }

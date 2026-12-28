@@ -225,36 +225,30 @@ def now_ms():
     return time.time_ns() // 1_000_000
 
 
-class Late(Exception):
-    """A step returned at or after the instant it had to precede."""
+def attempts(work, env, task, db="run.sqlite"):
+    """The task's recorded attempts in epoch order, read with `inspect --attempts`.
 
-
-def early(due, step):
-    """Raise Late unless `step` returned before `due` (Unix ms).
-
-    A retry, wake or cutoff is an instant the product reads from the clock.
-    A step that returns before it cannot have been overtaken by it, so the
-    case's exact assertions apply; a slowed machine may return later, and
-    the case then starts again in a fresh directory (see `rearmed`).
+    Each has `epoch`, `claimed_at_ms` and `ended_at_ms`: instants the store
+    recorded on the clock the product compares with a retry, wake or cutoff.
+    When a slowed machine reaches a step after the instant it had to precede,
+    this record, not the time the step returned, says which order occurred.
     """
-    late = now_ms() - due
-    if late >= 0:
-        raise Late(f"{step} returned {late} ms after {due}")
+    value = json.loads(flow(work, env, "inspect", "--attempts", "--db", db).stdout)
+    if "invocations" in value:  # the execution engine's store
+        rows = [attempt for row in value["invocations"] if row["task"] == task
+                for attempt in row["attempts"]]
+        claimed = "started_at_ms"
+    else:  # a checkpoint store
+        rows = [attempt for attempt in value["attempts"] if attempt["invocation"]["task"] == task]
+        claimed = "claimed_at_ms"
+    return sorted(({"epoch": row["epoch"], "claimed_at_ms": row[claimed],
+                    "ended_at_ms": row["ended_at_ms"]} for row in rows),
+                  key=lambda row: row["epoch"])
 
 
-# Each attempt is a complete check; this only bounds a machine that never
-# reaches the window at all.
-ATTEMPTS = 10
-
-
-def rearmed(root, name, scenario):
-    """Run `scenario(work)` in fresh directories until no step is late."""
-    for attempt in range(1, ATTEMPTS + 1):
-        try:
-            return scenario(new_dir(root, name if attempt == 1 else f"{name}-{attempt}"))
-        except Late as late:
-            print(f"{name}: attempt {attempt} re-armed: {late}", flush=True)
-    raise AssertionError(f"{name}: no attempt in {ATTEMPTS} reached its window in time")
+def verified_late(name, order):
+    """Report a case that checked the product's outcome for the late order."""
+    print(f"{name}: verified the late order: {order}", flush=True)
 
 
 def wait_for_row(what, work, env, task, state, owner):
@@ -290,36 +284,72 @@ def without(row, *keys):
 # --- Retry failed tasks ---------------------------------------------------
 
 
+RETRY_DELAY_MS = 5000  # examples/guides/retry/dag.py
+
+
+def retried_without_ready(work, env, finish):
+    """Check the retry guide's late order: its retry ran before `ready` existed.
+
+    The retry is claimed no earlier than its delay after the first failure,
+    and fails finally, as when the reader never makes `ready`.
+    """
+    first, second = attempts(work, env, "finish")
+    require(second["claimed_at_ms"] >= first["ended_at_ms"] + RETRY_DELAY_MS,
+            f"the retry ran before it was due: {first} {second}")
+    require((finish["state"], finish.get("failure"), finish["attempts"], finish["retries_used"])
+            == ("failed", "retryable", 2, 1), f"exhausted: {finish}")
+    return second
+
+
+def never_started(row):
+    """A task whose cutoff passed before any claim fails without an attempt."""
+    require((row["state"], row.get("failure"), row["attempts"]) == ("failed", "deadline", 0),
+            f"{row}")
+
+
 def retry(root, env):
     page = Guide("retry.md", env)
     shown_success, shown_waiting = json_blocks("retry.md")
 
-    # The reader makes `ready` while the retry waits: before it is due.
-    def first_retry(work):
-        copy("retry", work, "dag.py")
-        run = page.start(work, "rflow run dag.py --db run.sqlite")
-        try:
-            waiting = wait_for_row("the first retry wait", work, env, "finish", "retry_wait", run)
-            page.run(work, "touch ready")
-            early(waiting["eligible_at_ms"], "touch ready")
-        except Late:
-            finished(run, None)
-            raise
-        value = report(finished(run, 0))
-        require(value["tasks"]["flag"].get("value") is False, f"flag: {value}")
-        require(value["tasks"]["finish"] == shown_success, f"finish: {value['tasks']['finish']}")
-        value = report(page.run(work, "rflow inspect --db run.sqlite"))
-        require(value["tasks"]["finish"] == shown_success, f"inspect: {value}")
+    # The reader makes `ready` while the retry waits. A slowed machine may
+    # touch it only once the retry is due; the retry may then run first and
+    # fail, which its recorded claim shows.
+    work = new_dir(root, "retry")
+    copy("retry", work, "dag.py")
+    run = page.start(work, "rflow run dag.py --db run.sqlite")
+    try:
+        waiting = wait_for_row("the first retry wait", work, env, "finish", "retry_wait", run)
+        touching = now_ms()
+        page.run(work, "touch ready")
+        touched = now_ms()
+    finally:
+        value = report(finished(run, None))
+    require(value["tasks"]["flag"].get("value") is False, f"flag: {value}")
+    finish = value["tasks"]["finish"]
+    if run.returncode == 0:
+        require(finish == shown_success, f"finish: {finish}")
+        _, second = attempts(work, env, "finish")
+        require(second["claimed_at_ms"] >= waiting["eligible_at_ms"], f"early retry: {second}")
+        require(second["ended_at_ms"] >= touching, f"the retry ended before `ready`: {second}")
+    else:
+        require(run.returncode == 1 and touched >= waiting["eligible_at_ms"],
+                f"the retry failed although `ready` preceded it: {run.returncode} {finish}")
+        second = retried_without_ready(work, env, finish)
+        require(second["claimed_at_ms"] <= touched, f"the retry missed `ready`: {second}")
+        verified_late("retry", f"`touch ready` returned {touched - waiting['eligible_at_ms']} ms "
+                      "after the retry was due, which ran first")
+    value = report(page.run(work, "rflow inspect --db run.sqlite"))
+    require(value["tasks"]["finish"] == finish, f"inspect: {value}")
 
-    rearmed(root, "retry", first_retry)
-
-    # The retry raises again: a final failure, exit 1.
+    # The retry raises again: a final failure, exit 1. This is the late order
+    # above, forced: the retry runs without `ready`.
     work = new_dir(root, "retry-exhausted")
     copy("retry", work, "dag.py")
     value = report(flow(work, env, "run", "dag.py", "--db", "run.sqlite", code=1).stdout)
-    finish = value["tasks"]["finish"]
-    require((finish["state"], finish.get("failure"), finish["attempts"])
-            == ("failed", "retryable", 2), f"exhausted: {finish}")
+    retried_without_ready(work, env, value["tasks"]["finish"])
+    (work / "ready").touch()
+    value = report(flow(work, env, "resume", "dag.py", "--db", "run.sqlite", code=1).stdout)
+    retried_without_ready(work, env, value["tasks"]["finish"])
 
     call = 'rflow.local.run("dag.py", db="run.sqlite")'
     documents("retry.md", call)
@@ -342,35 +372,39 @@ def retry(root, env):
         assert report["tasks"]["finish"]["value"] == 42, report
     """)
 
-    # The runner stops (Ctrl-C) while the retry waits; resume runs it.
-    # The runner must have stopped before the retry is due: one that exits
-    # before then cannot have claimed it.
-    def stopped(work):
-        copy("retry", work, "dag.py")
-        # A reader's terminal delivers Ctrl-C to a runner with the default
-        # disposition; a launcher that runs this journey in the background
-        # (`cmd &` in a script) passes SIGINT on as ignored.
-        run = subprocess.Popen(["rflow", "run", "dag.py", "--db", "run.sqlite"], cwd=work,
-                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               start_new_session=True,
-                               preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
-        try:
-            waiting = wait_for_row("the retry wait", work, env, "finish", "retry_wait", run)
-            os.killpg(run.pid, signal.SIGINT)
-        finally:
-            run.communicate()
-        early(waiting["eligible_at_ms"], "the interrupted run")
-        require(run.returncode != 0, "an interrupted run must not exit 0")
-        return work, inspect(work, env)["tasks"]["finish"]
-
-    work, finish = rearmed(root, "retry-stopped", stopped)
-    require(finish.keys() == shown_waiting.keys(), f"waiting row: {finish}")
-    require(without(finish, "eligible_at_ms") == without(shown_waiting, "eligible_at_ms"),
-            f"waiting row: {finish}")
+    # The runner stops (Ctrl-C) while the retry waits; resume runs it. A
+    # slowed runner may still be open when the retry is due and run it
+    # itself, without `ready`: the record shows whether it claimed it.
+    work = new_dir(root, "retry-stopped")
+    copy("retry", work, "dag.py")
+    # A reader's terminal delivers Ctrl-C to a runner with the default
+    # disposition; a launcher that runs this journey in the background
+    # (`cmd &` in a script) passes SIGINT on as ignored.
+    run = subprocess.Popen(["rflow", "run", "dag.py", "--db", "run.sqlite"], cwd=work,
+                           env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           start_new_session=True,
+                           preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    try:
+        waiting = wait_for_row("the retry wait", work, env, "finish", "retry_wait", run)
+        os.killpg(run.pid, signal.SIGINT)
+    finally:
+        run.communicate()
+    require(run.returncode != 0, "an interrupted run must not exit 0")
+    finish = inspect(work, env)["tasks"]["finish"]
     (work / "ready").touch()
-    value = report(page.run(work, "rflow resume dag.py --db run.sqlite"))
-    require(time.time() * 1000 >= finish["eligible_at_ms"], "resume ran the retry early")
-    require(value["tasks"]["finish"] == shown_success, f"resumed: {value}")
+    if len(attempts(work, env, "finish")) == 1:
+        require(finish.keys() == shown_waiting.keys(), f"waiting row: {finish}")
+        require(without(finish, "eligible_at_ms") == without(shown_waiting, "eligible_at_ms"),
+                f"waiting row: {finish}")
+        value = report(page.run(work, "rflow resume dag.py --db run.sqlite"))
+        require(value["tasks"]["finish"] == shown_success, f"resumed: {value}")
+        _, second = attempts(work, env, "finish")
+        require(second["claimed_at_ms"] >= finish["eligible_at_ms"], "resume ran the retry early")
+    else:
+        retried_without_ready(work, env, finish)
+        value = report(page.run(work, "rflow resume dag.py --db run.sqlite", code=1))
+        require(value["tasks"]["finish"] == finish, f"a final failure was resumed: {value}")
+        verified_late("retry-stopped", "the runner ran the retry before it stopped")
 
     # Three doubling retries, then a final failure.
     documents("retry.md", '@task(retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"})')
@@ -393,48 +427,51 @@ def retry(root, env):
     # body is stopped at the cutoff; a cutoff that passes with no runner is
     # recorded by the next resume.
     documents("retry.md", "@task(deadline_at_ms=1_800_000_000_000)")
-    def deadline(work):
-        soon = int(time.time() * 1000) + 3000
-        (work / "dag.py").write_text(textwrap.dedent(f"""\
-            import time
+    # A slowed machine may claim `slow` only after its cutoff, which then
+    # fails it as it fails `late`: the attempt count records which occurred.
+    work = new_dir(root, "retry-deadline")
+    soon = int(time.time() * 1000) + 3000
+    (work / "dag.py").write_text(textwrap.dedent(f"""\
+        import time
 
-            from rflow.local import task
-
-
-            @task(deadline_at_ms=1_800_000_000_000)
-            def finish():
-                return 42
+        from rflow.local import task
 
 
-            @task(deadline_at_ms=1_000_000_000_000)
-            def late():
-                return 1
+        @task(deadline_at_ms=1_800_000_000_000)
+        def finish():
+            return 42
 
 
-            @task(inputs={{"value": "late"}})
-            def after_late(value):
-                return value
+        @task(deadline_at_ms=1_000_000_000_000)
+        def late():
+            return 1
 
 
-            @task(deadline_at_ms={soon})
-            def slow():
-                time.sleep(10)
-                return 1
-        """))
-        value = report(flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--workers", "2",
-                            code=1).stdout)
-        if value["tasks"]["slow"]["attempts"] == 0:
-            # The cutoff passed before a worker claimed `slow`, so the running
-            # body was never reached; start again with a fresh cutoff.
-            raise Late(f"slow was not claimed before its cutoff {soon}")
-        expect_states(value, {"finish": "succeeded", "late": "failed",
-                              "after_late": "upstream_failed", "slow": "failed"})
-        require(value["tasks"]["late"]["failure"] == "deadline"
-                and value["tasks"]["late"]["attempts"] == 0, f"{value}")
-        require(value["tasks"]["slow"]["failure"] == "deadline"
-                and value["tasks"]["slow"]["attempts"] == 1, f"{value}")
+        @task(inputs={{"value": "late"}})
+        def after_late(value):
+            return value
 
-    rearmed(root, "retry-deadline", deadline)
+
+        @task(deadline_at_ms={soon})
+        def slow():
+            time.sleep(10)
+            return 1
+    """))
+    value = report(flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--workers", "2",
+                        code=1).stdout)
+    expect_states(value, {"finish": "succeeded", "late": "failed",
+                          "after_late": "upstream_failed", "slow": "failed"})
+    never_started(value["tasks"]["late"])
+    slow = value["tasks"]["slow"]
+    if slow["attempts"] == 0:
+        never_started(slow)
+        require(now_ms() >= soon, f"slow failed before its cutoff: {slow}")
+        verified_late("retry-deadline", f"slow was not claimed before its cutoff {soon}")
+    else:
+        require(slow["failure"] == "deadline" and slow["attempts"] == 1, f"{value}")
+        [claim] = attempts(work, env, "slow")
+        require(claim["claimed_at_ms"] < soon, f"slow claimed after its cutoff: {claim}")
+
     work = new_dir(root, "retry-deadline-passive")
     soon = int(time.time() * 1000) + 2000
     (work / "dag.py").write_text(textwrap.dedent(f"""\
@@ -708,6 +745,27 @@ def held_task(root, env):
 # --- Resume a run ---------------------------------------------------------
 
 
+POLL_DELAY_MS = 3000  # examples/guides/resume/poll.py
+
+
+def continued(work, env, code, value):
+    """Whether poll's continuation has run; if so, check its outcome.
+
+    The continuation is claimed no earlier than its wake, the deferral's end
+    plus its delay, and the command that ran it (exit `code`, report `value`)
+    finishes the run with `downstream` 43.
+    """
+    tries = attempts(work, env, "poll", "poll.sqlite")
+    if len(tries) == 1:
+        return False
+    first, second = tries
+    require(second["claimed_at_ms"] >= first["ended_at_ms"] + POLL_DELAY_MS,
+            f"the continuation ran before its wake: {tries}")
+    require(code == 0 and value["tasks"]["poll"].get("value") == 42
+            and value["tasks"]["downstream"].get("value") == 43, f"continued: {code} {value}")
+    return True
+
+
 def resume(root, env):
     page = Guide("resume.md", env)
     work = new_dir(root, "resume")
@@ -818,35 +876,72 @@ def resume(root, env):
                         "--run-id", "nightly").stdout)
     require(again["tasks"] == report(original)["tasks"], "a settled resume starts nothing")
 
-    # A task that waits on purpose.
-    # The run and the early resume must return before the wake; a command
-    # still running at the wake runs the continuation itself.
-    def poll(work):
-        copy("resume", work, "poll.py")
-        line = "rflow run poll.py --db poll.sqlite"
-        page._check(line)
-        started = now_ms()
-        ran = shell(work, env, line)
-        # poll.py defers for 3000 ms; a run that re-entered it has no wake left.
-        eligible = inspect(work, env, "poll.sqlite")["tasks"]["poll"].get(
-            "eligible_at_ms", started + 3000)
-        early(eligible, "rflow run")
+    # A task that waits on purpose. The run and the early resume return
+    # before the wake unless a slowed machine keeps one open past it; that
+    # command then runs the continuation itself, which its recorded claim
+    # shows, and the later commands find the run settled.
+    work = new_dir(root, "resume-poll")
+    copy("resume", work, "poll.py")
+    line = "rflow run poll.py --db poll.sqlite"
+    page._check(line)
+    ran = shell(work, env, line)
+    value = report(ran.stdout)
+    if continued(work, env, ran.returncode, value):
+        verified_late("resume-poll", "the run was still open at the wake")
+        settled = value["tasks"]
+    else:
         require(ran.returncode == 1, f"rflow run: expected exit 1: {ran.stdout} {ran.stderr}")
-        value = report(ran.stdout)
-        require(states(value)["poll"] == "deferred"
-                and value["tasks"]["poll"].get("eligible_at_ms") == eligible, f"{value}")
+        eligible = value["tasks"]["poll"].get("eligible_at_ms")
+        require(states(value)["poll"] == "deferred" and eligible is not None, f"{value}")
+        [deferred] = attempts(work, env, "poll", "poll.sqlite")
+        require(eligible == deferred["ended_at_ms"] + POLL_DELAY_MS, f"{value} {deferred}")
         shown = report(page.run(work, "rflow inspect --db poll.sqlite"))["tasks"]["poll"]
         require(shown["eligible_at_ms"] == eligible, f"inspect: {shown}")
         resumed = flow(work, env, "resume", "poll.py", "--db", "poll.sqlite", code=None)
-        early(eligible, "the early resume")
         value = report(resumed.stdout)
-        require(states(value)["poll"] == "deferred", f"early resume: {value}")
-        return work, eligible
-
-    work, eligible = rearmed(root, "resume-poll", poll)
-    wait_for("eligibility", lambda: time.time() * 1000 > eligible + 300)
+        if continued(work, env, resumed.returncode, value):
+            verified_late("resume-poll", "the early resume was still open at the wake")
+            settled = value["tasks"]
+        else:
+            require(resumed.returncode == 1 and states(value)["poll"] == "deferred",
+                    f"early resume: {value}")
+            wait_for("eligibility", lambda: time.time() * 1000 > eligible + 300)
+            settled = None
+    if settled is not None:
+        value = report(page.run(work, "rflow inspect --db poll.sqlite"))
+        require(value["tasks"] == settled, f"inspect: {value}")
     value = report(page.run(work, "rflow resume poll.py --db poll.sqlite"))
     require(value["tasks"]["downstream"]["value"] == 43, f"{value}")
+    require(continued(work, env, 0, value), f"the resume did not run the continuation: {value}")
+
+    # The late order above, forced: a held task keeps the run open past the
+    # wake, so the run itself claims the continuation once it is due.
+    work = new_dir(root, "resume-poll-open")
+    copy("resume", work, "poll.py")
+    with (work / "poll.py").open("a") as source:
+        source.write(textwrap.dedent("""\
+
+
+            @task
+            def z_hold():
+                from pathlib import Path
+                from time import sleep
+
+                while not Path("go").exists():
+                    sleep(0.01)
+        """))
+    run = subprocess.Popen(["rflow", "run", "poll.py", "--db", "poll.sqlite"], cwd=work, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        rows = []
+        wait_for("the deferral", lambda: rows.append(task_row(work, env, "poll", "poll.sqlite"))
+                 or "eligible_at_ms" in rows[-1], run)
+        wait_for("the wake", lambda: now_ms() > rows[-1]["eligible_at_ms"])
+    finally:
+        (work / "go").touch()
+    value = report(finished(run, 0))
+    require(continued(work, env, run.returncode, value), f"the open run left the wake: {value}")
+    require(value["tasks"]["z_hold"]["status"] == "succeeded", f"{value}")
     page.finish()
 
 
