@@ -3,7 +3,9 @@
 //! slot, size, digest, codec and representation (the `output` rows), and,
 //! from each stored plan revision, every task's code location, docstring,
 //! retry policy and declared inputs and outputs, and each run's job; and
-//! the automations with what started each run ([`automation`]).
+//! the automations with what started each run ([`automation`]); and the
+//! ordered streams and each gated invocation's units and decisions
+//! ([`order`]).
 //! [`plans`] and [`module_description`] give the parsed plans and a plan
 //! module's docstring to the readers of its declared structure.
 //!
@@ -28,6 +30,7 @@ use flow_store_api::{EdgeKind, Representation};
 use std::collections::BTreeMap;
 
 pub(crate) mod automation;
+mod order;
 mod python;
 
 const UNAVAILABLE: flow_model::Error = flow_model::Error("CATALOG_SELECTION_UNAVAILABLE");
@@ -151,6 +154,8 @@ pub(crate) fn facts(snapshot: &Snapshot) -> Result<CatalogWorkspaceFacts, flow_m
         run_jobs,
         automations: automation::automations(snapshot),
         run_started: automation::run_started(snapshot),
+        streams: order::streams(snapshot),
+        gates: order::gates(snapshot),
     })
 }
 

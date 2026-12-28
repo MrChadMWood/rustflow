@@ -124,6 +124,21 @@ and a page of `requests` (key, state, reason, run); an evaluation adds
 `upstream` (a run ref) and `evaluation`. The engine does not record recovery
 holds in this source yet, so that collection is empty.
 
+Ordered streams (store format 217) fill `streams`: each `stream` names its
+declared `start`, `newest_with_facts` (the newest position whose unit holds
+a fact), the operator `marks` (action, position, value, actor, explanation,
+time) and `counts` of units, units with facts, occupants and open occupants.
+Its `units` relation lists each `stream_unit` newest position first: its
+immutable `label`, `facts`, `grouped`, the `evidence` that wrote them (the
+accepted commit, its run and task), and the `occupants`, the invocations that
+hold the unit with their status. An ordered or gated invocation adds `order`
+(each unit it occupies: stream ref, position, label) and `gate_decisions`
+(each admission decision: epoch, `admitted`, `skipped` or `failed`, the
+evaluated gate tree as stored, `cut_at` and `decided_at`). Root coverage
+`streams` is `complete` when every source is an engine source and
+`not_recorded` when none is. Stream names may hold `/`, so streams have no
+`id_index` entry; the `streams` collection lists them in name order.
+
 | Collection | Resource and relations |
 | --- | --- |
 | `deployments` | `deployment`; relation `runs` (refs) |
@@ -135,6 +150,7 @@ holds in this source yet, so that collection is empty.
 | `check_results` | accepted check proposals against an exported materialization |
 | `recovery_holds` | `recovery_hold` (open or resolved, every declared write in `scopes`, the release in `history`; an asset scope that names no exported asset keeps its native name in `asset_key`) |
 | `automations`, `automation_evaluations` | registered schedules and fenced sensors with their evaluations; relation `evaluations` |
+| `streams` | `stream` (start, marks, counts) from an engine source; relation `units` (`stream_unit` resources, newest position first) |
 | `lineage_edges` | execution DATA-input edges, retained predecessors, and task-to-asset materialization edges |
 
 Invocations and attempts have no top-level collection: they are reached
@@ -444,7 +460,7 @@ declaration, `check` is the check's contract ID and `severity` is `null`.
 ## Versioning
 
 `schema` carries the major version and `format.version` on the root the minor
-(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`, and the declared asset `description`, `owners`, `tags` and `declared`). The declared asset fields are optional additions made to 2.3 before the initial release, so they share its minor version. Engine asset materializations and check results (store format 212) fill the existing `materialization` and `check_result` relations with no new field, so they are additive to 2.3 too, as are observed schemas (store format 215: invocation output `schema`, materialization `metadata.rows`, the asset relation `schema_history` and the coverage code `observed_only`). Engine automations and run triggers (store format 216, AU-08: the automation fields and kinds listed above, evaluation `requested`, `explanation` and `run`, run trigger `key`, `scheduled_at`, `upstream` and `evaluation`) are optional additions to 2.3 as well. The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
+(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`, and the declared asset `description`, `owners`, `tags` and `declared`). The declared asset fields are optional additions made to 2.3 before the initial release, so they share its minor version. Engine asset materializations and check results (store format 212) fill the existing `materialization` and `check_result` relations with no new field, so they are additive to 2.3 too, as are observed schemas (store format 215: invocation output `schema`, materialization `metadata.rows`, the asset relation `schema_history` and the coverage code `observed_only`). Engine automations and run triggers (store format 216, AU-08: the automation fields and kinds listed above, evaluation `requested`, `explanation` and `run`, run trigger `key`, `scheduled_at`, `upstream` and `evaluation`) are optional additions to 2.3 as well. So are ordered streams and gate decisions (store format 217: the `streams` collection with its `stream` and `stream_unit` resources, invocation `order` and `gate_decisions`, and the coverage domain `streams`). The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
 relations and derived bodies. Readers ignore unknown fields. Removing or
 renaming a field, or changing an ID scheme, unit, enum meaning, the meaning
 of null or the file layout, is a new major version. Readers refuse an

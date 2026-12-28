@@ -70,6 +70,28 @@ pub struct RunOutcomeEvent {
     pub batch: String,
 }
 
+/// One unit an invocation of a run manifest occupied in its ordered
+/// stream, with the unit's display label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOrderUnit {
+    pub task: String,
+    pub stream: String,
+    pub position: String,
+    pub label: String,
+}
+
+/// One retained guard 9 decision of a run manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunGateDecision {
+    pub task: String,
+    pub epoch: i64,
+    pub kind: crate::orders::OrderDecisionKind,
+    /// The gate tree with its evidence, canonical JSON as stored.
+    pub gates: String,
+    pub cut_ms: i64,
+    pub decided_at_ms: i64,
+}
+
 /// What a history batch records of one finished run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunManifest {
@@ -87,6 +109,11 @@ pub struct RunManifest {
     /// The run's stored context (`run.context`, canonical JSON): what
     /// started it, for a run an automation started.
     pub context: Option<String>,
+    /// The units its ordered invocations occupied, by `(task, stream,
+    /// position)`.
+    pub order_units: Vec<RunOrderUnit>,
+    /// Guard 9's retained decisions, by `(task, epoch, kind)`.
+    pub gate_decisions: Vec<RunGateDecision>,
 }
 
 /// Length-prefixed fields: no value can be read as another field.
@@ -151,6 +178,27 @@ impl RunManifest {
         if let Some(context) = &self.context {
             d.text("context");
             d.text(context);
+        }
+        // Likewise appended only for a run that occupied a unit or was
+        // decided by a gate.
+        if !self.order_units.is_empty() || !self.gate_decisions.is_empty() {
+            d.text("order");
+            d.int(self.order_units.len() as i64);
+            for u in &self.order_units {
+                d.text(&u.task);
+                d.text(&u.stream);
+                d.text(&u.position);
+                d.text(&u.label);
+            }
+            d.int(self.gate_decisions.len() as i64);
+            for g in &self.gate_decisions {
+                d.text(&g.task);
+                d.int(g.epoch);
+                d.text(g.kind.as_str());
+                d.text(&g.gates);
+                d.int(g.cut_ms);
+                d.int(g.decided_at_ms);
+            }
         }
         d.finish()
     }
@@ -335,6 +383,41 @@ pub fn run_manifest(session: &mut dyn Session, run: &str) -> StoreResult<Option<
         .transpose()?
         .flatten()
         .unwrap_or(row.created_at_ms);
+    // Members are immutable, and a unit's label never changes.
+    let members = statement(
+        session,
+        "SELECT m.\"task\", m.\"stream\", m.\"position\", u.\"label\"
+         FROM @order_member m LEFT JOIN @order_unit u
+           ON u.\"stream\" = m.\"stream\" AND u.\"position\" = m.\"position\"
+         WHERE m.\"run\" = ?1 ORDER BY m.\"task\", m.\"stream\", m.\"position\"",
+        vec![Type::Text, Type::Text, Type::Text, Type::Text],
+    );
+    let order_units = session
+        .query(&members, &[Param::Text(run)])?
+        .into_iter()
+        .map(|row| {
+            let mut c = Cells::new(row);
+            Ok(RunOrderUnit {
+                task: c.text()?,
+                stream: c.text()?,
+                position: c.text()?,
+                label: c
+                    .opt_text()?
+                    .ok_or_else(|| corrupt("order member without its unit"))?,
+            })
+        })
+        .collect::<StoreResult<Vec<_>>>()?;
+    let gate_decisions = crate::orders::decisions(session, run, None)?
+        .into_iter()
+        .map(|d| RunGateDecision {
+            task: d.task,
+            epoch: d.epoch,
+            kind: d.kind,
+            gates: d.gates,
+            cut_ms: d.cut_ms,
+            decided_at_ms: d.decided_at_ms,
+        })
+        .collect();
     Ok(Some(RunManifest {
         run: row.run,
         flow: row.flow,
@@ -346,6 +429,8 @@ pub fn run_manifest(session: &mut dyn Session, run: &str) -> StoreResult<Option<
         invocations,
         outcomes,
         context: row.context,
+        order_units,
+        gate_decisions,
     }))
 }
 
@@ -656,13 +741,15 @@ mod tests {
                 batch: format!("sha256:{}", "c".repeat(64)),
             }],
             context: None,
+            order_units: Vec::new(),
+            gate_decisions: Vec::new(),
         }
     }
 
     #[test]
     fn a_manifest_digest_covers_every_field_and_a_batch_its_members_in_any_order() {
         let base = manifest();
-        let mut changed = vec![base.clone(); 7];
+        let mut changed = vec![base.clone(); 9];
         changed[0].flow = None;
         changed[1].outcome = RunOutcome::Failed;
         changed[2].finished_at_ms = 3;
@@ -670,9 +757,27 @@ mod tests {
         changed[4].outcomes[0].succeeded = false;
         changed[5].outcomes[0].batch = format!("sha256:{}", "d".repeat(64));
         changed[6].context = Some(r#"{"automation":"nightly","key":"k"}"#.into());
+        changed[7].order_units = vec![RunOrderUnit {
+            task: "t".into(),
+            stream: "asset:sales".into(),
+            position: "20260101T000000Z".into(),
+            label: "2026-01-01T00:00:00Z".into(),
+        }];
+        changed[8].gate_decisions = vec![RunGateDecision {
+            task: "t".into(),
+            epoch: 1,
+            kind: crate::orders::OrderDecisionKind::Admitted,
+            gates: r#"{"reason":"start_boundary"}"#.into(),
+            cut_ms: 1,
+            decided_at_ms: 1,
+        }];
+        let mut relabelled = changed[7].clone();
+        relabelled.order_units[0].label = "day 1".into();
+        changed.push(relabelled);
         for other in &changed {
             assert_ne!(other.digest(), base.digest());
         }
+        assert_ne!(changed[9].digest(), changed[7].digest());
         assert_eq!(base.clone().digest(), base.digest());
         let a = RunsMember {
             run: "a".into(),

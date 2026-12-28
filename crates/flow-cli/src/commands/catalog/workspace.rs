@@ -1347,6 +1347,10 @@ fn project_into(
         for auto in &s.facts.automations {
             automation_rows(&mut files, &mut add_index, &mut rows, inc, auto)?;
         }
+        // Ordered streams: start, marks, standing, and the units relation.
+        for stream in &s.facts.streams {
+            stream_rows(&mut files, &mut rows, inc, stream)?;
+        }
         // Deployment.
         let dref = deployment_ref(inc);
         let run_refs: Vec<Value> = runs
@@ -1675,7 +1679,12 @@ fn project_into(
     sealed(&mut files, "check_results", check_rows.len(), &mut |i| {
         Ok(check_rows[i].clone())
     })?;
-    for name in ["recovery_holds", "automations", "automation_evaluations"] {
+    for name in [
+        "recovery_holds",
+        "automations",
+        "automation_evaluations",
+        "streams",
+    ] {
         let rows = rows.remove(name).unwrap_or_default();
         sealed(&mut files, name, rows.len(), &mut |i| Ok(rows[i].clone()))?;
     }
@@ -1738,6 +1747,13 @@ fn project_into(
         n if n == sources.len() => "observed_only",
         _ => "partial",
     };
+    // Engine sources record ordered streams and gate decisions; other
+    // sources none.
+    let streams = match sources.iter().filter(|s| s.facts.values_recorded).count() {
+        0 => "not_recorded",
+        n if n == sources.len() => "complete",
+        _ => "partial",
+    };
     let root = json!({"schema":catalog::READ_SCHEMA,"generation":generation,"kind":"resource",
         "data":{"type":"export","id":generation,
             "format":{"name":"rustflow.read","version":FORMAT_VERSION},
@@ -1756,6 +1772,7 @@ fn project_into(
                 "schemas":schemas,"archives":"not_evaluated","observations":"not_exported",
                 "backfills":"not_exported",
                 "automation":if automations_known {"complete"} else {"partial"},
+                "streams":streams,
                 "lifecycle_instants":recorded(lifecycle),"worker_identity":recorded(lifecycle),
                 "placement":"not_exported","logs":"not_exported",
                 "resources":if lifecycle {"worker_reported"} else {"not_recorded"},"partition_failures":"not_evaluated",
@@ -1949,10 +1966,139 @@ fn invocation_json(src: &Src<'_>, n: usize, links: Option<&Value>) -> Result<Val
             })
             .unwrap_or_else(|| Value::Array(Vec::new()));
     }
+    if let Some(gate) = s.facts.gate(&inv.id.run, &inv.id.task) {
+        gate_json(&mut data, src.inc, &s.facts, gate)?;
+    }
     if let Some(links) = links {
         data["links"] = links.clone();
     }
     Ok(data)
+}
+
+fn stream_ref(incarnation: &str, stream: &str) -> Value {
+    json!({"type":"stream","id":stream,"deployment":incarnation})
+}
+
+/// An ordered or gated invocation's `order` (the stream units it occupies)
+/// and `gate_decisions` (guard 9's retained decisions, each gate tree as
+/// stored).
+fn gate_json(
+    data: &mut Value,
+    inc: &str,
+    facts: &flow_store::native_task::CatalogWorkspaceFacts,
+    gate: &flow_store::native_task::CatalogWorkspaceGate,
+) -> Result<(), Error> {
+    let label = |stream: &str, position: &str| {
+        let stream = facts
+            .streams
+            .binary_search_by(|s| s.name.as_str().cmp(stream))
+            .ok()
+            .map(|at| &facts.streams[at])?;
+        stream
+            .units
+            .binary_search_by(|u| u.position.as_str().cmp(position))
+            .ok()
+            .map(|at| stream.units[at].label.clone())
+    };
+    data["order"] = gate
+        .units
+        .iter()
+        .map(|(stream, position)| {
+            json!({"stream":stream_ref(inc, stream),"position":position,
+                "label":label(stream, position)})
+        })
+        .collect();
+    data["gate_decisions"] = gate
+        .decisions
+        .iter()
+        .map(|d| {
+            Ok(json!({"epoch":d.epoch,"kind":d.kind,
+                "gates":serde_json::from_str::<Value>(&d.gates).map_err(|_| UNAVAILABLE)?,
+                "cut_at":at(Some(d.cut_ms))?,"decided_at":at(Some(d.decided_at_ms))?}))
+        })
+        .collect::<Result<Vec<_>, Error>>()?
+        .into();
+    Ok(())
+}
+
+/// One ordered stream's resource and its `units` relation, newest
+/// position first.
+fn stream_rows(
+    files: &mut files::Files,
+    rows: &mut BTreeMap<&'static str, Vec<Value>>,
+    inc: &str,
+    stream: &flow_store::native_task::CatalogWorkspaceStream,
+) -> Result<(), Error> {
+    let sref = stream_ref(inc, &stream.name);
+    let units: Vec<Value> = stream
+        .units
+        .iter()
+        .rev()
+        .map(|u| {
+            let evidence = match (&u.commit, &u.run, &u.task) {
+                (Some(commit), Some(run), Some(task)) => json!({"commit":commit,
+                    "run":run_ref(inc, run),"task":task_ref(inc, task),
+                    "accepted_at":at(u.accepted_at_ms)?}),
+                _ => Value::Null,
+            };
+            let occupants: Vec<Value> = u
+                .occupants
+                .iter()
+                .map(|(run, revision, task, state)| {
+                    json!({"invocation":{"type":"invocation","deployment":inc,"run":run,
+                        "revision":revision,"task":task},"state":state})
+                })
+                .collect();
+            Ok(
+                json!({"type":"stream_unit","id":u.position,"deployment":deployment_ref(inc),
+                "stream":sref,"position":u.position,"label":u.label,"revision":u.revision,
+                "facts":u.facts,"grouped":u.grouped,"evidence":evidence,
+                "changed_at":at(Some(u.changed_at_ms))?,"occupants":occupants}),
+            )
+        })
+        .collect::<Result<_, Error>>()?;
+    let marks: Vec<Value> = stream
+        .marks
+        .iter()
+        .map(|m| {
+            Ok(json!({"action":m.action,
+                "position":(!m.position.is_empty()).then_some(&m.position),
+                "value":m.value,"actor":m.actor,"explanation":m.explanation,
+                "at":at(Some(m.at_ms))?}))
+        })
+        .collect::<Result<_, Error>>()?;
+    let newest = stream
+        .units
+        .iter()
+        .rev()
+        .find(|u| !u.facts.is_empty())
+        .map(|u| u.position.as_str());
+    let occupied = stream
+        .units
+        .iter()
+        .map(|u| u.occupants.len())
+        .sum::<usize>();
+    let open = stream
+        .units
+        .iter()
+        .flat_map(|u| &u.occupants)
+        .filter(|(.., state)| {
+            flow_store_api::InvocationState::parse(state).is_some_and(|state| !state.is_terminal())
+        })
+        .count();
+    let mut data = json!({"type":"stream","id":stream.name,"deployment":deployment_ref(inc),
+        "start":stream.start,"revision":stream.revision,
+        "created_at":at(stream.created_at_ms)?,"changed_at":at(stream.changed_at_ms)?,
+        "newest_with_facts":newest,"marks":marks,
+        "counts":{"units":stream.units.len(),
+            "with_facts":stream.units.iter().filter(|u| !u.facts.is_empty()).count(),
+            "occupants":occupied,"open_occupants":open}});
+    if !units.is_empty() {
+        let first = files.relation(&sref, "units", &units)?;
+        data["links"] = json!({"units":cursor(first)});
+    }
+    rows.entry("streams").or_default().push(data);
+    Ok(())
 }
 
 /// An RFC 3339 tick (`...:SSZ`) as a read-model instant (`...:SS.000Z`).

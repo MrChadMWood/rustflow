@@ -434,6 +434,36 @@ fn history(
     super::history_export::export(opened.sessions(), backend, &archive, limit)
 }
 
+/// The units one invocation occupies, each with its stream's standing at
+/// the snapshot: the unit's facts and the accepted success that owns them.
+fn order_json(s: &Snapshot, run: &str, task: &str) -> Vec<Value> {
+    s.members_of(run, task)
+        .iter()
+        .map(|m| {
+            let unit = s.unit(&m.stream, &m.position);
+            json!({"stream":m.stream,"position":m.position,
+                "label":unit.map(|u| &u.label),
+                "facts":unit.map(|u| u.facts.iter().map(|f| f.as_str()).collect::<Vec<_>>()),
+                "grouped":unit.map(|u| u.grouped),
+                "evidence":unit.and_then(|u| u.commit.as_ref().map(|commit| json!({
+                    "commit":commit,"run":u.run,"task":u.task,
+                    "accepted_at_ms":u.accepted_at_ms})))})
+        })
+        .collect()
+}
+
+/// Guard 9's retained decisions of one invocation, each gate tree parsed.
+fn gate_decisions_json(s: &Snapshot, run: &str, task: &str) -> Vec<Value> {
+    s.decisions_of(run, task)
+        .iter()
+        .map(|d| {
+            json!({"epoch":d.epoch,"kind":d.kind.as_str(),
+                "gates":serde_json::from_str::<Value>(&d.gates).unwrap_or(Value::Null),
+                "cut_ms":d.cut_ms,"decided_at_ms":d.decided_at_ms})
+        })
+        .collect()
+}
+
 /// One run with its invocations, edges and every attempt.
 fn inspect(s: &Snapshot, backend: &str) -> Result<Value, Error> {
     let [run] = s.runs.as_slice() else {
@@ -469,7 +499,9 @@ fn inspect(s: &Snapshot, backend: &str) -> Result<Value, Error> {
                         "worker":a.worker_incarnation,"started_at_ms":a.started_at_ms,
                         "ended_at_ms":a.ended_at_ms,"commit":a.commit,
                         "failure_class":a.failure_class,"report":report,"generate":generate})
-                }).collect::<Vec<_>>()})
+                }).collect::<Vec<_>>(),
+                "order":order_json(s, &i.id.run, &i.id.task),
+                "gate_decisions":gate_decisions_json(s, &i.id.run, &i.id.task)})
         })
         .collect();
     Ok(

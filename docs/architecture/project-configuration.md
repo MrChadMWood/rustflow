@@ -736,8 +736,9 @@ incarnation and members. The exporter renders the batch from the members'
 rows, each checked against its digest, as `runs-<hex>.json`
 (`rustflow.history-runs/1`: per run its flow, revision, outcome, created and
 finished times, task count, every invocation's final state, epoch and
-retries, and every accepted outcome with its outcome digest and the outcome
-batch holding it), writes it as a synced temporary file hard-linked into
+retries, every accepted outcome with its outcome digest and the outcome
+batch holding it, the stream units its ordered tasks occupied with their
+labels, and every retained gate decision), writes it as a synced temporary file hard-linked into
 place (never replacing a file; an existing file must hold the same bytes),
 or on S3 places it with a conditional `PUT` as lineage does (PC-10), and
 only then `history::acknowledge_runs` records its SHA-256 and size (idempotent;
