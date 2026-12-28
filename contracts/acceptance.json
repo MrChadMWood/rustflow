@@ -362,15 +362,15 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "f0a7ba3512189e63c659f430a8a39f275aa157c1",
-        "evidence": "Installed parts of current_binding passed at f0a7ba3512 (commit message or limitations names the pass cut); commit 17171a931ab22d1c0cda2e456048684e3d4f6a1d recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "f1e344df017a97660fb2fefe4070cab8f80ec9e8",
+        "evidence": "Rebound parts passed at f1e344df01 against its exact wheel (sha256 37a5c6fff470e50a63378088c54eb62916cf39caa4e93cfb0755c2593403b598; worker run, not a maintained gate): tests/installed/worked_case_sqlite.py and both tests/installed/engine_ordered_days.py lanes (SQLite; PostgreSQL 16.4 from two emulated hosts), plus the five orders_merge_split_roles modes of current_binding without their catalog browser checks. Evidence: evidence/development/r32-or13b-rejoin/ (journeys/, hij/). The browser parts and the PostgreSQL --worked-case browser part were not run at this cut; with the earlier binding they last passed at f0a7ba35 (evidence/development/r32-project-j-binding/).",
         "unmet": [
           "(a) clause \"Run the worked case: empty successful polls, optional landing files, mixed historical schemas, sparse batches merged ...\" <- limitation \"Each clause is exercised by the installed product on at least one route. The routes use separate native stores\"",
           "(a) clause \"Inspect schema/transform lineage in the static catalog\" <- limitation \"Lineage covers only the fixed stock orders upsert recipe and reported producer claims, not general SQL or row causality.\"",
           "(a) clause (adj1) \"Preserve input/application identity and required ordering through restart/regrouping\" <- limitation \"No autonomous sensors or services, shared artifacts, inactive restore or independent hosts.\" (no regrouping lane appears in covers or limitations)",
           "(a) clause \"its hold and admission record survive lease expiry, new runs and backfills\" <- limitation \"On PostgreSQL the --worked-case merge hold survives lease expiry, a PostgreSQL SIGKILL restart and repeated and fresh-target requests, without a backfill route.\"",
-          "(b) native-only or non-wheel parts: installed-script-runs-cargo:worked_case_sqlite.py, sidecar:orders_merge_operator, sidecar:orders_merge_operator(inputs), source-built-exe, tools.tests:orders_merge_split_roles (7 of 12 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(b) native-only or non-wheel parts: installed-script-runs-cargo:worked_case_sqlite.py, sidecar:orders_merge_operator, sidecar:orders_merge_operator(inputs), source-built-exe, tools.tests:orders_merge_split_roles (6 of 13 command parts)",
+          "(c) the browser parts (web/catalog independent_delivery, native_consumption and postgres_ordered --worked-case) were not run at f1e344df01; the current command is not present at any gate-passed commit"
         ]
       },
       "adjustments": [
