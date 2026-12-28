@@ -91,7 +91,7 @@ machine with SQLite, without running a separate orchestration service.
 | Keep flows and their settings in one project | [Lay out a project](runbooks/projects.md) |
 | Run a project's flows on a schedule | [Run flows on a schedule](runbooks/schedules.md) |
 | Start runs when new upstream data appears | [Sensors](runbooks/shared-deployments.md#sensors) |
-| Run a flow over a range of past dates or keys | [Backfill a flow on a deployment](runbooks/local-backfills.md#backfill-a-flow-on-a-deployment) |
+| Run a flow over a range of past dates or keys | [Backfill a flow on a deployment](runbooks/schedules.md#backfill-a-flow-on-a-deployment) |
 
 ## Reference
 

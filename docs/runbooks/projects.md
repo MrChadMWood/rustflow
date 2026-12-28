@@ -366,7 +366,7 @@ create partition_domain regions
 A domain records its keys. Tasks and assets that declare a partition
 domain, and hourly, daily, weekly and monthly domains declared with them in
 code, are not in the SDK yet. Until then, run a flow once per key with
-[`rflow backfills create FLOW --keys FILE`](local-backfills.md#backfill-a-flow-on-a-deployment)
+[`rflow backfills create FLOW --keys FILE`](schedules.md#backfill-a-flow-on-a-deployment)
 (a body reads its key with `rflow.local.run_context().key`), or loop over
 the keys in one task. Each run of a flow runs every task; `rflow rerun
 --parent` reuses an earlier run's accepted results for the tasks it does not

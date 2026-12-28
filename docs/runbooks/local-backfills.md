@@ -5,49 +5,8 @@ Run, repair and restore fixed UTC daily backfill campaigns. Install the preview 
 
 ## Backfill a flow on a deployment
 
-`rflow backfills` runs a registered flow once per member of a range or a key
-list on a shared deployment (a project target, `--backend` or `--profile`).
-The flow must be applied (`rflow project apply`); the campaign pins the
-flow's revision at creation, so a later apply does not change what its
-members run. Workers whose roles hold `automation` (the default) admit the
-members; nothing else has to run.
-
-```text
-rflow backfills create orders --every 1h --from 2026-12-01 --to 2026-12-08 --target prod
-rflow backfills create orders --schedule nightly --from 2026-11-01 --to 2026-12-01 \
-    --reprocess failed --max-active 8 --target prod
-rflow backfills create orders --keys days.txt --order sequential --target prod
-rflow backfills list --target prod
-rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
-```
-
-- A range is `[--from, --to)`, each a `YYYY-MM-DD` date or an RFC 3339 UTC
-  instant; `--schedule S` takes the ticks of the flow's schedule S, `--every`
-  aligned instants. `--keys FILE` lists one key per line (`#` starts a
-  comment). Each member is the run `NAME:KEY`; a body reads its key with
-  `rflow.local.run_context().key`.
-- `--reprocess missing` (the default) skips keys that already succeeded
-  under the schedule or an earlier backfill of the flow and passes over the
-  ones that failed or are still running; `failed` re-runs the failed keys;
-  `all` runs every member.
-- At most `--max-active` members (default 4) run at once, `--batch` are
-  admitted per step. `--order sequential` runs one at a time; after a
-  failure `--on-failure wait` (default) stops, `skip` goes on, `fail` ends
-  the campaign recording the rest `predecessor_failed`.
-- The same command again replays; the default name is derived from the
-  options, so use `--name` to start a second campaign with the same ones.
-  `list` shows each campaign's state, `started_by` and progress; `show` adds
-  coverage counts (pending, running, succeeded, failed, cancelled, skipped by
-  reason) and a page of members.
-- `pause NAME` stops admission (running members finish), `resume NAME`
-  restarts it, `cancel NAME --reason TEXT [--runs]` ends the campaign,
-  records pending members `cancelled` and, with `--runs`, cancels the
-  running ones. Admitted members and their runs are kept.
-- `repair NAME KEY` re-runs a failed member as a linked rerun of its run;
-  the members waiting behind it then go on.
-- A member whose worker was lost is held like any task (see
-  [held tasks](held-task.md)); the campaign never passes it, and
-  `rflow recovery` resolves it.
+Project backfills (`rflow backfills`) are described in
+[Run flows on a schedule](schedules.md#backfill-a-flow-on-a-deployment).
 
 ## Fill schedule gaps automatically
 
