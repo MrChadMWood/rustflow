@@ -30,7 +30,7 @@ def main():
         python = flow.with_name("python")
         native = subprocess.check_output(
             [python, "-I", "-c", "from rflow.local import _NATIVE; print(_NATIVE)"],
-            cwd=root, env=env, text=True, timeout=10,
+            cwd=root, env=env, text=True,
         ).strip()
         require(Path(native).is_relative_to(root / "venv"), "native binary is not wheel installed")
         selector = "atomic_sensor_stock_installed_race_restart"

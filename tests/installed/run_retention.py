@@ -186,18 +186,17 @@ class Case:
         self.plans += 1
         out = self.root / f"plan-{self.plans}.json"
         self.journey.command("project plan", [self.journey.flow, "project", "plan", "--out", out,
-                                              "--json"], cwd=self.project, env=self.env,
-                             timeout=600)
+                                              "--json"], cwd=self.project, env=self.env)
         stdout = self.journey.command("project apply", [self.journey.flow, "project", "apply",
                                                         out, "--json"],
-                                      cwd=self.project, env=self.env, timeout=600)
+                                      cwd=self.project, env=self.env)
         return json.loads(stdout)
 
     def flow(self, *args, code=0, error=None):
         stdout = self.journey.command(
             f"flow {' '.join(str(a) for a in args[:2])}",
             [self.journey.flow, *args, "--profile", self.profile],
-            cwd=self.empty, env=self.env, code=code, error=error, timeout=600)
+            cwd=self.empty, env=self.env, code=code, error=error)
         return json.loads(stdout) if code == 0 and stdout.strip() else None
 
     def explain(self, run=None):
@@ -424,7 +423,7 @@ def linked_parent(case, journey):
     journey.command("rflow rerun", [
         journey.flow, "rerun", case.project / "flows" / "daily.py", "--parent", "r5",
         "--run-id", "child", "--from", "second", "--db", case.database],
-        cwd=case.empty, env=case.env, timeout=600)
+        cwd=case.empty, env=case.env)
     # The child is the newest run of `daily`: keep-last 2 keeps it and r5,
     # which the guard names first; r4 is now due.
     states = case.states()
@@ -464,7 +463,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 run(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed run retention ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed run retention ({backend}): {wheel}")

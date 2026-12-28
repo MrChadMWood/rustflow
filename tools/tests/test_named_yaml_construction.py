@@ -24,7 +24,7 @@ FIXTURE = ROOT / "tests/fixtures/named-yaml-construction"
 )
 class NamedYamlConstruction(unittest.TestCase):
     def call(self, command, *, error=None):
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(command, capture_output=True, text=True)
         if error is not None:
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (1, "", error + "\n"))

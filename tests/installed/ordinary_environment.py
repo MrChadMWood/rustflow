@@ -81,7 +81,7 @@ sys.addaudithook(observe)
 
 def diagnostic_command(label, argv, cwd, env, *, code=0, private=()):
     result = subprocess.run(
-        argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=30
+        argv, cwd=cwd, env=env, capture_output=True, text=True
     )
     require(
         not any(
@@ -370,7 +370,7 @@ def main():
                 versions, measured = run(root, wheel)
             else:
                 check_journey(root, wheel)
-    except (AssertionError, KeyError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed environment: {error}", file=sys.stderr)
         return 1
 

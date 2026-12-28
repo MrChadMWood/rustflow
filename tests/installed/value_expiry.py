@@ -173,7 +173,7 @@ class Case:
     def show(self):
         stdout = self.journey.command("project show", [self.journey.flow, "project", "show",
                                                        "--json"], cwd=self.project,
-                                      env=self.env, timeout=600)
+                                      env=self.env)
         return json.loads(stdout)
 
     def apply(self, values):
@@ -181,18 +181,17 @@ class Case:
         self.plans += 1
         out = self.root / f"plan-{self.plans}.json"
         self.journey.command("project plan", [self.journey.flow, "project", "plan", "--out", out,
-                                              "--json"], cwd=self.project, env=self.env,
-                             timeout=600)
+                                              "--json"], cwd=self.project, env=self.env)
         stdout = self.journey.command("project apply", [self.journey.flow, "project", "apply",
                                                         out, "--json"],
-                                      cwd=self.project, env=self.env, timeout=600)
+                                      cwd=self.project, env=self.env)
         return json.loads(stdout)
 
     def flow(self, *args, code=0, error=None):
         stdout = self.journey.command(
             f"flow {' '.join(str(a) for a in args[:2])}",
             [self.journey.flow, *args, "--profile", self.profile],
-            cwd=self.empty, env=self.env, code=code, error=error, timeout=600)
+            cwd=self.empty, env=self.env, code=code, error=error)
         return json.loads(stdout) if code == 0 and stdout.strip() else None
 
     def rows(self, statement):
@@ -373,7 +372,7 @@ def rerun_and_restore(case, journey, value, generation):
         stdout = journey.command("rflow rerun", [
             journey.flow, "rerun", source, "--parent", "r1",
             "--from", "consume", "--db", case.database, "--dry-run", *extra],
-            cwd=case.empty, env=case.env, code=code, error=error, timeout=600)
+            cwd=case.empty, env=case.env, code=code, error=error)
         return json.loads(stdout) if code == 0 else None
 
     rerun(code=2, error="RERUN_INPUT_EXPIRED")
@@ -390,8 +389,7 @@ def rerun_and_restore(case, journey, value, generation):
     def restore(file, code=0, error=None):
         stdout = journey.command("rflow artifact-restore", [
             journey.flow, "artifact-restore", "small", file, "--db", case.database,
-            "--run-id", "r1"], cwd=case.empty, env=case.env, code=code, error=error,
-            timeout=600)
+            "--run-id", "r1"], cwd=case.empty, env=case.env, code=code, error=error)
         return json.loads(stdout) if code == 0 else None
 
     restore(wrong, code=2, error="MISMATCH")
@@ -435,8 +433,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 run(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
         print(f"FAIL installed value expiry ({backend}): {error!r}", file=sys.stderr)
         return 1
     print(f"PASS installed value expiry ({backend}): {wheel}")

@@ -476,7 +476,7 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
             finally:
                 if proc.poll() is None:
                     proc.kill()
-                    proc.communicate(timeout=10)
+                    proc.communicate()
         require(proc.returncode == 0, f"renewed materialization failed: {stderr!r}")
         commit, input_ref = prerequisite(db, pg)
         report = graph(stdout, {"status": "succeeded", "artifact": input_ref}, FOLLOWERS)
@@ -506,7 +506,6 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                     cwd=cwd,
                     env=pg.flow_env(db) if pg else env,
                     capture_output=True,
-                    timeout=120,
                     check=False,
                 )
                 if not (cwd / "fault-fired").exists():
@@ -613,7 +612,6 @@ def main():
         KeyError,
         OSError,
         sqlite3.Error,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as exc:
         print(f"FAIL installed artifact-input materialization: {exc}", file=sys.stderr)

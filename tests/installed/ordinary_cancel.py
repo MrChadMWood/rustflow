@@ -488,7 +488,7 @@ def main():
                 check_postgres(root, wheel, args.image)
             else:
                 check_sqlite(root, wheel)
-    except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed ordinary cancel ({backend}): {error}", file=sys.stderr)
         return 1
 

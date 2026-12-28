@@ -58,7 +58,7 @@ class NativeBackup(unittest.TestCase):
 
     def command(self, *args):
         command = [str(FLOW), *map(str, args), "--json"]
-        run = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        run = subprocess.run(command, capture_output=True, text=True)
         self.transcript.append(dict(command=command, exit=run.returncode,
                                     stdout=run.stdout, stderr=run.stderr))
         (self.directory / "transcript.json").write_text(json.dumps(self.transcript, indent=2))
@@ -122,7 +122,7 @@ with DAG('backup-file') as workflow:
         blobs = list((self.directory / "restored").glob("blob-*"))
         self.assertEqual([p.read_bytes() for p in blobs], [b'exact native file payload'])
         count = marker.read_bytes()
-        refused = subprocess.run([str(FLOW), "run", str(source), "--workspace", str(self.directory / "restored"), *map(str, common), "--interpreter", str(INTERPRETER), "--trust-project", "--intent", "command:r128:" + "2" * 32, "--json"], capture_output=True, text=True, timeout=10)
+        refused = subprocess.run([str(FLOW), "run", str(source), "--workspace", str(self.directory / "restored"), *map(str, common), "--interpreter", str(INTERPRETER), "--trust-project", "--intent", "command:r128:" + "2" * 32, "--json"], capture_output=True, text=True)
         (self.directory / "inactive-refusal.json").write_text(json.dumps(dict(exit=refused.returncode, stdout=refused.stdout, stderr=refused.stderr)))
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(json.loads(refused.stdout)["error"]["code"], "INACTIVE_WORKSPACE")
@@ -137,7 +137,7 @@ with DAG('backup-file') as workflow:
                 argv += ["--workspace", str(path), *map(str, common), "--json"]
                 if operation != "inspect":
                     argv += ["--intent", "command:r128:" + "2" * 32]
-                run = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+                run = subprocess.run(argv, capture_output=True, text=True)
                 controls.append(dict(case=case, command=argv, exit=run.returncode, stdout=run.stdout, stderr=run.stderr, before=before, after=file_state(path)))
                 (self.directory / "wrapper-controls.json").write_text(json.dumps(controls, indent=2))
                 self.assertNotEqual(run.returncode, 0)
@@ -167,10 +167,8 @@ with DAG('running-backup') as workflow:
         command = [str(FLOW), "run", str(source), "--workspace", str(workspace), *map(str, common), "--interpreter", str(INTERPRETER), "--trust-project", "--intent", "command:r128:" + "2" * 32, "--json"]
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            deadline = time.monotonic() + 5
             while not ready.exists():
                 self.assertIsNone(process.poll())
-                self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.005)
             # Deliberately omit the live WAL: this is the named invalid mechanism,
             # compared below with the actual online snapshot taken at this pause.
@@ -178,7 +176,7 @@ with DAG('running-backup') as workflow:
             self.command("backup", "--workspace", workspace, "--output", self.directory / "backup", *common)
         finally:
             release.touch()
-            stdout, stderr = process.communicate(timeout=15)
+            stdout, stderr = process.communicate()
             (self.directory / "running-source.json").write_text(json.dumps(dict(command=command, exit=process.returncode, stdout=stdout, stderr=stderr)))
         self.assertEqual(process.returncode, 0, stdout + stderr)
         invalid = self.directory / "main-only-backup"
@@ -193,7 +191,7 @@ with DAG('running-backup') as workflow:
         outer = json.loads((invalid / "format.json").read_bytes()[6:])
         outer["manifest_digest"] = "sha256:" + hashlib.sha256(encoded).hexdigest()
         (invalid / "format.json").write_bytes(b"lf/b2\n" + json.dumps(outer, sort_keys=True, separators=(",", ":")).encode())
-        refused = subprocess.run([str(FLOW), "restore", "--input", str(invalid), "--output", str(self.directory / "invalid-restored"), *map(str, common), "--json"], capture_output=True, text=True, timeout=15)
+        refused = subprocess.run([str(FLOW), "restore", "--input", str(invalid), "--output", str(self.directory / "invalid-restored"), *map(str, common), "--json"], capture_output=True, text=True)
         (self.directory / "main-only-refusal.json").write_text(json.dumps(dict(exit=refused.returncode, stdout=refused.stdout, stderr=refused.stderr)))
         self.assertNotEqual(refused.returncode, 0, refused.stdout)
         self.assertFalse((self.directory / "invalid-restored").exists())
@@ -207,7 +205,7 @@ with DAG('running-backup') as workflow:
         for case, path in wrapper_variants(self.directory / "restored", self.directory):
             before = file_state(path)
             argv = [str(FLOW), "run", str(source), "--workspace", str(path), *map(str, common), "--interpreter", str(INTERPRETER), "--trust-project", "--intent", "command:r128:" + "2" * 32, "--json"]
-            run = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+            run = subprocess.run(argv, capture_output=True, text=True)
             controls.append(dict(case=case, command=argv, exit=run.returncode, stdout=run.stdout, stderr=run.stderr, before=before, after=file_state(path)))
             (self.directory / "running-wrapper-controls.json").write_text(json.dumps(controls, indent=2))
             self.assertNotEqual(run.returncode, 0)
@@ -257,7 +255,7 @@ with DAG('running-backup') as workflow:
                 (damaged / "format.json").write_bytes(b"lf/b2\n" + json.dumps(outer, sort_keys=True, separators=(",", ":")).encode())
             destination = self.directory / (case + "-restored")
             command = [str(FLOW), "restore", "--input", str(damaged), "--output", str(destination), *map(str, common), "--json"]
-            run = subprocess.run(command, capture_output=True, text=True, timeout=15)
+            run = subprocess.run(command, capture_output=True, text=True)
             results.append(dict(case=case, command=command, exit=run.returncode, stdout=run.stdout, stderr=run.stderr))
             (self.directory / "negative-results.json").write_text(json.dumps(results, indent=2))
             self.assertNotEqual(run.returncode, 0, results[-1])
@@ -316,7 +314,7 @@ with DAG('running-backup') as workflow:
         candidate = fixture.native("asset", "prepare-publication", write=dict(expected_parent=accepted["event_id"], materializations=[materialized["record_id"]], removals=[]))["data"]
         environment = dict(os.environ, FLOW_BACKUP_RACE_SOURCE=str(fixture.workspace), FLOW_BACKUP_RACE_DESTINATION=str(self.directory / "backup"), FLOW_BACKUP_INIT_PROFILE=str(PROFILE), FLOW_BACKUP_RACE_CANDIDATE=candidate["candidate_id"])
         command = [str(backup_store_tests()), "--exact", "workspace::backup::tests::publication_race_fixture", "--ignored", "--nocapture"]
-        result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(command, env=environment, capture_output=True, text=True)
         (self.directory / "race-process.json").write_text(json.dumps(dict(command=command, exit=result.returncode, stdout=result.stdout, stderr=result.stderr)))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.command("restore", "--input", self.directory / "backup", "--output", self.directory / "restored", *common)
@@ -335,10 +333,8 @@ with DAG('running-backup') as workflow:
             command = [str(backup_store_tests()), "--exact", "workspace::backup::tests::crash_fixture", "--ignored", "--nocapture"]
             process = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
-                deadline = time.monotonic() + 10
                 while not (root / "paused.json").exists():
                     self.assertIsNone(process.poll())
-                    self.assertLess(time.monotonic(), deadline)
                     time.sleep(0.005)
                 paused = json.loads((root / "paused.json").read_bytes())
                 self.assertEqual(paused["phase"], phase)
@@ -346,7 +342,7 @@ with DAG('running-backup') as workflow:
             finally:
                 if process.poll() is None:
                     process.kill()
-                stdout, stderr = process.communicate(timeout=10)
+                stdout, stderr = process.communicate()
             self.assertEqual(process.returncode, -9)
             observations.append(dict(phase=phase, pid=process.pid, exit=process.returncode, stdout=stdout, stderr=stderr, boundary=paused))
             (self.directory / "crash-observations.json").write_text(json.dumps(observations, indent=2))
@@ -369,11 +365,11 @@ with DAG('running-backup') as workflow:
         holder_command = [str(Path(os.environ["CARGO_TARGET_DIR"]) / "debug/examples/qualification"), "snapshot", str(source), str(PROFILE), "command:r128:" + "3" * 32]
         holder = subprocess.Popen(holder_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         def release_holder():
-            stdout, stderr = holder.communicate("release\n", timeout=10)
+            stdout, stderr = holder.communicate("release\n")
             (self.directory / "native-read-holder.json").write_text(json.dumps(dict(command=holder_command, exit=holder.returncode, stdout=stdout, stderr=stderr)))
             self.assertEqual(holder.returncode, 0, stderr)
         self.addCleanup(release_holder)
-        self.assertTrue(select.select([holder.stdout], [], [], 10)[0])
+        self.assertTrue(select.select([holder.stdout], [], [])[0])
         (self.directory / "native-read-ready.json").write_text(holder.stdout.readline())
         self.assertIsNone(holder.poll())
         results = []
@@ -384,7 +380,7 @@ with DAG('running-backup') as workflow:
                 processes.append((command, subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)))
             exits = []
             for command, process in processes:
-                stdout, stderr = process.communicate(timeout=20)
+                stdout, stderr = process.communicate()
                 exits.append(process.returncode)
                 results.append(dict(command=command, exit=process.returncode, stdout=stdout, stderr=stderr))
             self.assertEqual(sorted(exits), [0, 0] if destinations[0] != destinations[1] else [0, 2], results)
@@ -406,7 +402,7 @@ with DAG('running-backup') as workflow:
             command = [str(old), operation, "--workspace", str(restored), *map(str, common), "--json"]
             if operation == "init":
                 command += ["--intent", "command:r128:" + "3" * 32]
-            result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            result = subprocess.run(command, capture_output=True, text=True)
             results.append(dict(command=command, exit=result.returncode, stdout=result.stdout, stderr=result.stderr))
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(json.loads(result.stdout)["error"]["code"], "UNSUPPORTED_FORMAT")

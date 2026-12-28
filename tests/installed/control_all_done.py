@@ -4,7 +4,6 @@ import argparse
 import json
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -791,7 +790,7 @@ def main():
                     check_case(journey, name)
                     check_case(journey, name, yaml=True)
                 check_case(journey, "cancelled", yaml=True)
-    except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed all_done control DAG ({backend}): {error}", file=sys.stderr)
         return 1
 

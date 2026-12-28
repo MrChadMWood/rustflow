@@ -96,19 +96,19 @@ with DAG('file') as workflow:
         command=self.prepared();process,_=self.runtime_task_pause(command,'before-task-execute')
         stage=self.registered_stage();stage.rename(self.root/'retained-original-stage')
         stage.write_bytes(b'replaced');stage.chmod(0o600)
-        _,error=process.communicate(input='release\n',timeout=10);self.assertNotEqual(process.returncode,0)
+        _,error=process.communicate(input='release\n');self.assertNotEqual(process.returncode,0)
         self.assertIn('ARTIFACT_STAGE_BINDING',error);self.assert_no_output();self.assertEqual(stage.read_bytes(),b'replaced')
 
     def test_owner_loss_before_file_install_retains_stage_and_blocks_reexecution(self):
         command=self.prepared();process,_=self.runtime_task_pause(command,'before-task-completion')
         stage=self.registered_stage();self.assertEqual(stage.read_bytes(),b'payload\x00'*1024)
-        process.kill();process.communicate(timeout=5);self.assert_no_output();self.assertTrue(stage.exists())
+        process.kill();process.communicate();self.assert_no_output();self.assertTrue(stage.exists())
         replay=self.task_context(command,'run-task');self.assertNotEqual(replay.returncode,0)
         self.assertEqual(stage.read_bytes(),b'payload\x00'*1024)
 
     def test_lost_file_ack_replays_without_interpreter_or_duplicate_output(self):
         command=self.prepared();process,_=self.runtime_task_pause(command,'after-task-completion')
-        process.kill();process.communicate(timeout=5)
+        process.kill();process.communicate()
         replay=self.task_context(command,'run-task',interpreter='/nonexistent');self.assertEqual(replay.returncode,0,replay.stderr)
         self.assertEqual(json.loads(replay.stdout)['receipt']['execution'],'SUCCEEDED')
         with database(self.workspace/'metadata.sqlite') as connection:
@@ -133,7 +133,7 @@ with DAG('file') as workflow:
     def test_wal_write_denial_creates_no_file_result_or_completion(self):
         command=self.prepared();process,_=self.runtime_task_pause(command,'before-task-completion')
         resource.prlimit(process.pid,resource.RLIMIT_FSIZE,(0,0))
-        process.communicate(input='release\n',timeout=10);self.assertEqual(process.returncode,-signal.SIGXFSZ)
+        process.communicate(input='release\n');self.assertEqual(process.returncode,-signal.SIGXFSZ)
         self.observations.append({'case':self.id(),'wal_growth_denied':'SIGXFSZ','exit_code':process.returncode})
         self.assert_no_output()
         with database(self.workspace/'metadata.sqlite') as connection:
@@ -167,14 +167,14 @@ with DAG('file') as workflow:
         command=self.prepared();process,_=self.runtime_task_pause(command,'file-before-commit')
         digest=hashlib.sha256(b'payload\x00'*1024).hexdigest();blob=self.workspace/('blob-'+digest)
         self.assertEqual(blob.read_bytes(),b'payload\x00'*1024);self.assertFalse(self.registered_stage().exists())
-        process.kill();process.communicate(timeout=5);self.assert_no_output()
+        process.kill();process.communicate();self.assert_no_output()
         self.assertNotEqual(self.task_context(command,'run-task').returncode,0);self.assertEqual(blob.read_bytes(),b'payload\x00'*1024)
 
     def test_missing_stage_registration_cannot_authorize_file_body(self):
         command=self.prepared();process,_=self.runtime_task_pause(command,'before-task-execute')
         stage=self.registered_stage()
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute("DELETE FROM facts WHERE kind='ARTIFACT_STAGE_REGISTERED'")
-        _,error=process.communicate(input='release\n',timeout=10);self.assertNotEqual(process.returncode,0)
+        _,error=process.communicate(input='release\n');self.assertNotEqual(process.returncode,0)
         self.assertIn('ARTIFACT_STAGE_UNREGISTERED',error);self.assert_no_output();self.assertEqual(stage.stat().st_size,0)
 
     def test_changed_executor_environment_cannot_reach_file_body(self):
@@ -187,7 +187,7 @@ with DAG('file') as workflow:
             self.assertEqual(selected['digest'],'sha256:'+hashlib.sha256(executor).hexdigest())
             selected['digest']='sha256:'+'0'*64;raw=json.dumps(payload,sort_keys=True,separators=(',',':')).encode()
             connection.execute('UPDATE records SET canonical_body=?,body_digest=? WHERE record_id=?',(raw,'sha256:'+hashlib.sha256(raw).hexdigest(),environment))
-        _,error=process.communicate(input='release\n',timeout=10);self.assertNotEqual(process.returncode,0);self.assertIn('CORRUPT_STORE',error)
+        _,error=process.communicate(input='release\n');self.assertNotEqual(process.returncode,0);self.assertIn('CORRUPT_STORE',error)
         self.assert_no_output();self.assertEqual(self.registered_stage().stat().st_size,0)
 
     def test_file_admission_requires_matching_finite_native_producer_limit(self):

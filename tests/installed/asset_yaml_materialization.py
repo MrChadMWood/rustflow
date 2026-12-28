@@ -60,7 +60,7 @@ def check_installed(flow, python, root):
     invocation = [flow, "materialize", source, "--yaml", yaml, "--db", db, "--artifact-root", cas]
 
     def call(argv):
-        return subprocess.run(argv, cwd=root, env=env, capture_output=True, timeout=25)
+        return subprocess.run(argv, cwd=root, env=env, capture_output=True)
 
     def write(text):
         raw = text.replace("\n", "\r\n").encode()

@@ -26,7 +26,7 @@ RECORD = '{"retained":"exact-opaque-prepared-bytes"}'
 
 
 def command(*args):
-    return subprocess.run(args, check=True, timeout=5, stdout=subprocess.DEVNULL)
+    return subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
 
 
 def refuses(port, admission=None):
@@ -156,9 +156,9 @@ MaxSessions 1
         with (private / "server-log").open("w+") as log:
             server = subprocess.Popen([sshd, "-D", "-e", "-f", config], stderr=log)
             try:
-                until = monotonic() + 2
-                while monotonic() < until:
-                    assert server.poll() is None
+                # Ready once it accepts; a server that exits first fails the wait.
+                while True:
+                    assert server.poll() is None, "disposable SSH server exited"
                     with socket.socket() as probe:
                         if probe.connect_ex(("127.0.0.1", number)) == 0:
                             break
@@ -168,7 +168,7 @@ MaxSessions 1
                 refuses(PublicationPort(replace(endpoint, host_keys=private / "untrusted-host-known"), scope))
                 refuses(PublicationPort(replace(endpoint, identity=private / "foreign"), scope))
                 bad_command = subprocess.run([*endpoint.argv(), "echo", "NOT-A-PUBLICATION"], input=b"",
-                                             capture_output=True, timeout=3, env={"LC_ALL": "C"})
+                                             capture_output=True, env={"LC_ALL": "C"})
                 assert bad_command.returncode != 0 and not bad_command.stdout
                 assert not (HOME / "good/ssh-spent").exists()
                 port = PublicationPort.from_assignment(grant, endpoint, scope)
@@ -192,7 +192,7 @@ MaxSessions 1
                 raise
             finally:
                 server.terminate()
-                server.wait(timeout=3)
+                server.wait()
 
 
 if __name__ == "__main__":

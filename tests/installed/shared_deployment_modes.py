@@ -43,7 +43,7 @@ from pathlib import Path
 
 from local_preview import ROOT, require
 from shared_deployment_workers import (
-    TIMEOUT, Node, admin_sql, env_var, flow_json, wait_for, write_profile,
+    Node, admin_sql, env_var, flow_json, wait_for, write_profile,
 )
 
 HOT = [f"hot_{i:02}" for i in range(8)]
@@ -123,11 +123,11 @@ def sample(run, names):
 
 def journey(root, wheel, rounds, fallback_ms):
     venv = root / "venv"
-    subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True, timeout=TIMEOUT)
+    subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True)
     subprocess.run(
         [venv / "bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
          "install", "--no-index", "--quiet", "--find-links", Path(wheel).parent, f"{wheel}[all]"],
-        check=True, timeout=TIMEOUT,
+        check=True,
     )
     flow = str(venv / "bin/rflow")
     profiles = root / "profiles"

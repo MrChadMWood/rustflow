@@ -34,7 +34,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import time
@@ -120,7 +119,6 @@ class Case:
             f"worker {name}",
             [self.journey.flow, "worker", "--profile", self.profile, "--logical-id", name,
              "--idle-exit", "1", *options],
-            timeout=180,
         )
         events = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
         registered = next(e for e in events if e["event"] == "registered")
@@ -261,7 +259,7 @@ def run_target(case):
     run = [case.journey.flow, "run", "--target", "shared"]
 
     def scheduled(label, *args):
-        stdout = case.journey.command(label, [*run, *args], cwd=project, timeout=180)
+        stdout = case.journey.command(label, [*run, *args], cwd=project)
         return [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
 
     if not case.postgres:
@@ -326,8 +324,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 run(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
         print(f"FAIL installed worker roles ({backend}): {error!r}", file=sys.stderr)
         return 1
     print(f"PASS installed worker roles ({backend}): {wheel}")

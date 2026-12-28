@@ -78,7 +78,7 @@ def journey(flow, work):
 
     def call(*args, error=None):
         result = subprocess.run(
-            [flow, *args], cwd=work, env=env, capture_output=True, timeout=30,
+            [flow, *args], cwd=work, env=env, capture_output=True,
         )
         if error is not None:
             assert result.returncode and not result.stdout and error in result.stderr, result
@@ -148,7 +148,7 @@ def receipt_journey(flow, work):
     env.pop("PYTHONPATH", None)
 
     def call(*args, error=None):
-        result = subprocess.run([flow, *args], cwd=work, env=env, capture_output=True, timeout=60)
+        result = subprocess.run([flow, *args], cwd=work, env=env, capture_output=True)
         if error is not None:
             assert result.returncode and not result.stdout and error in result.stderr, result
             return None

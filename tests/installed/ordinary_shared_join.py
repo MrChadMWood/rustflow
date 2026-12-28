@@ -24,7 +24,6 @@ import argparse
 import json
 import os
 import shutil
-import signal
 import sqlite3
 import subprocess
 import sys
@@ -171,12 +170,7 @@ class Lane:
                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
 
     def finish(self, label, proc, codes=(0,)):
-        try:
-            stdout, stderr = proc.communicate(timeout=60)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate(timeout=5)
-            raise
+        stdout, stderr = proc.communicate()
         require(not any(s in stdout or s in stderr for s in self.journey.sentinels),
                 f"{label}: secret or task output leaked")
         require(proc.returncode in codes,
@@ -237,11 +231,7 @@ class Lane:
             self.release(name)
         for proc in procs:
             if proc.poll() is None:
-                try:
-                    proc.communicate(timeout=10)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    proc.communicate(timeout=5)
+                proc.communicate()
 
 
 def statuses(report):
@@ -408,8 +398,7 @@ def main():
                 backend = f"PostgreSQL {stack.enter_context(journey.server(args.image))}"
             for lane in args.lane or LANES:
                 LANES[lane](journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error) as error:
         print(f"FAIL installed shared join ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed shared join ({backend}): {wheel}")

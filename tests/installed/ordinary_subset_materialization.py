@@ -849,7 +849,6 @@ def check_preflight(
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=120,
                 check=False,
             )
             require(
@@ -880,7 +879,6 @@ def check_preflight(
                         cwd=cwd,
                         env=tcp,
                         code=2,
-                        timeout=10,
                     )
                     and not select.select([trap], [], [], 0)[0],
                     "invalid endpoint produced a report or attempted TCP",
@@ -934,7 +932,6 @@ def check_preflight(
             env=selected_env,
             capture_output=True,
             text=True,
-            timeout=120,
             check=False,
         )
         require(
@@ -1179,7 +1176,6 @@ def main():
         KeyError,
         OSError,
         sqlite3.Error,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as exc:
         print(

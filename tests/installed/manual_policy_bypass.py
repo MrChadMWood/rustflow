@@ -255,7 +255,7 @@ def check_once_policy(root, flow, env):
         for _ in range(3)
     ]
     for racer in racers:
-        stdout, _ = racer.communicate(timeout=120)
+        stdout, _ = racer.communicate()
         require(racer.returncode == 1, "concurrent resume did not return the hold")
         require(check_report(stdout.decode(), expected) == original, "concurrent resume changed the hold")
     require(
@@ -502,7 +502,7 @@ def check_manual_resolution(root, flow, env):
         for _ in range(3)
     ]
     for racer in racers:
-        racer.communicate(timeout=120)
+        racer.communicate()
     check_report(command("resume after resolution", [flow, "resume", source, "--db", db], cwd, env),
                  done)
     require(effects() == {"seed": 1, "confirmed": 1, "retried": 2, "confirmed_child": 1,

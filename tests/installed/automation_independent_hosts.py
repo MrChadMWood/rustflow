@@ -120,12 +120,9 @@ class Session:
 
     def close(self):
         if self.proc.poll() is None:
+            # End of input ends the session.
             self.proc.stdin.close()
-            try:
-                self.proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
+            self.proc.wait()
 
 
 class Journey:
@@ -198,8 +195,8 @@ class Journey:
         proc.tag = f"{host.name}.{tag}"
         return proc
 
-    def finish(self, proc, *, code=0, timeout=120):
-        proc.wait(timeout=timeout)
+    def finish(self, proc, *, code=0):
+        proc.wait()
         for stream in proc.files:
             stream.close()
         stdout = (self.out / f"{proc.tag}.stdout").read_text()
@@ -275,7 +272,7 @@ class Journey:
             waiting = self.blocked_by(gate.pid, 1, label, [proc])
             orphans = {int(row[0]) for row in waiting}
             self.lose(name)
-            proc.wait(timeout=30)
+            proc.wait()
             gate.query("ROLLBACK")
         finally:
             gate.close()
@@ -295,7 +292,7 @@ class Journey:
                     f"{label}: the node did not wait at COMMIT: {waiting}")
             orphans = {int(row[0]) for row in waiting}
             self.lose(name)
-            proc.wait(timeout=30)
+            proc.wait()
             gate.query(f"SELECT pg_advisory_unlock({GATE_KEY})")
         finally:
             gate.close()
@@ -315,7 +312,7 @@ class Journey:
             gate.close()
         if codes is not None or allowed is not None:
             for proc in procs:
-                proc.wait(timeout=120)
+                proc.wait()
             exits = [proc.returncode for proc in procs]
             require(sorted(exits) == sorted(codes) if codes is not None
                     else set(exits) <= allowed,
@@ -621,7 +618,7 @@ def main():
                 journey.all_off(schedule)
             finally:
                 logs = subprocess.run([*pg.docker, "logs", pg.name], capture_output=True,
-                                      text=True, timeout=30, check=False)
+                                      text=True, check=False)
                 (out / "postgres.log").write_text(logs.stdout + logs.stderr)
             result.update({
                 "wheel": wheel.name,

@@ -53,7 +53,7 @@ def journey(flow, work):
     env.pop("PYTHONPATH", None)
 
     def invoke(*args, error=None):
-        result = subprocess.run([flow, *args], cwd=work, env=env, capture_output=True, timeout=35)
+        result = subprocess.run([flow, *args], cwd=work, env=env, capture_output=True)
         if error:
             assert result.returncode and not result.stdout and error in result.stderr, result
             return

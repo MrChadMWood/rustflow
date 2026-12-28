@@ -67,7 +67,7 @@ def provision_reviewed_sdk(path):
 )
 class NamedCodecDefinition(unittest.TestCase):
     def call(self, command, *, error=None):
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(command, capture_output=True, text=True)
         if error is not None:
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (1, "", error + "\n"))
@@ -120,7 +120,7 @@ class NamedCodecDefinition(unittest.TestCase):
                 ("flow-local", 2, "flow-local: usage:"),
             ):
                 run = subprocess.run([binary / name, *arguments], capture_output=True,
-                                     text=True, timeout=20)
+                                     text=True)
                 self.assertEqual((run.returncode, run.stdout), (status, ""))
                 self.assertTrue(run.stderr.startswith(message), run.stderr)
             self.assertFalse(refused.exists())

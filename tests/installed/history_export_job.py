@@ -56,7 +56,6 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -161,7 +160,7 @@ class Case:
 
     def command(self, label, *args, cwd=None, env=None, code=0, error=None):
         return self.journey.command(label, [self.journey.flow, *args], cwd=cwd or self.empty,
-                                    env=env or self.env, code=code, error=error, timeout=600)
+                                    env=env or self.env, code=code, error=error)
 
     def json(self, label, *args, **kwargs):
         return json.loads(self.command(label, *args, **kwargs))
@@ -489,8 +488,7 @@ def main():
                     minio.make_bucket(BUCKET, versioned=False)
                     journey.sentinels = (*journey.sentinels, minio.password)
                 run(journey, args.postgres, minio)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
         print(f"FAIL installed history export ({backend}): {error!r}", file=sys.stderr)
         return 1
     print(f"PASS installed history export ({backend}): {wheel}")

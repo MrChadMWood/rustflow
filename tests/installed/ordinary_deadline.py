@@ -586,7 +586,6 @@ def main():
         AssertionError,
         OSError,
         sqlite3.Error,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as error:
         print(f"FAIL installed ordinary deadline (SQLite): {error}", file=sys.stderr)

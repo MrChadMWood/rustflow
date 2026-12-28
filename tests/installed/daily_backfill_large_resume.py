@@ -140,7 +140,7 @@ class Campaign:
     # ------------------------------------------------------------ commands
     def command(self, *args, refused=False, env=None):
         result = subprocess.run([self.flow, *map(str, args)], cwd=self.root, env=env or self.env,
-                                capture_output=True, check=False, timeout=120)
+                                capture_output=True, check=False)
         if refused:
             require(result.returncode != 0 and not result.stdout, (args, result.stdout))
             return result.stderr.decode()
@@ -212,7 +212,7 @@ class Campaign:
             sleep(0.6)
             require(proc.poll() is None, f"{label}: the operator did not wait for the writer")
             os.killpg(proc.pid, signal.SIGKILL)
-            out, _ = proc.communicate(timeout=10)
+            out, _ = proc.communicate()
             guard.rollback()
         require(proc.returncode == -signal.SIGKILL and not out, f"{label}: operator was not lost")
         after = self.retained()
@@ -227,7 +227,7 @@ class Campaign:
         mark = self.root / f"killed-{len(self.crashes)}"
         env = {**self.env, "LD_PRELOAD": str(self.shim), "RF_KILL_MARK": str(mark)}
         result = subprocess.run([self.flow, "backfill", operation, self.profile, *map(str, args)],
-                                cwd=self.root, env=env, capture_output=True, check=False, timeout=120)
+                                cwd=self.root, env=env, capture_output=True, check=False)
         require(mark.exists() and result.returncode != 0 and not result.stdout,
                 f"{label}: flow-local was not lost at its reply: {result.returncode} {result.stderr}")
         after = self.retained()

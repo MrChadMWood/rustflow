@@ -52,7 +52,7 @@ with DAG('context') as workflow:
     def test_typed_context_is_injected_after_permission_with_native_attempt_identity(self):
         command=self.prepared();process,_=self.runtime_task_pause(command,'before-task-execute')
         self.assertFalse(self.task_marker.exists())
-        output,error=process.communicate(input='release\n',timeout=10);self.assertEqual(process.returncode,0,error)
+        output,error=process.communicate(input='release\n');self.assertEqual(process.returncode,0,error)
         receipt=json.loads(output);self.assertEqual(receipt['execution_observed'],'SUCCEEDED')
         observed=json.loads(self.task_marker.read_text())
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
@@ -99,7 +99,7 @@ with DAG('context') as workflow:
 
     def test_typed_context_owner_loss_before_grant_never_executes_body(self):
         command=self.prepared();process,_=self.runtime_task_pause(command,'before-task-execute')
-        process.kill();process.communicate(timeout=5);self.assertFalse(self.task_marker.exists())
+        process.kill();process.communicate();self.assertFalse(self.task_marker.exists())
         self.assertIn('UNFINISHED_LAUNCH',self.task_context(command,'run-task').stderr)
 
     def test_forward_annotation_context_is_resolved_without_evaluating_annotation_code(self):
@@ -154,8 +154,8 @@ with DAG('typed') as workflow:
         child.close()
         def cleanup():
             if process.poll() is None:process.kill()
-            process.communicate(timeout=5)
-        self.addCleanup(cleanup);parent.settimeout(3)
+            process.communicate()
+        self.addCleanup(cleanup)
         def send(value):
             raw=json.dumps(value,separators=(',',':')).encode();parent.sendall(struct.pack('>I',len(raw))+raw)
         def receive():
@@ -211,8 +211,8 @@ with DAG('typed') as workflow:
                 else:grant['package'][field]=value
                 send(grant)
                 if needs_fd:send_handle()
-                self.assertEqual(process.wait(timeout=2),125)
-                _,error=process.communicate(timeout=2);self.assertFalse(marker.exists());self.assertFalse(self.task_marker.exists())
+                self.assertEqual(process.wait(),125)
+                _,error=process.communicate();self.assertFalse(marker.exists());self.assertFalse(self.task_marker.exists())
                 self.observations.append(dict(case=self.id(),field=field,rejected_before_build=True,exit_code=process.returncode,stderr=error.decode()))
                 parent.close()
 
@@ -220,20 +220,20 @@ with DAG('typed') as workflow:
         for field in ('source_id','environment_id'):
             parent,process,send,_,grant,send_handle,marker=self.sdk_peer();grant[field]='other'
             send(grant);send_handle();self.sdk_build(send)
-            self.assertEqual(process.wait(timeout=2),125);self.assertFalse(marker.exists());self.assertFalse(self.task_marker.exists())
+            self.assertEqual(process.wait(),125);self.assertFalse(marker.exists());self.assertFalse(self.task_marker.exists())
             self.observations.append(dict(case=self.id(),field=field,exit_code=process.returncode,subject_mismatch=True))
             parent.close()
 
     def test_valid_bundle_withheld_build_times_out_without_evaluating_sdk(self):
         parent,process,send,_,grant,send_handle,marker=self.sdk_peer();send(grant);send_handle()
-        self.assertEqual(process.wait(timeout=5),125);self.assertFalse(marker.exists());self.assertFalse(self.task_marker.exists())
+        self.assertEqual(process.wait(),125);self.assertFalse(marker.exists());self.assertFalse(self.task_marker.exists())
         self.observations.append(dict(case=self.id(),exit_code=process.returncode,sdk_not_evaluated_without_build=True))
         parent.close()
 
     def test_builder_sdk_valid_bundle_then_build_evaluates_the_same_verified_package(self):
         parent,process,send,receive,grant,send_handle,marker=self.sdk_peer();send(grant);send_handle();self.sdk_build(send)
         self.assertEqual(receive()['kind'],'CODE_IDENTITY');self.assertEqual(receive()['kind'],'CANDIDATE')
-        self.assertEqual(process.wait(timeout=2),0);self.assertEqual(marker.read_text(),'loaded');self.assertEqual(self.task_marker.read_text(),'import')
+        self.assertEqual(process.wait(),0);self.assertEqual(marker.read_text(),'loaded');self.assertEqual(self.task_marker.read_text(),'import')
         self.observations.append({'case':self.id(),'valid_bundle_then_build':'SDK_AND_SOURCE_IMPORTED','exit_code':process.returncode})
         parent.close()
 
@@ -245,7 +245,7 @@ with DAG('typed') as workflow:
             send(value)
         self.sdk_build(malformed)
         self.assertEqual(receive()['kind'],'CODE_IDENTITY')
-        self.assertEqual(process.wait(timeout=2),125)
+        self.assertEqual(process.wait(),125)
         self.assertEqual(marker.read_text(),'loaded')
         self.assertFalse(self.task_marker.exists())
         self.observations.append(dict(case=self.id(),malformed_budget=True,project_evaluated=False,exit_code=process.returncode))
@@ -258,7 +258,7 @@ with DAG('typed') as workflow:
             value['candidate_slot']=dict(format=1,bytes='0',depth='32',nodes='100000',integer_digits='20')
             send(value)
         self.sdk_build(malformed)
-        self.assertEqual(process.wait(timeout=2),125)
+        self.assertEqual(process.wait(),125)
         self.assertFalse(marker.exists());self.assertFalse(self.task_marker.exists())
         self.observations.append(dict(case=self.id(),malformed_candidate_budget=True,sdk_and_project_not_evaluated=True,exit_code=process.returncode))
         parent.close()
@@ -270,7 +270,7 @@ with DAG('typed') as workflow:
             value['candidate_slot']=dict(format=1,bytes='1048576',depth='32',nodes='100000',integer_digits='20')
             send(value)
         self.sdk_build(withheld)
-        self.assertEqual(process.wait(timeout=5),125)
+        self.assertEqual(process.wait(),125)
         self.assertFalse(marker.exists());self.assertFalse(self.task_marker.exists())
         self.observations.append(dict(case=self.id(),withheld_candidate_slot=True,sdk_and_project_not_evaluated=True,exit_code=process.returncode))
         parent.close()

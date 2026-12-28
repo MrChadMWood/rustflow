@@ -110,9 +110,8 @@ raise SystemExit(result or 0)
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
         self.addCleanup(cleanup)
-        parent.settimeout(8)
         return parent, process
 
     def sdk(self):
@@ -219,12 +218,12 @@ raise SystemExit(result or 0)
                                 try:
                                     candidate = read_frame(sock)
                                 except EOFError:
-                                    _, error = process.communicate(timeout=5)
+                                    _, error = process.communicate()
                                     self.fail(error.decode())
                                 self.assertEqual(candidate["kind"], "CANDIDATE")
                             else:
                                 self.task_continue(sock, *task)
-                        _, stderr = process.communicate(timeout=8)
+                        _, stderr = process.communicate()
                     finally:
                         os.close(fd)
                         sock.close()

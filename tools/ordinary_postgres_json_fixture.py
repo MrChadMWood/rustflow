@@ -353,7 +353,7 @@ raise AssertionError("held work cannot succeed")
 """
     if sdk:
         resume = [python, "-I", "-c", sdk_resume, source, cas]
-    report = json.loads(invoke("resume exact JSON frontier", resume, code=1, timeout=65))
+    report = json.loads(invoke("resume exact JSON frontier", resume, code=1))
     rows = report["tasks"]
     require(rows["a_producer"] == pending["tasks"]["a_producer"], "accepted producer report changed")
     require(report["state"] == "blocked" and rows["b_held"]["state"] == "held"

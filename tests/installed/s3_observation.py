@@ -75,10 +75,9 @@ class Journey:
         venv = self.root / "venv"
         env = self.env()
         subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True, env=env,
-                       capture_output=True, timeout=300)
+                       capture_output=True)
         subprocess.run([venv / "bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
-                        "install", "--no-index", "--find-links", Path(self.wheel).parent, f"{self.wheel}[all]"], check=True, env=env, capture_output=True,
-                       timeout=600)
+                        "install", "--no-index", "--find-links", Path(self.wheel).parent, f"{self.wheel}[all]"], check=True, env=env, capture_output=True)
         self.python = venv / "bin/python"
         self.flow = venv / "bin/rflow"
         engine = subprocess.run([self.python, "-I", "-c", "from rflow.local import _NATIVE; print(_NATIVE)"],
@@ -93,7 +92,7 @@ class Journey:
 
     def run(self, *args, code=0):
         result = subprocess.run([self.flow, "observation", *map(str, args)], cwd=self.root, env=self.env(),
-                                capture_output=True, timeout=120, check=False)
+                                capture_output=True, check=False)
         self.outputs.append(result.stdout + result.stderr)
         if code == 0:
             require(result.returncode == 0, f"{args[:2]}: {result.returncode} {result.stderr[-400:]!r}")
@@ -235,7 +234,7 @@ class Journey:
         payload = self.root / "local-payload.jsonl"
         payload.write_bytes(raw)
         subprocess.run([self.python, "-I", "-c", script, self.local_source, local_reg, payload], check=True,
-                       env=self.env(), capture_output=True, timeout=60)
+                       env=self.env(), capture_output=True)
         self.run("register", self.store, intent(2), self.local_source, local_reg)
         sealed = self.seal(3, "mixed", raw, 4)
         # A newer version at the same key is latest; only the sealed one is read.

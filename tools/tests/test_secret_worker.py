@@ -247,7 +247,7 @@ with DAG('completed-crash-logs') as workflow:
             process.communicate()
             if connection is not None: connection.close()
             for pid, fd in zip(owned, handles):
-                if not select.select([fd], [], [], 2)[0]: signal.pidfd_send_signal(fd, signal.SIGKILL)
+                if not select.select([fd], [], [], 0)[0]: signal.pidfd_send_signal(fd, signal.SIGKILL)
                 self.assertTrue(select.select([fd], [], [])[0])
                 try: os.waitpid(pid, 0)
                 except ChildProcessError: pass  # gate already reaped its worker

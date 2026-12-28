@@ -118,8 +118,7 @@ def sample(journey, case, postgres, index, graph, source, expected):
 
     def cli(label, args):
         start = perf_counter_ns()
-        out = journey.command(label, [journey.flow, *args], cwd=case, env=env,
-                              timeout=COMMAND_TIMEOUT_S)
+        out = journey.command(label, [journey.flow, *args], cwd=case, env=env)
         return out, perf_counter_ns() - start
 
     output, run_ns = cli("installed flow run",

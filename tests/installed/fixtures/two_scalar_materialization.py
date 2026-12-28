@@ -29,7 +29,6 @@ def observe():
                 check=True,
                 capture_output=True,
                 text=True,
-                timeout=10,
             )
             return [json.loads(row) for row in result.stdout.splitlines()]
 

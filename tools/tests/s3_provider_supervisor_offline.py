@@ -214,13 +214,14 @@ class SupervisorTests(unittest.TestCase):
                             version_id=VERSION,
                             deadline=deadline,
                         )
-                    out, err = child.communicate(timeout=2)
-                    witness.settimeout(0.5)
+                    out, err = child.communicate()
+                    # The child has exited: its end is closed, so this does not block.
+                    witness.setblocking(False)
                     self.assertEqual(witness.recv(1), b"")
                 finally:
                     if child.poll() is None:
                         child.kill()
-                        child.communicate(timeout=2)
+                        child.communicate()
             self.assertEqual(child.returncode, 0, (out, err))
             self.assertEqual(err, b"")
             *events, result, reaped, spent = out.decode().splitlines()

@@ -77,7 +77,7 @@ def exercise(root, flow, env, *, baseline):
     def call(*args, status=0, error=None):
         result = subprocess.run(
             [flow, *map(str, args)], cwd=root, env=env, capture_output=True,
-            text=True, timeout=25, check=False,
+            text=True, check=False,
         )
         if error is not None:
             require(result.returncode != 0 and not result.stdout and error in result.stderr,

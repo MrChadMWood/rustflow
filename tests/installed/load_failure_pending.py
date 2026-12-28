@@ -71,7 +71,7 @@ def journey(root, flow, env):
              "--destination", inbox.destination, "--plan", first_plan,
              "--target-incarnation", inbox.binding["target_incarnation"],
              "--commit", first["commit"], "--materialization", first["materializations"][0]],
-            cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False,
+            cwd=root, env=env, capture_output=True, text=True, check=False,
         )
         require(result.returncode == 2 and result.stdout == ""
                 and "inbox delivery not confirmed" in result.stderr,
@@ -145,8 +145,7 @@ def main():
             root = Path(temp).resolve()
             flow, env = install_sqlite_venv(root, wheel)
             journey(root, flow, env)
-    except (AssertionError, KeyError, OSError, sqlite3.Error, subprocess.TimeoutExpired,
-            ValueError) as error:
+    except (AssertionError, KeyError, OSError, sqlite3.Error, ValueError) as error:
         print(f"FAIL installed load failure with pending capture (SQLite): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed load failure with pending capture (SQLite): {wheel}")

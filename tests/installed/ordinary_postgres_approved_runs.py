@@ -135,9 +135,9 @@ def journey(pg):
         sources[name] = cwd / f"{name}.py"
         write_source(sources[name], name, retry_safe=retry_safe)
 
-    def flow(*argv, code=0, timeout=55):
+    def flow(*argv, code=0):
         return pg.command(str(argv[:2]), [pg.flow, *map(str, argv)], cwd=cwd, env=env,
-                          code=code, timeout=timeout)
+                          code=code)
 
     def sdk(statement):
         return json.loads(pg.command("sdk", [
@@ -202,7 +202,7 @@ def journey(pg):
     pg.sql("postgres", f"ALTER DATABASE {db} SET log_statement = 'all'")
     try:
         with ThreadPoolExecutor(max_workers=1) as executor:
-            result = executor.submit(lambda: flow(*work[1:], code=1, timeout=120))
+            result = executor.submit(lambda: flow(*work[1:], code=1))
             report = json.loads(result.result())
     finally:
         pg.sql("postgres", f"ALTER DATABASE {db} RESET log_statement")

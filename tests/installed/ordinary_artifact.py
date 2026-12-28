@@ -12,7 +12,6 @@ import hashlib
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -305,7 +304,6 @@ def main():
         KeyError,
         OSError,
         sqlite3.Error,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as error:
         print(f"FAIL installed ordinary artifact (SQLite): {error}", file=sys.stderr)

@@ -161,7 +161,7 @@ with DAG('branches') as workflow:
             self.assertEqual(decisions, int(mode == "after-branch-decision"))
             self.assertEqual(connection.execute("SELECT count(*) FROM runtime_admissions").fetchone()[0], 1)
         process.kill()
-        process.communicate(timeout=5)
+        process.communicate()
         result = self.run_workflow("recover-execution")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         outcome = json.loads(result.stdout)
@@ -188,14 +188,14 @@ with DAG('branches') as workflow:
         process, observed = self.paused("after-first-task")
         self.assertEqual(observed["state"], "WORKFLOW_FIRST_TASK_COMMITTED")
         process.kill()
-        process.communicate(timeout=5)
+        process.communicate()
         fixture = self.root / "branch-native-control.json"
         fixture.write_text(json.dumps({"workspace": str(self.workspace), "profile": str(self.profile), "command": self.command}))
         result = subprocess.run([
             os.environ["RUSTFLOW_BRANCH_STORE_TEST_BINARY"], "--exact",
             "workspace::workflow_branches::controls::native_preparation_short_budget_and_late_sql_failure_roll_back_every_table",
             "--ignored", "--nocapture",
-        ], env=dict(os.environ, RUSTFLOW_BRANCH_TEST_FIXTURE=str(fixture)), capture_output=True, text=True, timeout=20)
+        ], env=dict(os.environ, RUSTFLOW_BRANCH_TEST_FIXTURE=str(fixture)), capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("SHORT_RESOURCE_AND_LATE_SQL_ROLLBACK=PASS", result.stdout)
         self.assertEqual(self.task_marker.read_text(), "select\n")
@@ -236,14 +236,14 @@ def join(): return 3
         manifest.unlink()
         for path in modules:
             path.unlink()
-        result = subprocess.run(SourceCli.argv(self) + ["--prepared-project"], capture_output=True, text=True, timeout=30)
+        result = subprocess.run(SourceCli.argv(self) + ["--prepared-project"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         envelope = json.loads(result.stdout)
         outcome = envelope["data"]["workflow"]
         self.assertEqual(outcome["execution"], "SUCCEEDED")
         self.assertEqual(set(outcome["tasks"]), expected)
         self.source.unlink()
-        cold = subprocess.run(SourceCli.argv(self, operation="inspect"), env={"PATH": "/nonexistent", "HOME": str(self.root)}, capture_output=True, text=True, timeout=20)
+        cold = subprocess.run(SourceCli.argv(self, operation="inspect"), env={"PATH": "/nonexistent", "HOME": str(self.root)}, capture_output=True, text=True)
         self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
         self.assertEqual(json.loads(cold.stdout)["data"], envelope["data"])
         self.passed = True
@@ -256,14 +256,14 @@ def join(): return 3
         process, observed = self.paused("after-first-task")
         self.assertEqual(observed["state"], "WORKFLOW_FIRST_TASK_COMMITTED")
         process.kill()
-        process.communicate(timeout=5)
+        process.communicate()
         fixture = self.root / "branch-integration-control.json"
         fixture.write_text(json.dumps({"workspace": str(self.workspace), "profile": str(self.profile), "command": self.command}))
         result = subprocess.run([
             os.environ["RUSTFLOW_BRANCH_STORE_TEST_BINARY"], "--exact",
             "workspace::workflow_branches::integration_tests::native_raw_owned_inventory_and_skip_admission_contradictions",
             "--ignored", "--nocapture",
-        ], env=dict(os.environ, RUSTFLOW_BRANCH_TEST_FIXTURE=str(fixture)), capture_output=True, text=True, timeout=30)
+        ], env=dict(os.environ, RUSTFLOW_BRANCH_TEST_FIXTURE=str(fixture)), capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("RAW_OWNED_INVENTORY_HISTORY_READY_FINAL_GENERIC_ADMISSION=PASS", result.stdout)
         self.assertEqual(self.task_marker.read_text(), "select\n")
@@ -370,7 +370,7 @@ with DAG('unknown_branch') as workflow:
         process, observed = self.paused('admission-after-durable-exit')
         self.assertEqual(observed['state'], 'PROCESS_EXIT_COMMITTED_BEFORE_TASK_COMPLETION')
         process.kill()
-        process.communicate(timeout=5)
+        process.communicate()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_path': 'a_select'}))
         reconciled = self.run_workflow('reconcile-task-unknown')
         self.assertEqual(reconciled.returncode, 0, reconciled.stderr)
@@ -541,10 +541,10 @@ with DAG('nested') as workflow:
         self.write_handler_header(header)
         reader = os.environ["RUSTFLOW_BRANCH_PREDECESSOR"]
         argv = [reader, "inspect", "--workspace", str(self.workspace), "--profile", str(self.profile), "--candidate-profile", "--json"]
-        before = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        before = subprocess.run(argv, capture_output=True, text=True)
         self.assertEqual(before.returncode, 0, before.stdout + before.stderr)
         self.enable_branches()
-        refused = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        refused = subprocess.run(argv, capture_output=True, text=True)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("UNSUPPORTED_STORE_CONTRACT", refused.stdout + refused.stderr)
         with open(reader, "rb") as stream:

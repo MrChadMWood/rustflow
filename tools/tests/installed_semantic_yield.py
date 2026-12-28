@@ -28,7 +28,7 @@ def sha256(data):
 
 
 def call(command, *, code, frame=None):
-    result = subprocess.run(command, input=frame, capture_output=True, timeout=50)
+    result = subprocess.run(command, input=frame, capture_output=True)
     assert result.returncode == code, (command, result)
     return result
 

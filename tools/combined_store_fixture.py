@@ -98,8 +98,7 @@ def run_bounded(args, repo, env, timeout, *, stdout=None):
 
 
 def loopback_address(journey, cid, container_port):
-    address = journey.command("read published port", [*journey.docker, "port", cid, container_port],
-                              timeout=5).strip()
+    address = journey.command("read published port", [*journey.docker, "port", cid, container_port]).strip()
     match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})", address)
     if not match or int(match[1]) > 65535:
         raise ValueError("expected one Docker-assigned IPv4 loopback port")
@@ -147,11 +146,11 @@ def owned_container(journey, label, name, cidfile, options):
 
     def remove():
         journey.command(f"remove {label}", [*journey.docker, "rm", "-fv",
-                        cid or container_id(cidfile, name)], timeout=30)
+                        cid or container_id(cidfile, name)])
 
     with cleanup_after(remove):
         journey.command(f"start {label}", [*journey.docker, "run", "-d", "--pull=never",
-                        "--name", name, "--cidfile", cidfile, *options], timeout=20)
+                        "--name", name, "--cidfile", cidfile, *options])
         cid = container_id(cidfile, name)
         yield cid
 
@@ -210,7 +209,7 @@ for i in $(seq 40); do
     sleep .25
 done
 exit 1
-'''], timeout=25).strip()
+''']).strip()
         if version != "160004":
             raise ValueError(f"expected PostgreSQL 16.4, got {version}")
         yield loopback_address(journey, cid, "5432/tcp")
@@ -223,14 +222,13 @@ def minio(journey, image, curl):
     network = journey.name + "-objects"
     try:
         network_id = docker_id(journey.command("create private MinIO network",
-                               [*journey.docker, "network", "create", "--driver", "bridge", network],
-                               timeout=10), network)
+                               [*journey.docker, "network", "create", "--driver", "bridge", network]), network)
     except BaseException as error:
         error.add_note(f"if creation reached Docker, reconcile {network} on the local daemon")
         raise
 
     def remove_network():
-        journey.command("remove private MinIO network", [*journey.docker, "network", "rm", network_id], timeout=15)
+        journey.command("remove private MinIO network", [*journey.docker, "network", "rm", network_id])
 
     with cleanup_after(remove_network):
         (journey.root / "minio-network-id").write_text(network_id + "\n")

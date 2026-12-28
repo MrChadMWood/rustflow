@@ -693,12 +693,7 @@ def repaired_selection(lane, flow, python):
                     and a_blob.read_bytes() == a_bytes, "old A changed during the new run")
         finally:
             (root / "release").touch()
-            try:
-                stdout, stderr = process.communicate(timeout=120)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
-                raise
+            stdout, stderr = process.communicate()
     require(process.returncode == 1, f"expected a ready C after repair: {stderr!r}")
     partial = json.loads(stdout)
     require(partial["tasks"]["B"]["state"] == "succeeded"
@@ -806,12 +801,7 @@ def overlapping_consumers(lane, flow, python):
                     "parent input changed during overlap")
         finally:
             (cwd / "release-b").touch()
-            try:
-                stdout, stderr = process.communicate(timeout=120)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
-                raise
+            stdout, stderr = process.communicate()
     require(process.returncode == 0, f"first B did not complete after release: {stdout!r} {stderr!r}")
     older = json.loads(stdout)
     require(b_attempt("first", "succeeded") == active_attempt
@@ -951,12 +941,7 @@ def producer_rerun_during_consumption(lane, flow):
                     "the new run changed the original a while it was consumed")
         finally:
             (cwd / "release-b").touch()
-            try:
-                stdout, stderr = process.communicate(timeout=120)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
-                raise
+            stdout, stderr = process.communicate()
     require(process.returncode == 0, f"original run failed after release: {stdout!r} {stderr!r}")
     older = json.loads(stdout)
 

@@ -810,11 +810,7 @@ with DAG('one_failed_workers') as workflow:
             for name in ("allow-failure", "report-release", "allow-slow-finish"):
                 (self.root / name).touch()
             if process.poll() is None:
-                try:
-                    process.communicate(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.communicate()
+                process.communicate()
         self.addCleanup(cleanup)
         seconds = int(json.loads(files.fixtures.PROFILE.read_text())["limits"]["task_deadline_ms"]) / 1000
         deadline = time.monotonic() + seconds * 0.9

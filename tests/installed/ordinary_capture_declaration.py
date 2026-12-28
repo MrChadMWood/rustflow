@@ -87,7 +87,7 @@ def journey(root, wheel, env):
     process = subprocess.run([
         flow, "capture", "task-poll", capture.workspace, "--plan", first_plan,
         "--snapshot", first_snapshot, "--declaration", declaration,
-    ], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120, check=False)
+    ], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
     require(process.returncode == 0, f"ordinary capture did not accept: {process.stderr!r}")
     first_snapshot.unlink()
     declaration.unlink()
@@ -151,7 +151,7 @@ def main():
             root = Path(temp).resolve()
             env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
             journey(root, wheel, env)
-    except (AssertionError, KeyError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed ordinary Python capture (SQLite): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed ordinary Python capture (SQLite): {wheel}")

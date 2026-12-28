@@ -327,7 +327,7 @@ def journey(root, wheel, pg, dest):
             "the destination effect or native progress is wrong after a lost reply")
     before = writer_proxy.counts()
     early = subprocess.run([pg.flow, "capture", "ordered-deliver", workspace, *pins(2), *remote],
-                           env=environment(), capture_output=True, timeout=60, check=False)
+                           env=environment(), capture_output=True, check=False)
     require(writer_proxy.counts() == before and len(receipts()) == 3,
             "a repeat during the live lease submitted the delivery again")
     require(not any(token.encode() in early.stdout + early.stderr for token in pg.sentinels),
@@ -429,7 +429,7 @@ def journey(root, wheel, pg, dest):
         writer_proxy.release.set()
         if late.poll() is None:
             late.kill()
-            late.communicate(timeout=5)
+            late.communicate()
     writer_proxy.mode = "pass"
     require(run("ordered-status", *pins(4)) == late_held and deliver(4) == late_held,
             "a late destination commit changed or released the native hold")
@@ -471,7 +471,7 @@ def main():
             pg, dest = Journey(root, docker), Journey(dest_root, docker)
             with pg.server(options.image), dest.server(options.image):
                 journey(root, wheel, pg, dest)
-    except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed remote PostgreSQL destination: {error}", file=sys.stderr)
         return 1
     print(f"PASS installed remote PostgreSQL destination: {wheel}")

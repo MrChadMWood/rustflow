@@ -17,7 +17,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -424,7 +423,6 @@ def main():
                 steps = check_reexecution(Store(cwd, flow, env), cas, root)
     except (
         AssertionError, KeyError, OSError, ValueError, sqlite3.Error,
-        subprocess.TimeoutExpired,
     ) as error:
         print(f"FAIL installed failure and selective re-execution ({label}): {error}",
               file=sys.stderr)

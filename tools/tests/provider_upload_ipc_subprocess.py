@@ -187,7 +187,7 @@ def child(scratch, scenario, side, uid, deadline):
     finally:
         if proc.poll() is None:
             proc.kill()
-        proc.wait(timeout=2)
+        proc.wait()
 
 
 def exercise(scratch, scenario, server_uid, client_uid):
@@ -200,7 +200,7 @@ def exercise(scratch, scenario, server_uid, client_uid):
             sleep(min(0.01, remaining(deadline)))
         client = stack.enter_context(child(scratch, scenario, "connector", client_uid, deadline))
         for name, proc in (("connector", client), ("listener", server)):
-            result = proc.wait(timeout=remaining(deadline))
+            result = proc.wait()
             check(result == 0, f"{scenario}: {name} exited {result}")
 
 

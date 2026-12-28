@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 
 from local_preview import ROOT, require
-from shared_deployment_workers import TIMEOUT, env_var, flow_json, wait_for, write_profile
+from shared_deployment_workers import env_var, flow_json, wait_for, write_profile
 
 SOURCE = """\
 import os
@@ -78,11 +78,11 @@ def where(code, paths):
 
 def install(root, wheel):
     venv = root / "venv"
-    subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True, timeout=TIMEOUT)
+    subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True)
     subprocess.run(
         [venv / "bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
          "install", "--no-index", "--quiet", "--find-links", Path(wheel).parent, f"{wheel}[all]"],
-        check=True, timeout=TIMEOUT,
+        check=True,
     )
     return venv
 
@@ -169,7 +169,7 @@ class IsolatedNode:
     def stop(self):
         if self.process.poll() is None:
             os.killpg(self.process.pid, signal.SIGKILL)
-        self.process.wait(timeout=30)
+        self.process.wait()
 
 
 def journey(root, wheel):

@@ -327,7 +327,6 @@ with DAG('data') as workflow:
             env=env,
             capture_output=True,
             text=True,
-            timeout=40,
         )
         data = json.loads(result.stdout)
         (self.directory / f"command-{self.counter}.json").write_text(
@@ -507,7 +506,7 @@ with DAG('data') as workflow:
         env = dict(os.environ, PATH="/nonexistent")
         result = subprocess.run([unshare, "-n", str(self.flow), *args, "--output",
                                  str(self.directory / "isolated"), "--json"],
-                                env=env, capture_output=True, text=True, timeout=40)
+                                env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.directory / "normal/report.html").read_bytes(),
                          (self.directory / "isolated/report.html").read_bytes())

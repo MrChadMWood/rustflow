@@ -211,8 +211,9 @@ detects the blocked open in the child's process tree
 in fixtures wait for the stimulus the test releases, not for a sleep that a
 slow host can outlast. A timeout remains only where it is the subject (a
 product timeout argument, a refused connection, a rendezvous whose expiry is
-the serialization being detected) or as a cleanup grace that kills, never as
-a failure.
+the serialization being detected, a SQLite busy timeout, a socket poll
+interval or a fault proxy's idle cut). Cleanup releases the child and waits
+for it, or kills and reaps it; it has no grace period.
 The installed journeys' disposable PostgreSQL and MinIO fixtures follow the
 same rule: their `docker` start, readiness, `psql`/`pg_dump` administration,
 log and removal commands wait for completion, and a dead container ends them
@@ -230,7 +231,14 @@ feature, enabled only through flow-runtime's dev-dependency). The test keeps
 the real segment beyond its own run and writes the file once the builder's
 renamed-into-place marker shows it is in its I/O.
 
-Installed journeys (`tests/installed`) have no wall-clock deadline on a wait
+Installed journeys (`tests/installed`) run every `rflow` and child command to
+its exit, with no command budget: `subprocess.run`, `communicate` and `wait`
+take no `timeout=`, and `postgres_preview.Journey.command` has no timeout
+parameter. A command that must never reach a socket is run with
+`Journey.command(trap=...)`, which fails as soon as it connects. A journey
+that must not hang on a stalled run detects the stall from progress, as
+`engine_ordered_days` fails after worker passes that change nothing.
+Installed journeys have no wall-clock deadline on a wait
 for a state that a process must reach, such as a barrier marker, a lock
 waiter, a worker event or a settled run. `local_preview.wait_until` waits
 until the condition holds and fails once its owner has ended: the command,

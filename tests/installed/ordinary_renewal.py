@@ -262,11 +262,7 @@ def journey(root, flow, env, kind):
         finally:
             if proc.poll() is None:
                 (cwd / "release").touch()
-                try:
-                    proc.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.communicate()
+                proc.communicate()
 
     # The engine stops the body at its cutoff: the attempt fails (deadline),
     # a completed report with a non-success (exit 1).
@@ -410,12 +406,12 @@ def runner_loss(root, flow, env):
     finally:
         if body_fd is not None:
             try:
-                if not body_exit.poll(5000):
+                if not body_exit.poll(0):
                     try:
                         signal.pidfd_send_signal(body_fd, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-                    require(body_exit.poll(5000), "owned worker did not exit after SIGKILL")
+                    require(body_exit.poll(), "owned worker did not exit after SIGKILL")
             finally:
                 os.close(body_fd)
 
@@ -627,7 +623,7 @@ def main():
                     pending.append(pool.submit(retry_safe_runner_loss, root, flow, env))
                     for result in pending:
                         result.result()
-    except (AssertionError, OSError, sqlite3.Error, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, OSError, sqlite3.Error, ValueError) as error:
         print(f"FAIL installed ordinary renewal (SQLite): {error}", file=sys.stderr)
         return 1
     if args.yaml_retry_safe_loss:

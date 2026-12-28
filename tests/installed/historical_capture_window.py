@@ -3,7 +3,6 @@
 import argparse
 import json
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -287,7 +286,7 @@ def main():
             root = Path(temp).resolve()
             flow, env = install_sqlite_venv(root, wheel)
             journey(root, flow, env, append_inbox=options.append_inbox)
-    except (AssertionError, KeyError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed historical capture (SQLite): {error}", file=sys.stderr)
         return 1
     case = "historical capture and inbox append" if options.append_inbox else "historical capture"

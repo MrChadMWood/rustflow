@@ -55,7 +55,7 @@ class CollectionAssetCapture(DeclaredExpansion):
         # correctly collide with the existing SOURCE intent before replay.
         argv = source_argv(self, operation=operation)
         result = subprocess.run(
-            argv, capture_output=True, text=True, timeout=30,
+            argv, capture_output=True, text=True,
             env={"PATH": "/nonexistent", "HOME": str(self.root)}
             if operation == "inspect" else None,
         )
@@ -170,7 +170,7 @@ class CollectionAssetCapture(DeclaredExpansion):
             argv = [str(self.flow), "asset", "output-impact", command, "--output", "result",
                     "--workspace", str(self.workspace), "--profile", str(self.profile),
                     "--candidate-profile", "--json"]
-            response = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+            response = subprocess.run(argv, capture_output=True, text=True)
             self.observations.append(dict(case=self.id(), argv=argv, exit_code=response.returncode,
                                           stdout=response.stdout, stderr=response.stderr))
             self.assertEqual(response.returncode, 0, response.stdout + response.stderr)

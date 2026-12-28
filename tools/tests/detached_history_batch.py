@@ -29,7 +29,7 @@ def journey(flow, root):
 
     def invoke(*args, error=None):
         result = subprocess.run(
-            [flow, *args], cwd=root, env=env, capture_output=True, timeout=30,
+            [flow, *args], cwd=root, env=env, capture_output=True,
         )
         if error:
             assert result.returncode and not result.stdout, result

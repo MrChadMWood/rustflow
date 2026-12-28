@@ -125,14 +125,13 @@ class Case:
 
     def command(self, label, *args, code=0, error=None, cwd=None):
         return self.journey.command(label, [self.journey.flow, *args],
-                                    cwd=cwd or self.project, code=code, error=error,
-                                    timeout=300)
+                                    cwd=cwd or self.project, code=code, error=error)
 
     def run(self, label, *args, code=0, error=None, cwd=None):
         """``rflow run --target``: its JSON lines and stderr."""
         result = subprocess.run(
             [self.journey.flow, "run", "--target", *args], cwd=cwd or self.project,
-            env=self.journey.env, capture_output=True, timeout=300, check=False)
+            env=self.journey.env, capture_output=True, check=False)
         stdout, stderr = (data.decode("utf-8", errors="replace")
                           for data in (result.stdout, result.stderr))
         require(result.returncode == code,
@@ -162,7 +161,7 @@ class Case:
         stdout = self.journey.command(
             f"flow {' '.join(str(a) for a in args[:2])}",
             [self.journey.flow, *args, "--profile", self.profile],
-            cwd=self.empty, code=code, error=error, timeout=300)
+            cwd=self.empty, code=code, error=error)
         return json.loads(stdout) if code == 0 and stdout.strip() else None
 
     def state(self, run):
@@ -329,8 +328,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 run(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
         print(f"FAIL installed run applied ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed run applied ({backend}): {wheel}")

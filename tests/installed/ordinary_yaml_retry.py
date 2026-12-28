@@ -5,7 +5,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -341,7 +340,7 @@ def main():
                 check_postgres(root, wheel, args.image)
             else:
                 check_sqlite(root, wheel)
-    except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed YAML retry ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed YAML retry ({backend}): {wheel}")

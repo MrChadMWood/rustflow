@@ -109,7 +109,7 @@ def journey(root, flow, env):
 
     def recovery(*args, refused=None):
         result = subprocess.run([flow, "recovery", *args, "--json"], cwd=root, env=env,
-                                capture_output=True, timeout=120, check=False)
+                                capture_output=True, check=False)
         if refused is not None:
             envelope = json.loads(result.stdout) if result.stdout else {}
             require(result.returncode != 0
@@ -216,12 +216,12 @@ def journey(root, flow, env):
             time.sleep(0.02)
         require(len(attempts()) == len(before) + 1, "the delivery was never admitted")
         os.killpg(lost.pid, signal.SIGKILL)
-        stdout, _ = lost.communicate(timeout=10)
+        stdout, _ = lost.communicate()
         require(not stdout, "the lost delivery reported a receipt")
     finally:
         if lost.poll() is None:
             os.killpg(lost.pid, signal.SIGKILL)
-            lost.communicate(timeout=10)
+            lost.communicate()
         blocker.execute("ROLLBACK")
         blocker.close()
     [original] = [row for row in attempts() if row not in before]
@@ -279,12 +279,12 @@ def journey(root, flow, env):
         require(len(applied.rows()) == 1, "the inbox application never committed")
         require(lost6.poll() is None, "the applied delivery finished before the kill")
         os.killpg(lost6.pid, signal.SIGKILL)
-        stdout, _ = lost6.communicate(timeout=10)
+        stdout, _ = lost6.communicate()
         require(not stdout, "the applied lost delivery reported a receipt")
     finally:
         if lost6.poll() is None:
             os.killpg(lost6.pid, signal.SIGKILL)
-            lost6.communicate(timeout=10)
+            lost6.communicate()
         if native_lock is not None:
             if native_lock.in_transaction:
                 native_lock.execute("ROLLBACK")
@@ -390,7 +390,7 @@ def resolve_held(root, flow, env, capture, deployment, native_db, recovery, atte
         return listener
 
     def served(listener):
-        stdout, _ = listener.communicate(timeout=60)
+        stdout, _ = listener.communicate()
         require(listener.returncode == 0 and json.loads(stdout)["data"] == {"served": True},
                 f"operator service did not report a served request: {stdout!r}")
         require(not socket.exists(), "the operator service left its socket behind")
@@ -428,7 +428,7 @@ print(json.dumps({"outcome": outcome,
              deployment["namespace"], deployment["incarnation"], invocation["run"],
              invocation["revision"], invocation["task"], held_report["hold"]["attempt"],
              str(held_report["hold_generation"])],
-            cwd=root, env=env, capture_output=True, timeout=120, check=False)
+            cwd=root, env=env, capture_output=True, check=False)
         require(result.returncode == 0, f"SDK {call} failed: {result.stdout!r} {result.stderr!r}")
         return json.loads(result.stdout)
 

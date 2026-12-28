@@ -137,7 +137,7 @@ def freeze_kill(process):
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    process.wait(timeout=60)
+    process.wait()
 
 
 class Journey:
@@ -158,7 +158,7 @@ class Journey:
     def target(self, label, *args, code=0, error=None):
         return self.case.journey.command(label, [self.case.journey.flow, *args],
                                          cwd=self.case.project, env=self.case.env, code=code,
-                                         error=error, timeout=600)
+                                         error=error)
 
     def holds(self):
         return {h["run"]: h for h in self.case.flow("recovery", "list")["holds"]}

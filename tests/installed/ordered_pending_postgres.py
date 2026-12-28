@@ -13,7 +13,6 @@ import argparse
 import json
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -239,7 +238,7 @@ def main():
                 for case in cases:
                     {"load-failure": load_failure, "correction": correction}[case](root, pg)
                     print(f"PASS {case}", flush=True)
-    except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error) as error:
         print(f"FAIL installed ordered PostgreSQL pending: {error}", file=sys.stderr)
         return 1
     print(f"PASS installed ordered PostgreSQL pending ({', '.join(cases)}): {wheel}")

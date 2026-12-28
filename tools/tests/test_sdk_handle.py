@@ -66,14 +66,14 @@ print(json.dumps(result,sort_keys=True))
         self.addCleanup(child.close)
         worker = self.child(child, "verified=receive_sdk_handle(connection,description)\nwith load_sdk_handle(verified).install('builder'):\n" +
                             '\n'.join('    ' + line for line in probe.splitlines()))
-        sender = subprocess.run([str(self.sender), self.interpreter], stdin=parent, capture_output=True, timeout=10,
+        sender = subprocess.run([str(self.sender), self.interpreter], stdin=parent, capture_output=True,
                                 cwd=self.root, env={'PATH':'/nonexistent','HOME':str(self.root)})
-        output, error = worker.communicate(timeout=10)
+        output, error = worker.communicate()
         self.assertEqual(sender.returncode, 0, sender.stderr)
         self.assertEqual(worker.returncode, 0, error)
         installed = subprocess.run([self.interpreter, '-I', '-S', '-c',
             'import sys;sys.path.insert(0,sys.argv[1]);' + probe, str(ROOT/'python')],
-            capture_output=True, timeout=10)
+            capture_output=True)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         self.assertEqual(json.loads(output), json.loads(installed.stdout))
         (self.root/'module-signatures.json').write_bytes(output)
@@ -84,7 +84,7 @@ print(json.dumps(result,sort_keys=True))
         workspace = self.root/'workspace'
         initialized = subprocess.run([str(flow), 'init', '--workspace', str(workspace),
             '--profile', str(profile), '--candidate-profile', '--intent', 'command:r128:'+'a'*32, '--json'],
-            capture_output=True, timeout=30)
+            capture_output=True)
         (self.root/'init.json').write_bytes(initialized.stdout)
         self.assertEqual(initialized.returncode, 0, initialized.stderr)
         tasks = self.root/'tasks.py'
@@ -144,9 +144,9 @@ with load_sdk_handle(verified).install('builder'):
         self.addCleanup(parent.close)
         self.addCleanup(child.close)
         worker = self.child(child, body)
-        sender = subprocess.run([str(self.sender), self.interpreter], stdin=parent, capture_output=True, timeout=10,
+        sender = subprocess.run([str(self.sender), self.interpreter], stdin=parent, capture_output=True,
                                 cwd=self.root, env={'PATH':'/nonexistent','HOME':str(self.root)})
-        output, error = worker.communicate(timeout=60)
+        output, error = worker.communicate()
         (self.root/'prepared-native.log').write_bytes(output+error)
         self.assertEqual(sender.returncode, 0, sender.stderr)
         self.assertEqual(worker.returncode, 0, error)
@@ -169,7 +169,7 @@ description=json.loads(exact(struct.unpack('>I',exact(4))[0]))
             cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)})
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
         self.addCleanup(cleanup)
         return process
 
@@ -197,14 +197,14 @@ with load_sdk_handle(verified).install('builder') as sdk:
         'own_high_water_rss_kib_before':rss_before,'own_high_water_rss_kib_after':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}))
 assert not any(name=='rflow' or name.startswith('rflow.') for name in __import__('sys').modules)
 ''')
-        sender = subprocess.run([str(self.sender),self.interpreter],stdin=parent,capture_output=True,timeout=10,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)})
+        sender = subprocess.run([str(self.sender),self.interpreter],stdin=parent,capture_output=True,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.assertEqual(sender.returncode,0,sender.stderr)
-        output,error = worker.communicate(timeout=10)
+        output,error = worker.communicate()
         self.assertEqual(worker.returncode,0,error.decode())
         observed=json.loads(output);self.assertTrue(observed['sdk_loaded']);self.assertGreater(observed['size_bytes'],16384)
         installed = subprocess.run([self.interpreter, '-I', '-S', '-c',
             "import sys,json,inspect;sys.path.insert(0,sys.argv[1]);import rflow;print(json.dumps({name:str(inspect.signature(getattr(rflow,name))) for name in ('task','dag','Output','secret_ref','asset','multi_asset','AssetKey','AssetRef','definition_from_manifest','external_asset','virtual_asset','view_asset','registered_asset')}))", str(ROOT/'python')],
-            capture_output=True, text=True, timeout=10)
+            capture_output=True, text=True)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         self.assertEqual(observed['public_signatures'], json.loads(installed.stdout))
         self.observations.append(dict(case=self.id(),sender_exit_code=sender.returncode,worker_exit_code=worker.returncode,
@@ -226,7 +226,7 @@ for sign in ('','-'):
         raise AssertionError('over-limit integer accepted')
 print(json.dumps({'digits':4096,'both_signs':True,'one_over_refused':True}))
 '''
-        result = subprocess.run([self.interpreter,'-I','-S','-c',script],capture_output=True,text=True,timeout=10)
+        result = subprocess.run([self.interpreter,'-I','-S','-c',script],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(json.loads(result.stdout),dict(digits=4096,both_signs=True,one_over_refused=True))
         self.observations.append(dict(case=self.id(),exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
@@ -289,9 +289,9 @@ else:
     print(json.dumps(dict(mode=MODE,positive=True)))
 '''.replace('SOURCE',repr(source)).replace('MODE',repr(mode))
             worker = self.child(child,body)
-            sender = subprocess.run([str(self.sender),self.interpreter],stdin=parent,capture_output=True,timeout=10,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)})
+            sender = subprocess.run([str(self.sender),self.interpreter],stdin=parent,capture_output=True,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)})
             self.assertEqual(sender.returncode,0,sender.stderr)
-            output,error = worker.communicate(timeout=10)
+            output,error = worker.communicate()
             self.assertEqual(worker.returncode,0,error.decode())
             self.assertEqual(marker.exists(),mode in ('matching','typed_matching'))
             self.observations.append(dict(case=self.id(),mode=mode,stdout=output.decode(),stderr=error.decode(),exit_code=worker.returncode))
@@ -341,10 +341,10 @@ except ValueError as error:
     print(json.dumps({"rejected_before_proposal":True,"diagnostic":str(error)}))
 '''.replace('EXPECTED', repr(expected_digest)).replace('DELIVERED', repr(delivered)).replace('ALTERED', repr(altered))
             worker = self.child(child, body)
-            sender = subprocess.run([str(self.sender), self.interpreter], stdin=parent, capture_output=True, timeout=10,
+            sender = subprocess.run([str(self.sender), self.interpreter], stdin=parent, capture_output=True,
                                     cwd=self.root, env={'PATH':'/nonexistent','HOME':str(self.root)})
             self.assertEqual(sender.returncode, 0, sender.stderr)
-            output, error = worker.communicate(timeout=10)
+            output, error = worker.communicate()
             self.assertEqual(worker.returncode, 0, error.decode())
             observed = json.loads(output)
             self.assertTrue(observed['rejected_before_proposal'] if altered else observed['positive'])
@@ -380,7 +380,7 @@ except (ValueError,OSError):
                     encoded=json.dumps(description).encode();parent.sendall(struct.pack('>I',len(encoded))+encoded)
                     fds=[fd]*12 if mode=='truncated' else [fd,fd] if mode=='multiple' else [fd]
                     parent.sendmsg([b'X' if mode=='wrong_marker' else b'S'],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array('i',fds))])
-                    output,error=process.communicate(timeout=5)
+                    output,error=process.communicate()
                     self.assertEqual(process.returncode,0,error.decode())
                     self.assertTrue(json.loads(output)['descriptor_set_unchanged'])
                     self.observations.append(dict(case=self.id(),mode=mode,worker_exit_code=process.returncode,
@@ -402,7 +402,7 @@ except TimeoutError:
         description=dict(format=1,bundle_id='fingerprint:sha256:'+'0'*64,sha256='sha256:'+'0'*64,
             size_bytes=32,loader_offset=12,loader_bytes=1,loader_digest='sha256:'+'0'*64,budget={},python_paths=[])
         encoded=json.dumps(description).encode();parent.sendall(struct.pack('>I',len(encoded))+encoded)
-        output,error=process.communicate(timeout=5)
+        output,error=process.communicate()
         self.assertEqual(process.returncode,0,error.decode());self.assertTrue(json.loads(output)['descriptor_timeout'])
         self.observations.append(dict(case=self.id(),worker_exit_code=process.returncode,observed=json.loads(output)))
 

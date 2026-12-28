@@ -115,7 +115,7 @@ class Journey:
     def call(self, *args, status=0):
         result = subprocess.run(
             [self.flow, "mapped", *map(str, args)], cwd=self.root, env=self.env,
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
         )
         require(result.returncode == status if status is not None else result.returncode != 0,
                 (args, result.returncode, result.stdout, result.stderr))

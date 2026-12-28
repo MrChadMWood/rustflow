@@ -142,8 +142,7 @@ class Case:
 
     def command(self, label, *args, cwd=None, code=0, error=None):
         return self.journey.command(label, [self.journey.flow, *map(str, args)],
-                                    cwd=cwd or self.empty, env=self.env, code=code, error=error,
-                                    timeout=600)
+                                    cwd=cwd or self.empty, env=self.env, code=code, error=error)
 
     def rows(self, statement):
         """Every row of one query on the engine's tables; `@` is the schema prefix."""

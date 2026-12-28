@@ -555,7 +555,7 @@ def kill_runner(work, env, started):
                            start_new_session=True)
     wait_for("load to start", started, run)
     os.killpg(run.pid, signal.SIGKILL)
-    run.wait(timeout=30)
+    run.wait()
 
 
 def held_task(root, env):
@@ -955,7 +955,7 @@ def rerun(root, env):
                            cwd=held, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     wait_for("load to run", lambda: task_state(held, env, "load") == "running", run)
     flow(held, env, "cancel", "load", "--db", "run.sqlite")
-    run.communicate(timeout=60)
+    run.communicate()
     refused = flow(held, env, "rerun", "dag.py", "--parent", "first", "--from", "report",
                    "--upstream", "--db", "run.sqlite", "--dry-run", code=2)
     require("RERUN_UNCERTAIN" in refused.stderr, refused.stderr)

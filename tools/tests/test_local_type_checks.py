@@ -59,10 +59,10 @@ class TypeChecks(unittest.TestCase):
         command = [sys.executable, "-m", "mypy", "--strict", "--no-incremental",
                    "--cache-dir", os.devnull, "--follow-imports", "silent"]
         ok = subprocess.run([*command, str(examples / "dependency_defaults_ok.py")],
-                            capture_output=True, text=True, env=env, timeout=600)
+                            capture_output=True, text=True, env=env)
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         bad = subprocess.run([*command, str(examples / "dependency_defaults_bad.py")],
-                             capture_output=True, text=True, env=env, timeout=600)
+                             capture_output=True, text=True, env=env)
         self.assertEqual(bad.stdout.count("error:"), 3, bad.stdout)
 
 

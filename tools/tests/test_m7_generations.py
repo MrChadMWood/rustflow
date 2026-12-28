@@ -127,7 +127,7 @@ class GenerationWorkers(declared.DeclaredExpansion):
         def inspect(executable):
             return subprocess.run([str(executable), 'inspect', '--workspace', str(self.workspace),
                 '--profile', str(self.profile), '--candidate-profile', '--intent',
-                'command:r128:' + 'e' * 32, '--json'], capture_output=True, text=True, timeout=10)
+                'command:r128:' + 'e' * 32, '--json'], capture_output=True, text=True)
         self.enable_generations(generations=False)
         old = inspect(predecessor)
         # The empty workspace has no SOURCE command. This named lookup refusal
@@ -197,7 +197,7 @@ class GenerationWorkers(declared.DeclaredExpansion):
         self.workflow_input.write_text(json.dumps(data))
         process, ready = self.paused('before-explicit-workflow-begin')
         self.assertEqual(ready['state'], 'BEFORE_EXPLICIT_WORKFLOW_BEGIN')
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertEqual(process.returncode, 0, stdout + stderr)
         initial = json.loads(stdout)
         self.assertNotIn('declared_expansions', initial)
@@ -238,7 +238,7 @@ class GenerationWorkers(declared.DeclaredExpansion):
         self.workflow_input.write_text(json.dumps(data))
         process, ready = self.paused('before-explicit-workflow-begin')
         self.assertEqual(ready['state'], 'BEFORE_EXPLICIT_WORKFLOW_BEGIN')
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertEqual(process.returncode, 0, stdout + stderr)
         initial = json.loads(stdout)
         self.assertEqual(initial['invocation_budget']['policy'], self.command['arguments']['invocation_policy'])

@@ -58,7 +58,7 @@ from pathlib import Path
 
 from local_preview import ROOT, require
 from shared_deployment_workers import (
-    TIMEOUT, FaultProxy, Node, admin_sql, env_var, flow_json, wait_for, write_profile,
+    FaultProxy, Node, admin_sql, env_var, flow_json, wait_for, write_profile,
 )
 
 PRELUDE = """\
@@ -244,11 +244,11 @@ def attempts(run):
 
 def journey(root, wheel):
     venv = root / "venv"
-    subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True, timeout=TIMEOUT)
+    subprocess.run([sys.executable, "-I", "-m", "venv", venv], check=True)
     subprocess.run(
         [venv / "bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
          "install", "--no-index", "--quiet", "--find-links", Path(wheel).parent, f"{wheel}[all]"],
-        check=True, timeout=TIMEOUT,
+        check=True,
     )
     flow = str(venv / "bin/rflow")
     profiles = root / "profiles"
@@ -467,7 +467,7 @@ def journey(root, wheel):
             report = wait_for("the race run", lambda: settled("race"))
         finally:
             racing.set()
-            flipper.join(timeout=TIMEOUT)
+            flipper.join()
         require(not failures, f"publication failed: {failures}")
         require(report["state"] == "succeeded", f"race: {report}")
         rows = attempts("race")

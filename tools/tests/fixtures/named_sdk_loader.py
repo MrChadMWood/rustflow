@@ -15,7 +15,6 @@ def check(root, mode):
         filename = root / f"{name}.py"
         exec(compile(filename.read_bytes(), str(filename), "exec"), scope)
     with socket.socket(fileno=0) as stream:
-        stream.settimeout(10)
         size = struct.unpack(">I", stream.recv(4, socket.MSG_WAITALL))[0]
         assert 0 < size <= 16384
         frame = json.loads(stream.recv(size, socket.MSG_WAITALL))

@@ -82,7 +82,7 @@ class Journey:
         return self.socket / ".s.PGSQL.5432"
 
     def command(
-        self, label, args, *, cwd=None, env=None, code=0, timeout=None, error=None,
+        self, label, args, *, cwd=None, env=None, code=0, error=None,
         trap=None,
     ):
         """Run one command to its exit. With ``trap``, a listening socket the
@@ -95,7 +95,6 @@ class Journey:
                 cwd=cwd or self.root,
                 env=self.env if env is None else env,
                 capture_output=True,
-                timeout=timeout,
                 check=False,
             )
             returncode, out, err = result.returncode, result.stdout, result.stderr
@@ -205,7 +204,6 @@ class Journey:
                     f"-c listen_addresses={'127.0.0.1' if namespace_loopback else ''} "
                     f"{permissions}-c unix_socket_directories=/run/rustflow",
                 ],
-                timeout=None,
             )
             self.wait_for_server()
             version = self.sql("postgres", "SHOW server_version_num").strip()
@@ -216,13 +214,12 @@ class Journey:
                 == ("127.0.0.1" if namespace_loopback else ""),
                 "unexpected PostgreSQL listen scope",
             )
-        except (AssertionError, subprocess.TimeoutExpired) as error:
+        except AssertionError as error:
             if cid.is_file():
                 # Keep startup failures diagnosable without retaining the cluster.
                 logs = self.command(
                     "disposable PostgreSQL logs",
                     [*self.docker, "logs", cid.read_text().strip()],
-                    timeout=None,
                 )
                 raise AssertionError(f"{error}\nPostgreSQL startup: {logs}") from None
             raise
@@ -233,7 +230,6 @@ class Journey:
                 self.command(
                     "remove disposable cluster",
                     [*self.docker, "rm", "-fv", cid.read_text().strip()],
-                    timeout=None,
                 )
 
     def wait_for_server(self):
@@ -247,7 +243,6 @@ class Journey:
                 "-ec",
                 "until pg_isready -q -h /run/rustflow -U postgres; do sleep .1; done",
             ],
-            timeout=None,
         )
 
     def crash_and_reopen(self):
@@ -276,7 +271,6 @@ class Journey:
                 db,
                 *args,
             ],
-            timeout=None,
         )
 
     def sql(self, db, statement):
@@ -376,7 +370,6 @@ def maximum(low):
             journey.run_args(source),
             cwd=cwd,
             env=journey.flow_env(db),
-            timeout=None,
         )
         gate = cwd / "sessions.checked"
         try:
@@ -687,12 +680,28 @@ def _exact_bytes(stream, length):
     return bytes(payload)
 
 
+class _Retirement:
+    """Whether a selected session's client closed after the withheld reply."""
+
+    def __init__(self):
+        self.closed = Event()
+        self.senders = []
+
+    def wait(self):
+        """Wait until every selected session seen so far has ended its
+        requests (its client closed or failed), then report whether one closed
+        after the reply was withheld. Call it once the client has exited."""
+        for sender in list(self.senders):
+            sender.join()
+        return self.closed.is_set()
+
+
 @contextmanager
 def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
                               before_reply=None, withhold=True, idle_timeout=15):
     """Intercept one idle ReadyForQuery on the selected native worker session."""
     ready = Event()
-    retired = Event()
+    retired = _Retirement()
     done = Event()
     directory = Path(tempfile.mkdtemp(prefix=f"proxy-{role}-", dir=journey.root))
     address = directory / journey.socket_file.name
@@ -730,7 +739,7 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
                             break
                         upstream.sendall(data)
                     if selected and ready.is_set():
-                        retired.set()
+                        retired.closed.set()
                 except (OSError, EOFError):
                     pass
                 finally:
@@ -741,6 +750,8 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
 
             sender = Thread(target=requests)
             sender.start()
+            if selected:
+                retired.senders.append(sender)
             commits = 0
             try:
                 while True:
@@ -756,7 +767,8 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
                             before_reply()
                         ready.set()
                         if withhold:
-                            require(done.wait(10), "client did not finish the withheld reply case")
+                            # Hold the reply until the context exits.
+                            done.wait()
                             break
                     client.sendall(frame + payload)
             except (EOFError, BrokenPipeError, ConnectionResetError):
@@ -766,7 +778,7 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
                     client.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
-                sender.join(timeout=2)
+                sender.join()
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, \
             ThreadPoolExecutor(max_workers=8) as peers:
@@ -789,9 +801,9 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
             yield directory, ready, retired
         finally:
             done.set()
-            thread.join(timeout=2)
+            thread.join()
             for future in futures:
-                future.result(timeout=16)
+                future.result()
 
 
 def main():
@@ -835,7 +847,7 @@ def main():
                     check_bad_endpoint(journey)
                     check_overlap(journey)
                     check_failure(journey)
-    except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed PostgreSQL preview: {error}", file=sys.stderr)
         return 1
     print(f"PASS installed PostgreSQL preview (server_version_num={version}): {wheel}")

@@ -107,7 +107,7 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
     def call(*args, status=0):
         result = subprocess.run(
             [str(flow), *map(str, args)], cwd=root, env=environment,
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=False,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
         )
         if status is None:
             require(result.returncode != 0, f"unexpected success for {args}")
@@ -1233,7 +1233,7 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
                     signal.pidfd_send_signal(fd, signal.SIGKILL)
                 finally:
                     os.close(fd)
-                stdout, stderr = cli.communicate(timeout=8)
+                stdout, stderr = cli.communicate()
                 require(cli.returncode != 0 and not stdout, (cli.returncode, stdout, stderr))
             finally:
                 (root / "v3-interrupt-release").touch()

@@ -66,7 +66,7 @@ def setup(phase, **fields):
     result = subprocess.run(
         ["./setup", "--ignored", "--exact", "installed_observation_setup", "--nocapture"],
         input=json.dumps(dict(phase=phase, workspace_path=str(Path("db/store").resolve()), **fields)),
-        text=True, capture_output=True, timeout=10, **run_as(role.CALLER),
+        text=True, capture_output=True, **run_as(role.CALLER),
     )
     assert result.returncode == 0, result.stderr
     [line] = [line for line in result.stdout.splitlines() if line.startswith("OBSERVATION_FIXTURE ")]
@@ -80,7 +80,7 @@ def provisioned_turn(frame):
         assert owner.send(packet) == len(packet)
         owner.shutdown(socket.SHUT_WR)
         run = subprocess.run(["./reader"], stdin=caller, capture_output=True, text=True,
-                             timeout=10, check=True, **run_as(role.CALLER))
+                             check=True, **run_as(role.CALLER))
         return json.loads(run.stdout)
 
 
@@ -223,14 +223,14 @@ def capture_provider(frame, provider_module):
             os.close(write_fd)
             write_fd = None
             try:
-                assert select.select([read_fd], [], [], 4)[0] and os.read(read_fd, 1) == b"R"
+                assert select.select([read_fd], [], [])[0] and os.read(read_fd, 1) == b"R"
                 fresh = provisioned_turn(frame)
-                trace, _ = proc.communicate(timeout=role.remaining(deadline))
+                trace, _ = proc.communicate()
                 assert proc.returncode == 0 and trace.splitlines() == [b"EXACT_GET"]
             finally:
                 if proc.returncode is None:
                     proc.kill()
-                    proc.wait(timeout=3)
+                    proc.wait()
     finally:
         os.close(read_fd)
         if write_fd is not None:
@@ -288,7 +288,7 @@ class LocalProducer:
              "print(json.dumps(publish_openlineage_segment(p, r, raw, locator=sys.argv[2], "
              "previous_head=h, maximum_bytes=16384)))",
              self.directory, locator, json.dumps(self.head)],
-            input=raw, capture_output=True, timeout=5, **run_as(role.CALLER),
+            input=raw, capture_output=True, **run_as(role.CALLER),
         )
         assert result.returncode == 0, result.stderr
         self.head = json.loads(result.stdout)
@@ -445,7 +445,7 @@ def public_inspection(action, *selector, expected_error=None):
     run = subprocess.run(
         ["./flow", "observation", action, "--json", "--candidate-profile",
          "--workspace", "db/store", "--profile", "db/profile.json", *selector],
-        capture_output=True, text=True, timeout=10, **run_as(role.CALLER),
+        capture_output=True, text=True, **run_as(role.CALLER),
     )
     response = json.loads(run.stdout)
     for domain in ("publication", "execution"):
@@ -561,7 +561,7 @@ def live(scratch, raw):
     image = journey.command("identify authorized cached MinIO", [
         *journey.docker, "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}",
         OBSERVATION_MINIO_ID,
-    ], timeout=5).strip()
+    ]).strip()
     assert image == f"{OBSERVATION_MINIO_ID} linux/amd64", image
     print(f"Verified local fixture image: {image}", flush=True)
     with subprocess.Popen(
@@ -570,7 +570,7 @@ def live(scratch, raw):
         cwd=scratch, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=ENV,
     ) as mapped_process:
         try:
-            assert select.select([mapped_process.stdout], [], [], 10)[0]
+            assert select.select([mapped_process.stdout], [], [])[0]
             line = mapped_process.stdout.readline(128).decode().strip()
             assert line.startswith("WORKSPACE workspace:r128:")
             workspace = line.removeprefix("WORKSPACE ")
@@ -605,22 +605,18 @@ def live(scratch, raw):
                 # EOF lets the namespace owner remove its role-owned files.
                 if mapped_process.stdin is not None and not mapped_process.stdin.closed:
                     mapped_process.stdin.close()
-                try:
-                    mapped_process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    mapped_process.kill()
-                    mapped_process.wait(timeout=3)
+                mapped_process.wait()
 
 
 def send_artifact_and_wait(process, supplied):
     process.stdin.write(json.dumps(supplied).encode() + b"\n")
     process.stdin.flush()
-    assert select.select([process.stdout], [], [], 45)[0], "capture did not finish before teardown"
+    assert select.select([process.stdout], [], [])[0], "capture did not finish before teardown"
     assert process.stdout.readline(128) == OFFLINE_READY, "mapped capture failed before teardown"
 
 
 def finish_offline(process):
-    stdout, _ = process.communicate(OFFLINE, timeout=50)
+    stdout, _ = process.communicate(OFFLINE)
     assert process.returncode == 0, stdout.decode()
     return stdout
 

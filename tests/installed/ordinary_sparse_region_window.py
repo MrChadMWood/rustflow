@@ -70,7 +70,7 @@ def exercise(root, flow, env, *, baseline=False, publication=None):
     def call(*args, status=0):
         result = subprocess.run(
             [flow, "mapped", *map(str, args)], cwd=root, env=env, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=20, check=False,
+            capture_output=True, text=True, check=False,
         )
         require(result.returncode == status if status is not None else result.returncode != 0,
                 (args, result.stdout, result.stderr))

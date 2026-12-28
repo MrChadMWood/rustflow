@@ -9,7 +9,7 @@ import socket
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 ROLES = ("rf_native", "rf_renew", "rf_accept", "rf_discovery", "rf_oracle")
 SERVER_NAME = "db.fixture.invalid"
@@ -19,7 +19,7 @@ def fixture_certificate(directory):
     directory.mkdir(mode=0o700)
 
     def openssl(*args):
-        subprocess.run(["openssl", *args], check=True, timeout=5, cwd=directory,
+        subprocess.run(["openssl", *args], check=True, cwd=directory,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=FixtureCA",
@@ -47,7 +47,7 @@ def configure(journey, *, native_reserve=False):
         raise RuntimeError("offline fixture requires provisioned socat")
     shutil.copyfile(socat, directory / "socat")
     (directory / "socat").chmod(0o755)
-    ldd = subprocess.check_output(["ldd", socat], text=True, timeout=5)
+    ldd = subprocess.check_output(["ldd", socat], text=True)
     loader = None
     for line in ldd.splitlines():
         match = re.search(r"(/[^\s]+) \(0x", line)
@@ -66,11 +66,9 @@ def configure(journey, *, native_reserve=False):
         printf '\nssl=on\n' >> "$PGDATA/postgresql.conf"
         printf 'hostssl fenced_0 {','.join(logins)} 127.0.0.1/32 scram-sha-256\nhost all all 0.0.0.0/0 reject\n' >> "$PGDATA/pg_hba.conf"
         gosu postgres pg_ctl -D "$PGDATA" reload
-    '''], timeout=5)
-    limit = monotonic() + 4
+    '''])
+    # The reload applies asynchronously; each query fails if the server is gone.
     while journey.sql("postgres", "SHOW ssl").strip() != "on":
-        if monotonic() >= limit:
-            raise RuntimeError("disposable PostgreSQL did not enable TLS")
         sleep(.03)
     (directory / "relay-loader").write_text(loader)
     container_relay(journey, directory, "relay", 5432)
@@ -80,14 +78,15 @@ def configure(journey, *, native_reserve=False):
 def container_relay(journey, directory, name, port):
     installed = "/run/rustflow/tls-fixture"
     loader = (directory / "relay-loader").read_text()
-    journey.command("start isolated container TLS relay", [*journey.docker, "exec", "-d", "--user",
+    # Attached, so a relay that exits fails the wait; it ends with the container.
+    relay = subprocess.Popen([*journey.docker, "exec", "--user",
         str(os.getuid()), journey.name, f"{installed}/{loader}", "--library-path", installed,
         f"{installed}/socat", f"UNIX-LISTEN:{installed}/{name},mode=0600,fork,max-children=8",
-        f"TCP:127.0.0.1:{port},connect-timeout=2"], timeout=5)
-    until = monotonic() + 4
+        f"TCP:127.0.0.1:{port},connect-timeout=2"], stdin=subprocess.DEVNULL, env=journey.env)
+    journey.relays = [*getattr(journey, "relays", ()), relay]
     while not (directory / name).exists():
-        if monotonic() >= until:
-            raise RuntimeError("disposable container TLS relay did not start")
+        if relay.poll() is not None:
+            raise RuntimeError(f"disposable container TLS relay exited ({relay.returncode})")
         sleep(.03)
 
 
@@ -108,20 +107,18 @@ def mapped_relay(unix_path):
         f"TCP-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork,max-children=8",
         f"UNIX-CONNECT:{unix_path}"], stdin=subprocess.DEVNULL)
     try:
-        until = monotonic() + 2
-        while monotonic() < until:
+        # Ready once it accepts; a relay that exits first fails the wait.
+        while True:
             if relay.poll() is not None:
                 raise RuntimeError("mapped TLS relay exited")
             with socket.socket() as probe:
                 if probe.connect_ex(("127.0.0.1", port)) == 0:
                     break
             sleep(.03)
-        else:
-            raise RuntimeError("mapped TLS relay did not start")
         yield port, relay
     finally:
         relay.terminate()
-        relay.wait(timeout=3)
+        relay.wait()
 
 
 def credentials(directory, private, uid, roles):

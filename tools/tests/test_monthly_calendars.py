@@ -90,7 +90,7 @@ class MonthlyCalendars(unittest.TestCase):
             profile.write_text(json.dumps(config), encoding="utf-8")
             argv = [str(console), "mapped", "register-monthly-partition", str(profile), "--record-id", pin]
             result = subprocess.run(
-                argv, capture_output=True, text=True, timeout=15,
+                argv, capture_output=True, text=True,
                 env={"PATH": "/nonexistent", "HOME": str(self.root), "TZ": "Pacific/Apia"},
             )
             self.observations.append(dict(
@@ -148,7 +148,7 @@ class MonthlyCalendars(unittest.TestCase):
 
     def native(self, *arguments, expected=0, executable=None):
         argv = [str(executable or self.flow), *arguments, "--profile", str(self.profile), "--candidate-profile", "--json"]
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=30,
+        result = subprocess.run(argv, capture_output=True, text=True,
             env=dict(os.environ, **getattr(self, "ambient_environment", {})))
         self.observations.append(dict(case=self.id(), argv=argv, exit=result.returncode, stdout=result.stdout, stderr=result.stderr))
         if expected is None:
@@ -346,7 +346,7 @@ def day_total(first, second, *, context: TaskContext):
             return subprocess.run(
                 [str(console), *map(str, arguments)],
                 env={"PATH": "/nonexistent", "HOME": str(self.root), "TZ": "Pacific/Apia"},
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, text=True,
             )
 
         passive = installed("validate-asset-yaml", manifest)
@@ -529,7 +529,7 @@ def day_total(first, second, *, context: TaskContext):
             response = subprocess.run(
                 [str(console), "mapped", "bind-monthly", str(profile), *flags],
                 env=environment,
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, text=True,
             )
             self.observations.append(dict(
                 case=self.id(), flags=flags, exit=response.returncode,
@@ -588,7 +588,7 @@ def day_total(first, second, *, context: TaskContext):
             profile.write_text(json.dumps(config))
             response = subprocess.run(
                 [str(console), "mapped", "run-monthly", str(profile), "--binding-pin", binding_pin],
-                env=environment, capture_output=True, text=True, timeout=15,
+                env=environment, capture_output=True, text=True,
             )
             self.observations.append(dict(
                 case=self.id(), operation="run-monthly", exit=response.returncode,
@@ -637,7 +637,7 @@ def day_total(first, second, *, context: TaskContext):
         profile.write_text(json.dumps(explanation_profile))
         explanation = subprocess.run(
             [str(console), "mapped", "explain", str(profile)],
-            env=environment, capture_output=True, text=True, timeout=15,
+            env=environment, capture_output=True, text=True,
         )
         self.assertEqual(explanation.returncode, 0, explanation.stderr)
         self.assertEqual(json.loads(explanation.stdout)["definition_id"], request["definition_id"])
@@ -709,7 +709,7 @@ def day_total(first, second, *, context: TaskContext):
 
         def installed(*args):
             return subprocess.run(
-                [console, "mapped", *args], capture_output=True, text=True, timeout=15,
+                [console, "mapped", *args], capture_output=True, text=True,
                 env={"PATH": "/nonexistent", "HOME": str(self.root)},
             )
 
@@ -774,7 +774,7 @@ def day_total(first, second, *, context: TaskContext):
                 result = subprocess.run(
                     [str(console), "mapped", "explain", str(config)],
                     env={"PATH": "/nonexistent", "HOME": str(self.root), "TZ": "Pacific/Apia"},
-                    capture_output=True, text=True, timeout=15,
+                    capture_output=True, text=True,
                 )
                 self.assertEqual(workspace_sequence(), sequence)
                 self.assertEqual(self.marker.read_bytes(), before)
@@ -983,7 +983,7 @@ def day_total(first, second, *, context: TaskContext):
         self.assertTrue(old, "Supply the retained predecessor executable")
         self.native("inspect", "--workspace", str(legacy), executable=old)
         # A different initialization request cannot amend populated meaning.
-        result = subprocess.run([str(self.flow), *args, "--monthly-calendar-windows", "--profile", str(self.profile), "--candidate-profile", "--json"],capture_output=True,text=True,timeout=20)
+        result = subprocess.run([str(self.flow), *args, "--monthly-calendar-windows", "--profile", str(self.profile), "--candidate-profile", "--json"],capture_output=True,text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((legacy / "format.json").read_bytes(), before)
         self.workspace = legacy

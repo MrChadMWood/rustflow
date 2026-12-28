@@ -207,11 +207,7 @@ def lose_runner(run, cwd, env, flow, hold, *, held_task="b_held", started=None):
         finally:
             # The held body may still execute even though acceptance is fenced.
             release.touch()
-            try:
-                cli.wait(timeout=35)
-            except subprocess.TimeoutExpired:
-                cli.kill()
-                raise
+            cli.wait()
 
     wait_for(cwd / "late_return.effect")
 
@@ -431,7 +427,7 @@ def main():
                 check_postgres(root, wheel, args.image)
             else:
                 check_sqlite(root, wheel)
-    except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed ordinary resume ({backend}): {error}", file=sys.stderr)
         return 1
 

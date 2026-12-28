@@ -49,7 +49,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import time
@@ -144,7 +143,7 @@ class Case:
 
     def flow(self, label, *args, code=0, error=None, cwd=None):
         return self.journey.command(label, [self.journey.flow, *args], cwd=cwd or self.project,
-                                    env=self.env, code=code, error=error, timeout=600)
+                                    env=self.env, code=code, error=error)
 
     def json(self, label, *args, **kwargs):
         return json.loads(self.flow(label, *args, **kwargs))
@@ -379,7 +378,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 steps(Case(journey, args.postgres), args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed local cleanup ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed local cleanup ({backend}): {wheel}")

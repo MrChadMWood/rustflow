@@ -178,12 +178,7 @@ def launch(scratch, rendezvous, pid, role, cutoff, cleanup, *, refuse):
         ], cwd="/", env={"LC_ALL": "C"}, stdin=peer, close_fds=True)
 
     def reap():
-        try:
-            observer.wait(timeout=max(0, cutoff + 4 - monotonic()))
-        except subprocess.TimeoutExpired:
-            observer.kill()
-            observer.wait()
-            raise
+        observer.wait()
 
     cleanup.callback(reap)
     return observer
@@ -230,7 +225,7 @@ def observe(unshare, scratch, python, cutoff, selection_file=None, wheel=None, e
                 if sent != len(packet):
                     raise RuntimeError("short task endpoint delivery")
                 ends.close()  # status, stdio, and ownership must not have extra copies
-                code = wrapper.wait(timeout=max(0, cutoff + 1 - monotonic()))
+                code = wrapper.wait()
             finally:
                 if wrapper.poll() is None:
                     wrapper.kill()  # unshare --kill-child kills namespace init

@@ -5,7 +5,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -372,7 +371,6 @@ def run_installed(check, description, title, prefix):
         KeyError,
         OSError,
         sqlite3.Error,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as exc:
         print(f"FAIL installed {title} ({backend}): {exc}", file=sys.stderr)

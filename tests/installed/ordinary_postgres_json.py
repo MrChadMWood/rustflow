@@ -4,7 +4,6 @@ import argparse
 import os
 import re
 import shutil
-import subprocess
 import sys
 import sysconfig
 import tempfile
@@ -36,7 +35,6 @@ def check_json(journey, wheel, image, major):
     image_id = journey.command(
         "require cached PostgreSQL image",
         [*journey.docker, "image", "inspect", "--format", "{{.Id}}", "--", image],
-        timeout=30,
     ).strip()
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", image_id), "expected one cached image ID")
     with journey.server(image_id, expected_major=major) as version:
@@ -76,7 +74,7 @@ def main():
                 "set TMPDIR to a shorter path for Unix sockets",
             )
             version = check_json(Journey(root, Path(docker).resolve()), wheel, args.image, major)
-    except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError) as error:
         print(f"FAIL installed PostgreSQL JSON: {error}", file=sys.stderr)
         return 1
     print(f"PASS installed PostgreSQL JSON fresh, and runner-loss resume (server_version_num={version}): {wheel}")

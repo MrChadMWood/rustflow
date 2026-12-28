@@ -72,7 +72,7 @@ def check_installed(flow, root):
         source.write_bytes(raw)
         result = subprocess.run(
             [flow, "validate-asset-yaml", source, *args],
-            cwd=root, env=env, capture_output=True, timeout=20, check=False,
+            cwd=root, env=env, capture_output=True, check=False,
         )
         assert set(root.iterdir()) == {source, project}, list(root.iterdir())
         assert source.read_bytes() == raw and project.read_bytes() == original_project

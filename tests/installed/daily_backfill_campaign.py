@@ -186,11 +186,11 @@ def installed_journey(flow, env, root, count, *, stage_restart=False, restore=Fa
                 require(observed.execute("SELECT count(*) FROM target_rows").fetchone() == (10_000,),
                         "destination did not apply the multirow input")
             os.killpg(apply.pid, signal.SIGKILL)
-            apply.communicate(timeout=10)
+            apply.communicate()
         finally:
             if apply.poll() is None:
                 os.killpg(apply.pid, signal.SIGKILL)
-                apply.communicate(timeout=10)
+                apply.communicate()
             native_guard.rollback()
     hold = call("hold", 0)
     require(hold["status"] == "held", hold)
@@ -422,12 +422,12 @@ def interrupt_stage(flow, env, root, profile, db_path):
             row = guard.execute(query).fetchone()
             require(row is not None, "fetch settled before the pre-acceptance interruption")
             os.killpg(process.pid, signal.SIGKILL)
-            process.communicate(timeout=10)
+            process.communicate()
             return row[0]
         finally:
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
-                process.communicate(timeout=10)
+                process.communicate()
             guard.rollback()
 
 

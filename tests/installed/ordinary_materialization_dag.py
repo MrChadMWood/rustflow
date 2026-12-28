@@ -374,7 +374,6 @@ def journey(root, flow, python, env, pg=None):
             cwd=cwd,
             env=env,
             capture_output=True,
-            timeout=120,
         )
         require(
             result.returncode == 2
@@ -480,7 +479,6 @@ def main():
         KeyError,
         OSError,
         sqlite3.Error,
-        subprocess.TimeoutExpired,
         ValueError,
     ) as exc:
         print(f"FAIL installed ordinary materialization DAG ({backend}): {exc}", file=sys.stderr)

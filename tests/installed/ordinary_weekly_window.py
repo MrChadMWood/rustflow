@@ -229,7 +229,7 @@ def publication_checks(root, graph, profile, weekly_v3, scalar_bind, control,
         [native, "mapped", "inspect-window", profile, target,
          bound["window_pin"], bound["graph_revision"], identity, bound["exact_input_pin"],
          "--publication-pin", bound["publication_pin"], "unexpected"],
-        cwd=root, env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=False,
+        cwd=root, env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
     )
     require(extra_arg.returncode != 0, extra_arg)
     refuse("extra operand on exact native inspection", extra_arg, BINDING)
@@ -338,7 +338,7 @@ def exercise(root, flow, environment, *, baseline=False, publication=None):
     def call(*args, status=0):
         result = subprocess.run(
             [str(flow), "mapped", *map(str, args)], cwd=root, env=environment,
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=False,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
         )
         require(result.returncode == status if status is not None else result.returncode != 0,
                 f"{args}: {result.stdout}{result.stderr}")

@@ -134,7 +134,7 @@ class Invocation:
 
     def finish(self, code=0):
         """The JSON lines of the process, once it exited with `code`."""
-        returned = self.process.wait(timeout=300)
+        returned = self.process.wait()
         self.output.seek(0)
         self.errors.seek(0)
         stdout = self.output.read().decode("utf-8", errors="replace")
@@ -187,13 +187,13 @@ class Case:
 
     def command(self, label, *args, code=0, error=None):
         return self.journey.command(label, [self.journey.flow, *args], cwd=self.project,
-                                    code=code, error=error, timeout=300)
+                                    code=code, error=error)
 
     def flow(self, *args, code=0, error=None):
         stdout = self.journey.command(
             f"flow {' '.join(str(a) for a in args[:2])}",
             [self.journey.flow, *args, "--profile", self.profile],
-            cwd=self.empty, code=code, error=error, timeout=300)
+            cwd=self.empty, code=code, error=error)
         return json.loads(stdout) if code == 0 and stdout.strip() else None
 
     def state(self, run):
@@ -365,8 +365,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 run(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
-            subprocess.TimeoutExpired) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
         print(f"FAIL installed run concurrency ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed run concurrency ({backend}): {wheel}")

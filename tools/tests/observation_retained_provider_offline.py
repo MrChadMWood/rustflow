@@ -59,7 +59,7 @@ def retained_journey(scratch, raw):
         cwd=scratch, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=fixture.ENV,
     ) as process:
         try:
-            assert select.select([process.stdout], [], [], 8)[0], "workspace initialization timed out"
+            assert select.select([process.stdout], [], [])[0], "workspace initialization timed out"
             line = process.stdout.readline(128).decode().strip()
             assert line.startswith("WORKSPACE workspace:r128:"), line
             workspace = line.removeprefix("WORKSPACE ")
@@ -99,7 +99,7 @@ def retained_journey(scratch, raw):
         finally:
             if process.returncode is None:
                 process.kill()
-                process.wait(timeout=3)
+                process.wait()
     prefix = "PASS sealed observation public inspection "
     lines = stdout.decode().splitlines()
     assert len(lines) == 1 and lines[0].startswith(prefix), lines

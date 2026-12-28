@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from contextlib import nullcontext
@@ -486,7 +485,7 @@ def main():
                 check_run(journey, args.postgres, "yaml_cli", yaml=True)
                 check_run(journey, args.postgres, "yaml_sdk", yaml=True, sdk=True)
                 check_run(journey, args.postgres, "yaml_failure", yaml=True, fail=True)
-    except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (AssertionError, OSError, ValueError) as error:
         print(f"FAIL installed ordinary YAML ({backend}): {error}", file=sys.stderr)
         return 1
     print(f"PASS installed ordinary YAML ({backend}): {wheel}")

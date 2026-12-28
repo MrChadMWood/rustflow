@@ -142,7 +142,6 @@ def check_refusal(journey, graph):
         "codec-managed JSON PostgreSQL preflight",
         [*journey.run_args(dag), "--artifact-root", cas],
         cwd=cwd, env=journey.flow_env(db), code=2, error=REFUSAL,
-        timeout=COMMAND_TIMEOUT_S,
     )
     require(not output.strip() and journey.snapshot(db) == before
             and not list(cas.iterdir()) and set(cwd.iterdir()) == {dag, cas},
@@ -230,7 +229,7 @@ def sample(journey, index, graph, source, expected):
     start = perf_counter_ns()
     output = journey.command(
         "installed flow run", [*journey.run_args(dag), "--artifact-root", cas],
-        cwd=cwd, env=env, timeout=COMMAND_TIMEOUT_S,
+        cwd=cwd, env=env,
     )
     run_ns = perf_counter_ns() - start
     after = db_json(journey, db, STORAGE)
@@ -246,7 +245,7 @@ def sample(journey, index, graph, source, expected):
     start = perf_counter_ns()
     reopened = journey.command(
         "source-free, CAS-free flow inspect", [journey.flow, "inspect", "--postgres"],
-        cwd=cwd, env=env, timeout=COMMAND_TIMEOUT_S,
+        cwd=cwd, env=env,
     )
     inspect_ns = perf_counter_ns() - start
     report = json.loads(reopened)

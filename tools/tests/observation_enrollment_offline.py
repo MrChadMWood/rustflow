@@ -53,7 +53,7 @@ class ObservationEnrollmentTests(unittest.TestCase):
             [os.environ["RF_M501_SETUP"], "--ignored", "--exact",
              "installed_observation_setup", "--nocapture"],
             input=json.dumps(dict(phase=phase, workspace_path=str(workspace), **fields)),
-            text=True, capture_output=True, timeout=5,
+            text=True, capture_output=True,
         )
 
     def setup_result(self, result):

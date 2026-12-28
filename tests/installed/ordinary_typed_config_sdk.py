@@ -81,7 +81,7 @@ def journey(cwd, python, env):
     def refuse(mode, values, diagnostic):
         result = subprocess.run(
             [python, "-I", "-B", "-c", DRIVER, mode, json.dumps(values)],
-            cwd=cwd, env=env, capture_output=True, timeout=120, check=False,
+            cwd=cwd, env=env, capture_output=True, check=False,
         )
         require(result.returncode == 2 and not result.stdout and diagnostic in result.stderr
                 and b"Traceback" not in result.stderr,
