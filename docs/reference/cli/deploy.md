@@ -222,8 +222,11 @@ commands:
                         upstream run finished meanwhile, and asset updates
                         once), all, or none
   backfills create      start a campaign that runs FLOW once per member: the
-                        ticks of schedule S or every DURATION in [A, B), or
-                        the keys of FILE (one per line); it pins the flow's
+                        ticks of schedule S or every DURATION in [A, B),
+                        the keys of FILE (one per line), or --chunk N
+                        partitions of the selection a plain run takes (a
+                        time, static, dynamic or multi domain, multi keys
+                        first dimension then time); it pins the flow's
                         current revision; --reprocess missing (default)
                         skips members that succeeded and passes over failed
                         or running ones, failed re-runs the failed ones, all

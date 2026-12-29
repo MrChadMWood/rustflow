@@ -58,6 +58,20 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    then fails in a campaign of its own and is written by ``rflow run
    --partition`` outside any campaign (``rflow partitions status``: current):
    a last ``failed`` campaign runs nothing (``not_run: {succeeded: 5}``).
+7. (a multi domain) ``captions:raw`` is partitioned by
+   ``multi(source=dynamic("sources"), month=monthly())``. A campaign
+   accepts the selection a plain run takes: a range varying two
+   dimensions is ``PARTITION_RANGE_UNORDERED`` and ``all``
+   ``PARTITION_SELECTION_UNBOUNDED``. ``rflow backfills create captions
+   --partitions 'source.month=alpha|2026-01..alpha|2026-06' --chunk 2
+   --max-active 1`` runs three members of two multi keys each in time
+   order; the worker running the first is SIGKILLed inside its body and
+   the lost attempt is held: idle workers admit no later member until
+   ``rflow recovery resolve --action authorise-repeat``, and the campaign
+   then completes with coverage by multi key. ``--reprocess failed`` over
+   ``beta`` reruns only the failed multi key; a ``--partition`` list
+   runs first dimension, then time, in chunks; ``rflow partitions
+   status`` reads each multi key current.
 """
 
 import argparse
@@ -236,6 +250,34 @@ def load_flaky():
         seen.write(",".join(keys) + "\\n")
     if set(keys) & set(BROKEN.read_text().split()):
         raise ValueError("a broken day")
+    return {{key: 1 for key in keys}}
+"""
+# A multi domain of dynamic sources by month. While STALL exists the body
+# waits until its worker is killed; it fails for the keys listed in BROKEN.
+CAPTIONS = """\
+import time
+from pathlib import Path
+
+from rflow.local import asset, dynamic, monthly, multi, partition_keys, task
+
+STALL = Path({stall!r})
+MARKER = Path({marker!r})
+BROKEN = Path({broken!r})
+SEEN = Path({seen!r})
+raw = asset("captions:raw", partitions=multi(source=dynamic("sources"), month=monthly()))
+
+
+@task(assets=["captions:raw"], record_assets=True)
+def captions():
+    keys = partition_keys(raw)
+    if STALL.exists():
+        MARKER.write_text("started")
+        while True:
+            time.sleep(1)
+    with SEEN.open("a", encoding="utf-8") as seen:
+        seen.write(",".join(keys) + "\\n")
+    if set(keys) & set(BROKEN.read_text().split()):
+        raise ValueError("a broken source month")
     return {{key: 1 for key in keys}}
 """
 DAY = "2026-12-01"
@@ -673,6 +715,111 @@ def refailed(case):
           "written since outside any campaign")
 
 
+def selected(request):
+    return request["context"]["partitions"]["source.month"]["keys"]
+
+
+def multied(case):
+    # 7. A campaign over a multi domain.
+    stall, marker = case.root / "captions.stall", case.root / "captions.started"
+    broken, seen = case.root / "captions.broken", case.root / "captions.seen"
+    broken.write_text("")
+    case.flow_file("captions", CAPTIONS.format(stall=str(stall), marker=str(marker),
+                                               broken=str(broken), seen=str(seen)))
+    case.apply()
+    target(case, "partitions", "add", "sources", "alpha", "beta")
+    case.backfills("create", "captions", "--partitions",
+                   "source.month=alpha|2026-01..beta|2026-02", code=2,
+                   error="PARTITION_RANGE_UNORDERED")
+    case.backfills("create", "captions", "--partitions", "source.month=all", code=2,
+                   error="PARTITION_SELECTION_UNBOUNDED")
+    alpha = [f"alpha|2026-0{m}" for m in range(1, 7)]
+    stall.write_text("")
+    created = case.backfills("create", "captions", "--partitions",
+                             f"source.month={alpha[0]}..{alpha[-1]}", "--chunk", "2",
+                             "--max-active", "1", "--name", "hist-alpha")["backfill"]
+    revisions = created["values"]["membership.revisions"]
+    require(len(revisions) == 3 and {"source.month", "sources"} <= set(revisions),
+            f"the multi domain and its dimensions are pinned: {created}")
+    doomed = Worker(case, "captions-doomed", "--lease-ms", "1000")
+
+    def holds():
+        return [h for h in case.flow("recovery", "list")["holds"]
+                if h["run"].startswith("hist-alpha:")]
+
+    # Under load the short lease may lapse before the body starts; the
+    # attempt is then held just as if it had been killed inside its body.
+    case.wait("the first captions body", lambda: marker.exists() or holds(), doomed)
+    doomed.kill()
+    stall.unlink()
+    recovered = []
+
+    def recover():
+        found = holds()
+        if found:
+            return found
+        recovered.append(Worker(case, f"captions-recover{len(recovered)}", "--idle-exit", "1"))
+        recovered[-1].exited()
+        return None
+
+    (hold,) = case.wait("the captions hold", recover)
+    Worker(case, "captions-idle", "--idle-exit", "15").exited()
+    shown = case.show("hist-alpha")
+    require([(selected(r), r["outcome"]) for r in shown["requests"]] == [(alpha[0:2], None)],
+            f"passed the hold: {shown['requests']}")
+    case.flow("recovery", "resolve", "--run", hold["run"], "--task", "captions",
+              "--epoch", str(hold["epoch"]), "--action", "authorise-repeat",
+              "--risk", "possible_overlap_and_duplicate_effects", "--actor", "operator",
+              "--explanation", "the killed body wrote nothing")
+    Worker(case, "captions-resolved", "--idle-exit", "15").exited()
+    shown = case.show("hist-alpha")
+    members = sorted(shown["requests"], key=lambda r: r["evaluation"])
+    require(shown["backfill"]["state"] == "completed"
+            and [(selected(r), r["outcome"]) for r in members]
+            == [(alpha[i:i + 2], "succeeded") for i in (0, 2, 4)], f"hist-alpha: {shown}")
+    slices = shown["slices"]
+    require((slices["domain"], slices["chunk"], slices["requested"], slices["succeeded"],
+             slices["materialized"]) == ("source.month", 2, 6, 6, 6), f"slices: {slices}")
+    require(lines(seen) == [",".join(alpha[i:i + 2]) for i in (0, 2, 4)],
+            f"bodies saw: {lines(seen)}")
+
+    beta = [f"beta|2026-0{m}" for m in range(1, 4)]
+    broken.write_text(f"{beta[1]}\n")
+    span = f"source.month={beta[0]}..{beta[-1]}"
+    case.backfills("create", "captions", "--partitions", span, "--name", "beta-first")
+    Worker(case, "beta-first", "--idle-exit", "15").exited()
+    shown = case.show("beta-first")
+    require(sorted((selected(r), r["outcome"]) for r in shown["requests"])
+            == [([beta[0]], "succeeded"), ([beta[1]], "failed"), ([beta[2]], "succeeded")],
+            f"beta-first: {shown}")
+    broken.write_text("")
+    case.backfills("create", "captions", "--partitions", span, "--reprocess", "failed",
+                   "--name", "beta-failed")
+    Worker(case, "beta-failed", "--idle-exit", "15").exited()
+    shown = case.show("beta-failed")
+    require([(selected(r), r["outcome"]) for r in shown["requests"]]
+            == [([beta[1]], "succeeded")]
+            and shown["slices"]["not_run"] == {"succeeded": 2}, f"beta-failed: {shown}")
+    case.backfills("create", "captions", "--partition", "source.month=beta|2026-05",
+                   "--partition", "source.month=alpha|2026-07", "--partition",
+                   "source.month=beta|2026-04", "--chunk", "2", "--max-active", "1",
+                   "--name", "picked")
+    Worker(case, "picked", "--idle-exit", "15").exited()
+    shown = case.show("picked")
+    members = sorted(shown["requests"], key=lambda r: r["evaluation"])
+    require(shown["backfill"]["state"] == "completed"
+            and [selected(r) for r in members]
+            == [["alpha|2026-07", "beta|2026-04"], ["beta|2026-05"]], f"picked: {shown}")
+    status = json.loads(target(case, "partitions", "status", "captions:raw", "--partitions",
+                               f"{alpha[0]}..{alpha[-1]}"))
+    require({s["key"]: s["status"] for s in status["slices"]}
+            == {key: "current" for key in alpha}, f"status: {status}")
+    print("multi: a campaign over source.month ran three chunks of two multi keys in time "
+          "order, held its killed member until authorise-repeat, reran only the failed "
+          "beta key, ordered a key list by source then month and refused what a run "
+          "could not select")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres, "backfill")
     try:
@@ -682,6 +829,7 @@ def run(journey, postgres):
         partitioned(case)
         mapped(case)
         refailed(case)
+        multied(case)
     finally:
         case.stop_all()
 

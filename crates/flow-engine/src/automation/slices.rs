@@ -2,6 +2,12 @@
 //! membership is a span of one partition domain, run `chunk` partitions
 //! per member.
 //!
+//! The domain may be a multi domain: its span is the selection a plain
+//! run takes (keys, or a range varying one time dimension; `all` would
+//! enumerate a product and is refused), its members are multi keys in
+//! that order (keys in byte order: first dimension, then the next; a range
+//! in time order), and each member's run selects its keys.
+//!
 //! - **Membership kind `partitions`:** `(domain, pinned revisions, range |
 //!   all | keys)`. Creation pins every domain the flow's plan uses at its
 //!   current revision, and the campaign's cut (its creation second, which
@@ -39,7 +45,7 @@
 use super::admit::{Admitted, Member, Policy, Standing};
 use super::backfill::{Cursor, Definition, Reprocess};
 use crate::partition::status::{self, Span, Status, StatusQuery};
-use crate::partition::{DomainSpec, StoreMembership, document};
+use crate::partition::{StoreMembership, document};
 use crate::project::{Value as Setting, refusal};
 use crate::*;
 use flow_core::slices::{
@@ -215,19 +221,10 @@ pub(crate) fn pin<T: Tx>(
             }
         },
     };
-    match plan.partitions.domains.get(&domain) {
-        None => {
-            return Err(invalid(format!(
-                "the flow uses no partition domain {domain}"
-            )));
-        }
-        Some(DomainSpec::Multi { .. }) => {
-            return Err(invalid(format!(
-                "{domain} is a multi domain; a backfill spans one time, static or dynamic \
-                 domain"
-            )));
-        }
-        Some(_) => {}
+    if !plan.partitions.domains.contains_key(&domain) {
+        return Err(invalid(format!(
+            "the flow uses no partition domain {domain}"
+        )));
     }
     let mut assets = outputs(&plan, &domain);
     if !select.is_empty() {
