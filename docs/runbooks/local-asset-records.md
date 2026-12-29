@@ -117,12 +117,33 @@ record no asset coverage. Other tasks can follow a recording task with
 object inputs. The [`rustflow.read/1` workspace export](local-catalogs.md#browse-several-runs-partitions-and-lineage-in-one-catalog)
 includes the materializations and check results.
 
-On every route, a recording task takes no `retry`, `loss_policy`,
+On every route, a recording task takes no `loss_policy`,
 `deadline_at_ms`, `trigger_rule`, `output_codec`, `outputs` or `once`, and
 no task takes its value as an input or declares assets without recording
-them (`RECORDED_ASSETS_TASK`): put retries
-and the loss policy on the tasks that fetch the data, and follow them with
-the recording task. The artifact-root route (`rflow run --artifact-root`)
+them (`RECORDED_ASSETS_TASK`): put the loss policy on the tasks that fetch
+the data, and follow them with the recording task.
+
+Without an artifact root, a recording task may declare `retry` and raise
+`rflow.local.RetryTask`, for example around a network fetch, with the same
+policy as any other task. Each attempt's records are its own: what a failed
+or retried attempt returned is never recorded as a materialization or check
+result, and only the succeeding attempt's records commit, in the same
+transaction as its completion. A run that exhausts its retries records
+nothing for that task. A `subsettable` recording task and the artifact-root
+route take no `retry` (`RECORDED_ASSETS_TASK`).
+
+```python
+from rflow.local import RetryTask, task
+
+@task(assets=["history:raw"], record_assets=True, retry={"delay_ms": 1000, "max_retries": 2})
+def fetch():
+    try:
+        return download()
+    except ConnectionError as error:
+        raise RetryTask() from error
+```
+
+The artifact-root route (`rflow run --artifact-root`)
 supports a fresh unconfigured `run` and exact `resume` on SQLite or
 dedicated-socket PostgreSQL with a local artifact root, and its plan has no
 object store, `all_done` join, deadline, named outputs, deferral or

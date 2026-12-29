@@ -1176,16 +1176,19 @@ def task(
     ``requested_assets``.
 
     Set ``record_assets=True`` to record the declared keys (one to sixteen) as
-    this task's outputs on ``rflow run`` (no retry, loss policy, deadline,
-    trigger rule, ``output_codec``, ``outputs`` or ``once``). Without an
-    artifact root the execution engine records each key's materialization
-    and every check verdict with the task's accepted success, on SQLite and
-    PostgreSQL; a key's value is any value of the default codec. With an
-    artifact root (``rflow run`` or ``resume``, fresh, no object store) the
-    task returns bytes (one key), a dict of keys to bytes, or an
-    ``AssetResult``; up to 2 KiB in total. All declared keys are required
-    unless ``subsettable=True`` (two or more keys), which accepts a nonempty
-    subset and leaves the rest unfilled. Name checks over declared keys with
+    this task's outputs on ``rflow run`` (no loss policy, deadline, trigger
+    rule, ``output_codec``, ``outputs`` or ``once``). Without an artifact
+    root the execution engine records each key's materialization and every
+    check verdict with the task's accepted success, on SQLite and
+    PostgreSQL; a key's value is any value of the default codec. There the
+    task may declare ``retry``: what a failed or retried attempt returned
+    is never recorded, and only the succeeding attempt's records commit,
+    with its completion. With an artifact root (``rflow run`` or
+    ``resume``, fresh, no object store or retry) the task returns bytes
+    (one key), a dict of keys to bytes, or an ``AssetResult``; up to 2 KiB
+    in total. All declared keys are required unless ``subsettable=True``
+    (two or more keys, no retry), which accepts a nonempty subset and
+    leaves the rest unfilled. Name checks over declared keys with
     ``checks={"name": "ns:key"}`` or ``{"name": {"asset": "ns:key",
     "severity": "warn"}}`` (default severity ``"error"``); the verdicts are
     recorded with the same commit as the materializations they examine, an
@@ -1631,7 +1634,7 @@ def _task_options(
             not 1 <= len(assets) <= _RECORDED_ASSET_LIMIT
             or not seen.isdisjoint(_RECORDED_ASSET_EXCLUSIONS)
             or any(check["asset"] not in assets for check in options.get("checks", {}).values())
-            or ("subsettable" in options and len(assets) < 2)
+            or ("subsettable" in options and (len(assets) < 2 or "retry" in options))
         ):
             raise _declaration_error(node, _RECORDED_ASSET_ERROR)
         return options
@@ -1651,13 +1654,16 @@ _ORDER_WITH_ONCE_GROUP = (
 )
 _RECORDED_ASSET_LIMIT = 16
 _CHECK_LIMIT = 16
+# A recording task may retry: each attempt's records are its own, and only
+# the accepted success commits them, with its completion (the engine's
+# completion contract: a failure publishes nothing).
 _RECORDED_ASSET_EXCLUSIONS = (
-    "retry", "loss_policy", "deadline_at_ms", "trigger_rule", "output_codec", "outputs", "once",
+    "loss_policy", "deadline_at_ms", "trigger_rule", "output_codec", "outputs", "once",
 )
 _RECORDED_ASSET_ERROR = (
-    "record_assets requires one to sixteen declared assets (two or more when subsettable), "
-    "checks naming declared assets, and no retry, loss_policy, deadline_at_ms, trigger_rule, "
-    "output_codec, outputs or once"
+    "record_assets requires one to sixteen declared assets (two or more, and no retry, when "
+    "subsettable), checks naming declared assets, and no loss_policy, deadline_at_ms, "
+    "trigger_rule, output_codec, outputs or once"
 )
 
 

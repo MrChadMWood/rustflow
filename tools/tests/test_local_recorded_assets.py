@@ -40,13 +40,25 @@ class RecordedAssetDeclarations(unittest.TestCase):
         self.assertTrue(tasks["regions"]["subsettable"])
         self.assertNotIn("assets", tasks["load"])
 
+    def test_a_recording_task_may_retry(self):
+        source = (
+            "from rflow.local import task\n\n"
+            '@task(assets=["history:raw"], record_assets=True, retry={"delay_ms": 1000, "max_retries": 2})\n'
+            "def fetch():\n    return b''\n"
+        )
+        _, tasks = local._plan(source)
+        self.assertTrue(tasks["fetch"]["record_assets"])
+        self.assertEqual(tasks["fetch"]["retry"]["max_retries"], 2)
+
     def test_invalid_declarations_are_refused_statically(self):
         cases = {
             '@task(assets=["s:a"], checks={"c": "s:a"})': "checks require record_assets",
             '@task(record_assets=True)': "record_assets requires",
             '@task(assets=["s:a"], record_assets=True, subsettable=True)': "record_assets requires",
             '@task(assets=["s:a"], record_assets=True, checks={"c": "s:z"})': "record_assets requires",
-            '@task(assets=["s:a"], record_assets=True, retry={"delay_ms": 1})': "record_assets requires",
+            '@task(assets=["s:a", "s:b"], record_assets=True, subsettable=True, retry={"delay_ms": 1})':
+                "record_assets requires",
+            '@task(assets=["s:a"], record_assets=True, loss_policy="retry_safe")': "record_assets requires",
             '@task(assets=["s:a"], record_assets=True, checks={"c": {"asset": "s:a", "severity": "info"}})':
                 "checks must map",
             '@task(assets=["s:a"], record_assets=False)': "record_assets must be literal True",

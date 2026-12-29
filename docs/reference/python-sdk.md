@@ -163,16 +163,19 @@ For two keys on SQLite, declare three to four keys and take only
 `requested_assets`.
 
 Set `record_assets=True` to record the declared keys (one to sixteen) as
-this task's outputs on `rflow run` (no retry, loss policy, deadline,
-trigger rule, `output_codec`, `outputs` or `once`). Without an
-artifact root the execution engine records each key's materialization
-and every check verdict with the task's accepted success, on SQLite and
-PostgreSQL; a key's value is any value of the default codec. With an
-artifact root (`rflow run` or `resume`, fresh, no object store) the
-task returns bytes (one key), a dict of keys to bytes, or an
-`AssetResult`; up to 2 KiB in total. All declared keys are required
-unless `subsettable=True` (two or more keys), which accepts a nonempty
-subset and leaves the rest unfilled. Name checks over declared keys with
+this task's outputs on `rflow run` (no loss policy, deadline, trigger
+rule, `output_codec`, `outputs` or `once`). Without an artifact
+root the execution engine records each key's materialization and every
+check verdict with the task's accepted success, on SQLite and
+PostgreSQL; a key's value is any value of the default codec. There the
+task may declare `retry`: what a failed or retried attempt returned
+is never recorded, and only the succeeding attempt's records commit,
+with its completion. With an artifact root (`rflow run` or
+`resume`, fresh, no object store or retry) the task returns bytes
+(one key), a dict of keys to bytes, or an `AssetResult`; up to 2 KiB
+in total. All declared keys are required unless `subsettable=True`
+(two or more keys, no retry), which accepts a nonempty subset and
+leaves the rest unfilled. Name checks over declared keys with
 `checks={"name": "ns:key"}` or `{"name": {"asset": "ns:key", "severity": "warn"}}` (default severity `"error"`); the verdicts are
 recorded with the same commit as the materializations they examine, an
 unreported declared check is recorded as not run, and no verdict fails
