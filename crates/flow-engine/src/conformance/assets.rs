@@ -28,6 +28,14 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "an_assets_current_value_is_kept_and_a_superseded_one_follows_value_rules",
             retention,
         ),
+        (
+            "a_retried_recording_commits_only_the_succeeding_attempts_records",
+            retried,
+        ),
+        (
+            "a_recording_lost_before_its_completion_commits_nothing",
+            lost_before_completion,
+        ),
     ]
 }
 
@@ -243,6 +251,191 @@ fn contradictions<B: Backend>(h: &mut Harness<B>) {
             ("labelled", CheckVerdict::NotRun),
             ("positive", CheckVerdict::NotRun),
         ]
+    );
+}
+
+/// [`plan`] with a retry policy on `loads`: two retries after `DELAY`.
+fn retrying_plan() -> PlanSpec {
+    let mut plan = plan();
+    plan.tasks
+        .iter_mut()
+        .find(|task| task.task == "loads")
+        .unwrap()
+        .retry = Some(RetryPolicy::fixed(2, DELAY as u64));
+    plan
+}
+
+/// A materialization's commit, attempt and digest, and its verdicts.
+type Visible = (String, String, String, Vec<(String, CheckVerdict)>);
+
+/// What every reader sees of `asset`: its newest materialization's commit,
+/// attempt and digest, and the verdicts recorded over it.
+fn visible<S: Store>(e: &mut Engine<S>, asset: &str) -> Option<Visible> {
+    let (row, checks) = e.latest_materialization(asset).unwrap()?;
+    let mut checks: Vec<_> = checks.into_iter().map(|c| (c.check, c.verdict)).collect();
+    checks.sort();
+    Some((row.commit, row.attempt, row.digest, checks))
+}
+
+/// A recording task that retries (`RetryTask` on the worker is the
+/// failure class `retryable`): the first attempt computes its records and
+/// fails, and its records are never visible, whether the failure carries
+/// them (refused: a failure publishes nothing) or not; the retry records
+/// different data and succeeds, and only its records are visible, in the
+/// transaction of its completion.
+fn retried<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let run = e.submit(&retrying_plan(), &request("retried")).unwrap();
+    let loads = id(&run, "loads");
+    let first = claim_loads(&mut e, &worker, &run);
+
+    // The first attempt's records cannot ride on its failure.
+    let mut carrying = fail(&first, "retried-1", "retryable");
+    let computed = loads_envelope(
+        &first,
+        "retried-1",
+        vec![reported("positive", CheckVerdict::Pass)],
+    );
+    carrying.outputs = computed.outputs.clone();
+    carrying.checks = computed.checks.clone();
+    rejected(e.complete(&carrying), Rejection::Conflict);
+    assert_eq!(state(&mut e, &loads), InvocationState::Running);
+    assert_eq!(visible(&mut e, ORDERS), None);
+
+    // RetryTask: the attempt fails retryably and publishes nothing.
+    e.complete(&fail(&first, "retried-1", "retryable")).unwrap();
+    let waiting = row(&mut e, &loads);
+    assert_eq!(
+        (waiting.state, waiting.retries_used),
+        (InvocationState::RetryWait, 1)
+    );
+    assert_eq!(
+        e.asset_records("retried-1").unwrap(),
+        (Vec::new(), Vec::new())
+    );
+    assert_eq!(visible(&mut e, ORDERS), None);
+    assert_eq!(visible(&mut e, TOTALS), None);
+    // A late success of the failed attempt is stale: its records never land.
+    // The same commit is the accepted failure's; another is stale.
+    rejected(e.complete(&computed), Rejection::Conflict);
+    let late = loads_envelope(&first, "retried-late", Vec::new());
+    rejected(e.complete(&late), Rejection::Stale);
+    assert_eq!(e.lookup("retried-late").unwrap(), None);
+    assert_eq!(visible(&mut e, ORDERS), None);
+
+    h.controls.advance(DELAY + SLACK);
+    let second = claim_loads(&mut e, &worker, &run);
+    assert_ne!(second.fence.attempt, first.fence.attempt);
+    assert!(second.fence.epoch > first.fence.epoch);
+    let mut envelope = succeed(&second, "retried-2");
+    envelope.outputs = vec![
+        Output::inline("asset.0", &codec(), *b"[4,5]"),
+        Output::inline("asset.1", &codec(), *b"9"),
+    ];
+    envelope.checks = vec![reported("balanced", CheckVerdict::Fail)];
+    e.complete(&envelope).unwrap();
+    assert_eq!(state(&mut e, &loads), InvocationState::Succeeded);
+
+    let (materializations, checks) = e.asset_records("retried-2").unwrap();
+    let found: Vec<_> = materializations
+        .iter()
+        .map(|m| {
+            (
+                m.asset.as_str(),
+                m.digest.clone(),
+                m.attempt.as_str(),
+                m.epoch,
+            )
+        })
+        .collect();
+    let attempt = second.fence.attempt.as_str();
+    let epoch = second.fence.epoch;
+    assert_eq!(
+        found,
+        [
+            (ORDERS, blob_digest(b"[4,5]"), attempt, epoch),
+            (TOTALS, blob_digest(b"9"), attempt, epoch),
+        ]
+    );
+    assert_eq!(checks.len(), 3);
+    assert!(checks.iter().all(|c| c.commit == "retried-2"));
+    assert_eq!(
+        visible(&mut e, ORDERS),
+        Some((
+            "retried-2".into(),
+            attempt.into(),
+            blob_digest(b"[4,5]"),
+            vec![
+                ("labelled".into(), CheckVerdict::NotRun),
+                ("positive".into(), CheckVerdict::NotRun),
+            ]
+        ))
+    );
+    assert_eq!(
+        visible(&mut e, TOTALS),
+        Some((
+            "retried-2".into(),
+            attempt.into(),
+            blob_digest(b"9"),
+            vec![("balanced".into(), CheckVerdict::Fail)]
+        ))
+    );
+    let coverage = e.slice_coverage(&loads).unwrap().unwrap();
+    assert!(coverage.actual.iter().all(|m| m.commit == "retried-2"));
+    assert_eq!(coverage.actual.len(), 2);
+}
+
+/// A crash between computing the records and completing: a completion
+/// whose transaction is lost records nothing and its exact replay commits
+/// the records once; an attempt lost after a retry (its worker gone, the
+/// lease ended) is held under the default loss policy with nothing
+/// recorded, and spends no retry.
+fn lost_before_completion<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let run = e.submit(&retrying_plan(), &request("lost")).unwrap();
+    let admission = claim_loads(&mut e, &worker, &run);
+    let envelope = loads_envelope(&admission, "lost-loads", Vec::new());
+    h.controls.fail_next_commit(CommitFault::CommitLost);
+    assert!(matches!(e.complete(&envelope), Err(Error::CommitUnknown)));
+    assert_eq!(e.lookup("lost-loads").unwrap(), None);
+    assert_eq!(
+        e.asset_records("lost-loads").unwrap(),
+        (Vec::new(), Vec::new())
+    );
+    assert_eq!(visible(&mut e, ORDERS), None);
+    let receipt = e.complete(&envelope).unwrap();
+    assert_eq!(e.complete(&envelope).unwrap(), receipt);
+    let (materializations, _) = e.asset_records("lost-loads").unwrap();
+    assert_eq!(materializations.len(), 2);
+    assert_eq!(
+        visible(&mut e, ORDERS).map(|(commit, attempt, ..)| (commit, attempt)),
+        Some(("lost-loads".into(), admission.fence.attempt.clone()))
+    );
+
+    // A second run: the first attempt fails retryably, the retry's worker
+    // is lost before it completes.
+    let run = e.submit(&retrying_plan(), &request("lost-retry")).unwrap();
+    let loads = id(&run, "loads");
+    let first = claim_loads(&mut e, &worker, &run);
+    e.complete(&fail(&first, "lost-retry-1", "retryable"))
+        .unwrap();
+    h.controls.advance(DELAY + SLACK);
+    let second = claim_loads(&mut e, &worker, &run);
+    let computed = loads_envelope(&second, "lost-retry-2", Vec::new());
+    h.controls.advance(i64::from(LEASE) + 1);
+    assert_eq!(e.recover_expired(&loads).unwrap(), Recovery::Held);
+    let held = row(&mut e, &loads);
+    assert_eq!((held.state, held.retries_used), (InvocationState::Held, 1));
+    rejected(e.complete(&computed), Rejection::Stale);
+    for commit in ["lost-retry-1", "lost-retry-2"] {
+        assert_eq!(e.asset_records(commit).unwrap(), (Vec::new(), Vec::new()));
+    }
+    // What readers see is still the first run's records.
+    assert_eq!(
+        visible(&mut e, ORDERS).map(|(commit, ..)| commit),
+        Some("lost-loads".into())
     );
 }
 

@@ -256,6 +256,63 @@ fn lowering_maps_edges_rules_retry_and_deadline_and_the_engine_admits_it() {
     );
 }
 
+/// A recording task's retry is admitted and lowered on the engine, where a
+/// failure publishes no record; the old routes (artifact root, subset)
+/// still refuse it.
+#[test]
+fn a_recording_task_retries_on_the_engine_and_is_refused_on_old_routes() {
+    let task = r#"{"name":"a","inputs":{},"assets":["history:raw"],"record_assets":true,"retry":{"delay_ms":1000,"max_retries":2}}"#;
+    let raw = frame(&[task]);
+    assert_eq!(
+        names(&legacy_facets(&parse(&raw), false)),
+        Vec::<&str>::new()
+    );
+    let plan = routed(&raw, true).unwrap();
+    let lowered = lower(&plan, Some("history")).unwrap();
+    let [a] = &lowered.plan.tasks[..] else {
+        panic!("one task")
+    };
+    let retry = a.retry.as_ref().unwrap();
+    assert_eq!((retry.max_retries, retry.delay_ms), (2, 1000));
+    assert_eq!(retry.retry_on, RetryOn::Only(vec![RETRY_CLASS.into()]));
+    assert_eq!(
+        lowered.plan.assets["a"].outputs,
+        BTreeMap::from([("history:raw".to_owned(), "asset_00".to_owned())])
+    );
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    engine.submit(&lowered.plan, &lowered.request).unwrap();
+
+    // The artifact-root route and a subsettable recording keep the refusal.
+    let artifacts = raw.replacen(r#""tasks""#, r#""artifacts":true,"tasks""#, 1);
+    assert_eq!(names(&legacy_facets(&parse(&artifacts), false)), ["assets"]);
+    let subset = frame(&[&task.replace(
+        r#"["history:raw"]"#,
+        r#"["history:raw","history:clean"],"subsettable":true"#,
+    )]);
+    assert_eq!(
+        names(&legacy_facets(&parse(&subset), false)),
+        ["asset_yield"]
+    );
+    for old in [artifacts, subset] {
+        let Err(refused) = routed(&old, false) else {
+            panic!("{old}: admitted")
+        };
+        assert!(
+            refused.contains(&"RECORDED_ASSETS_TASK"),
+            "{old}: {refused:?}"
+        );
+    }
+    // Without retry the old routes' recording rows admit the same tasks.
+    let plain = raw.replace(r#","retry":{"delay_ms":1000,"max_retries":2}"#, "");
+    let artifacts = plain.replacen(r#""tasks""#, r#""artifacts":true,"tasks""#, 1);
+    assert!(
+        !routed(&artifacts, false)
+            .err()
+            .unwrap_or_default()
+            .contains(&"RECORDED_ASSETS_TASK")
+    );
+}
+
 /// A task's canonical gate (`rflow._order.gate`) lowers to the engine
 /// plan's `requires`, and its resolved order to the plan's `order`, which
 /// guard 9 reads.

@@ -33,7 +33,17 @@ The journey checks that:
    newest first, with the same keyed versions and bytes, its check results
    with their declared names and severities, and its status: after the
    first run ``sales:totals`` is ``check_failed`` by ``balanced``, after
-   the second both assets are ``healthy`` (R32-G04-4).
+   the second both assets are ``healthy`` (R32-G04-4);
+4. a recording task may retry. In a second store, ``fetch``
+   (``record_assets=True``, ``retry``) records the partitioned
+   ``history:raw`` for regions ``eu`` and ``us`` with a check. Its first
+   attempt computes its records and raises ``RetryTask``; the second
+   records other data and succeeds. Only the second attempt's records are
+   stored: every ``materialization`` and ``check_result`` row of the task
+   names the succeeded attempt and its digests, and the failed attempt has
+   none. A run whose every attempt raises ``RetryTask`` exhausts its
+   retries and fails with no record of any attempt; the asset's records
+   are still the first run's.
 """
 
 import argparse
@@ -85,6 +95,31 @@ def load(rows):
 @task(bind={{"dim": "sales:dim"}}, after=["load"])
 def audit(dim: AssetView):
     return len(dim.roles)
+"""
+
+
+RETRIED = """\
+import json
+from pathlib import Path
+
+from rflow.local import AssetResult, RetryTask, asset, static, task
+
+history = asset("history:raw", partitions=static(["eu", "us"], name="region"))
+STATE = Path({state!r})
+
+
+@task(assets=["history:raw"], record_assets=True, retry={{"delay_ms": 1, "max_retries": 2}},
+      checks={{"fetched": "history:raw"}})
+def fetch():
+    mode = json.loads((STATE / "mode").read_text())
+    attempts = STATE / "attempts"
+    attempt = int(attempts.read_text()) + 1 if attempts.exists() else 1
+    attempts.write_text(str(attempt))
+    # Every attempt computes its records; RetryTask discards them.
+    records = {{key: f"{{key}}-attempt-{{attempt}}".encode() for key in ("eu", "us")}}
+    if attempt <= mode["fail"]:
+        raise RetryTask()
+    return AssetResult({{"history:raw": records}}, checks={{"fetched": True}})
 """
 
 
@@ -262,6 +297,95 @@ def steps(case, schemas):
                        "materializations") == [], "the bound-only asset has a materialization")
 
 
+def retried(journey, postgres):
+    """Step 4: a recording task that retries records only its succeeding attempt."""
+    root = journey.root / "retried"
+    root.mkdir()
+    state = root / "state"
+    state.mkdir()
+    source = root / "history.py"
+    source.write_text(RETRIED.format(state=str(state)))
+    if postgres:
+        database = f"{DATABASE}_retried"
+        journey.sql("postgres", f"CREATE DATABASE {database}")
+        env, store = journey.flow_env(database), ["--postgres"]
+    else:
+        db = root / "store.sqlite"
+        env, store = dict(journey.env), ["--db", str(db)]
+
+    def rows(statement):
+        if postgres:
+            out = journey.sql(database, statement.replace("@", f"{SCHEMA}."))
+            return [tuple(line.split("|")) for line in out.strip().splitlines() if line]
+        with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+            return [tuple("" if v is None else str(v) for v in row)
+                    for row in conn.execute(statement.replace("@", ""))]
+
+    def run(run_id, fail, code):
+        (state / "mode").write_text(json.dumps({"fail": fail}))
+        (state / "attempts").unlink(missing_ok=True)
+        report = json.loads(journey.command(
+            f"rflow run {run_id}",
+            [journey.flow, "run", source, *store, "--run-id", run_id,
+             "--partitions", "region=all"],
+            cwd=root, env=env, code=code))
+        require(report["route"] == "engine", f"{run_id}: {report}")
+        require((state / "attempts").read_text() == str(fail + 1 if code == 0 else 3),
+                f"{run_id}: attempts {(state / 'attempts').read_text()}")
+        return report
+
+    def attempts(run_id):
+        return rows("SELECT epoch, id, status, failure_class, commit_id FROM @attempt"
+                    f" WHERE run = '{run_id}' AND task = 'fetch' ORDER BY epoch")
+
+    def records(run_id):
+        return (
+            rows("SELECT partition_key, attempt, digest, commit_id FROM @materialization"
+                 f" WHERE run = '{run_id}' ORDER BY partition_key"),
+            rows("SELECT partition_key, check_name, verdict, commit_id FROM @check_result"
+                 f" WHERE run = '{run_id}' ORDER BY partition_key"),
+        )
+
+    report = run("retried-1", 1, 0)
+    require(report["state"] == "succeeded", f"retried-1: {report}")
+    tried = attempts("retried-1")
+    require([(a[0], a[2], a[3]) for a in tried] == [("1", "failed", "retryable"),
+                                                     ("2", "succeeded", "")],
+            f"retried-1 attempts: {tried}")
+    first, second = tried
+    materialized, checks = records("retried-1")
+    hexed = "encode(bytes, 'hex')" if postgres else "lower(hex(bytes))"
+    outputs = {slot: (digest, data) for slot, digest, data in rows(
+        f"SELECT slot, digest, {hexed} FROM @output WHERE commit_id = '{second[4]}'")}
+    require([m[0] for m in materialized] == ["eu", "us"]
+            and all(m[1] == second[1] and m[3] == second[4] for m in materialized),
+            f"retried-1: records of another attempt: {materialized} {tried}")
+    for key, _, digest, _ in materialized:
+        [(stored, data)] = [o for slot, o in outputs.items() if slot.endswith(f"@{key}")]
+        require(stored == digest, f"retried-1 {key}: {digest} {outputs}")
+        # The retry's data, never the data the failed attempt computed.
+        require(f"{key}-attempt-2".encode().hex() in data
+                and f"{key}-attempt-1".encode().hex() not in data,
+                f"retried-1 {key}: stored {data}")
+    require(checks == [("eu", "fetched", "pass", second[4]), ("us", "fetched", "pass", second[4])],
+            f"retried-1 checks: {checks}")
+    require(rows(f"SELECT COUNT(*) FROM @materialization WHERE attempt = '{first[1]}'") == [("0",)],
+            "the failed attempt has a materialization")
+
+    report = run("retried-2", 3, 1)
+    require(report["state"] == "failed"
+            and report["tasks"]["fetch"]["state"] == "failed"
+            and report["tasks"]["fetch"].get("failure_class") == "retryable",
+            f"retried-2: {report}")
+    tried = attempts("retried-2")
+    require([(a[0], a[2], a[3]) for a in tried] == [(str(n), "failed", "retryable")
+                                                     for n in (1, 2, 3)],
+            f"retried-2 attempts: {tried}")
+    require(records("retried-2") == ([], []), f"retried-2 records: {records('retried-2')}")
+    every = rows("SELECT partition_key, commit_id FROM @materialization ORDER BY partition_key")
+    require(every == [("eu", second[4]), ("us", second[4])], f"every record: {every}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -290,6 +414,7 @@ def main():
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
                 steps(Case(journey, args.postgres), schemas)
+                retried(journey, args.postgres)
     except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
         print(f"FAIL installed engine assets ({backend}): {error!r}", file=sys.stderr)
         return 1

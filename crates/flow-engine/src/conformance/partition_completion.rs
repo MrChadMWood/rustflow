@@ -41,6 +41,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "a_reported_port_lands_named_slices_and_adds_new_dynamic_keys",
             reported_slices,
         ),
+        (
+            "a_retried_partitioned_recording_commits_only_the_succeeding_attempts_slices",
+            retried_slices,
+        ),
     ]
 }
 
@@ -252,6 +256,113 @@ fn slice_records<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(
         current,
         [(Some("eu"), Coverage::Value), (Some("us"), Coverage::Empty)]
+    );
+}
+
+/// A partitioned recording task with a retry policy (`RetryTask` is the
+/// worker's `retryable` class). In one run a first attempt fails and the
+/// retry records `eu` and `us`: every slice record and verdict is the
+/// retry's. In another every attempt fails until the retries are
+/// exhausted: the invocation fails with each requested slice unfilled and
+/// no slice record or verdict from any attempt.
+fn retried_slices<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let retrying = || {
+        let mut plan = plan(false);
+        plan.tasks[0].retry = Some(RetryPolicy::fixed(1, DELAY as u64));
+        plan
+    };
+    let mut store = h.connect();
+    let mut slices = move || {
+        read(&mut store, |tx| {
+            tx.load_slice_records(ORDERS, &["eu".into(), "fr".into(), "us".into()])
+        })
+        .into_iter()
+        .map(|m| (m.partition, m.coverage, m.commit, m.attempt))
+        .collect::<Vec<_>>()
+    };
+
+    // Exhausted: both attempts fail, nothing is recorded.
+    let run = e.submit(&retrying(), &eu_and_us("exhausted")).unwrap();
+    let loads = id(&run, "loads");
+    for (attempt, commit) in ["exhausted-1", "exhausted-2"].into_iter().enumerate() {
+        if attempt > 0 {
+            h.controls.advance(DELAY + SLACK);
+        }
+        let admission = admit(&mut e, &worker, &loads);
+        e.complete(&fail(&admission, commit, "retryable")).unwrap();
+        assert_eq!(e.asset_records(commit).unwrap(), (Vec::new(), Vec::new()));
+    }
+    let failed = row(&mut e, &loads);
+    assert_eq!(
+        (failed.state, failed.retries_used),
+        (InvocationState::Failed, 1)
+    );
+    h.controls.advance(DELAY + SLACK);
+    assert!(claim(&mut e, &worker, &loads).is_none(), "no retry is left");
+    let coverage = e.slice_coverage(&loads).unwrap().unwrap();
+    assert!(coverage.actual.is_empty());
+    assert_eq!(coverage.unfilled(ORDERS), ["eu", "us"]);
+    assert!(slices().is_empty());
+    assert_eq!(e.latest_materialization(ORDERS).unwrap(), None);
+    assert_eq!(e.latest_materialization(TOTALS).unwrap(), None);
+
+    // Retried: the first attempt fails, the retry records both slices.
+    let run = e.submit(&retrying(), &eu_and_us("retried")).unwrap();
+    let loads = id(&run, "loads");
+    let first = admit(&mut e, &worker, &loads);
+    e.complete(&fail(&first, "retried-1", "retryable")).unwrap();
+    assert!(slices().is_empty());
+    h.controls.advance(DELAY + SLACK);
+    let second = admit(&mut e, &worker, &loads);
+    assert_ne!(second.fence.attempt, first.fence.attempt);
+    let mut envelope = succeed(&second, "retried-2");
+    envelope.outputs = vec![
+        value("asset.0@eu", b"[7]"),
+        value("asset.0@us", b"[8]"),
+        value("asset.1", b"15"),
+    ];
+    envelope.checks = vec![verdict_of("positive", Some("us"), CheckVerdict::Fail)];
+    e.complete(&envelope).unwrap();
+    let attempt = second.fence.attempt.clone();
+    assert_eq!(
+        slices(),
+        [
+            (
+                Some("eu".to_owned()),
+                Coverage::Value,
+                "retried-2".to_owned(),
+                attempt.clone()
+            ),
+            (
+                Some("us".to_owned()),
+                Coverage::Value,
+                "retried-2".to_owned(),
+                attempt.clone()
+            ),
+        ]
+    );
+    let (_, checks) = e.asset_records("retried-2").unwrap();
+    let verdicts: Vec<_> = checks
+        .iter()
+        .map(|c| (c.check.as_str(), c.partition.as_deref(), c.verdict))
+        .collect();
+    assert_eq!(
+        verdicts,
+        [
+            ("balanced", None, CheckVerdict::NotRun),
+            ("positive", Some("eu"), CheckVerdict::NotRun),
+            ("positive", Some("us"), CheckVerdict::Fail),
+        ]
+    );
+    let coverage = e.slice_coverage(&loads).unwrap().unwrap();
+    assert!(coverage.unfilled(ORDERS).is_empty());
+    assert!(
+        coverage
+            .actual
+            .iter()
+            .all(|m| m.commit == "retried-2" && m.attempt == attempt)
     );
 }
 
