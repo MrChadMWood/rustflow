@@ -379,19 +379,31 @@ rflow backfills create stores --partitions all --target prod
 rflow backfills create orders --partition 2024-03-02 --partition 2024-03-09 --target prod
 rflow backfills create orders --partitions 2024-03-01..2024-03-31 --reprocess stale \
     --asset sales:report --target prod
+rflow backfills create captions --partitions 'source.month=alpha|2024-01..alpha|2024-06' \
+    --chunk 2 --name hist-alpha --target prod
 rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
 ```
 
 - `--partitions [DOMAIN=]FIRST..LAST`, `--partitions [DOMAIN=]all` or a
   repeated `--partition [DOMAIN=]KEY` choose the partitions. `DOMAIN=` may
-  be left out when the flow's outputs use one domain; a multi-dimensional
-  domain is not offered.
-- The campaign pins the domain's revision when it is created. A dynamic
-  domain's members added, retired or reintroduced afterwards do not change
-  it; a new campaign sees them.
+  be left out when the flow's outputs use one domain.
+- A multi domain takes the selection `rflow run` takes: multi keys, or a
+  range whose ends differ in one time dimension
+  (`source.month=alpha|2024-01..alpha|2024-06`). A range varying two
+  dimensions or a dimension with no order is `PARTITION_RANGE_UNORDERED`;
+  `all` would enumerate every combination and is
+  `PARTITION_SELECTION_UNBOUNDED`. The members are the selected multi keys
+  in order: a range in time order, a `--partition` list first dimension,
+  then the next (time keys in time order). Reprocess rules, holds, `show`
+  and `rflow partitions status` work per multi key; a key whose dimension
+  key is not a member at the pinned revision is not run (`nonexistent`).
+- The campaign pins the domain's revision when it is created (for a multi
+  domain, each dimension's). A dynamic domain's members added, retired or
+  reintroduced afterwards do not change it; a new campaign sees them.
 - `--chunk N` (default 1) puts up to N partitions in one run. Consecutive
-  windows of a time domain run as one range; the run is `NAME:KEY`, `KEY`
-  the chunk's first partition.
+  windows of a time domain run as one range, multi keys as a key list; the
+  run is `NAME:KEY`, `KEY` the chunk's first partition, or `p-` and a
+  digest of it when that key holds a `|` or is longer than 64 bytes.
 - `--reprocess missing` (the default) runs the partitions without a record,
   `stale` the stale ones, `all` every one; an empty or current partition is
   not run again, and a partition in progress is passed over.

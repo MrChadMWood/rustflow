@@ -15,6 +15,10 @@
 //!   coverage is reported by slice. `reprocess failed` reads earlier
 //!   campaigns' members and passes a failed partition written since by
 //!   another run.
+//! - A campaign over a multi domain takes what a plain run selects: its
+//!   members are multi keys, chunked first dimension, then time; it
+//!   resumes after a kill, reprocesses a failed key, never passes a held
+//!   member, and refuses a range or span a run could not select.
 //! - AU-12: the `backfill:` policy of a partitioned flow fills the
 //!   partitions its outputs are missing inside the lookback, stops at a
 //!   partition in progress, never fills one whose scheduled run failed,
@@ -30,7 +34,7 @@ use crate::automation::backfill::{
 use crate::automation::fill;
 use crate::eligibility::PolicySpec;
 use crate::partition::status::{Span, Status, StatusQuery};
-use crate::partition::{AssetPartitionSpec, DomainSpec, ExtentSpec, InputPort, Missing};
+use crate::partition::{AssetPartitionSpec, Dimension, DomainSpec, ExtentSpec, InputPort, Missing};
 use crate::project::{
     CalendarSource, Desired, DesiredAutomation, DesiredDomain, DesiredFlow, OnMissing, canonical,
 };
@@ -65,6 +69,18 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             refusals,
         ),
         (
+            "a_multi_domain_backfill_chunks_its_keys_in_dimension_then_time_order_across_a_kill",
+            multi_campaign,
+        ),
+        (
+            "a_multi_domain_backfill_reprocesses_failed_keys_and_never_passes_a_held_member",
+            multi_failed_and_held,
+        ),
+        (
+            "a_multi_domain_backfill_refuses_a_range_or_span_a_run_could_not_select",
+            multi_refusals,
+        ),
+        (
             "a_policy_of_a_partitioned_flow_fills_missing_partitions_once_and_never_a_failed_one",
             necessity,
         ),
@@ -76,6 +92,11 @@ const ORDERS: &str = "sales:orders";
 const REPORT: &str = "sales:report";
 const TOTALS: &str = "sales:totals";
 const CUSTOMERS: &str = "customers";
+const CAPTIONS: &str = "captions:raw";
+const SOURCES: &str = "sources";
+const MONTHS: &str = "months";
+/// `multi(source=sources, month=months)`.
+const GRID: &str = "source.month";
 const DAILY: &str = "daily";
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
@@ -144,18 +165,30 @@ fn plan(
 }
 
 fn domain(name: &str) -> DesiredDomain {
-    if name == CUSTOMERS {
-        return DesiredDomain {
-            name: name.into(),
-            values: vec![value("kind", json!("dynamic"))],
-            calendar: None,
-        };
+    let fixed = |values: Vec<_>| DesiredDomain {
+        name: name.into(),
+        values,
+        calendar: None,
+    };
+    match name {
+        CUSTOMERS | SOURCES => return fixed(vec![value("kind", json!("dynamic"))]),
+        GRID => {
+            return fixed(vec![
+                value("kind", json!("multi")),
+                value(
+                    "dimensions",
+                    json!([["source", SOURCES], ["month", MONTHS]]),
+                ),
+            ]);
+        }
+        _ => {}
     }
+    let grain = if name == MONTHS { "month" } else { "day" };
     DesiredDomain {
         name: name.into(),
         values: vec![
             value("kind", json!("time")),
-            value("grain", json!("day")),
+            value("grain", json!(grain)),
             value("timezone", json!("UTC")),
         ],
         calendar: Some(CalendarSource {
@@ -945,6 +978,330 @@ fn refusals<B: Backend>(h: &mut Harness<B>) {
         BACKFILL_INVALID,
         "--asset names an output of the domain"
     );
+}
+
+/// One task `captions` writing `captions:raw` over `source.month`, the
+/// multi domain of dynamic `sources` by monthly `months`.
+fn grid_plan() -> PlanSpec {
+    let mut plan = plan(&[("captions", CAPTIONS, GRID)], &[]);
+    let facet = &mut plan.partitions;
+    facet.domains.insert(SOURCES.into(), DomainSpec::Dynamic {});
+    facet.domains.insert(
+        MONTHS.into(),
+        DomainSpec::Time(flow_core::slices::TimeSpec::new(
+            flow_core::slices::Grain::Month,
+            "UTC",
+        )),
+    );
+    facet.domains.insert(
+        GRID.into(),
+        DomainSpec::Multi {
+            dimensions: vec![
+                Dimension {
+                    name: "source".into(),
+                    domain: SOURCES.into(),
+                },
+                Dimension {
+                    name: "month".into(),
+                    domain: MONTHS.into(),
+                },
+            ],
+        },
+    );
+    plan
+}
+
+/// Apply the grid flow with sources `alpha` and `beta`; a registered
+/// worker.
+fn grid<B: Backend>(h: &mut Harness<B>) -> (E<B>, String) {
+    let mut e = h.engine();
+    clock(h, &mut e);
+    apply(&mut e, &desired(grid_plan(), vec![]));
+    let worker = e.register_worker("worker", "host").unwrap();
+    e.change_membership(
+        SOURCES,
+        &["alpha".to_owned(), "beta".to_owned()],
+        &[],
+        "operator",
+        None,
+    )
+    .unwrap();
+    (e, worker)
+}
+
+/// The multi key of `source` in month `month` of 2026.
+fn cell(source: &str, month: u32) -> String {
+    format!("{source}|2026-{month:02}")
+}
+
+/// The requests of `name` in member order.
+fn members_of<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<AutomationRequestRow> {
+    let mut rows = requests(e, name);
+    rows.sort_by_key(|row| row.member);
+    rows
+}
+
+/// The keys each request of `name` selects in `GRID`, in member order.
+fn member_selections<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<Json> {
+    members_of(e, name)
+        .iter()
+        .map(|row| context(row)["partitions"][GRID].clone())
+        .collect()
+}
+
+/// A trial's design in one flow: a campaign over the multi range
+/// `alpha|2026-01..alpha|2026-06` with `chunk: 2` and one member at a time
+/// pins the multi domain and both dimensions, admits three members each
+/// selecting two multi keys in time order, and goes on from its cursor
+/// after every process kill without running a key twice. A keys campaign
+/// orders its members first dimension, then time; `missing` passes the
+/// current key and a source no revision has (`nonexistent`). Coverage and
+/// status are per multi key.
+fn multi_campaign<B: Backend>(h: &mut Harness<B>) {
+    let (mut e, worker) = grid(h);
+    let alpha: Vec<String> = (1..=6).map(|m| cell("alpha", m)).collect();
+    let mut spec = campaign(
+        "hist-alpha",
+        Membership::Partitions {
+            domain: None,
+            selection: Selection::range(&alpha[0], &alpha[5]),
+            chunk: Some(2),
+            assets: Vec::new(),
+        },
+    );
+    spec.max_active = Some(1);
+    e.create_backfill(&spec).unwrap();
+    let stored = definition(&row_of(&mut e, "hist-alpha").document).unwrap();
+    let crate::automation::backfill::Pinned::Partitions(pinned) = &stored.pinned else {
+        panic!("a partition campaign: {stored:?}");
+    };
+    assert_eq!(pinned.domain, GRID, "inferred: the one bound domain");
+    assert_eq!(
+        pinned.revisions.keys().collect::<Vec<_>>(),
+        [MONTHS, GRID, SOURCES],
+        "the multi domain and its dimensions are pinned"
+    );
+    for (n, chunk) in alpha.chunks(2).enumerate() {
+        pass(h, &mut e);
+        let rows = members_of(&mut e, "hist-alpha");
+        assert_eq!(rows.len(), n + 1, "one member at a time");
+        let row = rows.last().unwrap();
+        assert_eq!(context(row)["partitions"], json!({GRID: {"keys": chunk}}));
+        assert!(row.key.starts_with("p-"), "a multi key is named by digest");
+        // The process is killed while the member runs; another finishes
+        // it and the campaign goes on from its cursor.
+        drop(e);
+        e = h.engine();
+        assert_eq!(finish_members(&mut e, &worker, "hist-alpha", GRID), 1);
+    }
+    pass(h, &mut e);
+    assert_eq!(
+        row_of(&mut e, "hist-alpha").state,
+        AutomationState::Completed
+    );
+    assert_eq!(members_of(&mut e, "hist-alpha").len(), 3, "none twice");
+    let view = e.show_backfill("hist-alpha", None, 20).unwrap().unwrap();
+    let slices = view.slices.unwrap();
+    assert_eq!(slices.domain, GRID);
+    assert_eq!(
+        (slices.chunk, slices.requested, slices.succeeded),
+        (2, 6, 6)
+    );
+    assert_eq!(slices.materialized, 6);
+    assert_eq!(view.coverage.requests, 3);
+    assert_eq!(view.cursor.unwrap().consumed, 6);
+    assert_eq!(status(&mut e, CAPTIONS, &alpha), vec![Status::Current; 6]);
+    assert_eq!(
+        status(&mut e, CAPTIONS, &[cell("beta", 1)]),
+        [Status::Missing]
+    );
+
+    // Keys: first dimension, then time.
+    let picked = Selection::keys([
+        cell("beta", 2),
+        cell("gamma", 1),
+        alpha[2].clone(),
+        cell("beta", 1),
+        cell("alpha", 7),
+    ]);
+    e.create_backfill(&campaign("picked", partitions(Some(GRID), picked)))
+        .unwrap();
+    pass(h, &mut e);
+    assert_eq!(
+        member_selections(&mut e, "picked"),
+        [
+            json!({"keys": [cell("alpha", 7)]}),
+            json!({"keys": [cell("beta", 1)]}),
+            json!({"keys": [cell("beta", 2)]}),
+        ]
+    );
+    assert_eq!(
+        cursor(&mut e, "picked").kept,
+        BTreeMap::from([("current".to_owned(), 1), ("nonexistent".to_owned(), 1)])
+    );
+    finish_members(&mut e, &worker, "picked", GRID);
+    pass(h, &mut e);
+    assert_eq!(row_of(&mut e, "picked").state, AutomationState::Completed);
+    assert_eq!(
+        status(&mut e, CAPTIONS, &[cell("beta", 1), cell("beta", 2)]),
+        [Status::Current, Status::Current]
+    );
+}
+
+/// `--reprocess failed` over multi keys reruns exactly the key whose
+/// member failed. A member whose worker is lost is held: the campaign
+/// admits nothing behind it, pause and resume leave it, another campaign
+/// passes its key as in progress under `missing`, and only a resolution lets it and the
+/// rest run.
+fn multi_failed_and_held<B: Backend>(h: &mut Harness<B>) {
+    let (mut e, worker) = grid(h);
+    let alpha: Vec<String> = (1..=3).map(|m| cell("alpha", m)).collect();
+    let span = Selection::range(&alpha[0], &alpha[2]);
+    let first = BackfillSpec {
+        reprocess: Some(Reprocess::All),
+        ..campaign("first", partitions(None, span.clone()))
+    };
+    e.create_backfill(&first).unwrap();
+    pass(h, &mut e);
+    for row in members_of(&mut e, "first") {
+        let run = row.run.unwrap();
+        let keys = selected(&mut e, &run, GRID);
+        let ok = keys != [alpha[1].clone()];
+        finish(&mut e, &worker, &run, &|_| keys.clone(), ok);
+    }
+    pass(h, &mut e);
+    assert_eq!(row_of(&mut e, "first").state, AutomationState::Completed);
+    let slices = e.show_backfill("first", None, 20).unwrap().unwrap().slices;
+    let slices = slices.unwrap();
+    assert_eq!((slices.succeeded, slices.failed), (2, 1));
+
+    let again = BackfillSpec {
+        reprocess: Some(Reprocess::Failed),
+        ..campaign("again", partitions(None, span))
+    };
+    e.create_backfill(&again).unwrap();
+    pass(h, &mut e);
+    assert_eq!(
+        member_selections(&mut e, "again"),
+        [json!({"keys": [alpha[1]]})]
+    );
+    assert_eq!(
+        cursor(&mut e, "again").kept,
+        BTreeMap::from([(crate::automation::slices::SUCCEEDED.to_owned(), 2)])
+    );
+    finish_members(&mut e, &worker, "again", GRID);
+    pass(h, &mut e);
+    assert_eq!(status(&mut e, CAPTIONS, &alpha), vec![Status::Current; 3]);
+
+    // A held member over beta.
+    let beta: Vec<String> = (1..=3).map(|m| cell("beta", m)).collect();
+    let mut held = campaign(
+        "held",
+        partitions(None, Selection::range(&beta[0], &beta[2])),
+    );
+    held.max_active = Some(1);
+    e.create_backfill(&held).unwrap();
+    pass(h, &mut e);
+    let run = members_of(&mut e, "held")[0].run.clone().unwrap();
+    let page = e.run_page(&run, None, 16).unwrap();
+    let lost = page.tasks[0].0.id.clone();
+    let admission = super::protected::lose(h, &mut e, &worker, &lost);
+    let worker = e.register_worker("replacement", "host").unwrap();
+    pass(h, &mut e);
+    e.pause_backfill("held").unwrap();
+    e.resume_backfill("held").unwrap();
+    pass(h, &mut e);
+    assert_eq!(
+        member_selections(&mut e, "held"),
+        [json!({"keys": [beta[0]]})],
+        "nothing is admitted behind the held member"
+    );
+    assert!(claim(&mut e, &worker, &lost).is_none(), "the hold stands");
+    assert_eq!(
+        status(&mut e, CAPTIONS, &beta[..1]),
+        [Status::InProgress],
+        "the held key is in progress"
+    );
+    let around = campaign(
+        "around",
+        partitions(Some(GRID), Selection::keys([beta[0].clone()])),
+    );
+    e.create_backfill(&around).unwrap();
+    pass(h, &mut e);
+    assert!(requests(&mut e, "around").is_empty());
+    assert_eq!(
+        cursor(&mut e, "around").kept,
+        BTreeMap::from([("in_progress".to_owned(), 1)])
+    );
+    // Only a resolution releases it.
+    e.resolve(&super::protected::resolution(
+        &lost,
+        admission.fence.epoch,
+        super::protected::repeat(),
+    ))
+    .unwrap();
+    drain(&mut e);
+    for _ in 0..3 {
+        finish_members(&mut e, &worker, "held", GRID);
+        pass(h, &mut e);
+    }
+    assert_eq!(row_of(&mut e, "held").state, AutomationState::Completed);
+    assert!(
+        members_of(&mut e, "held")
+            .iter()
+            .all(|row| row.outcome == Some(RunOutcome::Succeeded))
+    );
+    assert_eq!(
+        member_selections(&mut e, "held"),
+        beta.iter()
+            .map(|key| json!({"keys": [key]}))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(status(&mut e, CAPTIONS, &beta), vec![Status::Current; 3]);
+}
+
+/// What a plain run could not select over a multi domain, a campaign
+/// refuses at creation with the partition code: a range varying two
+/// dimensions or only the dynamic one, a backwards range, a key that is
+/// not a coordinate, and `all`, which would enumerate a product.
+fn multi_refusals<B: Backend>(h: &mut Harness<B>) {
+    let (mut e, _) = grid(h);
+    let span = |selection: Selection| campaign("bad", partitions(Some(GRID), selection));
+    for (selection, expect) in [
+        (
+            Selection::range(&cell("alpha", 1), &cell("beta", 2)),
+            "PARTITION_RANGE_UNORDERED",
+        ),
+        (
+            Selection::range(&cell("alpha", 1), &cell("beta", 1)),
+            "PARTITION_RANGE_UNORDERED",
+        ),
+        (
+            Selection::range(&cell("alpha", 3), &cell("alpha", 1)),
+            "PARTITION_RANGE_UNORDERED",
+        ),
+        (
+            Selection::range("alpha", &cell("alpha", 1)),
+            "PARTITION_KEY_INVALID",
+        ),
+        (
+            Selection::keys(["alpha|2026-13".to_owned()]),
+            "PARTITION_KEY_INVALID",
+        ),
+        (Selection::All, "PARTITION_SELECTION_UNBOUNDED"),
+    ] {
+        assert_eq!(
+            code(e.create_backfill(&span(selection.clone()))),
+            expect,
+            "{selection:?}"
+        );
+    }
+    assert!(row_of_opt(&mut e, "bad").is_none(), "nothing is stored");
+}
+
+fn row_of_opt<S: Store>(e: &mut Engine<S>, name: &str) -> Option<AutomationRow> {
+    let mut tx = e.store_mut().begin(Intent::Read).unwrap();
+    tx.load_automation(name).unwrap()
 }
 
 const SCHEDULE: &str = "nightly";
