@@ -47,6 +47,7 @@ The journey checks that:
 """
 
 import argparse
+import base64
 import hashlib
 import hmac
 import json
@@ -363,10 +364,11 @@ def retried(journey, postgres):
     for key, _, digest, _ in materialized:
         [(stored, data)] = [o for slot, o in outputs.items() if slot.endswith(f"@{key}")]
         require(stored == digest, f"retried-1 {key}: {digest} {outputs}")
-        # The retry's data, never the data the failed attempt computed.
-        require(f"{key}-attempt-2".encode().hex() in data
-                and f"{key}-attempt-1".encode().hex() not in data,
-                f"retried-1 {key}: stored {data}")
+        # The retry's data, never the data the failed attempt computed (the
+        # default codec stores bytes as base64 in JSON).
+        value = json.loads(bytes.fromhex(data))
+        require(base64.b64decode(value["v"]) == f"{key}-attempt-2".encode(),
+                f"retried-1 {key}: stored {value}")
     require(checks == [("eu", "fetched", "pass", second[4]), ("us", "fetched", "pass", second[4])],
             f"retried-1 checks: {checks}")
     require(rows(f"SELECT COUNT(*) FROM @materialization WHERE attempt = '{first[1]}'") == [("0",)],
