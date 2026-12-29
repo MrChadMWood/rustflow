@@ -10,8 +10,11 @@
 //!    lock; a direct submission registers what is absent (owner `direct`),
 //!    a project flow's must already be registered;
 //! 3. pins every domain the plan uses at its current revision (a linked
-//!    run copies its parent's revisions) and writes one `run_partition` row
-//!    per domain;
+//!    run copies its parent's revisions); a selection of every dimension
+//!    domain of a multi domain the plan outputs, and none of the multi
+//!    domain itself, selects their product at those pins as keys
+//!    ([`compose`], refused over the selection limit); it writes one
+//!    `run_partition` row per domain;
 //! 4. computes each task's port slices ([`ports::task_slices`]), refuses
 //!    the plan on any diagnostic, and writes each invocation's partition
 //!    document (`invocation.assets`) and one asset write scope per
@@ -620,11 +623,28 @@ pub fn pin<T: Tx + ?Sized>(
     if !refused.is_empty() {
         return Err(PinError::Invalid(refused));
     }
-    let pins = Pins::new(revisions, documents, selections.clone(), now_ms)
+    let mut pins = Pins::new(revisions, documents, selections.clone(), now_ms)
         .map_err(|why| PinError::Invalid(vec![diagnostic(None, why)]))?;
     if let Err(error) = selections.validate(&pins.domains) {
         return Err(library(None, error));
     }
+    let composed = {
+        let membership = StoreMembership::new(&mut *tx, &pins.revisions);
+        let pinned = slices::Pinned {
+            cut_s: pins.cut_s,
+            membership: &membership,
+            selections: &pins.selections,
+        };
+        let composed = compose(plan, &pins.domains, &pins.selections, &pinned, limit);
+        if let Some(error) = membership.finish() {
+            return Err(error.into());
+        }
+        composed.map_err(|error| library(None, error))?
+    };
+    if let Err(error) = composed.validate(&pins.domains) {
+        return Err(library(None, error));
+    }
+    pins.selections = composed;
     let counts = {
         let membership = StoreMembership::new(&mut *tx, &pins.revisions);
         let counted = count(&pins, &membership, limit);
@@ -652,6 +672,126 @@ pub fn pin<T: Tx + ?Sized>(
         )));
     }
     Ok(Pinned { pins, mutations })
+}
+
+/// The multi domains a run selects through their dimensions: `selections`
+/// with, for each multi domain of `plan` that binds an output the run
+/// must select (one not `reported`), is not itself selected, and whose
+/// every dimension domain is, the keys of the product of those dimension
+/// selections. Naming each dimension is the explicit broadening a product
+/// needs; naming only some leaves the multi domain unselected, as before.
+/// More than `limit` keys is [`Code::SelectionTooLarge`], an empty product
+/// [`Code::SelectionRequired`]. Single domains pass unchanged.
+pub(crate) fn compose(
+    plan: &PlanSpec,
+    domains: &slices::Domains,
+    selections: &Selections,
+    pinned: &slices::Pinned<'_>,
+    limit: usize,
+) -> Result<Selections, slices::Error> {
+    let mut out = selections.clone();
+    for (name, spec) in &plan.partitions.domains {
+        let DomainSpec::Multi { dimensions } = spec else {
+            continue;
+        };
+        if crate::automation::slices::outputs(plan, name).is_empty() {
+            continue;
+        }
+        let dimensions: Vec<&str> = dimensions.iter().map(|d| d.domain.as_str()).collect();
+        if let Some(selection) = compose_one(domains, name, &dimensions, selections, pinned, limit)?
+        {
+            out = out.with(name, selection);
+        }
+    }
+    Ok(out)
+}
+
+/// The keys multi domain `name` (of dimension domains `dimensions`)
+/// selects through `selections`: `None` when it is selected itself or a
+/// dimension is not; else the product of the dimension selections, in
+/// byte order.
+pub(crate) fn compose_one(
+    domains: &slices::Domains,
+    name: &str,
+    dimensions: &[&str],
+    selections: &Selections,
+    pinned: &slices::Pinned<'_>,
+    limit: usize,
+) -> Result<Option<Selection>, slices::Error> {
+    if selections.get(name).is_some() {
+        return Ok(None);
+    }
+    let chosen: Option<Vec<(&str, &Selection)>> = dimensions
+        .iter()
+        .map(|d| selections.get(d).map(|s| (*d, s)))
+        .collect();
+    let Some(chosen) = chosen else {
+        return Ok(None);
+    };
+    let mut axes: Vec<Vec<String>> = Vec::with_capacity(chosen.len());
+    let mut total: usize = 1;
+    for (domain, selection) in &chosen {
+        let page = slices::page(
+            domains,
+            domain,
+            selection,
+            &slices::Extent::default(),
+            pinned,
+            None,
+            limit,
+        )?;
+        let keys: Vec<String> = page.slices.into_iter().map(|slice| slice.key).collect();
+        total = total.saturating_mul(keys.len());
+        if page.next.is_some() || total > limit {
+            return Err(slices::Diagnostic::new(
+                Code::SelectionTooLarge,
+                format!(
+                    "the run's selections of {} select more than {limit} keys of {name}; \
+                     split the work with rflow backfills",
+                    list_of(&chosen)
+                ),
+            )
+            .into());
+        }
+        if keys.is_empty() {
+            return Err(slices::Diagnostic::new(
+                Code::SelectionRequired,
+                format!(
+                    "the run selects {name} through its dimensions, and its selection of \
+                     {domain} names no partition"
+                ),
+            )
+            .into());
+        }
+        axes.push(keys);
+    }
+    let mut product: Vec<String> = Vec::with_capacity(total);
+    let mut at = vec![0usize; axes.len()];
+    'product: loop {
+        let parts: Vec<&str> = at
+            .iter()
+            .zip(&axes)
+            .map(|(i, keys)| keys[*i].as_str())
+            .collect();
+        product.push(slices::key::join(&parts));
+        for d in (0..axes.len()).rev() {
+            at[d] += 1;
+            if at[d] < axes[d].len() {
+                continue 'product;
+            }
+            at[d] = 0;
+        }
+        break;
+    }
+    Ok(Some(Selection::keys(product)))
+}
+
+fn list_of(chosen: &[(&str, &Selection)]) -> String {
+    chosen
+        .iter()
+        .map(|(domain, _)| *domain)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Refuse a linked run whose own selection (`Rerun.partitions`) names a

@@ -84,6 +84,18 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "a_policy_of_a_partitioned_flow_fills_missing_partitions_once_and_never_a_failed_one",
             necessity,
         ),
+        (
+            "a_run_selects_a_multi_output_through_a_selection_of_each_dimension",
+            composed_run,
+        ),
+        (
+            "a_schedule_selects_a_multi_output_by_a_rule_for_each_dimension",
+            composed_schedule,
+        ),
+        (
+            "a_policy_over_a_multi_domain_catches_up_each_key_along_time_across_a_kill_and_a_hold",
+            multi_policy,
+        ),
     ]
 }
 
@@ -93,6 +105,7 @@ const REPORT: &str = "sales:report";
 const TOTALS: &str = "sales:totals";
 const CUSTOMERS: &str = "customers";
 const CAPTIONS: &str = "captions:raw";
+const NOTES: &str = "captions:notes";
 const SOURCES: &str = "sources";
 const MONTHS: &str = "months";
 /// `multi(source=sources, month=months)`.
@@ -1331,12 +1344,19 @@ fn scheduled(t0: i64) -> Desired {
 }
 
 fn policy_row(now_ms: i64) -> AutomationRow {
-    let values = [
+    policy_row_with(now_ms, &[("lookback", json!("5d"))])
+}
+
+/// The policy of `nightly` with the values `extra` (a `lookback` among
+/// them).
+fn policy_row_with(now_ms: i64, extra: &[(&str, Json)]) -> AutomationRow {
+    let mut values: Vec<(&str, Json)> = vec![
         ("flow", json!(FLOW)),
-        ("lookback", json!("5d")),
         ("policy", json!(fill::POLICY)),
         ("schedule", json!(SCHEDULE)),
     ];
+    values.extend(extra.iter().cloned());
+    values.sort_by(|a, b| a.0.cmp(b.0));
     let document = canonical(&Json::Array(
         values
             .into_iter()
@@ -1497,4 +1517,396 @@ fn necessity<B: Backend>(h: &mut Harness<B>) {
     let cursor = fill::Cursor::parse(row_of(&mut e, &policy).cursor.as_deref()).unwrap();
     assert_eq!((cursor.started, cursor.open), (2, None));
     assert_eq!(status(&mut e, ORDERS, &days[1..2]), [Status::Missing]);
+}
+
+/// [`grid_plan`] with a second task `notes` writing `captions:notes` over
+/// the same multi domain.
+fn grid_notes_plan() -> PlanSpec {
+    let mut plan = grid_plan();
+    let mut notes = task("notes");
+    notes.outputs = vec![slot()];
+    plan.tasks.push(notes);
+    plan.assets.insert(
+        "notes".into(),
+        TaskAssets {
+            outputs: BTreeMap::from([(NOTES.into(), "asset.0".into())]),
+            ..TaskAssets::default()
+        },
+    );
+    plan.partitions.assets.insert(
+        NOTES.into(),
+        AssetPartitionSpec {
+            domain: GRID.into(),
+            extent: ExtentSpec::default(),
+        },
+    );
+    plan
+}
+
+/// The daily schedule `nightly` of the grid flow with rule `partitions`.
+fn grid_schedule(partitions: Json) -> DesiredAutomation {
+    DesiredAutomation {
+        kind: AutomationKind::Schedule,
+        name: SCHEDULE.into(),
+        flow: FLOW.into(),
+        values: vec![
+            value("flow", json!(FLOW)),
+            value("every", json!("1d")),
+            value("partitions", partitions),
+            value("catchup.mode", json!("none")),
+        ],
+        calendar: CalendarSource {
+            zone: "UTC".into(),
+            tzif: None,
+            start_utc: 0,
+            end_utc: 1,
+        },
+    }
+}
+
+fn add_sources<S: Store>(e: &mut Engine<S>, keys: &[&str]) {
+    let keys: Vec<String> = keys.iter().map(|k| (*k).to_owned()).collect();
+    e.change_membership(SOURCES, &keys, &[], "operator", None)
+        .unwrap();
+}
+
+fn submit_selecting<S: Store>(e: &mut Engine<S>, run: &str, partitions: Json) -> Result<Submitted> {
+    let request = RunRequest::with_context(
+        Some(run.into()),
+        plan::context_document(&json!({ "partitions": partitions })).unwrap(),
+    );
+    e.submit_flow(FLOW, &request)
+}
+
+/// A run naming a selection of each dimension domain of a multi output
+/// selects their product as keys of the multi domain, pinned as such and
+/// written per multi key; a run naming only some of them still has no
+/// selection of it, and a product over the port bound is refused before
+/// anything is written. A selection of the multi domain itself is taken
+/// as it is.
+fn composed_run<B: Backend>(h: &mut Harness<B>) {
+    let (mut e, worker) = grid(h);
+    submit_selecting(
+        &mut e,
+        "both",
+        json!({MONTHS: {"range": ["2026-01", "2026-02"]}, SOURCES: "all"}),
+    )
+    .unwrap();
+    let product = vec![
+        cell("alpha", 1),
+        cell("alpha", 2),
+        cell("beta", 1),
+        cell("beta", 2),
+    ];
+    assert_eq!(selected(&mut e, "both", GRID), product);
+    let keys = product.clone();
+    finish(&mut e, &worker, "both", &|_| keys.clone(), true);
+    assert_eq!(status(&mut e, CAPTIONS, &product), vec![Status::Current; 4]);
+    assert_eq!(
+        status(&mut e, CAPTIONS, &[cell("alpha", 3)]),
+        [Status::Missing]
+    );
+    // Keys of each dimension.
+    submit_selecting(
+        &mut e,
+        "keyed",
+        json!({MONTHS: {"keys": ["2026-03"]}, SOURCES: {"keys": ["beta"]}}),
+    )
+    .unwrap();
+    assert_eq!(selected(&mut e, "keyed", GRID), [cell("beta", 3)]);
+    // The multi domain itself.
+    submit_selecting(
+        &mut e,
+        "direct",
+        json!({GRID: {"keys": [cell("alpha", 4)]}}),
+    )
+    .unwrap();
+    assert_eq!(selected(&mut e, "direct", GRID), [cell("alpha", 4)]);
+    // Only one dimension: no selection of the output.
+    assert_eq!(
+        code(submit_selecting(
+            &mut e,
+            "half",
+            json!({MONTHS: {"keys": ["2026-01"]}})
+        )),
+        "PARTITION_SELECTION_REQUIRED"
+    );
+    assert!(pins(&mut e, "half").is_empty());
+    // Over the bound.
+    let mut bounded = h.engine_with(Limits {
+        port_slices: 3,
+        ..Limits::default()
+    });
+    assert_eq!(
+        code(submit_selecting(
+            &mut bounded,
+            "large",
+            json!({MONTHS: {"range": ["2026-01", "2026-02"]}, SOURCES: "all"}),
+        )),
+        "PARTITION_SELECTION_TOO_LARGE"
+    );
+    assert!(pins(&mut bounded, "large").is_empty());
+}
+
+/// A schedule of a flow with a multi output names a rule for each of its
+/// dimension domains; a rule for only some of them, or a bare rule, is
+/// refused at plan with the missing dimension. Each tick's run selects
+/// the product: the previous month of every source.
+fn composed_schedule<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let t0 = clock(h, &mut e);
+    let with = |rule: Json| desired(grid_plan(), vec![grid_schedule(rule)]);
+    for (rule, names) in [
+        (json!({MONTHS: "previous"}), SOURCES),
+        (json!({SOURCES: "all"}), MONTHS),
+        (json!("previous"), "months: RULE"),
+    ] {
+        match e.plan_project(&with(rule.clone())) {
+            Err(Error::Invalid(found)) => {
+                assert_eq!(found[0].code, "SCHEDULE_PARTITION_INVALID", "{rule}");
+                assert!(found[0].message.contains(names), "{rule}: {found:?}");
+            }
+            other => panic!("{rule}: expected a refusal, got {other:?}"),
+        }
+    }
+    apply(&mut e, &with(json!({MONTHS: "previous", SOURCES: "all"})));
+    let worker = e.register_worker("worker", "host").unwrap();
+    add_sources(&mut e, &["alpha", "beta"]);
+    h.controls.advance(DAY);
+    e.evaluate_automations(16).unwrap();
+    e.dispatch_requests(16).unwrap();
+    let rows = requests(&mut e, SCHEDULE);
+    let row = rows.last().expect("the tick's request");
+    assert_eq!(
+        context(row)["partitions"],
+        json!({MONTHS: {"keys": [month_before(t0 + DAY)]}, SOURCES: "all"})
+    );
+    let run = row.run.clone().expect("dispatched");
+    let previous = month_before(t0 + DAY);
+    let cells = vec![format!("alpha|{previous}"), format!("beta|{previous}")];
+    assert_eq!(selected(&mut e, &run, GRID), cells);
+    let keys = cells.clone();
+    finish(&mut e, &worker, &run, &|_| keys.clone(), true);
+    assert_eq!(status(&mut e, CAPTIONS, &cells), vec![Status::Current; 2]);
+}
+
+/// The month before the one containing `at_ms` (UTC), `YYYY-MM`.
+fn month_before(at_ms: i64) -> String {
+    let date = day(at_ms);
+    let (year, month) = (
+        date[..4].parse::<i64>().unwrap(),
+        date[5..7].parse::<i64>().unwrap(),
+    );
+    let index = year * 12 + month - 1 - 1;
+    format!("{:04}-{:02}", index / 12, index % 12 + 1)
+}
+
+/// `source|YYYY-MM`.
+fn at(source: &str, month: &str) -> String {
+    format!("{source}|{month}")
+}
+
+/// The open backfill of the policy, and its stored keys.
+fn policy_backfill<S: Store>(e: &mut Engine<S>) -> (fill::Cursor, String, Vec<String>) {
+    let policy = fill::name(SCHEDULE);
+    let cursor = fill::Cursor::parse(row_of(e, &policy).cursor.as_deref()).unwrap();
+    let name = cursor.open.clone().expect("a backfill is open");
+    let backfill = definition(&row_of(e, &name).document).unwrap();
+    assert_eq!(backfill.reprocess, Reprocess::Missing);
+    assert_eq!(backfill.started_by, format!("policy {policy}"));
+    assert_eq!(backfill.exclude, ["notes"]);
+    let crate::automation::backfill::Pinned::Partitions(filled) = &backfill.pinned else {
+        panic!("a partition backfill");
+    };
+    assert_eq!(filled.domain, GRID);
+    let Selection::Keys(keys) = &filled.selection else {
+        panic!("a key list: {:?}", filled.selection);
+    };
+    (cursor, name, keys.clone())
+}
+
+/// AU-12 over `multi(source=sources, month=months)`: the policy fills the
+/// missing cells from the lookback (October to December 2026) in
+/// dimension order, each source caught up along time, `max-members: 4`
+/// per evaluation. One cell has a record; the November run of every
+/// source failed on schedule and is never filled. The first campaign runs
+/// one member at a time across a process kill; the second's member loses
+/// its worker and is held, so the policy starts nothing while it is open;
+/// a source discovered later has its whole lookback filled, and nothing
+/// is offered twice. `notes` is `backfill: false`: its task is skipped in
+/// every member.
+fn multi_policy<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let t0 = clock(h, &mut e);
+    apply(
+        &mut e,
+        &desired(
+            grid_notes_plan(),
+            vec![grid_schedule(json!({MONTHS: "previous", SOURCES: "all"}))],
+        ),
+    );
+    let worker = e.register_worker("worker", "host").unwrap();
+    add_sources(&mut e, &["alpha", "beta"]);
+    let (oct, nov, dec) = ("2026-10", "2026-11", "2026-12");
+    // A record of alpha's October.
+    submit_selecting(&mut e, "seed", json!({GRID: {"keys": [at("alpha", oct)]}})).unwrap();
+    finish(&mut e, &worker, "seed", &|_| vec![at("alpha", oct)], true);
+    // The schedule's November run failed for every source.
+    let tick = t0 - 3 * DAY;
+    let tick_key = flow_core::tick::key(tick / 1000);
+    let failed_run = "november".to_owned();
+    let selection = json!({MONTHS: {"keys": [nov]}, SOURCES: "all"});
+    submit_selecting(&mut e, &failed_run, selection.clone()).unwrap();
+    finish(&mut e, &worker, &failed_run, &|_| Vec::new(), false);
+    let request_context = canonical(&json!({
+        "automation": SCHEDULE,
+        "key": tick_key,
+        "partitions": selection,
+    }));
+    write(
+        &mut e,
+        vec![
+            Mutation::InsertRequest(AutomationRequestRow {
+                automation: SCHEDULE.into(),
+                key: tick_key.clone(),
+                flow: FLOW.into(),
+                payload_digest: crate::context_digest(&request_context),
+                context: request_context,
+                evaluation: 1,
+                member: None,
+                created_at_ms: tick,
+                state: RequestState::Dispatched,
+                reason: None,
+                not_before_ms: tick,
+                run: Some(failed_run.clone()),
+                revision: Some("unused".into()),
+                dispatched_at_ms: Some(tick),
+                // The schedule has not recorded the outcome yet: the sweep
+                // reads the finished run instead of waiting on it.
+                outcome: None,
+                finished_at_ms: None,
+            }),
+            Mutation::InsertAutomation(policy_row_with(
+                t0,
+                &[
+                    ("lookback", json!("2026-10-01")),
+                    ("max-members", json!(4)),
+                    ("max-active", json!(1)),
+                    ("exclude", json!(["notes"])),
+                ],
+            )),
+        ],
+    );
+    evaluated_through(&mut e, t0);
+    e.evaluate_automations(16).unwrap();
+
+    // 1. alpha Oct (recorded), Nov (failed), Dec; beta Oct: four examined.
+    let (cursor, first, keys) = policy_backfill(&mut e);
+    assert_eq!(keys, [at("alpha", dec), at("beta", oct)]);
+    assert_eq!(cursor.domain.as_deref(), Some(GRID));
+    assert_eq!(cursor.slice, Some(at("beta", oct)));
+    assert!(cursor.sweep.is_some() && cursor.after.is_some());
+    assert_eq!(cursor.frontier, None, "the first sweep goes on");
+    for n in 0..2 {
+        pass(h, &mut e);
+        let rows = members_of(&mut e, &first);
+        assert_eq!(rows.len(), n + 1, "one member at a time");
+        let run = rows[n].run.clone().unwrap();
+        let page = e.run_page(&run, None, 16).unwrap();
+        let notes = page.tasks.iter().find(|(row, _)| row.id.task == "notes");
+        assert_eq!(
+            notes.map(|(row, _)| (row.state, row.failure.clone())),
+            Some((
+                InvocationState::Skipped,
+                Some(crate::link::NOT_SELECTED.to_owned())
+            ))
+        );
+        // The process is killed while the member runs; it goes on.
+        drop(e);
+        e = h.engine();
+        assert_eq!(finish_members(&mut e, &worker, &first, GRID), 1);
+    }
+    pass(h, &mut e);
+    assert_eq!(row_of(&mut e, &first).state, AutomationState::Completed);
+    assert_eq!(members_of(&mut e, &first).len(), 2, "none twice");
+
+    // 2. The rest of the sweep: beta Nov (failed) and Dec.
+    h.controls.advance(fill::RETRY_MS);
+    e.evaluate_automations(16).unwrap();
+    let (cursor, second, keys) = policy_backfill(&mut e);
+    assert_ne!(second, first);
+    assert_eq!(keys, [at("beta", dec)]);
+    assert!(cursor.frontier.is_some(), "the sweep is complete");
+    assert_eq!((cursor.sweep, cursor.after), (None, None));
+    // Its member loses its worker: held.
+    pass(h, &mut e);
+    let run = members_of(&mut e, &second)[0].run.clone().unwrap();
+    let page = e.run_page(&run, None, 16).unwrap();
+    let lost = page
+        .tasks
+        .iter()
+        .find(|(row, _)| row.id.task == "captions")
+        .map(|(row, _)| row.id.clone())
+        .unwrap();
+    let admission = super::protected::lose(h, &mut e, &worker, &lost);
+    let worker = e.register_worker("replacement", "host").unwrap();
+    add_sources(&mut e, &["gamma"]);
+    for _ in 0..2 {
+        pass(h, &mut e);
+    }
+    let policy = row_of(&mut e, &fill::name(SCHEDULE));
+    assert_eq!(policy.last_result, Some(EvaluationResult::BacklogFull));
+    let cursor = fill::Cursor::parse(policy.cursor.as_deref()).unwrap();
+    assert_eq!(
+        (cursor.open.as_deref(), cursor.started),
+        (Some(&*second), 2)
+    );
+    assert!(claim(&mut e, &worker, &lost).is_none(), "the hold stands");
+    assert_eq!(
+        status(&mut e, CAPTIONS, &[at("beta", dec)]),
+        [Status::InProgress]
+    );
+    e.resolve(&super::protected::resolution(
+        &lost,
+        admission.fence.epoch,
+        super::protected::repeat(),
+    ))
+    .unwrap();
+    drain(&mut e);
+    finish_members(&mut e, &worker, &second, GRID);
+    pass(h, &mut e);
+    assert_eq!(row_of(&mut e, &second).state, AutomationState::Completed);
+
+    // 3. gamma, discovered while the hold stood: its whole lookback.
+    h.controls.advance(fill::RETRY_MS);
+    e.evaluate_automations(16).unwrap();
+    let (_, third, keys) = policy_backfill(&mut e);
+    assert_eq!(keys, [at("gamma", oct), at("gamma", nov), at("gamma", dec)]);
+    for _ in 0..3 {
+        pass(h, &mut e);
+        finish_members(&mut e, &worker, &third, GRID);
+    }
+    pass(h, &mut e);
+    assert_eq!(row_of(&mut e, &third).state, AutomationState::Completed);
+    // Nothing is offered twice.
+    h.controls.advance(fill::RETRY_MS);
+    e.evaluate_automations(16).unwrap();
+    let cursor =
+        fill::Cursor::parse(row_of(&mut e, &fill::name(SCHEDULE)).cursor.as_deref()).unwrap();
+    assert_eq!((cursor.started, cursor.open), (3, None));
+    let all: Vec<String> = ["alpha", "beta", "gamma"]
+        .iter()
+        .flat_map(|source| [oct, nov, dec].map(|month| at(source, month)))
+        .collect();
+    let expected: Vec<Status> = all
+        .iter()
+        .map(|key| {
+            if key.ends_with(nov) && !key.starts_with("gamma") {
+                Status::Missing
+            } else {
+                Status::Current
+            }
+        })
+        .collect();
+    assert_eq!(status(&mut e, CAPTIONS, &all), expected);
 }

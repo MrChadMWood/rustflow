@@ -56,6 +56,19 @@
 //! `at`, its position in domain order), and moves only forward. `stale` is
 //! never offered to a policy: reacting to an upstream change is a
 //! trigger's (`deps any-updated`).
+//!
+//! A multi domain's partitions are the product of its dimensions'
+//! candidates: a time dimension's windows of the range above, a static
+//! dimension's keys and a dynamic one's members at the latest revision.
+//! The cursor keeps a frontier, each dimension's last position considered
+//! (`frontier`), so a sweep examines only combinations outside the box it
+//! bounds, in dimension order (first dimension, then time): a new dynamic
+//! member is caught up along time, and a closed window across every
+//! member. A sweep larger than `max-members` resumes after the last
+//! combination considered (`after`) towards the frontier it fixed
+//! (`sweep`); the frontier moves once a sweep completes. A request selects
+//! a multi domain through its dimensions; its keys are its run's pinned
+//! selection, or the composition of its dimension selections.
 
 use super::admit;
 use super::backfill::{self, BackfillSpec, Membership, Reprocess, StartedBy};
@@ -290,6 +303,12 @@ pub struct Cursor {
     pub domain: Option<String>,
     pub slice: Option<String>,
     pub at: Option<i64>,
+    /// A multi domain ([`multi_candidates`]): the last position of each
+    /// dimension the last completed sweep considered, the frontier of the
+    /// sweep in progress, and the positions it considered through.
+    pub frontier: Option<Vec<i64>>,
+    pub sweep: Option<Vec<i64>>,
+    pub after: Option<Vec<i64>>,
 }
 
 impl Cursor {
@@ -306,6 +325,15 @@ impl Cursor {
             None | Some(Json::Null) => Some(None),
             Some(name) => name.as_str().map(|n| Some(n.to_owned())),
         };
+        let positions = |key: &str| match value.get(key) {
+            None | Some(Json::Null) => Some(None),
+            Some(list) => list
+                .as_array()?
+                .iter()
+                .map(Json::as_i64)
+                .collect::<Option<Vec<i64>>>()
+                .map(Some),
+        };
         Some(Self {
             through: match value.get("through") {
                 None | Some(Json::Null) => None,
@@ -319,6 +347,9 @@ impl Cursor {
                 None | Some(Json::Null) => None,
                 Some(at) => Some(at.as_i64()?),
             },
+            frontier: positions("frontier")?,
+            sweep: positions("sweep")?,
+            after: positions("after")?,
         })
     }
 
@@ -329,6 +360,15 @@ impl Cursor {
             value["domain"] = json!(domain);
             value["slice"] = json!(self.slice);
             value["at"] = json!(self.at);
+        }
+        for (key, found) in [
+            ("frontier", &self.frontier),
+            ("sweep", &self.sweep),
+            ("after", &self.after),
+        ] {
+            if let Some(found) = found {
+                value[key] = json!(found);
+            }
         }
         canonical(&value)
     }
@@ -710,11 +750,16 @@ struct Necessity {
     domain: String,
     revision: i64,
     assets: Vec<String>,
+    /// The domain's revision and, for a multi domain, each dimension
+    /// domain's.
+    revisions: BTreeMap<String, i64>,
+    /// A multi domain's dimension domains, in order.
+    dimensions: Option<Vec<String>>,
 }
 
 /// The domain whose partitions a policy of `flow` fills: `Ok(None)` when
 /// the flow's current plan materializes no partitioned asset (ticks are
-/// filled), `Err` when its outputs use several domains or a multi one.
+/// filled), `Err` when its outputs use several domains.
 fn necessity<T: Tx>(
     tx: &mut T,
     flow: &str,
@@ -747,23 +792,28 @@ fn necessity<T: Tx>(
             )));
         }
     };
-    if matches!(
-        plan.partitions.domains.get(&domain),
-        Some(crate::partition::DomainSpec::Multi { .. })
-    ) {
-        return Ok(Err(format!(
-            "the flow's outputs use multi domain {domain}; automatic backfill fills a time, \
-             static or dynamic domain"
-        )));
-    }
-    let revision = match tx.load_partition_domain(&domain)? {
-        Some(found) => found.revision,
-        None => return Ok(Err(format!("partition domain {domain} is not registered"))),
+    let dimensions = match plan.partitions.domains.get(&domain) {
+        Some(crate::partition::DomainSpec::Multi { dimensions }) => Some(
+            dimensions
+                .iter()
+                .map(|d| d.domain.clone())
+                .collect::<Vec<_>>(),
+        ),
+        _ => None,
     };
+    let mut revisions = BTreeMap::new();
+    for name in std::iter::once(&domain).chain(dimensions.iter().flatten()) {
+        match tx.load_partition_domain(name)? {
+            Some(found) => revisions.insert(name.clone(), found.revision),
+            None => return Ok(Err(format!("partition domain {name} is not registered"))),
+        };
+    }
     Ok(Ok(Some(Necessity {
+        revision: revisions[&domain],
         domain,
-        revision,
         assets,
+        revisions,
+        dimensions,
     })))
 }
 
@@ -781,33 +831,28 @@ struct PartitionScan {
     examined: u32,
     /// Missing partitions not filled because a scheduled run of them failed.
     failed: u32,
+    /// A multi domain: the frontier this sweep runs to, and the positions
+    /// of the partition considered through.
+    sweep: Option<Vec<i64>>,
+    considered_at: Option<Vec<i64>>,
 }
 
 /// The keys of `domain` the requests of `schedule` select (from their
 /// context), split into open requests' and failed requests', among the
-/// requests from tick `from_s` on (at most [`MAX_MEMBERS`] read).
+/// requests from tick `from_s` on (at most [`MAX_MEMBERS`] read). A
+/// multi domain a request selects through its dimensions: a request with
+/// a run reads what the run pinned, one without composes its context at
+/// `necessity`'s revisions.
 fn scheduled_selections<T: Tx>(
     tx: &mut T,
     schedule: &str,
     domains: &flow_core::slices::Domains,
-    domain: &str,
+    necessity: &Necessity,
     from_s: i64,
     now_ms: i64,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
-    let selected = |request: &AutomationRequestRow| -> Vec<String> {
-        serde_json::from_str::<Json>(&request.context)
-            .ok()
-            .and_then(|context| context.get(crate::partition::CONTEXT_FIELD).cloned())
-            .and_then(|value| flow_core::slices::Selections::parse(&value).ok())
-            .and_then(|parsed| parsed.get(domain).cloned())
-            .map(|selection| super::slices::member_keys(domains, domain, &selection))
-            .unwrap_or_default()
-    };
-    let mut open = BTreeSet::new();
-    for request in tx.load_open_requests(schedule, MAX_DISCOVERY_PAGE)? {
-        open.extend(selected(&request));
-    }
-    let mut failed = BTreeSet::new();
+    let open_rows = tx.load_open_requests(schedule, MAX_DISCOVERY_PAGE)?;
+    let mut failed_rows = Vec::new();
     let mut after = Some(tick::key(from_s - 1));
     let mut read = 0u32;
     while read < MAX_MEMBERS {
@@ -825,14 +870,275 @@ fn scheduled_selections<T: Tx>(
                 (None, None) => None,
             };
             if matches!(outcome, Some(RunOutcome::Failed | RunOutcome::Cancelled)) {
-                failed.extend(selected(&request));
+                failed_rows.push(request);
             }
         }
         if !full {
             break;
         }
     }
+    let mut open = BTreeSet::new();
+    for request in &open_rows {
+        // A multi sweep meets a scheduled run's keys before later members
+        // (first dimension, then time): once its run has finished, the
+        // request is not waited on until the schedule records its outcome.
+        if let (Some(_), Some(run)) = (&necessity.dimensions, &request.run)
+            && admit::run_outcome(tx, run, now_ms)?.is_some()
+        {
+            continue;
+        }
+        open.extend(request_keys(tx, request, domains, necessity, now_ms)?);
+    }
+    let mut failed = BTreeSet::new();
+    for request in &failed_rows {
+        failed.extend(request_keys(tx, request, domains, necessity, now_ms)?);
+    }
     Ok((open, failed))
+}
+
+/// The keys of `necessity`'s domain one schedule request selects.
+///
+/// A request names a multi domain's keys only through its dimensions
+/// (`partitions: {months: previous, sources: all}`): its run's pinned
+/// selection is read when the run pinned one, and otherwise the request's
+/// dimension selections are composed at the policy's pinned revisions.
+fn request_keys<T: Tx>(
+    tx: &mut T,
+    request: &AutomationRequestRow,
+    domains: &flow_core::slices::Domains,
+    necessity: &Necessity,
+    now_ms: i64,
+) -> Result<Vec<String>> {
+    let domain = necessity.domain.as_str();
+    let parsed = serde_json::from_str::<Json>(&request.context)
+        .ok()
+        .and_then(|context| context.get(crate::partition::CONTEXT_FIELD).cloned())
+        .and_then(|value| flow_core::slices::Selections::parse(&value).ok());
+    if let Some(selection) = parsed.as_ref().and_then(|parsed| parsed.get(domain)) {
+        return Ok(super::slices::member_keys(domains, domain, selection));
+    }
+    let (Some(dimensions), Some(parsed)) = (&necessity.dimensions, parsed) else {
+        return Ok(Vec::new());
+    };
+    if let Some(run) = &request.run {
+        let pinned = tx
+            .load_run_partitions(run)?
+            .into_iter()
+            .find(|row| row.domain == domain)
+            .and_then(|row| serde_json::from_str::<Json>(&row.selection).ok())
+            .and_then(|value| flow_core::slices::Selections::parse(&json!({ domain: value })).ok());
+        if let Some(selection) = pinned.and_then(|pinned| pinned.get(domain).cloned()) {
+            return Ok(super::slices::member_keys(domains, domain, &selection));
+        }
+    }
+    let dimensions: Vec<&str> = dimensions.iter().map(String::as_str).collect();
+    let membership = crate::partition::StoreMembership::new(&mut *tx, &necessity.revisions);
+    let pinned = flow_core::slices::Pinned {
+        cut_s: now_ms.div_euclid(1000),
+        membership: &membership,
+        selections: &parsed,
+    };
+    let composed = crate::partition::compose_one(
+        domains,
+        domain,
+        &dimensions,
+        &parsed,
+        &pinned,
+        super::slices::MAX_PARTITION_KEYS,
+    );
+    if let Some(error) = membership.finish() {
+        return Err(error.into());
+    }
+    Ok(match composed {
+        Ok(Some(selection)) => super::slices::member_keys(domains, domain, &selection),
+        _ => Vec::new(),
+    })
+}
+
+/// The candidates of a multi domain one evaluation examines, with their
+/// positions in each dimension, and the frontier its sweep runs to.
+///
+/// Each dimension's partitions are a time dimension's windows from the
+/// lookback through the last the schedule's cursor has closed, a static
+/// dimension's keys and a dynamic one's members at the pinned revision,
+/// each with its position (window start, index, ordinal). A completed
+/// sweep leaves the cursor's `frontier`: the last position of each
+/// dimension it considered. The next sweep runs to the current last
+/// positions and examines, in dimension order (first dimension, then the
+/// next, so each first-dimension key catches up along time), only the
+/// partitions with a coordinate beyond that frontier: a new window for
+/// every key, every window of a new key. A sweep cut short by
+/// `max-members` or a partition in progress keeps its frontier (`sweep`)
+/// and goes on after the positions considered through (`after`).
+#[allow(clippy::type_complexity)]
+fn multi_candidates<T: Tx>(
+    tx: &mut T,
+    domains: &flow_core::slices::Domains,
+    necessity: &Necessity,
+    cursor: &Cursor,
+    from_s: i64,
+    through_s: i64,
+    take: usize,
+) -> Result<std::result::Result<Option<(Vec<(String, Vec<i64>)>, Vec<i64>)>, String>> {
+    use flow_core::slices::Domain;
+    let dimensions = necessity.dimensions.as_deref().unwrap_or_default();
+    let bad = |error: flow_core::slices::Error| format!("partitions cannot be read: {error:?}");
+    let mut lists: Vec<Vec<(String, i64)>> = Vec::with_capacity(dimensions.len());
+    for dimension in dimensions {
+        let mut list = Vec::new();
+        match domains.get(dimension) {
+            Ok(Domain::Time(time)) => {
+                let mut current = match time.first_at_or_after(from_s) {
+                    Ok(first) => first,
+                    Err(error) => return Ok(Err(bad(error))),
+                };
+                while current.1.end_s <= through_s {
+                    list.push((current.0.clone(), current.1.start_s));
+                    current = match time.next(&current.0) {
+                        Ok(next) => next,
+                        Err(_) => break,
+                    };
+                }
+            }
+            Ok(Domain::Static(fixed)) => {
+                list.extend(
+                    fixed
+                        .keys()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, key)| (key.clone(), i as i64)),
+                );
+            }
+            Ok(Domain::Dynamic) => {
+                let revision = necessity.revisions.get(dimension).copied().unwrap_or(0);
+                let mut after = None;
+                loop {
+                    let rows =
+                        tx.load_partition_members(dimension, revision, after, MAX_DISCOVERY_PAGE)?;
+                    let full = rows.len() == MAX_DISCOVERY_PAGE as usize;
+                    after = rows.last().map(|row| row.ordinal).or(after);
+                    list.extend(rows.into_iter().map(|row| (row.key, row.ordinal)));
+                    if !full {
+                        break;
+                    }
+                }
+            }
+            Ok(Domain::Multi(_)) => return Ok(Err(format!("{dimension} is itself multi"))),
+            Err(error) => return Ok(Err(bad(error))),
+        }
+        if list.is_empty() {
+            // No partition yet: nothing to sweep, the cursor stays.
+            return Ok(Ok(None));
+        }
+        lists.push(list);
+    }
+    let fits = |found: &Option<Vec<i64>>| found.clone().filter(|v| v.len() == lists.len());
+    let same = cursor.domain.as_deref() == Some(necessity.domain.as_str());
+    let (frontier, sweep, after) = if same {
+        (
+            fits(&cursor.frontier),
+            fits(&cursor.sweep),
+            fits(&cursor.after),
+        )
+    } else {
+        (None, None, None)
+    };
+    let (target, after) = match sweep {
+        Some(target) => (target, after),
+        None => (
+            lists
+                .iter()
+                .map(|list| list.last().expect("nonempty").1)
+                .collect(),
+            None,
+        ),
+    };
+    for (list, last) in lists.iter_mut().zip(&target) {
+        let keep = list.partition_point(|(_, at)| at <= last);
+        list.truncate(keep);
+    }
+    if lists.iter().any(Vec::is_empty) {
+        return Ok(Ok(None));
+    }
+    let mut picked = Vec::new();
+    let mut prefix = Vec::with_capacity(lists.len());
+    walk(
+        &lists,
+        frontier.as_deref(),
+        after.as_deref(),
+        0,
+        &mut prefix,
+        frontier.is_some(),
+        after.is_some(),
+        take,
+        &mut picked,
+    );
+    let candidates = picked
+        .into_iter()
+        .map(|at: Vec<usize>| {
+            let parts: Vec<&str> = at
+                .iter()
+                .zip(&lists)
+                .map(|(i, list)| list[*i].0.as_str())
+                .collect();
+            let positions = at.iter().zip(&lists).map(|(i, list)| list[*i].1).collect();
+            (flow_core::slices::key::join(&parts), positions)
+        })
+        .collect();
+    Ok(Ok(Some((candidates, target))))
+}
+
+/// The partitions of `lists` (each dimension's, ascending by position)
+/// in dimension order, strictly after the positions `after`, outside the
+/// box of positions at or before `frontier`, at most `take`. `old`: the
+/// prefix so far lies inside that box; `tight`: it equals `after`'s.
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    lists: &[Vec<(String, i64)>],
+    frontier: Option<&[i64]>,
+    after: Option<&[i64]>,
+    d: usize,
+    prefix: &mut Vec<usize>,
+    old: bool,
+    tight: bool,
+    take: usize,
+    out: &mut Vec<Vec<usize>>,
+) {
+    let list = &lists[d];
+    let last = d + 1 == lists.len();
+    let mut start = match after {
+        Some(after) if tight => list.partition_point(|(_, at)| *at < after[d]),
+        _ => 0,
+    };
+    if let (true, true, Some(frontier)) = (last, old, frontier) {
+        start = start.max(list.partition_point(|(_, at)| *at <= frontier[d]));
+    }
+    for (i, (_, at)) in list.iter().enumerate().skip(start) {
+        if out.len() >= take {
+            return;
+        }
+        let tight_here = tight && after.is_some_and(|after| *at == after[d]);
+        prefix.push(i);
+        if last {
+            if !tight_here {
+                out.push(prefix.clone());
+            }
+        } else {
+            let old_here = old && frontier.is_some_and(|frontier| *at <= frontier[d]);
+            walk(
+                lists,
+                frontier,
+                after,
+                d + 1,
+                prefix,
+                old_here,
+                tight_here,
+                take,
+                out,
+            );
+        }
+        prefix.pop();
+    }
 }
 
 /// The partitions of `necessity` after the policy's cursor, within the
@@ -849,8 +1155,7 @@ fn partition_gaps<T: Tx>(
 ) -> Result<std::result::Result<PartitionScan, String>> {
     use flow_core::slices::Domain;
     let domain = necessity.domain.as_str();
-    let revisions = BTreeMap::from([(domain.to_owned(), necessity.revision)]);
-    let domains = match super::slices::domains_at(tx, &revisions) {
+    let domains = match super::slices::domains_at(tx, &necessity.revisions) {
         Ok(domains) => domains,
         Err(Error::Store(StoreError::Corrupt(why))) => return Ok(Err(why)),
         Err(error) => return Err(error),
@@ -861,6 +1166,8 @@ fn partition_gaps<T: Tx>(
     let take = definition.max_members as usize + 1;
     // Candidates in domain order, with their positions.
     let mut candidates: Vec<(String, i64)> = Vec::new();
+    let mut positions: Vec<Vec<i64>> = Vec::new();
+    let mut sweep: Option<Vec<i64>> = None;
     let bad = |error: flow_core::slices::Error| format!("partitions cannot be read: {error:?}");
     match domains.get(domain) {
         Ok(Domain::Time(time)) => {
@@ -903,10 +1210,25 @@ fn partition_gaps<T: Tx>(
                 }
             }
         }
-        Ok(Domain::Multi(_)) => return Ok(Err(format!("{domain} is a multi domain"))),
+        Ok(Domain::Multi(_)) => {
+            match multi_candidates(tx, &domains, necessity, cursor, from_s, through_s, take)? {
+                Ok(Some((found, target))) => {
+                    for (key, at) in found {
+                        candidates.push((key, 0));
+                        positions.push(at);
+                    }
+                    sweep = Some(target);
+                }
+                Ok(None) => {}
+                Err(why) => return Ok(Err(why)),
+            }
+        }
         Err(error) => return Ok(Err(bad(error))),
     }
-    let mut out = PartitionScan::default();
+    let mut out = PartitionScan {
+        sweep,
+        ..PartitionScan::default()
+    };
     if candidates.len() > definition.max_members as usize {
         candidates.truncate(definition.max_members as usize);
         out.more = true;
@@ -914,8 +1236,15 @@ fn partition_gaps<T: Tx>(
     if candidates.is_empty() {
         return Ok(Ok(out));
     }
-    let (open, failed) =
-        scheduled_selections(tx, &definition.schedule, &domains, domain, from_s, now_ms)?;
+    let (open, failed) = scheduled_selections(
+        tx,
+        &definition.schedule,
+        &domains,
+        necessity,
+        from_s,
+        now_ms,
+    )?;
+    let mut index = 0usize;
     for batch in candidates.chunks(MAX_DISCOVERY_PAGE as usize) {
         let keys: Vec<String> = batch.iter().map(|(key, _)| key.clone()).collect();
         let mut seen: BTreeMap<String, Vec<(Status, Status, SliceState)>> = BTreeMap::new();
@@ -958,6 +1287,10 @@ fn partition_gaps<T: Tx>(
             }
             out.examined += 1;
             out.considered = Some((key.clone(), *at));
+            if let Some(at) = positions.get(index) {
+                out.considered_at = Some(at.clone());
+            }
+            index += 1;
             let missing = found.iter().any(|(_, standing, state)| {
                 *standing == Status::Missing && *state == SliceState::Required
             });
@@ -1080,10 +1413,28 @@ fn fill_partitions<T: Tx>(
         cursor.domain = Some(necessity.domain.clone());
         cursor.slice = None;
         cursor.at = None;
+        cursor.frontier = None;
+        cursor.sweep = None;
+        cursor.after = None;
     }
     if let Some((key, position)) = &scan.considered {
         cursor.slice = Some(key.clone());
-        cursor.at = Some(*position);
+        if necessity.dimensions.is_none() {
+            cursor.at = Some(*position);
+        }
+    }
+    if let Some(target) = &scan.sweep {
+        if let Some(at) = &scan.considered_at {
+            cursor.after = Some(at.clone());
+        }
+        if scan.more || scan.outstanding.is_some() {
+            cursor.sweep = Some(target.clone());
+        } else {
+            // The sweep is complete: its frontier is considered.
+            cursor.frontier = Some(target.clone());
+            cursor.sweep = None;
+            cursor.after = None;
+        }
     }
     let text = cursor.text();
     let moved = row.cursor.as_deref() != Some(text.as_str());
@@ -1211,6 +1562,65 @@ mod tests {
         );
         assert_eq!(Cursor::parse(None), Some(Cursor::default()));
         assert_eq!(Cursor::parse(Some("{")), None);
+    }
+
+    #[test]
+    fn a_multi_sweep_examines_what_lies_beyond_its_frontier_in_dimension_order() {
+        let list = |items: &[(&str, i64)]| -> Vec<(String, i64)> {
+            items.iter().map(|(k, at)| ((*k).to_owned(), *at)).collect()
+        };
+        let keys = |lists: &[Vec<(String, i64)>], picked: Vec<Vec<usize>>| -> Vec<String> {
+            picked
+                .into_iter()
+                .map(|at| {
+                    at.iter()
+                        .zip(lists)
+                        .map(|(i, l)| l[*i].0.clone())
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+                .collect()
+        };
+        let lists = vec![
+            list(&[("a", 1), ("b", 2), ("c", 5)]),
+            list(&[("m1", 10), ("m2", 20), ("m3", 30)]),
+        ];
+        let run = |frontier: Option<&[i64]>, after: Option<&[i64]>, take: usize| {
+            let mut out = Vec::new();
+            walk(
+                &lists,
+                frontier,
+                after,
+                0,
+                &mut Vec::new(),
+                frontier.is_some(),
+                after.is_some(),
+                take,
+                &mut out,
+            );
+            keys(&lists, out)
+        };
+        assert_eq!(run(None, None, 4), ["a|m1", "a|m2", "a|m3", "b|m1"]);
+        assert_eq!(run(None, Some(&[2, 10]), 3), ["b|m2", "b|m3", "c|m1"]);
+        // Frontier (b, m2): a new month for a and b, every month of c.
+        assert_eq!(
+            run(Some(&[2, 20]), None, 10),
+            ["a|m3", "b|m3", "c|m1", "c|m2", "c|m3"]
+        );
+        assert_eq!(
+            run(Some(&[2, 20]), Some(&[2, 30]), 10),
+            ["c|m1", "c|m2", "c|m3"]
+        );
+        assert!(run(Some(&[5, 30]), None, 10).is_empty());
+        let cursor = Cursor {
+            domain: Some("source.month".into()),
+            slice: Some("b|m2".into()),
+            frontier: Some(vec![2, 20]),
+            sweep: Some(vec![5, 30]),
+            after: Some(vec![2, 30]),
+            ..Cursor::default()
+        };
+        assert_eq!(Cursor::parse(Some(&cursor.text())), Some(cursor));
     }
 
     #[test]

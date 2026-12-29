@@ -39,6 +39,21 @@ the installed ``rflow``, ``rflow project`` and ``rflow worker`` only:
    progress; once that body is released, a second campaign of ``T-2d``
    only. ``T-1d``, failed by the schedule, is never filled and stays
    ``missing``; every day's body ran once.
+4. (AU-12, a multi domain) the flow ``captions`` writes ``captions:raw``,
+   partitioned by ``multi(source=dynamic("sources"), month=monthly())``,
+   with the sources ``alpha`` and ``beta``. Its schedule ``monthly`` selects
+   the multi domain through a rule for each dimension, ``partitions:
+   {monthly: previous, sources: all}``: a rule naming only ``monthly`` is
+   refused at plan with ``SCHEDULE_PARTITION_INVALID`` naming ``sources``.
+   Its run of ``T`` selects ``alpha|M-1`` and ``beta|M-1`` (``M`` the month
+   of ``T``) and fails. With the fixed lookback at the first day of
+   ``M-3`` (the schedule's start), the policy ``monthly.fill`` fills each source's months ``M-3``
+   and ``M-2`` (``reprocess: missing``) and never the failed ``M-1``. A new
+   source ``gamma`` is then caught up along time, ``M-3`` to ``M-1``, at
+   the policy's next evaluation (the journey re-applies a changed
+   ``max-members`` so it is due at once instead of at the next tick);
+   every filled key's body ran once and ``rflow partitions status`` reads
+   each current, the failed ones missing.
 
 Killing the process inside the evaluation transaction itself is engine
 conformance (``a_policy_starts_one_backfill_through_lost_commits_and_a_
@@ -134,6 +149,29 @@ def tally():
 """
 
 
+# A multi domain of dynamic sources by month; the body fails for the
+# multi keys listed in BROKEN.
+CAPTIONS = """\
+from pathlib import Path
+
+from rflow.local import asset, dynamic, monthly, multi, partition_keys, task
+
+BROKEN = {broken!r}
+SEEN = Path({seen!r})
+raw = asset("captions:raw", partitions=multi(source=dynamic("sources"), month=monthly()))
+
+
+@task(assets=["captions:raw"], record_assets=True)
+def captions():
+    keys = partition_keys(raw)
+    with SEEN.open("a", encoding="utf-8") as seen:
+        seen.write(",".join(keys) + "\\n")
+    if set(keys) & set(BROKEN):
+        raise ValueError("a broken source month")
+    return {{key: 1 for key in keys}}
+"""
+
+
 def day(at_s):
     return time.strftime("%Y-%m-%d", time.gmtime(at_s))
 
@@ -142,7 +180,14 @@ def instant(at_s):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at_s))
 
 
-def project(case, ledger, sales=False):
+def month(at_s, back):
+    """The monthly key ``back`` months before the month of ``at_s``."""
+    year, number = time.gmtime(at_s)[:2]
+    index = year * 12 + number - 1 - back
+    return f"{index // 12:04}-{index % 12 + 1:02}"
+
+
+def project(case, ledger, sales=False, captions=None):
     t = case.t
     text = (f"schedules:\n  daily:\n    flow: orders\n    every: 1d\n"
             f"    start: '{instant(t - 10 * DAY)}'\n")
@@ -158,6 +203,12 @@ def project(case, ledger, sales=False):
         text += (f"  nightly:\n    flow: sales\n    every: 1d\n"
                  f"    start: '{instant(t - 5 * DAY)}'\n    partitions: previous\n")
         settings += f"    sales:\n      backfill:\n        lookback: '{day(t - 5 * DAY)}'\n"
+    if captions:
+        rule, members = captions
+        text += (f"  monthly:\n    flow: captions\n    every: 1d\n"
+                 f"    start: '{month(t, 3)}-01T00:00:00Z'\n    partitions: {rule}\n")
+        settings += (f"    captions:\n      backfill:\n"
+                     f"        lookback: '{month(t, 3)}-01'\n        max-members: {members}\n")
     path = case.project / "rflow_project.yml"
     base = path.read_text().split("schedules:")[0]
     path.write_text(base + text + settings)
@@ -344,6 +395,102 @@ def partitioned(case):
           "T-2d; the scheduled T-1d failed and was never filled")
 
 
+def multi(case):
+    # 4. AU-12 over a multi domain: per-dimension rules, a new member.
+    t = case.t
+    months = {n: month(t, n) for n in (1, 2, 3)}
+    seen = case.root / "captions.seen"
+    failed = [f"alpha|{months[1]}", f"beta|{months[1]}"]
+    case.flow_file("captions", CAPTIONS.format(broken=failed, seen=str(seen)))
+    case.apply()
+
+    def target(*args, code=0, error=None):
+        return case.journey.command(
+            f"rflow {' '.join(str(a) for a in args[:2])}",
+            [case.journey.flow, *args, "--target", "shared"],
+            cwd=case.project, env=case.env, code=code, error=error)
+
+    target("partitions", "add", "sources", "alpha", "beta")
+    # A rule must name every dimension of the multi domain.
+    project(case, ledger=True, sales=True, captions=("{monthly: previous}", 64))
+    for expected in ("SCHEDULE_PARTITION_INVALID", "sources"):
+        target("project", "plan", "--out", case.root / "partial.json", code=2, error=expected)
+    rule = "{monthly: previous, sources: all}"
+    project(case, ledger=True, sales=True, captions=(rule, 64))
+    case.apply()
+
+    def campaigns():
+        return [b for b in policy_backfills(case) if b["started_by"] == "policy monthly.fill"]
+
+    def filled(names):
+        keys = []
+        for name in names:
+            shown = case.show(name)
+            values = shown["backfill"]["values"]
+            require(values["reprocess"] == "missing"
+                    and values["membership.domain"] == "source.month"
+                    and all(r["outcome"] == "succeeded" for r in shown["requests"]),
+                    f"{name}: {values} {shown['requests']}")
+            keys += values["membership.selection"]["keys"]
+        return sorted(keys)
+
+    workers = []
+
+    def until(what, expected):
+        # A policy evaluation the last worker's idle exit left due runs in
+        # the next one.
+        def done():
+            found = campaigns()
+            if all(b["state"] == "completed" for b in found) and sorted(
+                    k for b in found for k in b["values"]["membership.selection"]["keys"]
+            ) == expected:
+                return found
+            workers.append(Worker(case, f"captions{len(workers)}", "--idle-exit", "15"))
+            workers[-1].exited()
+            return None
+        return case.wait(what, done)
+
+    first_keys = sorted(f"{s}|{months[n]}" for s in ("alpha", "beta") for n in (2, 3))
+    until("the first fills", first_keys)
+    request = case.flow("schedules", "show", "monthly", "--json")["requests"][0]
+    selection = {"monthly": {"keys": [months[1]]}, "sources": "all"}
+    state = inspect(case, request["run"])
+    require(request["key"] == key(t) and request["context"]["partitions"] == selection
+            and state["state"] == "failed", f"the scheduled run: {request} {state}")
+    explained = json.loads(target("explain", "--run-id", request["run"], "--task", "captions"))
+    [output] = explained["partitions"]["outputs"]
+    require(output["domain"] == "source.month"
+            and [s["key"] for s in output["slices"]] == failed,
+            f"the scheduled run's output: {explained['partitions']}")
+    first = [b["name"] for b in campaigns()]
+    require(filled(first) == first_keys, f"the first fills: {campaigns()}")
+
+    target("partitions", "add", "sources", "gamma")
+    project(case, ledger=True, sales=True, captions=(rule, 32))
+    case.apply()
+    gamma = [f"gamma|{months[n]}" for n in (3, 2, 1)]
+    until("the new source's fills", sorted(first_keys + gamma))
+    later = [b["name"] for b in campaigns() if b["name"] not in first]
+    require(filled(later) == gamma, f"the new source's fills: {campaigns()}")
+    # Later workers start nothing more.
+    Worker(case, "captions-later", "--idle-exit", "15").exited()
+    require(len(campaigns()) == len(first) + len(later), f"another fill: {campaigns()}")
+    span = f"alpha|{months[3]}..alpha|{months[1]}"
+    status = {}
+    for source in ("alpha", "beta", "gamma"):
+        listed = json.loads(target("partitions", "status", "captions:raw", "--partitions",
+                                   span.replace("alpha", source)))
+        status.update({s["key"]: s["status"] for s in listed["slices"]})
+    require(status == {f"{s}|{months[n]}": "missing" if f"{s}|{months[n]}" in failed
+                       else "current" for s in ("alpha", "beta", "gamma") for n in (1, 2, 3)},
+            f"status: {status}")
+    ran = sorted(k for line in seen.read_text().splitlines() for k in line.split(","))
+    require(ran == sorted(failed + filled(first) + filled(later)), f"bodies ran: {ran}")
+    print("multi: monthly selected source.month through a rule for each dimension; its "
+          "policy filled each source's missing months but never the failed one, then "
+          "caught the new source up along time")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres, "policy")
     case.t = int(time.time()) // DAY * DAY
@@ -351,6 +498,7 @@ def run(journey, postgres):
         gaps(case)
         held(case)
         partitioned(case)
+        multi(case)
     finally:
         case.stop_all()
 
