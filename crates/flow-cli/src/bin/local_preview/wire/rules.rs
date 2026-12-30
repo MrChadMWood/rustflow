@@ -1371,7 +1371,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(6),
-        message: "a recording task returns no value, declares bounded assets and checks over them, no retry off the execution engine, and no loss_policy, codec, deadline, trigger rule, semantic yield, once or named outputs; other tasks declare no assets",
+        message: "a recording task returns no value, declares bounded assets and checks over them, no retry or loss_policy off the execution engine, and no codec, deadline, trigger rule, semantic yield, once or named outputs; other tasks declare no assets",
         hint: "keep recorded assets on plain tasks with no data consumers",
         check: |i| {
             let plan = i.plan;
@@ -1391,10 +1391,12 @@ pub static RULES: &[Rule] = &[
                                 !identifier(name) || !task.assets.contains(&check.asset)
                             })
                             // The engine accepts a recording task's
-                            // retry: a failure publishes nothing, so only
-                            // the succeeding attempt's records commit.
+                            // retry and loss policy: a failure publishes
+                            // nothing and a lost attempt's fence is stale
+                            // once recovery settles it, so only the
+                            // succeeding attempt's records commit.
                             || (task.retry.is_some() && !i.read.engine)
-                            || task.loss_policy.is_some()
+                            || (task.loss_policy.is_some() && !i.read.engine)
                             || task.output_codec.is_some()
                             || task.deadline_at_ms.is_some()
                             || task.trigger_rule.is_some()

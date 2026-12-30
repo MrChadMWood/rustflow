@@ -36,6 +36,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "a_recording_lost_before_its_completion_commits_nothing",
             lost_before_completion,
         ),
+        (
+            "a_recording_lost_under_retry_safe_is_redispatched_and_records_once",
+            lost_retry_safe,
+        ),
     ]
 }
 
@@ -436,6 +440,140 @@ fn lost_before_completion<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(
         visible(&mut e, ORDERS).map(|(commit, ..)| commit),
         Some("lost-loads".into())
+    );
+}
+
+/// The active (`reserved` or `held`) reservations of `scope`, as
+/// `(task, epoch, state)`.
+fn reservations<B: Backend>(
+    h: &mut Harness<B>,
+    scope: &WriteScope,
+) -> Vec<(String, i64, ReservationState)> {
+    let mut store = h.connect();
+    super::automation::read(&mut store, |tx| tx.load_scopes(&[scope.key()], true))
+        .reservations
+        .into_iter()
+        .map(|r| (r.task, r.epoch, r.state))
+        .collect()
+}
+
+/// A recording task with `retry` and `loss_policy = retry_safe` whose
+/// attempt is lost by lease expiry after it computed its records: the
+/// recovery makes it ready again without spending a retry and releases its
+/// write scopes; nothing of the lost attempt is recorded, and its late
+/// completion is stale, before and after the re-dispatch succeeds. The
+/// re-dispatch (a new epoch and attempt) records each asset and verdict
+/// exactly once, and its exact replay records nothing more.
+fn lost_retry_safe<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let mut plan = retrying_plan();
+    let loads_task = plan.tasks.iter_mut().find(|t| t.task == "loads").unwrap();
+    loads_task.loss_policy = LossPolicy::RetrySafe;
+    let run = e.submit(&plan, &request("safe")).unwrap();
+    let loads = id(&run, "loads");
+    let first = claim_loads(&mut e, &worker, &run);
+    let orders = asset(ORDERS, None);
+    assert_eq!(
+        reservations(h, &orders),
+        [(
+            "loads".to_owned(),
+            first.fence.epoch,
+            ReservationState::Reserved
+        )]
+    );
+    let computed = loads_envelope(
+        &first,
+        "safe-lost",
+        vec![reported("positive", CheckVerdict::Pass)],
+    );
+
+    // The worker is gone: its lease ends and recovery makes it ready.
+    h.controls.advance(i64::from(LEASE) + 1);
+    assert_eq!(e.recover_expired(&loads).unwrap(), Recovery::Ready);
+    let ready = row(&mut e, &loads);
+    assert_eq!(
+        (ready.state, ready.retries_used),
+        (InvocationState::Ready, 0)
+    );
+    assert!(reservations(h, &orders).is_empty());
+    assert!(reservations(h, &asset(TOTALS, None)).is_empty());
+    assert!(e.holds(None, 10).unwrap().is_empty());
+    rejected(e.complete(&computed), Rejection::Stale);
+    assert_eq!(e.lookup("safe-lost").unwrap(), None);
+    assert_eq!(
+        e.asset_records("safe-lost").unwrap(),
+        (Vec::new(), Vec::new())
+    );
+    assert_eq!(visible(&mut e, ORDERS), None);
+    assert_eq!(visible(&mut e, TOTALS), None);
+
+    // The re-dispatch: a new epoch and attempt, the scopes reserved again.
+    let second = claim_loads(&mut e, &worker, &run);
+    assert_eq!(second.fence.epoch, first.fence.epoch + 1);
+    assert_ne!(second.fence.attempt, first.fence.attempt);
+    assert_eq!(second.retries_used, 0);
+    assert_eq!(
+        reservations(h, &orders),
+        [(
+            "loads".to_owned(),
+            second.fence.epoch,
+            ReservationState::Reserved
+        )]
+    );
+    rejected(e.complete(&computed), Rejection::Stale);
+    let mut envelope = succeed(&second, "safe-2");
+    envelope.outputs = vec![
+        Output::inline("asset.0", &codec(), *b"[4,5]"),
+        Output::inline("asset.1", &codec(), *b"9"),
+    ];
+    envelope.checks = vec![reported("positive", CheckVerdict::Pass)];
+    let receipt = e.complete(&envelope).unwrap();
+    assert_eq!(state(&mut e, &loads), InvocationState::Succeeded);
+    assert!(reservations(h, &orders).is_empty());
+    // An exact replay is the same receipt and records nothing more; the
+    // lost attempt stays stale.
+    assert_eq!(e.complete(&envelope).unwrap(), receipt);
+    rejected(e.complete(&computed), Rejection::Stale);
+    assert_eq!(e.lookup("safe-lost").unwrap(), None);
+
+    let (materializations, checks) = e.asset_records("safe-2").unwrap();
+    let found: Vec<_> = materializations
+        .iter()
+        .map(|m| {
+            (
+                m.asset.as_str(),
+                m.digest.clone(),
+                m.attempt.as_str(),
+                m.epoch,
+            )
+        })
+        .collect();
+    let attempt = second.fence.attempt.as_str();
+    let epoch = second.fence.epoch;
+    assert_eq!(
+        found,
+        [
+            (ORDERS, blob_digest(b"[4,5]"), attempt, epoch),
+            (TOTALS, blob_digest(b"9"), attempt, epoch),
+        ]
+    );
+    assert_eq!(checks.len(), 3);
+    assert!(checks.iter().all(|c| c.commit == "safe-2"));
+    let coverage = e.slice_coverage(&loads).unwrap().unwrap();
+    assert_eq!(coverage.actual.len(), 2);
+    assert!(coverage.actual.iter().all(|m| m.commit == "safe-2"));
+    assert_eq!(
+        visible(&mut e, ORDERS),
+        Some((
+            "safe-2".into(),
+            attempt.into(),
+            blob_digest(b"[4,5]"),
+            vec![
+                ("labelled".into(), CheckVerdict::NotRun),
+                ("positive".into(), CheckVerdict::Pass),
+            ]
+        ))
     );
 }
 

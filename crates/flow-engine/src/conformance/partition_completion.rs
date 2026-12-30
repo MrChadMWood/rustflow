@@ -11,6 +11,7 @@
 use super::automation::read;
 use super::*;
 use crate::assets::{CheckSpec, ReportedCheck, TaskAssets};
+use crate::partition::status::{Span, StatusQuery};
 use crate::partition::{
     AssetPartitionSpec, Dimension, DomainSpec, ExtentSpec, OutputPort, TaskPorts,
 };
@@ -44,6 +45,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         (
             "a_retried_partitioned_recording_commits_only_the_succeeding_attempts_slices",
             retried_slices,
+        ),
+        (
+            "a_partitioned_recording_lost_under_retry_safe_releases_its_slices_and_records_once",
+            lost_retry_safe_slices,
         ),
     ]
 }
@@ -363,6 +368,154 @@ fn retried_slices<B: Backend>(h: &mut Harness<B>) {
             .actual
             .iter()
             .all(|m| m.commit == "retried-2" && m.attempt == attempt)
+    );
+}
+
+/// Each `(key, producers as (task, reserved))` of `asset`'s slices, in
+/// domain order.
+fn slice_producers<S: Store>(e: &mut Engine<S>, asset: &str) -> Vec<(String, Vec<(String, bool)>)> {
+    e.partition_status(&StatusQuery {
+        asset,
+        span: Span::All,
+        only: None,
+        after: None,
+        limit: 16,
+    })
+    .unwrap()
+    .slices
+    .into_iter()
+    .map(|slice| {
+        let producers = slice
+            .producers
+            .into_iter()
+            .map(|p| (p.task, p.reserved))
+            .collect();
+        (slice.key, producers)
+    })
+    .collect()
+}
+
+/// A partitioned recording task with `retry` and `loss_policy =
+/// retry_safe`: its attempt over `eu` and `us` is lost by lease expiry.
+/// Recovery releases both slice reservations (the slices stay requested,
+/// unfilled, and no retry is spent); the lost attempt's late completion is
+/// stale and lands no slice. The re-dispatch requests the same slices,
+/// reserves them again, and records each slice and verdict exactly once.
+fn lost_retry_safe_slices<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let mut plan = plan(false);
+    plan.tasks[0].retry = Some(RetryPolicy::fixed(1, DELAY as u64));
+    plan.tasks[0].loss_policy = LossPolicy::RetrySafe;
+    let mut store = h.connect();
+    let mut slices = move || {
+        read(&mut store, |tx| {
+            tx.load_slice_records(ORDERS, &["eu".into(), "fr".into(), "us".into()])
+        })
+        .into_iter()
+        .map(|m| (m.partition, m.coverage, m.commit, m.attempt))
+        .collect::<Vec<_>>()
+    };
+    let producers = |reserved: bool| {
+        let held = vec![("loads".to_owned(), reserved)];
+        vec![
+            ("eu".to_owned(), held.clone()),
+            ("us".to_owned(), held),
+            ("fr".to_owned(), Vec::new()),
+        ]
+    };
+
+    let run = e.submit(&plan, &eu_and_us("safe")).unwrap();
+    let loads = id(&run, "loads");
+    let first = admit(&mut e, &worker, &loads);
+    let requested: Vec<_> = first.output_slices[0]
+        .slices
+        .iter()
+        .map(|slice| slice.key.as_str())
+        .collect();
+    assert_eq!(requested, ["eu", "us"]);
+    assert_eq!(slice_producers(&mut e, ORDERS), producers(true));
+    let mut lost = succeed(&first, "safe-lost");
+    lost.outputs = vec![
+        value("asset.0@eu", b"[1]"),
+        value("asset.0@us", b"[2]"),
+        value("asset.1", b"3"),
+    ];
+
+    h.controls.advance(i64::from(LEASE) + 1);
+    assert_eq!(e.recover_expired(&loads).unwrap(), Recovery::Ready);
+    let ready = row(&mut e, &loads);
+    assert_eq!(
+        (ready.state, ready.retries_used),
+        (InvocationState::Ready, 0)
+    );
+    // Released, still requested: the slices wait for the re-dispatch.
+    assert_eq!(slice_producers(&mut e, ORDERS), producers(false));
+    rejected(e.complete(&lost), Rejection::Stale);
+    assert_eq!(e.lookup("safe-lost").unwrap(), None);
+    assert!(slices().is_empty());
+    let coverage = e.slice_coverage(&loads).unwrap().unwrap();
+    assert!(coverage.actual.is_empty());
+    assert_eq!(coverage.unfilled(ORDERS), ["eu", "us"]);
+
+    let second = admit(&mut e, &worker, &loads);
+    assert_eq!(second.fence.epoch, first.fence.epoch + 1);
+    assert_ne!(second.fence.attempt, first.fence.attempt);
+    assert_eq!(second.output_slices, first.output_slices);
+    assert_eq!(slice_producers(&mut e, ORDERS), producers(true));
+    rejected(e.complete(&lost), Rejection::Stale);
+    let mut envelope = succeed(&second, "safe-2");
+    envelope.outputs = vec![
+        value("asset.0@eu", b"[7]"),
+        value("asset.0@us", b"[8]"),
+        value("asset.1", b"15"),
+    ];
+    envelope.checks = vec![verdict_of("positive", Some("us"), CheckVerdict::Fail)];
+    let receipt = e.complete(&envelope).unwrap();
+    assert_eq!(e.complete(&envelope).unwrap(), receipt);
+    rejected(e.complete(&lost), Rejection::Stale);
+    let attempt = second.fence.attempt.clone();
+    assert_eq!(
+        slices(),
+        [
+            (
+                Some("eu".to_owned()),
+                Coverage::Value,
+                "safe-2".to_owned(),
+                attempt.clone()
+            ),
+            (
+                Some("us".to_owned()),
+                Coverage::Value,
+                "safe-2".to_owned(),
+                attempt.clone()
+            ),
+        ]
+    );
+    let (_, checks) = e.asset_records("safe-2").unwrap();
+    let verdicts: Vec<_> = checks
+        .iter()
+        .map(|c| (c.check.as_str(), c.partition.as_deref(), c.verdict))
+        .collect();
+    assert_eq!(
+        verdicts,
+        [
+            ("balanced", None, CheckVerdict::NotRun),
+            ("positive", Some("eu"), CheckVerdict::NotRun),
+            ("positive", Some("us"), CheckVerdict::Fail),
+        ]
+    );
+    let coverage = e.slice_coverage(&loads).unwrap().unwrap();
+    assert!(coverage.unfilled(ORDERS).is_empty());
+    assert!(
+        coverage
+            .actual
+            .iter()
+            .all(|m| m.commit == "safe-2" && m.attempt == attempt)
+    );
+    assert_eq!(
+        e.asset_records("safe-lost").unwrap(),
+        (Vec::new(), Vec::new())
     );
 }
 

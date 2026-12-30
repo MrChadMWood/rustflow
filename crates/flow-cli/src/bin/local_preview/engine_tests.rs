@@ -439,6 +439,46 @@ fn a_recording_task_retries_on_the_engine_and_is_refused_on_old_routes() {
     );
 }
 
+/// A recording task's loss policy, with its retry, is admitted on the
+/// engine (a project target lifts the `loss_policy` facet, see
+/// `deployment::lower_submission`): a lost attempt's fence is stale once
+/// recovery settles it, so only the succeeding attempt's records commit.
+/// Every old route (a plain run, an artifact root, a subsettable
+/// recording) still refuses it.
+#[test]
+fn a_recording_task_declares_a_loss_policy_on_the_engine_and_is_refused_on_old_routes() {
+    let task = r#"{"name":"a","inputs":{},"assets":["history:raw"],"record_assets":true,"retry":{"delay_ms":1000,"max_retries":2},"loss_policy":"retry_safe"}"#;
+    let raw = frame(&[task]);
+    assert_eq!(names(&legacy_facets(&parse(&raw), false)), ["loss_policy"]);
+    let plan = routed(&raw, true).unwrap();
+    let lowered = lower(&plan, Some("history")).unwrap();
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    engine.submit(&lowered.plan, &lowered.request).unwrap();
+
+    let artifacts = raw.replacen(r#""tasks""#, r#""artifacts":true,"tasks""#, 1);
+    let subset = frame(&[&task.replace(
+        r#"["history:raw"]"#,
+        r#"["history:raw","history:clean"],"subsettable":true"#,
+    )]);
+    // Without retry only the loss policy refuses.
+    let lone = |raw: &str| raw.replace(r#","retry":{"delay_ms":1000,"max_retries":2}"#, "");
+    for old in [
+        raw.clone(),
+        artifacts.clone(),
+        subset,
+        lone(&raw),
+        lone(&artifacts),
+    ] {
+        let Err(refused) = routed(&old, false) else {
+            panic!("{old}: admitted")
+        };
+        assert!(
+            refused.contains(&"RECORDED_ASSETS_TASK"),
+            "{old}: {refused:?}"
+        );
+    }
+}
+
 /// A task's canonical gate (`rflow._order.gate`) lowers to the engine
 /// plan's `requires`, and its resolved order to the plan's `order`, which
 /// guard 9 reads.

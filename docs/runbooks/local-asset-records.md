@@ -117,11 +117,9 @@ record no asset coverage. Other tasks can follow a recording task with
 object inputs. The [`rustflow.read/1` workspace export](local-catalogs.md#browse-several-runs-partitions-and-lineage-in-one-catalog)
 includes the materializations and check results.
 
-On every route, a recording task takes no `loss_policy`,
-`deadline_at_ms`, `trigger_rule`, `output_codec`, `outputs` or `once`, and
-no task takes its value as an input or declares assets without recording
-them (`RECORDED_ASSETS_TASK`): put the loss policy on the tasks that fetch
-the data, and follow them with the recording task.
+On every route, a recording task takes no `deadline_at_ms`, `trigger_rule`,
+`output_codec`, `outputs` or `once`, and no task takes its value as an input
+or declares assets without recording them (`RECORDED_ASSETS_TASK`).
 
 Without an artifact root, a recording task may declare `retry` and raise
 `rflow.local.RetryTask`, for example around a network fetch, with the same
@@ -129,13 +127,29 @@ policy as any other task. Each attempt's records are its own: what a failed
 or retried attempt returned is never recorded as a materialization or check
 result, and only the succeeding attempt's records commit, in the same
 transaction as its completion. A run that exhausts its retries records
-nothing for that task. A `subsettable` recording task and the artifact-root
-route take no `retry` (`RECORDED_ASSETS_TASK`).
+nothing for that task.
+
+On a project target (`rflow run --target T`, `rflow deploy submit`) it may
+also declare `loss_policy`, as any task there does; a plain `rflow run FILE`
+keeps its own `loss_policy` bounds (`LOSS_POLICY_ROUTE`). Under the default
+(`hold`) an attempt
+lost with its worker is held for an operator, with nothing recorded. Under
+`loss_policy="retry_safe"` the lost attempt is dispatched again once its
+lease ends, without spending a retry: its write scopes, and for a
+partitioned asset its slices, are released and requested again by the new
+attempt, and the new attempt records each key (and slice) once. A late
+completion of the lost attempt is refused and records nothing. Declare
+`retry_safe` only when the body can safely run again from the start, for
+example a fetch that rewrites the same data.
+
+A `subsettable` recording task and the artifact-root route take no `retry`
+or `loss_policy` (`RECORDED_ASSETS_TASK`).
 
 ```python
 from rflow.local import RetryTask, task
 
-@task(assets=["history:raw"], record_assets=True, retry={"delay_ms": 1000, "max_retries": 2})
+@task(assets=["history:raw"], record_assets=True, retry={"delay_ms": 1000, "max_retries": 2},
+      loss_policy="retry_safe")
 def fetch():
     try:
         return download()
