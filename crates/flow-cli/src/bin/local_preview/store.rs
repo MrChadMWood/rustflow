@@ -453,7 +453,7 @@ impl_preview_store!(
 fn postgres_object_error(error: flow_store_postgres::Error) -> Error {
     match error {
         flow_store_postgres::Error::Rejected(Rejection::Stale) => Error::CompletionStale,
-        flow_store_postgres::Error::Artifact(_) => Error::Artifact,
+        flow_store_postgres::Error::Artifact(code) => Error::ArtifactCheck(code.0),
         other => other.into(),
     }
 }
@@ -463,7 +463,7 @@ impl From<CommandError> for Error {
         match error {
             CommandError::OrderRefused(refusal) => Self::OrderRefused(refusal),
             CommandError::Rejected(Rejection::Stale) => Self::CompletionStale,
-            CommandError::Artifact(_) => Self::Artifact,
+            CommandError::Artifact(code) => Self::ArtifactCheck(code.0),
             _ => Self::Native,
         }
     }

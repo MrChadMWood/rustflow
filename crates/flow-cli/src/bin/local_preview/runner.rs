@@ -4911,7 +4911,7 @@ fn finish(
         None
     };
     let response = store.write_outcome(&completion, bundle.as_ref(), stored_artifact, timing);
-    if matches!(response, Err(Error::Artifact))
+    if matches!(response, Err(Error::Artifact | Error::ArtifactCheck(_)))
         && stored_artifact.is_some()
         && object_limit.is_some()
     {
