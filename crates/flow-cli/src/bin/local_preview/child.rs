@@ -529,7 +529,7 @@ pub fn verify_declarations(python: &Path, plan: &Plan) -> Result<()> {
     if plan.code.as_ref().is_some_and(|code| code.open_scope) {
         request["open_scope"] = serde_json::Value::Bool(true);
     }
-    verify_static(python, request).map_err(|_| Error::Contract)
+    verify_static(python, request)
 }
 
 pub fn verify_repair(
@@ -553,6 +553,7 @@ fn repair_verdict(reply: Result<Vec<u8>>) -> Result<()> {
     match reply.as_deref() {
         Ok(b"OK") => Ok(()),
         Ok(b"CONTRACT") => Err(Error::RepairContract),
+        Err(&Error::StaticCheckDeadline(limit)) => Err(Error::StaticCheckDeadline(limit)),
         _ => Err(Error::RepairMismatch),
     }
 }
@@ -560,6 +561,7 @@ fn repair_verdict(reply: Result<Vec<u8>>) -> Result<()> {
 fn verify_static(python: &Path, request: serde_json::Value) -> Result<()> {
     match static_reply(python, request) {
         Ok(reply) if reply == b"OK" => Ok(()),
+        Err(Error::StaticCheckDeadline(limit)) => Err(Error::StaticCheckDeadline(limit)),
         _ => Err(Error::Contract),
     }
 }
@@ -579,17 +581,38 @@ fn static_check_limit(bytes: usize) -> Duration {
 
 /// The pre-plan deadline of a static check of `bytes` request bytes. It
 /// bounds the whole checker process: no plan, lease or task budget exists yet.
-pub(super) fn static_check_live(bytes: usize) -> impl Fn() -> bool {
-    let deadline = Deadline {
-        local: Instant::now() + static_check_limit(bytes),
-        unix_ms: i64::MAX,
-    };
-    move || deadline.live()
+pub(super) struct StaticCheckBound {
+    limit: Duration,
+    until: Instant,
+}
+
+impl StaticCheckBound {
+    pub(super) fn start(bytes: usize) -> Self {
+        let limit = static_check_limit(bytes);
+        Self {
+            limit,
+            until: Instant::now() + limit,
+        }
+    }
+
+    pub(super) fn live(&self) -> bool {
+        Instant::now() < self.until
+    }
+
+    /// A checker that failed after its bound passed is reported as that
+    /// bound (`STATIC_CHECK_DEADLINE`), never as an invalid request.
+    pub(super) fn failure(&self, other: Error) -> Error {
+        if self.live() {
+            other
+        } else {
+            Error::StaticCheckDeadline(self.limit)
+        }
+    }
 }
 
 fn static_reply(python: &Path, request: serde_json::Value) -> Result<Vec<u8>> {
     let frame = serde_json::to_vec(&request).map_err(|_| Error::Contract)?;
-    let live = static_check_live(frame.len());
+    let bound = StaticCheckBound::start(frame.len());
     // A run's declaration check carries the whole plan (its source and every
     // task declaration), so it is bounded by the run frame rather than by one
     // wire message: an engine plan may hold the full task ceiling.
@@ -599,10 +622,11 @@ fn static_reply(python: &Path, request: serde_json::Value) -> Result<Vec<u8>> {
         &frame,
         MAX_RUN_BYTES,
         Vec::new(),
-        live,
+        || bound.live(),
         None,
         None,
     )
+    .map_err(|error| bound.failure(error))
 }
 
 /// Per task of `tasks`, whether the static `rflow._task_changes` child
@@ -1014,6 +1038,34 @@ fn exchange_frames(
 mod tests {
     use super::*;
     use std::{collections::BTreeMap, fs};
+
+    #[test]
+    fn a_static_check_past_its_bound_names_the_bound() {
+        let limit = static_check_limit(1);
+        let passed = StaticCheckBound {
+            limit,
+            until: Instant::now(),
+        };
+        let Error::StaticCheckDeadline(named) = passed.failure(Error::Child) else {
+            panic!("a lapsed static check reported as another failure");
+        };
+        assert_eq!(named, limit);
+        assert_eq!(
+            Error::StaticCheckDeadline(limit).message(),
+            "STATIC_CHECK_DEADLINE: the static declaration check did not finish within its \
+             5000 ms bound; the request was not judged invalid, and the check can be repeated"
+        );
+        // Before the bound, a failure keeps its own meaning.
+        assert!(matches!(
+            StaticCheckBound::start(1).failure(Error::Contract),
+            Error::Contract
+        ));
+        // The repair verifier passes the bound through instead of a refusal.
+        assert!(matches!(
+            repair_verdict(Err(Error::StaticCheckDeadline(limit))),
+            Err(Error::StaticCheckDeadline(_))
+        ));
+    }
 
     #[test]
     fn repair_contract_change_is_distinct_from_other_refusals() {

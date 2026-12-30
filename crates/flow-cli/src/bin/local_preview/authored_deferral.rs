@@ -132,8 +132,8 @@ pub(in super::super) fn verify(python: &Path, plan: &Plan) -> Result<()> {
     // The validate phase only parses the source, like the ordinary pre-plan
     // declaration check, so it has that check's whole-process bound.
     let frame = serde_json::to_vec(&frame).map_err(|_| Error::Contract)?;
-    let live = super::static_check_live(frame.len());
-    let raw = send(python, &frame, live).map_err(|_| Error::Contract)?;
+    let bound = super::StaticCheckBound::start(frame.len());
+    let raw = send(python, &frame, || bound.live()).map_err(|_| bound.failure(Error::Contract))?;
     if !matches!(
         serde_json::from_slice::<Object<ValidatedReply>>(&raw),
         Ok(Object(ValidatedReply {

@@ -48,8 +48,9 @@ workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true
-# Examples only: the source_finalization driver's explicit invocation-clock
-# advance. Inert unless a fixture driver names its file.
-flow-store = { path = "../flow-store", features = ["invocation-clock-fixture"] }
+# Examples: the source_finalization driver's explicit invocation-clock advance,
+# inert unless a fixture driver names its file. Tests: the frozen native store
+# clock (once_only_cases_sqlite), so no lease lapses because the host was slow.
+flow-store = { path = "../flow-store", features = ["invocation-clock-fixture", "store-clock-fixture"] }
 flow-store-postgres = { path = "../flow-store-postgres" }
 postgres = "=0.19.14"
