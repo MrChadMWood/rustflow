@@ -486,6 +486,10 @@ def check_refusals(cwd, flow, env, source_text):
          f"PLAN_TOO_LARGE: the plan has more than {total - 1} tasks, the configured limit"),
         ("invalid limit", [flow, "run", source, "--db", cwd / "run.sqlite"],
          {**env, "RUSTFLOW_MAX_PLAN_TASKS": "100001"}, "PLAN_LIMIT_INVALID"),
+        ("invalid static check bound", [flow, "run", source, "--db", cwd / "run.sqlite"],
+         {**env, "RUSTFLOW_STATIC_CHECK_MS": "999"},
+         "STATIC_CHECK_LIMIT_INVALID: RUSTFLOW_STATIC_CHECK_MS must be a decimal number of "
+         "milliseconds from 1000 to 86400000; nothing was written"),
     ]
     over = cwd / "over.py"
     over.write_text(fanout_only(DEFAULT_PLAN_TASKS + 1), encoding="utf-8")

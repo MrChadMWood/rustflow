@@ -5,7 +5,6 @@ use std::{
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
-    time::Duration,
 };
 
 const WORKSPACE: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
@@ -35,8 +34,11 @@ impl Drop for Scratch {
     }
 }
 
+/// These oracles are identity, refusal and no-overwrite, not elapsed time:
+/// the retained envelope is a bounded local write and read whose store
+/// deadline is checked only between steps, so no fixed instant is set.
 fn until() -> Instant {
-    Instant::now() + Duration::from_secs(10)
+    crate::runner::operator_io_deadline()
 }
 
 fn deployment() -> Deployment {

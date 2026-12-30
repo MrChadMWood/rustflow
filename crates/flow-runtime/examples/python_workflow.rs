@@ -326,6 +326,11 @@ fn run(args: &[String]) -> Result<Value, Error> {
     {
         return Err(Error("ARGUMENTS"));
     }
+    // A budget-expiry proof names a file holding how far its invocation clock
+    // has been moved forward, instead of sleeping past a short real budget.
+    if let Some(path) = std::env::var_os("PYTHON_WORKFLOW_CLOCK_ADVANCE") {
+        flow_store::invocation_clock_fixture::advance_from(path.into())?;
+    }
     let profile = profile::parse(&read(&args[3])?, true)?;
     let input = json::parse(&read(&args[4])?, profile.limits)?;
     let cancellation_mode = matches!(

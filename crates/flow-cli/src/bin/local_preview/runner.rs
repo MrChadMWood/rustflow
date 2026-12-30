@@ -135,6 +135,8 @@ pub(crate) enum Error {
     /// A pre-plan static declaration check outlived its whole-process bound
     /// (the limit it had); the request was not judged.
     StaticCheckDeadline(std::time::Duration),
+    /// `RUSTFLOW_STATIC_CHECK_MS` is not a decimal millisecond bound in range.
+    StaticCheckLimitConfig,
     /// A plan refused by the admission table: its diagnostics in table order.
     Plan(Vec<wire::rules::Diagnostic>),
     KeyedExpansion(flow_model::Error),
@@ -159,6 +161,9 @@ pub(crate) enum Error {
     PostgresProvision,
     PostgresFirstRun,
     Native,
+    /// The SQLite store stayed locked by another connection past this
+    /// connection's busy limit.
+    StoreBusy,
     CancelNotFound,
     CancelExclusionReleased,
     CancelUnknown,
@@ -225,6 +230,17 @@ impl Error {
         flow_model::command::category(flow_model::Error(code)).1
     }
 
+    /// A command that reports declaration failures under its own binding
+    /// code keeps the static check's bound refusals: they say the request was
+    /// not judged, not that it differs from what was bound.
+    pub(crate) fn or_unless_static_bound(self, binding: flow_model::Error) -> flow_model::Error {
+        match self {
+            Self::StaticCheckDeadline(_) => flow_model::Error("STATIC_CHECK_DEADLINE"),
+            Self::StaticCheckLimitConfig => flow_model::Error("STATIC_CHECK_LIMIT_INVALID"),
+            _ => binding,
+        }
+    }
+
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
@@ -235,7 +251,8 @@ impl Error {
                 return error.to_string().into();
             }
             Self::Contract => "invalid version-1 DAG request",
-            Self::StaticCheckDeadline(limit) => return format!("STATIC_CHECK_DEADLINE: the static declaration check did not finish within its {} ms bound; the request was not judged invalid, and the check can be repeated", limit.as_millis()).into(),
+            Self::StaticCheckDeadline(limit) => return format!("STATIC_CHECK_DEADLINE: the static declaration check did not finish within its {} ms bound ({} plus one second per 128 KiB of request); the request was not judged invalid, and the check can be repeated", limit.as_millis(), child::STATIC_CHECK_ENV).into(),
+            Self::StaticCheckLimitConfig => return format!("STATIC_CHECK_LIMIT_INVALID: {} must be a decimal number of milliseconds from {} to {}; nothing was written", child::STATIC_CHECK_ENV, child::STATIC_CHECK_MS_RANGE.start(), child::STATIC_CHECK_MS_RANGE.end()).into(),
             Self::Plan(diagnostics) => {
                 let Some(first) = diagnostics.first() else {
                     return "invalid version-1 DAG request".into();
@@ -273,6 +290,7 @@ impl Error {
             Self::PostgresProvision => "PostgreSQL provisioning not confirmed; check recovery-status for the selected database",
             Self::PostgresFirstRun => "preprovisioned PostgreSQL admission not confirmed; check the exact incarnation and inspect before attempting normal resume",
             Self::Native => "native task coordination or inspection failed",
+            Self::StoreBusy => "STORE_BUSY: another connection held the SQLite store's lock for this command's whole busy limit (5000 ms, or the plan's exchange_ms budget on a renewal connection); the command did not complete and can be repeated once the other writer finishes",
             Self::CancelNotFound => "no matching task in the existing local preview",
             Self::CancelExclusionReleased => {
                 "task exclusion has already been released; cancellation not acknowledged"
@@ -1069,6 +1087,56 @@ mod refusal_code_tests {
             failed.message(),
             "local PostgreSQL configuration, connection or native store failed: server error SQLSTATE 57014"
         );
+    }
+}
+
+#[cfg(test)]
+mod store_busy_tests {
+    use super::Error;
+    use flow_model::native_task::TaskCommands;
+    use flow_store::native_task::SqliteTaskStore;
+    use std::time::Duration;
+
+    #[test]
+    fn binding_codes_keep_the_static_check_bound_refusals() {
+        let binding = flow_model::Error("DAILY_TASK_BINDING_MISMATCH");
+        let deadline = Error::StaticCheckDeadline(Duration::from_secs(5));
+        assert_eq!(
+            deadline.or_unless_static_bound(binding).0,
+            "STATIC_CHECK_DEADLINE"
+        );
+        let invalid = Error::StaticCheckLimitConfig.or_unless_static_bound(binding);
+        assert_eq!(invalid.0, "STATIC_CHECK_LIMIT_INVALID");
+        assert_eq!(Error::Contract.or_unless_static_bound(binding).0, binding.0);
+    }
+
+    #[test]
+    fn a_lock_held_past_the_busy_limit_is_store_busy() {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let dir = base.join(format!("rustflow-store-busy-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("native.sqlite");
+        let mut store =
+            SqliteTaskStore::initialize(&path, "workspace:r128:00112233445566778899aabbccddeeff")
+                .unwrap();
+        // Another connection holds the write lock for the whole limit: the
+        // store's busy handler gives up, which is the code under test, not
+        // an elapsed-time oracle.
+        let holder = rusqlite::Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        store.set_wait_bound(Duration::from_millis(1)).unwrap();
+        let error = Error::from(store.register_worker("busy").unwrap_err());
+        holder.execute_batch("ROLLBACK").unwrap();
+        drop((holder, store));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(error, Error::StoreBusy));
+        assert_eq!(error.exit_code(), 2);
+        assert!(
+            error
+                .message()
+                .starts_with("STORE_BUSY: another connection held the SQLite store's lock")
+        );
+        assert!(error.message().contains("5000 ms"));
     }
 }
 
@@ -2218,6 +2286,17 @@ fn restore_artifact(
     Ok(0)
 }
 
+/// The deadline of operator artifact I/O that holds no lease or fence: none
+/// in practice. Such a read, verification or restore is bounded by its byte
+/// limit on an admitted local filesystem. The artifact store's deadline is
+/// only checked between steps, so it cannot interrupt a blocking read or
+/// sync; a fixed one (formerly five seconds) only refused reads and restores
+/// that had finished their checks, or even their durable install, on a
+/// loaded host.
+pub(super) fn operator_io_deadline() -> Instant {
+    Instant::now() + Duration::from_secs(100 * 365 * 86_400)
+}
+
 fn restore_artifact_bytes(
     artifact: &flow_model::artifact_ref::ArtifactRef,
     path: &Path,
@@ -2227,10 +2306,7 @@ fn restore_artifact_bytes(
 ) -> Result<()> {
     // An operator restore reads a bounded regular file and installs it on an
     // admitted local filesystem, so its work is bounded by the byte limit.
-    // A wall-clock deadline (formerly five seconds) cannot interrupt a
-    // blocking read or sync; it only refused restores that had finished their
-    // checks, or even their durable install, on a loaded host.
-    let deadline = Instant::now() + Duration::from_secs(100 * 365 * 86_400);
+    let deadline = operator_io_deadline();
     let check = |error: flow_model::Error| Error::ArtifactCheck(error.0);
     let cas = LocalArtifacts::open(root, namespace).map_err(check)?;
     let bytes =
@@ -3248,7 +3324,9 @@ impl<'a> Graph<'a> {
         {
             return Err(Error::Artifact);
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Retained inputs are read before any target or worker exists; no
+        // lease bounds this read, only the artifact byte limit.
+        let deadline = operator_io_deadline();
         match (&link.repair, repair) {
             (None, None) => {}
             (Some(pin), Some((tasks, source)))
@@ -3369,7 +3447,9 @@ fn preflight_artifacts(
     graph: &Graph<'_>,
     cas: Option<ObjectStore<'_>>,
 ) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // A preflight before dispatch holds no lease; dispatch stages and
+    // verifies again under its own budget.
+    let deadline = operator_io_deadline();
     let mut required = BTreeSet::new();
     for row in snapshot {
         if matches!(

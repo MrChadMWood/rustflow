@@ -58,7 +58,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             let config = read_profile(Path::new(profile))?;
             let root = read_root(&config)?.ok_or(CONFIG)?;
             root.verify_declarations(Path::new(python))
-                .map_err(|_| BINDING)?;
+                .map_err(|error| error.or_unless_static_bound(BINDING))?;
             schedule_operator::provision_root(config, root.catalog_cut().clone())
         }
         [mode, profile, evaluation, request, flag, python]
@@ -242,7 +242,8 @@ fn run(
     {
         return Err(NOT_CLAIMABLE);
     }
-    root.verify_declarations(python).map_err(|_| BINDING)?;
+    root.verify_declarations(python)
+        .map_err(|error| error.or_unless_static_bound(BINDING))?;
     std::env::set_current_dir(db.parent().ok_or(CONFIG)?).map_err(|_| CONFIG)?;
     let mut writer = SqliteTaskStore::open(db).map_err(|_| NATIVE)?;
     if writer.deployment() != deployment {

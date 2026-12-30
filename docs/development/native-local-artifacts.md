@@ -58,7 +58,12 @@ The local preview restore commands (`rflow artifact-restore` and
 retained length and pass it to `restore_exact` with no wall-clock deadline:
 the byte limit bounds their work, and a deadline could not interrupt a
 blocking read or sync, only refuse a restore that a slow sync on a loaded host
-had already completed. A refusal keeps the stable message and appends the
+had already completed. The same holds for the other local preview artifact
+I/O that holds no lease or fence: the capture workspace `fetch` and
+`freshness-event-time` reads, the hold copies of an attested event-time
+`poll`, and the retained-input reads of linked rerun and
+resume preflight. Each is bounded by its byte limit only; dispatch stages and
+verifies again under its own budget. A refusal keeps the stable message and appends the
 failed check's code: a missing backup is `ARTIFACT_BACKUP_UNAVAILABLE`, a
 special or wrong-length one `ARTIFACT_BACKUP_MISMATCH`, wrong bytes
 `ARTIFACT_DIGEST_MISMATCH` and a corrupt occupied entry

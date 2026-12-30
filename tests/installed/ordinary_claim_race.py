@@ -27,7 +27,7 @@ from contextlib import closing
 from pathlib import Path
 from time import sleep, time_ns
 
-from local_preview import NO_VALUE, ROOT, check_report, command, require
+from local_preview import NO_VALUE, ROOT, WALL_CLOCK_ENV, check_report, command, require
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE
 
@@ -145,7 +145,8 @@ def check_postgres(root, wheel, image):
 
 
 def install_venv(root, wheel):
-    env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
+    env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8",
+           **WALL_CLOCK_ENV}
     venv = root / "venv"
     command("fresh venv", [sys.executable, "-I", "-m", "venv", venv], root, env)
     bin_dir = venv / "bin"

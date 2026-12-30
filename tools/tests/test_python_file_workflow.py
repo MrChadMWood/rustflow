@@ -17,7 +17,7 @@ from python_workflow_fixture import PythonWorkflowFixture
 from jsonschema import Draft202012Validator
 from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
-from wall_clock_profile import wall_clock_incidental
+from wall_clock_profile import WALL_CLOCK_POLICY, wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -72,8 +72,12 @@ with DAG('file_data') as workflow:
 
     # Retention, replay, identity and rollback oracles, not elapsed time: these
     # cases bind the candidate with only its wall-clock lifetimes raised
-    # (wall_clock_profile.py). Expiry and deadline cases, and the compatibility
-    # cases that reopen stores born under the candidate, keep it.
+    # (wall_clock_profile.py). Cases whose subject is a profile lifetime, and
+    # the compatibility cases that reopen stores born under the candidate or
+    # name it to a predecessor, keep it. Expiry cases whose subject is the
+    # command's own invocation policy are marked too: the policy states those
+    # deadlines, and the candidate's owner lifetime would only bound their
+    # setup compile (a false APPROVAL_EXPIRED on a loaded host).
     @wall_clock_incidental
     def test_file_data_dag_commits_one_run_and_exact_parent_result_without_payload_ipc(self):
         self.construct();result=self.run_workflow();self.assertEqual(result.returncode,0,result.stderr)
@@ -221,6 +225,7 @@ with DAG('file_data') as workflow:
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout), receipt)
 
+    @wall_clock_incidental
     def test_initial_invocation_fixed_segment_expires_before_admission_without_mutation(self):
         self.construct()
         self.declare_invocation_policy()
@@ -242,6 +247,7 @@ with DAG('file_data') as workflow:
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         self.assertIsNone(json.loads(inspected.stdout))
 
+    @wall_clock_incidental
     def test_initial_invocation_fixed_segment_expires_at_fresh_worker_permission(self):
         self.construct(source='''from pathlib import Path
 from rflow import DAG, task
@@ -269,6 +275,7 @@ with DAG('permission_expiry') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_initial_invocation_expiry_preserves_terminal_finalization_inspection_and_replay(self):
         self.construct(source='''from pathlib import Path
 from rflow import DAG, task
@@ -303,6 +310,7 @@ with DAG('completed_before_expiry') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(connection.execute('SELECT body FROM task_completions').fetchall(), task_before)
 
+    @wall_clock_incidental
     def test_initial_invocation_expiry_allows_recording_observed_exit_and_completion(self):
         self.construct(source='''from pathlib import Path
 from rflow import DAG, task
@@ -457,6 +465,7 @@ with DAG('quiescent_missing_proposal') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(self.catalog_image(connection), before)
 
+    @wall_clock_incidental
     def test_quiescent_unknown_reconciliation_after_overall_expiry_does_not_renew_execution(self):
         admission, _ = self.check_quiescent_admitted_loss(unknown=True, overall_ms=5000)
         time.sleep(5.1)
@@ -802,6 +811,7 @@ with DAG('retained_scalar_proposal') as workflow:
         self.assertEqual(self.task_marker.read_text(), 'once\n')
         return receipt, workflow
 
+    @wall_clock_incidental
     def test_retained_task_publication_after_overall_expiry_uses_no_new_execution_segment(self):
         self.check_retained_task_publication(expired=True)
 
@@ -1161,6 +1171,7 @@ with DAG('retained_dedup') as workflow:
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)['state'], 'RETAINED_NOT_COMPLETED:1')
 
+    @wall_clock_incidental
     def test_initial_invocation_runtime_stops_owned_worker_at_fixed_segment_deadline(self):
         self.construct(source='''from pathlib import Path
 import time
@@ -1286,6 +1297,7 @@ with DAG('runtime_segment_expiry') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_successor_acquisition_after_overall_expiry_refuses_without_owner_change(self):
         self.construct()
         self.declare_invocation_policy(recovery=True)
@@ -1305,6 +1317,7 @@ with DAG('runtime_segment_expiry') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertFalse(self.task_marker.exists())
 
+    @wall_clock_incidental
     def test_successor_acquisition_refuses_admitted_uncertainty_without_reclassification(self):
         self.construct(source='''from pathlib import Path
 from rflow import DAG, task
@@ -1556,6 +1569,7 @@ with DAG('uncertain_successor') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertEqual(self.task_marker.read_text(), 'produce\n')
 
+    @wall_clock_incidental
     def test_successor_unstarted_cancellation_can_close_metadata_after_segment_expiry(self):
         self.prepare_successor_cancellation(segment_ms=3000)
         process, observed = self.paused('recover-cancel-finish')
@@ -1659,9 +1673,11 @@ with DAG('uncertain_successor') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             self.assertEqual(self.catalog_image(connection), before)
 
+    @wall_clock_incidental
     def test_expired_ordinary_completed_work_needs_terminal_only_recovery_not_execution_renewal(self):
         self.check_expired_ordinary_terminal_recovery(closed_finalization=False)
 
+    @wall_clock_incidental
     def test_expired_ordinary_completed_work_finalizes_without_execution_renewal(self):
         self.check_expired_ordinary_terminal_recovery(closed_finalization=True)
 
@@ -1726,11 +1742,22 @@ with DAG('expired_terminal_recovery') as workflow:
         self.assertEqual(self.task_marker.read_text(), 'once')
 
     @wall_clock_incidental
+    # The subject is the policy's overall expiry, not the candidate's owner and
+    # task lifetimes, so those are raised like the other incidental limits.
+    @wall_clock_incidental
     def test_closed_finalization_preserves_successor_cancellation_after_overall_expiry(self):
         self.check_closed_finalization_after_successor_cancellation()
 
     def check_closed_finalization_after_successor_cancellation(self):
-        self.prepare_successor_cancellation(segment_ms=3000, overall_ms=5000, closed_finalization=True)
+        # Neither budget may lapse while a loaded host prepares the run: the
+        # overall expiry is this proof's own event. After the successor's
+        # cancellation commits, the recovering driver's bound invocation clock
+        # is moved past the persisted overall deadline (the example driver's
+        # `invocation-clock-fixture` advance) instead of sleeping past a short
+        # real budget.
+        overall_ms = int(WALL_CLOCK_POLICY['overall_deadline_ms'])
+        self.prepare_successor_cancellation(segment_ms=int(WALL_CLOCK_POLICY['segment_deadline_ms']),
+                                            overall_ms=overall_ms, closed_finalization=True)
         process, observed = self.paused('recover-cancel-after-commit')
         self.assertEqual(observed['state'], 'SUCCESSOR_CANCELLATION_COMMITTED')
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -1738,9 +1765,14 @@ with DAG('expired_terminal_recovery') as workflow:
             receipts = connection.execute('SELECT * FROM task_completions').fetchall()
             admissions = connection.execute('SELECT * FROM runtime_admissions').fetchall()
             previous = connection.execute('SELECT generation FROM workspace_header').fetchone()[0]
-        time.sleep(5.1)
+            intended = json.loads(connection.execute("SELECT canonical_body FROM facts WHERE kind='WORKFLOW_INTENDED'").fetchone()[0])
+        self.assertEqual(intended['invocation_budget']['policy']['overall_deadline_ms'], str(overall_ms))
         process.kill()
         process.wait()
+        # The real clock is past the anchor, so any later observation moved by
+        # the whole overall budget is past the persisted overall deadline.
+        self.clock_advance = self.root / 'invocation-clock-advance'
+        self.clock_advance.write_text(str(overall_ms))
         result = self.run_workflow('recover-finalization', interpreter='/nonexistent')
         self.assertEqual(result.returncode, 0, result.stderr)
         outcome = json.loads(result.stdout)

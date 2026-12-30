@@ -198,6 +198,16 @@ may still raise the lifetimes outside its subject, so that its own deadline
 is the one that fires on a loaded host; a command's own invocation-policy
 budget whose expiry is not the oracle sits inside the raised owner lifetime.
 
+The installed journeys (`tests/installed`) reach the local preview's static
+declaration check, whose five-second base bound only stops a hung checker. No
+journey has that deadline as its subject, so the shared journey environments
+(`local_preview.py`, `install_sqlite_venv`, the PostgreSQL `Journey` and the
+claim-race venv) add `local_preview.WALL_CLOCK_ENV`, which raises the
+`RUSTFLOW_STATIC_CHECK_MS` setting to a finite 300 seconds. Every other limit
+keeps its default. A journey that builds its own environment adds the same
+mapping when its oracle is not that bound; the setting's own refusal
+(`STATIC_CHECK_LIMIT_INVALID`) is checked by the lifecycle journey.
+
 Developer modules (`tools/tests`, `tests/fake_service`) put no wall-clock
 `timeout=` on a wait for their own child, socket, thread or service: they
 wait for its exit, output, connection or EOF. After `SIGKILL` the reap is

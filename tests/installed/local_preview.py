@@ -24,6 +24,12 @@ SENTINELS = (
     "G1KEY7c4e9a2f1b8d6e3a5c0f9b2d4e7a1c8f3b6",
 )
 NO_VALUE = object()
+# The static declaration check's whole-process bound (five seconds plus one
+# second per 128 KiB) only stops a hung checker. No installed journey has it
+# as its subject, so the shared journey environments raise it on the wall
+# clock like the other incidental limits, and a loaded host cannot fail a
+# journey with STATIC_CHECK_DEADLINE before its oracle is reached.
+WALL_CLOCK_ENV = {"RUSTFLOW_STATIC_CHECK_MS": "300000"}
 
 
 def require(condition, message):
@@ -460,6 +466,7 @@ def main():
                 "HOME": str(root),
                 "TMPDIR": str(root),
                 "LANG": "C.UTF-8",
+                **WALL_CLOCK_ENV,
             }
             venv = root / "venv"
             create = [sys.executable, "-I", "-m", "venv", venv]

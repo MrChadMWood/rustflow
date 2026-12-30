@@ -21,6 +21,7 @@ from local_preview import (
     NO_VALUE,
     ROOT,
     SENTINELS,
+    WALL_CLOCK_ENV,
     case,
     check_report,
     require,
@@ -69,6 +70,7 @@ class Journey:
             "HOME": str(root),
             "TMPDIR": str(root),
             "LANG": "C.UTF-8",
+            **WALL_CLOCK_ENV,
         }
         self.docker = [docker, "--host=unix:///var/run/docker.sock"]
         self.secret = "G2_DSN_" + secrets.token_hex(16)

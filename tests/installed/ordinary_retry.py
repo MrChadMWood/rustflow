@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from time import sleep, time_ns
 
-from local_preview import NO_VALUE, ROOT, check_report, command, db_snapshot, require
+from local_preview import NO_VALUE, ROOT, WALL_CLOCK_ENV, check_report, command, db_snapshot, require
 from postgres_preview import Journey
 
 # Leave time for fresh subprocesses and PostgreSQL snapshots before eligibility.
@@ -492,6 +492,7 @@ def install_sqlite_venv(root, wheel):
         "HOME": str(root),
         "TMPDIR": str(root),
         "LANG": "C.UTF-8",
+        **WALL_CLOCK_ENV,
     }
     venv = root / "venv"
     command("fresh venv", [sys.executable, "-I", "-m", "venv", venv], root, env)

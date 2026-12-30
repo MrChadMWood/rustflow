@@ -55,6 +55,9 @@ fn wheel_installed_observed_source_checkpoint_race() {
 
 const STALE: &str = "flow-local: local worker completion refused by the native fence\n";
 const CONFLICT: &str = "flow-local: native task coordination or inspection failed\n";
+// A loser that waited out its SQLite busy limit behind the winner's
+// transaction is the same refused contender, now named.
+const BUSY: &str = "flow-local: STORE_BUSY: another connection held the SQLite store's lock for this command's whole busy limit (5000 ms, or the plan's exchange_ms budget on a renewal connection); the command did not complete and can be repeated once the other writer finishes\n";
 const REPLAY_MISMATCH: &str =
     "flow-local: invalid or mismatched private inbox delivery configuration\n";
 const SHORT_ROWS: &str = r#"[{"seq":1,"order":"A-17","quantity":2}]"#;
@@ -143,8 +146,9 @@ fn race(engine: &Path) {
     };
     let loser = 1 - winner;
     // The process loser can hit the ingress revision check, invocation
-    // conflict, or retained-receipt mismatch, depending on its interleaving.
-    refused(&results[loser], &[STALE, CONFLICT, REPLAY_MISMATCH]);
+    // conflict, retained-receipt mismatch or the winner's held lock,
+    // depending on its interleaving.
+    refused(&results[loser], &[STALE, CONFLICT, BUSY, REPLAY_MISMATCH]);
     let response = accepted(&results[winner]);
     let commit = response["commit"].as_str().unwrap();
     let winning_observation = [&short, &long][winner];
