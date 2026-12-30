@@ -84,8 +84,17 @@ then runs the retry. Resuming does not use up a retry or move its time.
 
 ## Allow more retries, longer delays and jitter
 
-A task can allow up to 10,000 retries, wait up to 30 days between them, and
-spread its retries with jitter:
+A task can allow more than one retry, with a fixed or doubling delay. This
+task retries three times, after 250, 500 and 1,000 ms:
+
+```python
+@task(retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"})
+def load():
+    ...
+```
+
+A task can also allow up to 10,000 retries, wait up to 30 days between them,
+cap the doubled delay and spread its retries with jitter:
 
 ```python
 @task(retry={
