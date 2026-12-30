@@ -366,10 +366,16 @@ print(json.dumps(result))
             process.communicate()
             for handle in handles:os.close(handle)
         self.addCleanup(cleanup)
-        worker=observe_while_alive(lambda:gated_python_worker_waiting(process.pid),lambda:process.poll() is None)
-        self.assertIsNotNone(worker,'no gated worker was observed waiting for a parent frame')
-        os.kill(process.pid,signal.SIGSTOP)
-        # Stopped, the host sends no frame, so the observed wait persists.
+        # A wait seen while the host runs may end, and another worker start,
+        # before the stop lands. The worker is therefore taken from the
+        # stopped host: stopped, it sends no frame, so that wait persists.
+        worker=None
+        while worker is None:
+            seen=observe_while_alive(lambda:gated_python_worker_waiting(process.pid),lambda:process.poll() is None)
+            self.assertIsNotNone(seen,'no gated worker was observed waiting for a parent frame')
+            os.kill(process.pid,signal.SIGSTOP)
+            worker=gated_python_worker_waiting(process.pid)
+            if worker is None:os.kill(process.pid,signal.SIGCONT)
         tree={}
         for member in process_tree(process.pid)[1:]:
             try:handle=os.pidfd_open(member)
