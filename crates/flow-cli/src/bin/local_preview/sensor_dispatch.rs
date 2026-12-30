@@ -128,7 +128,9 @@ pub(super) fn execute(profile: &Path, python: &Path) -> Result<Value, Error> {
         return Ok(report);
     }
 
-    prepared.verify_declarations(python).map_err(|_| BINDING)?;
+    prepared
+        .verify_declarations(python)
+        .map_err(|error| error.or_unless_static_bound(BINDING))?;
     let mut store = SqliteTaskStore::open(&config.database).map_err(|_| NATIVE)?;
     if store.deployment() != &deployment {
         return Err(BINDING);

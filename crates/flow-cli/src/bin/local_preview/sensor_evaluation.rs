@@ -256,9 +256,12 @@ fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
     }
     let packet = serde_json::to_vec(&packet).map_err(|_| CONFIG)?;
     let poll = WireValue::bytes(&packet).map_err(|_| CONFIG)?;
-    child::verify_declarations(python, &evaluator).map_err(|_| BINDING)?;
+    child::verify_declarations(python, &evaluator)
+        .map_err(|error| error.or_unless_static_bound(BINDING))?;
     for target in &targets {
-        target.verify_declarations(python).map_err(|_| BINDING)?;
+        target
+            .verify_declarations(python)
+            .map_err(|error| error.or_unless_static_bound(BINDING))?;
     }
     let cas = LocalArtifacts::initialize(&config.artifact_root, &deployment.namespace)
         .map_err(|_| NATIVE)?;

@@ -230,6 +230,17 @@ impl Error {
         flow_model::command::category(flow_model::Error(code)).1
     }
 
+    /// A command that reports declaration failures under its own binding
+    /// code keeps the static check's bound refusals: they say the request was
+    /// not judged, not that it differs from what was bound.
+    pub(crate) fn or_unless_static_bound(self, binding: flow_model::Error) -> flow_model::Error {
+        match self {
+            Self::StaticCheckDeadline(_) => flow_model::Error("STATIC_CHECK_DEADLINE"),
+            Self::StaticCheckLimitConfig => flow_model::Error("STATIC_CHECK_LIMIT_INVALID"),
+            _ => binding,
+        }
+    }
+
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
@@ -1085,6 +1096,19 @@ mod store_busy_tests {
     use flow_model::native_task::TaskCommands;
     use flow_store::native_task::SqliteTaskStore;
     use std::time::Duration;
+
+    #[test]
+    fn binding_codes_keep_the_static_check_bound_refusals() {
+        let binding = flow_model::Error("DAILY_TASK_BINDING_MISMATCH");
+        let deadline = Error::StaticCheckDeadline(Duration::from_secs(5));
+        assert_eq!(
+            deadline.or_unless_static_bound(binding).0,
+            "STATIC_CHECK_DEADLINE"
+        );
+        let invalid = Error::StaticCheckLimitConfig.or_unless_static_bound(binding);
+        assert_eq!(invalid.0, "STATIC_CHECK_LIMIT_INVALID");
+        assert_eq!(Error::Contract.or_unless_static_bound(binding).0, binding.0);
+    }
 
     #[test]
     fn a_lock_held_past_the_busy_limit_is_store_busy() {

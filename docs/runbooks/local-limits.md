@@ -102,7 +102,9 @@ judged invalid and can be repeated. Set `RUSTFLOW_STATIC_CHECK_MS` in the
 environment of `rflow` to a decimal number of milliseconds from 1,000 to
 86,400,000 to change the five-second base; the per-size allowance is added
 unchanged. An invalid setting is refused with `STATIC_CHECK_LIMIT_INVALID`
-before any state is written. Runner-side input staging and output installation each have the
+before any state is written. Schedule and sensor commands that otherwise
+report a declaration mismatch under their own binding code report these two
+codes instead. Runner-side input staging and output installation each have the
 staging budget (default 30 seconds). Renewal stops by the task budget plus four
 staging budgets from claim start (default twelve minutes), even if a staging
 syscall is stuck; the runner cannot interrupt an arbitrary blocked filesystem

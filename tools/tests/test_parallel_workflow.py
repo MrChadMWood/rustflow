@@ -631,7 +631,10 @@ from pathlib import Path
 from rflow import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a_eof():
-    Path(FIRST_STARTED).write_text(Path('/proc/self/status').read_text())
+    # Publish the status whole: the test reads it as soon as the name exists.
+    staged = Path(FIRST_STARTED + '.staged')
+    staged.write_text(Path('/proc/self/status').read_text())
+    os.replace(staged, FIRST_STARTED)
     while not Path(RELEASE).exists():
         time.sleep(0.002)
     os._exit(0)

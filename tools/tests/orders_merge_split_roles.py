@@ -468,6 +468,11 @@ def run(detached):
             "TMPDIR": "/tmp",
             "RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE": "/sidecar",
             "LD_LIBRARY_PATH": "/fixture-libs",
+            # Wall-clock incidental: these fixtures prove commit, race and
+            # delivery shapes, not the static declaration check's deployment
+            # bound, which a loaded host can otherwise spend (the installed
+            # journeys' local_preview.WALL_CLOCK_ENV).
+            "RUSTFLOW_STATIC_CHECK_MS": "300000",
         }
         if (root / "rflow-ui").is_dir():
             env["RFLOW_UI_DIR"] = "/rflow-ui"
