@@ -41,9 +41,15 @@ operator-scheduled-batch = []
 # Fixture drivers only (flow-runtime examples): an explicitly named file moves
 # the bound invocation clock forward, so a budget-expiry proof needs no race.
 invocation-clock-fixture = []
-# Native test fixtures only (flow-runtime tests): hold the native task store's
+# Native test fixtures only (flow-runtime and this crate's ordinary_deferral tests): hold the native task store's
 # SQLite clock fixed, so a lease lapses only where the test moves time past it.
 store-clock-fixture = []
 
 [lints]
 workspace = true
+
+# Holds the store clock (`StoreClock`), so its cutoffs pass when the test
+# moves them; no product build enables the feature.
+[[test]]
+name = "ordinary_deferral"
+required-features = ["store-clock-fixture"]

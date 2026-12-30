@@ -17,7 +17,7 @@ from source_journey import call_source, setup_workspace, source_argv
 import test_http_version_driver as http_fixture
 import test_secret_worker as secret_fixture
 from store_fixtures import database
-from process_waits import gated_python_worker_waiting, observe_while_alive, process_tree, wait_for_pidfds
+from process_waits import gated_python_worker_waiting, observe_while_alive, process_tree, wait_for_pidfds, waiting_on_control
 from wall_clock_profile import wall_clock_incidental, wall_clock_subject
 
 
@@ -382,7 +382,9 @@ print(json.dumps(result))
             except ProcessLookupError:continue
             handles.append(handle);tree[member]=handle
         self.assertIn(worker,tree)
-        self.assertEqual(gated_python_worker_waiting(process.pid),worker)
+        # Another worker of the stopped host may reach its own parent-frame
+        # wait before the stop; the one taken must still be in that wait.
+        self.assertTrue(waiting_on_control(worker))
         return process,worker,tree
 
     def test_host_stall_between_worker_frames_is_bounded_only_by_parent_deadlines(self):

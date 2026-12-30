@@ -12,7 +12,7 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::{
-    CommandError, SqliteTaskStore,
+    CommandError, SqliteTaskStore, StoreClock,
     local_preview::{NAMESPACE, RUN, output_contract},
 };
 use rusqlite::{Connection, params};
@@ -543,8 +543,11 @@ fn original_cutoff_and_waiting_cancellation_cannot_be_rearmed() {
     let db = scratch.db();
     let mut store = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
     let raw = Connection::open(&db).unwrap();
+    // The store's clock is held, so the cutoff passes only when the test
+    // moves it, not when a loaded host is slow between steps.
+    let clock = StoreClock::freeze(&store);
     let (wait, cancel, capped) = (task("wait"), task("cancel"), task("capped"));
-    let cutoff = sql_clock(&raw) + 1_500;
+    let cutoff = clock.now() + 1_500;
     store
         .submit_local_preview_plan_with_deadlines(
             &[
@@ -594,7 +597,7 @@ fn original_cutoff_and_waiting_cancellation_cannot_be_rearmed() {
     let capped_wake = store
         .defer_ordinary_preview(&first_capped.fence, 1, CHECKPOINT)
         .unwrap();
-    wait_until(&raw, capped_wake.eligible_at_ms);
+    clock.advance_to(capped_wake.eligible_at_ms);
     let (resumed, bytes) = store
         .claim_deferred_ordinary_preview(&capped.id, &worker, MAX_LEASE_MS)
         .unwrap()
@@ -616,6 +619,7 @@ fn original_cutoff_and_waiting_cancellation_cannot_be_rearmed() {
         .defer_ordinary_preview(&first.fence, 1, CHECKPOINT)
         .unwrap();
     let mut peer = SqliteTaskStore::open(&db).unwrap();
+    clock.hold(&peer);
     assert_eq!(
         peer.cancel(&cancel.id).unwrap(),
         Cancellation::CancelledBeforeDispatch
@@ -624,7 +628,7 @@ fn original_cutoff_and_waiting_cancellation_cannot_be_rearmed() {
         peer.cancel(&cancel.id).unwrap(),
         Cancellation::CancelledBeforeDispatch
     );
-    wait_until(&raw, cutoff);
+    clock.advance_to(cutoff);
     assert_eq!(
         peer.defer_ordinary_preview(&first.fence, 1, CHECKPOINT)
             .unwrap(),

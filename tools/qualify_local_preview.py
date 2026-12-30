@@ -405,7 +405,7 @@ NATIVE = (
             ),
             cargo_test(
                 "ordinary-deferral-native",
-                "-p flow-store --test ordinary_deferral --test ordinary_deferral_boundary",
+                "-p flow-store --features store-clock-fixture --test ordinary_deferral --test ordinary_deferral_boundary",
             ),
             cargo_test(
                 "absolute-deadline",
