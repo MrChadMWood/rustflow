@@ -776,6 +776,7 @@ impl<S: Store> Engine<S> {
             return Err(Error::Invalid(diagnostics));
         }
         let policy_revision = desired.policy.revision();
+        let limit_rows = tx.load_limits()?;
         let mut resources: Vec<(ResourceKind, String, Vec<Value>)> = desired
             .resources
             .iter()
@@ -866,8 +867,20 @@ impl<S: Store> Engine<S> {
                     );
                 }
             }
+            if kind == ResourceKind::Limit {
+                crate::limits::definition(&name, &values)?;
+            }
+            // A limit the project retired and declares again bounds again.
+            let retired = kind == ResourceKind::Limit
+                && row.is_some()
+                && limit_rows.iter().any(|limit| {
+                    limit.name == name && limit.state == flow_store_api::limits::LimitState::Retired
+                });
             let mut entry = Planned::new(kind.as_str(), name, values, stored);
             entry.forced = forced;
+            if retired {
+                entry.forced = Some("reactivate");
+            }
             if entry.forced == Some("adopt") {
                 entry
                     .extra
@@ -895,8 +908,43 @@ impl<S: Store> Engine<S> {
             &mut warnings,
         )?;
         partitions::plan_bindings(desired, &owner, &bindings, &mut planned)?;
+        // A limit this project applied and no longer declares is retired:
+        // it bounds nothing from then on. Its holders and waiters are
+        // counted for the plan's reader.
         for row in &state.resources {
+            if row.kind != ResourceKind::Limit
+                || row.managed_by != owner
+                || planned
+                    .iter()
+                    .any(|entry| entry.kind == row.kind.as_str() && entry.name == row.name)
+                || !limit_rows.iter().any(|limit| {
+                    limit.name == row.name
+                        && limit.state == flow_store_api::limits::LimitState::Active
+                })
+            {
+                continue;
+            }
+            let values = stored_values(&row.document)
+                .ok_or_else(|| StoreError::Corrupt(format!("document of resource {}", row.name)))?;
+            let usage = tx.load_limit_usage(&row.name)?;
+            let stored = (row.digest.clone(), values.clone(), row.changed_generation);
+            let mut entry = Planned::new(
+                crate::limits::ACTION_KIND,
+                row.name.clone(),
+                values,
+                Some(stored),
+            );
+            entry.forced = Some("retire");
+            entry
+                .extra
+                .insert("holders".into(), json!(usage.reserved + usage.held));
+            entry.extra.insert("waiting".into(), json!(usage.waiting));
+            planned.push(entry);
+        }
+        for row in &state.resources {
+            // A retired limit stays stored and is not missing.
             if row.managed_by == owner
+                && row.kind != ResourceKind::Limit
                 && !planned
                     .iter()
                     .any(|entry| entry.kind == row.kind.as_str() && entry.name == row.name)
@@ -1014,6 +1062,9 @@ impl<S: Store> Engine<S> {
             .map_or(0, |head| head.policy.generation);
         let mut mutations = Vec::new();
         let mut changes = 0;
+        // Limit rows are lock 11: written after the domain rows.
+        let limit_rows = tx.load_limits()?;
+        let mut limit_writes = Vec::new();
         // Domain rows are lock 10: taken last, by name, after the loop.
         let mut domain_actions = Vec::new();
         // Asset bindings follow the domains they name.
@@ -1070,10 +1121,47 @@ impl<S: Store> Engine<S> {
                 )?);
                 continue;
             }
+            if action.kind == crate::limits::ACTION_KIND {
+                // The resource row carries the definition as declared; the
+                // limit row is what a claim reads. A retired limit keeps
+                // both, and its row stops bounding.
+                let definition = match action.action.as_str() {
+                    "retire" => None,
+                    _ => Some(crate::limits::definition(&action.name, &action.values)?),
+                };
+                let stored = state
+                    .resources
+                    .iter()
+                    .find(|row| row.kind == ResourceKind::Limit && row.name == action.name);
+                if definition.is_none() && stored.is_none() {
+                    return Err(refusal(
+                        "PROJECT_PLAN_DIGEST",
+                        "a retired limit is not stored",
+                    ));
+                }
+                mutations.push(Mutation::PutResource {
+                    expect_generation: stored.map(|row| row.changed_generation),
+                    row: ResourceRow {
+                        kind: ResourceKind::Limit,
+                        name: action.name.clone(),
+                        digest,
+                        document,
+                        managed_by: owner.clone(),
+                        changed_generation: generation,
+                    },
+                });
+                limit_writes.extend(crate::limits::applied(
+                    limit_rows.iter().find(|row| row.name == action.name),
+                    &action.name,
+                    definition.as_ref(),
+                    now_ms,
+                ));
+                continue;
+            }
             if action.action == "retire" {
                 return Err(refusal(
                     "PROJECT_PLAN_DIGEST",
-                    "only a flow, an automation or a partition domain is retired",
+                    "only a flow, an automation, a partition domain or a limit is retired",
                 ));
             }
             if action.kind == "flow" {
@@ -1179,6 +1267,7 @@ impl<S: Store> Engine<S> {
             &owner,
             generation,
         )?);
+        mutations.extend(limit_writes);
         mutations.push(Mutation::InsertProjectRevision(ProjectRevisionRow {
             generation,
             project: parsed.project.clone(),

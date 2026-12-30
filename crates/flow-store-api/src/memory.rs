@@ -11,6 +11,7 @@ use flow_model::native_task::{Fence, InvocationId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+mod limits;
 mod partitions_orders;
 
 type Key2 = (String, String);
@@ -86,6 +87,8 @@ struct State {
     members: BTreeMap<(String, i64), AutomationMemberRow>,
     /// Partitions and ordering.
     partitions_orders: partitions_orders::PartitionsOrders,
+    /// Named limits.
+    limits: limits::Limits,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -279,6 +282,13 @@ impl State {
                 .keys()
                 .filter(|(r, ..)| of(r))
                 .count(),
+            RunTable::LimitWaiter => self.limits.waiters.keys().filter(|(_, r, _)| of(r)).count(),
+            RunTable::LimitReservation => self
+                .limits
+                .reservations
+                .keys()
+                .filter(|(_, r, ..)| of(r))
+                .count(),
             RunTable::EventOutbox => self.events.iter().filter(|e| of(&e.run)).count(),
             RunTable::Edge => self.edges.keys().filter(|(r, _, _, _)| of(r)).count(),
             RunTable::Reservation => self.reservations.keys().filter(|(r, ..)| of(r)).count(),
@@ -383,6 +393,12 @@ impl State {
                     limit,
                     |(r, ..), _| of(r),
                 );
+            }
+            RunTable::LimitWaiter => {
+                take(&mut self.limits.waiters, limit, |(_, r, _), _| of(r));
+            }
+            RunTable::LimitReservation => {
+                take(&mut self.limits.reservations, limit, |(_, r, ..), _| of(r));
             }
             RunTable::EventOutbox => {
                 let mut left = limit;
@@ -670,6 +686,7 @@ impl Tx for MemoryTx<'_> {
             run_limit: None,
             gate: Default::default(),
             asset_inputs: Default::default(),
+            limits: Default::default(),
         }))
     }
 
@@ -766,6 +783,11 @@ impl Tx for MemoryTx<'_> {
         Ok(state.holds.get(&position).map(|hold| HoldDetail {
             hold: hold.clone(),
             reservations: state.reservations_of(run, task, epoch),
+            limits: state
+                .limit_reservations(run, task)
+                .into_iter()
+                .filter(|row| row.epoch == epoch)
+                .collect(),
             resolutions: state
                 .resolutions
                 .values()
@@ -2354,6 +2376,65 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn load_limits(&mut self) -> StoreResult<Vec<crate::limits::LimitRow>> {
+        Ok(self.state.limits.rows.values().cloned().collect())
+    }
+
+    fn load_limit_slots(
+        &mut self,
+        names: &[String],
+        run: &str,
+        task: &str,
+        _wait: bool,
+    ) -> StoreResult<crate::limits::LimitSlots> {
+        Ok(self.state.limit_slots(names, run, task))
+    }
+
+    fn load_limit_reservations(
+        &mut self,
+        run: &str,
+        task: &str,
+    ) -> StoreResult<Vec<crate::limits::LimitReservationRow>> {
+        Ok(self.state.limit_reservations(run, task))
+    }
+
+    fn load_limit_holders(
+        &mut self,
+        limit: &str,
+        most: u32,
+    ) -> StoreResult<Vec<crate::limits::LimitReservationRow>> {
+        Ok(self.state.limit_holders(limit, most))
+    }
+
+    fn load_limit_waiters(
+        &mut self,
+        limit: &str,
+        most: u32,
+    ) -> StoreResult<Vec<crate::limits::LimitWaiter>> {
+        let mut rows = self.state.limit_waiters(limit);
+        rows.truncate(most as usize);
+        Ok(rows)
+    }
+
+    fn load_limit_usage(&mut self, limit: &str) -> StoreResult<crate::limits::LimitUsage> {
+        Ok(self.state.limit_usage(limit))
+    }
+
+    fn load_limit_waits(
+        &mut self,
+        run: &str,
+        task: &str,
+    ) -> StoreResult<Vec<crate::limits::LimitWaiterRow>> {
+        Ok(self
+            .state
+            .limits
+            .waiters
+            .values()
+            .filter(|row| row.run == run && row.task == task)
+            .cloned()
+            .collect())
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return conflict("apply in a read transaction");
@@ -2954,6 +3035,7 @@ impl Tx for MemoryTx<'_> {
                 }
                 Mutation::Partitions(mutation) => state.apply_partition(mutation)?,
                 Mutation::Orders(mutation) => state.apply_order(mutation)?,
+                Mutation::Limits(mutation) => state.apply_limit(mutation)?,
                 Mutation::DeleteMembers { automation, limit } => {
                     let doomed: Vec<_> = state
                         .members
@@ -3102,7 +3184,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 217"
+            "unsupported store format: found execution format 106, this build reads only execution format 218"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

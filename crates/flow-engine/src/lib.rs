@@ -18,6 +18,7 @@ pub mod envelope;
 pub mod evidence;
 pub mod generation;
 pub mod history;
+pub mod limits;
 pub mod lineage;
 pub mod link;
 pub mod maintenance;
@@ -42,8 +43,8 @@ pub use assets::{CheckSpec, ReportedCheck, TaskAssets};
 pub use automation::{AutomationPass, AutomationWork, Dispatched, Evaluated};
 pub use decide::{
     Admission, AssetInput, CAPABILITY_ARTIFACT_STORES, FAILURE_INPUT_MISSING,
-    FAILURE_INPUT_UNAVAILABLE, Input, InputReport, OutputSlice, OutputSlices, Refusal, Settlement,
-    Verdict, Wait, reachable_stores,
+    FAILURE_INPUT_UNAVAILABLE, Input, InputReport, LimitHolder, OutputSlice, OutputSlices, Refusal,
+    Settlement, Verdict, Wait, reachable_stores,
 };
 pub use envelope::{
     BodyStarted, Deferral, Deferred, Envelope, Evaluation, EvaluationRequest, Output,
@@ -232,7 +233,8 @@ pub struct Explanation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskWait {
     pub task: String,
-    /// Guard 7's [`Wait::RunLimit`] (the whole run waits) or guard 9's
+    /// Guard 7's [`Wait::RunLimit`] (the whole run waits) or
+    /// [`Wait::Limit`] (a named limit has no free slot), or guard 9's
     /// [`Wait::Gate`].
     pub wait: Wait,
     /// As [`Explanation::hazard`].
@@ -1069,6 +1071,7 @@ impl<S: Store> Engine<S> {
         // like the placement rows; each candidate's flow reduces it.
         let mut generation: Option<generation::GenerationSettings> = None;
         let mut limits = runs::ClaimLimits::default();
+        let mut named = limits::ClaimNamed::default();
         // `last_seen_at_ms`, decided from the first context's locked worker
         // row, or read on its own when there is no candidate at all.
         let mut seen: Option<Option<Mutation>> = None;
@@ -1102,7 +1105,69 @@ impl<S: Store> Engine<S> {
             };
             let settings = generation::applied(&mut tx, &deployment, ctx.run.flow.as_deref())?;
             generation = Some(deployment);
-            match decide::decide_claim(&ctx, lease_ms, &settings, self.limits.gate_recheck_ms)? {
+            let decide = |ctx: &ClaimContext| {
+                decide::decide_claim(
+                    ctx,
+                    lease_ms,
+                    &settings,
+                    self.limits.gate_recheck_ms,
+                    self.limits.limit_recheck_ms,
+                )
+            };
+            let mut decision = decide(&ctx)?;
+            // Named limits are read last, and only for a candidate every
+            // other guard admits: one that waits for anything else takes
+            // no slot and no limit lock.
+            let mut locked = false;
+            match &mut decision {
+                ClaimDecision::Admit(..) => {
+                    locked = named.fill(&mut tx, &mut ctx, false, false)?;
+                    if ctx.limits.present {
+                        decision = decide(&ctx)?;
+                    }
+                }
+                ClaimDecision::Settle(mutations)
+                    if ctx.invocation.state == InvocationState::Deferred =>
+                {
+                    mutations.extend(named.settle(&mut tx, &ctx)?);
+                }
+                _ => {}
+            }
+            // A limit lock (lock 11) is never held while this transaction
+            // waits for another lock: a claim that took one and admits
+            // nothing commits what it decided and goes on in a new
+            // transaction.
+            if locked && !matches!(decision, ClaimDecision::Admit(..)) {
+                let only = selector.only.is_some();
+                if let ClaimDecision::Park(_, mutations) = decision {
+                    tx.apply(mutations)?;
+                    wrote = true;
+                    skipped += 1;
+                } else {
+                    examined += 1;
+                }
+                if wrote {
+                    committed(tx)?;
+                } else {
+                    drop(tx);
+                }
+                tx = self.store.begin(Intent::Write)?;
+                wrote = false;
+                placement = None;
+                generation = None;
+                limits = runs::ClaimLimits::default();
+                named = limits::ClaimNamed::default();
+                if only {
+                    break;
+                }
+                selector.after = Some(ClaimCursor {
+                    not_before_ms: ctx.invocation.not_before_ms,
+                    run: ctx.invocation.id.run,
+                    task: ctx.invocation.id.task,
+                });
+                continue;
+            }
+            match decision {
                 // Nothing written: a draining worker simply finds no work.
                 ClaimDecision::Refuse(Refusal::WorkerDraining) => return Ok(None),
                 // Not for this worker; the task stays ready for an eligible one.
@@ -1123,11 +1188,13 @@ impl<S: Store> Engine<S> {
                     admission.output_slices =
                         Self::output_slices(&mut tx, &ctx, self.limits.port_slices)?;
                     mutations.extend(seen.flatten());
+                    limits::last(&mut mutations);
                     tx.apply(mutations)?;
                     committed(tx)?;
                     return Ok(Some(*admission));
                 }
-                ClaimDecision::Settle(mutations) => {
+                ClaimDecision::Settle(mut mutations) => {
+                    limits::last(&mut mutations);
                     tx.apply(mutations)?;
                     wrote = true;
                 }
@@ -1409,6 +1476,7 @@ impl<S: Store> Engine<S> {
                         ctx.now_ms,
                     )?;
                 }
+                limits::last(&mut mutations);
                 tx.apply(mutations)?;
                 committed(tx)?;
                 Ok(receipt)
@@ -1816,6 +1884,7 @@ impl<S: Store> Engine<S> {
                         settle.now_ms,
                     )?;
                 }
+                limits::last(&mut mutations);
                 tx.apply(mutations)?;
                 committed(tx)?;
                 Ok(Resolved {
@@ -1876,6 +1945,7 @@ impl<S: Store> Engine<S> {
                     .insert(invocation.id.task.clone(), outcome);
             }
             if !mutations.is_empty() {
+                limits::last(&mut mutations);
                 tx.apply(mutations)?;
                 committed(tx)?;
             }
@@ -1943,6 +2013,9 @@ impl<S: Store> Engine<S> {
             Self::load_scopes(&mut tx, ctx)?;
             runs::ClaimLimits::default().fill(&mut tx, ctx)?;
             ctx.placement = Self::load_placement(&mut tx, ctx.worker.as_ref())?;
+            // Read-only: the limits are read, never locked, and each full
+            // one names its holders.
+            limits::ClaimNamed::default().fill(&mut tx, ctx, true, true)?;
         }
         let gate = match &ctx {
             Some(ctx) => order::evaluate(ctx)?.map(|(_, node)| node),
@@ -2024,9 +2097,17 @@ impl<S: Store> Engine<S> {
     pub(crate) fn run_waits(tx: &mut S::Tx<'_>, run: &str) -> Result<Vec<TaskWait>> {
         let page = tx.load_run_page(run, None, MAX_DISCOVERY_PAGE)?;
         let mut limits = runs::ClaimLimits::default();
+        let mut named = limits::ClaimNamed::default();
+        let limited = named.any(tx)?;
+        let mut placement: Option<PlacementContext> = None;
         let mut out = Vec::new();
         for (row, _) in &page.tasks {
-            if row.state != InvocationState::Ready {
+            // A task parked for a named limit while it waits to retry has
+            // a waiter row; any other `retry_wait` waits for its time.
+            let retrying = limited
+                && row.state == InvocationState::RetryWait
+                && !tx.load_limit_waits(&row.id.run, &row.id.task)?.is_empty();
+            if row.state != InvocationState::Ready && !retrying {
                 continue;
             }
             let Some(mut ctx) = Self::load_only(tx, &row.id, "-")? else {
@@ -2041,6 +2122,24 @@ impl<S: Store> Engine<S> {
                     hazard,
                 }]);
             }
+            if limited {
+                if placement.is_none() {
+                    placement = Some(Self::load_placement(tx, None)?);
+                }
+                ctx.placement = placement.clone().unwrap_or_default();
+                named.fill(tx, &mut ctx, true, true)?;
+                if let Verdict::Wait(wait @ Wait::Limit { .. }) = decide::guard_limits(&ctx) {
+                    out.push(TaskWait {
+                        task: row.id.task.clone(),
+                        wait,
+                        hazard: None,
+                    });
+                    continue;
+                }
+            }
+            if retrying {
+                continue;
+            }
             if row.gate == "{}" {
                 continue;
             }
@@ -2051,6 +2150,66 @@ impl<S: Store> Engine<S> {
                     wait,
                     hazard: None,
                 });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Each task of `run` that a claim would leave waiting for a named
+    /// limit now, by task: [`Wait::Limit`] with the limit and its holders.
+    /// Empty for a deployment without limits and for a run that waits for
+    /// its flow's active-run limit. Read-only; nothing is parked.
+    pub fn limit_waits(&mut self, run: &str) -> Result<Vec<TaskWait>> {
+        require(valid_key(run))?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let (deployment, _) = tx.load_deployment()?;
+        Self::active(&self.deployment, &deployment)?;
+        let mut named = limits::ClaimNamed::default();
+        if !named.any(&mut tx)? {
+            return Ok(Vec::new());
+        }
+        let mut limits = runs::ClaimLimits::default();
+        let placement = Self::load_placement(&mut tx, None)?;
+        let mut out = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let page = tx.load_run_page(run, after.as_deref(), MAX_DISCOVERY_PAGE)?;
+            for (row, _) in &page.tasks {
+                let parked = match row.state {
+                    InvocationState::Ready => true,
+                    InvocationState::RetryWait => {
+                        !tx.load_limit_waits(&row.id.run, &row.id.task)?.is_empty()
+                    }
+                    _ => false,
+                };
+                if !parked {
+                    continue;
+                }
+                let Some(mut ctx) = Self::load_only(&mut tx, &row.id, "-")? else {
+                    continue;
+                };
+                limits.fill(&mut tx, &mut ctx)?;
+                if matches!(
+                    decide::guard_budget(&ctx),
+                    Verdict::Wait(Wait::RunLimit { .. })
+                ) {
+                    return Ok(Vec::new());
+                }
+                ctx.placement = placement.clone();
+                named.fill(&mut tx, &mut ctx, true, true)?;
+                if let Verdict::Wait(wait @ Wait::Limit { .. }) = decide::guard_limits(&ctx) {
+                    out.push(TaskWait {
+                        task: row.id.task.clone(),
+                        wait,
+                        hazard: None,
+                    });
+                }
+            }
+            match page.tasks.last() {
+                Some((last, _)) if page.tasks.len() == MAX_DISCOVERY_PAGE as usize => {
+                    after = Some(last.id.task.clone());
+                }
+                _ => break,
             }
         }
         Ok(out)

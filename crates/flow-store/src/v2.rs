@@ -872,6 +872,7 @@ impl Tx for SqliteTx<'_> {
             run_limit: None,
             gate: Default::default(),
             asset_inputs: Default::default(),
+            limits: Default::default(),
         }))
     }
 
@@ -1034,10 +1035,13 @@ impl Tx for SqliteTx<'_> {
                     .and_then(Iterator::collect)
             })
             .map_err(db)?;
+        let mut limits = flow_store_api::limits::reservations_of(&mut self.session(), run, task)?;
+        limits.retain(|row| row.epoch == epoch);
         Ok(Some(HoldDetail {
             hold: found,
             reservations,
             resolutions,
+            limits,
         }))
     }
 
@@ -2246,6 +2250,56 @@ impl Tx for SqliteTx<'_> {
         flow_store_api::orders::decisions(&mut self.session(), run, task)
     }
 
+    fn load_limits(&mut self) -> StoreResult<Vec<flow_store_api::limits::LimitRow>> {
+        flow_store_api::limits::limits(&mut self.session())
+    }
+
+    fn load_limit_slots(
+        &mut self,
+        names: &[String],
+        run: &str,
+        task: &str,
+        wait: bool,
+    ) -> StoreResult<flow_store_api::limits::LimitSlots> {
+        flow_store_api::limits::slots(&mut self.session(), names, run, task, wait, false)
+    }
+
+    fn load_limit_reservations(
+        &mut self,
+        run: &str,
+        task: &str,
+    ) -> StoreResult<Vec<flow_store_api::limits::LimitReservationRow>> {
+        flow_store_api::limits::reservations_of(&mut self.session(), run, task)
+    }
+
+    fn load_limit_holders(
+        &mut self,
+        limit: &str,
+        most: u32,
+    ) -> StoreResult<Vec<flow_store_api::limits::LimitReservationRow>> {
+        flow_store_api::limits::holders(&mut self.session(), limit, most)
+    }
+
+    fn load_limit_waiters(
+        &mut self,
+        limit: &str,
+        most: u32,
+    ) -> StoreResult<Vec<flow_store_api::limits::LimitWaiter>> {
+        flow_store_api::limits::waiters(&mut self.session(), limit, most)
+    }
+
+    fn load_limit_usage(&mut self, limit: &str) -> StoreResult<flow_store_api::limits::LimitUsage> {
+        flow_store_api::limits::usage(&mut self.session(), limit)
+    }
+
+    fn load_limit_waits(
+        &mut self,
+        run: &str,
+        task: &str,
+    ) -> StoreResult<Vec<flow_store_api::limits::LimitWaiterRow>> {
+        flow_store_api::limits::waits(&mut self.session(), run, task)
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return Err(StoreError::Conflict("apply in a read transaction".into()));
@@ -3024,6 +3078,9 @@ impl SqliteTx<'_> {
             }
             Mutation::Orders(mutation) => {
                 flow_store_api::orders::apply(&mut self.session(), &mutation)
+            }
+            Mutation::Limits(mutation) => {
+                flow_store_api::limits::apply(&mut self.session(), &mutation)
             }
         }
     }

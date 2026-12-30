@@ -740,6 +740,56 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_order_decisions(run, task)
     }
 
+    fn load_limits(&mut self) -> StoreResult<Vec<crate::limits::LimitRow>> {
+        self.inner.load_limits()
+    }
+
+    fn load_limit_slots(
+        &mut self,
+        names: &[String],
+        run: &str,
+        task: &str,
+        wait: bool,
+    ) -> StoreResult<crate::limits::LimitSlots> {
+        self.inner.load_limit_slots(names, run, task, wait)
+    }
+
+    fn load_limit_reservations(
+        &mut self,
+        run: &str,
+        task: &str,
+    ) -> StoreResult<Vec<crate::limits::LimitReservationRow>> {
+        self.inner.load_limit_reservations(run, task)
+    }
+
+    fn load_limit_holders(
+        &mut self,
+        limit: &str,
+        most: u32,
+    ) -> StoreResult<Vec<crate::limits::LimitReservationRow>> {
+        self.inner.load_limit_holders(limit, most)
+    }
+
+    fn load_limit_waiters(
+        &mut self,
+        limit: &str,
+        most: u32,
+    ) -> StoreResult<Vec<crate::limits::LimitWaiter>> {
+        self.inner.load_limit_waiters(limit, most)
+    }
+
+    fn load_limit_usage(&mut self, limit: &str) -> StoreResult<crate::limits::LimitUsage> {
+        self.inner.load_limit_usage(limit)
+    }
+
+    fn load_limit_waits(
+        &mut self,
+        run: &str,
+        task: &str,
+    ) -> StoreResult<Vec<crate::limits::LimitWaiterRow>> {
+        self.inner.load_limit_waits(run, task)
+    }
+
     fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
         self.inner.load_capability(revision)
     }

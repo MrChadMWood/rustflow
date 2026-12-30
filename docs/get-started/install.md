@@ -103,12 +103,12 @@ python -m pip --isolated install --no-index "$wheel"
 
 ```sh
 rflow --version
-rflow limits
+rflow limits native
 python -c "import rflow.local; print(rflow.local.__name__)"
 python -m pip --isolated check
 ```
 
-`rflow --version` prints the package version. `rflow limits` prints the native
+`rflow --version` prints the package version. `rflow limits native` prints the native
 limits as JSON; the [limits reference](../reference/limits.md) explains each
 one. If both work, continue with the
 [first tutorial](../tutorials/first-workflow.md).

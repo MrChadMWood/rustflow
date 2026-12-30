@@ -5,13 +5,14 @@
 //! (types, schema qualification, trigger syntax), which is what the two
 //! renderers here are. Constraints state invariants; none encodes a route.
 
+use crate::limits::LimitState;
 use crate::orders::{OrderDecisionKind, OrderMarkAction};
 use crate::partitions::{AssetInputState, Coverage, DomainKind, DomainState};
 use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 217;
+pub const FORMAT: i64 = 218;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -1504,6 +1505,77 @@ pub const TABLES: &[Table] = &[
         checks: &["epoch >= 0", "length(gates) BETWEEN 2 AND 4096"],
         deletable: OF_RUN,
     },
+    // Named limits. One row per limit: its applied definition and the
+    // state a claim reads beside it. The row is lock 11. Never deleted; a
+    // limit its project no longer declares is `retired`.
+    Table {
+        name: "named_limit",
+        columns: &[
+            col("name", Text),
+            col("state", Text).mutable().one_of(LimitState::NAMES),
+            col("slots", Int).null().mutable(),
+            col("members", Text).mutable(),
+            col("revision", Int).mutable(),
+            col("changed_at_ms", Int).mutable(),
+        ],
+        primary_key: &["name"],
+        indexes: &[],
+        checks: &[
+            "length(name) >= 1",
+            "revision >= 1",
+            "slots IS NULL OR slots >= 1",
+            "length(members) >= 2",
+        ],
+        deletable: Deletion::Never,
+    },
+    // One slot of a limit taken by one dispatch, with the write-scope
+    // states. Removed with its run.
+    Table {
+        name: "limit_reservation",
+        columns: &[
+            col("limit_name", Text),
+            col("run", Text),
+            col("task", Text),
+            col("epoch", Int),
+            col("state", Text).mutable().one_of(ReservationState::NAMES),
+            col("reserved_at_ms", Int),
+        ],
+        primary_key: &["limit_name", "run", "task", "epoch"],
+        indexes: &[
+            // Guard 7: who holds the limit now.
+            index(
+                "limit_reservation_active",
+                &["limit_name", "reserved_at_ms"],
+            )
+            .where_in("state", &["reserved", "held"]),
+            index("limit_reservation_owner", &["run", "task"]),
+        ],
+        checks: &["epoch > 0"],
+        deletable: OF_RUN,
+    },
+    // A claimable invocation parked for a limit with no free slot: a
+    // rebuildable hint, deleted at its admission and with its run. The
+    // index is the wake order.
+    Table {
+        name: "limit_waiter",
+        columns: &[
+            col("limit_name", Text),
+            col("run", Text),
+            col("task", Text),
+            col("parked_at_ms", Int),
+            col("woken_at_ms", Int).null().mutable(),
+        ],
+        primary_key: &["limit_name", "run", "task"],
+        indexes: &[
+            index(
+                "limit_waiter_order",
+                &["limit_name", "parked_at_ms", "run", "task"],
+            ),
+            index("limit_waiter_owner", &["run", "task"]),
+        ],
+        checks: &[],
+        deletable: Deletion::Always,
+    },
 ];
 
 pub fn table(name: &str) -> Option<&'static Table> {
@@ -1859,7 +1931,12 @@ mod tests {
             .collect();
         assert_eq!(
             always,
-            ["propagation", "retention_pin", "artifact_condemned"]
+            [
+                "propagation",
+                "retention_pin",
+                "artifact_condemned",
+                "limit_waiter"
+            ]
         );
         // Exactly a run's rows are deletable, and only while it expires.
         let mut of_run: Vec<_> = TABLES
@@ -1871,7 +1948,7 @@ mod tests {
         let mut run_tables: Vec<_> = RunTable::NAMES
             .iter()
             .copied()
-            .filter(|name| *name != "propagation")
+            .filter(|name| !["propagation", "limit_waiter"].contains(name))
             .collect();
         run_tables.sort_unstable();
         assert_eq!(of_run, run_tables);

@@ -1329,8 +1329,9 @@ pub fn admission_record(
     placement: &PlacementContext,
     domain: Option<&DomainRow>,
     generation: &crate::generation::GenerationSettings,
+    limits: &[String],
 ) -> String {
-    json!({
+    let mut record = json!({
         "capability": worker.capability_revision,
         "policy": placement.policy.as_ref().map(|head| json!({
             "generation": head.policy.generation,
@@ -1338,8 +1339,52 @@ pub fn admission_record(
         })),
         "domain": domain.map(|row| json!({"name": row.name, "generation": row.generation})),
         "generate": generation.record(),
-    })
-    .to_string()
+    });
+    // The named limits the dispatch holds a slot of; absent for none.
+    if !limits.is_empty() {
+        record["limits"] = json!(limits);
+    }
+    record.to_string()
+}
+
+/// Every task group `invocation`'s task is a member of: the groups its
+/// plan declares for it, the policy groups that list it, and every group
+/// either is a descendant of. An unreadable placement or policy
+/// contributes nothing (guards 5 and 6 refuse it).
+pub(crate) fn memberships(
+    invocation: &InvocationRow,
+    placement: &PlacementContext,
+) -> BTreeSet<String> {
+    let task = invocation.id.task.as_str();
+    let mut groups: BTreeSet<String> = TaskPlacement::parse(&invocation.placement)
+        .map(|declared| declared.groups.into_iter().collect())
+        .unwrap_or_default();
+    let policy = placement
+        .policy
+        .as_ref()
+        .and_then(PolicySpec::from_head)
+        .unwrap_or_default();
+    groups.extend(
+        policy
+            .groups
+            .iter()
+            .filter(|(_, group)| group.tasks.contains(task))
+            .map(|(name, _)| name.clone()),
+    );
+    loop {
+        let parents: Vec<String> = policy
+            .groups
+            .iter()
+            .filter(|(name, group)| {
+                !groups.contains(*name) && group.children.iter().any(|c| groups.contains(c))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if parents.is_empty() {
+            return groups;
+        }
+        groups.extend(parents);
+    }
 }
 
 /// Policy-level members of a domain, for the common-profile check of an

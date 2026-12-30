@@ -154,6 +154,9 @@ pub struct ClaimContext {
     /// an earlier admission) or [`Tx::load_slice_records`] (a first
     /// admission) for an invocation whose partition document has inputs.
     pub asset_inputs: crate::partitions::AssetInputContext,
+    /// What guard 7 reads of named limits. A backend returns it empty; the
+    /// engine fills it ([`crate::limits::LimitEvidence`]).
+    pub limits: crate::limits::LimitEvidence,
 }
 
 /// The active-run limit of a run's flow and the run's place under it.
@@ -282,6 +285,9 @@ pub struct HoldDetail {
     pub reservations: Vec<ReservationRow>,
     /// Ordered by action.
     pub resolutions: Vec<ResolutionRow>,
+    /// The limit slots the held dispatch still holds: its active limit
+    /// reservations at the hold's epoch, ordered by limit.
+    pub limits: Vec<crate::limits::LimitReservationRow>,
 }
 
 /// A waiting invocation with the states its trigger rule reads.
@@ -676,6 +682,8 @@ pub enum Mutation {
     Partitions(crate::partitions::PartitionMutation),
     /// Ordering.
     Orders(crate::orders::OrderMutation),
+    /// A named-limit write ([`crate::limits::LimitMutation`]).
+    Limits(crate::limits::LimitMutation),
 }
 
 /// One transaction. Loads observe this transaction's own applied mutations.
@@ -1358,6 +1366,66 @@ pub trait Tx {
         run: &str,
         task: Option<&str>,
     ) -> StoreResult<Vec<crate::orders::OrderDecisionRow>>;
+
+    // Named limits. Lock 11: the `named_limit` row. A claim tries it and
+    // never waits; a wake (`LimitMutation::Wake`) waits for it, after every
+    // other lock of its transaction, in ascending name order. A project
+    // apply writes the rows under the exclusive deployment lock.
+
+    /// Every limit row, ascending by name. Takes no lock of its own
+    /// (see `load_project`).
+    fn load_limits(&mut self) -> StoreResult<Vec<crate::limits::LimitRow>>;
+
+    /// Guard 7's read of `names` (distinct, ascending, each a row this
+    /// transaction read with `load_limits`) for the invocation `(run,
+    /// task)`: the active reservations other invocations hold in each, and
+    /// every active reservation of the invocation itself. Under
+    /// `Intent::Write` it takes lock 11 of each name first; with `wait`
+    /// false a backend that would block returns `contended` and loads
+    /// nothing.
+    fn load_limit_slots(
+        &mut self,
+        names: &[String],
+        run: &str,
+        task: &str,
+        wait: bool,
+    ) -> StoreResult<crate::limits::LimitSlots>;
+
+    /// Every active (`reserved` or `held`) limit reservation of one
+    /// invocation, by `(limit, epoch)`. Locks nothing.
+    fn load_limit_reservations(
+        &mut self,
+        run: &str,
+        task: &str,
+    ) -> StoreResult<Vec<crate::limits::LimitReservationRow>>;
+
+    /// Up to `most` active reservations of `limit`, oldest first by
+    /// `(reserved_at_ms, run, task, epoch)`. Locks nothing.
+    fn load_limit_holders(
+        &mut self,
+        limit: &str,
+        most: u32,
+    ) -> StoreResult<Vec<crate::limits::LimitReservationRow>>;
+
+    /// Up to `most` waiters of `limit` whose invocation is `ready` or
+    /// `retry_wait`, in wake order `(parked_at_ms, run, task)`. Locks
+    /// nothing.
+    fn load_limit_waiters(
+        &mut self,
+        limit: &str,
+        most: u32,
+    ) -> StoreResult<Vec<crate::limits::LimitWaiter>>;
+
+    /// The reservation and waiter counts of `limit`. Locks nothing; a
+    /// report, never an input to a decision.
+    fn load_limit_usage(&mut self, limit: &str) -> StoreResult<crate::limits::LimitUsage>;
+
+    /// The waiter rows of one invocation, ascending by limit. Locks nothing.
+    fn load_limit_waits(
+        &mut self,
+        run: &str,
+        task: &str,
+    ) -> StoreResult<Vec<crate::limits::LimitWaiterRow>>;
 
     /// Applies in order. Any failure poisons the transaction: drop it.
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()>;

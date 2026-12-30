@@ -118,7 +118,7 @@ __all__ = [
     "work_approved_runs",
 ]
 
-# BEGIN native limits: generated from `flow-local limits --json`; a flow-cli test
+# BEGIN native limits: generated from `flow-local limits native --json`; a flow-cli test
 # checks this block against the native limits table. Do not edit by hand.
 _LIMITS = {
     "artifact_bytes": 2048,
@@ -4317,7 +4317,7 @@ def limits():
     """The native engine's plan, wire and request limits as a JSON object."""
     try:
         result = subprocess.run(
-            [_NATIVE, "limits", "--json"], capture_output=True, check=False,
+            [_NATIVE, "limits", "native", "--json"], capture_output=True, check=False,
         )
     except OSError:
         raise LocalCommandError("cannot launch the bundled local engine") from None

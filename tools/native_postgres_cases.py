@@ -266,6 +266,7 @@ SOCKET = (
             "two_successes_of_one_unit_serialize_on_its_row_and_the_newer_owns_it",
             "resolutions_serialize_with_claims_and_with_each_other",
             "claims_and_placement_writes_have_one_transactional_order",
+            "the_last_slot_of_a_limit_has_one_winner_and_a_release_never_loses_a_waiter",
             "postgres_store_passes_every_publication_fault_case",
             "postgres_runs_the_artifact_journey_on_local_and_s3_stores",
             "due_automations_skip_a_row_another_evaluator_holds",

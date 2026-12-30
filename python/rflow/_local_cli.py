@@ -62,6 +62,8 @@ DELEGATED = (
      "list or show partition domains, add and retire dynamic keys, or show an asset's status"),
     (("streams",), "_local_deployment",
      "list or show ordered streams, or start a stream and pass a unit"),
+    (("limits",), "_local_deployment",
+     "list or show the named limits a project applied, or show the native size limits"),
     (("recovery",), "native",
      "inspect and resolve protected recovery holds, or dry-run a recovery evaluator"),
 )
@@ -760,10 +762,6 @@ def build_parser():
     )
     environment.add_argument(
         "--db", metavar="PATH", help="read the launch diagnostics from an existing SQLite run"
-    )
-    commands.add_parser(
-        "limits", help="show the native plan, wire and request limits as JSON",
-        allow_abbrev=False,
     )
     plan = commands.add_parser(
         "plan", help="show the static DAG without running it", allow_abbrev=False
@@ -1745,9 +1743,6 @@ def _main(argv, deployments):
             return 0
         if options.command == "environment":
             print(json.dumps(local.environment(db=options.db), separators=(",", ":")))
-            return 0
-        if options.command == "limits":
-            print(json.dumps(local.limits(), separators=(",", ":")))
             return 0
         if options.command == "plan":
             report = local.plan(options.source, yaml=options.yaml, assets=options.assets)

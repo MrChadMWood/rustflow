@@ -2347,6 +2347,18 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     let mut after: Option<String> = None;
     let mut all_succeeded = true;
     let unavailable = unavailable_inputs(engine, run)?;
+    // Tasks a claim leaves waiting for a named limit, with its holders.
+    let limit_waits: BTreeMap<String, Value> = engine
+        .limit_waits(run)
+        .map_err(engine_error)?
+        .iter()
+        .filter_map(|wait| {
+            Some((
+                wait.task.clone(),
+                super::deployment::limits::waiting_on(&wait.wait)?,
+            ))
+        })
+        .collect();
     let mut ready_blocked = 0;
     let mut json_codecs = JsonCodecs::default();
     loop {
@@ -2372,6 +2384,9 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
             {
                 task["input_unavailable"] = inputs.clone().into();
                 ready_blocked += 1;
+            }
+            if let Some(waiting_on) = limit_waits.get(&invocation.id.task) {
+                task["waiting_on"] = waiting_on.clone();
             }
             tasks.insert(invocation.id.task.clone(), task);
         }
@@ -2925,6 +2940,17 @@ fn explain<S: Store>(
         "decisive": decisive,
         "partitions": explanation.partitions.as_ref().map(slices_json),
     });
+    // Guard 7's full named limit, with who holds its slots.
+    if let Some(waiting_on) = explanation
+        .guards
+        .iter()
+        .find_map(|(_, verdict)| match verdict {
+            flow_engine::Verdict::Wait(wait) => super::deployment::limits::waiting_on(wait),
+            _ => None,
+        })
+    {
+        found["waiting_on"] = waiting_on;
+    }
     // Guard 9's evaluated gate tree, for a task that declares one.
     if let Some(gate) = explanation.gate {
         found["gate"] = gate.json;

@@ -227,6 +227,15 @@ SENSOR_FIELDS = (
     ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
 )
 _SENSOR_INTERVAL = re.compile(r"[1-9][0-9]{0,8}(?:s|m|h|d|w)")
+# Fields of a `limits.NAME` entry: a named limit bounds how many of its
+# member tasks run at once, across flows and runs. A member is every task of
+# a listed group and every listed task.
+LIMIT_FIELDS = (
+    ("slots", "int", None, "most member tasks running at once, 1 to 1000000; required"),
+    ("groups", "names", [], "task groups whose tasks are members: `workers.groups` names and the groups tasks declare in code"),
+    ("tasks", "names", [], "member tasks as `FLOW.TASK`; a sensor's evaluator is `SENSOR.FUNCTION`"),
+)
+_LIMIT_SLOTS = 1_000_000
 # AU-11: fields of a `recovery.settings.NAME` entry. A recovery evaluator is
 # declared by its `@recovery` code (which carries its selector); `allow` is
 # the grant of authority and is required.
@@ -315,6 +324,7 @@ _FRAGMENT_KEYS = (
     "recovery",
     # PT-05.
     "partitions",
+    "limits",
 )
 _PROJECT_KEYS = (
     "version", "name", "flow-paths", "config-paths", "default-target", "targets-file", *_FRAGMENT_KEYS,
@@ -637,7 +647,7 @@ def _check_shape(document):
              # AU-11.
              "recovery.settings",
              # PT-05.
-             "partitions"}
+             "partitions", "limits"}
     for path in (*(row[0] for row in SETTINGS), *named):
         parts = path.split(".")
         for depth in range(len(parts)):
@@ -969,15 +979,19 @@ def _task_values(entry, explicit, where):
     }
 
 
-def _python_flow(root, relative):
+def _python_flow(root, relative, groups_out):
     shown = relative.as_posix()
     try:
         source = local._read_source(root / relative)
         tree, _ = local._parse_source(source)
         tasks = {}
+        eligibility = {}
         _, tasks = local._plan(
-            source, allow_deferral=True, structure_out={}, open_scope_out=[], eligibility_out={},
+            source, allow_deferral=True, structure_out={}, open_scope_out=[],
+            eligibility_out=eligibility,
         )
+        for declared in eligibility.values():
+            groups_out.update(declared.get("groups", ()))
     except OSError:
         raise ProjectError(f"{shown}: cannot read the flow") from None
     except ValueError as exc:
@@ -1332,8 +1346,9 @@ def _yaml_order_lines(entry):
     return line, fields
 
 
-def _discover(root, flow_paths, explicit_paths):
-    """Every flow under the flow paths: ``{name: flow}``, refusing duplicates."""
+def _discover(root, flow_paths, explicit_paths, groups_out):
+    """Every flow under the flow paths: ``{name: flow}``, refusing duplicates.
+    ``groups_out`` (a set) receives the task groups the flows' code declares."""
     flows = {}
     seen = 0
     for flow_path in flow_paths:
@@ -1386,7 +1401,7 @@ def _discover(root, flow_paths, explicit_paths):
                         "tasks": _sensor_flow(relative.as_posix(), found["line"],
                                               found["function"]),
                     }
-                tasks = _python_flow(root, relative)
+                tasks = _python_flow(root, relative, groups_out)
                 if tasks is None:
                     continue
                 name, kind, implementation, line = base, "python", None, None
@@ -1821,6 +1836,43 @@ def _partitions(document):
     return out
 
 
+def _limits(document, tasks, groups):
+    """``limits.NAME`` entries with their effective values: how many member
+    tasks run at once, and the members by group and by ``FLOW.TASK``."""
+    node = _lookup(document, "limits")
+    out = {}
+    if node is None:
+        return out
+    for name, (entry, line) in _map(node, "limits").items():
+        path = f"limits.{name}"
+        if not _SCHEDULE_NAME.fullmatch(name):
+            raise ProjectError(f"{entry.file}:{line}: {path} is not a valid name (a letter, "
+                               "then at most 62 letters, digits, _ or -)")
+        given = _map(entry, path, [field for field, *_ in LIMIT_FIELDS])
+        if "slots" not in given:
+            _fail(entry, f"{path} needs slots, the most member tasks running at once")
+        slots = given["slots"][0]
+        if slots.kind != "int" or not 1 <= slots.value <= _LIMIT_SLOTS:
+            _fail(slots, f"{path}.slots must be a whole number from 1 to {_LIMIT_SLOTS}")
+        resolved = {"slots": _leaf(slots.value, "explicit", slots.where)}
+        for field, known in (("groups", groups), ("tasks", tasks)):
+            if field not in given:
+                resolved[field] = _default([])
+                continue
+            child = given[field][0]
+            listed = _names(child, f"{path}.{field}", re.compile(r"[A-Za-z0-9_.-]{1,512}"))
+            for item in child.value:
+                if item.value not in known:
+                    _fail(item, f"{path}.{field} names no {field[:-1]} {item.value}"
+                          + ("; use FLOW.TASK" if field == "tasks" else
+                             "; a group is declared in workers.groups or by a task in code"))
+            resolved[field] = _leaf(sorted(listed), "explicit", child.where)
+        if not resolved["groups"]["value"] and not resolved["tasks"]["value"]:
+            _fail(entry, f"{path} needs members: groups, tasks or both")
+        out[name] = resolved
+    return out
+
+
 def _triggers(document, flows):
     """``triggers.NAME`` entries with their effective values (PC-11, AU-06)."""
     node = _lookup(document, "triggers")
@@ -2143,7 +2195,9 @@ def load(path=None, *, target=None):
     settings, _kinds = _settings(merged, root, warnings)
     flow_paths = [Path(item) for item in settings["flow-paths"]["value"]]
     config_paths = [Path(item) for item in settings["config-paths"]["value"]]
-    flows = _discover(root, flow_paths, settings["flow-paths"]["origin"] == "explicit")
+    code_groups = set()
+    flows = _discover(root, flow_paths, settings["flow-paths"]["origin"] == "explicit",
+                      code_groups)
     tasks = {f"{flow}.{task}" for flow, entry in flows.items() for task in entry["tasks"]}
     settings["workers"] = _workers(merged, settings, tasks, settings["destinations"])
     _flow_settings(merged, flows, config_paths, root)
@@ -2154,6 +2208,7 @@ def load(path=None, *, target=None):
     settings["recovery"] = _recoveries(merged, flows)
     _order_settings(flows, settings, warnings)
     settings["partitions"].update(_partitions(merged))
+    settings["limits"] = _limits(merged, tasks, settings["workers"]["groups"].keys() | code_groups)
     patterns = _overrides(merged, flows)
     _generation_warnings(settings["generate"], patterns, warnings)
     _history_warnings(settings, warnings)
@@ -2741,6 +2796,9 @@ def _desired(document, root, target, prune=False, take_ownership=False):
     for profile, subtree in sorted(settings["workers"]["profiles"].items()):
         resources.append({"kind": "worker_profile", "name": profile,
                           "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)]})
+    for limit, subtree in sorted(settings["limits"].items()):
+        resources.append({"kind": "limit", "name": limit,
+                          "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)]})
     policy, policy_values = _policy(settings["workers"], warnings)
     return {
         "version": 1,
@@ -2857,6 +2915,9 @@ def _plan_command(options):
                              "requests)")
             elif action["action"] == "retire" and action["kind"] == "partition_domain":
                 line += f" ({action['open_runs']} open runs select it)"
+            elif action["action"] == "retire" and action["kind"] == "limit":
+                line += (f" ({action['holders']} slots in use, {action['waiting']} tasks "
+                         "waiting; it stops bounding its members)")
             elif action["action"] == "retire":
                 line += f" ({action['open_requests']} open requests)"
             elif action["action"] == "adopt":

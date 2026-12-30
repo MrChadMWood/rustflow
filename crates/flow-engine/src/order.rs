@@ -1604,7 +1604,7 @@ mod tests {
                 namespace: "deployment".into(),
                 incarnation: "i".into(),
                 active: true,
-                format: 217,
+                format: 218,
             },
             worker: None,
             run: RunRow {
@@ -1671,6 +1671,7 @@ mod tests {
             run_limit: None,
             gate: Default::default(),
             asset_inputs: Default::default(),
+            limits: Default::default(),
         };
         let spec = GateSpec::parse(&ctx.invocation.gate).unwrap();
         for commit in commits(&spec, &ctx) {

@@ -854,7 +854,7 @@ def limits_reference(root):
             "# Limits\n",
             GENERATED_NOTICE.format(source="the native limits table"),
             "RustFlow refuses a plan or request that exceeds one of these "
-            "bounds. `rflow limits` prints the same values as JSON and adds "
+            "bounds. `rflow limits native` prints the same values as JSON and adds "
             "`max_plan_tasks`, the plan task limit in effect. Set "
             "`RUSTFLOW_MAX_PLAN_TASKS` to a value from 1 to `plan_tasks_ceiling` "
             "to change that limit.\n",
