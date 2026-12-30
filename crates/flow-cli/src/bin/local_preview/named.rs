@@ -313,7 +313,7 @@ impl Graph {
                         )
                     };
                     match response {
-                        Err(Error::Artifact) => {
+                        Err(Error::Artifact | Error::ArtifactCheck(_)) => {
                             timing.check()?;
                             success = false;
                             stage = Some(ObjectFailure::OutputWrite.into());

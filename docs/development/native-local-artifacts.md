@@ -52,6 +52,19 @@ byte limit, and the exact length and SHA-256. It passes the same bytes to
 and a corrupt or unsafe entry is not replaced. This does not select a receipt,
 write SQL, or authorize execution or recovery transitions.
 
+The local preview restore commands (`rflow artifact-restore` and
+`rflow artifact-restore-materialization` on a local preview database, and
+`rflow capture repair-landing`) read the backup as a regular file of the exact
+retained length and pass it to `restore_exact` with no wall-clock deadline:
+the byte limit bounds their work, and a deadline could not interrupt a
+blocking read or sync, only refuse a restore that a slow sync on a loaded host
+had already completed. A refusal keeps the stable message and appends the
+failed check's code: a missing backup is `ARTIFACT_BACKUP_UNAVAILABLE`, a
+special or wrong-length one `ARTIFACT_BACKUP_MISMATCH`, wrong bytes
+`ARTIFACT_DIGEST_MISMATCH` and a corrupt occupied entry
+`ARTIFACT_OBJECT_COLLISION`. Store-level artifact refusals of other local
+commands append the native code the same way.
+
 `read_verified` checks workspace, backend, size and SHA-256 through EOF and
 rechecks the inode/entry. It returns the exact verified bytes, not a path or
 handle to reopen. Its explicit byte limit also bounds the returned buffer; this

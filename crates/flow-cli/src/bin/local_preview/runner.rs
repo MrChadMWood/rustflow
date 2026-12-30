@@ -170,6 +170,9 @@ pub(crate) enum Error {
     CompletionUnknown,
     Output,
     Artifact,
+    /// A local artifact check refused with this exact code: the same
+    /// refusal as `Artifact`, naming the check that failed.
+    ArtifactCheck(&'static str),
     /// A configured S3 object store refused with this exact code.
     ObjectStore(&'static str),
     /// The configured object store is outside this command's route.
@@ -201,6 +204,9 @@ pub(crate) enum Error {
     /// An execution-engine command failed; the message starts with its code.
     Engine(String),
 }
+
+const ARTIFACT_REFUSED: &str =
+    "local artifacts require an exact artifact-enabled plan and verified bytes in a trusted root";
 
 impl Error {
     /// Definite ordered refusals use their flow-model command category;
@@ -278,7 +284,8 @@ impl Error {
             Self::CompletionStale => "local worker completion refused by the native fence",
             Self::CompletionUnknown => "local worker completion not confirmed; inspect the retained task state before proceeding",
             Self::Output => "could not write local report",
-            Self::Artifact => "local artifacts require an exact artifact-enabled plan and verified bytes in a trusted root",
+            Self::Artifact => ARTIFACT_REFUSED,
+            Self::ArtifactCheck(code) => return format!("{ARTIFACT_REFUSED}: {code}").into(),
             Self::ObjectStore(code) => return format!("{code}: configured object store refused; no attempt was accepted (check the store configuration, versioning, reachability and the exact retained object version)").into(),
             Self::ObjectStoreUnsupported => "--object-store supports PostgreSQL run and resume of a managed-object graph (unconfigured built-in JSON); it excludes named outputs, byte artifacts, preprovisioned first runs, max-attempts, linked execution, restore and passive copy",
             Self::Materialization => "materialization could not be confirmed; inspect the exact asset and do not assume the task did not run",
@@ -1058,6 +1065,83 @@ mod refusal_code_tests {
             failed.message(),
             "local PostgreSQL configuration, connection or native store failed: server error SQLSTATE 57014"
         );
+    }
+}
+
+#[cfg(test)]
+mod artifact_restore_tests {
+    use super::{Error, restore_artifact_bytes};
+    use flow_model::{artifact_ref::ArtifactRef, identity::blob_digest};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    const WS: &str = "workspace:r128:00112233445566778899aabbccddeeff";
+
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn code(result: super::Result<()>) -> String {
+        let Err(error) = result else {
+            panic!("expected a refusal");
+        };
+        assert_eq!(error.exit_code(), 2);
+        let message = error.message();
+        let code = message
+            .strip_prefix(super::ARTIFACT_REFUSED)
+            .and_then(|rest| rest.strip_prefix(": "))
+            .unwrap_or_else(|| panic!("unnamed artifact refusal: {message}"));
+        code.to_owned()
+    }
+
+    #[test]
+    fn restore_refusals_name_the_failed_check_and_exact_bytes_restore_idempotently() {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let scratch = Scratch(base.join(format!("rustflow-restore-{}", std::process::id())));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&scratch.0)
+            .unwrap();
+        let root = scratch.0.join("cas");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        flow_store::native_artifacts::LocalArtifacts::initialize(&root, WS).unwrap();
+        let body = b"{\"order\":1}";
+        let artifact = ArtifactRef::local(WS, &blob_digest(body), body.len() as u64).unwrap();
+        let restore =
+            |path: &std::path::Path| restore_artifact_bytes(&artifact, path, &root, WS, 64);
+        let backup = scratch.0.join("backup");
+        assert_eq!(code(restore(&backup)), "ARTIFACT_BACKUP_UNAVAILABLE");
+        std::fs::write(&backup, b"short").unwrap();
+        assert_eq!(code(restore(&backup)), "ARTIFACT_BACKUP_MISMATCH");
+        std::fs::write(&backup, vec![b'x'; body.len()]).unwrap();
+        assert_eq!(code(restore(&backup)), "ARTIFACT_DIGEST_MISMATCH");
+        assert_eq!(
+            code(restore_artifact_bytes(
+                &artifact,
+                &backup,
+                &root,
+                "workspace:r128:ffeeddccbbaa99887766554433221100",
+                64
+            )),
+            "ARTIFACT_UNAVAILABLE"
+        );
+        std::fs::write(&backup, body).unwrap();
+        std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o400)).unwrap();
+        restore(&backup).unwrap();
+        let blob = root.join(WS).join(artifact.local_blob_name().unwrap());
+        assert_eq!(std::fs::read(&blob).unwrap(), body);
+        // An exact occupied entry is already restored.
+        restore(&backup).unwrap();
+        assert!(matches!(
+            restore_artifact_bytes(&artifact, &backup, &root, WS, 4),
+            Err(Error::ArtifactCheck("RESOURCE_LIMIT"))
+        ));
     }
 }
 
@@ -2137,22 +2221,39 @@ fn restore_artifact_bytes(
     namespace: &str,
     byte_limit: u64,
 ) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let cas = LocalArtifacts::open(root, namespace).map_err(|_| Error::Artifact)?;
-    let bytes = read_artifact_backup(path, artifact.byte_count(), byte_limit, deadline)?;
+    // An operator restore reads a bounded regular file and installs it on an
+    // admitted local filesystem, so its work is bounded by the byte limit.
+    // A wall-clock deadline (formerly five seconds) cannot interrupt a
+    // blocking read or sync; it only refused restores that had finished their
+    // checks, or even their durable install, on a loaded host.
+    let deadline = Instant::now() + Duration::from_secs(100 * 365 * 86_400);
+    let check = |error: flow_model::Error| Error::ArtifactCheck(error.0);
+    let cas = LocalArtifacts::open(root, namespace).map_err(check)?;
+    let bytes =
+        read_artifact_backup(path, artifact.byte_count(), byte_limit, deadline).map_err(check)?;
     cas.restore_exact(artifact, &bytes, byte_limit, deadline)
-        .map_err(|_| Error::Artifact)
+        .map_err(check)
 }
 
+/// Read an operator-supplied backup of exactly `count` bytes. Each refusal
+/// names its check with a stable code.
 fn read_artifact_backup(
     path: &Path,
     count: u64,
     byte_limit: u64,
     deadline: Instant,
-) -> Result<Vec<u8>> {
+) -> std::result::Result<Vec<u8>, flow_model::Error> {
+    use flow_model::Error as Code;
     use rustix::fs::{Mode, OFlags, PROC_SUPER_MAGIC, fstatfs, open, openat};
-    if count > byte_limit || Instant::now() >= deadline {
-        return Err(Error::Artifact);
+    const UNAVAILABLE: Code = Code("ARTIFACT_BACKUP_UNAVAILABLE");
+    const MISMATCH: Code = Code("ARTIFACT_BACKUP_MISMATCH");
+    const IO: Code = Code("ARTIFACT_BACKUP_IO");
+    const DEADLINE: Code = Code("ARTIFACT_DEADLINE");
+    if count > byte_limit {
+        return Err(Code("RESOURCE_LIMIT"));
+    }
+    if Instant::now() >= deadline {
+        return Err(DEADLINE);
     }
     // Check a pinned descriptor before opening for I/O: no device opens or
     // FIFO reads, and no pathname replacement between the check and read.
@@ -2162,20 +2263,24 @@ fn read_artifact_backup(
             OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|_| Error::Artifact)?,
+        .map_err(|_| UNAVAILABLE)?,
     );
-    let meta = entry.metadata().map_err(|_| Error::Artifact)?;
+    let meta = entry.metadata().map_err(|_| UNAVAILABLE)?;
     if !meta.is_file() || meta.len() != count {
-        return Err(Error::Artifact);
+        return Err(MISMATCH);
     }
     let proc = open(
         "/proc/self/fd",
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .map_err(|_| Error::Artifact)?;
-    if fstatfs(&proc).map_err(|_| Error::Artifact)?.f_type != PROC_SUPER_MAGIC {
-        return Err(Error::Artifact);
+    .map_err(|_| Code("UNSUPPORTED_ARTIFACT_FILESYSTEM"))?;
+    if fstatfs(&proc)
+        .map_err(|_| Code("UNSUPPORTED_ARTIFACT_FILESYSTEM"))?
+        .f_type
+        != PROC_SUPER_MAGIC
+    {
+        return Err(Code("UNSUPPORTED_ARTIFACT_FILESYSTEM"));
     }
     let input = openat(
         &proc,
@@ -2183,25 +2288,28 @@ fn read_artifact_backup(
         OFlags::RDONLY | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .map_err(|_| Error::Artifact)?;
+    .map_err(|_| UNAVAILABLE)?;
     let mut input = std::fs::File::from(input);
-    let length = usize::try_from(count).map_err(|_| Error::Artifact)?;
+    let length = usize::try_from(count).map_err(|_| Code("RESOURCE_LIMIT"))?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(length)
-        .map_err(|_| Error::Artifact)?;
+        .map_err(|_| Code("RESOURCE_LIMIT"))?;
     bytes.resize(length, 0);
     for chunk in bytes.chunks_mut(64 * 1024) {
         if Instant::now() >= deadline {
-            return Err(Error::Artifact);
+            return Err(DEADLINE);
         }
-        input.read_exact(chunk).map_err(|_| Error::Artifact)?;
+        input.read_exact(chunk).map_err(|_| MISMATCH)?;
     }
-    if Instant::now() >= deadline
-        || input.read(&mut [0]).map_err(|_| Error::Artifact)? != 0
-        || Instant::now() >= deadline
-    {
-        return Err(Error::Artifact);
+    if Instant::now() >= deadline {
+        return Err(DEADLINE);
+    }
+    if input.read(&mut [0]).map_err(|_| IO)? != 0 {
+        return Err(MISMATCH);
+    }
+    if Instant::now() >= deadline {
+        return Err(DEADLINE);
     }
     Ok(bytes)
 }
@@ -4886,7 +4994,7 @@ fn finish(
         None
     };
     let response = store.write_outcome(&completion, bundle.as_ref(), stored_artifact, timing);
-    if matches!(response, Err(Error::Artifact))
+    if matches!(response, Err(Error::Artifact | Error::ArtifactCheck(_)))
         && stored_artifact.is_some()
         && object_limit.is_some()
     {
