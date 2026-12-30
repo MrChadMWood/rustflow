@@ -750,14 +750,23 @@ with DAG('startup-stop') as workflow:
         reports = [
             json.loads(line) for line in error.splitlines() if line.startswith("{")
         ]
+        def startup_stopped(row):
+            return ((row.get("task_path") == "b_startup"
+                     or row.get("process", {}).get("pid") == str(gate_pid))
+                    and row.get("startup_cleanup", {}).get("state") == "QUIESCENT")
+
+        def interpreter_stopped(row):
+            # The release reached the gate first, so the engine had handed the
+            # sibling to its frozen interpreter: it is stopped as a started
+            # task, still before any user code ran (no forbidden marker).
+            return (row.get("task_path") == "b_startup"
+                    and row.get("task_error") == "LOCAL_TASK_STOP_REQUESTED"
+                    and row.get("cleanup", {}).get("state") == "QUIESCENT")
+
+        accepted = (startup_stopped, interpreter_stopped) if targets else (startup_stopped,)
         self.assertTrue(
-            any(
-                (row.get("task_path") == "b_startup"
-                 or row.get("process", {}).get("pid") == str(gate_pid))
-                and row.get("startup_cleanup", {}).get("state") == "QUIESCENT"
-                for row in reports
-            ),
-            error,
+            any(shape(row) for row in reports for shape in accepted),
+            error + "\nfrozen: " + ("interpreter" if targets else "gate"),
         )
         with database(self.workspace / "metadata.sqlite") as connection:
             self.assertEqual(

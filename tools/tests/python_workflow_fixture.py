@@ -54,8 +54,13 @@ with DAG('native') as workflow:
 
     def run_workflow(self,mode='run',interpreter=None):
         if interpreter:self.workflow_input.write_text(json.dumps({'command':self.command,'interpreter':interpreter}))
+        env={'PATH':'/nonexistent','HOME':str(self.root)} if mode=='inspect' else None
+        # A budget-expiry proof moves the driver's bound invocation clock by
+        # the milliseconds this file holds instead of sleeping past a budget.
+        if getattr(self,'clock_advance',None) is not None:
+            env=dict(os.environ if env is None else env,PYTHON_WORKFLOW_CLOCK_ADVANCE=str(self.clock_advance))
         result=subprocess.run(getattr(self,'network_prefix',[])+[str(self.workflow_driver),mode,str(self.workspace),str(self.profile),str(self.workflow_input)],
-            env={'PATH':'/nonexistent','HOME':str(self.root)} if mode=='inspect' else None,capture_output=True,text=True)
+            env=env,capture_output=True,text=True)
         self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 

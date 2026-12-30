@@ -464,6 +464,7 @@ impl From<CommandError> for Error {
             CommandError::OrderRefused(refusal) => Self::OrderRefused(refusal),
             CommandError::Rejected(Rejection::Stale) => Self::CompletionStale,
             CommandError::Artifact(code) => Self::ArtifactCheck(code.0),
+            error if error.is_busy() => Self::StoreBusy,
             _ => Self::Native,
         }
     }

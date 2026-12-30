@@ -554,6 +554,7 @@ fn repair_verdict(reply: Result<Vec<u8>>) -> Result<()> {
         Ok(b"OK") => Ok(()),
         Ok(b"CONTRACT") => Err(Error::RepairContract),
         Err(&Error::StaticCheckDeadline(limit)) => Err(Error::StaticCheckDeadline(limit)),
+        Err(Error::StaticCheckLimitConfig) => Err(Error::StaticCheckLimitConfig),
         _ => Err(Error::RepairMismatch),
     }
 }
@@ -561,22 +562,44 @@ fn repair_verdict(reply: Result<Vec<u8>>) -> Result<()> {
 fn verify_static(python: &Path, request: serde_json::Value) -> Result<()> {
     match static_reply(python, request) {
         Ok(reply) if reply == b"OK" => Ok(()),
-        Err(Error::StaticCheckDeadline(limit)) => Err(Error::StaticCheckDeadline(limit)),
+        Err(error @ (Error::StaticCheckDeadline(_) | Error::StaticCheckLimitConfig)) => Err(error),
         _ => Err(Error::Contract),
     }
 }
 
-/// Base deadline of one static declaration check.
-const STATIC_CHECK_BASE: Duration = Duration::from_secs(5);
+/// Deployment setting for the base deadline of one static declaration check,
+/// in milliseconds (`STATIC_CHECK_BASE_MS` when unset). The bound only stops
+/// a hung checker; a loaded host may raise it.
+pub(super) const STATIC_CHECK_ENV: &str = "RUSTFLOW_STATIC_CHECK_MS";
+/// Default base deadline of one static declaration check.
+pub(super) const STATIC_CHECK_BASE_MS: u64 = 5_000;
+/// Accepted values of `RUSTFLOW_STATIC_CHECK_MS`: one second to one day.
+pub(super) const STATIC_CHECK_MS_RANGE: std::ops::RangeInclusive<u64> = 1_000..=86_400_000;
 /// Request bytes the static checker is allowed per second beyond the base:
 /// it parses the source and rebuilds every declaration, linearly in the
 /// request (about 1.6 MB/s unloaded), so this leaves an order of magnitude
 /// of headroom for a loaded host while still bounding a stuck checker.
 const STATIC_CHECK_BYTES_PER_SECOND: u64 = 128 * 1024;
 
-/// The deadline of a static check of `bytes` request bytes.
-fn static_check_limit(bytes: usize) -> Duration {
-    STATIC_CHECK_BASE + Duration::from_secs(bytes as u64 / STATIC_CHECK_BYTES_PER_SECOND)
+/// The configured base deadline: `raw` is the value of
+/// `RUSTFLOW_STATIC_CHECK_MS`, a decimal number of milliseconds in range.
+fn static_check_base(raw: Option<&std::ffi::OsStr>) -> Result<Duration> {
+    let Some(raw) = raw else {
+        return Ok(Duration::from_millis(STATIC_CHECK_BASE_MS));
+    };
+    raw.to_str()
+        .filter(|text| {
+            !text.is_empty() && text.len() <= 8 && text.bytes().all(|b| b.is_ascii_digit())
+        })
+        .and_then(|text| text.parse::<u64>().ok())
+        .filter(|ms| STATIC_CHECK_MS_RANGE.contains(ms))
+        .map(Duration::from_millis)
+        .ok_or(Error::StaticCheckLimitConfig)
+}
+
+/// The deadline of a static check of `bytes` request bytes from `base`.
+fn static_check_limit(base: Duration, bytes: usize) -> Duration {
+    base + Duration::from_secs(bytes as u64 / STATIC_CHECK_BYTES_PER_SECOND)
 }
 
 /// The pre-plan deadline of a static check of `bytes` request bytes. It
@@ -587,12 +610,14 @@ pub(super) struct StaticCheckBound {
 }
 
 impl StaticCheckBound {
-    pub(super) fn start(bytes: usize) -> Self {
-        let limit = static_check_limit(bytes);
-        Self {
+    /// Refuses an invalid `RUSTFLOW_STATIC_CHECK_MS` before any child starts.
+    pub(super) fn start(bytes: usize) -> Result<Self> {
+        let base = static_check_base(std::env::var_os(STATIC_CHECK_ENV).as_deref())?;
+        let limit = static_check_limit(base, bytes);
+        Ok(Self {
             limit,
             until: Instant::now() + limit,
-        }
+        })
     }
 
     pub(super) fn live(&self) -> bool {
@@ -612,7 +637,7 @@ impl StaticCheckBound {
 
 fn static_reply(python: &Path, request: serde_json::Value) -> Result<Vec<u8>> {
     let frame = serde_json::to_vec(&request).map_err(|_| Error::Contract)?;
-    let bound = StaticCheckBound::start(frame.len());
+    let bound = StaticCheckBound::start(frame.len())?;
     // A run's declaration check carries the whole plan (its source and every
     // task declaration), so it is bounded by the run frame rather than by one
     // wire message: an engine plan may hold the full task ceiling.
@@ -1040,8 +1065,43 @@ mod tests {
     use std::{collections::BTreeMap, fs};
 
     #[test]
+    fn the_static_check_base_is_a_bounded_deployment_setting() {
+        use std::ffi::OsStr;
+        let base = |raw: &str| static_check_base(Some(OsStr::new(raw)));
+        assert_eq!(static_check_base(None).unwrap(), Duration::from_secs(5));
+        assert_eq!(base("1000").unwrap(), Duration::from_secs(1));
+        assert_eq!(base("300000").unwrap(), Duration::from_secs(300));
+        assert_eq!(base("86400000").unwrap(), Duration::from_secs(86_400));
+        for invalid in [
+            "",
+            "999",
+            "86400001",
+            "123456789",
+            "+5000",
+            "5000 ",
+            "5e3",
+            "-1",
+        ] {
+            assert!(
+                matches!(base(invalid), Err(Error::StaticCheckLimitConfig)),
+                "{invalid:?} accepted"
+            );
+        }
+        // The size allowance is unchanged on top of the configured base.
+        assert_eq!(
+            static_check_limit(Duration::from_secs(60), 3 * 128 * 1024),
+            Duration::from_secs(63)
+        );
+        assert_eq!(
+            Error::StaticCheckLimitConfig.message(),
+            "STATIC_CHECK_LIMIT_INVALID: RUSTFLOW_STATIC_CHECK_MS must be a decimal number of \
+             milliseconds from 1000 to 86400000; nothing was written"
+        );
+    }
+
+    #[test]
     fn a_static_check_past_its_bound_names_the_bound() {
-        let limit = static_check_limit(1);
+        let limit = static_check_limit(static_check_base(None).unwrap(), 1);
         let passed = StaticCheckBound {
             limit,
             until: Instant::now(),
@@ -1053,13 +1113,15 @@ mod tests {
         assert_eq!(
             Error::StaticCheckDeadline(limit).message(),
             "STATIC_CHECK_DEADLINE: the static declaration check did not finish within its \
-             5000 ms bound; the request was not judged invalid, and the check can be repeated"
+             5000 ms bound (RUSTFLOW_STATIC_CHECK_MS plus one second per 128 KiB of request); \
+             the request was not judged invalid, and the check can be repeated"
         );
         // Before the bound, a failure keeps its own meaning.
-        assert!(matches!(
-            StaticCheckBound::start(1).failure(Error::Contract),
-            Error::Contract
-        ));
+        let live = StaticCheckBound {
+            limit,
+            until: Instant::now() + Duration::from_secs(100 * 365 * 86_400),
+        };
+        assert!(matches!(live.failure(Error::Contract), Error::Contract));
         // The repair verifier passes the bound through instead of a refusal.
         assert!(matches!(
             repair_verdict(Err(Error::StaticCheckDeadline(limit))),

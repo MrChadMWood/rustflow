@@ -5,6 +5,50 @@ use std::os::unix::process::ExitStatusExt;
 
 struct Contenders([Child; 2]);
 
+/// The kernel wait channel of a read on an empty Unix stream socket.
+const RECEIPT_WAIT: &str = "unix_stream_data_wait";
+
+/// Whether every thread of `pid` is blocked reading an empty Unix stream:
+/// a contender's only socket read is the receipt reply it awaits after its
+/// destination commit.
+fn at_receipt_wait(pid: u32) -> bool {
+    let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
+        return false;
+    };
+    let mut any = false;
+    for task in tasks {
+        let Ok(task) = task else { return false };
+        match fs::read_to_string(task.path().join("wchan")) {
+            Ok(wchan) if wchan == RECEIPT_WAIT => any = true,
+            _ => return false,
+        }
+    }
+    any
+}
+
+/// Stop `pid` and wait until every thread is in group stop.
+fn freeze(pid: u32) {
+    let raw = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+    kill_process(raw, Signal::STOP).unwrap();
+    loop {
+        let states: Vec<char> = fs::read_dir(format!("/proc/{pid}/task"))
+            .unwrap()
+            .map(|task| {
+                let stat = fs::read_to_string(task.unwrap().path().join("stat")).unwrap();
+                stat[stat.rfind(')').unwrap() + 2..].chars().next().unwrap()
+            })
+            .collect();
+        assert!(
+            !states.is_empty() && states.iter().all(|state| !"ZX".contains(*state)),
+            "the receipt-blocked contender exited while it was being held: {states:?}"
+        );
+        if states.iter().all(|state| "tT".contains(*state)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 impl Contenders {
     fn start(command: &mut Command) -> Self {
         let mut first = command.spawn().unwrap();
@@ -16,38 +60,80 @@ impl Contenders {
         Self([first, second])
     }
 
-    fn first_exit(&mut self, deadline: Instant) -> (usize, Output) {
+    fn output(child: &mut Child, status: std::process::ExitStatus) -> Output {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        if let Some(mut pipe) = child.stdout.take() {
+            pipe.read_to_end(&mut stdout).unwrap();
+        }
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_end(&mut stderr)
+            .unwrap();
+        Output {
+            status,
+            stdout,
+            stderr,
+        }
+    }
+
+    /// The first contender to exit, while the other is still running, and
+    /// the other's index. The other is held by a stimulus the test releases,
+    /// so the wait needs no deadline.
+    fn first_exit(&mut self) -> (usize, Output) {
         loop {
-            for (index, child) in self.0.iter_mut().enumerate() {
-                if let Some(status) = child.try_wait().unwrap() {
-                    let mut stdout = Vec::new();
-                    let mut stderr = Vec::new();
-                    if let Some(mut pipe) = child.stdout.take() {
-                        pipe.read_to_end(&mut stdout).unwrap();
-                    }
-                    child
-                        .stderr
-                        .take()
-                        .unwrap()
-                        .read_to_end(&mut stderr)
-                        .unwrap();
+            for index in 0..2 {
+                if let Some(status) = self.0[index].try_wait().unwrap() {
+                    let output = Self::output(&mut self.0[index], status);
                     let other = 1 - index;
                     assert!(self.0[other].try_wait().unwrap().is_none());
-                    return (
-                        other,
-                        Output {
-                            status,
-                            stdout,
-                            stderr,
-                        },
-                    );
+                    return (other, output);
                 }
             }
-            assert!(
-                Instant::now() < deadline,
-                "neither contender exited at the blocked boundary"
-            );
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The winner's index and the loser's output. The synchronization point
+    /// is the winner blocked at the receipt boundary, not elapsed time: once
+    /// a contender's threads wait on the stopped reader's socket, it is held
+    /// in group stop there, so its own receipt exchange bound cannot end it
+    /// however long the loser takes on a loaded host. The loser must exit
+    /// on its own while the winner is still alive; neither wait has a
+    /// deadline.
+    fn held_winner_and_loser(&mut self) -> (usize, Output) {
+        let mut winner = None;
+        let mut loser = None;
+        loop {
+            for index in 0..2 {
+                if winner == Some(index) || loser.as_ref().is_some_and(|(i, _)| *i == index) {
+                    continue;
+                }
+                let child = &mut self.0[index];
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(
+                        loser.is_none(),
+                        "both contenders exited; neither held at the receipt boundary"
+                    );
+                    let output = Self::output(child, status);
+                    assert!(
+                        winner.is_some() || self.0[1 - index].try_wait().unwrap().is_none(),
+                        "both contenders exited before either reached the receipt boundary"
+                    );
+                    loser = Some((index, output));
+                } else if winner.is_none() && at_receipt_wait(child.id()) {
+                    freeze(child.id());
+                    winner = Some(index);
+                }
+            }
+            if let Some(winner) = winner
+                && let Some((_, output)) = loser.take()
+            {
+                return (winner, output);
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 }
@@ -75,32 +161,25 @@ pub(super) fn lose_after_apply(
     let reader = Pid::from_raw(i32::try_from(receipt_service.0.id()).unwrap()).unwrap();
     kill_process(reader, Signal::STOP).unwrap();
     let mut contenders = Contenders::start(wake.stdout(Stdio::piped()).stderr(Stdio::piped()));
-    // The sidecar's receipt exchange is bounded to two seconds.
-    let deadline = Instant::now() + Duration::from_millis(1500);
-    let (winner, loser) = contenders.first_exit(deadline);
+    let (winner, loser) = contenders.held_winner_and_loser();
     let loser = json_reply(loser);
     assert_eq!(loser["status"], "admitted");
     assert_eq!(loser["delivery"]["status"], "not_admitted");
 
+    // The winner asks for its receipt only after its destination commit.
     let db = Connection::open_with_flags(destination, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    loop {
-        let committed: (u32, u32) = db
-            .query_row(
-                "SELECT n, (SELECT count(*) FROM receipts WHERE operation=?1) FROM apply_probe",
-                [operation],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        if committed == (1, 1) {
-            break;
-        }
-        assert_eq!(committed, (0, 0));
-        assert!(
-            Instant::now() < deadline,
-            "destination did not commit before receipt timeout"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let committed: (u32, u32) = db
+        .query_row(
+            "SELECT n, (SELECT count(*) FROM receipts WHERE operation=?1) FROM apply_probe",
+            [operation],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        committed,
+        (1, 1),
+        "the receipt-blocked winner had not committed"
+    );
     let winning_process = &mut contenders.0[winner];
     winning_process.kill().unwrap();
     assert_eq!(
@@ -117,7 +196,9 @@ pub(super) fn lose_after_apply(
     assert!(stdout.is_empty());
     drop(receipt_service);
     fs::remove_file(socket).unwrap();
-    eprintln!("sensor wake race: one committed apply, winner SIGKILL before confirmation");
+    eprintln!(
+        "sensor wake race: one committed apply, winner held at the receipt boundary and SIGKILL before confirmation"
+    );
     loser["admission"].clone()
 }
 
@@ -258,12 +339,13 @@ pub(super) fn independent_daily(native: &Path) {
     daily.mode("hold"); // The authored body waits on the fixture's release marker.
     let mut command = root.command("launch-task");
     let mut contenders = Contenders::start(command.stdout(Stdio::null()).stderr(Stdio::piped()));
-    let (winner, loser) = contenders.first_exit(Instant::now() + Duration::from_secs(8));
+    let (winner, loser) = contenders.first_exit();
     refused(loser, "DAILY_TASK_NOT_CLAIMABLE");
     let entered = daily.workspace.join("daily-entries");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // The winner's body holds until the release below; wait on its entry
+    // marker while it lives.
     while !entered.exists() {
-        assert!(contenders.0[winner].try_wait().unwrap().is_none() && Instant::now() < deadline);
+        assert!(contenders.0[winner].try_wait().unwrap().is_none());
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(contenders.0[winner].try_wait().unwrap().is_none());

@@ -17,7 +17,7 @@ from python_workflow_fixture import PythonWorkflowFixture
 from jsonschema import Draft202012Validator
 from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
-from wall_clock_profile import wall_clock_incidental
+from wall_clock_profile import WALL_CLOCK_POLICY, wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -1726,11 +1726,22 @@ with DAG('expired_terminal_recovery') as workflow:
         self.assertEqual(self.task_marker.read_text(), 'once')
 
     @wall_clock_incidental
+    # The subject is the policy's overall expiry, not the candidate's owner and
+    # task lifetimes, so those are raised like the other incidental limits.
+    @wall_clock_incidental
     def test_closed_finalization_preserves_successor_cancellation_after_overall_expiry(self):
         self.check_closed_finalization_after_successor_cancellation()
 
     def check_closed_finalization_after_successor_cancellation(self):
-        self.prepare_successor_cancellation(segment_ms=3000, overall_ms=5000, closed_finalization=True)
+        # Neither budget may lapse while a loaded host prepares the run: the
+        # overall expiry is this proof's own event. After the successor's
+        # cancellation commits, the recovering driver's bound invocation clock
+        # is moved past the persisted overall deadline (the example driver's
+        # `invocation-clock-fixture` advance) instead of sleeping past a short
+        # real budget.
+        overall_ms = int(WALL_CLOCK_POLICY['overall_deadline_ms'])
+        self.prepare_successor_cancellation(segment_ms=int(WALL_CLOCK_POLICY['segment_deadline_ms']),
+                                            overall_ms=overall_ms, closed_finalization=True)
         process, observed = self.paused('recover-cancel-after-commit')
         self.assertEqual(observed['state'], 'SUCCESSOR_CANCELLATION_COMMITTED')
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -1738,9 +1749,14 @@ with DAG('expired_terminal_recovery') as workflow:
             receipts = connection.execute('SELECT * FROM task_completions').fetchall()
             admissions = connection.execute('SELECT * FROM runtime_admissions').fetchall()
             previous = connection.execute('SELECT generation FROM workspace_header').fetchone()[0]
-        time.sleep(5.1)
+            intended = json.loads(connection.execute("SELECT canonical_body FROM facts WHERE kind='WORKFLOW_INTENDED'").fetchone()[0])
+        self.assertEqual(intended['invocation_budget']['policy']['overall_deadline_ms'], str(overall_ms))
         process.kill()
         process.wait()
+        # The real clock is past the anchor, so any later observation moved by
+        # the whole overall budget is past the persisted overall deadline.
+        self.clock_advance = self.root / 'invocation-clock-advance'
+        self.clock_advance.write_text(str(overall_ms))
         result = self.run_workflow('recover-finalization', interpreter='/nonexistent')
         self.assertEqual(result.returncode, 0, result.stderr)
         outcome = json.loads(result.stdout)

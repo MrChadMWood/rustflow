@@ -82,15 +82,27 @@ where supported, still caps the native lease and is not reset by renewal or
 resume. Cancellation and renewal contend for the native fence; the supervisor
 observes rejection at renewal or the native command rejects the late result.
 
+Each SQLite store connection waits at most five seconds (a renewal connection:
+the plan's `exchange_ms` budget) for a lock another connection holds. A
+command that still finds the store locked after that wait fails with
+`STORE_BUSY` and the limit, instead of a generic native failure; the command
+did not complete and can be repeated once the other writer finishes. The
+limit itself is unchanged.
+
 The request pipe and the reply from its first byte or EOF each have a
 five-second budget and unchanged frame limits. Waiting for the child, including
 import and codec hooks, is bounded separately by the task budget (default ten
 minutes). Checkpoint deferral attempts use the same budgets. Before any
 state is written, the declaration check, including a checkpoint deferral
 plan's validation, only parses the source; its child has five seconds plus one
-second per 128 KiB of request. A check that outlives that bound, for example
-on a heavily loaded host, fails with `STATIC_CHECK_DEADLINE` and the bound in
-milliseconds; the request was not judged invalid and can be repeated. Runner-side input staging and output installation each have the
+second per 128 KiB of request. The bound only stops a hung checker. A check
+that outlives it, for example on a heavily loaded host, fails with
+`STATIC_CHECK_DEADLINE` and the bound in milliseconds; the request was not
+judged invalid and can be repeated. Set `RUSTFLOW_STATIC_CHECK_MS` in the
+environment of `rflow` to a decimal number of milliseconds from 1,000 to
+86,400,000 to change the five-second base; the per-size allowance is added
+unchanged. An invalid setting is refused with `STATIC_CHECK_LIMIT_INVALID`
+before any state is written. Runner-side input staging and output installation each have the
 staging budget (default 30 seconds). Renewal stops by the task budget plus four
 staging budgets from claim start (default twelve minutes), even if a staging
 syscall is stuck; the runner cannot interrupt an arbitrary blocked filesystem

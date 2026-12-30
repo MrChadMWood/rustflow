@@ -370,6 +370,21 @@ impl From<Rejection> for CommandError {
     }
 }
 
+impl CommandError {
+    /// Another connection held the store's lock for this connection's whole
+    /// busy limit (`SQLITE_BUSY` or `SQLITE_LOCKED` after the busy handler
+    /// gave up).
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Sqlite(error) if matches!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            )
+        )
+    }
+}
+
 impl From<rusqlite::Error> for CommandError {
     fn from(value: rusqlite::Error) -> Self {
         Self::Sqlite(value)
