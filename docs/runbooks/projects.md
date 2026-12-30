@@ -40,24 +40,37 @@ declares `@task` functions is a flow, named by its path with dots
 `tasks.py` above, are helpers and are skipped.
 
 A task runs in a separate Python process from the flow file's
-stored copy. The process inherits the worker's environment unchanged, and
-Python honours it: `PYTHONPATH` entries, other `PYTHON*` variables and the
-user site all apply, as do proxies, credentials and locale. RustFlow does
-not filter the environment. The flow's directory and the current directory
-are not added to the import path. To import your own helper modules from a
-task, put their directory on `PYTHONPATH` for the worker, install them into
-the Python the worker runs (for example `pip install -e .` from a
-`pyproject.toml` at the project root), or keep the code in the flow file.
+stored copy: `rflow project apply` stores the file's text, and each
+attempt imports that copy from a temporary directory, so a run uses the
+code it was applied with and a worker on another host needs no checkout.
+Only that one file is stored. A helper module beside the flow file (say
+`flows/etl/helpers.py`) is therefore not on the import path, and neither
+is the project root or the current directory: `import helpers` fails
+with `ModuleNotFoundError` in the task. Import installed packages
+instead, at the top of the file like any Python module.
 
-Write `flows/etl/orders.py`:
+The process inherits the worker's environment unchanged, and Python
+honours it: `PYTHONPATH` entries, other `PYTHON*` variables and the user
+site all apply, as do proxies, credentials and locale. RustFlow does not
+filter the environment. To import your own helper code from a task,
+install it into the Python the worker runs (for example `pip install -e .`
+from a `pyproject.toml` at the project root), put its directory on
+`PYTHONPATH` for the worker, or keep the code in the flow file. An
+installed or `PYTHONPATH` module is read live, not from the stored copy:
+an edit to it reaches the next attempt without an apply.
+
+Write `flows/etl/orders.py`. `sales_helpers` is the project's own package,
+installed with `pip install -e .`; the planner reads the file without
+importing it, so the import runs only in each task's process:
 
 ```python
 from rflow.local import task
+from sales_helpers import clean
 
 
 @task
 def extract():
-    return [1, 2, 3]
+    return clean([1, 2, 3])
 
 
 @task(inputs={"rows": "extract"}, retry={"delay_ms": 10, "max_retries": 2})
@@ -93,11 +106,11 @@ Each line is one setting: its value, then its origin and source.
   retention.runs.keep-for = "forever"  (default, builtin)
   ...
   etl.orders (python, flows/etl/orders.py)
-    load (flows/etl/orders.py:10)
+    load (flows/etl/orders.py:11)
       loss_policy = "hold"  (default, builtin)
       queue = "default"  (default, builtin)
       trigger_rule = "all_success"  (default, builtin)
-      retry = {"backoff": "fixed", "delay_ms": 10, "max_retries": 2}  (explicit, flows/etl/orders.py:9)
+      retry = {"backoff": "fixed", "delay_ms": 10, "max_retries": 2}  (explicit, flows/etl/orders.py:10)
 ```
 
 - `explicit`: you set it; the source is the file and line.

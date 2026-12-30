@@ -3047,7 +3047,10 @@ def _next_ticks(document, count):
     computed by the bundled engine from this host's zone data as ``project
     plan`` pins it: ``{name: {"ticks": [...]}}``, or ``{"error": {code,
     message}}`` for one the engine refuses (an unknown zone on this host)."""
-    automations = _automations(document["settings"])
+    # Only a schedule has ticks; a sensor, trigger or recovery evaluator
+    # has none to list.
+    automations = [entry for entry in _automations(document["settings"])
+                   if entry["kind"] == "schedule"]
     if not automations or count == 0:
         return {}
     import time

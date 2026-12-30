@@ -65,7 +65,12 @@
 //! verdict}`. An invocation's pinned asset inputs (input ports) travel as
 //! `"asset_inputs": {parameter: {"asset", "slices": [{"key", "state",
 //! "window", "file"?, "codec"?}]}}`, a bound slice's value in its own
-//! `in-N` file.
+//! `in-N` file. Every task of a run that pins partition domains also
+//! receives the run's resolved selection, `"selection": {"domains":
+//! {domain: {"keys", "windows"} | {"refused": why} | null}, "assets":
+//! {asset: {"domain", "keys": ... | null}}}` (`null` where the run does not
+//! select the domain), which `partition_keys` reads outside the task's own
+//! outputs.
 //!
 //! A linked run's task whose code did not change keeps its parent's
 //! definition, and so its parent's code: `PlanSpec::code` is then a
@@ -956,6 +961,46 @@ fn window_json(window: Option<flow_store_api::partitions::SliceWindow>) -> Value
     window.map_or(Value::Null, |window| json!([window.start_s, window.end_s]))
 }
 
+/// One resolved selection as the child reads it: `{"keys", "windows"}`,
+/// or `{"refused": why}`.
+fn resolved_json(resolved: &flow_engine::partition::Resolved) -> Value {
+    match resolved {
+        flow_engine::partition::Resolved::Keys { keys, windows } => json!({
+            "keys": keys,
+            "windows": windows.iter().map(|window| window_json(*window)).collect::<Vec<_>>(),
+        }),
+        flow_engine::partition::Resolved::Refused(why) => json!({ "refused": why }),
+    }
+}
+
+/// The run's resolved selection (`"selection"`): `{"domains": {domain:
+/// resolved | null}, "assets": {asset: {"domain", "keys": resolved |
+/// null}}}`, `null` where the run does not select the domain.
+fn selection_json(selection: &flow_engine::partition::RunSelection) -> Value {
+    let domains: Map<String, Value> = selection
+        .domains
+        .iter()
+        .map(|(domain, resolved)| {
+            (
+                domain.clone(),
+                resolved.as_ref().map_or(Value::Null, resolved_json),
+            )
+        })
+        .collect();
+    let assets: Map<String, Value> = selection
+        .assets
+        .iter()
+        .map(|(asset, found)| {
+            let keys = found.keys.as_ref().map_or(Value::Null, resolved_json);
+            (
+                asset.clone(),
+                json!({ "domain": found.domain, "keys": keys }),
+            )
+        })
+        .collect();
+    json!({ "domains": domains, "assets": assets })
+}
+
 fn from_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) || !text.is_ascii() {
         return None;
@@ -1144,6 +1189,9 @@ impl Program for PythonTasks {
         }
         if partitioned {
             request["slices"] = Value::Object(slices);
+        }
+        if let Some(selection) = &attempt.selection {
+            request["selection"] = selection_json(selection);
         }
         let declared = self.assets.get(attempt.task());
         if let Some(assets) = declared {

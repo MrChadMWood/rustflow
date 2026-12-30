@@ -431,12 +431,129 @@ def plain():
         self.assertEqual(context.as_dict(), {"key": "k", "params": {"a": [1, {"b": 2}]}})
         self.assertEqual(context, local.RunContext({"params": {"a": [1, {"b": 2}]}, "key": "k"}))
 
+    def test_partitions_is_a_field_holding_the_request(self):
+        context = local.RunContext({"partitions": {"sources": "all"}})
+        self.assertEqual(context.partitions["sources"], "all")
+        self.assertIsNone(local.RunContext({}).partitions)
+
     def test_a_task_module_imports_run_context_with_no_declaration(self):
         source = self.directory / "flow.py"
         source.write_text(self.SOURCE, encoding="utf-8")
         tasks = {task["name"]: task for task in local.plan(source)["tasks"]}
         self.assertEqual(set(tasks), {"report", "plain"})
         self.assertEqual(tasks["report"].keys(), tasks["plain"].keys())
+
+
+class RunSelection(unittest.TestCase):
+    """``partition_keys`` in any task of a partitioned run: the child's
+    ``"selection"``, the run's keys resolved at its pins."""
+
+    SOURCE = """\
+from rflow.local import asset, dynamic, partition_keys, partition_window, task
+
+sources = asset("arch:sources", partitions=dynamic("sources"))
+
+
+@task(retry={"delay_ms": 10, "max_retries": 1}, loss_policy="retry_safe")
+def scan():
+    out = {"domain": list(partition_keys("sources")), "asset": list(partition_keys(sources)),
+           "declared": list(partition_keys(dynamic("sources"))),
+           "window": partition_window("sources", "alpha"), "refused": {}}
+    for name in ("colours", "arch:paint", "days", "nosuch"):
+        try:
+            partition_keys(name)
+        except LookupError as error:
+            out["refused"][name] = str(error)
+    return out
+"""
+
+    SELECTION = {
+        "domains": {
+            "sources": {"keys": ["alpha", "beta"], "windows": [None, None]},
+            "colours": None,
+            "days": {"refused": "all of days needs the asset's start"},
+        },
+        "assets": {
+            "arch:sources": {"domain": "sources", "keys": {"keys": ["alpha", "beta"],
+                                                           "windows": [None, None]}},
+            "arch:paint": {"domain": "colours", "keys": None},
+        },
+    }
+
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.addCleanup(setattr, local, "_SELECTION", None)
+        self.addCleanup(setattr, local, "_RUN_CONTEXT", None)
+
+    def request(self, **extra):
+        from rflow import _values
+
+        module = f"selection_{len(list(self.directory.iterdir()))}"
+        bundle = self.directory / module
+        bundle.mkdir()
+        (bundle / f"{module}.py").write_text(self.SOURCE, encoding="utf-8")
+        self.addCleanup(sys.modules.pop, module, None)
+        self.addCleanup(lambda: str(bundle) in sys.path and sys.path.remove(str(bundle)))
+        values = self.directory / f"values-{module}"
+        values.mkdir()
+        return values, {
+            "version": 1, "task": "scan", "inputs": {}, "retry": True, "trusted": False,
+            "outputs": {"return": {"file": "out-0", "codec": _values.DEFAULT}},
+            "dir": str(values), "code": {"kind": "bundle", "path": str(bundle), "module": module},
+            **extra,
+        }
+
+    def test_a_plain_task_reads_the_runs_keys_by_domain_or_asset(self):
+        from rflow import _engine_worker, _values
+
+        values, request = self.request(selection=self.SELECTION,
+                                       run={"partitions": {"sources": "all"}})
+        reply = _engine_worker._decode_request(local._encode(request))()
+        self.assertEqual(reply, {"version": 1, "status": "succeeded"})
+        seen = _values.decode((values / "out-0").read_bytes(), _values.DEFAULT)
+        self.assertEqual(
+            (seen["domain"], seen["asset"], seen["declared"], seen["window"]),
+            (["alpha", "beta"], ["alpha", "beta"], ["alpha", "beta"], None),
+        )
+        refused = seen["refused"]
+        self.assertIn("the run did not select partition domain colours", refused["colours"])
+        self.assertIn("asset arch:paint is partitioned by colours, and the run did not select",
+                      refused["arch:paint"])
+        self.assertIn("all of days needs the asset's start", refused["days"])
+        self.assertIn("neither a partition domain the run pins nor a partitioned asset",
+                      refused["nosuch"])
+
+    def test_the_task_s_own_partitions_come_first_and_windows_are_utc(self):
+        local._PARTITIONS = {"arch:sources": (["alpha"], [None])}
+        self.addCleanup(setattr, local, "_PARTITIONS", {})
+        local._SELECTION = {
+            "domains": {"daily": (["2024-01-01"], [[1704067200, 1704153600]])},
+            "assets": {"arch:sources": ("sources", (["alpha", "beta"], [None, None]))},
+        }
+        self.assertEqual(local.partition_keys("arch:sources"), ("alpha",))
+        start, end = local.partition_window("daily", "2024-01-01")
+        self.assertEqual((start.isoformat(), end.isoformat()),
+                         ("2024-01-01T00:00:00+00:00", "2024-01-02T00:00:00+00:00"))
+        with self.assertRaisesRegex(KeyError, "not a partition of daily"):
+            local.partition_window("daily", "2024-01-02")
+
+    def test_outside_a_partitioned_run_partition_keys_says_so(self):
+        with self.assertRaisesRegex(LookupError, "the run selects no partitions"):
+            local.partition_keys("sources")
+        with self.assertRaises(TypeError):
+            local.partition_keys(3)
+
+    def test_a_malformed_selection_is_refused(self):
+        from rflow import _engine_worker
+
+        for selection in (
+            [], {"domains": {}}, {"domains": {"d": {"keys": ["a"]}}, "assets": {}},
+            {"domains": {"d": {"keys": ["a", "a"], "windows": [None, None]}}, "assets": {}},
+            {"domains": {}, "assets": {"x": {"domain": "d", "keys": None}}},
+        ):
+            _, request = self.request(selection=selection)
+            with self.assertRaises(ValueError, msg=selection):
+                _engine_worker._decode_request(local._encode(request))
 
 
 if __name__ == "__main__":

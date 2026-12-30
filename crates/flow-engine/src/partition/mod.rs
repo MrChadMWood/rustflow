@@ -30,6 +30,7 @@ pub mod completion;
 pub mod document;
 pub mod pins;
 pub mod ports;
+pub mod selection;
 pub mod status;
 
 pub use document::{AssetPartitionSpec, Dimension, DomainSpec, ExtentSpec, valid_domain_name};
@@ -38,6 +39,7 @@ pub use ports::{
     InputPort, Missing, OutputPort, PortSlices, TaskPartitions, TaskPorts, TaskSlices,
     merge_scopes, task_slices,
 };
+pub use selection::{AssetSelection, Resolved, RunSelection, run_selection};
 
 use crate::plan::{Diagnostic, PlanSpec};
 use flow_core::slices::{self, AssetEdge, Code, Mapping, Selection, Selections};

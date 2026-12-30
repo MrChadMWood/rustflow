@@ -317,6 +317,23 @@ report without source or CAS access.
 
 ## Static source rules
 
+- A project flow, and any file run on the execution engine (`run`,
+  `resume` and `rerun` with `--slots` or `--run-id`, and deployment
+  submission), may import installed packages at module scope, like any
+  Python module: `import pandas` or `from sales_helpers import clean` at the
+  top of the file. Module scope may also hold other code: constants,
+  classes, helpers with other decorators and wildcard imports. The planner
+  reads the file without importing or running it, so these imports run
+  only in each task attempt, and a package the planner's Python lacks does
+  not stop `project plan` or `apply`. Tasks stay module-level `@task`
+  functions with literal arguments, and module-level code cannot rebind
+  `task` or a task name. Each attempt imports the flow's stored copy (the
+  file's text kept by the plan) as a module in a fresh interpreter, so its
+  top level runs in every attempt, and a module beside the flow file is
+  not importable: only that one file is stored. Install helper code or put
+  it on `PYTHONPATH` for the worker; see
+  [Lay out the directory](../runbooks/projects.md#lay-out-the-directory).
+  Relative imports stay refused for the same reason.
 - The input is a regular UTF-8 file of at most 8 MiB for an ordinary plan
   (specialized routes such as named returns, deferral, once,
   keyed children, mapped windows and linked repair keep 64 KiB and 64 tasks,
@@ -324,30 +341,23 @@ report without source or CAS access.
   syntax, declarations, bindings and the whole graph without importing source,
   executing it, or opening the database. The worker receives the exact decoded
   source text, including original line endings, not a path to reopen.
-- Module scope allows one leading docstring, absolute imports rooted in the
-  standard library, unaliased imports of `task` and `RetryTask` from
-  `rflow.local`, synchronous function definitions, the literal
-  `infer_inputs` Boolean and one literal `budgets` dictionary (see
+- On the execution engine the plan names the file's module (its file name,
+  or `flow_plan` when the name is not a usable module name). The stored plan
+  retains the module's
+  source text and that module name (the file name without its directory),
+  but never the local path or directory of the source, task output, or
+  exception text other than the redacted attempt failure message.
+- The other routes (a file run without `--slots` or `--run-id`) are
+  stricter. Module scope there allows one leading docstring, absolute
+  imports rooted in the standard library, unaliased imports of `task` and
+  `RetryTask` from `rflow.local`, synchronous function definitions, the
+  literal `infer_inputs` Boolean and one literal `budgets` dictionary (see
   [execution budgets](../runbooks/local-limits.md#graph-size-and-execution-budgets)).
-  No relative or wildcard imports, other module assignments, classes, dynamic declarations, duplicate
-  bindings, or aliasing those SDK imports. Imports execute in the worker, not
-  the planner. The planner does not test that a standard library import is
-  available.
-- On the execution engine (`run`, `resume` and `rerun` with `--slots` or
-  `--run-id`, and deployment submission), module scope may also hold other
-  code: constants, classes, helpers with other decorators, wildcard imports
-  and imports of installed packages. The planner still reads the file without
-  running it, so tasks stay module-level `@task` functions with literal
-  arguments, and module-level code cannot rebind `task` or a task name.
-  The plan names the file's module (its file name, or `flow_plan` when the
-  name is not a usable module name), and each attempt imports that module in
-  a fresh interpreter. Its top level runs in every attempt. The stored plan
-  therefore retains the module's source text and that module name (the file
-  name without its directory), but never the local path or directory of the
-  source, task output, or exception text other than the redacted attempt
-  failure message. The other routes
-  refuse such a plan with `MODULE_CODE_UNSUPPORTED_HERE`. Relative imports stay
-  refused: the plan is a single file.
+  No relative or wildcard imports, other module assignments, classes,
+  dynamic declarations, duplicate bindings, or aliasing those SDK imports;
+  such a plan is refused with `MODULE_CODE_UNSUPPORTED_HERE`. Imports
+  execute in the worker, not the planner. The planner does not test that a
+  standard library import is available.
 - Use `@task` or `@task(...)` on module-level functions, after the `task`
   import. The only supported keyword arguments are `inputs`, `after`, and
   `retry`, with no unpacking. `inputs` is a literal dictionary of parameter

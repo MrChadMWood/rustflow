@@ -12,10 +12,14 @@ use super::{
 };
 use flow_artifacts::{ArtifactError, Stores, input_report, place};
 use flow_engine::generation::GenerationSettings;
+use flow_engine::partition::RunSelection;
 use flow_engine::{
     Admission, BodyStarted, Deferral, Engine, Envelope, Error, InputReport, Limits,
     MaintenanceClaim, Output, OutputSlices, PlanSpec, Selector, SlotContract, Status, Value,
 };
+
+/// A plan's partitioned assets by key.
+type Bindings = std::collections::BTreeMap<String, flow_engine::partition::AssetPartitionSpec>;
 use flow_model::identity::blob_digest;
 use flow_model::native_lifecycle::AttemptReport;
 use flow_model::native_task::{
@@ -405,6 +409,9 @@ struct Worker<'a, S: Store> {
     /// acknowledgement by identity, so each is simply sent again.
     pending_deferrals: Vec<Deferral>,
     programs_by_revision: HashMap<String, Result<Arc<dyn Program>, String>>,
+    /// Each loaded plan's partitioned assets, or `None` for a plan that
+    /// names no partition domain (its runs pin none).
+    bindings_by_revision: HashMap<String, Option<Arc<Bindings>>>,
     values: HashMap<String, Arc<Vec<OutputRow>>>,
     reconcile_after: Option<InvocationId>,
     /// Claim nothing new; return once nothing runs.
@@ -656,6 +663,7 @@ pub(super) fn run<S: Store>(
         pending: Vec::new(),
         pending_deferrals: Vec::new(),
         programs_by_revision: HashMap::new(),
+        bindings_by_revision: HashMap::new(),
         values: HashMap::new(),
         reconcile_after: None,
         draining: false,
@@ -1601,6 +1609,10 @@ impl<S: Store> Worker<'_, S> {
             admission.deadline_at_ms == Some(admission.lease_until_ms),
         );
         let program = self.program(&admission.fence.invocation.revision)?;
+        let selection = self.selection(
+            &admission.fence.invocation.run,
+            &admission.fence.invocation.revision,
+        )?;
         let inputs = self.inputs(&admission)?;
         let Admission {
             fence,
@@ -1658,6 +1670,7 @@ impl<S: Store> Worker<'_, S> {
                 context,
                 asset_inputs,
                 output_slices,
+                selection,
             },
             program,
             stop,
@@ -1713,12 +1726,33 @@ impl<S: Store> Worker<'_, S> {
             None => Err("the plan document is not stored".to_owned()),
             Some(document) => match PlanSpec::parse(&document) {
                 None => Err("the stored plan document does not parse".to_owned()),
-                Some(plan) => self.programs.load(&plan),
+                Some(plan) => {
+                    let bindings = (!plan.partitions.domains.is_empty())
+                        .then(|| Arc::new(plan.partitions.assets.clone()));
+                    self.bindings_by_revision
+                        .insert(revision.to_owned(), bindings);
+                    self.programs.load(&plan)
+                }
             },
         };
         self.programs_by_revision
             .insert(revision.to_owned(), loaded.clone());
         Ok(loaded)
+    }
+
+    /// The resolved selection of `run` (of plan `revision`, loaded by
+    /// [`Self::program`]) every task of it reads: `None` for a plan without
+    /// partition domains or a run that pins none. Pins are history, so a
+    /// read after the claim sees what submission fixed.
+    fn selection(
+        &mut self,
+        run: &str,
+        revision: &str,
+    ) -> Result<Option<Arc<RunSelection>>, ExecError> {
+        let Some(Some(bindings)) = self.bindings_by_revision.get(revision).cloned() else {
+            return Ok(None);
+        };
+        Ok(patient(|| self.engine.run_selection(run, &bindings))?.map(Arc::new))
     }
 
     /// The rows of one accepted commit's outputs, cached.

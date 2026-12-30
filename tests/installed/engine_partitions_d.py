@@ -53,6 +53,13 @@ engine claims:
    recorded days and the one missing day, and it records the same day
    values ``total`` did. A bad ``mapping`` is refused by ``project plan``
    with ``PARTITION_MAPPING_INVALID`` naming the YAML file and line.
+8. (R32-M4-01) ``captions``: a plain task with ``retry`` and
+   ``loss_policy="retry_safe"`` (no recorded asset) iterates
+   ``partition_keys("sources")`` and ``partition_keys(archive)``, retried
+   once by ``RetryTask``; for ``--partitions sources=all`` it reads the
+   members pinned at submission and for ``--partition beta`` that key, in
+   both attempts, and the recording task ``index`` produces exactly the same
+   keys.
 """
 
 import argparse
@@ -80,8 +87,9 @@ GATE_LANES = {
         "a body runs for its run's partitions on the execution engine, reading its input "
         "ports' slices and returning per-partition values and EMPTY: "
         "hourly-to-daily windows across both DST days, weekly and monthly rollups, dynamic "
-        "membership, a sparse multi-dimensional static rename and a YAML producer's input "
-        "ports, on SQLite and PostgreSQL, "
+        "membership, a sparse multi-dimensional static rename, a YAML producer's input "
+        "ports and a plain retrying task reading its run's resolved partitions, on SQLite "
+        "and PostgreSQL, "
         "driven through the installed `rflow run --partition(s)` and `inspect`."
     ),
     "lanes": {
@@ -264,6 +272,30 @@ partial_days = asset("sales:partial", partitions=daily("America/New_York"), star
 @task(assets=["sales:partial"], record_assets=True)
 def partial():
     return {partition_keys(partial_days)[0]: 1}
+""",
+    "captions": """
+from rflow.local import RetryTask, run_context
+
+archive = asset("captions:archive", partitions=dynamic("sources"))
+
+
+@task(retry={"delay_ms": 10, "max_retries": 2}, loss_policy="retry_safe")
+def discover():
+    keys = list(partition_keys("sources"))
+    witness("discover", {"keys": keys, "asset": list(partition_keys(archive)),
+                         "request": run_context().as_dict()["partitions"]})
+    flag = os.path.join(WITNESS, "discover.retry")
+    if os.path.exists(flag):
+        os.unlink(flag)
+        raise RetryTask("the first attempt asks for another")
+    return keys
+
+
+@task(inputs={"found": "discover"}, assets=["captions:archive"], record_assets=True)
+def index(found):
+    keys = list(partition_keys(archive))
+    witness("index", {"keys": keys, "found": found})
+    return {key: key.upper() for key in keys}
 """,
 }
 
@@ -580,6 +612,27 @@ def ported(case):
     dag.write_text(PORTED_YAML)
 
 
+def selection(case):
+    # 8. A plain retrying task reads the run's resolved partitions.
+    case.rflow("add sources", "partitions", "add", "sources", "alpha", "beta",
+               "--target", "shared")
+    for run, selection, keys, request in (
+        ("captions-all", ("--partitions", "sources=all"), ["alpha", "beta"],
+         {"sources": "all"}),
+        ("captions-beta", ("--partition", "beta"), ["beta"], {"sources": {"keys": ["beta"]}}),
+    ):
+        (case.witness / "discover.retry").touch()
+        report = case.run("captions", run, *selection)
+        require(report["state"] == "succeeded", f"{run}: {report['state']}")
+        require(not (case.witness / "discover.retry").exists(), f"{run}: discover never retried")
+        seen = {"keys": keys, "asset": keys, "request": request}
+        require(case.seen("discover") == [seen, seen], f"{run}: discover saw another selection")
+        require(case.seen("index") == [{"keys": keys, "found": keys}],
+                f"{run}: index produced other keys")
+        require(sorted(slices_of(report, "index", "captions:archive")) == keys,
+                f"{run}: records")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres)
     case.rflow("deploy init", "deploy", "init", "--target", "shared")
@@ -590,6 +643,7 @@ def run(journey, postgres):
     sparse(case)
     partial(case)
     ported(case)
+    selection(case)
 
 
 def main():

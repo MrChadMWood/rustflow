@@ -296,8 +296,9 @@ Return why the current run started, or `None`.
 
 Call it in a task body: a run that an automation started (a schedule
 tick, a sensor or condition request, a backfill member) or that was
-submitted with `--param KEY=VALUE` returns a `RunContext`; any other
-run, and a call outside a task attempt, returns `None`. Nothing is
+submitted with `--param KEY=VALUE` or `--partition(s)` returns a
+`RunContext`; any other run, and a call outside a task attempt,
+returns `None`. Nothing is
 declared for it, and a task that never calls it is unaffected. The
 context is fixed when the run is created and every attempt of every
 task of the run reads the same one.
@@ -305,9 +306,11 @@ task of the run reads the same one.
 Its fields are read-only attributes, `None` when absent:
 `automation`, `kind` (`schedule`, `sensor`, `condition` or
 `backfill`), `key`, `scheduled_at`, `interval` (`start` and
-`end`), `upstream`, `params`, `cursor` and `cursor_revision`;
+`end`), `upstream`, `params`, `partitions` (the partition
+request, unresolved), `cursor` and `cursor_revision`;
 `as_dict()` returns a mutable copy of the whole document. A manual
-submission's context holds only `params`, each value a string.
+submission's context holds only `params` (each value a string) and
+`partitions`.
 
 ### RetryTask
 
@@ -1567,8 +1570,8 @@ the stable `code`, which is also the exception message.
 | [`latest`](#latest) | The last `n` upstream members at the run's pin. |
 | [`monthly`](#monthly) | Month partitions of `timezone`; keys are `YYYY-MM`. `day` (1 to 31, clamped to each month's last day) starts each month on that day. |
 | [`multi`](#multi) | Named dimensions, in declared order, each a domain of another kind: `multi(date=daily(), region=static(["us", "eu"]))`. A key joins the dimension keys with `|` (`2024-01-01|eu`). A static dimension without a name is named after its dimension. |
-| [`partition_keys`](#partition_keys) | The partition keys of `asset` (an `asset(...)` declaration or its key) the current attempt produces, in partition order. Call it in the body of a task that records the partitioned asset. |
-| [`partition_window`](#partition_window) | The `(start, end)` of partition `key` of `asset` the current attempt produces, as UTC datetimes; `None` for a domain without windows (static, dynamic). |
+| [`partition_keys`](#partition_keys) | The partition keys of the current run, in partition order, for `asset`: an `asset(...)` declaration or its key, or a partition domain (its name, such as `"sources"`, or its declaration). |
+| [`partition_window`](#partition_window) | The `(start, end)` of partition `key` of `asset` (as `partition_keys` takes it) in the current run, as UTC datetimes; `None` for a domain without windows (static, dynamic, multi). |
 | [`pass_unit`](#pass_unit) | Mark unit `position` of stream `name` passed: it satisfies every successor's requirement, whatever its runs did, and keeps its evidence. A unit nobody requested is created. Write scopes, once admissions and holds still apply to the successors. Once per unit: the identical pass replays, any other is refused (`ORDER_UNIT_PASSED`). |
 | [`recovery`](#recovery) | Declare a recovery evaluator: a function that reads one held task and returns a `Recovery` (an action, or `Recovery.no_action`). |
 | [`sensor`](#sensor) | Declare a sensor: a function that looks for new work and returns an `Evaluation` of `RunRequest` objects and a new cursor. |
@@ -1968,9 +1971,17 @@ without a name is named after its dimension.
 def partition_keys(asset) -> tuple
 ```
 
-The partition keys of `asset` (an `asset(...)` declaration or its
-key) the current attempt produces, in partition order. Call it in the
-body of a task that records the partitioned asset.
+The partition keys of the current run, in partition order, for
+`asset`: an `asset(...)` declaration or its key, or a partition
+domain (its name, such as `"sources"`, or its declaration).
+
+In a task that records the partitioned asset, these are the partitions
+the attempt produces. In any task of a run that selects partitions,
+they are the run's selection: the domain's selected keys at the
+membership pinned when the run was submitted (`--partitions all`
+resolved then), and an asset's are those keys within its extent, the
+keys a task that records it produces. Nothing is declared for it. A
+domain the run did not select raises `LookupError`.
 
 ### partition_window
 
@@ -1978,9 +1989,9 @@ body of a task that records the partitioned asset.
 def partition_window(asset, key)
 ```
 
-The `(start, end)` of partition `key` of `asset` the current
-attempt produces, as UTC datetimes; `None` for a domain without
-windows (static, dynamic).
+The `(start, end)` of partition `key` of `asset` (as
+`partition_keys` takes it) in the current run, as UTC datetimes;
+`None` for a domain without windows (static, dynamic, multi).
 
 ### pass_unit
 
@@ -2136,8 +2147,11 @@ tick instant or a backfill member), `scheduled_at` and `interval`
 (`{"start", "end"}`) for a schedule tick, `upstream`
 (`{"flow", "run", "outcome"}`) for a run condition, `params` (a
 mapping: `--param` values of a manual run, a sensor's or backfill's
-parameters) and, for a sensor evaluation, `cursor` and
-`cursor_revision`. Objects are read-only mappings and arrays tuples;
+parameters), `partitions` (the run's partition request as submitted,
+`{domain: "all" | {"keys": [...]} | {"range": [first, last]}}`; use
+`partition_keys` for the resolved keys) and, for a sensor
+evaluation, `cursor` and `cursor_revision`. Objects are read-only
+mappings and arrays tuples;
 `as_dict()` returns a fresh plain copy of the whole document.
 
 #### RunContext.as_dict

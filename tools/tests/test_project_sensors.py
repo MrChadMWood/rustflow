@@ -182,6 +182,24 @@ class SqliteSensors(unittest.TestCase):
                 os.close(saved)
         return code, self.out.read_text(), err.getvalue()
 
+    def test_project_show_lists_next_ticks_of_schedules_only_beside_an_interval_sensor(self):
+        # An interval sensor has no ticks: it once made the human output
+        # look up a schedule of its name and fail with KeyError.
+        project = _project_dir(self, "schedules:\n  nightly:\n    flow: orders\n"
+                                     "    cron: '30 2 * * *'\n    timezone: UTC\n")
+        code, text, err = self.cli("project", "show", "--project", str(project))
+        self.assertEqual(code, 0, err)
+        ticks = text.split("next ticks (UTC, then the schedule's timezone):\n", 1)[1]
+        self.assertEqual([line for line in ticks.splitlines() if not line.startswith("    ")],
+                         ["  nightly (UTC)"])
+        code, text, err = self.cli("project", "show", "--project", str(project), "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(json.loads(text)["next_ticks"]), ["nightly"])
+        # Without a schedule there is no next-ticks block at all.
+        code, text, err = self.cli("project", "show", "--project", str(_project_dir(self)))
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("next ticks", text)
+
     def test_apply_list_show_pause_reset_dry_run_and_refusal(self):
         project = _project_dir(self)
         where = ("--target", "lite", "--project", str(project))

@@ -419,34 +419,79 @@ class Slices(Mapping):
 _UNREAD = object()
 # The task's own partitions during an attempt: asset key -> (keys, windows).
 _PARTITIONS = {}
+# The run's resolved selection during an attempt of a run that pins
+# partition domains: {"domains": {domain: resolved}, "assets": {asset:
+# (domain, resolved)}}, where resolved is (keys, windows), a refusal's
+# message, or None for a domain the run does not select.
+_SELECTION = None
+
+
+def _selected(name, resolved, what):
+    if resolved is None:
+        raise LookupError(f"{what}: the run did not select partition domain {name}")
+    if type(resolved) is str:
+        raise LookupError(f"{what}: {resolved}")
+    return resolved
 
 
 def _partition_asset(asset):
-    key = asset.key if isinstance(asset, (AssetView, AssetData)) else asset
+    from ._partitions import Partitions
+
+    if isinstance(asset, Partitions):
+        key = asset.name
+    else:
+        key = asset.key if isinstance(asset, (AssetView, AssetData)) else asset
     if type(key) is not str:
-        raise TypeError("partition_keys takes an asset(...) declaration or an asset key")
-    found = _PARTITIONS.get(key)
-    if found is None:
-        raise LookupError(
-            f"{key} is not a partitioned asset this task produces in the current attempt"
+        raise TypeError(
+            "partition_keys takes an asset(...) declaration, an asset key or a partition "
+            "domain (its name or declaration)"
         )
-    return key, found
+    found = _PARTITIONS.get(key)
+    if found is not None:
+        return key, found
+    selection = _SELECTION
+    if selection is not None and key in selection["assets"]:
+        domain, resolved = selection["assets"][key]
+        if resolved is None:
+            raise LookupError(
+                f"asset {key} is partitioned by {domain}, and the run did not select "
+                f"partition domain {domain}"
+            )
+        return key, _selected(domain, resolved, f"asset {key}")
+    if selection is not None and key in selection["domains"]:
+        return key, _selected(key, selection["domains"][key], f"partition domain {key}")
+    if selection is None:
+        raise LookupError(
+            f"{key} is not a partitioned asset this task produces, and the run selects no "
+            "partitions"
+        )
+    raise LookupError(
+        f"{key} is neither a partition domain the run pins nor a partitioned asset of its flow"
+    )
 
 
 def partition_keys(asset) -> tuple:
-    """The partition keys of ``asset`` (an ``asset(...)`` declaration or its
-    key) the current attempt produces, in partition order. Call it in the
-    body of a task that records the partitioned asset."""
+    """The partition keys of the current run, in partition order, for
+    ``asset``: an ``asset(...)`` declaration or its key, or a partition
+    domain (its name, such as ``"sources"``, or its declaration).
+
+    In a task that records the partitioned asset, these are the partitions
+    the attempt produces. In any task of a run that selects partitions,
+    they are the run's selection: the domain's selected keys at the
+    membership pinned when the run was submitted (``--partitions all``
+    resolved then), and an asset's are those keys within its extent, the
+    keys a task that records it produces. Nothing is declared for it. A
+    domain the run did not select raises ``LookupError``."""
     return tuple(_partition_asset(asset)[1][0])
 
 
 def partition_window(asset, key):
-    """The ``(start, end)`` of partition ``key`` of ``asset`` the current
-    attempt produces, as UTC datetimes; ``None`` for a domain without
-    windows (static, dynamic)."""
-    _, (keys, windows) = _partition_asset(asset)
+    """The ``(start, end)`` of partition ``key`` of ``asset`` (as
+    ``partition_keys`` takes it) in the current run, as UTC datetimes;
+    ``None`` for a domain without windows (static, dynamic, multi)."""
+    name, (keys, windows) = _partition_asset(asset)
     if key not in keys:
-        raise KeyError(f"{key!r} is not a partition this attempt produces")
+        raise KeyError(f"{key!r} is not a partition of {name} in this attempt")
     found = windows[keys.index(key)]
     return None if found is None else (_utc(found[0]), _utc(found[1]))
 
@@ -595,14 +640,17 @@ class RunContext:
     (``{"start", "end"}``) for a schedule tick, ``upstream``
     (``{"flow", "run", "outcome"}``) for a run condition, ``params`` (a
     mapping: ``--param`` values of a manual run, a sensor's or backfill's
-    parameters) and, for a sensor evaluation, ``cursor`` and
-    ``cursor_revision``. Objects are read-only mappings and arrays tuples;
+    parameters), ``partitions`` (the run's partition request as submitted,
+    ``{domain: "all" | {"keys": [...]} | {"range": [first, last]}}``; use
+    ``partition_keys`` for the resolved keys) and, for a sensor
+    evaluation, ``cursor`` and ``cursor_revision``. Objects are read-only
+    mappings and arrays tuples;
     ``as_dict()`` returns a fresh plain copy of the whole document.
     """
 
     __slots__ = ("_fields",)
     _NAMES = ("automation", "kind", "key", "scheduled_at", "interval", "upstream", "params",
-              "cursor", "cursor_revision")
+              "partitions", "cursor", "cursor_revision")
 
     def __init__(self, document):
         if type(document) is not dict:
@@ -639,8 +687,9 @@ def run_context():
 
     Call it in a task body: a run that an automation started (a schedule
     tick, a sensor or condition request, a backfill member) or that was
-    submitted with ``--param KEY=VALUE`` returns a ``RunContext``; any other
-    run, and a call outside a task attempt, returns ``None``. Nothing is
+    submitted with ``--param KEY=VALUE`` or ``--partition(s)`` returns a
+    ``RunContext``; any other run, and a call outside a task attempt,
+    returns ``None``. Nothing is
     declared for it, and a task that never calls it is unaffected. The
     context is fixed when the run is created and every attempt of every
     task of the run reads the same one.
@@ -648,9 +697,11 @@ def run_context():
     Its fields are read-only attributes, ``None`` when absent:
     ``automation``, ``kind`` (``schedule``, ``sensor``, ``condition`` or
     ``backfill``), ``key``, ``scheduled_at``, ``interval`` (``start`` and
-    ``end``), ``upstream``, ``params``, ``cursor`` and ``cursor_revision``;
+    ``end``), ``upstream``, ``params``, ``partitions`` (the partition
+    request, unresolved), ``cursor`` and ``cursor_revision``;
     ``as_dict()`` returns a mutable copy of the whole document. A manual
-    submission's context holds only ``params``, each value a string.
+    submission's context holds only ``params`` (each value a string) and
+    ``partitions``.
     """
     return _RUN_CONTEXT
 

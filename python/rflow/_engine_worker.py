@@ -441,6 +441,46 @@ def _output_slices(value, assets):
     return out
 
 
+def _resolved(value):
+    """One resolved selection: ``(keys, windows)``, a refusal's message, or
+    ``None`` for a domain the run does not select."""
+    if value is None:
+        return None
+    if type(value) is dict and value.keys() == {"refused"} and type(value["refused"]) is str:
+        return value["refused"]
+    if (
+        type(value) is not dict or value.keys() != {"keys", "windows"}
+        or type(value["keys"]) is not list or type(value["windows"]) is not list
+        or len(value["keys"]) != len(value["windows"])
+        or not all(type(key) is str and key for key in value["keys"])
+        or len(set(value["keys"])) != len(value["keys"])
+    ):
+        raise ValueError("invalid engine worker selection")
+    return list(value["keys"]), [_window(item) for item in value["windows"]]
+
+
+def _selection(value):
+    """The run's resolved selection: ``{"domains": {domain: resolved},
+    "assets": {asset: (domain, resolved)}}``, or ``None``."""
+    if value is None:
+        return None
+    if (
+        type(value) is not dict or value.keys() != {"domains", "assets"}
+        or type(value["domains"]) is not dict or type(value["assets"]) is not dict
+    ):
+        raise ValueError("invalid engine worker selection")
+    assets = {}
+    for asset, entry in value["assets"].items():
+        if (
+            type(entry) is not dict or entry.keys() != {"domain", "keys"}
+            or entry["domain"] not in value["domains"]
+        ):
+            raise ValueError("invalid engine worker selection")
+        assets[asset] = (entry["domain"], _resolved(entry["keys"]))
+    domains = {domain: _resolved(entry) for domain, entry in value["domains"].items()}
+    return {"domains": domains, "assets": assets}
+
+
 def _asset_ports(value, directory):
     """The pinned slices of each asset input port."""
     if value is None:
@@ -554,7 +594,7 @@ def _decode_request(raw):
     keys = {"version", "code", "task", "inputs", "outputs", "dir", "trusted", "retry"}
     optional = {
         "checkpoint", "checkpoint_hex", "bound", "function", "assets", "checks", "run", "evaluator",
-        "asset_inputs", "slices", "check_assets",
+        "asset_inputs", "slices", "check_assets", "selection",
     }
     if not _version_one(message) or not keys <= message.keys() <= keys | optional:
         raise ValueError("invalid engine worker request")
@@ -609,6 +649,7 @@ def _decode_request(raw):
     ):
         raise ValueError("invalid engine worker checks")
     slices = _output_slices(message.get("slices"), assets)
+    selection = _selection(message.get("selection"))
     check_assets = message.get("check_assets", {})
     if type(check_assets) is not dict or not set(check_assets) <= set(declared_checks):
         raise ValueError("invalid engine worker check assets")
@@ -671,6 +712,7 @@ def _decode_request(raw):
             request["asset"]: (list(request["keys"]), list(request["windows"]))
             for request in slices.values()
         }
+        local._SELECTION = selection
         produced = {}
         for request in slices.values():
             for key, window in zip(request["keys"], request["windows"]):

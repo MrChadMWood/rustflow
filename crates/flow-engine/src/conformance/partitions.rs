@@ -102,7 +102,7 @@ fn regions(keys: &[&str]) -> DomainSpec {
 
 /// Dynamic domain `regions` as a project apply registers it: revision 1,
 /// its revision row, no members.
-fn dynamic_regions<S: Store>(store: &mut S) {
+pub(super) fn dynamic_regions<S: Store>(store: &mut S) {
     let document = DomainSpec::Dynamic {}.document().unwrap();
     let digest = crate::partition_domains::definition_digest(&document).unwrap();
     write(
@@ -134,7 +134,7 @@ fn dynamic_regions<S: Store>(store: &mut S) {
     .unwrap();
 }
 
-fn grow<S: Store>(e: &mut Engine<S>, keys: &[&str]) {
+pub(super) fn grow<S: Store>(e: &mut Engine<S>, keys: &[&str]) {
     let keys: Vec<String> = keys.iter().map(|key| (*key).to_owned()).collect();
     assert!(
         e.change_membership(REGIONS, &keys, &[], "operator", None)

@@ -50,6 +50,7 @@ mod prune;
 // AU-11 recovery evaluators.
 mod recovery_evaluators;
 mod retention;
+mod run_selection;
 mod runs;
 mod schedule_operations;
 mod schedules;
@@ -246,6 +247,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(streams::cases::<B>());
     cases.extend(partitions::cases::<B>());
     cases.extend(partition_completion::cases::<B>());
+    cases.extend(run_selection::cases::<B>());
     cases.extend(partition_status::cases::<B>());
     cases.extend(partition_backfills::cases::<B>());
     cases.extend(admission::cases::<B>());
