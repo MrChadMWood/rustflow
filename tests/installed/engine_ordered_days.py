@@ -338,7 +338,9 @@ class Days:
         return units[0]
 
     def pass_(self, node):
-        return node.rflow("run", "--target", "shared")
+        # A pass may finish a day that fails by design (exit 1, RUN_FAILED);
+        # the journey checks each day's state itself.
+        return node.rflow("run", "--target", "shared", code=(0, 1))
 
     def settle(self, node, what, observe, done):
         """Worker passes on `node` until `done(observe())`; fail once
@@ -520,11 +522,13 @@ class Days:
         self.ordered("filled", runs, waiting, repair, self.a)
 
     def manual(self):
+        # A day that fails by design fails its job (exit 1); the states are
+        # checked below, here and in empty().
         runs = [f"manual-{index + 1}" for index in range(4)]
         for index, day in enumerate(self.days):
             node = self.a if index < 2 else self.b
             node.rflow("run", "--target", "shared", "manual", "--schedule", "manual-ticks",
-                       "--tick", instant(day), "--run-id", runs[index])
+                       "--tick", instant(day), "--run-id", runs[index], code=(0, 1))
         units = [self.unit(self.a, "task:manual.load_wait", k) for k in self.keys]
         require([u["label"] for u in units] == [instant(day) for day in self.days],
                 f"manual units: {units}")
@@ -547,7 +551,8 @@ class Days:
         runs = ["quiet-1", "quiet-2"]
         for index, node in enumerate((self.a, self.b)):
             node.rflow("run", "--target", "shared", "quiet", "--schedule", "quiet-ticks",
-                       "--tick", instant(self.days[index]), "--run-id", runs[index])
+                       "--tick", instant(self.days[index]), "--run-id", runs[index],
+                       code=(0, 1))
         second = self.states(self.a, runs[1])
         require(second == {
             "count": ("succeeded", None), "full": ("succeeded", None),
@@ -575,13 +580,13 @@ class Days:
         # The second day's empty success stands for the third day only: with
         # the third day never run, the fourth day's `count` waits on it.
         self.a.rflow("run", "--target", "shared", "quiet", "--schedule", "quiet-ticks",
-                     "--tick", instant(self.days[3]), "--run-id", "quiet-4")
+                     "--tick", instant(self.days[3]), "--run-id", "quiet-4", code=(0, 1))
         require(self.states(self.a, "quiet-4")["count"] == ("ready", None),
                 f"day after a gap: {self.states(self.a, 'quiet-4')}")
         gate = self.unit(self.b, "task:quiet.count", self.keys[3])["occupants"][0]["gate"]
         require(gate["reason"] == "missing", f"day after a gap: {gate}")
         self.b.rflow("run", "--target", "shared", "quiet", "--schedule", "quiet-ticks",
-                     "--tick", instant(self.days[2]), "--run-id", "quiet-3")
+                     "--tick", instant(self.days[2]), "--run-id", "quiet-3", code=(0, 1))
         self.settle(self.a, "gap filled", lambda: self.states(self.a, "quiet-4")["count"],
                     lambda state: state == ("succeeded", None))
         print("empty: a success without materialization satisfied succeeded only; a pass let "

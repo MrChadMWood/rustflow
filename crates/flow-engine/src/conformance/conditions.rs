@@ -327,6 +327,25 @@ fn once_per_run<B2: Backend>(h: &mut Harness<B2>) {
     // B's runs finishing never request more (B is not watched), and a new
     // run of A requests one more.
     work(&mut e, &worker, &[]);
+    // Before the next evaluation records the outcomes, `show` reads them
+    // from the runs: no finished run's request is open.
+    assert!(
+        requests(&mut e, T)
+            .iter()
+            .any(|row| row.state == RequestState::Dispatched && row.outcome.is_none()),
+        "recorded only at the next evaluation"
+    );
+    let view = e.show_automation(T, None, 20).unwrap().unwrap();
+    assert_eq!(view.open_requests, 0, "{:?}", view.requests);
+    assert!(
+        view.requests
+            .iter()
+            .chain(&view.recent)
+            .filter(|row| row.state == RequestState::Dispatched)
+            .all(|row| row.outcome == Some(RunOutcome::Succeeded)),
+        "{:?}",
+        view.requests
+    );
     h.controls.advance(SLACK);
     assert_eq!(evaluate(&mut e).requested, 0);
     e.submit_flow(A, &request("a4")).unwrap();

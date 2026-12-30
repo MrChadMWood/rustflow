@@ -623,6 +623,9 @@ struct Options {
     /// `rflow worker --once` (`rflow run --target`): do the work available
     /// now and exit; with none, exit without registering.
     once: bool,
+    /// `rflow run --target T FLOW`: the run it started, whose state the
+    /// worker's `exited` event reports with the runs it worked on.
+    report_run: Option<String>,
     after: Option<String>,
     limit: Option<u32>,
     /// `triggers resume --catch-up latest|all|none`.
@@ -762,6 +765,7 @@ fn parse(
                 );
             }
             "--run" => options.run = Some(key(value)?),
+            "--report-run" => options.report_run = Some(key(value)?),
             "--flow" => options.flow = Some(key(value)?),
             "--as-flow" => options.as_flow = Some(key(value)?),
             "--schedule" => options.schedule = Some(key(value)?),
@@ -1250,6 +1254,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 "--profile-document",
                 "--profile-name",
                 "--once",
+                "--report-run",
             ]),
             false,
         )?),
@@ -2709,9 +2714,68 @@ enum Mode {
     MaintenanceRun(Vec<MaintenanceKind>),
 }
 
+/// The most unsuccessful runs an `exited` event names.
+const MAX_NAMED_RUNS: usize = 20;
+
+/// The `runs` of a worker's `exited` event: how many of the runs it worked
+/// on (and the run `rflow run --target` started) are in each state now,
+/// and the first unsuccessful ones (`failed`, `blocked`, `cancelled`) by
+/// name. `rflow run --target` decides its exit status from it.
+fn runs_json(
+    profile: &Profile,
+    report: Option<&flow_runtime::exec::WorkerReport>,
+    started: Option<&str>,
+) -> Result<Value> {
+    let mut runs: Vec<&str> = report
+        .map(|report| report.runs.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    if let Some(run) = started
+        && !runs.contains(&run)
+    {
+        runs.push(run);
+    }
+    let states = with_profile!(profile, |engine| {
+        runs.iter()
+            .map(|run| Ok((*run, engine::current_run_state(engine, run)?)))
+            .collect::<Result<Vec<_>>>()
+    })?;
+    let mut counts: BTreeMap<&str, u64> = ["active", "blocked", "cancelled", "failed", "succeeded"]
+        .into_iter()
+        .map(|state| (state, 0))
+        .collect();
+    let mut unsuccessful = Vec::new();
+    for (run, state) in states {
+        let Some(state) = state else { continue };
+        let state = match state {
+            "cancelling" | "expiring" => "active",
+            other => other,
+        };
+        *counts.entry(state).or_default() += 1;
+        if matches!(state, "failed" | "blocked" | "cancelled")
+            && unsuccessful.len() < MAX_NAMED_RUNS
+        {
+            unsuccessful.push(json!({"run": run, "state": state}));
+        }
+    }
+    let mut out = json!(counts);
+    out["untracked"] = report.map_or(0, |report| report.runs_untracked).into();
+    out["unsuccessful"] = unsuccessful.into();
+    if let Some(run) = started {
+        out["started"] = run.into();
+    }
+    Ok(out)
+}
+
 /// `rflow worker`: join the profile's deployment and serve it.
-fn worker(options: Options) -> Result<u8> {
-    let Served { exit, report, .. } = serve_worker(options, &Mode::Worker)?;
+fn worker(mut options: Options) -> Result<u8> {
+    let started = options.report_run.take();
+    let Served {
+        exit,
+        report,
+        profile,
+        ..
+    } = serve_worker(options, &Mode::Worker)?;
+    let runs = runs_json(&profile, report.as_ref(), started.as_deref())?;
     let Some(report) = report else {
         // `--once` found nothing this worker could do and registered nothing.
         event(&json!({
@@ -2720,6 +2784,7 @@ fn worker(options: Options) -> Result<u8> {
             "registered": false,
             "claimed": 0,
             "maintenance": [],
+            "runs": runs,
         }))?;
         return Ok(0);
     };
@@ -2753,6 +2818,7 @@ fn worker(options: Options) -> Result<u8> {
             "skipped": report.automation_skipped,
         },
         "next_due_at_ms": report.next_automation_ms,
+        "runs": runs,
         "maintenance": report.maintenance.iter().map(|step| json!({
             "kind": step.kind.as_str(),
             "epoch": step.epoch,

@@ -31,9 +31,16 @@ import fnmatch
 import json
 import os
 import re
+import shutil
+import stat
 import sys
 import tempfile
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
 
 from . import _order
 from . import local
@@ -2786,7 +2793,7 @@ def _backend_args(options, root=None, document=None, target=None):
         yield ["--backend", backend["profile"]]
         return
     profile = {"version": 1, "namespace": entry["namespace"]["value"]}
-    with tempfile.TemporaryDirectory(prefix="rflow-target-") as directory:
+    with scratch("target") as directory:
         if "sqlite" in backend:
             profile.update(backend="sqlite", path=str((root / backend["sqlite"]).absolute()))
         else:
@@ -3002,3 +3009,92 @@ def _tick_line(tick):
     elif tick["rule"] == "civil_fold":
         line += "  (fold: the first of two occurrences)"
     return line
+
+
+# Owner-private scratch directories of the ``--target`` commands.
+#
+# ``rflow run --target`` and the other commands that open a project target
+# write the target's backend profile into a temporary directory that lives as
+# long as the command. A command killed with SIGKILL cannot remove its own, so
+# each directory is named ``rflow-KIND-PID-*`` and holds ``.lock``, which its
+# process keeps locked (``flock``) while it lives. Each new directory's command
+# first removes the stale ones: a directory of this user whose process is gone
+# and whose lock no process holds. Another user's directory, a directory whose
+# process is alive, or one without a lock is left alone. Without ``fcntl``
+# (Windows) nothing is swept.
+_SCRATCH_NAME = re.compile(r"rflow-(?:run|target|worker)-([1-9][0-9]{0,9})-")
+_SCRATCH_LOCK = ".lock"
+
+
+def _scratch_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _scratch_held(path):
+    """Whether a live process holds the lock of the directory at ``path``;
+    a missing lock counts as held (the directory may be being created)."""
+    try:
+        descriptor = os.open(os.path.join(path, _SCRATCH_LOCK), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return True
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(descriptor)
+    return False
+
+
+def sweep_scratch(root=None):
+    """Remove the stale scratch directories under ``root`` (default: the
+    temporary directory); return the names removed."""
+    if fcntl is None:
+        return []
+    root = tempfile.gettempdir() if root is None else root
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    removed = []
+    uid = os.getuid()
+    for name in names:
+        match = _SCRATCH_NAME.match(name)
+        if match is None or int(match.group(1)) == os.getpid():
+            continue
+        path = os.path.join(root, name)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+            continue
+        if _scratch_alive(int(match.group(1))) or _scratch_held(path):
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        if not os.path.lexists(path):
+            removed.append(name)
+    return removed
+
+
+@contextlib.contextmanager
+def scratch(kind):
+    """A new owner-private scratch directory ``rflow-KIND-PID-*`` for the
+    length of the block, locked while this process lives; stale ones are
+    removed first."""
+    sweep_scratch()
+    with tempfile.TemporaryDirectory(prefix=f"rflow-{kind}-{os.getpid()}-") as temp:
+        descriptor = os.open(os.path.join(temp, _SCRATCH_LOCK),
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            if fcntl is not None:
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield temp
+        finally:
+            os.close(descriptor)

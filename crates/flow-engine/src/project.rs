@@ -1343,8 +1343,15 @@ impl<S: Store> Engine<S> {
         let Some(row) = tx.load_automation(name)? else {
             return Ok(None);
         };
-        let requests = tx.load_requests(name, after, limit)?;
-        let outstanding = tx.load_open_requests(name, MAX_DISCOVERY_PAGE)?;
+        let (_, now_ms) = tx.load_deployment()?;
+        let mut requests = tx.load_requests(name, after, limit)?;
+        let mut outstanding = tx.load_open_requests(name, MAX_DISCOVERY_PAGE)?;
+        // A dispatched request's outcome is recorded at the automation's
+        // next evaluation; until then the view reads it from the run, so a
+        // request whose run finished is not counted open.
+        settle_view(&mut tx, &mut outstanding, now_ms)?;
+        outstanding.retain(|request| request.outcome.is_none());
+        settle_view(&mut tx, &mut requests, now_ms)?;
         let open = outstanding.len();
         // Why the first `limit` outstanding runs of a schedule or a backfill
         // wait: their flow's run limit, or an order or a gate.
@@ -1372,7 +1379,6 @@ impl<S: Store> Engine<S> {
         for evaluation in evaluations.iter_mut().rev() {
             annotate_refused(&mut tx, name, evaluation, &mut budget)?;
         }
-        let (_, now_ms) = tx.load_deployment()?;
         let mut recent: Vec<AutomationRequestRow> = Vec::new();
         let mut ahead = Vec::new();
         let mut upcoming = Ok(Vec::new());
@@ -1413,6 +1419,7 @@ impl<S: Store> Engine<S> {
             ahead = tx.load_requests(name, Some(&from), limit)?;
             upcoming = crate::automation::schedule::upcoming(&row, from_ms, next);
         }
+        settle_view(&mut tx, &mut recent, now_ms)?;
         Ok(Some(AutomationView {
             row,
             requests,
@@ -1747,6 +1754,26 @@ impl Checked {
             record: canonical(&Json::Object(record)),
         })
     }
+}
+
+/// The outcome of each dispatched request whose run finished and whose
+/// outcome its automation has not recorded yet, read from the run (or its
+/// tombstone), as `rflow backfills show` counts it. Writes nothing:
+/// `finished_at_ms` stays unset until the next evaluation records it.
+fn settle_view<T: Tx>(
+    tx: &mut T,
+    requests: &mut [AutomationRequestRow],
+    now_ms: i64,
+) -> Result<()> {
+    for request in requests {
+        if let (RequestState::Dispatched, Some(run), None) =
+            (request.state, &request.run, request.outcome)
+        {
+            request.outcome =
+                crate::automation::admit::run_outcome(tx, run, now_ms)?.map(|(outcome, _)| outcome);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

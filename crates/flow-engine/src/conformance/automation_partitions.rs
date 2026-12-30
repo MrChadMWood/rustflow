@@ -461,12 +461,14 @@ fn refused_selections<B: Backend>(h: &mut Harness<B>) {
     other_domain.partitions = Some(canonical(&json!({"regions": {"keys": ["eu"]}})));
     let mut none = ask("none-1", &[]);
     none.partitions = None;
+    // A key the domain has never held: no run could read it.
+    let ghost = ask("ghost-1", &["ghost"]);
     answer(
         &mut e,
         &worker,
         &run,
         found(
-            vec![ask("acme-1", &["acme"]), other_domain, none],
+            vec![ask("acme-1", &["acme"]), other_domain, none, ghost],
             json!(1),
             &[(CUSTOMERS, &["acme"])],
             &[],
@@ -475,7 +477,7 @@ fn refused_selections<B: Backend>(h: &mut Harness<B>) {
     let done = e.dispatch_requests(16).unwrap();
     assert_eq!(
         (done.dispatched, done.skipped, done.deferred),
-        (1, 2, 0),
+        (1, 3, 0),
         "{done:?}"
     );
     let decided = |e: &mut E<B>| -> Vec<(String, RequestState, Option<RequestReason>)> {
@@ -491,6 +493,11 @@ fn refused_selections<B: Backend>(h: &mut Harness<B>) {
             "eu-1".to_owned(),
             RequestState::Skipped,
             Some(RequestReason::PartitionSelectionInvalid),
+        ),
+        (
+            "ghost-1".to_owned(),
+            RequestState::Skipped,
+            Some(RequestReason::PartitionKeyInvalid),
         ),
         (
             "none-1".to_owned(),
@@ -511,6 +518,7 @@ fn refused_selections<B: Backend>(h: &mut Harness<B>) {
     // The requesting evaluation, as shown, names each refused key's code.
     let refused = json!([
         {"key": "eu-1", "code": "PARTITION_SELECTION_INVALID"},
+        {"key": "ghost-1", "code": "PARTITION_KEY_INVALID"},
         {"key": "none-1", "code": "PARTITION_SELECTION_REQUIRED"},
     ]);
     let requesting = |explanation: &str| {

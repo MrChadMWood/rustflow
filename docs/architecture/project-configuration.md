@@ -45,6 +45,31 @@ on every unfinished run, does due maintenance within its roles and bounds
 and exits; without `FLOW` and with nothing to do it registers no worker and
 writes nothing.
 
+Its exit status reports the runs it touched, so a scheduler that runs it
+sees a failure (decision of 29 December 2026). The worker's `exited` event
+carries `runs`: the run the command started (`--report-run`, an internal
+worker flag) and every run whose invocation the worker claimed or recovered
+(`WorkerReport.runs`, at most 4096 named and the rest counted as
+`untracked`), counted by their state when the worker exited (cancelling and
+expiring count as `active`), with the first 20 unsuccessful ones named. The
+command exits `1` (`RUN_FAILED`) when one of them failed, else `4`
+(`RUN_BLOCKED`) when one is blocked, else `5` (`RUN_CANCELLED`) when one was
+cancelled, and names each such run on stderr; otherwise `0`, also while a
+run is still active (a retry wait, a deferral, the run limit, a
+`--max-wall` bound). A worker exit that is not normal (`3` on a second
+signal, `128+N` on a signal) and the refusals (`2`, `3` with
+`RUN_LIMIT_REACHED`) keep their status. A partition key of a dynamic domain
+that is not a member at the run's pinned revision is refused at submission
+with `PARTITION_KEY_INVALID` (a direct run's own registration and a linked
+run's parent pin are not checked), so it starts no run that could only
+fail.
+
+Each `--target` command keeps the backend profile in a private temporary
+directory named `rflow-{run,target,worker}-PID-*` holding a `flock`ed
+`.lock` file; each sweeps the same user's directories of that form whose
+process is gone and whose lock is free (a `SIGKILL`ed command's), and no
+other.
+
 Concurrent runs of a flow are allowed by default (decision of 25 December
 2026); a flow that must not overlap opts in with
 `flows.settings.FLOW.max-active-runs: N` (default unlimited) and `on-limit:
@@ -285,7 +310,10 @@ pending request as work. The worker's exit event reports `automation`
   the interval since the previous tick and the civil rule; it is stored
   as the run's `run.context` (AU-03, below), so a body reads it with
   `rflow.local.run_context()`. The run's
-  outcome is recorded on the request at the next evaluation; a tick that
+  outcome is recorded on the request at the next evaluation; until then
+  `schedules|triggers|sensors show` read it from the run, so a finished
+  run's request shows its `outcome` and is not counted in
+  `open_requests`; a tick that
   already has a request row (a skip recorded ahead of time) keeps it.
 - **Refusals at dispatch.** At the flow's run limit with `on-limit: skip`,
   a `latest` or `none` tick is `skipped: run_limit` and an `all` tick stays

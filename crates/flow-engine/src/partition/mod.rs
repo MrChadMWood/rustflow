@@ -645,6 +645,46 @@ pub fn pin<T: Tx + ?Sized>(
         return Err(library(None, error));
     }
     pins.selections = composed;
+    // A key of a dynamic domain must be a member at the run's pin; a domain
+    // a direct run registered, or one pinned with its parent's revision (a
+    // linked run, a backfill member), is not checked.
+    let checked: BTreeSet<&str> = snapshot
+        .domains
+        .iter()
+        .filter(|(name, row)| {
+            row.as_ref().is_some_and(|row| row.managed_by != DIRECT)
+                && !snapshot.parent.contains_key(name.as_str())
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let refused = {
+        let membership = StoreMembership::new(&mut *tx, &pins.revisions);
+        let refused = non_members(&pins, &checked, &membership);
+        if let Some(error) = membership.finish() {
+            return Err(error.into());
+        }
+        refused.map_err(|error| library(None, error))?
+    };
+    if let Some((domain, key)) = refused {
+        let revision = pins.revisions.get(&domain).copied().unwrap_or(0);
+        let why = match tx.load_partition_member(&domain, &key)? {
+            Some(_) => {
+                format!("it is retired (`rflow partitions add {domain} {key}` reintroduces it)")
+            }
+            None => format!(
+                "it was never added (`rflow partitions add {domain} {key}`, or a sensor or \
+                 task that reports it, adds it)"
+            ),
+        };
+        return Err(PinError::Invalid(vec![found(
+            Code::KeyInvalid.as_str(),
+            None,
+            format!(
+                "{key:?} is not a member of dynamic partition domain {domain} at revision \
+                 {revision}: {why}"
+            ),
+        )]));
+    }
     let counts = {
         let membership = StoreMembership::new(&mut *tx, &pins.revisions);
         let counted = count(&pins, &membership, limit);
@@ -817,6 +857,50 @@ pub fn check_within<T: Tx + ?Sized>(
             why,
         )])),
     }
+}
+
+/// The first selected key of a dynamic domain in `checked` (directly, or
+/// as a dimension of a multi key) that is not a member at the pin: its
+/// domain and key.
+fn non_members(
+    pins: &Pins,
+    checked: &BTreeSet<&str>,
+    membership: &dyn slices::Membership,
+) -> Result<Option<(String, String)>, slices::Error> {
+    fn first(
+        domains: &slices::Domains,
+        checked: &BTreeSet<&str>,
+        membership: &dyn slices::Membership,
+        domain: &str,
+        key: &str,
+    ) -> Result<Option<(String, String)>, slices::Error> {
+        match domains.get(domain)? {
+            slices::Domain::Dynamic if checked.contains(domain) => Ok(membership
+                .ordinal(domain, key)
+                .map_err(slices::Error::Membership)?
+                .is_none()
+                .then(|| (domain.to_owned(), key.to_owned()))),
+            slices::Domain::Multi(multi) => {
+                for (part, (_, target)) in slices::key::split(key).iter().zip(&multi.dimensions) {
+                    if let Some(found) = first(domains, checked, membership, target, part)? {
+                        return Ok(Some(found));
+                    }
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+    for (domain, selection) in pins.selections.iter() {
+        if let Selection::Keys(keys) = selection {
+            for key in keys {
+                if let Some(found) = first(&pins.domains, checked, membership, domain, key)? {
+                    return Ok(Some(found));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The number of keys each selection names, bounded by `limit`.

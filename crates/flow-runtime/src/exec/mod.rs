@@ -453,6 +453,29 @@ pub struct WorkerReport {
     /// When automation is next due, on the database clock, as its last
     /// probe read it.
     pub next_automation_ms: Option<i64>,
+    /// The runs this worker claimed a task of or recovered an attempt of,
+    /// at most [`MAX_REPORTED_RUNS`]; `runs_untracked` counts the further
+    /// runs it worked on. `rflow run --target` reads their states to
+    /// decide its exit status.
+    pub runs: std::collections::BTreeSet<String>,
+    pub runs_untracked: u64,
+}
+
+/// The most runs a [`WorkerReport`] names.
+pub const MAX_REPORTED_RUNS: usize = 4096;
+
+impl WorkerReport {
+    /// Note that this worker worked on `run`.
+    pub(crate) fn worked_on(&mut self, run: &str) {
+        if self.runs.contains(run) {
+            return;
+        }
+        if self.runs.len() < MAX_REPORTED_RUNS {
+            self.runs.insert(run.to_owned());
+        } else {
+            self.runs_untracked += 1;
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

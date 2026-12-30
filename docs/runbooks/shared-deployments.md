@@ -299,12 +299,38 @@ The output is JSON lines on standard output: with `FLOW`, first the new
 run's submission reply (its `run` is the run id), then the worker's
 `registered` and `exited` events; with nothing to do, one `exited` event.
 What `--apply` created and applied, warnings and refusals go to standard
-error. Exit `0`
-means the worker exited normally, whatever the state of the run; read the
-run with `rflow deploy inspect --run-id RUN --target T` (`state`, task
-states, values and asset checks). Without `FLOW`, run again with nothing left to do, it registers no worker and
-writes nothing. It uses the same worker loop as `rflow worker`; there is no
-second scheduler.
+error. Without `FLOW`, run again with nothing left to do, it registers no
+worker and writes nothing. It uses the same worker loop as `rflow worker`;
+there is no second scheduler.
+
+The exit status tells a scheduler how the runs ended: the run the command
+started and every run whose task its worker claimed or recovered, in their
+state when the worker exited. The `exited` event's `runs` counts them by
+state (`succeeded`, `active`, `failed`, `blocked`, `cancelled`) and names
+the first unsuccessful ones under `unsuccessful`.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | Each of them succeeded or is still active (waiting to retry, deferred, waiting for the run limit or another worker), or there was nothing to do |
+| `1` | `RUN_FAILED`: one of them failed |
+| `2` | A usage error or a refusal, such as `PROJECT_NOT_APPLIED` or `PARTITION_KEY_INVALID`; nothing was started |
+| `3` | `RUN_LIMIT_REACHED` (nothing was started), or the worker was stopped by a second signal |
+| `4` | `RUN_BLOCKED`: none failed, and one is blocked: held work, or an input whose bytes are gone, waits for an operator (`rflow recovery list --target T`) |
+| `5` | `RUN_CANCELLED`: none failed or is blocked, and one was cancelled |
+
+Each run behind exit `1`, `4` or `5` is named on standard error with its
+code. Read a run with `rflow deploy inspect --run-id RUN --target T`
+(`state`, task states, values and asset checks). A cron job therefore
+reports a failed run through cron's own failure mail or monitoring. A run
+that fails and has retries left is still active, so its job exits `0`; the
+job that runs its last attempt exits `1`.
+
+The command keeps the target's backend profile in an owner-private
+temporary directory, `rflow-run-PID-*` (other `--target` commands use
+`rflow-target-PID-*` and `rflow-worker-PID-*`), locked while the command
+lives. A command killed with `SIGKILL` cannot remove its own; the next
+`--target` command of the same user removes each such directory whose
+process is gone and whose lock is free, and leaves any other alone.
 
 Two invocations at the same moment, on one machine or two, start two runs
 with distinct ids, and both finish. The run records the flow's name, so it

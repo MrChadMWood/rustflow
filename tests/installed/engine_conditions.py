@@ -255,7 +255,8 @@ def steps(case):
 
     # 4: a failed A requests nothing; a later successful one requests once.
     case.fail.write_text("fail")
-    case.command("failed A", "run", "--target", "shared", "extract", "--run-id", "a2")
+    case.command("failed A", "run", "--target", "shared", "extract", "--run-id", "a2", code=1,
+                 error="RUN_FAILED: run a2 failed")
     require(case.state("a2") == "failed", "a2 did not fail")
     case.fail.unlink()
     case.command("A again", "run", "--target", "shared", "extract", "--run-id", "a3")

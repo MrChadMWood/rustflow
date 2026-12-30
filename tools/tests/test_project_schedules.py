@@ -249,7 +249,9 @@ def a():
                                      "RFLOW_TEST_DB": str(project / "lite.db"),
                                      "RFLOW_TEST_ANSWER": str(answer)}):
             code, _, err = self.cli("run", *where, "orders", "--apply", "--run-id", "r1")
-        self.assertEqual(code, 0, err)
+        # The held run fails the job with RUN_BLOCKED (exit 4).
+        self.assertEqual(code, 4, err)
+        self.assertIn("RUN_BLOCKED: run r1 is blocked", err)
         cancelled = json.loads(answer.read_text())
         self.assertEqual(cancelled["outcome"], "unresolved")
         self.assertIn("rflow recovery resolve", cancelled["next"])
