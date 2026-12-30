@@ -61,7 +61,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     ]
 }
 
-const ORDERS: &str = "etl.orders";
+pub(super) const ORDERS: &str = "etl.orders";
 const ITEMS: &str = "etl.items";
 const SENSOR: &str = "files.watch";
 const MINUTE: i64 = 60_000;
@@ -69,14 +69,14 @@ const MINUTE: i64 = 60_000;
 /// admitted because it was woken, never because its recheck came.
 const RECHECK: u32 = 6_000_000;
 
-fn limits() -> Limits {
+pub(super) fn limits() -> Limits {
     Limits {
         limit_recheck_ms: RECHECK,
         ..Limits::default()
     }
 }
 
-fn value(path: &str, value: Json) -> Value {
+pub(super) fn value(path: &str, value: Json) -> Value {
     Value {
         path: path.into(),
         value,
@@ -85,7 +85,7 @@ fn value(path: &str, value: Json) -> Value {
     }
 }
 
-fn limit(name: &str, slots: i64, groups: &[&str], tasks: &[&str]) -> DesiredResource {
+pub(super) fn limit(name: &str, slots: i64, groups: &[&str], tasks: &[&str]) -> DesiredResource {
     DesiredResource {
         kind: ResourceKind::Limit,
         name: name.into(),
@@ -142,20 +142,24 @@ fn put<S: Store>(e: &mut Engine<S>, desired: &Desired) -> Vec<(String, String, S
 }
 
 /// Apply one flow `etl.orders` of `tasks` and the limits.
-fn apply<S: Store>(e: &mut Engine<S>, tasks: Vec<TaskSpec>, limits: Vec<DesiredResource>) {
+pub(super) fn apply<S: Store>(
+    e: &mut Engine<S>,
+    tasks: Vec<TaskSpec>,
+    limits: Vec<DesiredResource>,
+) {
     put(e, &desired(&[(ORDERS, &plan_of(tasks))], limits));
 }
 
-fn run<S: Store>(e: &mut Engine<S>, flow: &str, key: &str) -> Submitted {
+pub(super) fn run<S: Store>(e: &mut Engine<S>, flow: &str, key: &str) -> Submitted {
     e.submit_flow(flow, &request(key)).unwrap()
 }
 
-fn detail<S: Store>(e: &mut Engine<S>, name: &str) -> LimitDetail {
+pub(super) fn detail<S: Store>(e: &mut Engine<S>, name: &str) -> LimitDetail {
     e.named_limit(name).unwrap().expect("the limit is applied")
 }
 
 /// `(reserved, held, waiting)` of a limit.
-fn usage<S: Store>(e: &mut Engine<S>, name: &str) -> (i64, i64, i64) {
+pub(super) fn usage<S: Store>(e: &mut Engine<S>, name: &str) -> (i64, i64, i64) {
     let usage = detail(e, name).view.usage;
     (usage.reserved, usage.held, usage.waiting)
 }
@@ -171,7 +175,7 @@ fn waiting<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<String> {
 
 /// Guard 7's named-limit wait of `id`, whatever an earlier guard says: a
 /// parked invocation also waits for its recheck time.
-fn limit_wait<S: Store>(
+pub(super) fn limit_wait<S: Store>(
     e: &mut Engine<S>,
     id: &InvocationId,
 ) -> Option<(String, Vec<LimitHolder>)> {
@@ -185,7 +189,7 @@ fn limit_wait<S: Store>(
         })
 }
 
-fn any<S: Store>(e: &mut Engine<S>, worker: &str) -> Option<String> {
+pub(super) fn any<S: Store>(e: &mut Engine<S>, worker: &str) -> Option<String> {
     e.claim(worker, &Selector::default(), LEASE)
         .unwrap()
         .map(|admission| {
@@ -197,7 +201,7 @@ fn any<S: Store>(e: &mut Engine<S>, worker: &str) -> Option<String> {
 }
 
 /// The limits an admission's attempt records (`null` for none).
-fn limits_of(admission: &Admission, e: &mut Engine<impl Store>) -> Json {
+pub(super) fn limits_of(admission: &Admission, e: &mut Engine<impl Store>) -> Json {
     let id = &admission.invocation.id;
     let page = e.run_page(&id.run, None, 100).unwrap();
     let (_, attempt) = page
@@ -781,9 +785,47 @@ fn attached<B: Backend>(h: &mut Harness<B>) {
             DesiredResource {
                 kind: ResourceKind::Limit,
                 name: "db".into(),
-                values: vec![value("rate", json!("10/s")), value("slots", json!(1))],
+                values: vec![
+                    value("rate", json!("10 per second")),
+                    value("slots", json!(1)),
+                ],
             },
-            "rate",
+            "rate is COUNT/PERIOD",
+        ),
+        (
+            DesiredResource {
+                kind: ResourceKind::Limit,
+                name: "db".into(),
+                values: vec![value("rate", json!("0/s"))],
+            },
+            "rate is COUNT/PERIOD",
+        ),
+        (
+            DesiredResource {
+                kind: ResourceKind::Limit,
+                name: "db".into(),
+                values: vec![value("burst", json!(2)), value("slots", json!(1))],
+            },
+            "only with rate",
+        ),
+        (
+            DesiredResource {
+                kind: ResourceKind::Limit,
+                name: "db".into(),
+                values: vec![value("jitter", json!("101%")), value("rate", json!("1/s"))],
+            },
+            "jitter is a percentage",
+        ),
+        (
+            DesiredResource {
+                kind: ResourceKind::Limit,
+                name: "db".into(),
+                values: vec![
+                    value("on-throttle", json!("wait")),
+                    value("slots", json!(1)),
+                ],
+            },
+            "on-throttle is not a limit setting",
         ),
         (
             DesiredResource {
@@ -791,7 +833,7 @@ fn attached<B: Backend>(h: &mut Harness<B>) {
                 name: "db".into(),
                 values: vec![value("groups", json!(["etl"]))],
             },
-            "slots is required",
+            "one of slots and rate is required",
         ),
     ] {
         match e.plan_project(&desired(&[(ORDERS, &plan)], vec![resource])) {

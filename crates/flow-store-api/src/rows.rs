@@ -699,6 +699,10 @@ pub struct DeploymentRow {
     pub incarnation: String,
     pub active: bool,
     pub format: i64,
+    /// Whether the deployment has named-limit rows at all, retired ones
+    /// included: set with the first one and never cleared. A claim reads
+    /// the limits only when it is set.
+    pub limits: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

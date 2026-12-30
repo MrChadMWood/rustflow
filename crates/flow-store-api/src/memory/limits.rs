@@ -27,6 +27,14 @@ fn active(row: &LimitReservationRow) -> bool {
 }
 
 impl State {
+    /// `PutWaiter`; returns the place in the wake order the waiter keeps.
+    fn put_waiter(&mut self, row: LimitWaiterRow) -> i64 {
+        let position = (row.limit.clone(), row.run.clone(), row.task.clone());
+        let stored = self.limits.waiters.entry(position).or_insert(row);
+        stored.woken_at_ms = None;
+        stored.parked_at_ms
+    }
+
     fn claimable(&self, run: &str, task: &str) -> Option<(InvocationState, i64)> {
         self.invocations
             .get(&(run.to_owned(), task.to_owned()))
@@ -45,6 +53,13 @@ impl State {
             uses: names
                 .iter()
                 .map(|name| LimitUse {
+                    next_unit_ms: self.limits.rows.get(name).and_then(|row| row.next_unit_ms),
+                    paused_until_ms: self
+                        .limits
+                        .rows
+                        .get(name)
+                        .and_then(|row| row.paused_until_ms),
+                    pause: self.limits.rows.get(name).and_then(|row| row.pause.clone()),
                     limit: name.clone(),
                     others: self
                         .limits
@@ -142,9 +157,21 @@ impl State {
                 match (expect_revision, self.limits.rows.get_mut(&row.name)) {
                     (None, None) => {
                         self.limits.rows.insert(row.name.clone(), row);
+                        if let Some(deployment) = &mut self.deployment {
+                            deployment.limits = true;
+                        }
                     }
                     (None, Some(_)) => return conflict("limit exists"),
-                    (Some(expect), Some(stored)) if stored.revision == expect => *stored = row,
+                    (Some(expect), Some(stored)) if stored.revision == expect => {
+                        // The definition only: the rate's time and the
+                        // pause are kept.
+                        *stored = LimitRow {
+                            next_unit_ms: stored.next_unit_ms,
+                            paused_until_ms: stored.paused_until_ms,
+                            pause: stored.pause.take(),
+                            ..row
+                        };
+                    }
                     (Some(expect), _) => {
                         return conflict(format!(
                             "limit {} missing or not at revision {expect}",
@@ -177,18 +204,53 @@ impl State {
                 }
             }
             LimitMutation::PutWaiter(row) => {
-                let position = (row.limit.clone(), row.run.clone(), row.task.clone());
-                match self.limits.waiters.get_mut(&position) {
-                    Some(stored) => stored.woken_at_ms = None,
-                    None => {
-                        self.limits.waiters.insert(
-                            position,
-                            LimitWaiterRow {
-                                woken_at_ms: None,
-                                ..row
-                            },
-                        );
+                self.put_waiter(row);
+            }
+            LimitMutation::Spend {
+                limit,
+                next_unit_ms,
+            } => match self.limits.rows.get_mut(&limit) {
+                Some(row) => row.next_unit_ms = Some(next_unit_ms),
+                None => return conflict(format!("limit {limit} missing")),
+            },
+            LimitMutation::Pause {
+                limit,
+                until_ms,
+                record,
+            } => {
+                if until_ms.is_some() != record.is_some() {
+                    return conflict("named limit: check rejected");
+                }
+                match self.limits.rows.get_mut(&limit) {
+                    Some(row) => {
+                        row.paused_until_ms = until_ms;
+                        row.pause = record;
                     }
+                    None => return conflict(format!("limit {limit} missing")),
+                }
+            }
+            LimitMutation::Queue {
+                row,
+                due_ms,
+                interval_ms,
+                now_ms,
+            } => {
+                let (limit, run, task) = (row.limit.clone(), row.run.clone(), row.task.clone());
+                let parked_at_ms = self.put_waiter(row);
+                let ahead = self
+                    .limit_waiters(&limit)
+                    .iter()
+                    .filter(|other| {
+                        other.not_before_ms > now_ms
+                            && (
+                                other.waiter.parked_at_ms,
+                                &other.waiter.run,
+                                &other.waiter.task,
+                            ) < (parked_at_ms, &run, &task)
+                    })
+                    .count() as i64;
+                if let Some(row) = self.invocations.get_mut(&(run, task)) {
+                    row.not_before_ms = queued_ms(due_ms, interval_ms, ahead);
                 }
             }
             LimitMutation::DeleteWaiters { run, task } => {
@@ -216,6 +278,7 @@ impl State {
                             .count() as i64;
                         (slots - held).min(most)
                     }
+                    (LimitState::Active, None) if !all => 0,
                     _ => most,
                 };
                 let woken: Vec<_> = self

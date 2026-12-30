@@ -494,8 +494,10 @@ rflow explain --run-id r-compact --task write --target dev
 rflow inspect --run-id r-compact --target dev
 ```
 
-Both report `waiting_on` for the task, with the limit, its `slots` and the
-`holders` that have them.
+Both report `waiting_on` for the task: the `limit` and the `reason`. For
+`slots` it adds the limit's `slots` and the `holders` that have them; for
+`rate`, the rate and `due_ms`, the time the task's unit comes; for
+`paused`, when and why the limit was paused and the `resume` command.
 
 ### A slot that stays taken
 
@@ -517,7 +519,8 @@ when the loss is found.
 
 ### Change or remove a limit
 
-Edit `slots` or the members, plan and apply. Raising `slots` starts
+Edit `slots`, the rate or the members, plan and apply. A changed rate
+applies from the next start. Raising `slots` starts
 waiting tasks at once. Lowering it below the number in use stops nothing:
 running tasks finish, and no member starts until fewer are in use.
 
@@ -530,6 +533,86 @@ retire limit journal (1 slots in use, 1 tasks waiting; it stops bounding its mem
 After the apply the limit bounds nothing and its waiting tasks start.
 `rflow limits list` keeps showing it as `retired`; declare it again to
 bring it back (`reactivate`).
+
+### Limit how fast tasks start
+
+A `rate` bounds how often the members of a limit start, for a resource
+that counts calls instead of connections: a vendor API with a quota, a
+mail relay, a metered service.
+
+```yaml
+limits:
+  vendor-api:
+    rate: 1/2s
+    tasks: [orders.fetch, invoices.fetch]
+```
+
+`1/2s` is one start each two seconds; `600/1h` is one each six seconds.
+Each start of a member spends one unit, on whichever worker or process it
+starts: the limit keeps the time of its next unit in the target's store,
+so two `rflow run` processes and a restarted worker all space their
+starts by the same clock. A member that finds no unit stays `ready` and
+is started at the time its unit comes; nothing polls in between.
+
+A worker has to be there when the unit comes. `rflow worker` is; `rflow
+run --target dev orders` does what can start now and exits, and leaves the
+tasks that wait for a unit to the next invocation, as it leaves a task
+that waits to retry. Pass `--idle-exit SECONDS`, longer than the interval,
+to keep it until the run is through:
+
+```sh
+rflow run --target dev orders --idle-exit 30
+```
+
+```sh
+rflow limits show vendor-api --target dev
+```
+
+```json
+{"limit": {"name": "vendor-api", "slots": null, "rate": "1/2s", "interval_ms": 2000,
+           "burst": 1, "jitter": "0%", "next_unit_ms": 1798675202000, "now_ms": 1798675200400,
+           "running": 1, "waiting": 2, "paused": false},
+ "holders": [{"run": "r-orders", "task": "fetch", "epoch": 1, "state": "reserved"}],
+ "holds": [],
+ "waiters": [{"run": "r-invoices", "task": "fetch", "state": "ready"}]}
+```
+
+`next_unit_ms` is when the next start is allowed (equal to `now_ms` when
+one is allowed now), and `waiters` are in the order they will start.
+`rflow explain` of a waiting task reports `waiting_on` with the reason
+`rate` and its `due_ms`.
+
+- `burst: 5` lets a limit that has been idle start five members at once
+  before it spaces them. Idle time saves up no more than `burst`.
+- `jitter: 20%` lengthens each interval by up to a fifth of itself, so the
+  members do not start in step with one another. It never shortens one.
+- `slots` and `rate` together bound both: a member needs a free slot and a
+  unit. A member that waits for a slot spends no unit.
+- A unit is spent by every start: a retry and the re-entry of a deferred
+  task each spend one. A limit bounds starts of tasks, not the calls a
+  task makes inside its body; give a task that makes many calls its own
+  pacing.
+
+### Pause a limit
+
+Stop new starts of a limit's members while the resource behind it is
+down, without editing the project:
+
+```sh
+rflow limits pause vendor-api --reason "vendor maintenance" --target dev
+rflow limits pause vendor-api --for 30m --target dev
+rflow limits resume vendor-api --target dev
+```
+
+A paused limit starts no member; running tasks finish and tasks outside
+the limit are not affected. Without `--for` the pause lasts until `rflow
+limits resume`; with it the pause ends by itself. The pause is stored on
+the target: it survives a restart of every worker and a `project apply`,
+and no plan shows it. `rflow limits list` and `show` report `paused`,
+`paused_until_ms` and `pause` (when it began and the reason), and `rflow
+explain` of a waiting member reports the reason `paused` with the
+`resume` command. `rflow limits resume` ends the pause and starts the
+waiting members at once, subject to the limit's slots and rate.
 
 `rflow limits native` is a different table: the engine's fixed size
 limits for plans and requests, see [Limits](../reference/limits.md).

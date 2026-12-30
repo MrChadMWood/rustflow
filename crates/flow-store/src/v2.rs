@@ -110,8 +110,8 @@ impl SqliteStore {
             .map_err(db)?;
         tx.pragma_update(None, "user_version", FORMAT).map_err(db)?;
         tx.execute(
-            "INSERT INTO deployment (singleton, namespace, incarnation, active, format)
-             VALUES (1, ?1, lower(hex(randomblob(16))), 1, ?2)",
+            "INSERT INTO deployment (singleton, namespace, incarnation, active, format, limits)
+             VALUES (1, ?1, lower(hex(randomblob(16))), 1, ?2, 0)",
             params![namespace, FORMAT],
         )
         .map_err(db)?;
@@ -593,7 +593,7 @@ impl SqliteTx<'_> {
         let row = self
             .tx
             .query_row(
-                "SELECT namespace, incarnation, active, format FROM deployment WHERE singleton = 1",
+                "SELECT namespace, incarnation, active, format, limits FROM deployment WHERE singleton = 1",
                 [],
                 |r| {
                     Ok(DeploymentRow {
@@ -601,6 +601,7 @@ impl SqliteTx<'_> {
                         incarnation: r.get(1)?,
                         active: r.get(2)?,
                         format: r.get(3)?,
+                        limits: r.get(4)?,
                     })
                 },
             )

@@ -788,13 +788,17 @@ partition domains" in [Lay out a project](../runbooks/projects.md).
 
 ## Named limits
 
-`limits.NAME` declares a named limit: at most `slots` of its member tasks
-run at once, across flows, runs and workers of the target. The name is a
-letter, then at most 62 letters, digits, `_` or `-`.
+`limits.NAME` declares a named limit over its member tasks, across flows,
+runs and workers of the target: at most `slots` of them run at once, and
+they start no faster than `rate`. The name is a letter, then at most 62
+letters, digits, `_` or `-`.
 
 | Field | Accepts | Default | Meaning |
 | --- | --- | --- | --- |
-| `slots` | positive integer | `null` | most member tasks running at once, 1 to 1000000; required |
+| `slots` | positive integer | `null` | most member tasks running at once, 1 to 1000000; one of `slots` and `rate` is required |
+| `rate` | `COUNT/PERIOD` | `null` | how fast member tasks start: `COUNT/PERIOD`, such as `1/2s` (one each two seconds), `10/s` or `600/1h`; units `ms`, `s`, `m`, `h`, `d` |
+| `burst` | positive integer | `1` | most starts an idle limit allows at once before the rate spaces them, 1 to 1000000; only with `rate` |
+| `jitter` | a percentage such as `40%` | `"0%"` | each wait between two starts is lengthened by up to this share of itself, `0%` to `100%`; only with `rate` |
 | `groups` | list of names | `[]` | task groups whose tasks are members: `workers.groups` names and the groups tasks declare in code |
 | `tasks` | list of names | `[]` | member tasks as `FLOW.TASK`; a sensor's evaluator is `SENSOR.FUNCTION` |
 
@@ -802,41 +806,78 @@ letter, then at most 62 letters, digits, `_` or `-`.
 limits:
   warehouse: {slots: 4, groups: [loaders]}
   vendor-api:
-    slots: 1
+    rate: 1/2s
     tasks: [orders.fetch, invoices.fetch]
+  feed:
+    slots: 2
+    rate: 600/1h
+    burst: 5
+    jitter: 20%
+    groups: [feeds]
 ```
 
 Rules:
 
-- `slots` and at least one member are required. A listed task must be a
-  task of a flow of the project, and a listed group a `workers.groups`
-  name or a group a task declares in code (`@task(groups=[...])`); an
-  unknown one is refused with its line.
-- A task that is a member of several limits needs a free slot in each, and
-  takes one in each when it starts.
+- One of `slots` and `rate`, and at least one member, are required. A
+  listed task must be a task of a flow of the project, and a listed group
+  a `workers.groups` name or a group a task declares in code
+  (`@task(groups=[...])`); an unknown one is refused with its line.
+- A task that is a member of several limits needs a free slot and a unit
+  of the rate in each, and takes them in each when it starts.
 - A member takes its slot when a worker starts it and gives it back when
   the attempt ends: on success, on a final failure, and while it waits to
   retry. A deferred task keeps its slot until it re-enters. A task whose
   worker was lost keeps its slot while its recovery hold is open
   (`loss_policy: hold`, the default) and frees it at once under
   `retry_safe`.
+- `rate` is `COUNT/PERIOD`: `1/2s` is one start each two seconds, `10/s`
+  ten each second, `600/1h` six hundred each hour. The period is a whole
+  number (1 when left out) of `ms`, `s`, `m`, `h` or `d`. Starts are
+  spaced evenly: the interval between two is the period divided by the
+  count, rounded up to a whole millisecond, so `600/1h` is one start each
+  six seconds and not six hundred at the top of the hour. The fastest rate
+  is one each millisecond and the slowest one each 30 days. `rflow limits`
+  shows a rate with its period's number: `10/s` as `10/1s`.
+- Each start of a member spends one unit of the rate, every attempt and
+  every re-entry of a deferred task included. A unit is spent when the
+  task starts and is never given back. A task that waits for a slot, or
+  for anything else, spends none.
+- `burst` is how many starts a limit that has been idle allows at once
+  (default 1). However long the limit idles it saves up no more than
+  `burst`; after them the starts are spaced by the interval again. In any
+  stretch of time a limit starts at most `burst` plus one for each whole
+  interval of the stretch.
+- `jitter` lengthens each interval by a share of itself from nothing up to
+  the percentage (default `0%`), so tasks that share a limit do not start
+  in step. The share is fixed by the limit, the run, the task and the
+  attempt: it is the same on every worker and after a restart. Jitter
+  never shortens an interval. `burst` and `jitter` apply only with `rate`.
+- The rate keeps one time in the store, the time of its next unit, and
+  compares it with the store's clock: every worker and process of the
+  target shares it, and it survives a restart. A clock that steps back
+  shortens no wait.
 - A limit is a project resource of kind `limit`: `create`, `update`,
   `retire` and `reactivate` in the plan. Attaching a limit to a task,
-  changing `slots` or changing the members changes no flow and no plan
+  changing `slots`, the rate or the members changes no flow and no plan
   revision, and needs no new run: the next task to start reads the applied
-  definition.
+  definition. A changed rate applies from the next start; the time of the
+  next unit is kept.
 - Lowering `slots` below the number in use stops nothing; no member starts
   until fewer are in use.
 - A limit removed from the project is retired by the next plan (`retire
   limit NAME`, with the slots in use and the tasks waiting): it stops
   bounding its members and its waiting tasks start. Declaring it again
   reactivates it.
-- Only `slots`, `groups` and `tasks` are accepted. Rate limits are not
-  available in this build: `rate` and `on-throttle` are refused as unknown
-  keys.
+- `rflow limits pause NAME` stops new starts of the members until `rflow
+  limits resume NAME`. A pause is an operator's action, not a setting: it
+  is stored on the target, no plan shows it and no apply ends it.
+- Only the fields above are accepted. What a call does when a limit
+  throttles it is not available in this build: `on-throttle` is refused as
+  an unknown key.
 
 `rflow limits list|show --target T` read the applied limits with who holds
-and who waits for their slots; see "Limit how many tasks run at once" in
+and who waits for them, and `rflow limits pause|resume` stop and restart
+their starts; see "Limit how many tasks run at once" in
 [Lay out a project](../runbooks/projects.md).
 
 ## Task values

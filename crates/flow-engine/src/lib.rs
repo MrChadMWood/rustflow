@@ -233,8 +233,9 @@ pub struct Explanation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskWait {
     pub task: String,
-    /// Guard 7's [`Wait::RunLimit`] (the whole run waits) or
-    /// [`Wait::Limit`] (a named limit has no free slot), or guard 9's
+    /// Guard 7's [`Wait::RunLimit`] (the whole run waits), [`Wait::Limit`],
+    /// [`Wait::LimitRate`] or [`Wait::LimitPaused`] (a named limit has no
+    /// free slot, does not admit a unit yet or is paused), or guard 9's
     /// [`Wait::Gate`].
     pub wait: Wait,
     /// As [`Explanation::hazard`].
@@ -2128,7 +2129,10 @@ impl<S: Store> Engine<S> {
                 }
                 ctx.placement = placement.clone().unwrap_or_default();
                 named.fill(tx, &mut ctx, true, true)?;
-                if let Verdict::Wait(wait @ Wait::Limit { .. }) = decide::guard_limits(&ctx) {
+                if let Verdict::Wait(
+                    wait @ (Wait::Limit { .. } | Wait::LimitRate { .. } | Wait::LimitPaused { .. }),
+                ) = decide::guard_limits(&ctx)
+                {
                     out.push(TaskWait {
                         task: row.id.task.clone(),
                         wait,
@@ -2156,7 +2160,8 @@ impl<S: Store> Engine<S> {
     }
 
     /// Each task of `run` that a claim would leave waiting for a named
-    /// limit now, by task: [`Wait::Limit`] with the limit and its holders.
+    /// limit now, by task: [`Wait::Limit`] with the limit and its holders,
+    /// [`Wait::LimitRate`] with the time or [`Wait::LimitPaused`].
     /// Empty for a deployment without limits and for a run that waits for
     /// its flow's active-run limit, and for an inactive deployment.
     /// Read-only; nothing is parked.
@@ -2202,7 +2207,10 @@ impl<S: Store> Engine<S> {
                 }
                 ctx.placement = placement.clone();
                 named.fill(&mut tx, &mut ctx, true, true)?;
-                if let Verdict::Wait(wait @ Wait::Limit { .. }) = decide::guard_limits(&ctx) {
+                if let Verdict::Wait(
+                    wait @ (Wait::Limit { .. } | Wait::LimitRate { .. } | Wait::LimitPaused { .. }),
+                ) = decide::guard_limits(&ctx)
+                {
                     out.push(TaskWait {
                         task: row.id.task.clone(),
                         wait,

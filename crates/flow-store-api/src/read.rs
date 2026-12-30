@@ -219,6 +219,7 @@ pub fn deployment(session: &mut dyn Session) -> StoreResult<DeploymentRow> {
         incarnation: c.text()?,
         active: c.bool()?,
         format: c.int()?,
+        limits: c.bool()?,
     };
     if row.format != FORMAT {
         return Err(StoreError::Format {

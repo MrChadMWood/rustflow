@@ -1,9 +1,10 @@
 """`limits:` in the project file and `rflow limits` (R32-M4-02).
 
-Parsing (the native YAML reader, then the SDK): slots and members,
+Parsing (the native YAML reader, then the SDK): slots, rate and members,
 refusals with their line and the desired-state frame. A SQLite target is
 planned and applied, its limits listed and shown, a definition changed
-and retired, and a flow run under a limit. Every case uses a built
+and retired, a flow run under a limit, a rate spent by a run, and a limit
+paused and resumed. Every case uses a built
 ``flow-local`` (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build). The
 installed journey of two concurrent runs is
 ``tests/installed/project_limits.py``.
@@ -44,9 +45,28 @@ class Parsing(unittest.TestCase):
         found = {r["name"]: {v["path"]: v["value"] for v in r["values"]}
                  for r in frame["resources"] if r["kind"] == "limit"}
         self.assertEqual(found, {
-            "api": {"slots": 1, "groups": [], "tasks": ["orders.a"]},
-            "db": {"slots": 2, "groups": ["loaders"], "tasks": ["orders.a"]},
+            "api": {"slots": 1, "rate": None, "burst": 1, "jitter": "0%", "groups": [],
+                    "tasks": ["orders.a"]},
+            "db": {"slots": 2, "rate": None, "burst": 1, "jitter": "0%",
+                   "groups": ["loaders"], "tasks": ["orders.a"]},
         })
+
+    def test_a_rate_with_burst_and_jitter_resolves_with_or_without_slots(self):
+        limits = self.load(
+            "limits:\n  api: {rate: 1/2s, tasks: [orders.a]}\n"
+            "  feed: {slots: 4, rate: 600/1h, burst: 5, jitter: 40%, tasks: [orders.a]}\n"
+        )["settings"]["limits"]
+        self.assertEqual({field: limits["api"][field]["value"]
+                          for field in ("slots", "rate", "burst", "jitter")},
+                         {"slots": None, "rate": "1/2s", "burst": 1, "jitter": "0%"})
+        self.assertEqual((limits["api"]["slots"]["origin"], limits["api"]["rate"]["origin"]),
+                         ("default", "explicit"))
+        self.assertEqual({field: limits["feed"][field]["value"]
+                          for field in ("slots", "rate", "burst", "jitter")},
+                         {"slots": 4, "rate": "600/1h", "burst": 5, "jitter": "40%"})
+        for rate in ("10/s", "1/500ms", "3/2m", "1/30d", "1000/1s"):
+            with self.subTest(rate=rate):
+                self.load(f"limits:\n  d: {{rate: {rate}, tasks: [orders.a]}}\n")
 
     def test_a_group_a_task_declares_in_code_is_a_member_group(self):
         project = _project_dir(self, "limits:\n  wh: {slots: 1, groups: [warehouse]}\n")
@@ -56,7 +76,7 @@ class Parsing(unittest.TestCase):
 
     def test_invalid_limits_are_refused_with_their_line(self):
         cases = {
-            "{tasks: [orders.a]}": "limits.d needs slots",
+            "{tasks: [orders.a]}": "limits.d needs slots .* rate .* or both",
             "{slots: 0, tasks: [orders.a]}": "whole number from 1 to 1000000",
             "{slots: 1000001, tasks: [orders.a]}": "whole number from 1 to 1000000",
             "{slots: many, tasks: [orders.a]}": "whole number from 1 to 1000000",
@@ -66,8 +86,20 @@ class Parsing(unittest.TestCase):
             "{slots: 1, tasks: orders.a}": "must be a list",
             "{slots: 1, groups: [absent]}": "names no group absent",
             "{slots: 1, tasks: [orders.a, orders.a]}": "lists orders.a twice",
-            # Rate limits are not built yet: their keys are unknown keys.
-            "{slots: 1, tasks: [orders.a], rate: 5/s}": "unknown key limits.d.rate",
+            "{rate: 5, tasks: [orders.a]}": "limits.d.rate must be COUNT/PERIOD",
+            "{rate: 5 per second, tasks: [orders.a]}": "limits.d.rate must be COUNT/PERIOD",
+            "{rate: 0/s, tasks: [orders.a]}": "limits.d.rate must be COUNT/PERIOD",
+            "{rate: 1/0s, tasks: [orders.a]}": "limits.d.rate must be COUNT/PERIOD",
+            "{rate: 2/1ms, tasks: [orders.a]}": "at most one each millisecond",
+            "{rate: 1/31d, tasks: [orders.a]}": "at least one each 30 days",
+            "{rate: 1/s, burst: 0, tasks: [orders.a]}": "limits.d.burst must be a whole number",
+            "{rate: 1/s, jitter: 101%, tasks: [orders.a]}": "limits.d.jitter must be a percentage",
+            "{rate: 1/s, jitter: 40, tasks: [orders.a]}": "limits.d.jitter must be a percentage",
+            "{slots: 1, burst: 2, tasks: [orders.a]}":
+                "limits.d.burst applies only with limits.d.rate",
+            "{slots: 1, jitter: 10%, tasks: [orders.a]}":
+                "limits.d.jitter applies only with limits.d.rate",
+            # What a throttled call does is not built yet: an unknown key.
             "{slots: 1, tasks: [orders.a], on-throttle: wait}":
                 "unknown key limits.d.on-throttle",
         }
@@ -148,6 +180,58 @@ class SqliteLimits(unittest.TestCase):
                          [("retired", None)])
         self.assertIn("0 changes", planned())
         self.assertEqual(self.cli("run", *where, "orders")[0], 0)
+
+    def test_a_rate_is_planned_spent_and_shown_and_a_pause_is_kept_until_resumed(self):
+        # `10/s` is stored as written: the next plan finds nothing to change.
+        project = _project_dir(self, "limits:\n  api: {rate: 1/1h, burst: 2, tasks: [orders.a]}\n"
+                                     "  quick: {rate: 10/s, jitter: 5%, tasks: [orders.a]}\n")
+        where = ("--target", "lite", "--project", str(project))
+        plan = project / "plan.json"
+
+        def limits(*args, code=0):
+            got, text, err = self.cli("limits", *args, *where)
+            self.assertEqual(got, code, err)
+            return json.loads(text) if code == 0 else err
+
+        self.assertEqual(self.cli("deploy", "init", *where)[0], 0)
+        self.assertEqual(self.cli("project", "plan", *where, "--out", str(plan))[0], 0)
+        self.assertEqual(self.cli("project", "apply", str(plan), *where)[0], 0)
+        code, text, err = self.cli("project", "plan", *where, "--out", str(plan))
+        self.assertIn("0 changes", text + err)
+        listed, quick = limits("list")["limits"]
+        self.assertEqual((quick["rate"], quick["interval_ms"], quick["jitter"]),
+                         ("10/1s", 100, "5%"))
+        self.assertEqual(
+            {key: listed[key] for key in ("slots", "rate", "interval_ms", "burst", "jitter",
+                                          "free", "paused", "pause")},
+            {"slots": None, "rate": "1/1h", "interval_ms": 3_600_000, "burst": 2,
+             "jitter": "0%", "free": None, "paused": False, "pause": None})
+        # Unused, the limit admits now; a run spends one unit of the burst.
+        self.assertLessEqual(listed["next_unit_ms"], listed["now_ms"])
+        code, _, err = self.cli("run", *where, "orders")
+        self.assertEqual(code, 0, err)
+        spent = limits("show", "api")["limit"]
+        self.assertEqual(spent["next_unit_ms"], spent["now_ms"])
+        self.assertGreater(spent["now_ms"], listed["now_ms"] - 1)
+
+        # A pause is stored with its reason; pausing changes no plan.
+        paused = limits("pause", "api", "--reason", "quota spent")["limit"]
+        self.assertEqual((paused["paused"], paused["paused_until_ms"],
+                          paused["pause"]["reason"]), (True, None, "quota spent"))
+        self.assertEqual(limits("list")["limits"][0]["paused"], True)
+        code, text, err = self.cli("project", "plan", *where, "--out", str(plan))
+        self.assertIn("0 changes", text + err)
+        timed = limits("pause", "api", "--for", "90s")["limit"]
+        self.assertEqual(timed["paused_until_ms"] - timed["pause"]["at_ms"], 90_000)
+        self.assertEqual(timed["pause"]["reason"], None)
+        resumed = limits("resume", "api")["limit"]
+        self.assertEqual((resumed["paused"], resumed["paused_until_ms"], resumed["pause"]),
+                         (False, None, None))
+        self.assertEqual(limits("resume", "api")["limit"]["paused"], False)
+        self.assertIn("LIMIT_UNKNOWN", limits("pause", "absent", code=2))
+        self.assertIn("LIMIT_UNKNOWN", limits("resume", "absent", code=2))
+        self.assertEqual(self.cli("limits", "pause", "api", "--for", "soon", *where)[0], 2)
+        self.assertEqual(self.cli("limits", "pause", *where)[0], 2)
 
     def test_the_size_limit_table_is_limits_native(self):
         code, text, _ = self.cli("limits", "native")

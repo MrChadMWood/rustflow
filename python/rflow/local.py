@@ -4677,6 +4677,28 @@ def _engine_unavailable(records):
     )
 
 
+_WAITING_ON_KEYS = {
+    "slots": {"slots", "held", "holders"},
+    "rate": {"rate", "interval_ms", "burst", "due_ms"},
+    "paused": {"until_ms", "paused_at_ms", "pause_reason", "resume"},
+}
+
+
+def _engine_waiting_on(found):
+    """Whether ``found`` is the ``waiting_on`` of a task that waits for a
+    named limit: its ``limit``, the ``reason`` and that reason's fields."""
+    if type(found) is not dict or type(found.get("limit")) is not str:
+        return False
+    keys = _WAITING_ON_KEYS.get(found.get("reason") if type(found.get("reason")) is str else None)
+    if keys is None or found.keys() != keys | {"limit", "reason"}:
+        return False
+    if found["reason"] == "slots":
+        return type(found["holders"]) is list
+    if found["reason"] == "rate":
+        return type(found["rate"]) is str and type(found["due_ms"]) is int
+    return found["until_ms"] is None or type(found["until_ms"]) is int
+
+
 def _engine_report(result, *, running):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise _engine_failure(result, "report")
@@ -4715,8 +4737,7 @@ def _engine_report(result, *, running):
                 ))
                 or ("waiting_on" in task and not (
                     task["state"] in ("ready", "retry_wait")
-                    and type(task["waiting_on"]) is dict
-                    and task["waiting_on"].keys() == {"limit", "slots", "held", "holders"}
+                    and _engine_waiting_on(task["waiting_on"])
                 ))
                 or ("value" in task and "outputs" not in task)
                 or ("outputs" in task and not _engine_outputs(task["outputs"]))
@@ -5044,10 +5065,14 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None, target=No
     worker incarnation) guard 1 is not evaluated. A gated or ordered task adds
     ``gate``, guard 9's evaluated gate tree; a run held by its flow's
     active-run limit while another run of the flow waits on an order or a gate
-    adds ``hazard`` (``code`` and ``message``); a task waiting for a slot of a
-    named limit adds ``waiting_on`` (the ``limit``, its ``slots`` and the
-    ``holders``, each ``run``, ``task``, ``epoch`` and ``state``, with the
-    ``recover`` command of a slot a recovery hold retains). Name the deployment with
+    adds ``hazard`` (``code`` and ``message``); a task waiting for a named
+    limit adds ``waiting_on``: the ``limit`` and the ``reason``. ``slots``
+    adds its ``slots`` and the ``holders``, each ``run``, ``task``, ``epoch``
+    and ``state``, with the ``recover`` command of a slot a recovery hold
+    retains; ``rate`` adds the ``rate``, ``interval_ms``, ``burst`` and
+    ``due_ms``, the time the next unit is admitted; ``paused`` adds
+    ``until_ms`` (``None`` until resumed), ``paused_at_ms``, ``pause_reason``
+    and the ``resume`` command. Name the deployment with
     ``db``, ``postgres=True`` or ``target`` (a target of the project found from
     ``project``, default the current directory).
     """
@@ -5088,11 +5113,7 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None, target=No
                 type(report["hazard"]) is not dict
                 or report["hazard"].keys() != {"code", "message"}
                 or not all(type(v) is str for v in report["hazard"].values())))
-            or ("waiting_on" in report and (
-                type(report["waiting_on"]) is not dict
-                or report["waiting_on"].keys() != {"limit", "slots", "held", "holders"}
-                or type(report["waiting_on"]["limit"]) is not str
-                or type(report["waiting_on"]["holders"]) is not list))
+            or ("waiting_on" in report and not _engine_waiting_on(report["waiting_on"]))
         ):
             raise ValueError
     except (ValueError, RecursionError):

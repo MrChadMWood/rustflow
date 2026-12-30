@@ -12,7 +12,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 218;
+pub const FORMAT: i64 = 219;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -192,6 +192,9 @@ pub const TABLES: &[Table] = &[
             col("incarnation", Text).mutable(),
             col("active", Bool).mutable(),
             col("format", Int),
+            // Whether `named_limit` has a row: a claim reads it here, so a
+            // deployment without limits reads nothing more.
+            col("limits", Bool).mutable(),
         ],
         primary_key: &["singleton"],
         indexes: &[],
@@ -1517,6 +1520,21 @@ pub const TABLES: &[Table] = &[
             col("members", Text).mutable(),
             col("revision", Int).mutable(),
             col("changed_at_ms", Int).mutable(),
+            // The rate: `rate_count` units each `rate_period_ms`, at most
+            // `burst` at once, each interval lengthened by up to
+            // `jitter_pct` percent. No rate when both are null.
+            col("rate_count", Int).null().mutable(),
+            col("rate_period_ms", Int).null().mutable(),
+            col("burst", Int).mutable(),
+            col("jitter_pct", Int).mutable(),
+            // The rate's one stored time: one interval after the last
+            // unit, or later while a burst is being repaid. Written by
+            // each admission, never by a definition change.
+            col("next_unit_ms", Int).null().mutable(),
+            // A pause: nothing is admitted before this time. `pause` is
+            // its record (who, when, why) as canonical JSON.
+            col("paused_until_ms", Int).null().mutable(),
+            col("pause", Text).null().mutable(),
         ],
         primary_key: &["name"],
         indexes: &[],
@@ -1525,6 +1543,11 @@ pub const TABLES: &[Table] = &[
             "revision >= 1",
             "slots IS NULL OR slots >= 1",
             "length(members) >= 2",
+            "(rate_count IS NULL) = (rate_period_ms IS NULL)",
+            "rate_count IS NULL OR (rate_count >= 1 AND rate_period_ms >= rate_count)",
+            "burst >= 1",
+            "jitter_pct BETWEEN 0 AND 100",
+            "(paused_until_ms IS NULL) = (pause IS NULL)",
         ],
         deletable: Deletion::Never,
     },

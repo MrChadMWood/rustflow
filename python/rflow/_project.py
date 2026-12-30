@@ -235,14 +235,21 @@ SENSOR_FIELDS = (
 )
 _SENSOR_INTERVAL = re.compile(r"[1-9][0-9]{0,8}(?:s|m|h|d|w)")
 # Fields of a `limits.NAME` entry: a named limit bounds how many of its
-# member tasks run at once, across flows and runs. A member is every task of
-# a listed group and every listed task.
+# member tasks run at once and how fast they start, across flows and runs. A
+# member is every task of a listed group and every listed task.
 LIMIT_FIELDS = (
-    ("slots", "int", None, "most member tasks running at once, 1 to 1000000; required"),
+    ("slots", "int", None, "most member tasks running at once, 1 to 1000000; one of `slots` and `rate` is required"),
+    ("rate", "rate", None, "how fast member tasks start: `COUNT/PERIOD`, such as `1/2s` (one each two seconds), `10/s` or `600/1h`; units `ms`, `s`, `m`, `h`, `d`"),
+    ("burst", "int", 1, "most starts an idle limit allows at once before the rate spaces them, 1 to 1000000; only with `rate`"),
+    ("jitter", "percent", "0%", "each wait between two starts is lengthened by up to this share of itself, `0%` to `100%`; only with `rate`"),
     ("groups", "names", [], "task groups whose tasks are members: `workers.groups` names and the groups tasks declare in code"),
     ("tasks", "names", [], "member tasks as `FLOW.TASK`; a sensor's evaluator is `SENSOR.FUNCTION`"),
 )
 _LIMIT_SLOTS = 1_000_000
+_LIMIT_RATE = re.compile(r"([1-9][0-9]{0,8})/([1-9][0-9]{0,8})?(ms|s|m|h|d)")
+_LIMIT_RATE_UNITS = {"ms": 1, "s": 1000, "m": 60_000, "h": 3_600_000, "d": 86_400_000}
+_LIMIT_PERIOD_MS = 30 * 86_400_000
+_LIMIT_JITTER = re.compile(r"(?:100|[1-9]?[0-9])%")
 # AU-11: fields of a `recovery.settings.NAME` entry. A recovery evaluator is
 # declared by its `@recovery` code (which carries its selector); `allow` is
 # the grant of authority and is required.
@@ -1846,7 +1853,8 @@ def _partitions(document):
 
 def _limits(document, tasks, groups):
     """``limits.NAME`` entries with their effective values: how many member
-    tasks run at once, and the members by group and by ``FLOW.TASK``."""
+    tasks run at once, how fast they start, and the members by group and by
+    ``FLOW.TASK``."""
     node = _lookup(document, "limits")
     out = {}
     if node is None:
@@ -1857,12 +1865,40 @@ def _limits(document, tasks, groups):
             raise ProjectError(f"{entry.file}:{line}: {path} is not a valid name (a letter, "
                                "then at most 62 letters, digits, _ or -)")
         given = _map(entry, path, [field for field, *_ in LIMIT_FIELDS])
-        if "slots" not in given:
-            _fail(entry, f"{path} needs slots, the most member tasks running at once")
-        slots = given["slots"][0]
-        if slots.kind != "int" or not 1 <= slots.value <= _LIMIT_SLOTS:
-            _fail(slots, f"{path}.slots must be a whole number from 1 to {_LIMIT_SLOTS}")
-        resolved = {"slots": _leaf(slots.value, "explicit", slots.where)}
+        if "slots" not in given and "rate" not in given:
+            _fail(entry, f"{path} needs slots (the most member tasks running at once), "
+                  "rate (how fast they start, such as 1/2s) or both")
+        resolved = {}
+        for field in ("slots", "burst"):
+            if field not in given:
+                resolved[field] = _default(None if field == "slots" else 1)
+                continue
+            child = given[field][0]
+            if child.kind != "int" or not 1 <= child.value <= _LIMIT_SLOTS:
+                _fail(child, f"{path}.{field} must be a whole number from 1 to {_LIMIT_SLOTS}")
+            resolved[field] = _leaf(child.value, "explicit", child.where)
+        if "rate" in given:
+            rate = given["rate"][0]
+            found = _LIMIT_RATE.fullmatch(rate.value) if rate.kind == "text" else None
+            period = found and int(found[2] or 1) * _LIMIT_RATE_UNITS[found[3]]
+            if not found or not int(found[1]) <= period <= _LIMIT_PERIOD_MS:
+                _fail(rate, f"{path}.rate must be COUNT/PERIOD such as 1/2s, 10/s or 600/1h "
+                      "(units ms, s, m, h, d): at most one each millisecond and at least "
+                      "one each 30 days")
+            resolved["rate"] = _leaf(rate.value, "explicit", rate.where)
+        else:
+            resolved["rate"] = _default(None)
+        if "jitter" in given:
+            jitter = given["jitter"][0]
+            if jitter.kind != "text" or not _LIMIT_JITTER.fullmatch(jitter.value):
+                _fail(jitter, f"{path}.jitter must be a percentage from 0% to 100%, such as 40%")
+            resolved["jitter"] = _leaf(jitter.value, "explicit", jitter.where)
+        else:
+            resolved["jitter"] = _default("0%")
+        if "rate" not in given:
+            for field in ("burst", "jitter"):
+                if field in given:
+                    _fail(given[field][0], f"{path}.{field} applies only with {path}.rate")
         for field, known in (("groups", groups), ("tasks", tasks)):
             if field not in given:
                 resolved[field] = _default([])
@@ -2290,6 +2326,8 @@ _ACCEPTS = {
     "source": "`interval`",
     "requirement": "`succeeded`, `materialized`, `checked`, `{any: [...]}` or `{all: [...]}`",
     "position": "a date `YYYY-MM-DD` or a UTC instant",
+    "rate": "`COUNT/PERIOD`",
+    "percent": "a percentage such as `40%`",
 }
 
 

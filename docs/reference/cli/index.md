@@ -32,7 +32,7 @@ The `rflow` command is installed with the `rflow` package. Each command page sho
 | Command | Summary |
 | --- | --- |
 | [`rflow project`](project.md) | show, plan and apply a project's flows and configuration |
-| [`rflow limits`](deploy.md) | list or show the named limits a project applied, or show the native size limits |
+| [`rflow limits`](deploy.md) | list, show, pause or resume the named limits a project applied, or show the native size limits |
 
 ## Automate a project
 

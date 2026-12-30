@@ -1,19 +1,23 @@
 //! Named limits: their rows, loads and writes, written once for both SQL
 //! backends as [`crate::orders`] is.
 //!
-//! A limit bounds how many dispatches hold it at once (`slots`). Guard 7
-//! reads it in the claim transaction: a dispatch of a member task takes one
-//! `limit_reservation`, with the write-scope states (`reserved`, `held`,
-//! `released`); a candidate that finds no free slot is parked with a
-//! `limit_waiter` row, and the transaction that frees a slot wakes the
-//! oldest waiters ([`LimitMutation::Wake`]).
+//! A limit bounds how many dispatches hold it at once (`slots`) and how
+//! fast dispatches start (`rate`). Guard 7 reads it in the claim
+//! transaction: a dispatch of a member task takes one `limit_reservation`,
+//! with the write-scope states (`reserved`, `held`, `released`), and
+//! moves the rate's one stored time ([`LimitMutation::Spend`]); a
+//! candidate that finds no free slot is parked with a `limit_waiter` row,
+//! and the transaction that frees a slot wakes the oldest waiters
+//! ([`LimitMutation::Wake`]). A candidate the rate does not admit yet is
+//! parked at the time it will ([`LimitMutation::Queue`]); a pause
+//! ([`LimitMutation::Pause`]) admits nothing until it ends.
 //!
 //! Nothing here decides which task belongs to a limit and no statement
 //! reads the clock. Lock 11 is the `named_limit` row: a claim tries it and
 //! never waits ([`slots`] with `wait` false); a wake waits for it, after
 //! every other lock of its transaction, in ascending name order.
 
-use crate::partitions::{insert, int, one, rows};
+use crate::partitions::{insert, int, one, rows, text};
 use crate::read::{Cell, Cells, Dialect, Param, Session, Statement, render, select};
 use crate::rows::{InvocationState, ReservationState, vocabulary};
 use crate::schema::Type;
@@ -28,9 +32,24 @@ vocabulary! {
     }
 }
 
+/// The rate of a limit: `count` units each `period_ms`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rate {
+    pub count: i64,
+    pub period_ms: i64,
+}
+
+impl Rate {
+    /// The time between two units, rounded up to a whole millisecond, so
+    /// a limit is never faster than declared.
+    pub fn interval_ms(&self) -> i64 {
+        ((self.period_ms + self.count - 1) / self.count.max(1)).max(1)
+    }
+}
+
 /// One named limit: its applied definition and, beside it, the state a
-/// claim reads. Written by a project apply under the exclusive deployment
-/// lock. Never deleted.
+/// claim reads. The definition is written by a project apply under the
+/// exclusive deployment lock. Never deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitRow {
     pub name: String,
@@ -43,6 +62,43 @@ pub struct LimitRow {
     /// Raised by every change of the definition.
     pub revision: i64,
     pub changed_at_ms: i64,
+    /// How fast units are spent. `None` bounds no rate.
+    pub rate: Option<Rate>,
+    /// Most units an idle limit admits at once; at least 1.
+    pub burst: i64,
+    /// Each interval is lengthened by up to this many percent of itself.
+    pub jitter_pct: i64,
+    /// The rate's stored time: the next unit of a limit with `burst` 1 is
+    /// admitted at this time. Not part of the definition: an admission
+    /// writes it ([`LimitMutation::Spend`]), a definition change keeps it.
+    pub next_unit_ms: Option<i64>,
+    /// Nothing is admitted before this time ([`PAUSE_OPEN`]: until it is
+    /// resumed). Not part of the definition.
+    pub paused_until_ms: Option<i64>,
+    /// The record of the pause, canonical JSON; set exactly with
+    /// `paused_until_ms`.
+    pub pause: Option<String>,
+}
+
+/// `paused_until_ms` of a pause with no end: only a resume ends it.
+pub const PAUSE_OPEN: i64 = i64::MAX;
+
+impl LimitRow {
+    /// Whether a pause holds at `now_ms`.
+    pub fn paused(&self, now_ms: i64) -> bool {
+        self.paused_until_ms.is_some_and(|until| now_ms < until)
+    }
+
+    /// The earliest time the rate admits one more unit: `None` without a
+    /// rate. An idle limit has saved up `burst` units and no more.
+    pub fn due_ms(&self) -> Option<i64> {
+        let interval = self.rate?.interval_ms();
+        let saved = interval.saturating_mul(self.burst.max(1) - 1);
+        Some(
+            self.next_unit_ms
+                .map_or(i64::MIN, |next| next.saturating_sub(saved)),
+        )
+    }
 }
 
 /// One slot of a limit taken by one dispatch of one invocation.
@@ -56,7 +112,8 @@ pub struct LimitReservationRow {
     pub reserved_at_ms: i64,
 }
 
-/// A claimable invocation parked because `limit` had no free slot.
+/// A claimable invocation parked because `limit` had no free slot, did
+/// not admit one more unit yet or was paused.
 /// `parked_at_ms` is its place in the wake order and survives a wake that
 /// did not end in an admission; `woken_at_ms` is set by the wake and
 /// cleared when the invocation is parked again. Deleted at its admission
@@ -95,6 +152,11 @@ pub struct LimitUse {
     pub limit: String,
     /// Active (`reserved` or `held`) reservations of other invocations.
     pub others: i64,
+    /// The limit row's `next_unit_ms`, `paused_until_ms` and `pause`,
+    /// read under lock 11 when the transaction writes.
+    pub next_unit_ms: Option<i64>,
+    pub paused_until_ms: Option<i64>,
+    pub pause: Option<String>,
 }
 
 /// The answer of [`crate::Tx::load_limit_slots`].
@@ -110,11 +172,11 @@ pub struct LimitSlots {
     pub own: Vec<LimitReservationRow>,
 }
 
-/// One bounded limit the invocation of a claim is a member of.
+/// One active limit the invocation of a claim is a member of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitStanding {
-    pub limit: String,
-    pub slots: i64,
+    /// The limit as this transaction read it, under lock 11 in a claim.
+    pub row: LimitRow,
     /// Active reservations of other invocations.
     pub others: i64,
     /// Some of them, oldest first, when the limit is full: filled for a
@@ -128,11 +190,11 @@ pub struct LimitStanding {
 /// other guard admits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LimitEvidence {
-    /// The deployment has limit rows at all.
+    /// The deployment has limit rows at all (`deployment.limits`).
     pub present: bool,
     /// Another transaction is deciding one of the limits right now.
     pub contended: bool,
-    /// The active bounded limits the invocation is a member of, ascending.
+    /// The active limits the invocation is a member of, ascending.
     pub standings: Vec<LimitStanding>,
     /// The invocation's own active reservations, in any limit.
     pub own: Vec<LimitReservationRow>,
@@ -141,9 +203,11 @@ pub struct LimitEvidence {
 /// The writes of named limits, one variant of [`crate::Mutation`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LimitMutation {
-    /// `expect_revision` `None`: insert the limit. Else replace `state`,
-    /// `slots`, `members`, `revision` and `changed_at_ms` expecting the
-    /// stored revision.
+    /// `expect_revision` `None`: insert the limit, and set
+    /// `deployment.limits`. Else replace the definition (`state`, `slots`,
+    /// `members`, `revision`, `changed_at_ms`, `rate`, `burst`,
+    /// `jitter_pct`) expecting the stored revision; `next_unit_ms` and the
+    /// pause are kept.
     PutLimit {
         expect_revision: Option<i64>,
         row: LimitRow,
@@ -164,11 +228,36 @@ pub enum LimitMutation {
         run: String,
         task: String,
     },
+    /// The rate admitted one unit: set `next_unit_ms`. The transaction
+    /// holds lock 11 of the limit. A conflict when the limit is missing.
+    Spend {
+        limit: String,
+        next_unit_ms: i64,
+    },
+    /// Set (`until_ms` and `record` both given) or clear (both `None`) the
+    /// pause. Waits for lock 11. A conflict when the limit is missing.
+    Pause {
+        limit: String,
+        until_ms: Option<i64>,
+        record: Option<String>,
+    },
+    /// `PutWaiter(row)`, then park the invocation behind the waiters
+    /// ahead of it: its `not_before_ms` becomes `due_ms + interval_ms × n`,
+    /// where `n` counts the waiters of the limit before it in wake order
+    /// whose invocation is `ready` or `retry_wait` with a `not_before_ms`
+    /// after `now_ms` (one that is due already and was not admitted is
+    /// not waited for).
+    Queue {
+        row: LimitWaiterRow,
+        due_ms: i64,
+        interval_ms: i64,
+        now_ms: i64,
+    },
     /// Take lock 11 of `limit`, waiting, then wake the oldest waiters that
     /// no wake has woken yet and whose invocation is `ready` or
     /// `retry_wait`: as many as the limit has free slots (every one for a
-    /// retired or unbounded limit), at most `most`, in `(parked_at_ms, run,
-    /// task)` order. A woken waiter takes `woken_at_ms = now_ms` and its
+    /// retired limit, none for an active limit without `slots`), at most
+    /// `most`, in `(parked_at_ms, run, task)` order. A woken waiter takes `woken_at_ms = now_ms` and its
     /// invocation `not_before_ms = now_ms` when that is earlier. Skips
     /// invocation rows another transaction holds. No effect on a limit
     /// that does not exist. With `all` (the definition changed, so any
@@ -190,6 +279,15 @@ fn limit_row(row: Vec<Cell>) -> StoreResult<LimitRow> {
         members: c.text()?,
         revision: c.int()?,
         changed_at_ms: c.int()?,
+        rate: match (c.opt_int()?, c.opt_int()?) {
+            (Some(count), Some(period_ms)) => Some(Rate { count, period_ms }),
+            _ => None,
+        },
+        burst: c.int()?,
+        jitter_pct: c.int()?,
+        next_unit_ms: c.opt_int()?,
+        paused_until_ms: c.opt_int()?,
+        pause: c.opt_text()?,
     })
 }
 
@@ -221,6 +319,12 @@ pub fn check_limit(row: &LimitRow) -> Result<(), &'static str> {
         || row.revision < 1
         || row.slots.is_some_and(|slots| slots < 1)
         || row.members.len() < 2
+        || row
+            .rate
+            .is_some_and(|rate| rate.count < 1 || rate.period_ms < rate.count)
+        || row.burst < 1
+        || !(0..=100).contains(&row.jitter_pct)
+        || row.paused_until_ms.is_some() != row.pause.is_some()
     {
         return Err("named limit");
     }
@@ -273,14 +377,14 @@ pub fn slots(
     };
     let mut out = LimitSlots::default();
     for name in names {
-        if locked(session, name, mode)?.is_none() {
+        let Some(row) = locked(session, name, mode)? else {
             // The engine names only limits it read in this transaction, so
             // a row that does not come back is held by another transaction.
             return Ok(LimitSlots {
                 contended: true,
                 ..LimitSlots::default()
             });
-        }
+        };
         let others = count(
             session,
             &format!(
@@ -293,6 +397,9 @@ pub fn slots(
         out.uses.push(LimitUse {
             limit: name.clone(),
             others,
+            next_unit_ms: row.next_unit_ms,
+            paused_until_ms: row.paused_until_ms,
+            pause: row.pause,
         });
     }
     out.own = reservations_of(session, run, task)?;
@@ -462,6 +569,8 @@ fn wake(
             )?;
             (slots - active).min(most)
         }
+        // No slot was freed: its waiters wait for a time.
+        (LimitState::Active, None) if !all => 0,
         _ => most,
     };
     if free <= 0 {
@@ -520,6 +629,84 @@ fn wake(
     Ok(())
 }
 
+fn put_waiter(session: &mut dyn Session, row: &LimitWaiterRow) -> StoreResult<()> {
+    let sql = render(
+        &session.dialect(),
+        "INSERT INTO @limit_waiter
+            (\"limit_name\", \"run\", \"task\", \"parked_at_ms\", \"woken_at_ms\")
+         VALUES (?1, ?2, ?3, ?4, NULL)
+         ON CONFLICT (\"limit_name\", \"run\", \"task\") DO UPDATE
+         SET \"woken_at_ms\" = NULL",
+    );
+    session.execute(
+        &sql,
+        &[
+            Param::Text(&row.limit),
+            Param::Text(&row.run),
+            Param::Text(&row.task),
+            Param::Int(row.parked_at_ms),
+        ],
+    )?;
+    Ok(())
+}
+
+/// The time [`LimitMutation::Queue`] parks a waiter at, `ahead` waiters
+/// before it.
+pub fn queued_ms(due_ms: i64, interval_ms: i64, ahead: i64) -> i64 {
+    due_ms.saturating_add(interval_ms.saturating_mul(ahead))
+}
+
+fn queue(
+    session: &mut dyn Session,
+    row: &LimitWaiterRow,
+    due_ms: i64,
+    interval_ms: i64,
+    now_ms: i64,
+) -> StoreResult<()> {
+    put_waiter(session, row)?;
+    // The place it keeps: an earlier park's, when it was parked before.
+    let parked_at_ms = count(
+        session,
+        "SELECT \"parked_at_ms\" FROM @limit_waiter
+         WHERE \"limit_name\" = ?1 AND \"run\" = ?2 AND \"task\" = ?3",
+        &[
+            Param::Text(&row.limit),
+            Param::Text(&row.run),
+            Param::Text(&row.task),
+        ],
+    )?;
+    let ahead = count(
+        session,
+        &format!(
+            "SELECT count(*) FROM @limit_waiter w JOIN @invocation i
+               ON i.\"run\" = w.\"run\" AND i.\"task\" = w.\"task\"
+             WHERE w.\"limit_name\" = ?1 AND {CLAIMABLE} AND i.\"not_before_ms\" > ?5
+               AND (w.\"parked_at_ms\" < ?4 OR (w.\"parked_at_ms\" = ?4
+                 AND (w.\"run\" < ?2 OR (w.\"run\" = ?2 AND w.\"task\" < ?3))))"
+        ),
+        &[
+            Param::Text(&row.limit),
+            Param::Text(&row.run),
+            Param::Text(&row.task),
+            Param::Int(parked_at_ms),
+            Param::Int(now_ms),
+        ],
+    )?;
+    let sql = render(
+        &session.dialect(),
+        "UPDATE @invocation SET \"not_before_ms\" = ?3 WHERE \"run\" = ?1 AND \"task\" = ?2",
+    );
+    session.execute(
+        &sql,
+        &[
+            Param::Text(&row.run),
+            Param::Text(&row.task),
+            Param::Int(queued_ms(due_ms, interval_ms, ahead)),
+        ],
+    )?;
+    Ok(())
+}
+
 /// Apply one limit write in the open transaction.
 pub fn apply(session: &mut dyn Session, mutation: &LimitMutation) -> StoreResult<()> {
     let conflict = |what: &str| StoreError::Conflict(what.to_owned());
@@ -529,8 +716,12 @@ pub fn apply(session: &mut dyn Session, mutation: &LimitMutation) -> StoreResult
             row,
         } => {
             check_limit(row).map_err(conflict)?;
+            let (count, period_ms) = (
+                row.rate.map(|rate| rate.count),
+                row.rate.map(|rate| rate.period_ms),
+            );
             let Some(expect) = expect_revision else {
-                return insert(
+                insert(
                     session,
                     "named_limit",
                     &[
@@ -540,15 +731,29 @@ pub fn apply(session: &mut dyn Session, mutation: &LimitMutation) -> StoreResult
                         Param::Text(&row.members),
                         Param::Int(row.revision),
                         Param::Int(row.changed_at_ms),
+                        int(count),
+                        int(period_ms),
+                        Param::Int(row.burst),
+                        Param::Int(row.jitter_pct),
+                        int(row.next_unit_ms),
+                        int(row.paused_until_ms),
+                        text(&row.pause),
                     ],
                     false,
-                )
-                .map(drop);
+                )?;
+                // From now on a claim looks at the limits.
+                let sql = render(
+                    &session.dialect(),
+                    "UPDATE @deployment SET \"limits\" = ?1
+                     WHERE \"singleton\" = 1 AND NOT \"limits\"",
+                );
+                return session.execute(&sql, &[Param::Bool(true)]).map(drop);
             };
             let sql = render(
                 &session.dialect(),
                 "UPDATE @named_limit SET \"state\" = ?2, \"slots\" = ?3, \"members\" = ?4,
-                    \"revision\" = ?5, \"changed_at_ms\" = ?6
+                    \"revision\" = ?5, \"changed_at_ms\" = ?6, \"rate_count\" = ?8,
+                    \"rate_period_ms\" = ?9, \"burst\" = ?10, \"jitter_pct\" = ?11
                  WHERE \"name\" = ?1 AND \"revision\" = ?7",
             );
             let changed = session.execute(
@@ -561,6 +766,10 @@ pub fn apply(session: &mut dyn Session, mutation: &LimitMutation) -> StoreResult
                     Param::Int(row.revision),
                     Param::Int(row.changed_at_ms),
                     Param::Int(*expect),
+                    int(count),
+                    int(period_ms),
+                    Param::Int(row.burst),
+                    Param::Int(row.jitter_pct),
                 ],
             )?;
             one(changed, || {
@@ -600,26 +809,42 @@ pub fn apply(session: &mut dyn Session, mutation: &LimitMutation) -> StoreResult
             )?;
             Ok(())
         }
-        LimitMutation::PutWaiter(row) => {
+        LimitMutation::PutWaiter(row) => put_waiter(session, row),
+        LimitMutation::Spend {
+            limit,
+            next_unit_ms,
+        } => {
             let sql = render(
                 &session.dialect(),
-                "INSERT INTO @limit_waiter
-                    (\"limit_name\", \"run\", \"task\", \"parked_at_ms\", \"woken_at_ms\")
-                 VALUES (?1, ?2, ?3, ?4, NULL)
-                 ON CONFLICT (\"limit_name\", \"run\", \"task\") DO UPDATE
-                 SET \"woken_at_ms\" = NULL",
+                "UPDATE @named_limit SET \"next_unit_ms\" = ?2 WHERE \"name\" = ?1",
             );
-            session.execute(
-                &sql,
-                &[
-                    Param::Text(&row.limit),
-                    Param::Text(&row.run),
-                    Param::Text(&row.task),
-                    Param::Int(row.parked_at_ms),
-                ],
-            )?;
-            Ok(())
+            let changed =
+                session.execute(&sql, &[Param::Text(limit), Param::Int(*next_unit_ms)])?;
+            one(changed, || format!("limit {limit} missing"))
         }
+        LimitMutation::Pause {
+            limit,
+            until_ms,
+            record,
+        } => {
+            if until_ms.is_some() != record.is_some() {
+                return Err(conflict("named limit"));
+            }
+            let sql = render(
+                &session.dialect(),
+                "UPDATE @named_limit SET \"paused_until_ms\" = ?2, \"pause\" = ?3
+                 WHERE \"name\" = ?1",
+            );
+            let changed =
+                session.execute(&sql, &[Param::Text(limit), int(*until_ms), text(record)])?;
+            one(changed, || format!("limit {limit} missing"))
+        }
+        LimitMutation::Queue {
+            row,
+            due_ms,
+            interval_ms,
+            now_ms,
+        } => queue(session, row, *due_ms, *interval_ms, *now_ms),
         LimitMutation::DeleteWaiters { run, task } => {
             let sql = render(
                 &session.dialect(),

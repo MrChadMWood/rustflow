@@ -109,6 +109,7 @@ impl MemoryStore {
                 incarnation: incarnation.clone(),
                 active: true,
                 format: FORMAT,
+                limits: false,
             }),
             incarnations: vec![(incarnation, 1_000_000)],
             maintenance: MaintenanceKind::ALL
@@ -3184,7 +3185,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 218"
+            "unsupported store format: found execution format 106, this build reads only execution format 219"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());
