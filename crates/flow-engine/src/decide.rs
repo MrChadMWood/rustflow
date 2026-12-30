@@ -22,6 +22,16 @@ use flow_store_api::partitions::{
 };
 use flow_store_api::*;
 
+/// A dispatch that holds a slot of a named limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitHolder {
+    pub run: String,
+    pub task: String,
+    pub epoch: i64,
+    /// Retained by an unresolved recovery hold.
+    pub held: bool,
+}
+
 /// Why a claimable-looking invocation is not admitted now. Nothing is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wait {
@@ -45,6 +55,19 @@ pub enum Wait {
     /// Another transaction is deciding an admission of the run's flow right
     /// now.
     RunLimitBusy,
+    /// A named limit the task is a member of has no free slot: `held`
+    /// dispatches of other invocations hold its `slots`. A `ready` or
+    /// `retry_wait` invocation is parked with a waiter row
+    /// ([`ClaimDecision::Park`]) and woken when a slot is freed.
+    /// `holders` names some of them, for a report.
+    Limit {
+        limit: String,
+        slots: i64,
+        held: i64,
+        holders: Vec<LimitHolder>,
+    },
+    /// Another transaction is deciding one of the task's limits right now.
+    LimitBusy,
     /// Another transaction is deciding one of the declared scopes right now.
     ScopeBusy,
     /// A declared write scope is reserved by a running dispatch of another
@@ -353,7 +376,39 @@ pub(crate) fn guard_budget(ctx: &ClaimContext) -> Verdict {
             running: ctx.run_running,
             limit,
         }),
-        _ => Verdict::Admit,
+        _ => guard_limits(ctx),
+    }
+}
+
+/// Guard 7's named limits: every limit the task is a member of has a slot
+/// that no other invocation's dispatch holds. The invocation's own
+/// reservations (a deferral's) never count against it.
+pub(crate) fn guard_limits(ctx: &ClaimContext) -> Verdict {
+    if ctx.limits.contended {
+        return Verdict::Wait(Wait::LimitBusy);
+    }
+    match ctx
+        .limits
+        .standings
+        .iter()
+        .find(|standing| standing.others >= standing.slots)
+    {
+        Some(full) => Verdict::Wait(Wait::Limit {
+            limit: full.limit.clone(),
+            slots: full.slots,
+            held: full.others,
+            holders: full
+                .holders
+                .iter()
+                .map(|row| LimitHolder {
+                    run: row.run.clone(),
+                    task: row.task.clone(),
+                    epoch: row.epoch,
+                    held: row.state == ReservationState::Held,
+                })
+                .collect(),
+        }),
+        None => Verdict::Admit,
     }
 }
 
@@ -814,6 +869,7 @@ pub fn decide_claim(
     lease_ms: u32,
     generation: &GenerationSettings,
     gate_recheck_ms: u32,
+    limit_recheck_ms: u32,
 ) -> Result<ClaimDecision, StoreError> {
     let row = &ctx.invocation;
     // A stored gate that does not parse is corrupt, never a wait.
@@ -836,6 +892,24 @@ pub fn decide_claim(
                 set.not_before_ms = ctx.now_ms.saturating_add(i64::from(gate_recheck_ms));
             });
             ClaimDecision::Park(wait, vec![parked])
+        }
+        // A limit with no free slot parks its candidate with a waiter row;
+        // the transaction that frees a slot wakes it. A deferral is never
+        // moved: its `not_before_ms` is its checkpoint's.
+        Verdict::Wait(wait @ Wait::Limit { .. })
+            if matches!(
+                row.state,
+                InvocationState::Ready | InvocationState::RetryWait
+            ) =>
+        {
+            let Wait::Limit { limit, .. } = &wait else {
+                unreachable!("matched a limit wait")
+            };
+            let parked = update(row, |set| {
+                set.not_before_ms = ctx.now_ms.saturating_add(i64::from(limit_recheck_ms));
+            });
+            let waiter = crate::limits::park(ctx, limit);
+            ClaimDecision::Park(wait, vec![parked, waiter])
         }
         Verdict::Wait(wait) => ClaimDecision::Wait(wait),
         Verdict::Refuse(refusal) => ClaimDecision::Refuse(refusal),
@@ -974,12 +1048,14 @@ pub fn decide_claim(
                             &ctx.placement,
                             owned_domain(ctx).ok().flatten(),
                             generation,
+                            &crate::limits::admitted(ctx),
                         ),
                         None => return corrupt("admission without a worker"),
                     },
                 }),
             ];
             mutations.extend(protect::admit(ctx, epoch)?);
+            mutations.extend(crate::limits::admit(ctx, epoch));
             mutations.extend(decided(OrderDecisionKind::Admitted, epoch));
             // A first admission pins its asset inputs; every later one reads
             // them back. A bound slice names an output that exists.
@@ -1369,6 +1445,10 @@ pub fn decide_complete(
             attempt.started_at_ms,
             &envelope.status,
         )?);
+        // Success, final failure and a retry wait give the slots back.
+        mutations.extend(crate::limits::release(&row.id, attempt, now_ms));
+    } else {
+        mutations.extend(crate::limits::retain(&row.id, attempt));
     }
     if let Some(state) = settled {
         match &ctx.dependents {
@@ -1583,6 +1663,7 @@ pub fn decide_return(
         protect::settle_outcome(row, attempt.started_at_ms, &unstarted)
             .map_err(|_| Rejection::Conflict)?,
     );
+    mutations.extend(crate::limits::release(&row.id, attempt, now_ms));
     Ok(ReturnDecision::Record(mutations))
 }
 
@@ -1645,6 +1726,7 @@ fn recover(
                     event(&row.id, row.epoch, EventKind::Recovered, None, now_ms),
                 ];
                 mutations.extend(protect::release_lost(row));
+                mutations.extend(crate::limits::release(&row.id, attempt, now_ms));
                 (Recovery::Ready, mutations)
             } else {
                 let reason = if cancelled {
@@ -1681,6 +1763,9 @@ fn hold(
         })
     }));
     mutations.extend(protect::open_hold(row, reason, None, now_ms));
+    // A dispatch that may still be executing keeps its limit slots.
+    mutations
+        .extend(running.map_or_else(Vec::new, |attempt| crate::limits::retain(&row.id, attempt)));
     mutations.push(event(&row.id, row.epoch, EventKind::Held, None, now_ms));
     mutations
 }
@@ -1722,6 +1807,10 @@ pub fn decide_cancel(
                 set.cancel_requested = true;
             }
             mutations.extend(protect::release_lost(row));
+            // So did its limit slots.
+            mutations.extend(attempt.map_or_else(Vec::new, |attempt| {
+                crate::limits::release(&row.id, attempt, now_ms)
+            }));
             (Cancellation::CancelledBeforeDispatch, mutations)
         }
         S::Running => match attempt {

@@ -87,7 +87,7 @@ Assert on codes, not message text.
 
 `rflow run|resume|resume-linked|rerun ... --check` prints the same
 `{"version":1,"ok":...,"diagnostics":[...]}` report and exits `0` if admitted or
-`1` if refused, without running. `rflow limits` and `rflow.local.limits()`
+`1` if refused, without running. `rflow limits native` and `rflow.local.limits()`
 return the native plan, wire and request limits; the SDK's own bounds are a
 generated copy that a flow-cli test keeps equal to that table.
 

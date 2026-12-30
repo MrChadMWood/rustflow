@@ -26,7 +26,7 @@ macro_rules! vocabulary {
     };
 }
 
-// The vocabularies of `crate::partitions` and `crate::orders`.
+// The vocabularies of `crate::partitions`, `crate::orders` and `crate::limits`.
 pub(crate) use vocabulary;
 
 vocabulary! {
@@ -463,6 +463,9 @@ vocabulary! {
         AssetInput => "asset_input",
         OrderMember => "order_member",
         OrderDecision => "order_decision",
+        // Named limits.
+        LimitWaiter => "limit_waiter",
+        LimitReservation => "limit_reservation",
         EventOutbox => "event_outbox",
         Edge => "edge",
         Reservation => "reservation",
@@ -499,6 +502,7 @@ vocabulary! {
     /// document and digest; later work interprets the settings kinds.
     ResourceKind {
         Generation => "generation",
+        Limit => "limit",
         Maintenance => "maintenance",
         RetentionPolicy => "retention_policy",
         RoutePolicy => "route_policy",

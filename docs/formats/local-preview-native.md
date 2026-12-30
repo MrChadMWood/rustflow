@@ -234,7 +234,7 @@ SDK applies before launch, for `run`, `resume`, `resume-linked`, `rerun` or
 `rerun-postgres` arguments. It never refuses a flag combination as usage: it
 writes `{"version":1,"ok":BOOL,"diagnostics":[{code,task?,path,message,hint}]}`
 and exits `0` if admitted, `1` if refused (`PLAN_MALFORMED` for an unreadable
-frame), `2` for unusable arguments. `flow-local limits --json` writes the static
+frame), `2` for unusable arguments. `flow-local limits native --json` writes the static
 plan, wire and request limits and the effective `max_plan_tasks`.
 
 ## Execution engine dispatch

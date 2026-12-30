@@ -467,6 +467,7 @@ macro_rules! with_profile {
 mod backfills;
 mod eligibility;
 mod grants;
+pub(super) mod limits;
 mod maintenance_run;
 mod partitions;
 mod streams;
@@ -531,6 +532,11 @@ pub(crate) fn profile_args(args: Vec<OsString>) -> Result<(Option<Profile>, Vec<
 
 /// Commands this module owns.
 pub fn owns(args: &[OsString]) -> bool {
+    // `limits native` is the size-limit table, answered without a
+    // deployment; every other `limits` verb reads one.
+    if args.first().and_then(|arg| arg.to_str()) == Some("limits") {
+        return args.get(1).and_then(|arg| arg.to_str()) != Some("native");
+    }
     matches!(
         args.first().and_then(|arg| arg.to_str()),
         Some(
@@ -1305,6 +1311,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
         Some("backfills") => backfills::command(args.collect()),
         Some("partitions") => partitions::command(args.collect()),
         Some("streams") => streams::command(args.collect()),
+        Some("limits") => limits::command(args.collect()),
         Some("schedules") => {
             let operation = args.next().and_then(|verb| verb.into_string().ok());
             match operation.as_deref() {

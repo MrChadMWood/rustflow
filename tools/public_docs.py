@@ -593,8 +593,8 @@ CLI_GROUPS = (
             "runs",
         ),
     ),
-    ("Check and explain", ("validate-asset-yaml", "limits", "environment", "explain")),
-    ("Projects", ("project",)),
+    ("Check and explain", ("validate-asset-yaml", "environment", "explain")),
+    ("Projects", ("project", "limits")),
     (
         "Automate a project",
         ("schedules", "triggers", "sensors", "backfills", "partitions", "streams"),
@@ -854,7 +854,7 @@ def limits_reference(root):
             "# Limits\n",
             GENERATED_NOTICE.format(source="the native limits table"),
             "RustFlow refuses a plan or request that exceeds one of these "
-            "bounds. `rflow limits` prints the same values as JSON and adds "
+            "bounds. `rflow limits native` prints the same values as JSON and adds "
             "`max_plan_tasks`, the plan task limit in effect. Set "
             "`RUSTFLOW_MAX_PLAN_TASKS` to a value from 1 to `plan_tasks_ceiling` "
             "to change that limit.\n",

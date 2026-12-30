@@ -931,7 +931,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::PlanLimitConfig,
         removal: Removal::Semantic("An invalid task limit setting cannot be applied."),
         message: "RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer within the hard ceiling",
-        hint: "unset RUSTFLOW_MAX_PLAN_TASKS or set it from 1 to the ceiling in `rflow limits`",
+        hint: "unset RUSTFLOW_MAX_PLAN_TASKS or set it from 1 to the ceiling in `rflow limits native`",
         check: |i| at(i.task_limit.is_none(), ""),
     },
     Rule {
@@ -971,7 +971,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::BudgetsInvalid,
         removal: Removal::Semantic("Budgets outside their bounds cannot be enforced."),
         message: "budgets are outside their validated bounds",
-        hint: "see `rflow limits`",
+        hint: "see `rflow limits native`",
         check: |i| {
             at(
                 i.plan.budgets.is_some_and(|budgets| !budgets.is_valid()),
@@ -1536,7 +1536,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(3),
         message: "the plan source (and any repair source) must be nonempty bounded text without NUL",
-        hint: "check the source file and the source size limit in `rflow limits`",
+        hint: "check the source file and the source size limit in `rflow limits native`",
         check: |i| {
             let invalid = |source: &str| {
                 source.is_empty() || source.len() > MAX_PLAN_SOURCE_BYTES || source.contains('\0')
@@ -2377,7 +2377,7 @@ pub const TASK_RESOURCES: usize = 16;
 pub const CODEC_SOURCE_FILES: usize = 4096;
 
 /// The static limits the SDK reads (generated into the native-limits block
-/// of `python/rflow/local.py`); `flow-local limits --json` adds the
+/// of `python/rflow/local.py`); `flow-local limits native --json` adds the
 /// effective configured plan task limit.
 pub fn static_limits() -> std::collections::BTreeMap<&'static str, usize> {
     use flow_model::preview_submission::{DEFAULT_PLAN_TASKS, MAX_PLAN_TASKS};
@@ -2412,7 +2412,7 @@ pub fn static_limits() -> std::collections::BTreeMap<&'static str, usize> {
 #[cfg(test)]
 pub fn python_limits() -> String {
     let mut out = String::from(
-        "# BEGIN native limits: generated from `flow-local limits --json`; a flow-cli test\n\
+        "# BEGIN native limits: generated from `flow-local limits native --json`; a flow-cli test\n\
          # checks this block against the native limits table. Do not edit by hand.\n\
          _LIMITS = {\n",
     );

@@ -4,7 +4,7 @@
 
 Initialize, inspect or submit runs to a shared deployment.
 
-This page also covers `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`, `rflow domains`, `rflow maintenance`, `rflow retention`, `rflow schedules`, `rflow triggers`, `rflow backfills`, `rflow sensors`, `rflow partitions` and `rflow streams`, which print the same help.
+This page also covers `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`, `rflow domains`, `rflow maintenance`, `rflow retention`, `rflow schedules`, `rflow triggers`, `rflow backfills`, `rflow sensors`, `rflow partitions`, `rflow streams` and `rflow limits`, which print the same help.
 
 ```text
 usage:
@@ -116,6 +116,9 @@ usage:
                     (--backend NAME | --profile FILE | --target T)
   rflow streams pass STREAM POSITION --actor NAME --reason TEXT
                     (--backend NAME | --profile FILE | --target T)
+  rflow limits list (--backend NAME | --profile FILE | --target T)
+  rflow limits show NAME (--backend NAME | --profile FILE | --target T)
+  rflow limits native
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -298,6 +301,15 @@ commands:
                         unit nobody requested is created; write scopes,
                         once admissions and holds still apply; once per
                         unit (ORDER_UNIT_PASSED)
+  limits list           list the deployment's named limits: slots, members
+                        (groups and tasks), and how many slots are running,
+                        held by a recovery hold, free and waited for
+  limits show           one limit with the tasks that hold its slots, the
+                        slots a recovery hold retains (each with the
+                        command that inspects the hold) and the tasks
+                        waiting for a slot, oldest first
+  limits native         the native plan, wire and request size limits as
+                        JSON; needs no deployment
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)

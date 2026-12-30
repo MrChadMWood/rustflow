@@ -149,7 +149,7 @@ class PlanDiagnostics(unittest.TestCase):
         limits = {"version": 1, **local._LIMITS, "max_plan_tasks": 10000}
         with patch("rflow.local.subprocess.run", return_value=_reply(limits, code=0)) as native:
             self.assertEqual(local.limits(), limits)
-        self.assertEqual(native.call_args.args[0][1:], ["limits", "--json"])
+        self.assertEqual(native.call_args.args[0][1:], ["limits", "native", "--json"])
         for invalid in (
             {**limits, "plan_assets": -1},
             {key: value for key, value in limits.items() if key != "wire_bytes"},
@@ -164,8 +164,13 @@ class PlanDiagnostics(unittest.TestCase):
             patch("rflow.local.subprocess.run", return_value=_reply(limits, code=0)),
             contextlib.redirect_stdout(stdout),
         ):
-            self.assertEqual(_local_cli.main(["limits"]), 0)
+            self.assertEqual(_local_cli.main(["limits", "native"]), 0)
         self.assertEqual(json.loads(stdout.getvalue()), limits)
+        # The bare noun is the named limits' command now, with no alias.
+        usage = io.StringIO()
+        with contextlib.redirect_stdout(usage), contextlib.redirect_stderr(usage):
+            self.assertEqual(_local_cli.main(["limits"]), 2)
+        self.assertIn("rflow limits native", usage.getvalue())
 
 
 if __name__ == "__main__":

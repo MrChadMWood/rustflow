@@ -118,7 +118,7 @@ __all__ = [
     "work_approved_runs",
 ]
 
-# BEGIN native limits: generated from `flow-local limits --json`; a flow-cli test
+# BEGIN native limits: generated from `flow-local limits native --json`; a flow-cli test
 # checks this block against the native limits table. Do not edit by hand.
 _LIMITS = {
     "artifact_bytes": 2048,
@@ -4368,7 +4368,7 @@ def limits():
     """The native engine's plan, wire and request limits as a JSON object."""
     try:
         result = subprocess.run(
-            [_NATIVE, "limits", "--json"], capture_output=True, check=False,
+            [_NATIVE, "limits", "native", "--json"], capture_output=True, check=False,
         )
     except OSError:
         raise LocalCommandError("cannot launch the bundled local engine") from None
@@ -4653,6 +4653,7 @@ def _engine_report(result, *, running):
                     "state", "attempts", "retries_used", "trigger_rule", "failure",
                     "failure_class", "failure_message", "cancel_requested", "value",
                     "eligible_at_ms", "outputs", "input_unavailable", "materializations",
+                    "waiting_on",
                 }
                 or ("outputs" in task) is not (task["state"] == "succeeded")
                 or ("materializations" in task and (
@@ -4660,6 +4661,11 @@ def _engine_report(result, *, running):
                 ))
                 or ("input_unavailable" in task and not (
                     task["state"] == "ready" and _engine_unavailable(task["input_unavailable"])
+                ))
+                or ("waiting_on" in task and not (
+                    task["state"] in ("ready", "retry_wait")
+                    and type(task["waiting_on"]) is dict
+                    and task["waiting_on"].keys() == {"limit", "slots", "held", "holders"}
                 ))
                 or ("value" in task and "outputs" not in task)
                 or ("outputs" in task and not _engine_outputs(task["outputs"]))
@@ -4987,7 +4993,10 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None, target=No
     worker incarnation) guard 1 is not evaluated. A gated or ordered task adds
     ``gate``, guard 9's evaluated gate tree; a run held by its flow's
     active-run limit while another run of the flow waits on an order or a gate
-    adds ``hazard`` (``code`` and ``message``). Name the deployment with
+    adds ``hazard`` (``code`` and ``message``); a task waiting for a slot of a
+    named limit adds ``waiting_on`` (the ``limit``, its ``slots`` and the
+    ``holders``, each ``run``, ``task``, ``epoch`` and ``state``, with the
+    ``recover`` command of a slot a recovery hold retains). Name the deployment with
     ``db``, ``postgres=True`` or ``target`` (a target of the project found from
     ``project``, default the current directory).
     """
@@ -5006,7 +5015,7 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None, target=No
         report = _decode(result.stdout)
         if (
             not _version_one(report)
-            or report.keys() - {"gate", "hazard"} != {
+            or report.keys() - {"gate", "hazard", "waiting_on"} != {
                 "version", "route", "run", "revision", "task", "state", "trigger_rule",
                 "predecessors", "guards", "decisive", "partitions",
             }
@@ -5028,6 +5037,11 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None, target=No
                 type(report["hazard"]) is not dict
                 or report["hazard"].keys() != {"code", "message"}
                 or not all(type(v) is str for v in report["hazard"].values())))
+            or ("waiting_on" in report and (
+                type(report["waiting_on"]) is not dict
+                or report["waiting_on"].keys() != {"limit", "slots", "held", "holders"}
+                or type(report["waiting_on"]["limit"]) is not str
+                or type(report["waiting_on"]["holders"]) is not list))
         ):
             raise ValueError
     except (ValueError, RecursionError):

@@ -38,6 +38,7 @@ generate: {}
 retention: {}
 maintenance: {}
 workers: {}
+limits: {}
 schedules:
   nightly: {flow: orders, cron: "0 2 * * *", timezone: America/New_York}
 ```
@@ -783,6 +784,59 @@ Rules:
 `rflow partitions list|show --target T` read the applied domains, and
 `rflow partitions add|retire` change a dynamic domain's keys; see "Declare
 partition domains" in [Lay out a project](../runbooks/projects.md).
+
+## Named limits
+
+`limits.NAME` declares a named limit: at most `slots` of its member tasks
+run at once, across flows, runs and workers of the target. The name is a
+letter, then at most 62 letters, digits, `_` or `-`.
+
+| Field | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `slots` | positive integer | `null` | most member tasks running at once, 1 to 1000000; required |
+| `groups` | list of names | `[]` | task groups whose tasks are members: `workers.groups` names and the groups tasks declare in code |
+| `tasks` | list of names | `[]` | member tasks as `FLOW.TASK`; a sensor's evaluator is `SENSOR.FUNCTION` |
+
+```yaml
+limits:
+  warehouse: {slots: 4, groups: [loaders]}
+  vendor-api:
+    slots: 1
+    tasks: [orders.fetch, invoices.fetch]
+```
+
+Rules:
+
+- `slots` and at least one member are required. A listed task must be a
+  task of a flow of the project, and a listed group a `workers.groups`
+  name or a group a task declares in code (`@task(groups=[...])`); an
+  unknown one is refused with its line.
+- A task that is a member of several limits needs a free slot in each, and
+  takes one in each when it starts.
+- A member takes its slot when a worker starts it and gives it back when
+  the attempt ends: on success, on a final failure, and while it waits to
+  retry. A deferred task keeps its slot until it re-enters. A task whose
+  worker was lost keeps its slot while its recovery hold is open
+  (`loss_policy: hold`, the default) and frees it at once under
+  `retry_safe`.
+- A limit is a project resource of kind `limit`: `create`, `update`,
+  `retire` and `reactivate` in the plan. Attaching a limit to a task,
+  changing `slots` or changing the members changes no flow and no plan
+  revision, and needs no new run: the next task to start reads the applied
+  definition.
+- Lowering `slots` below the number in use stops nothing; no member starts
+  until fewer are in use.
+- A limit removed from the project is retired by the next plan (`retire
+  limit NAME`, with the slots in use and the tasks waiting): it stops
+  bounding its members and its waiting tasks start. Declaring it again
+  reactivates it.
+- Only `slots`, `groups` and `tasks` are accepted. Rate limits are not
+  available in this build: `rate` and `on-throttle` are refused as unknown
+  keys.
+
+`rflow limits list|show --target T` read the applied limits with who holds
+and who waits for their slots; see "Limit how many tasks run at once" in
+[Lay out a project](../runbooks/projects.md).
 
 ## Task values
 

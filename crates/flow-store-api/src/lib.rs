@@ -7,6 +7,7 @@
 
 pub mod automation;
 pub mod history;
+pub mod limits;
 pub mod lineage;
 pub mod memory;
 pub mod orders;

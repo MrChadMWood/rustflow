@@ -1487,7 +1487,8 @@ fn command() -> Result<u8> {
         }
         Some("limits") => {
             args.next();
-            if args.next().as_deref() != Some(std::ffi::OsStr::new("--json"))
+            if args.next().as_deref() != Some(std::ffi::OsStr::new("native"))
+                || args.next().as_deref() != Some(std::ffi::OsStr::new("--json"))
                 || args.next().is_some()
             {
                 return Err(Error::Usage);

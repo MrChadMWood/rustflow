@@ -350,6 +350,9 @@ queries! {
         VALUES ($1, $2, $3, $4)";
     POLICY_HEAD = "SELECT generation, revision, document, published_at_ms FROM @route_policy
         ORDER BY generation DESC LIMIT 1";
+    // Every claim that would admit reads the limits: one prepared exchange.
+    LIMITS = "SELECT \"name\", state, slots, members, revision, changed_at_ms FROM @named_limit
+        ORDER BY \"name\"";
     INSERT_TASK_GROUP = "INSERT INTO @task_group (policy, name, tasks, children)
         VALUES ($1, $2, $3, $4)";
     TASK_GROUPS = "SELECT policy, name, tasks, children FROM @task_group WHERE policy = $1
@@ -1445,6 +1448,7 @@ impl Tx for PostgresTx<'_> {
             run_limit: None,
             gate: Default::default(),
             asset_inputs: Default::default(),
+            limits: Default::default(),
         }))
     }
 
@@ -1605,10 +1609,14 @@ impl Tx for PostgresTx<'_> {
                 })
             })
             .collect::<StoreResult<_>>()?;
+        let mut limits =
+            self.retention(|session| flow_store_api::limits::reservations_of(session, run, task))?;
+        limits.retain(|row| row.epoch == epoch);
         Ok(Some(HoldDetail {
             hold: hold(&found)?,
             reservations,
             resolutions,
+            limits,
         }))
     }
 
@@ -2670,6 +2678,71 @@ impl Tx for PostgresTx<'_> {
         self.retention(|session| flow_store_api::orders::decisions(session, run, task))
     }
 
+    fn load_limits(&mut self) -> StoreResult<Vec<flow_store_api::limits::LimitRow>> {
+        self.query(Q::LIMITS, &[])?
+            .iter()
+            .map(|r| {
+                Ok(flow_store_api::limits::LimitRow {
+                    name: get(r, 0)?,
+                    state: word(r, 1, flow_store_api::limits::LimitState::parse)?,
+                    slots: get(r, 2)?,
+                    members: get(r, 3)?,
+                    revision: get(r, 4)?,
+                    changed_at_ms: get(r, 5)?,
+                })
+            })
+            .collect()
+    }
+
+    fn load_limit_slots(
+        &mut self,
+        names: &[String],
+        run: &str,
+        task: &str,
+        wait: bool,
+    ) -> StoreResult<flow_store_api::limits::LimitSlots> {
+        let lock = self.intent == Intent::Write;
+        self.retention(|session| {
+            flow_store_api::limits::slots(session, names, run, task, wait, lock)
+        })
+    }
+
+    fn load_limit_reservations(
+        &mut self,
+        run: &str,
+        task: &str,
+    ) -> StoreResult<Vec<flow_store_api::limits::LimitReservationRow>> {
+        self.retention(|session| flow_store_api::limits::reservations_of(session, run, task))
+    }
+
+    fn load_limit_holders(
+        &mut self,
+        limit: &str,
+        most: u32,
+    ) -> StoreResult<Vec<flow_store_api::limits::LimitReservationRow>> {
+        self.retention(|session| flow_store_api::limits::holders(session, limit, most))
+    }
+
+    fn load_limit_waiters(
+        &mut self,
+        limit: &str,
+        most: u32,
+    ) -> StoreResult<Vec<flow_store_api::limits::LimitWaiter>> {
+        self.retention(|session| flow_store_api::limits::waiters(session, limit, most))
+    }
+
+    fn load_limit_usage(&mut self, limit: &str) -> StoreResult<flow_store_api::limits::LimitUsage> {
+        self.retention(|session| flow_store_api::limits::usage(session, limit))
+    }
+
+    fn load_limit_waits(
+        &mut self,
+        run: &str,
+        task: &str,
+    ) -> StoreResult<Vec<flow_store_api::limits::LimitWaiterRow>> {
+        self.retention(|session| flow_store_api::limits::waits(session, run, task))
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return Err(StoreError::Conflict("apply in a read transaction".into()));
@@ -3469,6 +3542,9 @@ impl PostgresTx<'_> {
             }
             Mutation::Orders(mutation) => {
                 self.retention(|session| flow_store_api::orders::apply(session, &mutation))
+            }
+            Mutation::Limits(mutation) => {
+                self.retention(|session| flow_store_api::limits::apply(session, &mutation))
             }
         }
     }

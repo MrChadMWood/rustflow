@@ -30,6 +30,7 @@ mod gates;
 mod generation;
 mod grouped;
 mod history;
+mod limits;
 mod lineage;
 mod linked;
 mod maintenance;
@@ -248,6 +249,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(partition_status::cases::<B>());
     cases.extend(partition_backfills::cases::<B>());
     cases.extend(admission::cases::<B>());
+    cases.extend(limits::cases::<B>());
     cases
 }
 

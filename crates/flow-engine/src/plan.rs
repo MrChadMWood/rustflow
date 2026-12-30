@@ -547,6 +547,11 @@ pub struct Limits {
     /// candidates do not fill every claim scan. The recheck is what
     /// guarantees progress.
     pub gate_recheck_ms: u32,
+    /// How long a claim parks an invocation that finds no free slot in a
+    /// named limit (guard 7). The transaction that frees a slot wakes the
+    /// oldest waiters; the recheck bounds how long a woken waiter that no
+    /// worker could claim leaves the others parked.
+    pub limit_recheck_ms: u32,
     /// Most slices one port of one invocation requires or produces, and
     /// most keys one run selects in one domain; more is
     /// `PARTITION_SELECTION_TOO_LARGE`, split with backfills. It bounds the
@@ -573,6 +578,7 @@ impl Default for Limits {
             cancel_page: 256,
             defer_ms: 30 * 24 * 60 * 60 * 1000,
             gate_recheck_ms: 10_000,
+            limit_recheck_ms: 60_000,
             port_slices: flow_core::slices::PORT_SLICES,
         }
     }

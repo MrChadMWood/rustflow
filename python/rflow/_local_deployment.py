@@ -1,7 +1,7 @@
 """`rflow deploy`, `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`,
 `rflow domains`, `rflow maintenance`, `rflow schedules`, `rflow triggers`,
-`rflow backfills`, `rflow sensors`, `rflow partitions`, `rflow streams` and
-`rflow run --target`: shared deployments.
+`rflow backfills`, `rflow sensors`, `rflow partitions`, `rflow streams`,
+`rflow limits` and `rflow run --target`: shared deployments.
 
 A backend profile names one deployment (a SQLite file, or one schema of a
 PostgreSQL database over a Unix socket or verified TLS). The native engine
@@ -143,6 +143,9 @@ _USAGE = """usage:
                     (--backend NAME | --profile FILE | --target T)
   rflow streams pass STREAM POSITION --actor NAME --reason TEXT
                     (--backend NAME | --profile FILE | --target T)
+  rflow limits list (--backend NAME | --profile FILE | --target T)
+  rflow limits show NAME (--backend NAME | --profile FILE | --target T)
+  rflow limits native
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -325,6 +328,15 @@ commands:
                         unit nobody requested is created; write scopes,
                         once admissions and holds still apply; once per
                         unit (ORDER_UNIT_PASSED)
+  limits list           list the deployment's named limits: slots, members
+                        (groups and tasks), and how many slots are running,
+                        held by a recovery hold, free and waited for
+  limits show           one limit with the tasks that hold its slots, the
+                        slots a recovery hold retains (each with the
+                        command that inspects the hold) and the tasks
+                        waiting for a slot, oldest first
+  limits native         the native plan, wire and request size limits as
+                        JSON; needs no deployment
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)
@@ -1364,6 +1376,16 @@ def main(argv):
         return _sensor_dry_run(argv[2:])
     if argv[:2] == ["recovery", "evaluate"]:  # AU-11.
         return _recovery_dry_run(argv[2:])
+    if argv[:2] == ["limits", "native"]:
+        if len(argv) != 2:
+            print("flow: rflow limits native takes no arguments", file=sys.stderr)
+            return 2
+        try:
+            print(json.dumps(local.limits(), separators=(",", ":")))
+        except local.LocalCommandError as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+        return 0
     try:
         argv, target, project = _split_target(argv)
     except ValueError as exc:

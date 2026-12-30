@@ -422,9 +422,12 @@ pub fn decide_resolve(
     let mut affected = Vec::new();
     let mut generations = Generations::of(ctx.scopes);
     // Ends the retained exclusion at a new generation of every scope.
+    // The limit slots the held dispatch retains end with its exclusion.
+    let slots = &ctx.detail.limits;
     let mut release = |mutations: &mut Vec<Mutation>,
                        affected: &mut Vec<(ScopeKey, i64)>|
      -> Result<(), StoreError> {
+        mutations.extend(crate::limits::resolve(id, slots, now_ms));
         if active.is_empty() {
             return Ok(());
         }
@@ -486,10 +489,10 @@ pub fn decide_resolve(
             }));
             mutations.push(event(EventKind::Cancelled, None));
             mutations.push(propagate());
-            open = !active.is_empty();
+            open = !active.is_empty() || !slots.is_empty();
         }
         Resolve::ReleaseExclusion => {
-            if active.is_empty() {
+            if active.is_empty() && slots.is_empty() {
                 return Err(Rejection::Conflict.into());
             }
             release(&mut mutations, &mut affected)?;

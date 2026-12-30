@@ -631,7 +631,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
         Err(error @ StoreError::Format { .. }) => {
             assert!(error.to_string().contains(&missing), "{error}");
             assert!(
-                error.to_string().contains("execution format 217"),
+                error.to_string().contains("execution format 218"),
                 "{error}"
             );
         }
@@ -2136,6 +2136,189 @@ fn claims_and_placement_writes_have_one_transactional_order() {
             if reasons == [Ineligibility::PoolNotRouted]
     ));
     assert_eq!(state(&mut b, &id(&run, "three")), InvocationState::Ready);
+}
+
+/// One flow `etl` of `tasks` and one limit `db` of `slots` over `members`.
+fn limited(tasks: &[&str], slots: i64, members: &[&str]) -> flow_engine::project::Desired {
+    use flow_engine::eligibility::PolicySpec;
+    use flow_engine::project::{Desired, DesiredFlow, DesiredResource, OnMissing, Value};
+    let value = |path: &str, value: serde_json::Value| Value {
+        path: path.into(),
+        value,
+        origin: "explicit".into(),
+        source: "rflow_project.yml:9".into(),
+    };
+    Desired {
+        project: "sales".into(),
+        target: "prod".into(),
+        namespace: "deployment".into(),
+        flows: vec![DesiredFlow {
+            name: "etl".into(),
+            plan: plan(tasks.iter().map(|name| task(name)).collect()),
+            values: vec![value("file", "flows/etl.py".into())],
+        }],
+        policy: PolicySpec::parse(b"{}").unwrap(),
+        policy_values: Vec::new(),
+        resources: vec![DesiredResource {
+            kind: flow_store_api::ResourceKind::Limit,
+            name: "db".into(),
+            values: vec![
+                value("slots", slots.into()),
+                value("tasks", serde_json::json!(members)),
+            ],
+        }],
+        warnings: Vec::new(),
+        on_missing: OnMissing::Warn,
+        take_ownership: false,
+        automations: Vec::new(),
+        automation_on_missing: OnMissing::Retire,
+        partitions: Default::default(),
+    }
+}
+
+/// `(reserved, waiting)` of the limit `db`.
+fn slots_of(engine: &mut E) -> (i64, i64) {
+    let usage = engine.named_limit("db").unwrap().unwrap().view.usage;
+    (usage.reserved, usage.waiting)
+}
+
+/// Guard 7 on a named limit between connections (lock 11, the limit row).
+/// Two claims of the last slot: the first is paused in its commit holding
+/// the row; the second never waits on it (it holds its invocation lock),
+/// admits nothing and, after the commit, is parked behind the one holder.
+/// A parking claim paused in its commit makes the completion that frees
+/// the slot wait for the row, so the wake it runs afterwards finds the
+/// waiter: no wakeup is lost. A definition change and a claim order
+/// wholly, each way.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn the_last_slot_of_a_limit_has_one_winner_and_a_release_never_loses_a_waiter() {
+    let schema = fresh_schema("limits");
+    initialize(&schema);
+    let clock = Controls::default();
+    // A recheck far beyond the test: a waiter is admitted because it was woken.
+    let limits = Limits {
+        limit_recheck_ms: 6_000_000,
+        ..Limits::default()
+    };
+    let open_engine = || {
+        Engine::open_with(
+            Controlled {
+                inner: open(&schema),
+                controls: clock.clone(),
+            },
+            limits.clone(),
+        )
+        .unwrap()
+    };
+    let (mut a, mut b) = (open_engine(), open_engine());
+    let members = ["etl.a", "etl.b", "etl.c", "etl.d"];
+    let tasks = ["a", "b", "c", "d", "e"];
+    let apply = |e: &mut E, desired: &flow_engine::project::Desired| {
+        let planned = e.plan_project(desired).unwrap();
+        e.apply_project(&planned.document, None, None)
+    };
+    apply(&mut a, &limited(&tasks, 1, &members)).unwrap();
+    let run = a.submit_flow("etl", &request("r1")).unwrap();
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+    let of = |name: &str| id(&run, name);
+
+    // The last slot: one winner; the other never waits on the limit row.
+    let (won, lost) = race(
+        &mut a,
+        |e| e.claim(&wa, &Selector::only(&of("a")), LEASE),
+        &mut b,
+        |e| e.claim(&wb, &Selector::only(&of("b")), LEASE),
+        Meets::Passes,
+    );
+    let won = won.unwrap().expect("the first claim takes the slot");
+    assert!(lost.unwrap().is_none(), "one slot, one holder");
+    assert_eq!(slots_of(&mut a), (1, 0));
+    // Looking again, the loser is parked behind the holder.
+    assert!(
+        b.claim(&wb, &Selector::only(&of("b")), LEASE)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(slots_of(&mut a), (1, 1));
+    // (A parked task also waits for its recheck time: look at guard 7.)
+    let explained = b.explain(&of("b"), &wb).unwrap().unwrap();
+    assert!(explained.guards.iter().any(|(_, verdict)| matches!(
+        verdict,
+        Verdict::Wait(Wait::Limit { limit, holders, .. })
+            if limit == "db" && holders.len() == 1 && holders[0].task == "a"
+    )));
+
+    // A claim parking `c` is paused in its commit holding the limit row:
+    // the completion that frees the slot waits for it, then wakes both
+    // waiters' turn in park order.
+    let (parked, done) = race(
+        &mut b,
+        |e| e.claim(&wb, &Selector::only(&of("c")), LEASE),
+        &mut a,
+        |e| e.complete(&succeed(&won, "a-1")),
+        Meets::Waits,
+    );
+    assert!(parked.unwrap().is_none());
+    done.unwrap();
+    assert_eq!(slots_of(&mut a), (0, 2));
+    // The oldest waiter was woken: it is due now, not at its recheck.
+    let second = admit(&mut b, &wb, &of("b"));
+    assert_eq!(slots_of(&mut a), (1, 1));
+
+    // A completion paused in its commit holds the row: a member claimed
+    // meanwhile admits nothing and does not wait; the freed slot then goes
+    // to the waiter the completion woke.
+    let (done, early) = race(
+        &mut a,
+        |e| e.complete(&succeed(&second, "b-1")),
+        &mut b,
+        |e| e.claim(&wb, &Selector::only(&of("d")), LEASE),
+        Meets::Passes,
+    );
+    done.unwrap();
+    assert!(early.unwrap().is_none());
+    let third = admit(&mut b, &wb, &of("c"));
+    assert_eq!(slots_of(&mut a).0, 1);
+
+    // A definition change orders with claims. A claim in its commit first:
+    // the apply waits, and `e` was admitted outside the limit it read.
+    let wider = ["etl.a", "etl.b", "etl.c", "etl.d", "etl.e"];
+    let (claimed, applied) = race(
+        &mut a,
+        |e| e.claim(&wa, &Selector::only(&of("e")), LEASE),
+        &mut b,
+        |e| {
+            let planned = e.plan_project(&limited(&tasks, 2, &wider)).unwrap();
+            e.apply_project(&planned.document, None, None)
+        },
+        Meets::Waits,
+    );
+    let outside = claimed.unwrap().expect("not yet a member");
+    applied.unwrap();
+    assert_eq!(slots_of(&mut a).0, 1);
+    // An apply in its commit first: the claim waits and reads the two slots.
+    a.complete(&succeed(&outside, "e-1")).unwrap();
+    let (applied, claimed) = race(
+        &mut a,
+        |e| {
+            let planned = e.plan_project(&limited(&tasks, 3, &wider)).unwrap();
+            e.apply_project(&planned.document, None, None)
+        },
+        &mut b,
+        |e| e.claim(&wb, &Selector::only(&of("d")), LEASE),
+        Meets::Waits,
+    );
+    applied.unwrap();
+    claimed
+        .unwrap()
+        .expect("a second slot under the new definition");
+    assert_eq!(slots_of(&mut a).0, 2);
+    a.complete(&succeed(&third, "c-1")).unwrap();
+    assert_eq!(slots_of(&mut a).0, 1);
 }
 
 fn recorded_placement(engine: &mut E, id: &InvocationId) -> String {

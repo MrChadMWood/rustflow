@@ -31,12 +31,13 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/history.rs` | `history.export`: the applied history destination (`HistoryExport`) a claim carries, the destination refusal, and where a removed run's archived manifest is (`Engine::history_archive`) |
 | `src/observed.rs` | Observed schemas (G-05): the bounded reader of an encoded `arrow/1` IPC stream's schema and record batch headers and an `npy/1` header (never a value buffer), the canonical schema body and digest, and the `observed_schema` and `output_schema` rows an accepted success writes under `generate.observed-schema` |
 | `src/lineage.rs` | `lineage.emit`: the applied lineage destinations and settings (`LineageEmit`) a claim carries, and the destination refusal |
+| `src/limits.rs` | Named limits (R32-M4-02): a limit's definition as a project resource, guard 7's evidence (`ClaimNamed`), the reservation rules of every way a dispatch ends, the waiter wake, and the limit reports |
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings; `project/automation.rs` the automation actions and the timezone pin, `project/partitions.rs` the `partition_domain` actions (PT-05) |
 | `src/partition_domains.rs` | Partition domains as deployment state (PT-05): the definition document and its parse into `flow_core::slices::Domain`, `Engine::change_membership` with the shared in-transaction `membership_mutations`, and the domain reads (`list_partition_domains`, `show_partition_domain`) |
 | `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `slices.rs` partition campaigns (PT-09): the slice scan, chunks, status reprocess and coverage by slice, `condition.rs` trigger conditions, `slice_condition.rs` their read of partition slices (PT-07 statuses, `deps` inputs) before the write, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/partition_completion.rs` the completion-with-partitions cases, `conformance/partition_status.rs` the partition status, slice rerun and fresh-run selection cases, `conformance/partition_backfills.rs` the partition campaign and AU-12 cases, `conformance/condition_slices.rs` the trigger conditions over partition slices, `conformance/streams.rs` the stream operator cases and `conformance/faults.rs` the fault corpus |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/partition_completion.rs` the completion-with-partitions cases, `conformance/partition_status.rs` the partition status, slice rerun and fresh-run selection cases, `conformance/partition_backfills.rs` the partition campaign and AU-12 cases, `conformance/condition_slices.rs` the trigger conditions over partition slices, `conformance/streams.rs` the stream operator cases, `conformance/limits.rs` the named-limit cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -84,7 +85,8 @@ them), call them again.
 `decide::GUARDS` is the fixed order; `claim` acts on the first answer that is not `Admit`
 and `explain` reports every answer from the same functions. Present now: 1 deployment and
 worker, 2 run and invocation state, 3 deadline, 4 dependencies, 5 hard eligibility, 6 owned
-domain, 7 budgets (the active-run limit of the run's flow, then the run's `max_running`), 8
+domain, 7 budgets (the active-run limit of the run's flow, the run's `max_running`, then
+the named limits the task is a member of), 8
 input availability, 9 evidence and order, 10 write scopes, 12 once admission. Guard 11
 arrives with its facet and slots into the same table. A guard is `fn(&ClaimContext) ->
 Verdict`; what it needs must be in the context.
@@ -173,6 +175,46 @@ an advisory transaction lock that a claim only tries, `Wait::RunLimitBusy`; SQLi
 single writer), so two claims of one flow are ordered. A waiting run's other tasks at the
 same `not_before_ms` are skipped by the discovery cursor, so a wide waiting run never fills
 the claim scan.
+
+Guard 7 then reads `ClaimContext.limits` (R32-M4-02, `src/limits.rs`): the named limits
+the task is a member of, each with its `slots` and the reservations other invocations hold
+in it. A limit is a project resource of kind `limit` (`slots`, `groups`, `tasks`); an apply
+also writes its `named_limit` row, which is all a claim reads. Members are `FLOW.TASK`
+names and task groups as placement defines them (`eligibility::memberships`: the groups the
+plan declares for the task, the policy groups that list it, and their ancestors). No plan
+names a limit, so attaching one changes no plan revision.
+
+The claim fills the limits last and decides twice: `ClaimNamed::fill` runs only once every
+other guard admits, so a candidate that waits on a gate, a scope or a once admission takes
+no slot and no limit lock. Under a write transaction `Tx::load_limit_slots` takes lock 11
+(the `named_limit` row) of each member limit in ascending name order and never waits for
+it: a limit another transaction is deciding is `Wait::LimitBusy` and the candidate is
+passed over. An admission inserts one `limit_reservation` per limit and names the limits in
+the attempt's admission record (`limits`, present only when non-empty), so the transaction
+that ends the dispatch knows them without a read. A member with no free slot is
+`Wait::Limit` with the limit and its holders; a `ready` or `retry_wait` one is parked like
+an ordered task: a `limit_waiter` row (its `parked_at_ms` is its place in the wake order
+and survives a wake) and `not_before_ms` moved `Limits::limit_recheck_ms` ahead, so waiters
+never fill the claim scan. A deferred member re-entering holds its own slot (its own
+reservations are not counted against it). Whenever a claim took a limit lock and did not
+admit, it commits what it wrote and continues in a new transaction, so lock 11 is never
+held while the claim waits for another lock. A deployment with no limit rows runs the
+unchanged candidate query and one extra read (`Tx::load_limits`) per admission.
+
+A reservation follows its dispatch as a write-scope reservation does (`limits::release`,
+`retain`, `resolve`): released on success, final failure, a retry wait, a return and a
+`retry_safe` loss; kept across a deferral; `held` with the recovery hold of a lost or
+cancelled dispatch, and released by any resolution but `abandon` (`HoldDetail.limits`;
+`release_exclusion` applies while either a scope or a slot is retained). Each release
+appends one `LimitMutation::Wake` per limit, moved after every other write of the
+transaction (`limits::last`): it takes lock 11 waiting, then makes the oldest un-woken
+waiters claimable now, as many as there are free slots and at most `order::WAKE_LIMIT`.
+Because a parking claim holds lock 11 until its waiter row is committed, a wake cannot
+miss it. An apply that changes a definition wakes every waiter of the limit (its members
+may have changed); one still bounded is parked again in its place. Retiring a limit (a
+plan forces `retire` for a limit the project no longer declares) leaves the row `retired`:
+it bounds nothing. Lowering `slots` admits nothing until fewer are held and stops nothing.
+`Engine::named_limits`, `named_limit` and `limit_waits` are the reports.
 
 Guards 5 and 6 read `ClaimContext.placement`: the worker's capability document (by the
 revision on its row), the current `route_policy` generation with its `task_group` rows, and
@@ -1300,6 +1342,17 @@ and an evaluator group second.
   blocking its successors until reconciled. `tests/interleavings.rs` `grouped` explores
   the same world (a group and two outside successors) under claims, completions, expiry,
   propagation and the park recheck up to depth five.
+- `conformance/limits.rs`: named limits (R32-M4-02) on every store: N+1 members of an
+  N-slot limit; one limit across runs, flows and a sensor's evaluator task with wakes in
+  park order; no slot taken by a gate wait or a retained once admission; a deferral keeping
+  its slot and a retry wait or final failure releasing it; a lost attempt releasing under
+  `retry_safe` and holding until resolved otherwise; `slots` lowered below the held count;
+  six hundred waiters leaving the claim scan to unrelated work; a limit attached without a
+  new plan revision and a membership edit; group members and retirement; one slot or none
+  after an unknown commit of the admitting transaction. `flow-store-postgres`
+  `the_last_slot_of_a_limit_has_one_winner_and_a_release_never_loses_a_waiter` races two
+  claims of the last slot, a parking claim against the freeing completion, and a
+  definition change against a claim, on lock 11.
 - `conformance/project_partitions.rs`: partition domains as project resources and their
   membership (PT-05) on every store: create with a pinned calendar and replay, a static
   key change as a new revision with the earlier one kept, membership that never stales a

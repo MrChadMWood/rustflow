@@ -59,14 +59,19 @@ fn contract() -> String {
 }
 
 /// A task that may defer.
-fn resumable(name: &str) -> TaskSpec {
+pub(super) fn resumable(name: &str) -> TaskSpec {
     TaskSpec {
         checkpoint: Some(contract()),
         ..task(name)
     }
 }
 
-fn deferral(admission: &Admission, commit: &str, delay_ms: i64, bytes: &[u8]) -> Deferral {
+pub(super) fn deferral(
+    admission: &Admission,
+    commit: &str,
+    delay_ms: i64,
+    bytes: &[u8],
+) -> Deferral {
     Deferral {
         fence: admission.fence.clone(),
         commit: commit.into(),
