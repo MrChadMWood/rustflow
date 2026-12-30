@@ -1069,6 +1069,83 @@ mod refusal_code_tests {
 }
 
 #[cfg(test)]
+mod artifact_restore_tests {
+    use super::{Error, restore_artifact_bytes};
+    use flow_model::{artifact_ref::ArtifactRef, identity::blob_digest};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    const WS: &str = "workspace:r128:00112233445566778899aabbccddeeff";
+
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn code(result: super::Result<()>) -> String {
+        let Err(error) = result else {
+            panic!("expected a refusal");
+        };
+        assert_eq!(error.exit_code(), 2);
+        let message = error.message();
+        let code = message
+            .strip_prefix(super::ARTIFACT_REFUSED)
+            .and_then(|rest| rest.strip_prefix(": "))
+            .unwrap_or_else(|| panic!("unnamed artifact refusal: {message}"));
+        code.to_owned()
+    }
+
+    #[test]
+    fn restore_refusals_name_the_failed_check_and_exact_bytes_restore_idempotently() {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let scratch = Scratch(base.join(format!("rustflow-restore-{}", std::process::id())));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&scratch.0)
+            .unwrap();
+        let root = scratch.0.join("cas");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        flow_store::native_artifacts::LocalArtifacts::initialize(&root, WS).unwrap();
+        let body = b"{\"order\":1}";
+        let artifact = ArtifactRef::local(WS, &blob_digest(body), body.len() as u64).unwrap();
+        let restore =
+            |path: &std::path::Path| restore_artifact_bytes(&artifact, path, &root, WS, 64);
+        let backup = scratch.0.join("backup");
+        assert_eq!(code(restore(&backup)), "ARTIFACT_BACKUP_UNAVAILABLE");
+        std::fs::write(&backup, b"short").unwrap();
+        assert_eq!(code(restore(&backup)), "ARTIFACT_BACKUP_MISMATCH");
+        std::fs::write(&backup, vec![b'x'; body.len()]).unwrap();
+        assert_eq!(code(restore(&backup)), "ARTIFACT_DIGEST_MISMATCH");
+        assert_eq!(
+            code(restore_artifact_bytes(
+                &artifact,
+                &backup,
+                &root,
+                "workspace:r128:ffeeddccbbaa99887766554433221100",
+                64
+            )),
+            "ARTIFACT_UNAVAILABLE"
+        );
+        std::fs::write(&backup, body).unwrap();
+        std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o400)).unwrap();
+        restore(&backup).unwrap();
+        let blob = root.join(WS).join(artifact.local_blob_name().unwrap());
+        assert_eq!(std::fs::read(&blob).unwrap(), body);
+        // An exact occupied entry is already restored.
+        restore(&backup).unwrap();
+        assert!(matches!(
+            restore_artifact_bytes(&artifact, &backup, &root, WS, 4),
+            Err(Error::ArtifactCheck("RESOURCE_LIMIT"))
+        ));
+    }
+}
+
+#[cfg(test)]
 mod selection_args_tests {
     use super::*;
 
@@ -2143,7 +2220,12 @@ fn restore_artifact_bytes(
     namespace: &str,
     byte_limit: u64,
 ) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // An operator restore reads a bounded regular file and installs it on an
+    // admitted local filesystem, so its work is bounded by the byte limit.
+    // A wall-clock deadline (formerly five seconds) cannot interrupt a
+    // blocking read or sync; it only refused restores that had finished their
+    // checks, or even their durable install, on a loaded host.
+    let deadline = Instant::now() + Duration::from_secs(100 * 365 * 86_400);
     let check = |error: flow_model::Error| Error::ArtifactCheck(error.0);
     let cas = LocalArtifacts::open(root, namespace).map_err(check)?;
     let bytes =
