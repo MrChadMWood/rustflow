@@ -1148,6 +1148,16 @@ own current evaluation run.
 - **Operator** (`sensor_evaluation`, `pause_sensor`, `resume_sensor`,
   `reset_sensor_cursor`): reset bumps the revision, so an evaluation in flight is
   superseded at acceptance; requests already made stay, so an old key replays.
+- **Manual evaluation** (`evaluate_sensor(name, actor)`, `rflow sensors evaluate NAME
+  --target T`): under the same row lock, `sensor::evaluate` with `manual: {actor, at_ms}`
+  starts evaluation N+1 as if the sensor were due. Its context and every evaluation row
+  of it (accepted, refused, superseded or failed) carry `manual`; an accepted one that
+  changes nothing is still recorded, `no_action`. `due_at_ms` stays as it was. What a
+  scheduled pass would wait on or record instead refuses it (`SENSOR_REFUSED`, nothing
+  written): an outstanding evaluation, a paused or retired sensor, a missing or retired
+  evaluator flow. The evaluator run is dispatched, run and accepted as a scheduled one is,
+  so a manual and a scheduled start race on the row lock and the `expect_revision` /
+  `expect_evaluation` fence: one starts, the other finds it outstanding.
 
 Lock order: invocation and attempt, then the automation row, then request rows in key
 order, the same as an evaluation pass's.

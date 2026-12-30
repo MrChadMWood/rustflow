@@ -207,7 +207,7 @@ impl<S: Store> Engine<S> {
                 condition::evaluate(&mut tx, &row, now_ms, items, prefetch)?
             }
             AutomationKind::Backfill => backfill::evaluate(&mut tx, &row, now_ms, items)?,
-            AutomationKind::Sensor => sensor::evaluate(&mut tx, &row, now_ms, items)?,
+            AutomationKind::Sensor => sensor::evaluate(&mut tx, &row, now_ms, items, None)?,
             // AU-11 recovery evaluators: begin
             // Its scan reads the holds in a transaction of its own first,
             // so no automation transaction locks an invocation.

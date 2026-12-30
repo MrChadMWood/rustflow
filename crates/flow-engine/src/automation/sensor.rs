@@ -20,6 +20,14 @@
 //!   different flow or payload under one key refuses the whole evaluation
 //!   (`request_conflict`) and the cursor does not move.
 //!
+//! - [`Engine::evaluate_sensor`] (`rflow sensors evaluate NAME`) starts
+//!   one evaluation as if the sensor were due, through the same `evaluate`
+//!   under the same row lock and fences, marked `manual` with the actor
+//!   and the time in its context and in its evaluation row. It leaves the
+//!   next due time as it was, and is refused while an evaluation is
+//!   outstanding, the sensor is paused or retired, or its evaluator flow
+//!   cannot run.
+//!
 //! The evaluator kind is general: AU-11's recovery evaluators reuse this
 //! path with their own [`crate::Evaluator`] kind and result words.
 //!
@@ -94,18 +102,55 @@ pub fn every_ms(document: &str) -> std::result::Result<i64, String> {
 /// The run context of evaluation `n`: the cursor it reads and the cursor's
 /// revision, which acceptance compares.
 pub fn evaluator_context(name: &str, n: i64, cursor: Option<&str>, revision: i64) -> String {
+    manual_evaluator_context(name, n, cursor, revision, None)
+}
+
+/// The run context of evaluation `n`, with `manual` (`{actor, at_ms}`) when
+/// an operator started it (`rflow sensors evaluate NAME`).
+fn manual_evaluator_context(
+    name: &str,
+    n: i64,
+    cursor: Option<&str>,
+    revision: i64,
+    manual: Option<&Json>,
+) -> String {
     let cursor = cursor
         .and_then(|cursor| serde_json::from_str::<Json>(cursor).ok())
         .unwrap_or(Json::Null);
-    let document = json!({
+    let mut document = json!({
         "automation": name,
         "kind": "sensor",
         "key": evaluator_key(n),
         "cursor": cursor,
         "cursor_revision": revision,
     });
-    // A name of at most 63 bytes and a cursor of at most CURSOR_BYTES.
+    if let Some(manual) = manual {
+        document[MANUAL] = manual.clone();
+    }
+    // A name of at most 63 bytes, a cursor of at most CURSOR_BYTES and an
+    // actor of at most MAX_ACTOR_BYTES.
     crate::context_document(&document).expect("an evaluator context is bounded")
+}
+
+/// The context and explanation field of a manual evaluation: `{actor,
+/// at_ms}`.
+pub const MANUAL: &str = "manual";
+
+/// The `manual` field of an evaluator run's context, if an operator
+/// started it.
+fn manual_of(context: &str) -> Option<Json> {
+    serde_json::from_str::<Json>(context)
+        .ok()
+        .and_then(|mut context| context.get_mut(MANUAL).map(Json::take))
+        .filter(Json::is_object)
+}
+
+/// `explanation` with the evaluation's `manual` field, when it has one.
+fn with_manual(mut explanation: Json, manual: Option<&Json>) -> Json {
+    if let (Some(manual), Some(object)) = (manual, explanation.as_object_mut()) {
+        object.insert(MANUAL.to_owned(), manual.clone());
+    }
+    explanation
 }
 
 /// The run context of a requested run: the sensor, the key, the
@@ -238,12 +283,17 @@ enum Latest {
     Ended(Json),
 }
 
-/// Evaluate the locked, due, active sensor `row` at `now_ms`.
+/// Evaluate the locked, due, active sensor `row` at `now_ms`. With
+/// `manual` (`{actor, at_ms}`, [`Engine::evaluate_sensor`]) the sensor need
+/// not be due: the evaluation it starts carries `manual`, the next due
+/// time stays, and what a scheduled pass would wait on or record (an
+/// outstanding evaluation, an evaluator flow that cannot run) refuses it.
 pub(crate) fn evaluate<T: Tx>(
     tx: &mut T,
     row: &AutomationRow,
     now_ms: i64,
     items: u32,
+    manual: Option<&Json>,
 ) -> Result<Step> {
     let name = row.name.as_str();
     let flow = row
@@ -275,6 +325,16 @@ pub(crate) fn evaluate<T: Tx>(
     let wait_ms = every.as_ref().copied().unwrap_or(FAILURE_RETRY_MS);
     if let Some(run) = &row.evaluation_run {
         match latest(tx, name, row.evaluation, &mutations)? {
+            Latest::Outstanding if manual.is_some() => {
+                return Err(refusal(
+                    SENSOR_REFUSED,
+                    format!(
+                        "evaluation {} of sensor {name} (run {run}) is still in flight; \
+                         a worker holding tasks runs it, and another starts after it",
+                        row.evaluation
+                    ),
+                ));
+            }
             Latest::Outstanding => {
                 next.due_at_ms = Some(now_ms + wait_ms);
                 return Ok(finish(mutations, row, next, None, 0));
@@ -322,6 +382,15 @@ pub(crate) fn evaluate<T: Tx>(
             Some(_) => None,
         },
     };
+    if let (Some((result, explanation, _)), Some(_)) = (&blocked, manual) {
+        return Err(refusal(
+            SENSOR_REFUSED,
+            format!(
+                "sensor {name} cannot be evaluated ({}): {explanation}",
+                result.as_str()
+            ),
+        ));
+    }
     if let Some((result, explanation, retry_ms)) = blocked {
         next.due_at_ms = Some(now_ms + retry_ms);
         if next.last_result != Some(result) {
@@ -337,7 +406,7 @@ pub(crate) fn evaluate<T: Tx>(
     let member = Member {
         key: evaluator_key(n),
         flow,
-        context: evaluator_context(name, n, row.cursor.as_deref(), row.revision),
+        context: manual_evaluator_context(name, n, row.cursor.as_deref(), row.revision, manual),
         ordinal: None,
         skip: None,
     };
@@ -363,7 +432,10 @@ pub(crate) fn evaluate<T: Tx>(
     }
     next.evaluation = n;
     next.evaluation_run = Some(evaluator_run(name, n));
-    next.due_at_ms = Some(now_ms + wait_ms);
+    // A manual evaluation leaves the schedule's next due time as it was.
+    if manual.is_none() {
+        next.due_at_ms = Some(now_ms + wait_ms);
+    }
     mutations.extend(admitted.requests.into_iter().map(Mutation::InsertRequest));
     Ok(finish(mutations, row, next, None, 1))
 }
@@ -401,13 +473,17 @@ fn latest<T: Tx>(tx: &mut T, name: &str, n: i64, tracked: &[Mutation]) -> Result
         _ => None,
     });
     let request = tx.load_request(name, &key)?;
+    let manual = request
+        .as_ref()
+        .and_then(|request| manual_of(&request.context));
+    let ended = |explanation: Json| Latest::Ended(with_manual(explanation, manual.as_ref()));
     let outcome = match (&request, recorded) {
         (_, Some(outcome)) => Some(outcome),
         (None, None) => {
-            return Ok(Latest::Ended(json!({"evaluator": key, "missing": true})));
+            return Ok(ended(json!({"evaluator": key, "missing": true})));
         }
         (Some(request), None) if request.state == RequestState::Skipped => {
-            return Ok(Latest::Ended(json!({
+            return Ok(ended(json!({
                 "evaluator": key,
                 "skipped": request.reason.map(RequestReason::as_str),
             })));
@@ -421,7 +497,7 @@ fn latest<T: Tx>(tx: &mut T, name: &str, n: i64, tracked: &[Mutation]) -> Result
     Ok(match outcome {
         None => Latest::Outstanding,
         Some(RunOutcome::Succeeded) => Latest::Succeeded,
-        Some(outcome) => Latest::Ended(json!({"evaluator": key, "outcome": outcome.as_str()})),
+        Some(outcome) => ended(json!({"evaluator": key, "outcome": outcome.as_str()})),
     })
 }
 
@@ -460,6 +536,7 @@ pub(crate) fn accept<T: Tx>(
     }
     let n = row.evaluation;
     let read = context["cursor_revision"].as_i64();
+    let manual = context.get(MANUAL).filter(|manual| manual.is_object());
     let mut next = row.clone();
     next.last_evaluated_at_ms = Some(now_ms);
     let cut = canonical(&json!({"cursor": row.cursor, "cursor_revision": row.revision}));
@@ -475,7 +552,7 @@ pub(crate) fn accept<T: Tx>(
                 revision_after: next.revision,
                 requests,
                 cut: Some(cut.clone()),
-                explanation: canonical(&explanation),
+                explanation: canonical(&with_manual(explanation, manual)),
                 run: Some(run.run.clone()),
             })
         };
@@ -668,11 +745,15 @@ pub(crate) fn accept<T: Tx>(
     }
     let keys: Vec<String> = admitted.requests.iter().map(|r| r.key.clone()).collect();
     let mut out = membership_mutations;
-    if !keys.is_empty() || moved || changed_membership {
-        let result = if keys.is_empty() {
+    // A scheduled evaluation that changes nothing records nothing; a manual
+    // one is always recorded (`no_action`).
+    if !keys.is_empty() || moved || changed_membership || manual.is_some() {
+        let result = if !keys.is_empty() {
+            EvaluationResult::Requested
+        } else if moved || changed_membership {
             EvaluationResult::Advanced
         } else {
-            EvaluationResult::Requested
+            EvaluationResult::NoAction
         };
         let mut explanation = json!({
             "requested": listed(&keys),
@@ -729,6 +810,60 @@ impl<S: Store> Engine<S> {
         }])?;
         committed(tx)?;
         Ok(changed)
+    }
+
+    /// One manual evaluation of sensor `name` by `actor` (`rflow sensors
+    /// evaluate NAME`): under the row lock, as if the sensor were due, it
+    /// starts evaluation N (`NAME:eval-N`) through the scheduled path,
+    /// marked `manual: {actor, at_ms}`. The evaluator run is dispatched and
+    /// run by workers like any evaluation; its acceptance records the
+    /// evaluation, requests its runs and moves the cursor. The next due
+    /// time is unchanged. Refused (`SENSOR_REFUSED`) when the sensor is
+    /// paused or retired, an evaluation is outstanding, or the evaluator
+    /// flow cannot run. Returns the row it stored.
+    pub fn evaluate_sensor(&mut self, name: &str, actor: &str) -> Result<AutomationRow> {
+        require(valid_key(name))?;
+        if !crate::protect::valid_actor(actor) {
+            return Err(refusal(
+                SENSOR_REFUSED,
+                format!(
+                    "the actor is a name without spaces or control characters, at most {} bytes",
+                    crate::protect::MAX_ACTOR_BYTES
+                ),
+            ));
+        }
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (deployment, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &deployment)?;
+        let row = tx
+            .load_automation(name)?
+            .filter(|row| row.kind == AutomationKind::Sensor)
+            .ok_or_else(|| refusal(SENSOR_NOT_FOUND, format!("no sensor is named {name}")))?;
+        if row.state != AutomationState::Active {
+            let hint = if row.state == AutomationState::Paused {
+                format!("; resume it first (rflow sensors resume {name})")
+            } else {
+                String::new()
+            };
+            return Err(refusal(
+                SENSOR_REFUSED,
+                format!("sensor {name} is {}{hint}", row.state.as_str()),
+            ));
+        }
+        let manual = json!({"actor": actor, "at_ms": now_ms});
+        let step = evaluate(&mut tx, &row, now_ms, MAX_DISCOVERY_PAGE, Some(&manual))?;
+        let stored = step
+            .mutations
+            .iter()
+            .rev()
+            .find_map(|mutation| match mutation {
+                Mutation::UpdateAutomation { row, .. } => Some(row.clone()),
+                _ => None,
+            })
+            .expect("an evaluation updates its row");
+        tx.apply(step.mutations)?;
+        committed(tx)?;
+        Ok(stored)
     }
 
     /// Evaluation `n` of sensor `name`, if one was recorded.

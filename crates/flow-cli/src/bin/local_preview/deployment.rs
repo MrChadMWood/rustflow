@@ -2214,7 +2214,8 @@ fn project_status(profile: Profile) -> Result<u8> {
 
 /// Lower one SDK plan frame as `rflow deploy submit` admits it.
 /// `flow-local sensors list | show NAME [--evaluation N] | pause NAME |
-/// resume NAME | reset NAME (--cursor JSON | --clear)` (AU-05).
+/// resume NAME | reset NAME (--cursor JSON | --clear) | evaluate NAME
+/// --actor A` (AU-05).
 fn sensors(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     let operation = args.next().and_then(|verb| verb.into_string().ok());
     let not_found = |name: &str| {
@@ -2277,6 +2278,27 @@ fn sensors(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
             }
             response["deployment"] = profile.describe();
             write_response(&response)?;
+            Ok(0)
+        }
+        // `rflow sensors evaluate NAME --target T` (the Python command
+        // checks the target applied its project first): one manual
+        // evaluation, started as if the sensor were due.
+        Some("evaluate") => {
+            let mut options = parse(args, &with_flags(&["--json", "--actor"]), true)?;
+            let name = options.positional.take().ok_or(Error::Usage)?;
+            let actor = options.actor.take().ok_or(Error::Usage)?;
+            let profile = options.profile()?;
+            let row = with_profile!(profile, |engine| engine
+                .evaluate_sensor(&name, &actor)
+                .map_err(project_error))?;
+            write_response(&json!({
+                "version": 1,
+                "deployment": profile.describe(),
+                "sensor": project::automation_json(&row),
+                "evaluation": row.evaluation,
+                "run": row.evaluation_run,
+                "manual": {"actor": actor, "at_ms": row.last_evaluated_at_ms},
+            }))?;
             Ok(0)
         }
         Some(verb @ ("pause" | "resume" | "reset")) => {

@@ -46,6 +46,18 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "the_due_probe_finds_a_sensor_behind_paused_and_unevaluated_rows",
             probe_by_kind,
         ),
+        (
+            "a_manual_evaluation_requests_runs_moves_the_cursor_and_keeps_the_due_time",
+            manual_evaluation,
+        ),
+        (
+            "a_manual_and_a_scheduled_evaluation_start_one_evaluation_in_either_order",
+            manual_races_scheduled,
+        ),
+        (
+            "a_manual_evaluation_of_a_paused_retired_or_busy_sensor_is_refused",
+            manual_refusals,
+        ),
     ]
 }
 
@@ -73,6 +85,12 @@ fn evaluator_plan() -> PlanSpec {
 
 /// Apply a project with the target flow and sensor `files.watch`.
 fn apply<S: Store>(e: &mut Engine<S>) {
+    apply_project(e, true);
+}
+
+/// Apply the project with the sensor (and its evaluator flow), or without:
+/// the sensor is retired.
+fn apply_project<S: Store>(e: &mut Engine<S>, with_sensor: bool) {
     let flow = |name: &str, plan: PlanSpec| DesiredFlow {
         name: name.into(),
         plan,
@@ -82,17 +100,21 @@ fn apply<S: Store>(e: &mut Engine<S>) {
         project: "sales".into(),
         target: "prod".into(),
         namespace: "deployment".into(),
-        flows: vec![
-            flow(FLOW, plan_of(vec![task("a")])),
-            flow(SENSOR, evaluator_plan()),
-        ],
+        flows: if with_sensor {
+            vec![
+                flow(FLOW, plan_of(vec![task("a")])),
+                flow(SENSOR, evaluator_plan()),
+            ]
+        } else {
+            vec![flow(FLOW, plan_of(vec![task("a")]))]
+        },
         policy: PolicySpec::parse(b"{}").unwrap(),
         policy_values: Vec::new(),
         resources: Vec::new(),
         warnings: Vec::new(),
         on_missing: OnMissing::Warn,
         take_ownership: false,
-        automations: vec![DesiredAutomation {
+        automations: [DesiredAutomation {
             kind: AutomationKind::Sensor,
             name: SENSOR.into(),
             flow: SENSOR.into(),
@@ -107,7 +129,10 @@ fn apply<S: Store>(e: &mut Engine<S>) {
                 start_utc: 0,
                 end_utc: 1,
             },
-        }],
+        }]
+        .into_iter()
+        .filter(|_| with_sensor)
+        .collect(),
         automation_on_missing: OnMissing::Retire,
         partitions: Default::default(),
     };
@@ -644,4 +669,234 @@ fn row_of_template(name: &str, kind: AutomationKind, state: AutomationState) -> 
         last_result: None,
         changed_at_ms: 0,
     }
+}
+
+/// The `manual` field a manual evaluation by `actor` at `at_ms` records.
+fn manual_by(actor: &str, at_ms: i64) -> Json {
+    json!({"actor": actor, "at_ms": at_ms})
+}
+
+fn context_of<S: Store>(e: &mut Engine<S>, run: &str) -> Json {
+    let summary = e.run_summary(run).unwrap().unwrap();
+    serde_json::from_str(summary.run.context.as_deref().unwrap()).unwrap()
+}
+
+fn manual_evaluation<B: Backend>(h: &mut Harness<B>) {
+    let (mut e, worker) = start(h);
+    // A scheduled evaluation first: the sensor is next due a minute on.
+    let first = begin(&mut e);
+    answer(
+        &mut e,
+        &worker,
+        &first,
+        evaluation(Vec::new(), Some(json!(0))),
+    );
+    let due = row_of(&mut e).due_at_ms;
+    let now = e.now_ms().unwrap();
+    assert!(due.is_some_and(|due| due > now), "not due: {due:?}");
+    // Not due, a manual evaluation starts evaluation 2 at once, through
+    // the scheduled path, and leaves the due time.
+    let started = e.evaluate_sensor(SENSOR, "alice").unwrap();
+    assert_eq!(
+        (started.evaluation, started.evaluation_run.as_deref()),
+        (2, Some(format!("{SENSOR}:eval-2").as_str()))
+    );
+    assert_eq!(started.due_at_ms, due);
+    assert_eq!(started, row_of(&mut e));
+    assert_eq!(e.dispatch_requests(16).unwrap().dispatched, 1);
+    let run = format!("{SENSOR}:eval-2");
+    assert_eq!(
+        context_of(&mut e, &run),
+        json!({"automation": SENSOR, "kind": "sensor", "key": "eval-2", "cursor": 0,
+               "cursor_revision": 1, "manual": manual_by("alice", now)})
+    );
+    // Its acceptance requests the runs and moves the cursor, recorded as
+    // manual with the actor and the time.
+    answer(
+        &mut e,
+        &worker,
+        &run,
+        evaluation(vec![ask("m1", json!({"n": 1}))], Some(json!(1))),
+    );
+    let row = row_of(&mut e);
+    assert_eq!(
+        (row.cursor.as_deref(), row.revision, row.last_result),
+        (Some("1"), 2, Some(EvaluationResult::Requested))
+    );
+    assert_eq!(row.due_at_ms, due, "the due time is unchanged");
+    assert_eq!(requested(&mut e), vec!["m1"]);
+    let recorded = evaluations(&mut e).pop().unwrap();
+    assert_eq!(
+        (recorded.evaluation, recorded.result, recorded.requests),
+        (2, EvaluationResult::Requested, 1)
+    );
+    let explanation: Json = serde_json::from_str(&recorded.explanation).unwrap();
+    assert_eq!(explanation["manual"], manual_by("alice", now));
+    assert_eq!(explanation["requested"], json!(["m1"]));
+    // The requested run dispatches as a scheduled evaluation's does.
+    assert_eq!(e.dispatch_requests(16).unwrap().dispatched, 1);
+    assert!(e.run_summary(&format!("{SENSOR}:m1")).unwrap().is_some());
+    // A manual evaluation that finds nothing is still recorded: no_action.
+    h.controls.advance(1_000);
+    let later = e.now_ms().unwrap();
+    e.evaluate_sensor(SENSOR, "bob").unwrap();
+    assert_eq!(e.dispatch_requests(16).unwrap().dispatched, 1);
+    let third = format!("{SENSOR}:eval-3");
+    answer(
+        &mut e,
+        &worker,
+        &third,
+        evaluation(Vec::new(), Some(json!(1))),
+    );
+    let recorded = evaluations(&mut e).pop().unwrap();
+    assert_eq!(
+        (recorded.evaluation, recorded.result),
+        (3, EvaluationResult::NoAction)
+    );
+    let explanation: Json = serde_json::from_str(&recorded.explanation).unwrap();
+    assert_eq!(explanation["manual"], manual_by("bob", later));
+    let row = row_of(&mut e);
+    assert_eq!((row.revision, row.due_at_ms), (2, due));
+    // A failed manual evaluation is recorded failed, still manual, and
+    // keeps the cursor.
+    e.evaluate_sensor(SENSOR, "carol").unwrap();
+    assert_eq!(e.dispatch_requests(16).unwrap().dispatched, 1);
+    let fourth = format!("{SENSOR}:eval-4");
+    let id = invocation(&mut e, &fourth);
+    let admission = admit(&mut e, &worker, &id);
+    e.complete(&fail(&admission, "failed", "ValueError"))
+        .unwrap();
+    drain(&mut e);
+    // The scheduled pass, once due, records it and starts the next.
+    h.controls.advance(MINUTE);
+    let fifth = begin(&mut e);
+    assert_eq!(fifth, format!("{SENSOR}:eval-5"));
+    let failed = evaluations(&mut e).pop().unwrap();
+    assert_eq!(
+        (failed.evaluation, failed.result),
+        (4, EvaluationResult::Failed)
+    );
+    let explanation: Json = serde_json::from_str(&failed.explanation).unwrap();
+    assert_eq!(explanation["manual"]["actor"], json!("carol"));
+    assert_eq!(row_of(&mut e).cursor.as_deref(), Some("1"));
+    // The scheduled evaluation carries no manual mark.
+    assert!(context_of(&mut e, &fifth).get("manual").is_none());
+}
+
+fn manual_races_scheduled<B: Backend>(h: &mut Harness<B>) {
+    let (mut e, worker) = start(h);
+    let mut other = h.engine();
+    // Due: the manual evaluation takes the row lock first; the scheduled
+    // pass then finds an evaluation outstanding and starts nothing.
+    let before = row_of(&mut e);
+    let started = e.evaluate_sensor(SENSOR, "alice").unwrap();
+    assert_eq!(started.evaluation, 1);
+    assert_eq!(started.due_at_ms, before.due_at_ms);
+    assert_eq!(other.evaluate_automations(16).unwrap().requested, 0);
+    assert_eq!(requests(&mut e).len(), 1);
+    assert_eq!(row_of(&mut e).evaluation, 1);
+    assert_eq!(other.dispatch_requests(16).unwrap().dispatched, 1);
+    let run = row_of(&mut e).evaluation_run.unwrap();
+    answer(
+        &mut e,
+        &worker,
+        &run,
+        evaluation(vec![ask("a", json!({}))], Some(json!("a"))),
+    );
+    // The scheduled pass took the row first: the manual one is refused and
+    // writes nothing.
+    h.controls.advance(MINUTE);
+    assert_eq!(other.evaluate_automations(16).unwrap().requested, 1);
+    let scheduled = row_of(&mut e);
+    assert_eq!(scheduled.evaluation, 2);
+    assert_eq!(
+        code(e.evaluate_sensor(SENSOR, "bob")),
+        crate::automation::sensor::SENSOR_REFUSED
+    );
+    assert_eq!(row_of(&mut e), scheduled);
+    // The run of `a` and evaluation 2.
+    assert_eq!(e.dispatch_requests(16).unwrap().dispatched, 2);
+    let second = scheduled.evaluation_run.unwrap();
+    // The scheduled evaluation read the cursor the manual one moved: one
+    // advance each, no request twice.
+    assert_eq!(context_of(&mut e, &second)["cursor_revision"], json!(1));
+    answer(
+        &mut e,
+        &worker,
+        &second,
+        evaluation(
+            vec![ask("a", json!({})), ask("b", json!({}))],
+            Some(json!("b")),
+        ),
+    );
+    let row = row_of(&mut e);
+    assert_eq!((row.cursor.as_deref(), row.revision), (Some(r#""b""#), 2));
+    assert_eq!(requested(&mut e), vec!["a", "b"]);
+    assert_eq!(
+        results(&mut e),
+        vec![
+            (1, EvaluationResult::Requested),
+            (2, EvaluationResult::Requested)
+        ]
+    );
+    // A manual evaluation whose start commit is lost stores nothing; the
+    // retry starts it once.
+    h.controls.fail_next_commit(CommitFault::CommitLost);
+    assert!(matches!(
+        e.evaluate_sensor(SENSOR, "carol"),
+        Err(Error::CommitUnknown)
+    ));
+    assert_eq!(row_of(&mut e).evaluation, 2);
+    assert_eq!(e.evaluate_sensor(SENSOR, "carol").unwrap().evaluation, 3);
+    assert_eq!(
+        code(other.evaluate_sensor(SENSOR, "carol")),
+        crate::automation::sensor::SENSOR_REFUSED
+    );
+    assert_eq!(
+        requests(&mut e)
+            .iter()
+            .filter(|row| crate::automation::sensor::is_evaluator_key(&row.key))
+            .count(),
+        3
+    );
+}
+
+fn manual_refusals<B: Backend>(h: &mut Harness<B>) {
+    let (mut e, _) = start(h);
+    // Paused: refused, nothing written.
+    let paused = e.pause_sensor(SENSOR).unwrap();
+    assert_eq!(
+        code(e.evaluate_sensor(SENSOR, "alice")),
+        crate::automation::sensor::SENSOR_REFUSED
+    );
+    assert_eq!(row_of(&mut e), paused);
+    assert!(requests(&mut e).is_empty());
+    // An actor that is not a name, and a sensor that does not exist.
+    e.resume_sensor(SENSOR).unwrap();
+    assert_eq!(
+        code(e.evaluate_sensor(SENSOR, "Jane Doe")),
+        crate::automation::sensor::SENSOR_REFUSED
+    );
+    assert_eq!(
+        code(e.evaluate_sensor("absent", "alice")),
+        crate::automation::sensor::SENSOR_NOT_FOUND
+    );
+    // In flight: one evaluation at a time.
+    let started = e.evaluate_sensor(SENSOR, "alice").unwrap();
+    assert_eq!(
+        code(e.evaluate_sensor(SENSOR, "alice")),
+        crate::automation::sensor::SENSOR_REFUSED
+    );
+    assert_eq!(row_of(&mut e), started);
+    assert_eq!(requests(&mut e).len(), 1);
+    // Retired by a project without it: refused, nothing written.
+    apply_project(&mut e, false);
+    let retired = row_of(&mut e);
+    assert_eq!(retired.state, AutomationState::Retired);
+    assert_eq!(
+        code(e.evaluate_sensor(SENSOR, "alice")),
+        crate::automation::sensor::SENSOR_REFUSED
+    );
+    assert_eq!(row_of(&mut e), retired);
+    assert_eq!(requests(&mut e).len(), 1);
 }

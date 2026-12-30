@@ -611,8 +611,9 @@ Rules:
   runs it requested keep running. Declaring it again reactivates it with its
   cursor.
 - `rflow run --target T SENSOR_FLOW` is refused with `FLOW_IS_EVALUATOR`:
-  only the sensor runs its body. `rflow sensors evaluate NAME --dry-run`
-  runs it once locally and records nothing.
+  only the sensor runs its body. `rflow sensors evaluate NAME --target T`
+  starts one evaluation now, recorded as manual; with `--dry-run` it runs
+  the body once locally and records nothing.
 
 ## Automatic backfill
 
