@@ -260,6 +260,12 @@ fn n_plus_one<B: Backend>(h: &mut Harness<B>) {
         ("db", Some(2))
     );
     assert_eq!(listed[0].members.tasks.len(), 3);
+    // The reports read a deployment that is not active (a restored copy
+    // before its activation), where nothing claims and nothing waits.
+    e.deactivate().unwrap();
+    assert_eq!(e.named_limits().unwrap().len(), 1);
+    assert_eq!(detail(&mut e, "db").holders.len(), 1);
+    assert!(e.limit_waits(&r.run).unwrap().is_empty());
 }
 
 /// The evaluator flow's plan, as the planner lowers an `@sensor` function.

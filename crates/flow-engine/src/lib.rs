@@ -2158,12 +2158,17 @@ impl<S: Store> Engine<S> {
     /// Each task of `run` that a claim would leave waiting for a named
     /// limit now, by task: [`Wait::Limit`] with the limit and its holders.
     /// Empty for a deployment without limits and for a run that waits for
-    /// its flow's active-run limit. Read-only; nothing is parked.
+    /// its flow's active-run limit, and for an inactive deployment.
+    /// Read-only; nothing is parked.
     pub fn limit_waits(&mut self, run: &str) -> Result<Vec<TaskWait>> {
         require(valid_key(run))?;
         let mut tx = self.store.begin(Intent::Read)?;
+        // A report, as the run page is: an inactive deployment (a copy
+        // not activated) is read too, and nothing claims there.
         let (deployment, _) = tx.load_deployment()?;
-        Self::active(&self.deployment, &deployment)?;
+        if Self::active(&self.deployment, &deployment).is_err() {
+            return Ok(Vec::new());
+        }
         let mut named = limits::ClaimNamed::default();
         if !named.any(&mut tx)? {
             return Ok(Vec::new());

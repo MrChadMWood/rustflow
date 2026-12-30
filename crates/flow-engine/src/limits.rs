@@ -439,8 +439,6 @@ impl<S: Store> Engine<S> {
     /// Every limit, by name, retired ones included.
     pub fn named_limits(&mut self) -> Result<Vec<LimitView>> {
         let mut tx = self.store.begin(Intent::Read)?;
-        let (deployment, _) = tx.load_deployment()?;
-        Self::active(&self.deployment, &deployment)?;
         let rows = tx.load_limits()?;
         rows.into_iter().map(|row| view(&mut tx, row)).collect()
     }
@@ -449,8 +447,6 @@ impl<S: Store> Engine<S> {
     pub fn named_limit(&mut self, name: &str) -> Result<Option<LimitDetail>> {
         require(valid_key(name))?;
         let mut tx = self.store.begin(Intent::Read)?;
-        let (deployment, _) = tx.load_deployment()?;
-        Self::active(&self.deployment, &deployment)?;
         let Some(row) = tx.load_limits()?.into_iter().find(|row| row.name == name) else {
             return Ok(None);
         };
