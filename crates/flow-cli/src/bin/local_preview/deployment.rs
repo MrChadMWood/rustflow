@@ -3574,3 +3574,37 @@ fn serve_profile<S: Store>(
         .map(Some)
         .map_err(|error| refused("DEPLOY_WORKER", error))
 }
+
+#[cfg(test)]
+mod lowering_tests {
+    use super::*;
+
+    /// On a project target a recording task's `retry_safe` loss policy and
+    /// its retry lower onto the engine plan beside its asset slots.
+    #[test]
+    fn a_recording_task_keeps_its_loss_policy_and_retry_on_a_project_target() {
+        let raw = serde_json::json!({
+            "version": 1,
+            "source": "def a():\n    return 1\n",
+            "tasks": [{
+                "name": "a",
+                "inputs": {},
+                "assets": ["history:raw"],
+                "record_assets": true,
+                "retry": {"delay_ms": 1000, "max_retries": 2},
+                "loss_policy": "retry_safe",
+            }],
+        });
+        let lowered =
+            lower_submission(serde_json::to_vec(&raw).unwrap(), false, Some("history")).unwrap();
+        let [a] = &lowered.plan.tasks[..] else {
+            panic!("one task")
+        };
+        assert_eq!(a.loss_policy, LossPolicy::RetrySafe);
+        assert_eq!(a.retry.as_ref().map(|r| r.max_retries), Some(2));
+        assert_eq!(
+            lowered.plan.assets["a"].outputs,
+            std::collections::BTreeMap::from([("history:raw".to_owned(), "asset_00".to_owned())])
+        );
+    }
+}

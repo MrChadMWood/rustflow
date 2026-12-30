@@ -43,7 +43,18 @@ The journey checks that:
    names the succeeded attempt and its digests, and the failed attempt has
    none. A run whose every attempt raises ``RetryTask`` exhausts its
    retries and fails with no record of any attempt; the asset's records
-   are still the first run's.
+   are still the first run's;
+5. a recording task may declare ``loss_policy="retry_safe"`` beside
+   ``retry`` on a project target (R32-M4-01). In a third store, behind the
+   project target ``shared``, ``fetch`` records ``history:raw`` for ``eu``
+   and ``us`` with a check, and its body waits on a gate file. The whole
+   ``rflow run --target shared history`` process group is killed (SIGKILL)
+   once the body has started, never at a time; after the gate opens, plain
+   ``rflow run --target shared`` jobs (short lease) recover the lost attempt
+   (``expired``, no retry spent) and dispatch it again, which succeeds. The
+   task records exactly once: one ``materialization`` and one
+   ``check_result`` per region, all of the succeeded second attempt with
+   its data, none of the lost one; more jobs record nothing more.
 """
 
 import argparse
@@ -53,11 +64,15 @@ import hmac
 import json
 import os
 import shutil
+import signal
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import time
 from contextlib import nullcontext
 from pathlib import Path
+from urllib.parse import quote
 
 from local_preview import ROOT, require
 from postgres_preview import Journey
@@ -122,6 +137,40 @@ def fetch():
         raise RetryTask()
     return AssetResult({{"history:raw": records}}, checks={{"fetched": True}})
 """
+
+
+LOST_PROJECT = """\
+version: 1
+name: history
+default-target: shared
+targets:
+  shared:
+    backend: {backend}
+"""
+LOST = """\
+import os
+import time
+from pathlib import Path
+
+from rflow.local import AssetResult, asset, partition_keys, static, task
+
+history = asset("history:raw", partitions=static(["eu", "us"], name="region"))
+MARKS = Path({marks!r})
+
+
+@task(assets=["history:raw"], record_assets=True, retry={{"delay_ms": 1, "max_retries": 2}},
+      loss_policy="retry_safe", checks={{"fetched": "history:raw"}})
+def fetch():
+    attempt = len(list(MARKS.iterdir())) + 1
+    (MARKS / f"started-{{attempt}}-{{os.getpid()}}").write_text("")
+    # A barrier, not a time: the journey opens the gate after the kill.
+    while not Path({gate!r}).exists():
+        time.sleep(0.02)
+    records = {{key: f"{{key}}-attempt-{{attempt}}".encode() for key in partition_keys(history)}}
+    return AssetResult({{"history:raw": records}}, checks={{"fetched": True}})
+"""
+# Bounded re-runs of a job that waits for stored state (lease expiry).
+JOBS = 300
 
 
 def version_id(key, digest):
@@ -388,6 +437,106 @@ def retried(journey, postgres):
     require(every == [("eu", second[4]), ("us", second[4])], f"every record: {every}")
 
 
+def lost(journey, postgres):
+    """Step 5: a recording task lost with its worker under retry_safe records once."""
+    root = journey.root / "lost"
+    project, marks, gate = root / "project", root / "marks", root / "gate"
+    (project / "flows").mkdir(parents=True)
+    marks.mkdir()
+    (project / "flows" / "history.py").write_text(LOST.format(marks=str(marks), gate=str(gate)))
+    schema = "rf_assets_lost"
+    if postgres:
+        database = f"{DATABASE}_lost"
+        journey.sql("postgres", f"CREATE DATABASE {database}")
+        url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{database}"
+        backend = f"{{postgres: {{url: {json.dumps(url)}, schema: {schema}}}}}"
+    else:
+        db = root / "deployment.db"
+        backend = f"{{sqlite: {json.dumps(str(db))}}}"
+    (project / "rflow_project.yml").write_text(LOST_PROJECT.format(backend=backend))
+
+    def flow(label, *args, code=0):
+        return journey.command(label, [journey.flow, *map(str, args)], cwd=project, code=code)
+
+    def rows(statement):
+        if postgres:
+            out = journey.sql(database, statement.replace("@", f"{schema}."))
+            return [tuple(line.split("|")) for line in out.strip().splitlines() if line]
+        with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+            return [tuple("" if v is None else str(v) for v in row)
+                    for row in conn.execute(statement.replace("@", ""))]
+
+    def attempts():
+        return rows("SELECT epoch, id, state, commit_id FROM @attempt"
+                    " WHERE run = 'lost-1' AND task = 'fetch' ORDER BY epoch")
+
+    def state():
+        return json.loads(flow("inspect lost-1", "deploy", "inspect", "--run-id", "lost-1",
+                               "--target", "shared"))["state"]
+
+    def records():
+        return (
+            rows("SELECT partition_key, attempt, digest, commit_id FROM @materialization"
+                 " WHERE run = 'lost-1' ORDER BY partition_key"),
+            rows("SELECT partition_key, check_name, verdict, commit_id FROM @check_result"
+                 " WHERE run = 'lost-1' ORDER BY partition_key"),
+        )
+
+    flow("deploy init", "deploy", "init", "--target", "shared")
+    out = root / "plan.json"
+    flow("plan", "project", "plan", "--out", out)
+    flow("apply", "project", "apply", out)
+
+    # The worker is killed while the recording body runs.
+    job = subprocess.Popen(
+        [journey.flow, "run", "--target", "shared", "history", "--run-id", "lost-1",
+         "--partition", "region=eu", "--partition", "region=us", "--lease-ms", "1000"],
+        cwd=project, env=journey.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True)
+    try:
+        while not any(marks.iterdir()):
+            require(job.poll() is None, f"the job exited ({job.returncode}) before fetch started")
+            time.sleep(0.05)
+    finally:
+        if job.poll() is None:
+            os.killpg(job.pid, signal.SIGKILL)
+        job.wait()
+    require(state() == "active", "lost-1 finished before the kill")
+    require(records() == ([], []), f"the lost attempt recorded: {records()}")
+
+    # Plain jobs recover the lost attempt and finish it once.
+    gate.write_text("open")
+    for _ in range(JOBS):
+        if state() == "succeeded":
+            break
+        flow("recover lost-1", "run", "--target", "shared", "--lease-ms", "1000")
+    require(state() == "succeeded", "lost-1 was never recovered")
+    tried = attempts()
+    require([(a[0], a[2]) for a in tried] == [("1", "expired"), ("2", "succeeded")]
+            and tried[0][3] == "", f"lost-1 attempts: {tried}")
+    lost_attempt, second = tried
+    started = sorted(path.name.split("-")[1] for path in marks.iterdir())
+    require(started == ["1", "2"], f"bodies started: {started}")
+    materialized, checks = records()
+    require([m[0] for m in materialized] == ["eu", "us"]
+            and all(m[1] == second[1] and m[3] == second[3] for m in materialized),
+            f"lost-1: records of another attempt: {materialized} {tried}")
+    require(checks == [("eu", "fetched", "pass", second[3]), ("us", "fetched", "pass", second[3])],
+            f"lost-1 checks: {checks}")
+    hexed = "encode(bytes, 'hex')" if postgres else "lower(hex(bytes))"
+    outputs = rows(f"SELECT slot, digest, {hexed} FROM @output WHERE commit_id = '{second[3]}'")
+    for key, _, digest, _ in materialized:
+        [(stored, data)] = [(d, b) for slot, d, b in outputs if slot.endswith(f"@{key}")]
+        require(stored == digest, f"lost-1 {key}: {digest} {outputs}")
+        value = json.loads(bytes.fromhex(data))
+        require(base64.b64decode(value["v"]) == f"{key}-attempt-2".encode(),
+                f"lost-1 {key}: stored {value}")
+    require(rows(f"SELECT COUNT(*) FROM @materialization WHERE attempt = '{lost_attempt[1]}'")
+            == [("0",)], "the lost attempt has a materialization")
+    flow("one more job", "run", "--target", "shared")
+    require(records() == (materialized, checks), f"a repeated job recorded: {records()}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -417,7 +566,9 @@ def main():
             with journey.server(args.image) if args.postgres else nullcontext():
                 steps(Case(journey, args.postgres), schemas)
                 retried(journey, args.postgres)
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
+                lost(journey, args.postgres)
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
+            subprocess.SubprocessError) as error:
         print(f"FAIL installed engine assets ({backend}): {error!r}", file=sys.stderr)
         return 1
     print(f"PASS installed engine assets ({backend}): {wheel}")
