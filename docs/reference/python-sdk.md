@@ -861,7 +861,10 @@ and for a task with partitions each port's slices at the run's pins
 worker incarnation) guard 1 is not evaluated. A gated or ordered task adds
 `gate`, guard 9's evaluated gate tree; a run held by its flow's
 active-run limit while another run of the flow waits on an order or a gate
-adds `hazard` (`code` and `message`). Name the deployment with
+adds `hazard` (`code` and `message`); a task waiting for a slot of a
+named limit adds `waiting_on` (the `limit`, its `slots` and the
+`holders`, each `run`, `task`, `epoch` and `state`, with the
+`recover` command of a slot a recovery hold retains). Name the deployment with
 `db`, `postgres=True` or `target` (a target of the project found from
 `project`, default the current directory).
 

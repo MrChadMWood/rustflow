@@ -32,6 +32,7 @@ class ProjectFileTables(unittest.TestCase):
             (_project.TRIGGER_FIELDS, "Field"),
             (_project.BACKFILL_FIELDS, "Field"),
             (_project.RECOVERY_FIELDS, "Field"),
+            (_project.LIMIT_FIELDS, "Field"),
             (_project.TASK_FIELDS, "Value"),
             (_project.ORDER_FIELDS, "Value"),
         ):

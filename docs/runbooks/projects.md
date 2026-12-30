@@ -414,6 +414,113 @@ keeps its revisions and members, refuses new keys with
 `PARTITION_DOMAIN_RETIRED`, and comes back as it was when you declare it
 again (`reactivate`).
 
+## Limit how many tasks run at once
+
+A named limit bounds how many of its member tasks run at the same time on
+a target, whichever flow, run or worker they belong to. Use one for a
+resource that several tasks share and that takes only so much at once: a
+database, a vendor API, a journal that an ingestion task and a compaction
+task both write. Declare it in the project file:
+
+```yaml
+limits:
+  journal:
+    slots: 1
+    tasks: [ingest.write, compact.write]
+```
+
+Members are tasks named `FLOW.TASK`, the tasks of a `workers.groups`
+group, or the tasks that declare a group in code
+(`@task(groups=["loaders"])`):
+
+```yaml
+workers:
+  groups:
+    loaders: {tasks: [orders.load, invoices.load]}
+limits:
+  warehouse: {slots: 4, groups: [loaders]}
+```
+
+```sh
+rflow project plan --target dev --out plan.json
+rflow project apply plan.json
+rflow limits list --target dev
+```
+
+```text
+create limit journal
+```
+
+The plan changes the limit only. No flow is updated and no run is
+resubmitted: a task that starts after the apply reads the applied limit.
+
+A member takes one slot of every limit it belongs to when a worker starts
+it, and gives it back when the attempt ends. A member that finds no free
+slot stays `ready` (or `retry_wait`) and waits; when a slot is freed the
+task that has waited longest is offered it first. Other tasks of the same
+run are not held back.
+
+### See who holds a slot and who waits
+
+```sh
+rflow limits show journal --target dev
+```
+
+```json
+{"limit": {"name": "journal", "slots": 1, "running": 1, "held": 0, "free": 0, "waiting": 1},
+ "holders": [{"run": "r-ingest", "task": "write", "epoch": 1, "state": "reserved"}],
+ "holds": [],
+ "waiters": [{"run": "r-compact", "task": "write", "state": "ready"}]}
+```
+
+`holders` are the running tasks, oldest first, and `waiters` are in the
+order they will be offered a slot. A waiting task also says so itself:
+
+```sh
+rflow explain --run-id r-compact --task write --target dev
+rflow inspect --run-id r-compact --target dev
+```
+
+Both report `waiting_on` for the task, with the limit, its `slots` and the
+`holders` that have them.
+
+### A slot that stays taken
+
+A task whose worker was lost keeps its slot while its recovery hold is
+open, because the lost attempt may still be using the resource. Such a
+slot is listed under `holds`, each with the command that inspects the
+hold (`recover`):
+
+```text
+"holds": [{"run": "r-ingest", "task": "write", "epoch": 1, "state": "held",
+           "recover": "rflow recovery inspect --run r-ingest --task write"}]
+```
+
+Add `--target dev` to that command, then resolve the hold as
+[Recover a held task](held-task.md) describes. Any resolution but
+`abandon` frees the slot and starts the next waiting task. A task declared
+`loss_policy="retry_safe"` never keeps a slot this way: its slot is freed
+when the loss is found.
+
+### Change or remove a limit
+
+Edit `slots` or the members, plan and apply. Raising `slots` starts
+waiting tasks at once. Lowering it below the number in use stops nothing:
+running tasks finish, and no member starts until fewer are in use.
+
+Remove the limit from the file and the next plan retires it:
+
+```text
+retire limit journal (1 slots in use, 1 tasks waiting; it stops bounding its members)
+```
+
+After the apply the limit bounds nothing and its waiting tasks start.
+`rflow limits list` keeps showing it as `retired`; declare it again to
+bring it back (`reactivate`).
+
+`rflow limits native` is a different table: the engine's fixed size
+limits for plans and requests, see [Limits](../reference/limits.md).
+
 ## Take over what is already there
 
 A routing policy published with `rflow policy publish` before the first apply

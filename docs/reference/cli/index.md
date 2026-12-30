@@ -24,7 +24,6 @@ The `rflow` command is installed with the `rflow` package. Each command page sho
 | Command | Summary |
 | --- | --- |
 | [`rflow validate-asset-yaml`](validate-asset-yaml.md) | validate an AssetWorkflow YAML file without running it |
-| [`rflow limits`](limits.md) | show the native plan, wire and request limits as JSON |
 | [`rflow environment`](environment.md) | show local environment diagnostics as JSON |
 | [`rflow explain`](explain.md) | explain which workers may run one task of a run, as JSON |
 
@@ -33,6 +32,7 @@ The `rflow` command is installed with the `rflow` package. Each command page sho
 | Command | Summary |
 | --- | --- |
 | [`rflow project`](project.md) | show, plan and apply a project's flows and configuration |
+| [`rflow limits`](deploy.md) | list or show the named limits a project applied, or show the native size limits |
 
 ## Automate a project
 

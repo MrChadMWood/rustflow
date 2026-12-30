@@ -593,8 +593,8 @@ CLI_GROUPS = (
             "runs",
         ),
     ),
-    ("Check and explain", ("validate-asset-yaml", "limits", "environment", "explain")),
-    ("Projects", ("project",)),
+    ("Check and explain", ("validate-asset-yaml", "environment", "explain")),
+    ("Projects", ("project", "limits")),
     (
         "Automate a project",
         ("schedules", "triggers", "sensors", "backfills", "partitions", "streams"),

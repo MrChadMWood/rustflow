@@ -14,10 +14,10 @@ LINKED_OBJECTS_REQUEST_SCOPE	request	stage 5	linked output_codec requires built-
 CHECKPOINT_REENTRY_REQUEST_SCOPE	request	stage 5	loss_policy on a checkpoint task requires a scalar root without an artifact root	remove the artifact root or object store
 LOSS_POLICY_REQUEST_SCOPE	request	stage 5	loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume	run the plan without an artifact root, or remove loss_policy
 ONCE_REQUEST_SCOPE	request	stage 5	once requires an unconfigured scalar SQLite or PostgreSQL run, resume or rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs	run once-protected tasks without an artifact root
-PLAN_LIMIT_INVALID	wire	semantic: An invalid task limit setting cannot be applied.	RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer within the hard ceiling	unset RUSTFLOW_MAX_PLAN_TASKS or set it from 1 to the ceiling in `rflow limits`
+PLAN_LIMIT_INVALID	wire	semantic: An invalid task limit setting cannot be applied.	RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer within the hard ceiling	unset RUSTFLOW_MAX_PLAN_TASKS or set it from 1 to the ceiling in `rflow limits native`
 PLAN_TOO_LARGE	wire	semantic: Every plan stays within the configured task limit.	the plan has more tasks than the configured limit	set RUSTFLOW_MAX_PLAN_TASKS or split the plan
 PLAN_TOO_LARGE_FOR_ROUTE	wire	stage 6	named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most 64 tasks	split the plan
-BUDGETS_INVALID	wire	semantic: Budgets outside their bounds cannot be enforced.	budgets are outside their validated bounds	see `rflow limits`
+BUDGETS_INVALID	wire	semantic: Budgets outside their bounds cannot be enforced.	budgets are outside their validated bounds	see `rflow limits native`
 BUDGETS_UNSUPPORTED	wire	stage 5	configured budgets apply to unconfigured run and resume without deferral, named returns or materialization	remove budgets
 MAPPING_REQUIRES_SQLITE_RUN	wire	stage 6	monthly windows require SQLite run or resume	run the mapped plan on SQLite
 DEFERRAL_ROUTE	wire	stage 5	checkpoint deferral requires run or resume (on PostgreSQL without classified retry)	run or resume the plan; on PostgreSQL remove retry
