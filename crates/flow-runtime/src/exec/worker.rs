@@ -412,6 +412,9 @@ struct Worker<'a, S: Store> {
     /// Each loaded plan's partitioned assets, or `None` for a plan that
     /// names no partition domain (its runs pin none).
     bindings_by_revision: HashMap<String, Option<Arc<Bindings>>>,
+    /// Each run's resolved selection. Its pins never change, so one read
+    /// serves every attempt of the run.
+    selections: HashMap<String, Option<Arc<RunSelection>>>,
     values: HashMap<String, Arc<Vec<OutputRow>>>,
     reconcile_after: Option<InvocationId>,
     /// Claim nothing new; return once nothing runs.
@@ -664,6 +667,7 @@ pub(super) fn run<S: Store>(
         pending_deferrals: Vec::new(),
         programs_by_revision: HashMap::new(),
         bindings_by_revision: HashMap::new(),
+        selections: HashMap::new(),
         values: HashMap::new(),
         reconcile_after: None,
         draining: false,
@@ -1752,7 +1756,15 @@ impl<S: Store> Worker<'_, S> {
         let Some(Some(bindings)) = self.bindings_by_revision.get(revision).cloned() else {
             return Ok(None);
         };
-        Ok(patient(|| self.engine.run_selection(run, &bindings))?.map(Arc::new))
+        if let Some(selection) = self.selections.get(run) {
+            return Ok(selection.clone());
+        }
+        let selection = patient(|| self.engine.run_selection(run, &bindings))?.map(Arc::new);
+        if self.selections.len() >= VALUE_CACHE {
+            self.selections.clear();
+        }
+        self.selections.insert(run.to_owned(), selection.clone());
+        Ok(selection)
     }
 
     /// The rows of one accepted commit's outputs, cached.
