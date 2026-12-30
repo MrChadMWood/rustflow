@@ -536,7 +536,8 @@ def sparse(case):
 
 def partial(case):
     # 6. A body that does not cover its requested partitions records nothing.
-    report = case.run("partial", "partial-1", "--partitions", f"{DAILY}=2024-12-01..2024-12-02")
+    report = case.run("partial", "partial-1", "--partitions", f"{DAILY}=2024-12-01..2024-12-02",
+                      code=1)
     task = report["tasks"]["partial"]
     require(task["state"] == "failed" and task.get("failure_class") == "output_codec"
             and "partitions 2024-12-02 are not returned" in task.get("failure_message", "")
