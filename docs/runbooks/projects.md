@@ -624,8 +624,8 @@ A service that answers 429 knows better than any configured rate. Raise
 `Throttled` from the task with what the service asked for:
 
 ```python
-import urllib.error
-import urllib.request
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
 from rflow.local import Throttled, task
 
@@ -633,9 +633,9 @@ from rflow.local import Throttled, task
 @task
 def fetch():
     try:
-        with urllib.request.urlopen("https://vendor.example/orders") as reply:
+        with urlopen("https://vendor.example/orders") as reply:
             return reply.read().decode()
-    except urllib.error.HTTPError as error:
+    except HTTPError as error:
         if error.code == 429:
             raise Throttled("the vendor answered 429",
                             retry_after=error.headers.get("Retry-After")) from None

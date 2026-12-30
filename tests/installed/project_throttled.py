@@ -100,20 +100,20 @@ limits:
 # header as it came, any other refusal is `RetryTask`.
 CALLER = """\
 import json
-import urllib.error
-import urllib.request
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, build_opener
 
 from rflow.local import RetryTask, Throttled, task
 
 URL = {url!r}
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+OPENER = build_opener(ProxyHandler({{}}))
 
 
 def call(path):
     try:
         with OPENER.open(URL + path) as reply:
             return json.load(reply)
-    except urllib.error.HTTPError as error:
+    except HTTPError as error:
         if error.code == 429:
             raise Throttled(f"{{path}} answered 429",
                             retry_after=error.headers.get("Retry-After")) from None

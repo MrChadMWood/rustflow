@@ -565,6 +565,11 @@ fn lost_attempts<B: Backend>(h: &mut Harness<B>) {
     h.controls.advance(1);
     let (name, holders) = limit_wait(&mut e, &next).expect("next waits for the held slot");
     assert_eq!(name, "db");
+    // No time ends this wait: a worker that awaits the run is told the
+    // limit whose slots recovery holds retain, not a time to sleep until.
+    let waits = e.run_due(&r.run).unwrap().expect("the run exists");
+    assert_eq!((waits.due_ms, waits.paused.len()), (None, 0));
+    assert_eq!(waits.held, ["db"]);
     assert_eq!(
         holders,
         [LimitHolder {
