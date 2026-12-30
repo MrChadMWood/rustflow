@@ -152,10 +152,17 @@ def successful_parent(journey, postgres, yaml):
     graph.effects({name: 1 for name in accepted})
 
 
-def retry_parent(journey, postgres, yaml, *, recovers):
+# The SDK's ceiling on a retry delay. An early reopen must resume before the
+# retry is eligible; this delay is that fixture's input, not a time budget.
+# Its oracle is the unchanged report and effects, which a loaded host would
+# otherwise spoil by spending a short delay on the run, the source-free
+# inspection and the resume themselves.
+EARLY_DELAY_MS = 60_000
+
+
+def retry_graph(journey, postgres, yaml, *, recovers, delay_ms, early=False):
     name = ("recovered" if recovers else "exhausted") + ("_yaml" if yaml else "_python")
-    graph = Graph(journey, name, postgres=postgres, yaml=yaml)
-    delay_ms = 12_000 if postgres else 5_000
+    graph = Graph(journey, name + ("_early" if early else ""), postgres=postgres, yaml=yaml)
     graph.task("a_sibling", "return False")
     parents = ["a_sibling", "parent"]
     parent_outcomes = {"a_sibling": ("succeeded", False)}
@@ -173,6 +180,11 @@ raise RetryTask()
     graph.task("success_hook", parent=parents, rule="on_success")
     graph.task("failure_hook", parent=parents, rule="on_failure")
     graph.write()
+    return graph, parent_outcomes, original_parents
+
+
+def retry_waiting(graph, parent_outcomes, original_parents, delay_ms):
+    """Run the graph until its parent waits for its retry; the eligibility and receipts."""
     start = now_ms()
     waiting = graph.run("run", code=1)
     graph.check_report(waiting, {
@@ -184,8 +196,26 @@ raise RetryTask()
     graph.effects({**dict.fromkeys(original_parents, 1), "parent": 1})
     first = check_receipts(graph.read, original_parents)
     graph.reopen(waiting)
+    return waiting, eligible, first
+
+
+def early_reopen(journey, postgres, yaml, *, recovers):
+    """A resume before the retry is eligible changes nothing and runs nothing."""
+    graph, parent_outcomes, original_parents = retry_graph(
+        journey, postgres, yaml, recovers=recovers, delay_ms=EARLY_DELAY_MS, early=True)
+    waiting, eligible, first = retry_waiting(graph, parent_outcomes, original_parents, EARLY_DELAY_MS)
     require(graph.run("resume", code=1, sdk=True) == waiting and now_ms() < eligible,
             "early reopen changed retry eligibility or ran work")
+    require(graph.read() == first, "early reopen replaced a receipt")
+    graph.effects({**dict.fromkeys(original_parents, 1), "parent": 1})
+
+
+def retry_parent(journey, postgres, yaml, *, recovers):
+    early_reopen(journey, postgres, yaml, recovers=recovers)
+    delay_ms = 12_000 if postgres else 5_000
+    graph, parent_outcomes, original_parents = retry_graph(
+        journey, postgres, yaml, recovers=recovers, delay_ms=delay_ms)
+    _, eligible, first = retry_waiting(graph, parent_outcomes, original_parents, delay_ms)
     if recovers:
         (graph.cwd / "ready").touch()
     wait_until_eligible(eligible, max_delay_ms=delay_ms)

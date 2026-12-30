@@ -30,9 +30,16 @@ installed ``rflow`` and ``rflow worker`` processes with separate roles:
    the operator's ``resolve`` is refused ``Stale``.
 4. (R32-AU11-4) the tasks worker is SIGKILLed while the evaluators of
    ``r4`` and ``r6`` are inside their bodies. A new worker runs the
-   retry_safe evaluator again after the lease: ``r6`` gets exactly one
-   action, recorded once, and its ``load`` runs once; no hold is asked
-   about twice.
+   retry_safe evaluator again after the lease: each killed evaluator runs
+   exactly once more, ``r6`` gets exactly one action, recorded once, and
+   its ``load`` runs once; no hold is asked about twice.
+
+The kill, not a lapsed lease, is the event under test: the evaluating worker
+keeps the default lease, and the re-evaluations are counted from what the
+evaluators had logged once the killed worker's frozen tree is gone. A lease
+that still lapsed on a loaded host before the kill re-runs a retry_safe
+evaluator legitimately; that run is before the kill and is not counted as one
+of its re-evaluations.
 """
 
 import argparse
@@ -254,7 +261,10 @@ def decided(journey, holds):
     automation = Worker(case, "automation", "--role", "automation")
     case.wait("one request per hold",
               lambda: len(journey.evaluator()["requests"]) == len(RUNS), automation)
-    worker = Worker(case, "evaluating", "--role", "tasks", "--lease-ms", "1000", "--slots", "6")
+    # The default lease: a short one lets a late renewal on a loaded host
+    # lose the stalled evaluators (or a load, which would then be held)
+    # before the kill that step 4 is about.
+    worker = Worker(case, "evaluating", "--role", "tasks", "--slots", "6")
 
     def settled():
         done = all(journey.decisions(run) for run in ("r1", "r2", "r3", "r5"))
@@ -289,6 +299,10 @@ def killed(journey, holds, automation, worker):
     # them again: r4 is superseded, r6 gets exactly one action.
     case = journey.case
     freeze_kill(worker.process)
+    # The killed tree is gone: every evaluation it ran is logged by now.
+    before = journey.lines("evaluations.log")
+    require(before.count("r4") >= 1 and before.count("r6") >= 1,
+            f"the killed evaluators never ran: {before}")
     for run in ("r4", "r6"):
         (journey.files / "gate" / run).unlink()
     again = Worker(case, "again", "--role", "tasks")
@@ -308,8 +322,9 @@ def killed(journey, holds, automation, worker):
     require([r["actor"] for r in sixth["resolutions"]] == [f"evaluator:{EVALUATOR}"],
             f"r6: {sixth}")
     evaluated = journey.lines("evaluations.log")
-    require(evaluated.count("r6") == 2 and evaluated.count("r4") == 2,
-            f"the killed evaluators ran other than twice: {evaluated}")
+    require(evaluated[:len(before)] == before and sorted(evaluated[len(before):]) == ["r4", "r6"],
+            f"the killed evaluators ran other than once each after the kill: {before} then "
+            f"{evaluated[len(before):]}")
     require(sorted(journey.lines("loads.log")) == ["r1", "r5", "r6"],
             f"a load ran other than once: {journey.lines('loads.log')}")
     require(len(journey.evaluator()["requests"]) == len(RUNS), "a hold was asked about twice")
