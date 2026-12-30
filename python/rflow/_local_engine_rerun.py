@@ -260,11 +260,36 @@ def _restore(argv):
     return status if status >= 0 else 128 - status
 
 
+def _restore_help(verb):
+    """`rflow restore VERB --help`: VERB's usage lines, what DEPLOYMENT is and
+    VERB's description; the whole usage for a verb it does not list."""
+    lines = _RESTORE_USAGE.splitlines()
+    note = lines.index("DEPLOYMENT is one of --db PATH, --postgres, --backend NAME, --profile FILE")
+    usage, described, taking = [], [], False
+    for line in lines[1:note]:
+        if line.startswith("  rflow restore "):
+            taking = line.split()[2] == verb
+        if taking and line.strip():
+            usage.append(line)
+    taking = False
+    for line in lines[note + 3:]:
+        if line.startswith("  ") and not line.startswith("   "):
+            taking = line.split()[0] == verb
+        if taking:
+            described.append(line)
+    if not usage:
+        return _RESTORE_USAGE
+    return "\n".join(["usage:", *usage, "", *lines[note:note + 2], "", *described, ""]) + "\n"
+
+
 def main(argv):
     if argv[:1] == ["restore"]:
         if argv[1:2] in ([], ["--help"], ["-h"]):
             print(_RESTORE_USAGE, end="")
             return 0 if argv[1:2] else 2
+        if "--help" in argv or "-h" in argv:
+            print(_restore_help(argv[1]), end="")
+            return 0
         return _restore(argv)
     parser = argparse.ArgumentParser(
         prog="rflow rerun", usage=_RERUN_USAGE, allow_abbrev=False,

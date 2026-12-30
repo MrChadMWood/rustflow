@@ -39,7 +39,14 @@ Through the installed ``rflow``:
    change: ``rflow run --target shared daily`` runs;
 6. (R32-PC15-6) ``rflow run flows/daily.py --db FILE`` in the project
    directory, which names no target, runs while the target has not applied
-   the edited project, and the target's dump is unchanged.
+   the edited project, and the target's dump is unchanged;
+7. (exit status) ``rflow run --target shared broken --apply``, whose task
+   raises, exits 1 naming ``RUN_FAILED`` and the run on stderr, its
+   ``exited`` event counts the run under ``runs.failed``; the next
+   ``rflow run --target shared`` (no flow, nothing to do) exits 0; a
+   ``--partition`` key the dynamic domain never held is refused with
+   ``PARTITION_KEY_INVALID`` (exit 2) and writes nothing, and a key it holds
+   runs (exit 0).
 """
 
 import argparse
@@ -291,6 +298,47 @@ def file_route(case):
     require(case.dump() == before, "a run of a file wrote to the target")
 
 
+BROKEN = """\
+from rflow.local import task
+
+
+@task
+def load():
+    raise ValueError("broken on purpose")
+"""
+SOURCES = """\
+from rflow.local import asset, dynamic, partition_keys, task
+
+sources = asset("arch:sources", partitions=dynamic("sources"))
+
+
+@task(assets=["arch:sources"], record_assets=True)
+def fetch():
+    return {key: 1 for key in partition_keys(sources)}
+"""
+
+
+def exit_status(case):
+    # 7. A failed run fails the job; an unknown dynamic key starts nothing.
+    case.write_daily(1)
+    (case.project / "flows" / "broken.py").write_text(BROKEN)
+    (case.project / "flows" / "sources.py").write_text(SOURCES)
+    lines, stderr = case.run("run --target a failing flow", "shared", "broken", "--apply",
+                             code=1, error="RUN_FAILED")
+    reply = next(line for line in lines if "action" in line)
+    exited = next(line for line in lines if line.get("event") == "exited")
+    require(f"run {reply['run']} failed" in stderr, f"failed run not named: {stderr}")
+    require(exited["runs"]["failed"] == 1 and exited["runs"]["started"] == reply["run"],
+            f"exited runs: {exited}")
+    require(case.state(reply["run"]) == "failed", "the run did not fail")
+    lines, _ = case.run("run --target with nothing to do", "shared")
+    require([line.get("exit") for line in lines] == ["no_work"], f"no work: {lines}")
+    case.command("partitions add", "partitions", "add", "sources", "alpha", "--target", "shared")
+    case.refused("run --target an unknown dynamic key", "shared", "sources", "--partition",
+                 "ghost", error="PARTITION_KEY_INVALID")
+    case.started("run --target a member key", "shared", "sources", "--partition", "alpha")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres)
     never_applied(case)
@@ -299,6 +347,7 @@ def run(journey, postgres):
     safety(case)
     drift(case)
     file_route(case)
+    exit_status(case)
 
 
 def main():

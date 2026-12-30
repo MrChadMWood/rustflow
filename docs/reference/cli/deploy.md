@@ -20,8 +20,9 @@ usage:
   rflow deploy submit --flow NAME --run-id RUN [--param KEY=VALUE]...
                      [--schedule S --tick INSTANT] [partition options]
                      (--backend NAME | --profile FILE | --target T)
-  rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
-  rflow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
+  rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE | --target T)
+  rflow deploy cancel --run-id RUN [--task TASK]
+                     (--backend NAME | --profile FILE | --target T)
   rflow worker (--backend NAME | --profile FILE | --target T) [--slots N] [--queue Q]...
               [--logical-id ID] [--lease-ms MS] [--idle-exit SECONDS]
               [--replace INCARNATION] [--pool P]... [--capability FACT]...
@@ -355,10 +356,24 @@ to do, it writes nothing. Schedule it as one job, for example:
 Its output is JSON lines on stdout: with FLOW, first the new run's report (its
 "run" is the run id; --run-id RUN names it in advance), then the worker's
 "registered" and "exited" events; with nothing to do, one "exited" event.
-What --apply created and applied, warnings and refusals go to stderr. The exit status is
-0 when the worker exited normally, whatever the state of the run: read it
-with `rflow deploy inspect --run-id RUN --target T` ("state"). To keep it
-waiting for the next due tick, pass --idle-exit SECONDS.
+What --apply created and applied, warnings and refusals go to stderr. The
+"exited" event's "runs" counts the runs the worker worked on (and the run
+the command started) by their state when it exited, and names the first
+unsuccessful ones. The exit status says how they ended, so a scheduler sees
+a failure:
+  0  each of them succeeded or is still active (waiting for a retry, a
+     deferral, the run limit or another worker), or there was nothing to do
+  1  RUN_FAILED: one of them failed
+  2  a usage error or a refusal, such as PROJECT_NOT_APPLIED or a partition
+     key outside its domain (PARTITION_KEY_INVALID); nothing was started
+  3  RUN_LIMIT_REACHED (nothing was started), or the worker was stopped by
+     a second signal
+  4  RUN_BLOCKED: none failed and one is blocked: held work (or an input
+     whose bytes are gone) waits for an operator (`rflow recovery list`)
+  5  RUN_CANCELLED: none failed or is blocked and one was cancelled
+Each run of exit 1, 4 or 5 is named on stderr with its code; read it with
+`rflow deploy inspect --run-id RUN --target T`. To keep it waiting for the
+next due tick, pass --idle-exit SECONDS.
 
 A flow may limit its active runs in the project file
 (flows.settings.FLOW.max-active-runs: N, applied with `rflow project apply`).

@@ -23,13 +23,13 @@ runs it on demand.
 
 import argparse
 import contextlib
+import itertools
 import json
 import os
 import re
 import signal
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _project, local
@@ -47,8 +47,9 @@ _USAGE = """usage:
   rflow deploy submit --flow NAME --run-id RUN [--param KEY=VALUE]...
                      [--schedule S --tick INSTANT] [partition options]
                      (--backend NAME | --profile FILE | --target T)
-  rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
-  rflow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
+  rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE | --target T)
+  rflow deploy cancel --run-id RUN [--task TASK]
+                     (--backend NAME | --profile FILE | --target T)
   rflow worker (--backend NAME | --profile FILE | --target T) [--slots N] [--queue Q]...
               [--logical-id ID] [--lease-ms MS] [--idle-exit SECONDS]
               [--replace INCARNATION] [--pool P]... [--capability FACT]...
@@ -382,10 +383,24 @@ to do, it writes nothing. Schedule it as one job, for example:
 Its output is JSON lines on stdout: with FLOW, first the new run's report (its
 "run" is the run id; --run-id RUN names it in advance), then the worker's
 "registered" and "exited" events; with nothing to do, one "exited" event.
-What --apply created and applied, warnings and refusals go to stderr. The exit status is
-0 when the worker exited normally, whatever the state of the run: read it
-with `rflow deploy inspect --run-id RUN --target T` ("state"). To keep it
-waiting for the next due tick, pass --idle-exit SECONDS.
+What --apply created and applied, warnings and refusals go to stderr. The
+"exited" event's "runs" counts the runs the worker worked on (and the run
+the command started) by their state when it exited, and names the first
+unsuccessful ones. The exit status says how they ended, so a scheduler sees
+a failure:
+  0  each of them succeeded or is still active (waiting for a retry, a
+     deferral, the run limit or another worker), or there was nothing to do
+  1  RUN_FAILED: one of them failed
+  2  a usage error or a refusal, such as PROJECT_NOT_APPLIED or a partition
+     key outside its domain (PARTITION_KEY_INVALID); nothing was started
+  3  RUN_LIMIT_REACHED (nothing was started), or the worker was stopped by
+     a second signal
+  4  RUN_BLOCKED: none failed and one is blocked: held work (or an input
+     whose bytes are gone) waits for an operator (`rflow recovery list`)
+  5  RUN_CANCELLED: none failed or is blocked and one was cancelled
+Each run of exit 1, 4 or 5 is named on stderr with its code; read it with
+`rflow deploy inspect --run-id RUN --target T`. To keep it waiting for the
+next due tick, pass --idle-exit SECONDS.
 
 A flow may limit its active runs in the project file
 (flows.settings.FLOW.max-active-runs: N, applied with `rflow project apply`).
@@ -580,13 +595,17 @@ def _submit_to(options, args):
         return 2
 
 
-def _worker(argv):
+def _worker(argv, exited=None):
+    """Run the native worker under this supervisor. With ``exited`` (a
+    list), its stdout is passed through line by line and its ``exited``
+    event is appended to the list."""
     args = [str(local._NATIVE), "worker", *_profile_args(argv), "--python", sys.executable,
             "--control-stdin"]
     try:
         # Its own session: a terminal's SIGINT reaches only this supervisor,
         # which turns it into a drain.
-        child = subprocess.Popen(args, stdin=subprocess.PIPE, start_new_session=True)
+        child = subprocess.Popen(args, stdin=subprocess.PIPE, start_new_session=True,
+                                 stdout=None if exited is None else subprocess.PIPE)
     except OSError:
         print("flow: cannot launch the bundled local engine", file=sys.stderr)
         return 2
@@ -604,6 +623,18 @@ def _worker(argv):
         sig: signal.signal(sig, forward) for sig in (signal.SIGTERM, signal.SIGINT)
     }
     try:
+        if exited is not None:
+            out = sys.stdout.buffer
+            for line in child.stdout:
+                out.write(line)
+                out.flush()
+                try:
+                    reply = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(reply, dict) and reply.get("event") == "exited":
+                    exited.append(reply)
+            child.stdout.close()
         while True:
             try:
                 code = child.wait()
@@ -642,7 +673,7 @@ def _worker_command(argv):
         return 2
     _target_warnings(document, target_name)
     target = document["settings"]["targets"][target_name]
-    with tempfile.TemporaryDirectory(prefix="rflow-worker-") as temp:
+    with _project.scratch("worker") as temp:
         try:
             backend, _fresh = _target_profile(target, root, temp)
         except (OSError, ValueError) as exc:
@@ -719,7 +750,7 @@ def target_deployment(name, project=None):
     document = _project.load(root, target=name)
     _target_warnings(document, name)
     target = document["settings"]["targets"][name]
-    with tempfile.TemporaryDirectory(prefix="rflow-target-") as temp:
+    with _project.scratch("target") as temp:
         try:
             backend, _fresh = _target_profile(target, root, temp)
         except (OSError, ValueError) as exc:
@@ -772,7 +803,7 @@ def _on_target(argv, target_name, project):
         return 2
     _target_warnings(document, target_name)
     target = document["settings"]["targets"][target_name]
-    with tempfile.TemporaryDirectory(prefix="rflow-target-") as temp:
+    with _project.scratch("target") as temp:
         try:
             backend, _fresh = _target_profile(target, root, temp)
         except (OSError, ValueError) as exc:
@@ -910,7 +941,7 @@ def _run_target(argv):
     if options.flow is not None:
         plan = next(f["sdk"] for f in desired["flows"] if f["name"] == options.flow).encode()
     run_args = f" {options.flow}" if options.flow is not None else ""
-    with tempfile.TemporaryDirectory(prefix="rflow-run-") as temp:
+    with _project.scratch("run") as temp:
         try:
             backend, fresh = _target_profile(target, root, temp)
         except (OSError, ValueError) as exc:
@@ -935,24 +966,77 @@ def _run_target(argv):
                 print(f"flow: created the deployment of target {options.target}",
                       file=sys.stderr)
             _check_applied(options.target, frame, backend, options.apply, run_args)
+            started = None
             if plan is not None:
                 args = ["deploy", "submit", *backend, "--as-flow", options.flow, *params,
                         *_tick_args(options.schedule, options.tick), *_partition_args(options)]
                 if options.run_id is not None:
                     args += ["--run", options.run_id]
-                code = _status(local._native((args, plan), capture=False).returncode)
+                submitted = local._native((args, plan), capture=True, diagnostic=True)
+                sys.stdout.buffer.write(submitted.stdout)
+                sys.stdout.flush()
+                sys.stderr.write(submitted.stderr.decode(errors="replace"))
+                code = _status(submitted.returncode)
                 # Exit 3 (RUN_LIMIT_REACHED): the flow is at its limit with
                 # on-limit skip; nothing was started, and no worker runs.
                 # A dry run wrote nothing and runs nothing.
                 if code != 0 or options.dry_run:
                     return code
+                started = _submitted_run(submitted.stdout)
         except _NotApplied as exc:
             print(f"flow: PROJECT_NOT_APPLIED: {exc}", file=sys.stderr)
             return 2
         except (_project.ProjectError, local.LocalCommandError) as exc:
             print(f"flow: {exc}", file=sys.stderr)
             return 2
-        return _worker([*backend, "--once", *worker])
+        exited = []
+        report = [] if started is None else ["--report-run", started]
+        code = _worker([*backend, "--once", *report, *worker], exited)
+        if code != 0 or not exited:
+            return code
+        return _runs_status(exited[-1].get("runs"), options.target)
+
+
+# `rflow run --target` exit statuses for the runs it started or worked on,
+# in precedence order: the first state any of them is in decides.
+_RUN_EXITS = (("failed", 1, "RUN_FAILED"), ("blocked", 4, "RUN_BLOCKED"),
+              ("cancelled", 5, "RUN_CANCELLED"))
+
+
+def _submitted_run(stdout):
+    """The run id of a ``deploy submit`` reply, or None."""
+    try:
+        reply = json.loads(stdout)
+    except ValueError:
+        return None
+    run = reply.get("run") if isinstance(reply, dict) else None
+    return run if isinstance(run, str) else None
+
+
+def _runs_status(runs, target):
+    """The exit status of ``rflow run --target`` from the worker's
+    ``exited`` event ``runs``: 0 unless a run it started or worked on is
+    failed (1), blocked (4) or cancelled (5); each such run is named on
+    stderr."""
+    if not isinstance(runs, dict):
+        return 0
+    named = [entry for entry in runs.get("unsuccessful", []) if isinstance(entry, dict)]
+    for state, code, name in _RUN_EXITS:
+        count = runs.get(state, 0)
+        if not count:
+            continue
+        for entry in named:
+            state = entry["state"]
+            print(f"flow: {_RUN_CODES[state]}: run {entry['run']} {_RUN_WORDS[state]}; see "
+                  f"`rflow deploy inspect --run-id {entry['run']} --target {target}`",
+                  file=sys.stderr)
+        return code
+    return 0
+
+
+_RUN_CODES = {state: name for state, _code, name in _RUN_EXITS}
+_RUN_WORDS = {"failed": "failed", "cancelled": "was cancelled",
+              "blocked": "is blocked until an operator resolves its held work"}
 
 
 def _maintenance_run(argv):
@@ -988,7 +1072,7 @@ def _maintenance_run(argv):
             and "--artifact-root" not in argv and "--object-store" not in argv):
         local_root = Path(artifacts["local"])
         args += ["--artifact-root", str(local_root if local_root.is_absolute() else root / local_root)]
-    with tempfile.TemporaryDirectory(prefix="rflow-target-") as temp:
+    with _project.scratch("target") as temp:
         try:
             backend, _fresh = _target_profile(target, root, temp)
         except (OSError, ValueError) as exc:
@@ -1053,7 +1137,7 @@ def _sensor_dry_run(argv):
             return 2
     elif options.target is not None:
         target = document["settings"]["targets"][options.target]
-        with tempfile.TemporaryDirectory(prefix="rflow-target-") as temp:
+        with _project.scratch("target") as temp:
             try:
                 backend, _fresh = _target_profile(target, root, temp)
                 shown = local._native((["sensors", "show", options.name, *backend], None),
@@ -1151,7 +1235,7 @@ def _recovery_dry_run(argv):
             return 2
     else:
         target = document["settings"]["targets"][options.target]
-        with tempfile.TemporaryDirectory(prefix="rflow-target-") as temp:
+        with _project.scratch("target") as temp:
             try:
                 backend, _fresh = _target_profile(target, root, temp)
                 shown = local._native(
@@ -1228,12 +1312,46 @@ def owns(argv):
     )
 
 
+def _command_help(noun, verb):
+    """The usage lines and the description of ``rflow NOUN VERB`` in the
+    usage text, or None when it has none."""
+    lines = _USAGE.splitlines()
+    usage, described = [], []
+    taking = False
+    for line in lines[1:lines.index("commands:")]:
+        words = line.split()
+        if line.startswith("  rflow "):
+            taking = len(words) > 2 and words[1] == noun and verb in words[2].split("|")
+        if taking:
+            usage.append(line)
+    taking = False
+    for line in lines[lines.index("commands:") + 1:]:
+        if not line.strip():
+            break
+        if not line.startswith(" " * 3):
+            words = line.split()
+            taking = (len(words) > 1 and words[0] == noun
+                      and verb in words[1].split("|"))
+        if taking:
+            described.append(line)
+    if not usage:
+        return None
+    return "\n".join(["usage:", *usage, "", *described, ""]) + "\n"
+
+
 def main(argv):
     if argv[:1] == ["run"] and "--help" not in argv and "-h" not in argv:
         return _run_target(argv[1:])
-    if len(argv) < 2 and argv[:1] != ["worker"] or "--help" in argv or "-h" in argv:
+    if "--help" in argv or "-h" in argv:
+        # `rflow NOUN VERB --help`: that command's usage and description;
+        # `rflow NOUN --help`: the whole text.
+        words = list(itertools.takewhile(lambda word: not word.startswith("-"), argv))
+        text = _command_help(*words[:2]) if len(words) >= 2 else None
+        print(_USAGE if text is None else text, end="")
+        return 0
+    if len(argv) < 2 and argv[:1] != ["worker"]:
         print(_USAGE, end="")
-        return 0 if ("--help" in argv or "-h" in argv) else 2
+        return 2
     if argv[0] == "worker":
         return _worker_command(argv[1:])
     if argv[:2] == ["deploy", "submit"]:

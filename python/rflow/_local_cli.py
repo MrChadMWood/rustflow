@@ -78,6 +78,23 @@ def _delegated_owner(argv):
     return None
 
 
+def _recovery_help(verb):
+    """`rflow recovery VERB --help`: the native engine's usage lines of VERB
+    (all of them for a verb it does not list)."""
+    try:
+        result = local._native((["recovery", "--help"], None), capture=True)
+    except local.LocalCommandError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    text = result.stdout.decode("utf-8", errors="replace")
+    lines = [
+        line for line in text.splitlines()
+        if len(line.split()) > 2 and verb in line.split()[2].split("|")
+    ]
+    print("\n".join(lines) + "\n" if lines else text, end="")
+    return 0 if result.returncode == 0 else 2
+
+
 def _subparser(parser, *path):
     """The nested command parser at `path` of the argparse tree."""
     for name in path:
@@ -936,7 +953,9 @@ def build_parser():
                 "then work on every unfinished run, evaluate the target's due schedules and run "
                 "the ticks they request (the automation role; without FLOW it starts no run of its "
                 "own), and do due maintenance within the worker "
-                "options --role, --max-wall and --max-items, and exit; maintenance that deletes "
+                "options --role, --max-wall and --max-items, and exit (1 when a run it "
+                "started or worked on failed, 4 when one is blocked, 5 when one was "
+                "cancelled); maintenance that deletes "
                 "runs only where the target's auto-maintenance is on (off for SQLite; see "
                 "`rflow deploy --help` and `rflow maintenance run`)",
             )
@@ -1575,6 +1594,10 @@ def _main(argv, deployments):
         os.environ.pop(_ui.ENVIRONMENT, None)
         ui = False
     if owner == "native":
+        if argv[:1] == ["recovery"] and argv[1:2] and not argv[1].startswith("-") and (
+            "--help" in argv or "-h" in argv
+        ):
+            return _recovery_help(argv[1])
         if argv[:1] == ["recovery"] and any(
             arg == "--target" or arg.startswith("--target=") for arg in argv
         ):

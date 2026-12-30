@@ -51,9 +51,11 @@ options:
                         ticks they request (the automation role; without FLOW
                         it starts no run of its own), and do due maintenance
                         within the worker options --role, --max-wall and
-                        --max-items, and exit; maintenance that deletes runs
-                        only where the target's auto-maintenance is on (off
-                        for SQLite; see `rflow deploy --help` and `rflow
+                        --max-items, and exit (1 when a run it started or
+                        worked on failed, 4 when one is blocked, 5 when one
+                        was cancelled); maintenance that deletes runs only
+                        where the target's auto-maintenance is on (off for
+                        SQLite; see `rflow deploy --help` and `rflow
                         maintenance run`)
   --new-run             start a new run even when an unfinished run of this
                         plan exists (without it, run continues that run and

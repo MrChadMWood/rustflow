@@ -1494,10 +1494,12 @@ impl<S: Store> Worker<'_, S> {
             }
             match busy(self.engine.recover_expired(&id)) {
                 Ok(Some(Recovery::Ready)) => {
+                    self.report.worked_on(&id.run);
                     self.report.recovered_ready += 1;
                     changed = true;
                 }
                 Ok(Some(Recovery::Held)) => {
+                    self.report.worked_on(&id.run);
                     self.report.recovered_held += 1;
                     changed = true;
                 }
@@ -1592,6 +1594,7 @@ impl<S: Store> Worker<'_, S> {
             Err(error) => return Err(error.into()),
         };
         self.report.claimed += 1;
+        self.report.worked_on(&admission.fence.invocation.run);
         let stop = self.stop_for(&admission, lease_before)?;
         let (deadline_at_ms, capped) = (
             admission.deadline_at_ms,

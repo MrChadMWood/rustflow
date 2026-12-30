@@ -25,7 +25,9 @@ the evaluator and the worker through the installed ``rflow``:
    process that accepted the evaluation dispatches nothing; it is SIGKILLed
    after acceptance. Two automation-role processes dispatch at once: each
    file is one run, ``inbox.watch:FILE``, with the file in its parameters,
-   and each runs once.
+   and each runs once; once both runs succeeded, ``sensors show`` gives
+   each request's ``outcome`` ``succeeded`` and ``open_requests`` 0 before
+   the next evaluation records the outcomes.
 4. (AU05-4) ``rflow sensors reset --clear`` and a new file: the next
    evaluation returns all three files; the two already requested replay and
    only the new one runs. ``sensors show --evaluation N`` prints the
@@ -324,6 +326,12 @@ def before_dispatch(case):
     require(inspected["context"]["params"] == {"file": "a1"}, f"context: {inspected}")
     case.run("load runs", "--role", "tasks")
     require(sorted(case.lines(case.loads)) == ["a1", "a2"], "a file ran other than once")
+    # Before the next evaluation records it, show reads each run's outcome:
+    # no request of a finished run is open.
+    shown = case.show()
+    done = {r["key"]: r["outcome"] for r in shown["requests"] if not r["key"].startswith("eval-")}
+    require(done == {"a1": "succeeded", "a2": "succeeded"} and shown["open_requests"] == 0,
+            f"finished requests shown open: {shown['open_requests']} {shown['requests']}")
 
 
 def reset_and_replay(case):

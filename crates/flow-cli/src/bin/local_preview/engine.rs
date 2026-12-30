@@ -2494,6 +2494,38 @@ fn unavailable_inputs<S: Store>(
     }
 }
 
+/// A run's state now, as `inspect` names it, from its summary (and, while
+/// it has ready tasks, its open `input_unavailable` records); a removed
+/// run's tombstone outcome. `None`: no such run.
+pub(super) fn current_run_state<S: Store>(
+    engine: &mut Engine<S>,
+    run: &str,
+) -> Result<Option<&'static str>> {
+    let Some(summary) = engine.run_summary(run).map_err(engine_error)? else {
+        return Ok(engine
+            .tombstone(run)
+            .map_err(engine_error)?
+            .map(|tombstone| tombstone.outcome.as_str()));
+    };
+    if !summary.run.sealed {
+        return Ok(Some(RunState::Active.as_str()));
+    }
+    let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
+    for (state, count) in &summary.states {
+        *counts.entry(state.as_str()).or_default() += u64::try_from(*count).unwrap_or(0);
+    }
+    let ready_blocked = if counts.contains_key(InvocationState::Ready.as_str()) {
+        u64::try_from(unavailable_inputs(engine, run)?.len()).unwrap_or(u64::MAX)
+    } else {
+        0
+    };
+    Ok(Some(run_state(
+        &counts,
+        ready_blocked,
+        summary.run.cancel_requested_at_ms.is_some(),
+    )))
+}
+
 /// [`RunState::of`] over a run's invocation counts by state, where
 /// `ready_blocked` ready tasks wait for an input's bytes.
 fn run_state(

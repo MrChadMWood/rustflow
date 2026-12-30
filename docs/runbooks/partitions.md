@@ -112,7 +112,9 @@ rflow deploy submit --flow orders --run-id march-1 --partition 2024-03-01 --targ
 
 The selection is part of the run: running the same partitions again
 continues their unfinished run, and other partitions start a run of their
-own. A key outside the domain is refused with `PARTITION_KEY_INVALID`, and a
+own. A key outside the domain is refused with `PARTITION_KEY_INVALID`; for
+a dynamic domain that is a key that is not a member when the run starts
+(never added, or retired; the message says which), and a
 task output that no selected domain reaches with
 `PARTITION_SELECTION_REQUIRED` (a task `--asset` skips needs none).
 

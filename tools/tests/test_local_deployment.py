@@ -110,6 +110,80 @@ class Arguments(unittest.TestCase):
             self.assertIn(command, out.getvalue())
 
 
+    def test_two_word_help_prints_that_command_and_exits_0(self):
+        for words, shown, hidden in (
+                (["sensors", "evaluate"], "rflow sensors evaluate NAME", "rflow deploy init"),
+                (["deploy", "inspect"], "(--backend NAME | --profile FILE | --target T)",
+                 "rflow deploy submit"),
+                (["backfills", "create"], "rflow backfills create", "rflow sensors")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(_local_deployment.main([*words, "--help"]), 0)
+            self.assertIn(shown, out.getvalue())
+            self.assertNotIn(hidden, out.getvalue())
+            self.assertNotIn("usage: rflow deploy init", out.getvalue())
+        # An unknown verb prints every command.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(_local_deployment.main(["sensors", "nosuch", "--help"]), 0)
+        self.assertIn("rflow deploy init", out.getvalue())
+
+    def test_run_states_give_the_exit_status_and_name_the_runs(self):
+        def status(**counts):
+            unsuccessful = [{"run": f"r-{state}", "state": state}
+                            for state in ("failed", "blocked", "cancelled") if counts.get(state)]
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = _local_deployment._runs_status({**counts, "unsuccessful": unsuccessful},
+                                                      "lite")
+            return code, err.getvalue()
+
+        self.assertEqual(status(succeeded=2, active=1), (0, ""))
+        self.assertEqual(status(), (0, ""))
+        self.assertEqual(_local_deployment._runs_status(None, "lite"), 0)
+        code, err = status(failed=1, blocked=1, cancelled=1)
+        self.assertEqual(code, 1)
+        for text in ("RUN_FAILED: run r-failed failed", "RUN_BLOCKED: run r-blocked",
+                     "RUN_CANCELLED: run r-cancelled was cancelled",
+                     "rflow deploy inspect --run-id r-failed --target lite"):
+            self.assertIn(text, err)
+        self.assertEqual(status(blocked=1, cancelled=1)[0], 4)
+        self.assertEqual(status(cancelled=1, succeeded=1)[0], 5)
+
+
+class Scratch(unittest.TestCase):
+    def test_a_stale_directory_of_a_gone_process_is_removed_and_no_other(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        gone = root / "rflow-run-999999999-abc"
+        gone.mkdir()
+        (gone / _project._SCRATCH_LOCK).touch()
+        (gone / "profile.json").write_text("{}")
+        locked = root / f"rflow-target-{os.getppid()}-abc"
+        locked.mkdir()
+        (locked / _project._SCRATCH_LOCK).touch()
+        unlocked = root / "rflow-worker-999999998-abc"
+        unlocked.mkdir()
+        other = root / "rflow-run-abc"
+        other.mkdir()
+        named = root / "rflow-run-999999997-file"
+        named.write_text("")
+        with patch.object(_project, "_scratch_alive", lambda pid: pid == os.getppid()):
+            removed = _project.sweep_scratch(root)
+        self.assertEqual(removed, [gone.name])
+        for kept in (locked, unlocked, other, named):
+            self.assertTrue(kept.exists(), kept)
+
+    def test_a_held_lock_keeps_its_directory_and_scratch_removes_its_own(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with patch("tempfile.tempdir", str(root)):
+            with _project.scratch("run") as path:
+                self.assertTrue(Path(path).name.startswith(f"rflow-run-{os.getpid()}-"))
+                self.assertEqual(Path(path).stat().st_mode & 0o777, 0o700)
+                # Another process's sweep sees the lock held.
+                self.assertTrue(_project._scratch_held(Path(path)))
+            self.assertFalse(Path(path).exists())
+
+
 class SqliteProfile(unittest.TestCase):
     def setUp(self):
         use_engine(self)
@@ -317,6 +391,50 @@ class SqliteProfile(unittest.TestCase):
         code, lines, err = self.run_target(project, "other", "--apply")
         self.assertEqual((code, lines), (2, []))
         self.assertIn("the plan retires flow daily", err)
+
+    def test_run_target_exits_nonzero_for_a_failed_run_and_an_unknown_key(self):
+        project = self.directory / "exits"
+        (project / "flows").mkdir(parents=True)
+        (project / "rflow_project.yml").write_text(
+            "version: 1\nname: team\ntargets:\n  lite:\n    backend: {sqlite: lite.db}\n")
+        (project / "flows" / "good.py").write_text(_DAG, encoding="utf-8")
+        (project / "flows" / "bad.py").write_text(
+            "from rflow.local import task\n@task\ndef load(): raise ValueError('no')\n",
+            encoding="utf-8")
+        (project / "flows" / "parts.py").write_text("""\
+from rflow.local import asset, dynamic, partition_keys, task
+sources = asset("arch:sources", partitions=dynamic("sources"))
+@task(assets=["arch:sources"], record_assets=True)
+def fetch(): return {key: 1 for key in partition_keys(sources)}
+""", encoding="utf-8")
+        code, lines, err = self.run_target(project, "good", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(lines[-1]["runs"]["succeeded"], 1, lines[-1])
+        code, lines, err = self.run_target(project, "bad", "--run-id", "broken")
+        self.assertEqual(code, 1, err)
+        self.assertIn("RUN_FAILED: run broken failed", err)
+        self.assertIn("rflow deploy inspect --run-id broken --target lite", err)
+        runs = lines[-1]["runs"]
+        self.assertEqual((runs["started"], runs["failed"], runs["unsuccessful"]),
+                         ("broken", 1, [{"run": "broken", "state": "failed"}]), runs)
+        # The next job sees no run of its own fail.
+        code, lines, err = self.run_target(project)
+        self.assertEqual((code, lines[-1]["exit"]), (0, "no_work"), err)
+        # A key a dynamic domain does not hold is refused before a run starts.
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(_local_cli.main(["partitions", "add", "sources", "alpha", "beta",
+                                              "--target", "lite", "--project",
+                                              str(project)]), 0)
+            self.assertEqual(_local_cli.main(["partitions", "retire", "sources", "beta",
+                                              "--reason", "gone", "--target", "lite",
+                                              "--project", str(project)]), 0)
+        for key, why in (("nosuch", "it was never added"), ("beta", "it is retired")):
+            code, lines, err = self.run_target(project, "parts", "--partition", key)
+            self.assertEqual((code, lines), (2, []), err)
+            self.assertIn("PARTITION_KEY_INVALID", err)
+            self.assertIn(why, err)
+        code, lines, err = self.run_target(project, "parts", "--partition", "alpha")
+        self.assertEqual(code, 0, err)
 
     def test_a_fresh_target_runs_values_assets_and_retry_safe_tasks(self):
         project = self.directory / "fresh"
