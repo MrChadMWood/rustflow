@@ -203,6 +203,13 @@ run's `context.partitions`, pinned when the run is submitted, as
 `--partition` pins it for `rflow run`. `rflow schedules show NAME` lists
 each pending request's selection in the evaluation's `partitions`.
 
+A flow whose asset uses a multi domain names a rule for each of its
+dimension domains, and the tick's run selects every combination of them:
+for `multi(hour=hourly(), region=static(["us", "eu"]))`, `partitions:
+{hourly: previous, region: all}` selects the previous hour of each region.
+The bare form, or a rule that leaves a dimension out, is refused with
+`SCHEDULE_PARTITION_INVALID` naming the missing dimension.
+
 The plan checks the rule against the flow's domains: a partitioned flow's
 schedule without `partitions` is refused with
 `SCHEDULE_PARTITION_REQUIRED`, and a rule of the wrong kind (`all` for a

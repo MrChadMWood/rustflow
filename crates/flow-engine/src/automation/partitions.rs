@@ -16,6 +16,13 @@
 //! domain, for a flow with several. Time rules need a time domain; `all`
 //! needs a static or dynamic one.
 //!
+//! A multi domain is selected through its dimensions: the rules of every
+//! dimension domain together select their product
+//! (`{months: previous, sources: all}`), which the run enumerates as keys.
+//! The bare form, or a rule naming only some of a needed multi domain's
+//! dimensions, is refused at plan with [`SCHEDULE_PARTITION_INVALID`],
+//! naming the dimensions missing.
+//!
 //! The rule is read against the flow's current plan and each domain's
 //! current revision when the schedule is evaluated (the run itself pins
 //! the revision it is submitted at). A flow whose plan needs a selection
@@ -149,6 +156,20 @@ pub(crate) fn selecting_assets(plan: &PlanSpec) -> BTreeMap<String, BTreeSet<Str
     out
 }
 
+/// The dimension domains of `domain` when it is a multi domain binding an
+/// output a run must select, which a run selects through them
+/// ([`crate::partition::compose`]).
+fn composed_dimensions(plan: &PlanSpec, domain: &str) -> Option<Vec<String>> {
+    match plan.partitions.domains.get(domain) {
+        Some(DomainSpec::Multi { dimensions })
+            if !super::slices::outputs(plan, domain).is_empty() =>
+        {
+            Some(dimensions.iter().map(|d| d.domain.clone()).collect())
+        }
+        _ => None,
+    }
+}
+
 fn kind_fits(rule: Rule, spec: &DomainSpec) -> bool {
     match spec {
         DomainSpec::Time(_) => rule.timed(),
@@ -180,7 +201,23 @@ pub fn resolve(
             ));
         }
         Some(Spec::Bare(rule)) => match needed.as_slice() {
-            [domain] => BTreeMap::from([(domain.clone(), *rule)]),
+            [domain] => match composed_dimensions(plan, domain) {
+                Some(dimensions) => {
+                    return Err((
+                        SCHEDULE_PARTITION_INVALID,
+                        format!(
+                            "the flow's assets use multi domain {domain}; name a rule for each \
+                             of its dimension domains, as partitions: {{{}}}",
+                            dimensions
+                                .iter()
+                                .map(|d| format!("{d}: RULE"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    ));
+                }
+                None => BTreeMap::from([(domain.clone(), *rule)]),
+            },
             [] => {
                 return Err((
                     SCHEDULE_PARTITION_INVALID,
@@ -200,6 +237,33 @@ pub fn resolve(
         },
         Some(Spec::ByDomain(rules)) => rules.clone(),
     };
+    // A multi output is selected through a rule for each of its dimension
+    // domains (the run composes their product); naming only some of them
+    // would leave every tick's run without a selection of it.
+    for domain in &needed {
+        let Some(dimensions) = composed_dimensions(plan, domain) else {
+            continue;
+        };
+        if resolved.contains_key(domain) {
+            continue;
+        }
+        let missing: Vec<&str> = dimensions
+            .iter()
+            .map(String::as_str)
+            .filter(|d| !resolved.contains_key(*d))
+            .collect();
+        if !missing.is_empty() {
+            return Err((
+                SCHEDULE_PARTITION_INVALID,
+                format!(
+                    "partitions selects multi domain {domain} through its dimension domains \
+                     {}; name a rule for {} too",
+                    dimensions.join(", "),
+                    missing.join(", ")
+                ),
+            ));
+        }
+    }
     for (domain, rule) in &resolved {
         let Some(spec) = domains.get(domain) else {
             return Err((
@@ -221,9 +285,14 @@ pub fn resolve(
         // `current` selects the window still open at the tick: a member
         // only of an asset that includes open windows.
         if *rule == Rule::Offset(0) {
+            // A dimension's rule selects for the multi domains it composes.
+            let composing = selecting.iter().filter(|(multi, _)| {
+                composed_dimensions(plan, multi).is_some_and(|dims| dims.contains(domain))
+            });
             let closed: Vec<&str> = selecting
                 .get(domain)
                 .into_iter()
+                .chain(composing.map(|(_, assets)| assets))
                 .flatten()
                 .filter(|asset| {
                     plan.partitions

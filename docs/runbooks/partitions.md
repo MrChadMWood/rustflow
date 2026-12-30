@@ -110,6 +110,19 @@ rflow run --target dev orders --partitions 2024-03-01..2024-03-07
 rflow deploy submit --flow orders --run-id march-1 --partition 2024-03-01 --target dev
 ```
 
+A multi domain's partitions are selected by their multi keys
+(`--partition 'date.region=2024-03-01|us'`), or by a selection of each of
+its dimension domains, which together select every combination of them:
+
+```sh
+rflow run --target dev regional --partitions daily=2024-03-01..2024-03-02 \
+  --partitions region=all
+```
+
+A selection of only some of the dimensions is refused with
+`PARTITION_SELECTION_REQUIRED`, and one of more than 4096 combinations with
+`PARTITION_SELECTION_TOO_LARGE`; split the work with `rflow backfills`.
+
 The selection is part of the run: running the same partitions again
 continues their unfinished run, and other partitions start a run of their
 own. A key outside the domain is refused with `PARTITION_KEY_INVALID`, and a
@@ -431,7 +444,12 @@ backfill](../formats/project-file.md#automatic-backfill)): each evaluation
 examines the partitions after those it already considered, up to
 `max-members`, from `lookback` to the last closed window (for a static or
 dynamic domain, in member order). A partition that is `missing` is filled
-by one partition campaign with `reprocess: missing`. A partition a
+by one partition campaign with `reprocess: missing`.
+For a multi domain the partitions are the combinations of its dimensions'
+partitions (time windows in the same range, static keys, the dynamic
+domain's current members), examined first dimension, then the next: a new
+dynamic member is caught up along time at the policy's next evaluation,
+and a newly closed window is filled for every member. A partition a
 scheduled run failed to write is never filled automatically; a partition
 in progress, or one a scheduled run is about to write, stops the scan
 until it ends. `stale` partitions are not filled automatically; run them

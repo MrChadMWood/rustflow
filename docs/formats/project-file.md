@@ -416,7 +416,10 @@ Rules:
   (the N windows before the tick, 1 to 1000) or `{offset: -K}` (the window
   K before the tick's, 0 to -1000); a static or dynamic domain takes `all`
   (its members when the run is submitted). A flow over several domains
-  names each: `{hourly: previous, regions: all}`. The rule is checked
+  names each: `{hourly: previous, regions: all}`. A multi domain is
+  selected by a rule for each of its dimension domains, which together
+  select every combination; leaving a dimension out is refused with
+  `SCHEDULE_PARTITION_INVALID`. The rule is checked
   against the flow's domains at plan: a partitioned flow's schedule
   without one is refused with `SCHEDULE_PARTITION_REQUIRED`, a rule of the
   wrong kind, for a domain the flow does not use, or on an unpartitioned
@@ -663,6 +666,10 @@ flows:
   of ticks: a gap is a partition, from `lookback` to the last closed
   window, that is `missing` and that no scheduled run failed to write; the
   gaps start one partition campaign (`max-members` partitions at most).
+  For a multi domain a gap is a combination of its dimensions' partitions,
+  examined first dimension, then the next, so a new dynamic member is
+  caught up along time; its schedule selects it through a rule for each
+  dimension domain.
   `stale` partitions are never filled automatically. See [backfill
   partitions](../runbooks/partitions.md#automatic-backfill-of-partitions).
 - `tasks.TASK.backfill: false` excludes a task, and every task that depends

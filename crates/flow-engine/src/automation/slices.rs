@@ -1070,6 +1070,44 @@ pub(crate) fn member_keys(domains: &Domains, domain: &str, selection: &Selection
             }
             out
         }
+        // A multi range varies one time dimension (the first, when its
+        // ends are equal); the other coordinates stay.
+        (Selection::Range { first, last }, Ok(Domain::Multi(multi))) => {
+            let (a, b) = (slices::key::split(first), slices::key::split(last));
+            if a.len() != multi.dimensions.len() || b.len() != a.len() {
+                return Vec::new();
+            }
+            let differing: Vec<usize> = (0..a.len()).filter(|at| a[*at] != b[*at]).collect();
+            let index = match differing[..] {
+                [] => multi
+                    .dimensions
+                    .iter()
+                    .position(|(_, target)| matches!(domains.get(target), Ok(Domain::Time(_)))),
+                [index] => Some(index),
+                _ => None,
+            };
+            let Some(index) = index else {
+                return Vec::new();
+            };
+            let Ok(Domain::Time(time)) = domains.get(&multi.dimensions[index].1) else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            let mut current = a[index].to_owned();
+            loop {
+                let mut parts = a.clone();
+                parts[index] = current.as_str();
+                out.push(slices::key::join(&parts));
+                if current == b[index] || out.len() >= MAX_CHUNK as usize {
+                    break;
+                }
+                match time.next(&current) {
+                    Ok((next, _)) => current = next,
+                    Err(_) => break,
+                }
+            }
+            out
+        }
         _ => Vec::new(),
     }
 }
