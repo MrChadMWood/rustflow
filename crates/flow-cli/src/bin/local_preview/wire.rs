@@ -3,7 +3,7 @@ use flow_model::check::Verdict;
 use flow_model::{
     identity::{blob_digest, hex},
     native_task::{MAX_PREDECESSORS, valid_digest},
-    ordinary_retry::RetryPolicy,
+    ordinary_retry::{RetryBackoff, RetryPolicy},
     partition::window::WeekStart,
     preview_submission::PreviewBudgets,
     release::decode_hex,
@@ -141,7 +141,7 @@ pub struct Task {
         deserialize_with = "present_retry",
         skip_serializing_if = "Option::is_none"
     )]
-    pub retry: Option<RetryPolicy>,
+    pub retry: Option<TaskRetry>,
     #[serde(
         default,
         deserialize_with = "present_loss_policy",
@@ -417,8 +417,94 @@ fn unique_after<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Stri
 
 fn present_retry<'de, D: Deserializer<'de>>(
     d: D,
-) -> std::result::Result<Option<RetryPolicy>, D::Error> {
-    Object::<RetryPolicy>::deserialize(d).map(|Object(retry)| Some(retry))
+) -> std::result::Result<Option<TaskRetry>, D::Error> {
+    Object::<TaskRetry>::deserialize(d).map(|Object(retry)| Some(retry))
+}
+
+fn one_retry() -> u64 {
+    1
+}
+
+fn is_one_retry(value: &u64) -> bool {
+    *value == 1
+}
+
+fn is_fixed(value: &RetryBackoff) -> bool {
+    *value == RetryBackoff::Fixed
+}
+
+fn is_no_jitter(value: &f64) -> bool {
+    *value == 0.0
+}
+
+/// An authored retry policy: the execution engine's `RetryPolicy` range.
+/// The SDK writes it canonically, omitting each default; every value is
+/// decoded wide so the admission table can name the key that is out of
+/// range. A plan an old route takes is held to that route's bounds
+/// ([`TaskRetry::legacy`], `RETRY_ROUTE_RANGE`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskRetry {
+    pub delay_ms: u64,
+    #[serde(default = "one_retry", skip_serializing_if = "is_one_retry")]
+    pub max_retries: u64,
+    #[serde(default, skip_serializing_if = "is_fixed")]
+    pub backoff: RetryBackoff,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_delay_ms: Option<u64>,
+    /// Up to this fraction of each delay is subtracted, in steps of 0.001.
+    #[serde(default, skip_serializing_if = "is_no_jitter")]
+    pub jitter: f64,
+}
+
+impl TaskRetry {
+    pub const MAX_RETRIES: u64 = flow_engine::retry::MAX_RETRIES as u64;
+    pub const MAX_DELAY_MS: u64 = flow_engine::retry::MAX_DELAY_MS;
+
+    pub fn max_retries_valid(&self) -> bool {
+        (1..=Self::MAX_RETRIES).contains(&self.max_retries)
+    }
+
+    pub fn delay_valid(&self) -> bool {
+        (1..=Self::MAX_DELAY_MS).contains(&self.delay_ms)
+    }
+
+    pub fn max_delay_valid(&self) -> bool {
+        self.max_delay_ms
+            .is_none_or(|cap| (1..=Self::MAX_DELAY_MS).contains(&cap))
+    }
+
+    /// The jitter in thousandths, when it is a fraction from 0 to 1 in
+    /// steps of 0.001 (the SDK's check is the same arithmetic).
+    pub fn jitter_permille(&self) -> Option<u16> {
+        let scaled = self.jitter * 1000.0;
+        let permille = scaled.round();
+        ((0.0..=1000.0).contains(&permille) && (scaled - permille).abs() <= 1e-9)
+            .then_some(permille as u16)
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.max_retries_valid()
+            && self.delay_valid()
+            && self.max_delay_valid()
+            && self.jitter_permille().is_some()
+    }
+
+    /// The same policy on an old route, which takes one to three retries
+    /// of at most 60 s each, without a cap or jitter.
+    pub fn legacy(self) -> Option<RetryPolicy> {
+        let policy = RetryPolicy {
+            delay_ms: u32::try_from(self.delay_ms).ok()?,
+            max_retries: u8::try_from(self.max_retries).ok()?,
+            backoff: self.backoff,
+        };
+        (policy.is_valid() && self.max_delay_ms.is_none() && self.jitter == 0.0).then_some(policy)
+    }
+
+    /// More than one fixed retry of at most 60 s.
+    pub fn is_extended(&self) -> bool {
+        self.legacy().is_none_or(|policy| policy.is_extended())
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]

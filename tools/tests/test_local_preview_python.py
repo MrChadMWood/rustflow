@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -149,6 +150,80 @@ class LocalPlanning(unittest.TestCase):
             ],
         )
 
+    def test_retry_reaches_the_engine_range_one_key_at_a_time(self):
+        cases = (
+            ('{"delay_ms": 2592000000}', {"delay_ms": 2592000000}),
+            ('{"delay_ms": 1, "max_retries": 10000}', {"delay_ms": 1, "max_retries": 10000}),
+            ('{"delay_ms": 1, "backoff": "exponential"}', {"delay_ms": 1, "backoff": "exponential"}),
+            ('{"delay_ms": 1, "max_delay_ms": 2592000000}', {"delay_ms": 1, "max_delay_ms": 2592000000}),
+            ('{"delay_ms": 1, "jitter": 0.25}', {"delay_ms": 1, "jitter": 0.25}),
+            ('{"delay_ms": 1, "jitter": 1}', {"delay_ms": 1, "jitter": 1.0}),
+            ('{"delay_ms": 1, "jitter": 0.001}', {"delay_ms": 1, "jitter": 0.001}),
+            # Defaults are omitted, so a policy spelt with them is the same pin.
+            ('{"jitter": 0, "max_retries": 1, "backoff": "fixed", "delay_ms": 7}', {"delay_ms": 7}),
+            (
+                '{"jitter": 0.25, "max_delay_ms": 10800000, "backoff": "exponential", '
+                '"max_retries": 5000, "delay_ms": 7200000}',
+                {"delay_ms": 7200000, "max_retries": 5000, "backoff": "exponential",
+                 "max_delay_ms": 10800000, "jitter": 0.25},
+            ),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "pipeline.py"
+            for policy, expected in cases:
+                with self.subTest(policy=policy):
+                    path.write_text(
+                        _VALID + f"@task(retry={policy})\ndef flaky(): pass\n", encoding="utf-8",
+                    )
+                    _, frame = local._run_request(path, Path(folder) / "db", 1)
+                    retry = json.loads(frame)["tasks"][1]["retry"]
+                    self.assertEqual(retry, expected)
+                    self.assertEqual(
+                        [type(value) for value in retry.values()],
+                        [type(value) for value in expected.values()],
+                    )
+
+    def test_out_of_range_retry_names_its_key_before_any_launch(self):
+        cases = (
+            ('{"delay_ms": 0}', "RETRY_DELAY_RANGE"),
+            ('{"delay_ms": 2592000001}', "RETRY_DELAY_RANGE"),
+            ('{"delay_ms": 1.5}', "RETRY_DELAY_RANGE"),
+            ('{"delay_ms": 1, "max_retries": 0}', "RETRY_MAX_RETRIES_RANGE"),
+            ('{"delay_ms": 1, "max_retries": 10001}', "RETRY_MAX_RETRIES_RANGE"),
+            ('{"delay_ms": 1, "max_retries": True}', "RETRY_MAX_RETRIES_RANGE"),
+            ('{"delay_ms": 1, "max_delay_ms": 0}', "RETRY_MAX_DELAY_RANGE"),
+            ('{"delay_ms": 1, "max_delay_ms": 2592000001}', "RETRY_MAX_DELAY_RANGE"),
+            ('{"delay_ms": 1, "jitter": 1.001}', "RETRY_JITTER_RANGE"),
+            ('{"delay_ms": 1, "jitter": 0.0005}', "RETRY_JITTER_RANGE"),
+            ('{"delay_ms": 1, "jitter": "25%"}', "RETRY_JITTER_RANGE"),
+            ('{"delay_ms": 1, "backoff": "linear"}', 'retry backoff is "fixed" or "exponential"'),
+            ('{"max_retries": 2}', "retry requires a literal dict with integer delay_ms"),
+            ('{"delay_ms": 1, "jitter_permille": 250}', "retry requires a literal dict"),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "pipeline.py"
+            with patch("rflow.local.subprocess.run") as native:
+                for policy, message in cases:
+                    with self.subTest(policy=policy):
+                        path.write_text(
+                            _VALID + f"@task(retry={policy})\ndef bad(): pass\n", encoding="utf-8",
+                        )
+                        with self.assertRaisesRegex(ValueError, f"^line 5: {re.escape(message)}"):
+                            local.run(path, Path(folder) / "db")
+                native.assert_not_called()
+
+    def test_routes_without_the_engine_keep_one_fixed_retry_of_a_minute(self):
+        for policy in ({"delay_ms": 60_000},):
+            local._reject_extended_retry([{"retry": policy}])
+        for policy in (
+            {"delay_ms": 60_001},
+            {"delay_ms": 1, "max_retries": 2},
+            {"delay_ms": 1, "max_delay_ms": 5},
+            {"delay_ms": 1, "jitter": 0.5},
+        ):
+            with self.subTest(policy=policy), self.assertRaisesRegex(ValueError, "extended retry"):
+                local._reject_extended_retry([{"retry": policy}])
+
     def test_static_refusals_do_not_launch_or_write(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "bad.py"
@@ -194,10 +269,14 @@ class LocalPlanning(unittest.TestCase):
                 '{"delay_ms": "1"}',
                 '{"delay_ms": 0}',
                 '{"delay_ms": -1}',
-                '{"delay_ms": 60001}',
+                '{"delay_ms": 2592000001}',
                 '{"delay_ms": 1+1}',
                 '{"delay_ms": 1, "delay_ms": 2}',
-                '{"delay_ms": 1, "jitter": 1}',
+                '{"delay_ms": 1, "jitter": 1.5}',
+                '{"delay_ms": 1, "jitter": 0.0005}',
+                '{"delay_ms": 1, "jitter": True}',
+                '{"delay_ms": 1, "max_delay_ms": 0}',
+                '{"delay_ms": 1, "cap": 5}',
                 '{"delay_ms": 1, "backoff": 1}',
                 '{"delay_ms": 1, "backoff": "linear"}',
                 '{"delay_ms": 1, "backoff": "Fixed"}',
@@ -207,7 +286,7 @@ class LocalPlanning(unittest.TestCase):
                 '{"delay_ms": 1, "max_retries": 1.0}',
                 '{"delay_ms": 1, "max_retries": "2"}',
                 '{"delay_ms": 1, "max_retries": 0}',
-                '{"delay_ms": 1, "max_retries": 4}',
+                '{"delay_ms": 1, "max_retries": 10001}',
                 '{"delay_ms": 1, "max_retries": 1+1}',
                 '{"delay_ms": 1, "max_retries": 1, "max_retries": 2}',
                 '{"max_retries": 2, "backoff": "exponential"}',

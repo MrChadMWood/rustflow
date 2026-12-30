@@ -81,6 +81,8 @@ QUERIES = (
     "SELECT task, epoch, state, id FROM {s}attempt ORDER BY task, epoch",
     "SELECT a.epoch, a.ended_at_ms FROM {s}attempt a JOIN {s}invocation i USING (run, task) "
     "WHERE a.task = 'work' AND a.state = 'failed' AND a.epoch <= i.retries_used ORDER BY a.epoch",
+    # The retry policy each invocation stores: what the engine applies.
+    "SELECT task, retry FROM {s}invocation WHERE retry IS NOT NULL ORDER BY task",
 )
 SQLITE_QUERIES = tuple(query.format(s="") for query in QUERIES)
 PG_QUERIES = tuple(query.format(s="flow_native_v2.") for query in QUERIES)
@@ -141,7 +143,7 @@ def check_retry(cwd, flow, storage, invoke, snapshot, rows, *, extended=False):
         delay = delay_ms * 2 ** (epoch - 1)
         deadline = pending(stdout, "work", accepted, started, delay)
         first_report = json.loads(stdout)
-        pins, receipts, attempts, failures = state = rows()
+        pins, receipts, attempts, failures, _ = state = rows()
         if epoch == 1:
             require(len(pins) == 3 and len(receipts) == 1 and receipts[0][0] == "upstream",
                     "missing invocation pins or original upstream receipt")
@@ -207,7 +209,7 @@ def check_retry(cwd, flow, storage, invoke, snapshot, rows, *, extended=False):
 
     expected = {"upstream": ("succeeded", 41), "work": ("succeeded", 42), "collect": ("succeeded", False)}
     check_report(stdout, expected)
-    pins, receipts, attempts, failures = rows()
+    pins, receipts, attempts, failures, policies = rows()
     require(pins == original_pins and len(receipts) == 3 and receipts[1] == original_receipt,
             "completion rewrote the original invocation or upstream receipt")
     require(
@@ -222,8 +224,110 @@ def check_retry(cwd, flow, storage, invoke, snapshot, rows, *, extended=False):
     require(snapshot() == retained, "completed inspection wrote to the store")
     require(json.loads(invoke("resume completed run", [flow, "resume", *cli])) == json.loads(stdout),
             "completed resume changed the report")
-    require(rows() == (pins, receipts, attempts, failures), "completed resume changed durable attempt history")
+    require(rows() == (pins, receipts, attempts, failures, policies),
+            "completed resume changed durable attempt history")
     check_effects(marker, count + 1, collect=True)
+
+
+# The execution engine's range: a 2 h delay, doubling to a 3 h cap, with
+# up to a quarter of each delay taken off by seeded jitter.
+LONG_DELAY_MS = 2 * 3_600_000
+LONG_POLICY = {
+    "delay_ms": LONG_DELAY_MS, "max_retries": 10_000, "backoff": "exponential",
+    "max_delay_ms": 3 * 3_600_000, "jitter": 0.25,
+}
+LONG_CLAUSE = (
+    "{jitter: 0.25, delay_ms: 7200000, max_retries: 10000, backoff: exponential, "
+    "max_delay_ms: 10800000}"
+)
+LONG_ENGINE_POLICY = {
+    "max_retries": 10_000, "delay_ms": LONG_DELAY_MS, "backoff": "exponential",
+    "max_delay_ms": 3 * 3_600_000, "jitter_permille": 250,
+    "retry_on": {"only": ["retryable"]},
+}
+LONG_PYTHON = SOURCE.replace(
+    "from rflow.local import RetryTask\n", "from rflow.local import RetryTask, task\n",
+).replace(
+    "def upstream():", "@task\ndef upstream():",
+).replace(
+    "def work(value):", f"@task(inputs={{'value': 'upstream'}}, retry={LONG_POLICY!r})\ndef work(value):",
+).replace(
+    "def collect(value):", "@task(inputs={'value': 'work'})\ndef collect(value):",
+)
+
+
+def check_long_delay(cwd, flow, storage, invoke, snapshot, rows, *, configure):
+    """A 2 h jittered retry is stored once and outlives the runner that chose it.
+
+    No step waits for it: the store's own record of the failed attempt's end
+    anchors the chosen time, and later processes must leave both unchanged.
+    """
+    source, manifest = cwd / "tasks.py", cwd / "dag.yaml"
+    source.write_text(SOURCE, encoding="utf-8")
+    manifest.write_text(manifest_with_retry(LONG_CLAUSE), encoding="utf-8")
+    (cwd / "seed").write_text("41", encoding="utf-8")
+    cli = [source, "--yaml", manifest, *storage]
+    inspect = [flow, "inspect", *storage]
+    plan = json.loads(invoke("passive long-delay plan", [flow, "plan", source, "--yaml", manifest, "--json"]))
+    work = next(task for task in plan["tasks"] if task["name"] == "work")
+    require(work["retry"] == LONG_POLICY, f"static plan did not keep the engine-range policy: {work}")
+
+    started = now_ms()
+    # The runner stops after upstream and the first attempt of work.
+    stdout = invoke("run to a 2 h retry", [flow, "run", *cli, "--max-attempts", "2"], code=1)
+    report = json.loads(stdout)
+    deadline = report["tasks"]["work"].pop("eligible_at_ms", None)
+    check_report(json.dumps(report), {
+        "upstream": ("succeeded", 41), "work": ("retry_waiting", NO_VALUE),
+        "collect": ("pending", NO_VALUE),
+    })
+    pending_report = json.loads(stdout)
+    require(pending_report["tasks"]["work"]["retries_used"] == 1, "the first retry was not counted")
+    state = rows()
+    _, _, _, failures, policies = state
+    require(len(failures) == 1 and failures[0][0] == 1, f"expected one counted failure: {failures}")
+    ended = failures[0][1]
+    require(started <= ended <= now_ms(), "failed attempt end outside the run")
+    reduction = ended + LONG_DELAY_MS - deadline
+    require(
+        type(deadline) is int and 0 <= reduction <= LONG_DELAY_MS // 4,
+        f"eligibility {deadline} is not 2 h less at most a quarter after the failure at {ended}",
+    )
+    require(
+        [(task, json.loads(policy)) for task, policy in policies] == [("work", LONG_ENGINE_POLICY)],
+        f"the engine stored another policy: {policies}",
+    )
+    check_effects(cwd / "effects", 1)
+
+    # Later processes after the runner stopped: a source-free inspect and a
+    # verifying resume see the same time and budget, and write nothing.
+    retained = snapshot()
+    source.unlink()
+    manifest.unlink()
+    require(json.loads(invoke("source-free long-delay inspect", inspect)) == pending_report,
+            "inspect after the runner stopped changed eligibility or budget")
+    require(snapshot() == retained, "inspection wrote to the store")
+    source.write_text(SOURCE, encoding="utf-8")
+    manifest.write_text(manifest_with_retry(LONG_CLAUSE), encoding="utf-8")
+    require(
+        json.loads(invoke("verifying long-delay resume", [flow, "resume", *cli, "--slots", "0"]))
+        == pending_report,
+        "a later resume moved the 2 h eligibility or spent a retry",
+    )
+    require(rows() == state, "a later resume changed the retry history or policy")
+    require(now_ms() < deadline, "the 2 h retry became eligible during the journey")
+    check_effects(cwd / "effects", 1)
+
+    # The same policy declared in Python reaches the engine identically.
+    twin = cwd.with_name(cwd.name + "_python")
+    twin.mkdir()
+    twin_storage, twin_invoke, _, twin_rows = configure(twin)
+    (twin / "tasks.py").write_text(LONG_PYTHON, encoding="utf-8")
+    (twin / "seed").write_text("41", encoding="utf-8")
+    twin_invoke("run the Python declaration to its 2 h retry",
+                [flow, "run", twin / "tasks.py", *twin_storage, "--max-attempts", "2"], code=1)
+    require(twin_rows()[4] == policies, "Python and YAML stored different retry policies")
+    check_effects(twin / "effects", 1)
 
 
 def check_terminal(cwd, flow, storage, invoke, snapshot, rows, *, exception, enabled):
@@ -262,6 +366,8 @@ def cases(root, flow, configure):
             "exception": "class Derived(RetryTask): pass\n        raise Derived()", "enabled": True,
         }),
         ("malformed", check_fresh_refusal, {"clause": "{delay_ms: true}"}),
+        ("out_of_range", check_fresh_refusal, {"clause": "{delay_ms: 1, max_retries: 10001}"}),
+        ("long_delay", check_long_delay, {"configure": configure}),
     ]
     # The engine runs the exact extended budget on both backends.
     suite.append(("extended", check_retry, {"extended": True}))

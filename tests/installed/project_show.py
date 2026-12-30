@@ -285,7 +285,8 @@ def journey(work, env):
     require(seen == explicit.keys(), f"explicit task values: {sorted(seen)}")
     tasks = {item["name"]: item["tasks"] for item in document["flows"]}
     require(tasks["etl.orders"]["load"]["retry"]["value"]
-            == {"delay_ms": 10, "max_retries": 2, "backoff": "fixed"}
+            == {"delay_ms": 10, "max_retries": 2, "backoff": "fixed",
+                "max_delay_ms": None, "jitter": 0.0}
             and tasks["report"]["notify"]["trigger_rule"]["value"] == "all_done"
             and tasks["report"]["build"]["loss_policy"]["value"] == "hold"
             and tasks["report"]["build"]["queue"]["value"] == "default",

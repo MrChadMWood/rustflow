@@ -82,10 +82,10 @@ rflow resume dag.py --db run.sqlite
 `rflow resume` waits until `eligible_at_ms` if that time has not come yet,
 then runs the retry. Resuming does not use up a retry or move its time.
 
-## Allow more than one retry
+## Allow more retries, longer delays and jitter
 
-On SQLite, a task can allow up to three retries, with a fixed or doubling
-delay:
+A task can allow more than one retry, with a fixed or doubling delay. This
+task retries three times, after 250, 500 and 1,000 ms:
 
 ```python
 @task(retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"})
@@ -93,11 +93,41 @@ def load():
     ...
 ```
 
-`max_retries` counts the retries after the first attempt (1 to 3, default 1).
-`backoff` is `"fixed"` (the default) or `"exponential"`, which doubles the
-delay for each retry, up to 60 seconds. The database records each failure and
-when the next retry may start. Once the retries are used up, another
-`RetryTask` is a final failure.
+A task can also allow up to 10,000 retries, wait up to 30 days between them,
+cap the doubled delay and spread its retries with jitter:
+
+```python
+@task(retry={
+    "delay_ms": 7_200_000,      # 2 hours
+    "max_retries": 20,
+    "backoff": "exponential",
+    "max_delay_ms": 86_400_000,  # never wait more than a day
+    "jitter": 0.25,
+})
+def load():
+    ...
+```
+
+| Key | Values | Default | Meaning |
+| --- | --- | --- | --- |
+| `delay_ms` | 1 to 2,592,000,000 (30 days) | required | The wait before the first retry |
+| `max_retries` | 1 to 10,000 | 1 | Retries after the first attempt |
+| `backoff` | `"fixed"`, `"exponential"` | `"fixed"` | `"exponential"` doubles the delay for each retry |
+| `max_delay_ms` | 1 to 2,592,000,000 | 30 days | The longest delay after backoff |
+| `jitter` | 0 to 1, in steps of 0.001 | 0 | Up to this fraction of each delay is taken off |
+
+The database records each failure and when the next retry may start. Jitter
+is chosen once for each failed attempt, so stopping the runner, resuming or
+replaying that failure keeps the same time. Once the retries are used up,
+another `RetryTask` is a final failure. A value out of range is refused before
+anything runs, with a code that names the key, such as
+`RETRY_MAX_RETRIES_RANGE`; see the
+[diagnostics reference](../reference/diagnostics.md).
+
+Some features still run a plan without the execution engine. In such a plan a
+task takes at most 3 retries of at most 60 seconds each, without
+`max_delay_ms` or `jitter`; a wider policy is refused with
+`RETRY_ROUTE_RANGE`.
 
 ## Set a deadline on a task
 

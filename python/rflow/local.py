@@ -1096,14 +1096,21 @@ def task(
     reverse order before the attempt publishes an outcome.
 
     To opt in to retrying an exact ``RetryTask`` failure, use a literal ``retry``
-    dict, written in the decorator, with integer ``delay_ms`` (1–60000). The
-    planner reads the source without running it, so ``retry=RETRY`` naming a
-    module constant is refused; write the dictionary on each task. Optional integer ``max_retries``
-    (1–3, excluding the initial attempt) defaults to 1. Optional ``backoff``
-    defaults to ``"fixed"``; ``"exponential"`` doubles the delay for each
-    successive retry, starting with ``delay_ms``. Non-default values require
-    a project target (``rflow run --target``, ``rflow deploy submit``) or an
-    unconfigured scalar or managed-object SQLite run or resume.
+    dict, written in the decorator, with integer ``delay_ms`` (1 to
+    2592000000, 30 days). The planner reads the source without running it, so
+    ``retry=RETRY`` naming a module constant is refused; write the dictionary
+    on each task. Optional integer ``max_retries`` (1–10000, excluding the
+    initial attempt) defaults to 1. Optional ``backoff`` defaults to
+    ``"fixed"``; ``"exponential"`` doubles the delay for each successive
+    retry, starting with ``delay_ms``. Optional integer ``max_delay_ms`` (1 to
+    2592000000) caps each delay after backoff; the cap is otherwise 30 days.
+    Optional ``jitter``, a fraction from 0 to 1 in steps of 0.001 (default
+    0), shortens each delay by up to that fraction; the failed attempt fixes
+    the amount, so a replay of that failure chooses the same time. A value
+    out of range is refused with its own code, such as
+    ``RETRY_MAX_RETRIES_RANGE``. Where a plan uses a feature the execution
+    engine does not run yet, only up to 60000 ms and 3 retries, without
+    ``max_delay_ms`` or ``jitter``, are accepted (``RETRY_ROUTE_RANGE``).
 
     Set ``loss_policy="retry_safe"`` only if this task can safely repeat after
     losing a dispatched attempt, including when that attempt already acted
@@ -1837,47 +1844,91 @@ def _named_outputs(mapping):
 _NAMED_SLOTS = 64
 
 
+# The execution engine's retry range (`flow_engine::retry`). A plan an old
+# route takes keeps that route's narrower bounds; the native plan reader
+# refuses a wider policy there with RETRY_ROUTE_RANGE.
+_MAX_RETRIES = 10_000
+_MAX_RETRY_DELAY_MS = 30 * 24 * 3_600_000
+_RETRY_KEYS = ("delay_ms", "max_retries", "backoff", "max_delay_ms", "jitter")
+_RETRY_SHAPE = (
+    "retry requires a literal dict with integer delay_ms; optional keys are "
+    "max_retries, backoff, max_delay_ms and jitter"
+)
+_RETRY_RANGES = {
+    "delay_ms": "RETRY_DELAY_RANGE: retry delay_ms is an integer from 1 to "
+    f"{_MAX_RETRY_DELAY_MS} (30 days)",
+    "max_retries": f"RETRY_MAX_RETRIES_RANGE: retry max_retries is an integer from 1 to {_MAX_RETRIES}",
+    "backoff": 'retry backoff is "fixed" or "exponential"',
+    "max_delay_ms": "RETRY_MAX_DELAY_RANGE: retry max_delay_ms is an integer from 1 to "
+    f"{_MAX_RETRY_DELAY_MS} (30 days)",
+    "jitter": "RETRY_JITTER_RANGE: retry jitter is a number from 0 to 1 in steps of 0.001",
+}
+
+
 def _task_retry(mapping):
-    diagnostic = (
-        'retry requires integer delay_ms from 1 to 60000; optional fields are '
-        'integer max_retries from 1 to 3 and backoff "fixed" or "exponential"'
-    )
     fields = {}
     for key, value in zip(mapping.keys, mapping.values):
         if (
             not isinstance(key, ast.Constant)
-            or key.value not in ("delay_ms", "max_retries", "backoff")
+            or key.value not in _RETRY_KEYS
             or key.value in fields
             or not isinstance(value, ast.Constant)
         ):
-            raise _declaration_error(mapping, diagnostic)
+            raise _declaration_error(mapping, _RETRY_SHAPE)
         fields[key.value] = value.value
+    if "delay_ms" not in fields:
+        raise _declaration_error(mapping, _RETRY_SHAPE)
+    for key in _RETRY_KEYS:
+        if key in fields and not _retry_value_valid(key, fields[key]):
+            raise _declaration_error(mapping, _RETRY_RANGES[key])
+    return _literal_retry_policy(fields)
 
-    policy = _literal_retry_policy(fields)
-    if policy is None:
-        raise _declaration_error(mapping, diagnostic)
-    return policy
+
+def _jitter_permille(value):
+    """Thousandths of a jitter fraction from 0 to 1 in steps of 0.001.
+
+    The native plan reader and YAML frontend use the same arithmetic.
+    """
+    if type(value) not in (int, float):
+        return None
+    scaled = value * 1000.0
+    if scaled != scaled or scaled in (float("inf"), float("-inf")):
+        return None
+    permille = round(scaled)
+    return permille if 0 <= permille <= 1000 and abs(scaled - permille) <= 1e-9 else None
+
+
+def _retry_value_valid(key, value):
+    if key == "backoff":
+        return type(value) is str and value in ("fixed", "exponential")
+    if key == "jitter":
+        return _jitter_permille(value) is not None
+    bound = _MAX_RETRIES if key == "max_retries" else _MAX_RETRY_DELAY_MS
+    return type(value) is int and 1 <= value <= bound
 
 
 def _literal_retry_policy(fields):
-    if type(fields) is not dict or fields.keys() - {"delay_ms", "max_retries", "backoff"}:
-        return None
-    delay = fields.get("delay_ms")
-    count = fields.get("max_retries", 1)
-    backoff = fields.get("backoff", "fixed")
+    """The canonical policy, omitting each default, or ``None`` when invalid."""
     if (
-        type(delay) is not int or not 1 <= delay <= 60_000
-        or type(count) is not int or not 1 <= count <= 3
-        or type(backoff) is not str or backoff not in ("fixed", "exponential")
+        type(fields) is not dict or fields.keys() - set(_RETRY_KEYS) or "delay_ms" not in fields
+        or not all(_retry_value_valid(key, value) for key, value in fields.items())
     ):
         return None
-
-    policy = {"delay_ms": delay}
-    if count != 1:
-        policy["max_retries"] = count
-    if backoff != "fixed":
-        policy["backoff"] = backoff
+    policy = {"delay_ms": fields["delay_ms"]}
+    if fields.get("max_retries", 1) != 1:
+        policy["max_retries"] = fields["max_retries"]
+    if fields.get("backoff", "fixed") != "fixed":
+        policy["backoff"] = fields["backoff"]
+    if "max_delay_ms" in fields:
+        policy["max_delay_ms"] = fields["max_delay_ms"]
+    if fields.get("jitter", 0):
+        policy["jitter"] = float(fields["jitter"])
     return policy
+
+
+def _single_fixed_retry(policy):
+    """One fixed retry of at most 60 s: what every route without the execution engine accepts."""
+    return policy.keys() == {"delay_ms"} and policy["delay_ms"] <= 60_000
 
 
 def _dependency_default(default):
@@ -3781,7 +3832,7 @@ def _reject_all_done(tasks):
 
 def _reject_extended_retry(tasks):
     # The parser omits default-valued fields; only delay_ms is present for the baseline.
-    if any(len(entry.get("retry", ())) > 1 for entry in tasks):
+    if any("retry" in entry and not _single_fixed_retry(entry["retry"]) for entry in tasks):
         raise ValueError(
             "extended retry requires unconfigured scalar SQLite or PostgreSQL run or resume, "
             "or supported SQLite object execution"
@@ -3801,7 +3852,7 @@ def _check_once_plan(tasks, has_asset_declaration=False):
             "deferral", "semantic_yield", "trigger_rule", "output_codec", "named_outputs",
             "input_slots", "subsettable", "loss_policy", "deadline_at_ms", "assets",
         ))
-        or len(options.get("retry", {})) > 1
+        or ("retry" in options and not _single_fixed_retry(options["retry"]))
         for options in tasks
     ):
         raise ValueError(
@@ -6383,7 +6434,7 @@ def _materialization_graph(tasks):
             )
         if "retry" in entry and (
             len(entry["assets"]) < 2
-            or entry["retry"].keys() != {"delay_ms"}
+            or not _single_fixed_retry(entry["retry"])
             or "semantic_yield" in entry
         ):
             raise ValueError(

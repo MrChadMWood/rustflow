@@ -2002,16 +2002,72 @@ pub static RULES: &[Rule] = &[
             })
         },
     },
+    // The execution engine's `RetryPolicy` range, one row per key.
     Rule {
-        code: "RETRY_INVALID",
+        code: "RETRY_MAX_RETRIES_RANGE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic("A retry policy outside its bounds cannot be applied."),
-        message: "a retry policy has delay_ms from 1 to 60000 and max_retries from 1 to 3",
-        hint: "correct the retry policy",
+        removal: Removal::Semantic("A retry budget outside the engine's range cannot be applied."),
+        message: "retry max_retries is an integer from 1 to 10000",
+        hint: "set max_retries from 1 to 10000",
+        check: |i| {
+            task_at(i.plan, "retry/max_retries", |task| {
+                task.retry.is_some_and(|retry| !retry.max_retries_valid())
+            })
+        },
+    },
+    Rule {
+        code: "RETRY_DELAY_RANGE",
+        phase: Phase::Wire,
+        kind: Kind::Contract,
+        removal: Removal::Semantic("A retry delay outside the engine's range cannot be applied."),
+        message: "retry delay_ms is an integer from 1 to 2592000000 (30 days)",
+        hint: "set delay_ms from 1 to 2592000000",
+        check: |i| {
+            task_at(i.plan, "retry/delay_ms", |task| {
+                task.retry.is_some_and(|retry| !retry.delay_valid())
+            })
+        },
+    },
+    Rule {
+        code: "RETRY_MAX_DELAY_RANGE",
+        phase: Phase::Wire,
+        kind: Kind::Contract,
+        removal: Removal::Semantic("A delay cap outside the engine's range cannot be applied."),
+        message: "retry max_delay_ms is an integer from 1 to 2592000000 (30 days)",
+        hint: "set max_delay_ms from 1 to 2592000000, or omit it",
+        check: |i| {
+            task_at(i.plan, "retry/max_delay_ms", |task| {
+                task.retry.is_some_and(|retry| !retry.max_delay_valid())
+            })
+        },
+    },
+    Rule {
+        code: "RETRY_JITTER_RANGE",
+        phase: Phase::Wire,
+        kind: Kind::Contract,
+        removal: Removal::Semantic("Jitter outside the engine's range cannot be applied."),
+        message: "retry jitter is a number from 0 to 1 in steps of 0.001",
+        hint: "set jitter from 0 to 1, such as 0.25, or omit it",
+        check: |i| {
+            task_at(i.plan, "retry/jitter", |task| {
+                task.retry
+                    .is_some_and(|retry| retry.jitter_permille().is_none())
+            })
+        },
+    },
+    // The frozen routes' retry bounds (D3): lifted for every plan the engine takes.
+    Rule {
+        code: "RETRY_ROUTE_RANGE",
+        phase: Phase::Wire,
+        kind: Kind::Contract,
+        removal: Removal::Stage(2),
+        message: "retry beyond delay_ms 60000 and max_retries 3, and max_delay_ms and jitter, run only on the execution engine",
+        hint: "narrow the retry policy, or run the plan on the execution engine (remove the features it does not run yet)",
         check: |i| {
             task_at(i.plan, "retry", |task| {
-                task.retry.is_some_and(|retry| !retry.is_valid())
+                task.retry
+                    .is_some_and(|retry| retry.is_valid() && retry.legacy().is_none())
             })
         },
     },

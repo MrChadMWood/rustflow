@@ -63,7 +63,10 @@ ENGINE_RUN_REQUIRED	request	semantic: a deployment holds many runs; a command wi
 ENGINE_RUNS_UNFINISHED	request	semantic: a plain run continues the one unfinished run of its plan revision; with several it cannot choose	a command without --run-id found several unfinished runs of this plan revision	continue one with --run-id RUN, cancel the others with `rflow cancel --run --run-id RUN`, or start another with `rflow run --new-run`
 REQUIRED_INPUT_FROM_TOLERATED_FAILURE	wire	semantic: A predecessor that may fail leaves its input without a value, so the parameter must accept None.	the trigger rule can run this task after a predecessor that did not succeed, so each data input must be declared optional	declare the parameter `x: T | None = None` (or `x: T | None = producer.output`); it then receives None
 TRIGGER_RULE_WITH_ASSETS	wire	stage 6	a task with a trigger rule is not materialized, declares no assets and is not subsettable	remove the trigger rule from the asset task
-RETRY_INVALID	wire	semantic: A retry policy outside its bounds cannot be applied.	a retry policy has delay_ms from 1 to 60000 and max_retries from 1 to 3	correct the retry policy
+RETRY_MAX_RETRIES_RANGE	wire	semantic: A retry budget outside the engine's range cannot be applied.	retry max_retries is an integer from 1 to 10000	set max_retries from 1 to 10000
+RETRY_DELAY_RANGE	wire	semantic: A retry delay outside the engine's range cannot be applied.	retry delay_ms is an integer from 1 to 2592000000 (30 days)	set delay_ms from 1 to 2592000000
+RETRY_MAX_DELAY_RANGE	wire	semantic: A delay cap outside the engine's range cannot be applied.	retry max_delay_ms is an integer from 1 to 2592000000 (30 days)	set max_delay_ms from 1 to 2592000000, or omit it
+RETRY_JITTER_RANGE	wire	semantic: Jitter outside the engine's range cannot be applied.	retry jitter is a number from 0 to 1 in steps of 0.001	set jitter from 0 to 1, such as 0.25, or omit it
 ASSETS_PER_TASK	wire	semantic: A task declares at most 16 assets, each with a valid key.	a task declares at most 16 valid asset keys	split the task or correct the asset key
 ASSET_PRODUCERS	wire	stage 6	a plan declares at most 64 assets	split the plan
 OVERLAPPING_PRODUCERS	wire	semantic: Each asset has exactly one producer.	two tasks (or one task twice) declare the same asset	give each asset one producer

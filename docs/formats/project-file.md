@@ -795,7 +795,7 @@ the YAML producer field); otherwise the source is `builtin`.
 | `loss_policy` | `hold` or `retry_safe` | `"hold"` | what happens to an attempt whose worker is lost |
 | `queue` | name | `"default"` | the queue the task is claimed from |
 | `trigger_rule` | trigger rule | `"all_success"` | when the task may start |
-| `retry` | mapping | `null` | `{delay_ms, max_retries, backoff}` |
+| `retry` | mapping | `null` | `{delay_ms, max_retries, backoff, max_delay_ms, jitter}` |
 | `deadline_at_ms` | positive integer | `null` | absolute task deadline, Unix milliseconds |
 | `attempt_timeout_ms` | positive integer | `null` | per-attempt timeout |
 
