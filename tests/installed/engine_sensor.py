@@ -118,7 +118,7 @@ customers = asset("sales:bills", partitions=dynamic("customers"))
 
 @task(assets=["sales:bills"], record_assets=True)
 def bill():
-    return {{"sales:bills": 1}}
+    return {"sales:bills": 1}
 """
 TENANTS = """\
 import os
