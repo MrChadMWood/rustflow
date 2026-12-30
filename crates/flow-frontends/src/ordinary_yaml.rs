@@ -213,24 +213,43 @@ pub(crate) fn named_python(name: &str) -> bool {
         )
 }
 
-/// Project only the literal retry fields in the ordinary task declaration.
+/// Longest retry delay and delay cap: the execution engine's 30 days.
+pub(crate) const MAX_RETRY_DELAY_MS: u64 = 30 * 24 * 3_600_000;
+/// Most retries after the first attempt: the execution engine's budget.
+pub(crate) const MAX_RETRIES: u64 = 10_000;
+
+/// Project only the literal retry fields in the ordinary task declaration,
+/// in the execution engine's range; each out-of-range key has its own code.
 /// Omit defaults just as the Python declaration parser does.
 pub(crate) fn retry_policy(node: &Node) -> Result<Value, Error> {
-    let fields =
-        asset_authoring::fields(node, &["delay_ms", "max_retries", "backoff"], &["delay_ms"])?;
-    let bounded_integer = |value: &Node, max: u32| {
+    let fields = asset_authoring::fields(
+        node,
+        &[
+            "delay_ms",
+            "max_retries",
+            "backoff",
+            "max_delay_ms",
+            "jitter",
+        ],
+        &["delay_ms"],
+    )?;
+    let bounded_integer = |value: &Node, max: u64, code: &'static str| {
         if let Kind::Scalar(Scalar::Int(integer)) = &value.kind
-            && let Ok(number) = integer.parse::<u32>()
+            && let Ok(number) = integer.parse::<u64>()
             && (1..=max).contains(&number)
         {
             return Ok(number);
         }
-        Err(asset_authoring::fail(value, "YAML_INVALID_RETRY_POLICY"))
+        Err(asset_authoring::fail(value, code))
     };
-    let delay = bounded_integer(&fields["delay_ms"].node, 60_000)?;
+    let delay = bounded_integer(
+        &fields["delay_ms"].node,
+        MAX_RETRY_DELAY_MS,
+        "RETRY_DELAY_RANGE",
+    )?;
     let mut policy = json!({"delay_ms": delay});
     if let Some(count) = fields.get("max_retries") {
-        let count = bounded_integer(&count.node, 3)?;
+        let count = bounded_integer(&count.node, MAX_RETRIES, "RETRY_MAX_RETRIES_RANGE")?;
         if count != 1 {
             policy["max_retries"] = json!(count);
         }
@@ -249,7 +268,32 @@ pub(crate) fn retry_policy(node: &Node) -> Result<Value, Error> {
             }
         }
     }
+    if let Some(cap) = fields.get("max_delay_ms") {
+        let cap = bounded_integer(&cap.node, MAX_RETRY_DELAY_MS, "RETRY_MAX_DELAY_RANGE")?;
+        policy["max_delay_ms"] = json!(cap);
+    }
+    if let Some(jitter) = fields.get("jitter") {
+        let fraction = match &jitter.node.kind {
+            Kind::Scalar(Scalar::Int(integer)) => integer.parse::<u8>().ok().map(f64::from),
+            Kind::Scalar(Scalar::Float(bits)) => Some(f64::from_bits(*bits)),
+            _ => None,
+        }
+        .filter(|fraction| jitter_permille(*fraction).is_some())
+        .ok_or_else(|| asset_authoring::fail(&jitter.node, "RETRY_JITTER_RANGE"))?;
+        if fraction != 0.0 {
+            policy["jitter"] = json!(fraction);
+        }
+    }
     Ok(policy)
+}
+
+/// Thousandths of a jitter fraction from 0 to 1 in steps of 0.001; the
+/// Python declaration parser and the plan reader use the same arithmetic.
+pub(crate) fn jitter_permille(fraction: f64) -> Option<u16> {
+    let scaled = fraction * 1000.0;
+    let permille = scaled.round();
+    ((0.0..=1000.0).contains(&permille) && (scaled - permille).abs() <= 1e-9)
+        .then_some(permille as u16)
 }
 
 /// Canonical once-only scopes: one mapping or a list of one to eight

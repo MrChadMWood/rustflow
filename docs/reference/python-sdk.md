@@ -83,14 +83,21 @@ source. Factory parameters name other resources. Resources close in
 reverse order before the attempt publishes an outcome.
 
 To opt in to retrying an exact `RetryTask` failure, use a literal `retry`
-dict, written in the decorator, with integer `delay_ms` (1–60000). The
-planner reads the source without running it, so `retry=RETRY` naming a
-module constant is refused; write the dictionary on each task. Optional integer `max_retries`
-(1–3, excluding the initial attempt) defaults to 1. Optional `backoff`
-defaults to `"fixed"`; `"exponential"` doubles the delay for each
-successive retry, starting with `delay_ms`. Non-default values require
-a project target (`rflow run --target`, `rflow deploy submit`) or an
-unconfigured scalar or managed-object SQLite run or resume.
+dict, written in the decorator, with integer `delay_ms` (1 to
+2592000000, 30 days). The planner reads the source without running it, so
+`retry=RETRY` naming a module constant is refused; write the dictionary
+on each task. Optional integer `max_retries` (1–10000, excluding the
+initial attempt) defaults to 1. Optional `backoff` defaults to
+`"fixed"`; `"exponential"` doubles the delay for each successive
+retry, starting with `delay_ms`. Optional integer `max_delay_ms` (1 to
+2592000000) caps each delay after backoff; the cap is otherwise 30 days.
+Optional `jitter`, a fraction from 0 to 1 in steps of 0.001 (default
+0), shortens each delay by up to that fraction; the failed attempt fixes
+the amount, so a replay of that failure chooses the same time. A value
+out of range is refused with its own code, such as
+`RETRY_MAX_RETRIES_RANGE`. Where a plan uses a feature the execution
+engine does not run yet, only up to 60000 ms and 3 retries, without
+`max_delay_ms` or `jitter`, are accepted (`RETRY_ROUTE_RANGE`).
 
 Set `loss_policy="retry_safe"` only if this task can safely repeat after
 losing a dispatched attempt, including when that attempt already acted

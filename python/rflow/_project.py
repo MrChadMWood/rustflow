@@ -267,7 +267,7 @@ TASK_FIELDS = (
     ("loss_policy", "hold|retry_safe", "hold", "what happens to an attempt whose worker is lost"),
     ("queue", "name", "default", "the queue the task is claimed from"),
     ("trigger_rule", "rule", "all_success", "when the task may start"),
-    ("retry", "policy", None, "`{delay_ms, max_retries, backoff}`"),
+    ("retry", "policy", None, "`{delay_ms, max_retries, backoff, max_delay_ms, jitter}`"),
     ("deadline_at_ms", "int", None, "absolute task deadline, Unix milliseconds"),
     ("attempt_timeout_ms", "int", None, "per-attempt timeout"),
 )
@@ -949,7 +949,8 @@ def _retry(policy):
     if policy is None:
         return None
     return {"delay_ms": policy["delay_ms"], "max_retries": policy.get("max_retries", 1),
-            "backoff": policy.get("backoff", "fixed")}
+            "backoff": policy.get("backoff", "fixed"),
+            "max_delay_ms": policy.get("max_delay_ms"), "jitter": policy.get("jitter", 0.0)}
 
 
 def _task_values(entry, explicit, where):

@@ -243,6 +243,41 @@ class LocalYamlSDK(unittest.TestCase):
             )
         self.assertFalse(self.db.exists())
 
+    def test_engine_range_retry_gives_the_python_declarations_plan(self):
+        # The YAML projection writes each policy into a decorator of the
+        # generated module, so the frame (and so the plan revision) is the
+        # one the same Python declaration gives.
+        for policy in (
+            {"delay_ms": 7200000, "max_retries": 5000, "backoff": "exponential",
+             "max_delay_ms": 10800000, "jitter": 0.25},
+            {"delay_ms": 2592000000, "max_retries": 10000},
+            {"delay_ms": 5, "jitter": 1.0},
+        ):
+            with self.subTest(policy=policy):
+                self.project_retry(policy)
+                _, frame = local._run_request(self.source, self.db, 1, yaml=self.yaml, command="resume")
+                self.assertEqual(json.loads(frame)["tasks"][0]["retry"], policy)
+                with tempfile.TemporaryDirectory() as folder:
+                    python = Path(folder) / self.source.name
+                    python.write_bytes(json.loads(frame)["source"].encode())
+                    self.assertIn(f"retry={policy!r})", python.read_text(encoding="utf-8"))
+                    _, declared = local._run_request(python, Path(folder) / "db", 1, command="resume")
+                self.assertEqual(declared, frame)
+        # The projection is canonical: a default or an out-of-range value is
+        # not a projection the SDK accepts.
+        for policy in (
+            {"delay_ms": 5, "jitter": 0.0},
+            {"delay_ms": 5, "max_retries": 10001},
+            {"delay_ms": 2592000001},
+            {"delay_ms": 5, "max_delay_ms": 0},
+            {"delay_ms": 5, "jitter": 0.0005},
+            {"delay_ms": 5, "jitter_permille": 250},
+        ):
+            with self.subTest(policy=policy):
+                self.project_retry(policy)
+                with self.assertRaisesRegex(local.LocalCommandError, "invalid local YAML"):
+                    local.plan(self.source, yaml=self.yaml)
+
     def test_deadline_lowering_uses_exact_i64_and_the_ordinary_route_gate(self):
         cutoff = 2**63 - 1
         raw = _YAML.replace(

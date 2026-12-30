@@ -292,6 +292,10 @@ fn core_cases<B: Backend>() -> Vec<Case<B>> {
         ),
         ("handles_pin_their_deployment_incarnation", incarnations),
         ("retry_schedule_and_budget_survive_restart", retry_timing),
+        (
+            "capped_and_jittered_retries_survive_restart_and_replay",
+            retry_cap_and_jitter,
+        ),
         ("deadlines_bound_claims_leases_and_retries", deadlines),
         (
             "a_deadline_stop_reported_after_its_capped_lease_is_accepted",
@@ -1354,6 +1358,115 @@ fn retry_timing<B: Backend>(h: &mut Harness<B>) {
         .unwrap()
         .unwrap();
     assert_eq!((due.invocation.id, due.fence.epoch), (d, 2));
+}
+
+/// The authored range: an exponential delay stops at its cap, and seeded
+/// jitter shortens a delay by an amount the failed attempt fixes, the same
+/// on replay of that failure and after a restart.
+fn retry_cap_and_jitter<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let capped_policy = RetryPolicy {
+        max_retries: 3,
+        delay_ms: DELAY as u64,
+        backoff: Backoff::Exponential,
+        max_delay_ms: Some(3 * DELAY as u64),
+        jitter_permille: 0,
+        retry_on: RetryOn::Any,
+    };
+    let jitter_policy = RetryPolicy {
+        max_retries: 10_000,
+        delay_ms: 10 * DELAY as u64,
+        backoff: Backoff::Exponential,
+        max_delay_ms: Some(15 * DELAY as u64),
+        jitter_permille: 500,
+        retry_on: RetryOn::Any,
+    };
+    let mut capped = task("a-capped");
+    capped.retry = Some(capped_policy.clone());
+    let mut jittered = task("b-jittered");
+    jittered.retry = Some(jitter_policy.clone());
+    let run = e
+        .submit(&plan_of(vec![capped, jittered]), &request("one-run"))
+        .unwrap();
+    let worker = e.register_worker("worker", "host").unwrap();
+
+    // Delays D, 2D, then the cap 3D instead of 4D; a restart between
+    // attempts keeps each chosen time.
+    let a = id(&run, "a-capped");
+    for (used, delay) in [(1, DELAY), (2, 2 * DELAY), (3, 3 * DELAY)] {
+        let attempt = admit(&mut e, &worker, &a);
+        assert_eq!(attempt.retries_used, used - 1);
+        let before = e.now_ms().unwrap();
+        e.complete(&fail(&attempt, &format!("a-{used}"), "error"))
+            .unwrap();
+        let after = e.now_ms().unwrap();
+        let scheduled = row(&mut e, &a);
+        assert_eq!(
+            (scheduled.state, scheduled.retries_used),
+            (InvocationState::RetryWait, used)
+        );
+        assert!(
+            (before + delay..=after + delay).contains(&scheduled.not_before_ms),
+            "retry {used}: {scheduled:?}"
+        );
+        drop(e);
+        e = h.engine();
+        assert_eq!(row(&mut e, &a), scheduled);
+        h.controls
+            .advance(scheduled.not_before_ms - e.now_ms().unwrap() - SLACK);
+        assert!(claim(&mut e, &worker, &a).is_none());
+        h.controls.advance(SLACK);
+    }
+    let last = admit(&mut e, &worker, &a);
+    e.complete(&fail(&last, "a-4", "error")).unwrap();
+    let spent = row(&mut e, &a);
+    assert_eq!(
+        (spent.state, spent.retries_used),
+        (InvocationState::Failed, 3)
+    );
+    let stored: RetryPolicy = serde_json::from_str(spent.retry.as_deref().unwrap()).unwrap();
+    assert_eq!(stored, capped_policy);
+
+    // Jitter: the time is the policy's for this attempt's seed, within
+    // half the delay; replaying the same failure and restarting keep it.
+    let b = id(&run, "b-jittered");
+    for (used, delay) in [(1, 10 * DELAY), (2, 15 * DELAY)] {
+        let attempt = admit(&mut e, &worker, &b);
+        let offset = jitter_policy
+            .not_before_ms(0, used as u32, "error", &attempt.fence.attempt)
+            .unwrap();
+        assert!(
+            (delay / 2..=delay).contains(&offset),
+            "retry {used}: offset {offset} of {delay}"
+        );
+        let failure = fail(&attempt, &format!("b-{used}"), "error");
+        let before = e.now_ms().unwrap();
+        let receipt = e.complete(&failure).unwrap();
+        let after = e.now_ms().unwrap();
+        let scheduled = row(&mut e, &b);
+        assert_eq!(
+            (scheduled.state, scheduled.retries_used),
+            (InvocationState::RetryWait, used)
+        );
+        assert!(
+            (before + offset..=after + offset).contains(&scheduled.not_before_ms),
+            "retry {used}: {scheduled:?} offset {offset}"
+        );
+        // The replayed failure returns its receipt and chooses no new time.
+        h.controls.advance(SLACK / 2);
+        assert_eq!(e.complete(&failure).unwrap(), receipt);
+        assert_eq!(row(&mut e, &b), scheduled);
+        drop(e);
+        e = h.engine();
+        assert_eq!(e.complete(&failure).unwrap(), receipt);
+        assert_eq!(row(&mut e, &b), scheduled);
+        h.controls
+            .advance(scheduled.not_before_ms - e.now_ms().unwrap() - SLACK);
+        assert!(claim(&mut e, &worker, &b).is_none());
+        h.controls.advance(SLACK);
+    }
+    let third = admit(&mut e, &worker, &b);
+    assert_eq!((third.fence.epoch, third.retries_used), (3, 2));
 }
 
 fn deadlines<B: Backend>(h: &mut Harness<B>) {

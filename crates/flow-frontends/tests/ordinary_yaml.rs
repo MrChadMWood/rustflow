@@ -428,10 +428,10 @@ fn rejects_malformed_retry_at_the_policy_field() {
         ("false", "YAML_EXPECTED_MAPPING", "", "false"),
         ("{backoff: fixed}", "YAML_REQUIRED_FIELD", "", "retry"),
         (
-            "{delay_ms: 1, jitter: true}",
+            "{delay_ms: 1, jitter_permille: 250}",
             "YAML_UNKNOWN_FIELD",
-            "/jitter",
-            "jitter",
+            "/jitter_permille",
+            "jitter_permille",
         ),
     ] {
         assert_rejected(
@@ -441,10 +441,29 @@ fn rejects_malformed_retry_at_the_policy_field() {
             token,
         );
     }
-    for (field, tokens) in [
-        ("delay_ms", &["0", "-1", "60001", "'5'", "5.0", "true"][..]),
-        ("max_retries", &["0", "4"][..]),
-        ("backoff", &["linear"][..]),
+    // Each key out of the execution engine's range has its own code.
+    for (field, code, tokens) in [
+        (
+            "delay_ms",
+            "RETRY_DELAY_RANGE",
+            &["0", "-1", "2592000001", "'5'", "5.0", "true"][..],
+        ),
+        (
+            "max_retries",
+            "RETRY_MAX_RETRIES_RANGE",
+            &["0", "10001", "2.0", "'3'"][..],
+        ),
+        (
+            "max_delay_ms",
+            "RETRY_MAX_DELAY_RANGE",
+            &["0", "2592000001", "null"][..],
+        ),
+        (
+            "jitter",
+            "RETRY_JITTER_RANGE",
+            &["-0.1", "1.001", "0.0005", "2", "true", "'25%'"][..],
+        ),
+        ("backoff", "YAML_INVALID_RETRY_POLICY", &["linear"][..]),
     ] {
         for token in tokens {
             let base = if field == "delay_ms" {
@@ -456,7 +475,7 @@ fn rejects_malformed_retry_at_the_policy_field() {
                 &format!(
                     "{HEADER}  seed: {{callable: tasks.seed, retry: {{{base}{field}: {token}}}}}\n"
                 ),
-                "YAML_INVALID_RETRY_POLICY",
+                code,
                 &format!("/producers/seed/retry/{field}"),
                 token,
             );
@@ -469,6 +488,33 @@ fn rejects_malformed_retry_at_the_policy_field() {
         .unwrap_err()
         .code,
         "YAML_DUPLICATE_KEY"
+    );
+}
+
+/// The execution engine's retry range projects canonically, as the Python
+/// declaration parser writes it: defaults omitted, jitter a number.
+#[test]
+fn projects_the_engine_retry_range_canonically() {
+    let source = format!(
+        "{HEADER}{SEED}{}",
+        concat!(
+            "  long: {callable: tasks.long, retry: {jitter: 0.25, max_delay_ms: 10800000, backoff: exponential, max_retries: 10000, delay_ms: 7200000}}\n",
+            "  month: {callable: tasks.month, retry: {delay_ms: 2592000000, max_delay_ms: 2592000000}}\n",
+            "  whole: {callable: tasks.whole, retry: {delay_ms: 1, jitter: 1}}\n",
+            "  none: {callable: tasks.none, retry: {delay_ms: 1, jitter: 0, max_retries: 1, backoff: fixed}}\n",
+        )
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"],
+        json!([
+            {"name": "long", "inputs": {}, "retry": {"delay_ms": 7_200_000, "max_retries": 10_000,
+             "backoff": "exponential", "max_delay_ms": 10_800_000, "jitter": 0.25}},
+            {"name": "month", "inputs": {}, "retry": {"delay_ms": 2_592_000_000_u64, "max_delay_ms": 2_592_000_000_u64}},
+            {"name": "none", "inputs": {}, "retry": {"delay_ms": 1}},
+            {"name": "seed", "inputs": {}},
+            {"name": "whole", "inputs": {}, "retry": {"delay_ms": 1, "jitter": 1.0}}
+        ])
     );
 }
 

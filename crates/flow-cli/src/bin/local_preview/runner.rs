@@ -2924,7 +2924,8 @@ impl Entry<'_> {
             retry: if self.task.once.is_some() {
                 None
             } else {
-                self.task.retry
+                // `RETRY_ROUTE_RANGE` held the policy to this route's bounds.
+                self.task.retry.and_then(wire::TaskRetry::legacy)
             },
         }
     }
@@ -3178,7 +3179,7 @@ impl<'a> Graph<'a> {
                     .chain(selected.retained.keys())
                     .collect();
                 if selected.source_inputs != original.invocation.inputs
-                    || selected.retry != task.retry
+                    || selected.retry != task.retry.and_then(wire::TaskRetry::legacy)
                     || !resolved.into_iter().eq(&original.predecessors)
                 {
                     return Err(Error::Native);

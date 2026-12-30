@@ -187,7 +187,9 @@ source or the command arguments are invalid.
 ## Opt-in retry
 
 `@task(retry={"delay_ms": 250})` allows one retry after a fixed delay. The
-delay must be an integer from 1 through 60000 milliseconds. The decorator also
+delay must be an integer from 1 through 2592000000 milliseconds (30 days);
+`max_retries`, `backoff`, `max_delay_ms` and `jitter` are described in
+[Retry failed tasks](../runbooks/retry.md#allow-more-retries-longer-delays-and-jitter). The decorator also
 accepts `inputs={...}` and `after=[...]` alongside `retry`. For example, this
 read-only task can try again if its input file is not yet present:
 

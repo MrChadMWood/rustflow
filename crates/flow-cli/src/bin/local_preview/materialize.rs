@@ -6,7 +6,7 @@ use super::{
     exchange, finish,
     lease::postgres::{EXCHANGE_BUDGET, ReservedControl},
     prepare_attempt, scalar_postgres, store,
-    wire::{AttemptReply, Scalar, Task, WireValue},
+    wire::{AttemptReply, Scalar, Task, TaskRetry, WireValue},
     write_response,
 };
 use flow_model::{
@@ -164,7 +164,8 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             }
         }
     };
-    let retry = task.retry;
+    // `RETRY_ROUTE_RANGE` held the policy to this old route's bounds.
+    let retry = task.retry.and_then(TaskRetry::legacy);
     if retry.is_some_and(|policy| {
         !prerequisites.is_empty()
             || !followers.is_empty()
@@ -1152,7 +1153,10 @@ where
                     && task.semantic_yield.is_none();
                 // A classified staging error with remaining pinned budget ends
                 // this attempt; only a new claim after the delay runs again.
-                if let Some(policy) = task.retry.filter(|_| ordinary_batch)
+                if let Some(policy) = task
+                    .retry
+                    .and_then(TaskRetry::legacy)
+                    .filter(|_| ordinary_batch)
                     && store.retry_staging(&claim.fence)?
                 {
                     (claim, started) =

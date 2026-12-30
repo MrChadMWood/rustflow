@@ -170,7 +170,8 @@ mod legacy {
                             || task.retry.is_some()
                             || !task.assets.is_empty()
                             || task.subsettable))
-                    || task.retry.is_some_and(|retry| !retry.is_valid())
+                    // The old routes' bounds: the policy a frozen reader decoded.
+                    || task.retry.is_some_and(|retry| retry.legacy().is_none())
                     || task
                         .inputs
                         .iter()
@@ -497,6 +498,12 @@ fn random_plan(rng: &mut Rng) -> Value {
                 json!({"delay_ms": 10, "max_retries": 2}),
                 json!({"delay_ms": 10, "backoff": "exponential"}),
                 json!({"delay_ms": 0}),
+                // The engine's range, which an old route refuses.
+                json!({"delay_ms": 7_200_000, "max_retries": 10_000, "max_delay_ms": 10_800_000, "jitter": 0.25}),
+                json!({"delay_ms": 10, "max_retries": 10_001}),
+                json!({"delay_ms": 2_592_000_001_u64}),
+                json!({"delay_ms": 10, "max_delay_ms": 0}),
+                json!({"delay_ms": 10, "jitter": 0.0005}),
             ]);
         }
         if rng.one_in(8) {
@@ -1087,7 +1094,11 @@ const OLD_SITES: &[(&str, &[&str])] = &[
             "TRIGGER_RULE_WITH_INPUTS",
             "TRIGGER_RULE_WITH_RETRY",
             "TRIGGER_RULE_WITH_ASSETS",
-            "RETRY_INVALID",
+            "RETRY_MAX_RETRIES_RANGE",
+            "RETRY_DELAY_RANGE",
+            "RETRY_MAX_DELAY_RANGE",
+            "RETRY_JITTER_RANGE",
+            "RETRY_ROUTE_RANGE",
         ],
     ),
     ("wire.rs read_inner asset keys", &["ASSETS_PER_TASK"]),

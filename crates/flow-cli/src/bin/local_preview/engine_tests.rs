@@ -256,6 +256,132 @@ fn lowering_maps_edges_rules_retry_and_deadline_and_the_engine_admits_it() {
     );
 }
 
+/// Authored retry reaches the engine's `RetryPolicy` range: 10,000 retries,
+/// 30-day delays, a cap and jitter lower exactly; a plan an old route takes
+/// keeps that route's bounds; each key out of range has its own code on
+/// either route; the canonical form leaves old policies' revisions alone.
+#[test]
+fn retry_authoring_reaches_the_engine_policy() {
+    let task = |policy: &str| format!(r#"{{"name":"a","inputs":{{}},"retry":{policy}}}"#);
+    let wide = r#"{"delay_ms":7200000,"max_retries":10000,"backoff":"exponential","max_delay_ms":2592000000,"jitter":0.25}"#;
+    let raw = frame(&[&task(wide)]);
+    let lowered = lower(&routed(&raw, true).unwrap(), None).unwrap();
+    assert_eq!(
+        lowered.plan.tasks[0].retry,
+        Some(RetryPolicy {
+            max_retries: 10_000,
+            delay_ms: 7_200_000,
+            backoff: Backoff::Exponential,
+            max_delay_ms: Some(2_592_000_000),
+            jitter_permille: 250,
+            retry_on: RetryOn::Only(vec![RETRY_CLASS.into()]),
+        })
+    );
+    // The same policy written in another key order and number spelling is
+    // the same plan revision.
+    let respelled = r#"{"jitter":2.5e-1,"max_delay_ms":2592000000,"backoff":"exponential","max_retries":10000,"delay_ms":7200000}"#;
+    assert_eq!(
+        lower(&routed(&frame(&[&task(respelled)]), true).unwrap(), None)
+            .unwrap()
+            .plan
+            .revision(),
+        lowered.plan.revision()
+    );
+    // Each key alone, at its bound.
+    for (policy, check) in [
+        (r#"{"delay_ms":2592000000}"#, (1, 2_592_000_000, None, 0)),
+        (
+            r#"{"delay_ms":1,"max_retries":10000}"#,
+            (10_000, 1, None, 0),
+        ),
+        (r#"{"delay_ms":1,"max_delay_ms":1}"#, (1, 1, Some(1), 0)),
+        (r#"{"delay_ms":1,"jitter":1.0}"#, (1, 1, None, 1000)),
+        (r#"{"delay_ms":1,"jitter":0.001}"#, (1, 1, None, 1)),
+    ] {
+        let raw = frame(&[&task(policy)]);
+        let retry = lower(&routed(&raw, true).unwrap(), None)
+            .unwrap()
+            .plan
+            .tasks[0]
+            .retry
+            .clone()
+            .unwrap();
+        assert_eq!(
+            (
+                retry.max_retries,
+                retry.delay_ms,
+                retry.max_delay_ms,
+                retry.jitter_permille
+            ),
+            check,
+            "{policy}"
+        );
+        assert_eq!(
+            routed(&raw, false).err().unwrap(),
+            ["RETRY_ROUTE_RANGE"],
+            "{policy}"
+        );
+    }
+    assert_eq!(routed(&raw, false).err().unwrap(), ["RETRY_ROUTE_RANGE"]);
+    // Out of range, refused with the key's code on both routes.
+    for (policy, code) in [
+        (r#"{"delay_ms":0}"#, "RETRY_DELAY_RANGE"),
+        (r#"{"delay_ms":2592000001}"#, "RETRY_DELAY_RANGE"),
+        (
+            r#"{"delay_ms":1,"max_retries":0}"#,
+            "RETRY_MAX_RETRIES_RANGE",
+        ),
+        (
+            r#"{"delay_ms":1,"max_retries":10001}"#,
+            "RETRY_MAX_RETRIES_RANGE",
+        ),
+        (
+            r#"{"delay_ms":1,"max_retries":18446744073709551615}"#,
+            "RETRY_MAX_RETRIES_RANGE",
+        ),
+        (
+            r#"{"delay_ms":1,"max_delay_ms":0}"#,
+            "RETRY_MAX_DELAY_RANGE",
+        ),
+        (
+            r#"{"delay_ms":1,"max_delay_ms":2592000001}"#,
+            "RETRY_MAX_DELAY_RANGE",
+        ),
+        (r#"{"delay_ms":1,"jitter":-0.1}"#, "RETRY_JITTER_RANGE"),
+        (r#"{"delay_ms":1,"jitter":1.001}"#, "RETRY_JITTER_RANGE"),
+        (r#"{"delay_ms":1,"jitter":0.0005}"#, "RETRY_JITTER_RANGE"),
+    ] {
+        for engine in [true, false] {
+            assert_eq!(
+                routed(&frame(&[&task(policy)]), engine).err().unwrap(),
+                [code],
+                "{policy} engine {engine}"
+            );
+        }
+    }
+    // Old-route policies: unchanged bounds and an unchanged engine lowering.
+    for policy in [
+        r#"{"delay_ms":60000}"#,
+        r#"{"delay_ms":250,"max_retries":3,"backoff":"exponential"}"#,
+    ] {
+        let raw = frame(&[&task(policy)]);
+        routed(&raw, false).unwrap();
+        let retry = lower(&routed(&raw, true).unwrap(), None)
+            .unwrap()
+            .plan
+            .tasks[0]
+            .retry
+            .clone()
+            .unwrap();
+        assert_eq!((retry.max_delay_ms, retry.jitter_permille), (None, 0));
+    }
+    let digest = |policy: &str| parse(&frame(&[&task(policy)])).digest().unwrap();
+    assert_eq!(
+        digest(r#"{"delay_ms":250}"#),
+        digest(r#"{"delay_ms":250,"max_retries":1,"backoff":"fixed","jitter":0}"#)
+    );
+}
+
 /// A recording task's retry is admitted and lowered on the engine, where a
 /// failure publishes no record; the old routes (artifact root, subset)
 /// still refuse it.

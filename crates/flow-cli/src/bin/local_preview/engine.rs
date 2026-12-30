@@ -247,6 +247,27 @@ fn task_assets(task: &wire::Task) -> flow_engine::TaskAssets {
     }
 }
 
+/// The engine policy of an authored retry, which the admission table
+/// already held to the engine's range; it retries only `RetryTask`.
+pub fn retry_policy(retry: wire::TaskRetry) -> Result<RetryPolicy> {
+    let policy = RetryPolicy {
+        max_retries: u32::try_from(retry.max_retries).map_err(|_| Error::Contract)?,
+        delay_ms: retry.delay_ms,
+        backoff: match retry.backoff {
+            RetryBackoff::Fixed => Backoff::Fixed,
+            RetryBackoff::Exponential => Backoff::Exponential,
+        },
+        max_delay_ms: retry.max_delay_ms,
+        jitter_permille: retry.jitter_permille().ok_or(Error::Contract)?,
+        retry_on: RetryOn::Only(vec![RETRY_CLASS.to_owned()]),
+    };
+    if policy.is_valid() {
+        Ok(policy)
+    } else {
+        Err(Error::Contract)
+    }
+}
+
 /// Lower a plan with no legacy facets. The wire rows already admitted it on
 /// the engine route, so D6 holds here: a tolerant rule's inputs are optional.
 pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
@@ -345,17 +366,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             loss_policy: flow_model::native_task::LossPolicy::Hold,
             queue: flow_engine::plan::DEFAULT_QUEUE.to_owned(),
             trigger_rule,
-            retry: task.retry.map(|retry| RetryPolicy {
-                max_retries: u32::from(retry.max_retries),
-                delay_ms: u64::from(retry.delay_ms),
-                backoff: match retry.backoff {
-                    RetryBackoff::Fixed => Backoff::Fixed,
-                    RetryBackoff::Exponential => Backoff::Exponential,
-                },
-                max_delay_ms: None,
-                jitter_permille: 0,
-                retry_on: RetryOn::Only(vec![RETRY_CLASS.to_owned()]),
-            }),
+            retry: task.retry.map(retry_policy).transpose()?,
             deadline_at_ms: task.deadline_at_ms,
             attempt_timeout_ms: None,
             after: edges.into_values().collect(),

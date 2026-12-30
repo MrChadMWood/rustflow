@@ -82,16 +82,22 @@ function. Pass `--yaml` on run and resume (or `yaml=` in the SDK); the original
 manifest bytes must match as well as the Python bytes. The policy is not
 supported on YAML selected rerun or linked resume.
 
-### Use a bounded retry budget on SQLite
+### Use a larger retry budget
 
-For a SQLite scalar run or a SQLite managed-object run, opt into more retries with
+Opt into more retries with, for example,
 `retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"}`.
-`max_retries` counts retries **after** the initial attempt (one through three;
-default one). `backoff` is `"fixed"` (default) or `"exponential"`. The latter
-doubles the base delay for each successive retry, capped at 60 seconds. The
-store records each classified failure and its chosen eligibility time. Reopening
-or resuming early does not consume a retry or recalculate that time. Once the
-budget is exhausted, another `RetryTask` is a definitive failure.
+`max_retries` counts retries **after** the initial attempt (1 to 10,000;
+default one). `delay_ms` is 1 ms to 30 days (2,592,000,000 ms). `backoff` is
+`"fixed"` (default) or `"exponential"`. The latter doubles the base delay for
+each successive retry, up to `max_delay_ms` (1 ms to 30 days; 30 days when
+omitted). `jitter`, a fraction from 0 to 1 in steps of 0.001 (default 0),
+takes up to that fraction off each delay; the failed attempt fixes the amount.
+The store records each classified failure and its chosen eligibility time.
+Reopening or resuming early, or a runner that stops during a delay of hours,
+does not consume a retry or recalculate that time. Once the budget is
+exhausted, another `RetryTask` is a definitive failure. Each key out of range
+is refused with its own code (`RETRY_DELAY_RANGE`, `RETRY_MAX_RETRIES_RANGE`,
+`RETRY_MAX_DELAY_RANGE`, `RETRY_JITTER_RANGE`).
 
 Managed-object plans use the same scheduler. A retry can take already accepted
 objects as arguments or accept a new managed return using the retained codec.
@@ -108,8 +114,10 @@ runs and to unconfigured object runs with a local artifact root or a
 versioned S3 `--object-store`; there each attempt uploads its own object
 version and only the accepted attempt's exact version is pinned.
 Non-default policies are refused on raw bytes-artifact, materialization, and linked scalar rerun routes; a linked object
-rerun keeps its source's bounded budget. There is no
-jitter. Uncertain loss still does not authorize repetition.
+rerun keeps its source's bounded budget. A plan with a feature that still runs
+without the execution engine takes at most 3 retries of at most 60 seconds,
+without `max_delay_ms` or `jitter` (`RETRY_ROUTE_RANGE`). Uncertain loss still
+does not authorize repetition.
 
 ### Set an absolute cutoff on a task
 
