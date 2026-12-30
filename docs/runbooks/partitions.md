@@ -197,6 +197,40 @@ A check over a partitioned asset is reported per partition: `True`,
 partition key to verdict. A partition returned `EMPTY` has no value to
 check.
 
+### Read the run's partitions in any task
+
+Every task of a run that selects partitions can ask which ones, without
+recording an asset. `partition_keys("sources")` takes a domain's name (or
+its declaration, `dynamic("sources")`); `partition_keys(archive)` takes a
+partitioned asset whose domain the run selects. Both return the run's
+selected keys at the membership pinned when the run was submitted:
+`--partitions sources=all` is resolved once, then, so a member added while
+the run is going is not in it, and an asset's keys are those keys within
+its extent, exactly the partitions the task that records the asset
+produces. A selection of every dimension of a multi domain gives the
+multi domain's keys as their product. `partition_window` works the same
+way. A domain the run did not select raises `LookupError` saying so.
+Nothing is declared for it, so a plain task with `retry` and
+`loss_policy="retry_safe"` reads it too:
+
+```python
+from rflow.local import asset, dynamic, partition_keys, task
+from caption_helpers import download  # your installed package
+
+archive = asset("captions:archive", partitions=dynamic("sources"))
+
+@task(retry={"delay_ms": 1000, "max_retries": 3}, loss_policy="retry_safe")
+def fetch():
+    return {source: download(source) for source in partition_keys("sources")}
+
+@task(inputs={"pages": "fetch"}, assets=["captions:archive"], record_assets=True)
+def index(pages):
+    return {source: pages[source] for source in partition_keys(archive)}
+```
+
+`run_context().partitions` holds the request as submitted (`{"sources":
+"all"}`), not the keys.
+
 ## Read an asset's data
 
 `ASSET.data()` as a parameter's default makes an *input port*: the

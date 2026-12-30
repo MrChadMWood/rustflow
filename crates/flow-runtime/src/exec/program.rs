@@ -1,6 +1,7 @@
 //! What a worker runs: programs, one attempt's inputs, its outcome and the
 //! stop signal a body must obey.
 
+use flow_engine::partition::RunSelection;
 use flow_engine::{BodyStarted, OutputSlices, PlanSpec, ReportedCheck, SlotContract};
 use flow_model::native_lifecycle::{AttemptReport, redact_failure};
 use flow_model::native_task::Fence;
@@ -169,6 +170,9 @@ pub struct Attempt {
     /// instances are `SLOT@KEY` for these keys (any key of the domain on a
     /// `reported` port).
     pub output_slices: Vec<OutputSlices>,
+    /// The run's resolved selection, for a run that pins partition domains:
+    /// what `partition_keys` reads in any task of the run.
+    pub selection: Option<Arc<RunSelection>>,
 }
 
 impl Attempt {

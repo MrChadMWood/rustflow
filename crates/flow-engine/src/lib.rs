@@ -2275,6 +2275,25 @@ impl<S: Store> Engine<S> {
         )
     }
 
+    /// The resolved selection of `run` for any of its tasks: each domain
+    /// it pins and each of `bindings` (the plan's partitioned assets) on
+    /// one, the selected keys at the run's pins; `None` for a run that
+    /// pins no domain ([`partition::run_selection`]). Reads history only.
+    pub fn run_selection(
+        &mut self,
+        run: &str,
+        bindings: &BTreeMap<String, partition::AssetPartitionSpec>,
+    ) -> Result<Option<partition::RunSelection>> {
+        require(valid_key(run))?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        Ok(partition::run_selection(
+            &mut tx,
+            run,
+            bindings,
+            self.limits.port_slices,
+        )?)
+    }
+
     /// The stored plan document of a revision; `PlanSpec::parse` reads it.
     pub fn plan_document(&mut self, revision: &str) -> Result<Option<Vec<u8>>> {
         require(flow_model::native_task::valid_digest(revision))?;
