@@ -1406,6 +1406,15 @@ impl<S: Store> Engine<S> {
     /// replay the receipt of the identical commit. On [`Error::CommitUnknown`]
     /// call [`Engine::lookup`] with the commit id until it is decided.
     pub fn complete(&mut self, envelope: &Envelope) -> Result<Receipt> {
+        self.complete_wake(envelope).map(|(receipt, _)| receipt)
+    }
+
+    /// [`Self::complete`], also returning the stored wake of the throttle
+    /// wait the completion scheduled: `Some` for an accepted `throttled`
+    /// failure of a limit holder that waits to run again
+    /// ([`limits`]), and for every replay of that commit, whatever the
+    /// invocation did since.
+    pub fn complete_wake(&mut self, envelope: &Envelope) -> Result<(Receipt, Option<i64>)> {
         require(envelope.is_well_formed(&self.limits))?;
         let mut tx = self.store.begin(Intent::Write)?;
         let ctx = tx.load_completion_context(
@@ -1432,9 +1441,40 @@ impl<S: Store> Engine<S> {
             }
             _ => None,
         };
-        match decide::decide_complete(&ctx, &self.deployment, envelope, recording.as_ref())? {
-            CompleteDecision::Replay(receipt) => Ok(receipt),
+        let throttle = limits::throttle(&mut tx, &ctx, envelope)?;
+        match decide::decide_complete(
+            &ctx,
+            &self.deployment,
+            envelope,
+            recording.as_ref(),
+            throttle.as_ref(),
+        )? {
+            CompleteDecision::Replay(receipt) => {
+                // The wake is the one stored with the commit.
+                let wake = if envelope.failure_class() == Some(limits::FAILURE_THROTTLED)
+                    && ctx.deployment.limits
+                {
+                    let fence = &envelope.fence;
+                    tx.load_limit_throttles(
+                        &fence.invocation.run,
+                        &fence.invocation.task,
+                        fence.epoch,
+                    )?
+                    .at
+                    .filter(|row| row.commit == envelope.commit)
+                    .map(|row| row.wake_at_ms)
+                } else {
+                    None
+                };
+                Ok((receipt, wake))
+            }
             CompleteDecision::Accept(receipt, mut mutations) => {
+                let wake = mutations.iter().find_map(|mutation| match mutation {
+                    Mutation::Limits(flow_store_api::limits::LimitMutation::InsertThrottle(
+                        row,
+                    )) => Some(row.wake_at_ms),
+                    _ => None,
+                });
                 let condemned = values::condemned_objects(&mut tx, &mutations)?;
                 if !condemned.is_empty() {
                     return Err(Error::StoreAgain(condemned));
@@ -1480,7 +1520,7 @@ impl<S: Store> Engine<S> {
                 limits::last(&mut mutations);
                 tx.apply(mutations)?;
                 committed(tx)?;
-                Ok(receipt)
+                Ok((receipt, wake))
             }
         }
     }

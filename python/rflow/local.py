@@ -57,6 +57,7 @@ __all__ = [
     "PlanRefused",
     "REPEAT_RISK",
     "RetryTask",
+    "Throttled",
     "Recovery",
     "RunRequest",
     "approve_run",
@@ -238,6 +239,72 @@ class LocalRunIncomplete(LocalCommandError):
 
 class RetryTask(Exception):
     """Explicitly classify a task failure as safe to retry if it opted in."""
+
+
+# The engine's longest delay: 30 days.
+_MAX_RETRY_AFTER_MS = 30 * 24 * 60 * 60 * 1000
+
+
+def _retry_after_ms(value, now=None):
+    """Milliseconds of a ``Retry-After``: a number of seconds (an int, a
+    float or its text) or an HTTP-date, from ``now`` (an aware datetime; the
+    current time when None). At most 30 days; a date in the past is 0.
+    ``None`` for no value and for one that is neither."""
+    import email.utils
+    import math
+
+    if value is None or type(value) is bool:
+        return None
+    if isinstance(value, bytes):
+        try:
+            value = value.decode("ascii")
+        except UnicodeDecodeError:
+            return None
+    seconds = None
+    if isinstance(value, (int, float)):
+        seconds = float(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", text, re.ASCII):
+            seconds = float(text)
+        else:
+            try:
+                at = email.utils.parsedate_to_datetime(text)
+            except (TypeError, ValueError, IndexError):
+                return None
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=datetime.timezone.utc)
+            if now is None:
+                now = datetime.datetime.now(datetime.timezone.utc)
+            seconds = (at - now).total_seconds()
+    if seconds is None or math.isnan(seconds):
+        return None
+    seconds = min(max(seconds, 0.0), _MAX_RETRY_AFTER_MS / 1000)
+    return min(math.ceil(seconds * 1000), _MAX_RETRY_AFTER_MS)
+
+
+class Throttled(Exception):
+    """The service this task calls asked it to slow down (an HTTP 429).
+
+    Raise it from a task on a project target. ``retry_after`` is what the
+    service asked for: seconds (a number or its text) or a raw
+    ``Retry-After`` header value, which may be an HTTP-date; a value that is
+    neither is ignored. ``retry_after_ms`` is that delay in milliseconds, or
+    ``None``.
+
+    A task that is a member of a named limit (``limits:`` in the project
+    file) is run again later by the limit's ``on-throttle`` policy, no
+    earlier than ``retry_after``; the wait uses none of the task's own
+    ``retry`` budget, and the limit is paused until then, so no other
+    member starts meanwhile. A task under no limit is retried only when it
+    declares ``retry``, as for ``RetryTask``, no earlier than
+    ``retry_after``.
+    """
+
+    def __init__(self, message=None, *, retry_after=None):
+        super().__init__(*(() if message is None else (message,)))
+        self.retry_after = retry_after
+        self.retry_after_ms = _retry_after_ms(retry_after)
 
 
 # The worker compares by identity, never by equality or truthiness.
@@ -2199,7 +2266,7 @@ def _resource_dependencies(node):
 
 # The rflow.local names a task module imports to declare its plan.
 _DECLARATION_IMPORTS = frozenset((
-    "task", "resource", "RetryTask", "COMPLETED_EMPTY", "defer", "AssetResult",
+    "task", "resource", "RetryTask", "Throttled", "COMPLETED_EMPTY", "defer", "AssetResult",
     "asset", "AssetView", "Uses", "run_context", "sensor", "RunRequest", "Evaluation",
     # AU-11.
     "recovery", "Recovery",
@@ -4733,7 +4800,7 @@ def _engine_report(result, *, running):
                     "state", "attempts", "retries_used", "trigger_rule", "failure",
                     "failure_class", "failure_message", "cancel_requested", "value",
                     "eligible_at_ms", "outputs", "input_unavailable", "materializations",
-                    "waiting_on",
+                    "waiting_on", "throttles_used", "throttled",
                 }
                 or ("outputs" in task) is not (task["state"] == "succeeded")
                 or ("materializations" in task and (
@@ -4751,6 +4818,19 @@ def _engine_report(result, *, running):
                 or ("eligible_at_ms" in task) is not (task["state"] == "retry_wait")
                 or ("eligible_at_ms" in task and type(task["eligible_at_ms"]) is not int)
                 or ("failure_message" in task and type(task["failure_message"]) is not str)
+                or ("throttles_used" in task) is not ("throttled" in task)
+                or ("throttled" in task and not (
+                    type(task["throttles_used"]) is int and task["throttles_used"] >= 1
+                    and type(task["throttled"]) is dict
+                    and task["throttled"].keys() == {
+                        "attempt", "at_ms", "retry_after_ms", "wake_at_ms",
+                    }
+                    and all(
+                        type(task["throttled"][name]) is int
+                        or (name == "retry_after_ms" and task["throttled"][name] is None)
+                        for name in task["throttled"]
+                    )
+                ))
             ):
                 raise ValueError
     except (ValueError, RecursionError, TypeError):

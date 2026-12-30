@@ -2791,13 +2791,24 @@ fn runs_json(
     out["unsuccessful"] = unsuccessful.into();
     if let Some(run) = started {
         out["started"] = run.into();
+        // Tasks of the started run that only an operator moves: parked for
+        // a limit paused with no end, or whose slots recovery holds retain.
+        if let Some(report) = report
+            && !(report.awaited_paused.is_empty() && report.awaited_held.is_empty())
+        {
+            out["waiting"] = json!({
+                "run": run,
+                "paused": report.awaited_paused,
+                "held": report.awaited_held,
+            });
+        }
     }
     Ok(out)
 }
 
 /// `rflow worker`: join the profile's deployment and serve it.
-fn worker(mut options: Options) -> Result<u8> {
-    let started = options.report_run.take();
+fn worker(options: Options) -> Result<u8> {
+    let started = options.report_run.clone();
     let Served {
         exit,
         report,
@@ -2981,6 +2992,9 @@ fn serve_worker(mut options: Options, mode: &Mode) -> Result<Served> {
         slots,
         lease_ms: options.lease_ms.unwrap_or(ExecOptions::default().lease_ms),
         idle_exit,
+        // `rflow run --target T FLOW` works until the run it started has
+        // nothing left that waits for a stored time.
+        await_run: options.report_run.take(),
         stop: Some(stop),
         drain: Some(drain),
         queues: options.queues.clone(),
@@ -3511,7 +3525,18 @@ fn serve_profile<S: Store>(
             },
         )?
     {
-        return Ok(None);
+        // A worker that awaits the run it was started for serves it while
+        // a task of that run waits for a stored time or for a limit an
+        // operator moves, though nothing is claimable now.
+        let waits = match &options.await_run {
+            Some(run) => engine.run_due(run).map_err(engine_error)?,
+            None => None,
+        };
+        if !waits.is_some_and(|waits| {
+            waits.due_ms.is_some() || !waits.paused.is_empty() || !waits.held.is_empty()
+        }) {
+            return Ok(None);
+        }
     }
     if let Some(old) = replace {
         let row = engine.worker(old).map_err(engine_error)?;

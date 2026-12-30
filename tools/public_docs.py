@@ -321,6 +321,7 @@ SDK_GROUPS = (
             "defer",
             "run_context",
             "RetryTask",
+            "Throttled",
             "AssetResult",
             "COMPLETED_EMPTY",
         ),

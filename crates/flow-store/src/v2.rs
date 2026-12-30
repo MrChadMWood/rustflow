@@ -2293,6 +2293,22 @@ impl Tx for SqliteTx<'_> {
         flow_store_api::limits::usage(&mut self.session(), limit)
     }
 
+    fn load_limit_throttles(
+        &mut self,
+        run: &str,
+        task: &str,
+        epoch: i64,
+    ) -> StoreResult<flow_store_api::limits::LimitThrottles> {
+        flow_store_api::limits::throttles(&mut self.session(), run, task, epoch)
+    }
+
+    fn load_run_throttles(
+        &mut self,
+        run: &str,
+    ) -> StoreResult<Vec<flow_store_api::limits::TaskThrottles>> {
+        flow_store_api::limits::run_throttles(&mut self.session(), run)
+    }
+
     fn load_limit_waits(
         &mut self,
         run: &str,

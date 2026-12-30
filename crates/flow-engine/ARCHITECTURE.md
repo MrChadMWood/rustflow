@@ -227,6 +227,36 @@ clears both columns and wakes every waiter. The pause is not part of the definit
 apply keeps it, as it keeps `next_unit_ms`. A candidate that is deferred and finds its
 limit paused or without a unit is not parked; the scan reaches it again.
 
+A completion whose failure class is `throttled` (`limits::FAILURE_THROTTLED`, the body
+raised `rflow.local.Throttled`; its `Status::Failed.retry_after_ms` is what the service
+asked for, part of the outcome digest only when present) is decided by the limits its
+dispatch held, read from the attempt's admission record (`limits::throttle`, no read in a
+deployment without limits or for any other class). `decide::next_state` then ignores the
+task's own retry policy: each limit's `on-throttle` policy (`named_limit.on_throttle`, a
+`RetryPolicy`; 20 waits from 30 s doubling to an hour with a quarter of jitter when the
+project declares none) must admit one more wait, and the wake is the latest of their
+backoffs and of `now + retry_after_ms` (`Next::ThrottleWait`). The invocation goes to
+`retry_wait` with `retries_used` untouched; the wait is one `limit_throttle` row
+(`LimitMutation::InsertThrottle`), so `throttles_used` is the row count of the task, and
+the row keeps the wake that `Engine::complete_wake` returns for the accepted commit and
+for every replay of it. Each of those limits is paused until the wake
+(`LimitMutation::Throttle`, under lock 11, ordered before the release's wake by
+`limits::last`; the pause record names the invocation; a pause that ends later, or has no
+end, is kept), so guard 7 admits no other member meanwhile and parks them until the pause
+ends. A policy with no wait left, or a wake at or after the deadline, makes the failure
+final with `failure = throttled`; a once task whose body started is `held` as after any
+failure. Both pause the limits for `retry_after_ms` when the task gave one. A `throttled`
+failure of a dispatch that held no limit follows the task's own retry policy (the CLI
+lowers an authored `retry` to the classes `retryable` and `throttled`), with
+`retry_after_ms` as a floor on the wait, and spends a retry.
+
+`Engine::run_due` is what a worker that awaits one run (`ExecOptions::await_run`, set by
+`rflow run --target T FLOW`) reads before an idle exit: the earliest `not_before_ms` after
+now of the run's `retry_wait` and `deferred` invocations and of its `ready` ones that have
+a `limit_waiter` row. A `ready` invocation parked for a gate or a missing input is not
+counted, and neither is one parked for a limit paused with no end or whose every slot a
+recovery hold retains: those limits are returned by name (`paused`, `held`).
+
 A reservation follows its dispatch as a write-scope reservation does (`limits::release`,
 `retain`, `resolve`): released on success, final failure, a retry wait, a return and a
 `retry_safe` loss; kept across a deferral; `held` with the recovery hold of a lost or

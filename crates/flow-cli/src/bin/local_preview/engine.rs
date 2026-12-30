@@ -49,8 +49,12 @@ pub const NAMESPACE: &str = flow_store::native_task::local_preview::NAMESPACE;
 /// The one output slot of a scalar task.
 pub const RETURN_SLOT: &str = "return";
 pub use flow_runtime::exec::python::{codec_contract, default_codec_contract};
-/// Failure class of `RetryTask`; an authored retry retries only this class.
+/// Failure class of `RetryTask`; an authored retry retries only this class
+/// and [`THROTTLED_CLASS`].
 pub const RETRY_CLASS: &str = "retryable";
+/// Failure class of `Throttled`. A dispatch that holds limits waits by
+/// their `on-throttle` policies; any other spends the task's own retry.
+pub const THROTTLED_CLASS: &str = flow_engine::limits::FAILURE_THROTTLED;
 /// Most concurrent task bodies one `flow-local` process runs.
 pub const MAX_SLOTS: usize = 64;
 
@@ -248,7 +252,8 @@ fn task_assets(task: &wire::Task) -> flow_engine::TaskAssets {
 }
 
 /// The engine policy of an authored retry, which the admission table
-/// already held to the engine's range; it retries only `RetryTask`.
+/// already held to the engine's range; it retries only `RetryTask` and
+/// `Throttled`.
 pub fn retry_policy(retry: wire::TaskRetry) -> Result<RetryPolicy> {
     let policy = RetryPolicy {
         max_retries: u32::try_from(retry.max_retries).map_err(|_| Error::Contract)?,
@@ -259,7 +264,7 @@ pub fn retry_policy(retry: wire::TaskRetry) -> Result<RetryPolicy> {
         },
         max_delay_ms: retry.max_delay_ms,
         jitter_permille: retry.jitter_permille().ok_or(Error::Contract)?,
-        retry_on: RetryOn::Only(vec![RETRY_CLASS.to_owned()]),
+        retry_on: RetryOn::Only(vec![RETRY_CLASS.to_owned(), THROTTLED_CLASS.to_owned()]),
     };
     if policy.is_valid() {
         Ok(policy)
@@ -2370,6 +2375,13 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
             ))
         })
         .collect();
+    // Tasks that waited after a `Throttled`: how often, and the latest wait.
+    let throttles: BTreeMap<String, flow_store_api::limits::TaskThrottles> = engine
+        .run_throttles(run)
+        .map_err(engine_error)?
+        .into_iter()
+        .map(|found| (found.last.task.clone(), found))
+        .collect();
     let mut ready_blocked = 0;
     let mut json_codecs = JsonCodecs::default();
     loop {
@@ -2398,6 +2410,15 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
             }
             if let Some(waiting_on) = limit_waits.get(&invocation.id.task) {
                 task["waiting_on"] = waiting_on.clone();
+            }
+            if let Some(found) = throttles.get(&invocation.id.task) {
+                task["throttles_used"] = found.used.into();
+                task["throttled"] = json!({
+                    "attempt": found.last.epoch,
+                    "at_ms": found.last.at_ms,
+                    "retry_after_ms": found.last.retry_after_ms,
+                    "wake_at_ms": found.last.wake_at_ms,
+                });
             }
             tasks.insert(invocation.id.task.clone(), task);
         }

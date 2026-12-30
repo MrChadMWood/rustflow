@@ -289,6 +289,7 @@ fn shape(table: RunTable) -> (&'static [&'static str], &'static str) {
         RunTable::OrderDecision => (&["run", "task", "epoch", "kind"], RUN),
         RunTable::LimitWaiter => (&["limit_name", "run", "task"], RUN),
         RunTable::LimitReservation => (&["limit_name", "run", "task", "epoch"], RUN),
+        RunTable::LimitThrottle => (&["run", "task", "epoch"], RUN),
         RunTable::EventOutbox => (&["seq"], RUN),
         RunTable::Edge => (&["run", "task", "predecessor", "binding"], RUN),
         RunTable::Reservation => (&["run", "task", "epoch", "kind", "name", "slice"], RUN),

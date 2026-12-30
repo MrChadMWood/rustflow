@@ -62,10 +62,15 @@ fn limit_json(view: &LimitView) -> Json {
         "now_ms": view.now_ms,
         "paused": view.paused(),
         "paused_until_ms": view.paused_until_ms(),
+        // `throttled`: the member task whose `Throttled` set the pause;
+        // null for an operator's pause.
         "pause": view.pause().map(|pause| json!({
             "at_ms": pause.at_ms,
             "reason": pause.reason,
+            "throttled": pause.throttled.map(|by| json!({"run": by.run, "task": by.task})),
         })),
+        // How a member that raises `Throttled` waits, as applied.
+        "on_throttle": serde_json::from_str::<Json>(&view.row.on_throttle).unwrap_or(Json::Null),
     })
 }
 

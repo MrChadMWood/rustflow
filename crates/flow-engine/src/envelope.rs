@@ -28,7 +28,31 @@ pub enum Status {
         /// Failure class the retry policy classifies.
         class: String,
         body_started: BodyStarted,
+        /// The task asks not to run again before this long after the
+        /// completion (a service's `Retry-After`): a floor on the wait
+        /// this failure schedules, never a reason to schedule one. At
+        /// most [`crate::retry::MAX_DELAY_MS`].
+        retry_after_ms: Option<u64>,
     },
+}
+
+impl Status {
+    /// A failure of `class` that asks for no delay.
+    pub fn failed(class: &str, body_started: BodyStarted) -> Self {
+        Self::Failed {
+            class: class.to_owned(),
+            body_started,
+            retry_after_ms: None,
+        }
+    }
+
+    /// `retry_after_ms` of a failure that gave one.
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        match self {
+            Self::Failed { retry_after_ms, .. } => *retry_after_ms,
+            Self::Succeeded => None,
+        }
+    }
 }
 
 /// The encoded bytes of one output value, or where they durably are.
@@ -477,6 +501,7 @@ impl Envelope {
             Status::Failed {
                 class,
                 body_started,
+                ..
             } => {
                 text.push_str(&format!("failed\0{class}\0{body_started:?}\0"));
             }
@@ -526,6 +551,10 @@ impl Envelope {
         if let Some(evaluation) = &self.evaluation {
             evaluation.digest_text(&mut text);
         }
+        // Likewise a failure that asks for no delay.
+        if let Some(retry_after_ms) = self.status.retry_after_ms() {
+            text.push_str(&format!("\0retry_after\0{retry_after_ms}"));
+        }
         blob_digest(text.as_bytes())
     }
 
@@ -551,6 +580,10 @@ impl Envelope {
         valid_fence(&self.fence)
             && valid_key(&self.commit)
             && self.failure_class().is_none_or(valid_key)
+            && self
+                .status
+                .retry_after_ms()
+                .is_none_or(|ms| ms <= crate::retry::MAX_DELAY_MS)
             && self.report.len() <= limits.report_bytes
             && slots.windows(2).all(|pair| pair[0] != pair[1])
             && self

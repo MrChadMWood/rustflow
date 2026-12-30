@@ -74,7 +74,9 @@ with a ``Hold`` over the run context and returns a ``Recovery`` (or
 ``None``, no action); its reply's evaluation is ``{"recovery": {"action",
 "reason", "evidence", "risk"}}``.
 The reply's status is ``"succeeded"`` (every output file written),
-``"failed"``, ``"retryable"``, ``"unavailable"``, ``"input_codec"`` (an input
+``"failed"``, ``"retryable"``, ``"throttled"`` (the body raised ``Throttled``;
+``"retry_after_ms"`` carries the delay it asked for, when it gave one),
+``"unavailable"``, ``"input_codec"`` (an input
 could not be decoded; the body did not start), ``"output_codec"`` (the
 returned value has no encoding under its codec), ``"untrusted"`` or
 ``"deferred"`` with the checkpoint as hex, followed by the optional report
@@ -94,8 +96,8 @@ import types
 from . import _structure, _values, local
 from ._local_worker import _HEX_DIGITS, _REPORTED_FAILURE, main
 from .local import (
-    EMPTY, AssetResult, Evaluation, RetryTask, RunContext, Slices, _Defer, _KEEP_CURSOR, _decode,
-    _identifier, _version_one,
+    EMPTY, AssetResult, Evaluation, RetryTask, RunContext, Slices, Throttled, _Defer,
+    _KEEP_CURSOR, _decode, _identifier, _version_one,
 )
 
 # Hex in both directions stays far inside the 64 MiB frame. The engine
@@ -733,15 +735,24 @@ def _decode_request(raw):
         function = _task(_import(code), function_name)
         if evaluator == "recovery":  # AU-11.
             return _recover(function, message["run"])
-        if evaluator is not None:
-            return _evaluate(function, message["run"])
         try:
+            if evaluator is not None:
+                return _evaluate(function, message["run"])
             value = function(**inputs)
         except RetryTask as exc:
             if retry and type(exc) is RetryTask:
                 _REPORTED_FAILURE[0] = exc
                 return {"version": 1, "status": "retryable"}
             raise
+        except Throttled as exc:
+            # The engine decides what follows: the `on-throttle` policy of
+            # the limits this dispatch holds, else the task's own retry.
+            _REPORTED_FAILURE[0] = exc
+            reply = {"version": 1, "status": "throttled"}
+            after = getattr(exc, "retry_after_ms", None)
+            if type(after) is int and 0 <= after <= MAX_DELAY_MS:
+                reply["retry_after_ms"] = after
+            return reply
         if type(value) is _Defer:
             if (
                 not resumable

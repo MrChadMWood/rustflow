@@ -790,6 +790,9 @@ struct Reply {
     /// An evaluator's result.
     #[serde(default)]
     evaluation: Option<WireEvaluation>,
+    /// With status `throttled`: the delay the body asked for.
+    #[serde(default)]
+    retry_after_ms: Option<u64>,
 }
 
 /// An evaluator's reply: `{"requests": [{"flow", "key", "params",
@@ -1278,6 +1281,7 @@ impl Program for PythonTasks {
                 evaluation: None,
                 slices: None,
                 empty: None,
+                retry_after_ms: None,
             }) if status == "deferred" && resumable => match from_hex(&checkpoint) {
                 Some(checkpoint) => Outcome::Deferred {
                     delay_ms,
@@ -1295,6 +1299,7 @@ impl Program for PythonTasks {
                 evaluation: Some(evaluation),
                 slices: None,
                 empty: None,
+                retry_after_ms: None,
             }) if status == "succeeded" && facts.evaluator.is_some() => {
                 let Some(evaluation) = evaluation.evaluation() else {
                     return broken("the child replied with a recovery action that does not exist");
@@ -1312,10 +1317,25 @@ impl Program for PythonTasks {
                 status,
                 delay_ms: None,
                 checkpoint_hex: None,
+                checks: None,
+                evaluation: None,
+                slices: None,
+                empty: None,
+                retry_after_ms,
+            }) if status == "throttled" => Outcome::Throttled {
+                retry_after_ms,
+                report: report(line, true),
+            },
+            Ok(Reply {
+                version: 1,
+                status,
+                delay_ms: None,
+                checkpoint_hex: None,
                 checks,
                 evaluation: None,
                 slices: reported_slices,
                 empty: reported_empty,
+                retry_after_ms: None,
             }) => match status.as_str() {
                 "succeeded" if facts.evaluator.is_some() => {
                     broken("the evaluator child replied without an evaluation")

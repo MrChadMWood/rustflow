@@ -593,6 +593,7 @@ fn drive<S: Store>(engine: &mut Engine<S>, job: &Job<'_>) -> Result<()> {
                 }
                 .into(),
                 body_started: BodyStarted::Yes,
+                retry_after_ms: None,
             }
         } else {
             Status::Succeeded

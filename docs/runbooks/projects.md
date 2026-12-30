@@ -554,15 +554,12 @@ so two `rflow run` processes and a restarted worker all space their
 starts by the same clock. A member that finds no unit stays `ready` and
 is started at the time its unit comes; nothing polls in between.
 
-A worker has to be there when the unit comes. `rflow worker` is; `rflow
-run --target dev orders` does what can start now and exits, and leaves the
-tasks that wait for a unit to the next invocation, as it leaves a task
-that waits to retry. Pass `--idle-exit SECONDS`, longer than the interval,
-to keep it until the run is through:
-
-```sh
-rflow run --target dev orders --idle-exit 30
-```
+A worker has to be there when the unit comes. `rflow worker` is, and so
+is `rflow run --target dev orders`: it works until the run it started is
+finished, and while a task of that run waits for its unit it sleeps until
+the unit comes and starts it, as it does for a task that waits to retry.
+`rflow run --target dev` without a flow does what can start now and exits;
+it leaves the tasks that wait to the next invocation.
 
 ```sh
 rflow limits show vendor-api --target dev
@@ -613,6 +610,76 @@ and no plan shows it. `rflow limits list` and `show` report `paused`,
 explain` of a waiting member reports the reason `paused` with the
 `resume` command. `rflow limits resume` ends the pause and starts the
 waiting members at once, subject to the limit's slots and rate.
+
+`rflow run --target dev orders` does not wait for a pause that has no
+end: when the tasks left in its run wait for a limit paused until `rflow
+limits resume`, it says so on standard error with the resume command and
+exits 4 (`RUN_BLOCKED`), leaving the run active. After the resume, the
+next `rflow run --target dev` or a running worker finishes the run. A
+pause with `--for` is waited for like any other time.
+
+### When the service says slow down
+
+A service that answers 429 knows better than any configured rate. Raise
+`Throttled` from the task with what the service asked for:
+
+```python
+import urllib.error
+import urllib.request
+
+from rflow.local import Throttled, task
+
+
+@task
+def fetch():
+    try:
+        with urllib.request.urlopen("https://vendor.example/orders") as reply:
+            return reply.read().decode()
+    except urllib.error.HTTPError as error:
+        if error.code == 429:
+            raise Throttled("the vendor answered 429",
+                            retry_after=error.headers.get("Retry-After")) from None
+        raise
+```
+
+`retry_after` takes seconds (a number or its text) or the raw
+`Retry-After` header, which may be an HTTP-date; a value that is neither
+is ignored. The task is a member of `vendor-api`, so the limit's
+`on-throttle` policy decides what follows:
+
+```yaml
+limits:
+  vendor-api:
+    rate: 1/2s
+    tasks: [orders.fetch, invoices.fetch]
+    on-throttle: {max_retries: 5, delay_ms: 10000}
+```
+
+The task waits ten seconds, then twenty, forty and so on (or the
+`retry_after`, when that is longer) and runs again, up to five times; the
+sixth `Throttled` fails it with the failure `throttled`. Without
+`on-throttle` a limit allows 20 waits that start at 30 seconds and double
+up to an hour. These waits are counted apart from the task's own `retry`:
+
+```sh
+rflow inspect --run-id RUN --target dev
+```
+
+```json
+{"tasks": {"fetch": {"state": "retry_wait", "attempts": 2, "retries_used": 0,
+                     "throttles_used": 2, "eligible_at_ms": 1798675223000,
+                     "throttled": {"attempt": 2, "at_ms": 1798675203000,
+                                   "retry_after_ms": 3000, "wake_at_ms": 1798675223000},
+                     "failure_class": "throttled"}}}
+```
+
+While the task waits, `vendor-api` is paused until `wake_at_ms`, so
+`invoices.fetch` does not start either, on any worker: `rflow limits show
+vendor-api` reports `paused` with `paused_until_ms` and, under
+`pause.throttled`, the run and task that was throttled. The pause ends by
+itself. `rflow run --target dev orders` sleeps through the wait and
+finishes the run; stopped meanwhile, it leaves the run active and the next
+`rflow run --target dev` after the wake finishes it.
 
 `rflow limits native` is a different table: the engine's fixed size
 limits for plans and requests, see [Limits](../reference/limits.md).

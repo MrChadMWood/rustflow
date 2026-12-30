@@ -743,6 +743,9 @@ impl<S: Store> Worker<'_, S> {
         let mut idle_since: Option<Instant> = None;
         let mut idle_wait = MIN_IDLE;
         let mut last_drain_check: Option<Instant> = None;
+        // The awaited run (`await_run`) has a task that waits for a stored
+        // time: no idle exit before this, the local time of the earliest.
+        let mut await_until: Option<Instant> = None;
         // The followed run is settled: claim nothing more, finish what runs.
         let mut settled: Option<RunStatus> = None;
         loop {
@@ -884,9 +887,18 @@ impl<S: Store> Worker<'_, S> {
                 idle_wait = MIN_IDLE;
                 continue;
             }
+            if await_until.is_some_and(|until| Instant::now() >= until) {
+                // The awaited time has come: look for its work for a whole
+                // idle period before the run's waits are read again.
+                await_until = None;
+                idle_since = None;
+                idle_wait = MIN_IDLE;
+                continue;
+            }
             if self.running.is_empty() && !self.undecided() {
                 let since = *idle_since.get_or_insert_with(Instant::now);
                 if self.follow.is_none()
+                    && await_until.is_none()
                     && self
                         .options
                         .idle_exit
@@ -902,6 +914,18 @@ impl<S: Store> Worker<'_, S> {
                         }
                         continue;
                     }
+                    if let Some(run) = self.options.await_run.clone()
+                        && let Some(waits) = patient(|| self.engine.run_due(&run))?
+                    {
+                        if let Some(due) = waits.due_ms {
+                            let ahead =
+                                u64::try_from(due.saturating_sub(waits.now_ms)).unwrap_or(0);
+                            await_until = Some(Instant::now() + Duration::from_millis(ahead));
+                            continue;
+                        }
+                        self.report.awaited_paused = waits.paused;
+                        self.report.awaited_held = waits.held;
+                    }
                     return Ok((Exit::Idle, None));
                 }
             } else {
@@ -909,6 +933,9 @@ impl<S: Store> Worker<'_, S> {
             }
             // Wait for a finished body, the next renewal or the poll bound.
             let mut wait = idle_wait.min(self.options.poll.max(MIN_IDLE));
+            if let Some(until) = await_until {
+                wait = wait.min(until.saturating_duration_since(Instant::now()));
+            }
             idle_wait = (idle_wait * 2).min(self.options.poll.max(MIN_IDLE));
             if let Some(next) = self
                 .running
@@ -1940,6 +1967,7 @@ impl<S: Store> Worker<'_, S> {
                 Status::Failed {
                     class: class.to_owned(),
                     body_started,
+                    retry_after_ms: None,
                 },
                 Vec::new(),
                 report,
@@ -1977,6 +2005,20 @@ impl<S: Store> Worker<'_, S> {
                 class::DEADLINE,
                 BodyStarted::Yes,
                 worker_note("the task deadline passed while the body ran"),
+            ),
+            Outcome::Throttled {
+                retry_after_ms,
+                report,
+            } => (
+                Status::Failed {
+                    class: class::THROTTLED.to_owned(),
+                    body_started: BodyStarted::Yes,
+                    retry_after_ms: retry_after_ms
+                        .map(|ms| ms.min(flow_engine::retry::MAX_DELAY_MS)),
+                },
+                Vec::new(),
+                report,
+                Vec::new(),
             ),
             Outcome::Failed {
                 class,
@@ -2058,6 +2100,7 @@ impl<S: Store> Worker<'_, S> {
             envelope.status = Status::Failed {
                 class: "output_contract".into(),
                 body_started: BodyStarted::Yes,
+                retry_after_ms: None,
             };
             envelope.outputs.clear();
             envelope.checks.clear();
@@ -2073,6 +2116,7 @@ impl<S: Store> Worker<'_, S> {
             envelope.status = Status::Failed {
                 class: "output_contract".into(),
                 body_started: BodyStarted::Yes,
+                retry_after_ms: None,
             };
             envelope.outputs.clear();
             envelope.checks.clear();
@@ -2204,6 +2248,7 @@ impl<S: Store> Worker<'_, S> {
             status: Status::Failed {
                 class: class.to_owned(),
                 body_started: BodyStarted::Yes,
+                retry_after_ms: None,
             },
             outputs: Vec::new(),
             report: encode_report(&worker_note(why), limits.report_bytes),
@@ -2234,6 +2279,7 @@ impl<S: Store> Worker<'_, S> {
                     status: Status::Failed {
                         class: class::ARTIFACT_STORE.to_owned(),
                         body_started: BodyStarted::Yes,
+                        retry_after_ms: None,
                     },
                     outputs: Vec::new(),
                     report: encode_report(

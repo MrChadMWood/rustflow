@@ -801,6 +801,11 @@ letters, digits, `_` or `-`.
 | `jitter` | a percentage such as `40%` | `"0%"` | each wait between two starts is lengthened by up to this share of itself, `0%` to `100%`; only with `rate` |
 | `groups` | list of names | `[]` | task groups whose tasks are members: `workers.groups` names and the groups tasks declare in code |
 | `tasks` | list of names | `[]` | member tasks as `FLOW.TASK`; a sensor's evaluator is `SENSOR.FUNCTION` |
+| `on-throttle.max_retries` | positive integer | `20` | most times one member task waits and runs again after it raises `Throttled`, 1 to 10000; the next `Throttled` fails it |
+| `on-throttle.delay_ms` | positive integer | `30000` | the first wait after a `Throttled`, in milliseconds, up to 30 days; a longer `retry_after` from the task is used instead |
+| `on-throttle.backoff` | `fixed` or `exponential` | `"exponential"` | `exponential` doubles the wait with each `Throttled` of the same task; `fixed` keeps it |
+| `on-throttle.max_delay_ms` | positive integer | `3600000` | the longest wait `backoff` reaches, in milliseconds, up to 30 days |
+| `on-throttle.jitter` | number | `0.25` | each wait is shortened by up to this share of itself, 0 to 1 in steps of 0.001; never below the task's `retry_after` |
 
 ```yaml
 limits:
@@ -814,6 +819,7 @@ limits:
     burst: 5
     jitter: 20%
     groups: [feeds]
+    on-throttle: {max_retries: 5, delay_ms: 10000}
 ```
 
 Rules:
@@ -871,9 +877,35 @@ Rules:
 - `rflow limits pause NAME` stops new starts of the members until `rflow
   limits resume NAME`. A pause is an operator's action, not a setting: it
   is stored on the target, no plan shows it and no apply ends it.
-- Only the fields above are accepted. What a call does when a limit
-  throttles it is not available in this build: `on-throttle` is refused as
-  an unknown key.
+- `on-throttle` is what happens when a member task raises
+  `rflow.local.Throttled` because the service behind the limit asked it
+  to slow down (an HTTP 429): the task waits and runs again. It is a
+  mapping of the five `on-throttle.*` fields above; each one left out
+  keeps its default, so every limit has a policy. The wait is the policy's
+  (`delay_ms`, doubled with each `Throttled` of the same task under
+  `backoff: exponential` up to `max_delay_ms`, shortened by up to
+  `jitter`) or the `retry_after` the task gave, whichever is longer.
+- A wait after `Throttled` uses none of the task's own `retry`: it is
+  counted in `throttles_used`, apart from `retries_used`, so a task with
+  `retry={"delay_ms": 1000, "max_retries": 1}` that is throttled five
+  times still has its one retry. A task that is a member of several
+  limits waits the longest of their policies and is counted against each.
+- When a task has been throttled `max_retries` times, the next
+  `Throttled` fails it with the failure `throttled`; its own `retry` does
+  not apply to it. The same holds when the wait would end at or after the
+  task's deadline: no wake is scheduled past a deadline. A `once: true`
+  task whose body started is held for an operator instead, as after any
+  other failure.
+- While a throttled task waits, each limit it is a member of is paused
+  until the task's wake: no other member starts meanwhile, on any worker.
+  A final `Throttled` that gave a `retry_after` pauses them for that long.
+  `rflow limits show` reports such a pause with the task under
+  `pause.throttled`; it ends by itself, `rflow limits resume` ends it
+  early, and it never shortens a pause that ends later.
+- A task under no limit that raises `Throttled` is retried by its own
+  `retry`, as for `RetryTask`, no earlier than its `retry_after`; without
+  `retry` it fails.
+- Only the fields above are accepted.
 
 `rflow limits list|show --target T` read the applied limits with who holds
 and who waits for them, and `rflow limits pause|resume` stop and restart

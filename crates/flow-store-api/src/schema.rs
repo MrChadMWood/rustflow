@@ -12,7 +12,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 219;
+pub const FORMAT: i64 = 220;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -1535,6 +1535,8 @@ pub const TABLES: &[Table] = &[
             // its record (who, when, why) as canonical JSON.
             col("paused_until_ms", Int).null().mutable(),
             col("pause", Text).null().mutable(),
+            // The `on-throttle` retry policy, canonical JSON.
+            col("on_throttle", Text).mutable(),
         ],
         primary_key: &["name"],
         indexes: &[],
@@ -1548,6 +1550,7 @@ pub const TABLES: &[Table] = &[
             "burst >= 1",
             "jitter_pct BETWEEN 0 AND 100",
             "(paused_until_ms IS NULL) = (pause IS NULL)",
+            "length(on_throttle) >= 2",
         ],
         deletable: Deletion::Never,
     },
@@ -1574,6 +1577,30 @@ pub const TABLES: &[Table] = &[
             index("limit_reservation_owner", &["run", "task"]),
         ],
         checks: &["epoch > 0"],
+        deletable: OF_RUN,
+    },
+    // One throttle wait of an invocation: an accepted `throttled` failure
+    // of a dispatch that held a limit. Their count is `throttles_used`;
+    // `wake_at_ms` is the wake a replay of the commit returns. Removed
+    // with its run.
+    Table {
+        name: "limit_throttle",
+        columns: &[
+            col("run", Text),
+            col("task", Text),
+            col("epoch", Int),
+            col("commit_id", Text),
+            col("retry_after_ms", Int).null(),
+            col("wake_at_ms", Int),
+            col("at_ms", Int),
+        ],
+        primary_key: &["run", "task", "epoch"],
+        indexes: &[],
+        checks: &[
+            "epoch > 0",
+            "length(commit_id) >= 1",
+            "retry_after_ms IS NULL OR retry_after_ms >= 0",
+        ],
         deletable: OF_RUN,
     },
     // A claimable invocation parked for a limit with no free slot: a

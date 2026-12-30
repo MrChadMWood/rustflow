@@ -244,7 +244,17 @@ LIMIT_FIELDS = (
     ("jitter", "percent", "0%", "each wait between two starts is lengthened by up to this share of itself, `0%` to `100%`; only with `rate`"),
     ("groups", "names", [], "task groups whose tasks are members: `workers.groups` names and the groups tasks declare in code"),
     ("tasks", "names", [], "member tasks as `FLOW.TASK`; a sensor's evaluator is `SENSOR.FUNCTION`"),
+    ("on-throttle.max_retries", "int", 20, "most times one member task waits and runs again after it raises `Throttled`, 1 to 10000; the next `Throttled` fails it"),
+    ("on-throttle.delay_ms", "int", 30000, "the first wait after a `Throttled`, in milliseconds, up to 30 days; a longer `retry_after` from the task is used instead"),
+    ("on-throttle.backoff", "fixed|exponential", "exponential", "`exponential` doubles the wait with each `Throttled` of the same task; `fixed` keeps it"),
+    ("on-throttle.max_delay_ms", "int", 3600000, "the longest wait `backoff` reaches, in milliseconds, up to 30 days"),
+    ("on-throttle.jitter", "number", 0.25, "each wait is shortened by up to this share of itself, 0 to 1 in steps of 0.001; never below the task's `retry_after`"),
 )
+_LIMIT_ON_THROTTLE = {
+    field.split(".", 1)[1]: (kind, default)
+    for field, kind, default, _ in LIMIT_FIELDS if field.startswith("on-throttle.")
+}
+_LIMIT_THROTTLE_RETRIES = 10_000
 _LIMIT_SLOTS = 1_000_000
 _LIMIT_RATE = re.compile(r"([1-9][0-9]{0,8})/([1-9][0-9]{0,8})?(ms|s|m|h|d)")
 _LIMIT_RATE_UNITS = {"ms": 1, "s": 1000, "m": 60_000, "h": 3_600_000, "d": 86_400_000}
@@ -1851,6 +1861,38 @@ def _partitions(document):
     return out
 
 
+def _on_throttle(given, path):
+    """The effective ``on-throttle`` policy of a limit: how a member task
+    that raises ``Throttled`` waits, and how often."""
+    fields = {} if given is None else _map(given[0], path, sorted(_LIMIT_ON_THROTTLE))
+    resolved = {}
+    for field, (kind, default) in _LIMIT_ON_THROTTLE.items():
+        if field not in fields:
+            resolved[field] = _default(default)
+            continue
+        child = fields[field][0]
+        where = f"{path}.{field}"
+        if field == "backoff":
+            if child.kind != "text" or child.value not in ("fixed", "exponential"):
+                _fail(child, f"{where} must be fixed or exponential")
+            value = child.value
+        elif field == "jitter":
+            value = child.value if child.kind in ("int", "float") else None
+            permille = None if value is None else round(value * 1000)
+            if permille is None or not 0 <= value <= 1 or abs(value * 1000 - permille) > 1e-9:
+                _fail(child, f"{where} must be a number from 0 to 1 in steps of 0.001, "
+                      "such as 0.25")
+            value = float(value)
+        else:
+            low, high = ((1, _LIMIT_THROTTLE_RETRIES) if field == "max_retries"
+                         else (1, _LIMIT_PERIOD_MS))
+            if child.kind != "int" or not low <= child.value <= high:
+                _fail(child, f"{where} must be a whole number from {low} to {high}")
+            value = child.value
+        resolved[field] = _leaf(value, "explicit", child.where)
+    return resolved
+
+
 def _limits(document, tasks, groups):
     """``limits.NAME`` entries with their effective values: how many member
     tasks run at once, how fast they start, and the members by group and by
@@ -1864,7 +1906,8 @@ def _limits(document, tasks, groups):
         if not _SCHEDULE_NAME.fullmatch(name):
             raise ProjectError(f"{entry.file}:{line}: {path} is not a valid name (a letter, "
                                "then at most 62 letters, digits, _ or -)")
-        given = _map(entry, path, [field for field, *_ in LIMIT_FIELDS])
+        given = _map(entry, path, [field for field, *_ in LIMIT_FIELDS if "." not in field]
+                     + ["on-throttle"])
         if "slots" not in given and "rate" not in given:
             _fail(entry, f"{path} needs slots (the most member tasks running at once), "
                   "rate (how fast they start, such as 1/2s) or both")
@@ -1913,6 +1956,7 @@ def _limits(document, tasks, groups):
             resolved[field] = _leaf(sorted(listed), "explicit", child.where)
         if not resolved["groups"]["value"] and not resolved["tasks"]["value"]:
             _fail(entry, f"{path} needs members: groups, tasks or both")
+        resolved["on-throttle"] = _on_throttle(given.get("on-throttle"), f"{path}.on-throttle")
         out[name] = resolved
     return out
 
@@ -2310,6 +2354,7 @@ _ACCEPTS = {
     "local|s3": "mapping",
     "secret": "secret reference",
     "text": "text",
+    "number": "number",
     "policy": "mapping",
     "rule": "trigger rule",
     "cron": "cron expression",

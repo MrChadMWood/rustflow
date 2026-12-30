@@ -72,6 +72,7 @@ fn finish(engine: &mut Engine<SqliteStore>, worker: &str, id: &InvocationId, ok:
                 Status::Failed {
                     class: "error".into(),
                     body_started: BodyStarted::Yes,
+                    retry_after_ms: None,
                 }
             },
             outputs: if ok {

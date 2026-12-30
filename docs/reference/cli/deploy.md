@@ -394,19 +394,29 @@ What --apply created and applied, warnings and refusals go to stderr. The
 the command started) by their state when it exited, and names the first
 unsuccessful ones. The exit status says how they ended, so a scheduler sees
 a failure:
-  0  each of them succeeded or is still active (waiting for a retry, a
-     deferral, the run limit or another worker), or there was nothing to do
+  0  each of them succeeded or is still active (waiting for the run limit
+     or another worker; without FLOW also for a retry, a deferral or a
+     named limit), or there was nothing to do
   1  RUN_FAILED: one of them failed
   2  a usage error or a refusal, such as PROJECT_NOT_APPLIED or a partition
      key outside its domain (PARTITION_KEY_INVALID); nothing was started
   3  RUN_LIMIT_REACHED (nothing was started), or the worker was stopped by
      a second signal
   4  RUN_BLOCKED: none failed and one is blocked: held work (or an input
-     whose bytes are gone) waits for an operator (`rflow recovery list`)
+     whose bytes are gone) waits for an operator (`rflow recovery list`);
+     or the run FLOW started is still active and waits for a named limit
+     that is paused until `rflow limits resume`, which stderr names
   5  RUN_CANCELLED: none failed or is blocked and one was cancelled
 Each run of exit 1, 4 or 5 is named on stderr with its code; read it with
 `rflow deploy inspect --run-id RUN --target T`. To keep it waiting for the
 next due tick, pass --idle-exit SECONDS.
+
+With FLOW the command works until the run it started is finished: while a
+task of that run waits for a stored time (a retry, a wait after `Throttled`,
+a deferral, or a named limit's slot, rate or timed pause) it sleeps until
+the earliest and goes on, however long that is. Stopped meanwhile, it leaves
+the run active and the next `rflow run --target T` goes on with it. Without
+FLOW it does the work that is due now and exits.
 
 A flow may limit its active runs in the project file
 (flows.settings.FLOW.max-active-runs: N, applied with `rflow project apply`).
