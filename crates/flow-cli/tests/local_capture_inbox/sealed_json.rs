@@ -124,8 +124,9 @@ fn spawn_process(
 /// (`hrtimer_nanosleep`): it has done its unlocked reads and now waits for the
 /// write lock another session holds. A child that has exited (a zombie until
 /// its waiter reaps it) is not waited for. The handoff does not otherwise
-/// sleep before its claim, so no elapsed time ends this wait.
-fn wait_for_write_lock(pid: u32) {
+/// sleep before its claim, so no elapsed time ends this wait. Returns the
+/// live processes of that tree (none once the child has exited).
+fn wait_for_write_lock(pid: u32) -> Vec<u32> {
     let state = |pid: u32| {
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         stat[stat.rfind(')')? + 2..].chars().next()
@@ -140,11 +141,13 @@ fn wait_for_write_lock(pid: u32) {
     };
     loop {
         if state(pid).is_none_or(|state| matches!(state, 'Z' | 'X')) {
-            return;
+            return Vec::new();
         }
         let mut pending = vec![pid];
+        let mut members = Vec::new();
         let mut sleeping = false;
         while let Some(member) = pending.pop() {
+            members.push(member);
             for task in threads(member) {
                 sleeping |= fs::read_to_string(task.join("wchan"))
                     .is_ok_and(|wchan| wchan == "hrtimer_nanosleep");
@@ -157,10 +160,26 @@ fn wait_for_write_lock(pid: u32) {
             }
         }
         if sleeping {
-            return;
+            return members;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+}
+
+/// Stop or continue the processes `members` (`STOP` or `CONT`). SQLite's busy
+/// handler bounds a lock wait by the sleeps it has made, so a stopped waiter
+/// spends none of that bound however long the other handoff takes to start.
+fn signal(members: &[u32], signal: &str) {
+    if members.is_empty() {
+        return;
+    }
+    // A member may exit between the observation and the signal (kill then
+    // reports it); that is not a failure of the race.
+    let _ = Command::new("kill")
+        .arg(format!("-{signal}"))
+        .args(members.iter().map(u32::to_string))
+        .status()
+        .unwrap();
 }
 
 fn run(command: Command, bytes: Option<&[u8]>, code: i32) -> Value {
@@ -664,10 +683,17 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
                         })
                         .collect();
                     if let Some(gate) = gate {
+                        // Each waiter is paused once it is observed in the
+                        // busy handler: the first does not spend its lock
+                        // wait while a loaded host starts the second.
+                        let mut paused = Vec::new();
                         for pid in [pids.recv().unwrap(), pids.recv().unwrap()] {
-                            wait_for_write_lock(pid);
+                            let members = wait_for_write_lock(pid);
+                            signal(&members, "STOP");
+                            paused.extend(members);
                         }
                         gate.release();
+                        signal(&paused, "CONT");
                     }
                     handoffs
                         .into_iter()
