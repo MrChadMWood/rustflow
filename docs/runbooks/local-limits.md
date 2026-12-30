@@ -88,7 +88,9 @@ import and codec hooks, is bounded separately by the task budget (default ten
 minutes). Checkpoint deferral attempts use the same budgets. Before any
 state is written, the declaration check, including a checkpoint deferral
 plan's validation, only parses the source; its child has five seconds plus one
-second per 128 KiB of request. Runner-side input staging and output installation each have the
+second per 128 KiB of request. A check that outlives that bound, for example
+on a heavily loaded host, fails with `STATIC_CHECK_DEADLINE` and the bound in
+milliseconds; the request was not judged invalid and can be repeated. Runner-side input staging and output installation each have the
 staging budget (default 30 seconds). Renewal stops by the task budget plus four
 staging budgets from claim start (default twelve minutes), even if a staging
 syscall is stuck; the runner cannot interrupt an arbitrary blocked filesystem
