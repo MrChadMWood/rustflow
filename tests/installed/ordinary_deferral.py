@@ -4,6 +4,14 @@
 checkpoint: a lost continuation is held by default and re-enters its committed
 checkpoint under ``loss_policy="retry_safe"``; a lost first segment, which has
 no committed checkpoint, stays held either way.
+
+The re-entry cases lose the runner that deferred: the first segment defers for
+1 ms, so that runner still has the independent task to dispatch when it
+commits the deferral and then dispatches the due continuation itself. No
+wall-clock window decides whether it ends first (a longer delay lets a loaded
+host finish the independent task after the wake, and the runner then blocks in
+a continuation the case never releases). The `run` report of a deferral with
+independent work is the lifecycle lane's subject.
 """
 
 import argparse
@@ -12,7 +20,6 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
-from time import sleep, time_ns
 
 from local_preview import ROOT, require
 from ordinary_resume import lose_runner
@@ -36,7 +43,7 @@ def poll(*, checkpoint):
         with Path("first.effect").open("ab") as calls:
             calls.write(b"once\\n")
         FIRST
-        return defer(delay_ms=1500, checkpoint=b'{"cursor":7}')
+        return defer(delay_ms=1, checkpoint=b'{"cursor":7}')
     assert checkpoint == b'{"cursor":7}'
     with Path("poll.effect").open("ab") as calls:
         calls.write(b"once\\n")
@@ -59,15 +66,6 @@ LOSE_ONCE = """if Path("lost.effect").exists():
         return 42
     Path("lost.effect").write_bytes(b"once\\n")
     lose()"""
-
-
-def now_ms():
-    return time_ns() // 1_000_000
-
-
-def wait_until(timestamp):
-    while now_ms() < timestamp + 20:
-        sleep(0.01)
 
 
 class Case:
@@ -106,6 +104,12 @@ class Case:
     def checkpoint(self):
         return self.read("SELECT checkpoint, eligible_at_ms FROM ordinary_deferral")
 
+    def continuation_claimed_at(self):
+        [(claimed,)] = self.read(
+            "SELECT claimed_at_ms FROM attempt_lifecycle JOIN attempt ON attempt = id"
+            " WHERE task = 'poll' AND epoch = 2")
+        return claimed
+
     def effects(self):
         return {path.stem: path.read_bytes().count(b"once\n")
                 for path in sorted(self.cwd.glob("*.effect"))}
@@ -114,30 +118,37 @@ class Case:
         lose_runner(self.args(verb), self.cwd, self.env, self.flow, before_loss,
                     held_task=held_task)
 
-    def deferred(self):
-        report = self.call("run", 1)
-        require(report["poll"]["status"] == "deferred", f"poll did not defer: {report}")
-        require(report["dependent"] == {"status": "pending"}, "dependent ran early")
-        require(report["z_independent"]["value"] is False, "independent work did not run")
-        [(stored, eligible)] = self.checkpoint()
-        require(stored == CHECKPOINT, "the committed checkpoint changed")
-        require(self.attempts()[0][:2] == (1, "deferred"), "the first segment did not end deferred")
-        return eligible
+    def lose_continuation(self, before_loss=lambda: None):
+        """Lose the runner that deferred, inside the continuation it dispatched.
+
+        While that runner is held there, the first segment has ended deferred
+        with the committed checkpoint, the continuation was dispatched once at
+        or after its wake, and the dependent has not run.
+        """
+        def deferred():
+            [(stored, eligible)] = self.checkpoint()
+            require(stored == CHECKPOINT, "the committed checkpoint changed")
+            require([row[:2] for row in self.attempts()] == [(1, "deferred"), (2, "dispatch")],
+                    "the continuation was not dispatched once after a deferred first segment")
+            require(self.continuation_claimed_at() >= eligible,
+                    "the continuation was dispatched before its wake")
+            require(not (self.cwd / "dependent.effect").exists(), "dependent ran early")
+            before_loss()
+
+        self.lose("poll", deferred, "run")
 
 
 def check_reentry(case):
     """A lost continuation of the RetrySafe root re-enters its checkpoint."""
-    eligible = case.deferred()
-    require(case.read("SELECT task FROM reentry_root") == [("poll",)],
-            "the unconfigured re-entry root was not recorded with the plan")
-    wait_until(eligible)
-    [writer] = case.attempts()
+    writer = []
 
     def before_loss():
-        require([row[:2] for row in case.attempts()] == [(1, "deferred"), (2, "dispatch")],
-                "the continuation was not dispatched once")
+        require(case.read("SELECT task FROM reentry_root") == [("poll",)],
+                "the unconfigured re-entry root was not recorded with the plan")
+        writer.extend(case.attempts()[:1])
 
-    case.lose("poll", before_loss)
+    case.lose_continuation(before_loss)
+    [writer] = writer
     first, lost = case.attempts()
     require(first == writer and lost[:2] == (2, "dispatch"), "the lost lease changed")
     # The replacement waits out the lost lease, fences it and re-enters.
@@ -165,8 +176,7 @@ def check_reentry(case):
 
 def check_default_hold(case):
     """Without the declaration the lost continuation stays held."""
-    wait_until(case.deferred())
-    case.lose("poll", lambda: None)
+    case.lose_continuation()
     held = case.call("resume", 1)
     require(held["poll"] == {"status": "held"} and held["dependent"] == {"status": "blocked"},
             f"default Hold did not hold the lost continuation: {held}")

@@ -21,6 +21,7 @@ from store_fixtures import database
 from wall_clock_profile import (
     WALL_CLOCK_LIMITS,
     is_wall_clock_incidental,
+    raise_wall_clock_limits,
     wall_clock_incidental,
     wall_clock_subject,
 )
@@ -2328,6 +2329,11 @@ def produce(credential):
                 {key: value for key, value in profile.items() if key != "profile_id"},
             ),
         )
+        # Its oracle is the produced value, not elapsed time: like setUp, its
+        # workspace binds the candidate with only the wall-clock lifetimes
+        # raised, so a loaded host cannot end the run with INVOCATION_DEADLINE.
+        if is_wall_clock_incidental(self):
+            profile = raise_wall_clock_limits(profile)
         self.profile.write_text(json.dumps(profile))
         self.workspace = self.root / "library-workspace"
         initialized = subprocess.run(

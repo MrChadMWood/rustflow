@@ -697,11 +697,20 @@ fn late_deadline_report<D: Deployment>(h: &Harness<D>) {
 }
 
 fn cancellation<D: Deployment>(h: &Harness<D>) {
+    const LEASE_MS: u32 = 600;
+    let mut engine = h.engine();
     let run = submit(
-        &mut h.engine(),
+        &mut engine,
         &plan(vec![task("first"), after("second", &["first"])]),
         "cancelled",
     );
+    // Time stands still: a loaded host can delay the worker's renewals past
+    // the end of its lease, and the attempt would then be lost (and held)
+    // before the cancellation is requested. Neither the store lease nor the
+    // local one ends by itself; the one renewal the case makes due below,
+    // after the cancellation, is how the body learns of it.
+    h.controls.freeze_clock(engine.now_ms().unwrap());
+    let lease_clock = LeaseClock::manual();
     let ledger = Ledger::default();
     let seen = ledger.clone();
     let reasons: Arc<Mutex<Vec<StopReason>>> = Arc::default();
@@ -717,13 +726,16 @@ fn cancellation<D: Deployment>(h: &Harness<D>) {
     let report = thread::scope(|scope| {
         let worker = scope.spawn(|| {
             let options = ExecOptions {
-                lease_ms: 600,
+                lease_ms: LEASE_MS,
+                lease_clock: lease_clock.clone(),
                 ..options(1)
             };
             execute(&mut h.engine(), &programs, &run.run, &options).unwrap()
         });
         ledger.wait_for("cancelled/first", 1);
-        h.engine().cancel_run(&run.run).unwrap();
+        engine.cancel_run(&run.run).unwrap();
+        // One renewal is due, and only after the cancellation.
+        lease_clock.advance(Duration::from_millis(u64::from(LEASE_MS) / 3));
         worker.join().unwrap()
     });
     // The body learned of it at its next renewal and nothing else started.
@@ -1259,7 +1271,9 @@ fn artifacts<D: Deployment>(h: &Harness<D>) {
     };
     let blind = execute(&mut engine, &programs, &run.run, &brief()).unwrap();
     assert_eq!((blind.exit, blind.worker.claimed), (Exit::Deadline, 0));
-    let returned = execute(&mut engine, &programs, &run.run, &with_store(brief())).unwrap();
+    // Its oracle is the settled exit, not elapsed time: like the resumed
+    // worker below it has no deadline, so a loaded host cannot end it first.
+    let returned = execute(&mut engine, &programs, &run.run, &with_store(options(2))).unwrap();
     assert_eq!(returned.exit, Exit::Settled);
     assert_eq!(
         (
