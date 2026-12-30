@@ -29,8 +29,12 @@ Through the installed ``rflow``:
    limits native`` prints the size limits without a deployment;
 5. two more flows ``north`` and ``south`` have five tasks each, every one
    a single call, all in the group ``vendor`` that the limit ``calls``
-   (``rate: 1/2s``) bounds. The limit is paused with a reason before
-   anything runs: a ``rflow run --target T north`` process starts no body
+   (``rate: 1/2s``) bounds, and a flow ``slow`` has two tasks under the
+   limit ``hourly`` (``rate: 1/1h``). A ``rflow run --target T slow``
+   process starts one of the two; the other stays ready, and ``rflow
+   explain``, ``rflow inspect`` and ``rflow limits show`` report that it
+   waits for the rate, with the time its unit comes. The limit ``calls``
+   is paused with a reason before any of its members runs: a ``rflow run --target T north`` process starts no body
    and exits, ``rflow limits list`` and ``show`` report the pause and the
    waiting tasks, and ``rflow explain`` and ``rflow inspect`` report
    ``waiting_on`` with the reason ``paused`` and the resume command;
@@ -39,8 +43,6 @@ Through the installed ``rflow``:
    by the times the store recorded for their admissions any two starts
    are at least two seconds apart, on whichever process they started:
    every window holds at most one start plus one for each whole interval.
-   A waiting task met on the way reports ``waiting_on`` with the reason
-   ``rate`` and the time its unit comes.
 
 Every wait polls a condition, bounded by the processes that can make it
 true. A process that exits while tasks still wait for their unit leaves
@@ -121,6 +123,22 @@ limits:
   calls:
     rate: 1/2s
     groups: [vendor]
+  hourly:
+    rate: 1/1h
+    tasks: [slow.first, slow.second]
+"""
+SLOW = """\
+from rflow.local import task
+
+
+@task
+def first():
+    return 1
+
+
+@task
+def second():
+    return 2
 """
 INTERVAL_MS = 2000
 CALLS = 5
@@ -342,12 +360,39 @@ def started_run(invocation):
     return exited["runs"]["started"]
 
 
+def waits_for_its_unit(case):
+    # One unit an hour: the first start spends it and the other task waits.
+    slow = started_run(Invocation(case, "slow", "slow"))
+    shown = case.json("limits", "show", "hourly", "--target", "shared")
+    limit, (waiter,) = shown["limit"], shown["waiters"]
+    hour = 3_600_000
+    require((limit["rate"], limit["interval_ms"], limit["waiting"], limit["slots"],
+             limit["free"]) == ("1/1h", hour, 1, None, None)
+            and limit["next_unit_ms"] > limit["now_ms"]
+            and (waiter["run"], waiter["state"], waiter["not_before_ms"])
+            == (slow, "ready", limit["next_unit_ms"]), f"limits show of a spent rate: {shown}")
+    inspected = case.json("inspect", "--run-id", slow, "--attempts", "--target", "shared")
+    ran = [invocation for invocation in inspected["invocations"] if invocation["attempts"]]
+    require(len(ran) == 1 and ran[0]["attempts"][0]["state"] == "succeeded"
+            and ran[0]["attempts"][0]["started_at_ms"] + hour == limit["next_unit_ms"],
+            f"the unit was not spent at the admission: {inspected['invocations']} {limit}")
+    explained = case.json("explain", "--run-id", slow, "--task", waiter["task"],
+                          "--target", "shared")
+    require(explained.get("waiting_on") == {
+        "limit": "hourly", "reason": "rate", "rate": "1/1h", "interval_ms": hour, "burst": 1,
+        "due_ms": limit["next_unit_ms"]}, f"explain of a task waiting for its unit: {explained}")
+    report = case.json("inspect", "--run-id", slow, "--target", "shared")
+    require(report["tasks"][waiter["task"]].get("waiting_on") == explained["waiting_on"]
+            and report["state"] == "active", f"inspect of a task waiting for its unit: {report}")
+
+
 def paused(case):
     # 5. The rate limit is applied and paused before anything runs.
     case.calls = case.root / "calls"
     for name in ("north", "south"):
         (case.project / "flows" / f"{name}.py").write_text(
             CALLER.format(marks=str(case.calls), name=name))
+    (case.project / "flows" / "slow.py").write_text(SLOW)
     case.config.write_text(case.base + RATED)
     plan = case.root / "rated.json"
     text = case.command("project plan", "project", "plan", "--out", plan)
@@ -361,6 +406,7 @@ def paused(case):
              calls["groups"], calls["paused"]) == ("1/2s", INTERVAL_MS, 1, "0%", None,
                                                     ["vendor"], False),
             f"limits list: {calls}")
+    waits_for_its_unit(case)
     shown = case.json("limits", "pause", "calls", "--reason", "vendor maintenance",
                       "--target", "shared")["limit"]
     require(shown["paused"] and shown["paused_until_ms"] is None
@@ -397,21 +443,6 @@ def spaced(case, north):
             f"limits resume: {shown}")
     first = Invocation(case, "south", "south", "--idle-exit", "10")
     second = Invocation(case, "serve", "--idle-exit", "10")
-    met = {}
-
-    def waiting():
-        # Any task seen waiting for its unit says so, with its time.
-        shown = case.json("limits", "show", "calls", "--target", "shared")
-        for waiter in shown["waiters"]:
-            explained = case.json("explain", "--run-id", waiter["run"], "--task",
-                                  waiter["task"], "--target", "shared")
-            waiting_on = explained.get("waiting_on")
-            if waiting_on is not None and waiting_on.get("reason") == "rate":
-                met.update(waiting_on)
-                return True
-        return first.process.poll() is not None and second.process.poll() is not None
-
-    case.wait("a task waits for its unit", waiting)
     south = started_run(first)
     second.finish()
 
@@ -426,9 +457,6 @@ def spaced(case, north):
         code, lines, stderr = Invocation(
             case, f"serve-{len(case.started)}", "--idle-exit", "10").finish()
         require(code == 0, f"serve: exit {code}\n{lines}\n{stderr}")
-    require(met == {} or (met["limit"], met["rate"], met["interval_ms"], met["burst"])
-            == ("calls", "1/2s", INTERVAL_MS, 1) and type(met["due_ms"]) is int,
-            f"explain of a task waiting for its unit: {met}")
     starts = []
     for run in (north, south):
         report = case.json("inspect", "--run-id", run, "--attempts", "--target", "shared")
