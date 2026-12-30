@@ -17,17 +17,18 @@ use flow_model::{
     protected_admission::{OperationBinding, ProtectedAdmission, StableKey, WriteScope, WriteSet},
 };
 use flow_runtime::native_worker::{GatedOncePlan, run_gated_once, run_once_replacement};
-use flow_store::native_task::{CommandError, SqliteTaskStore};
-use std::{
-    convert::Infallible, fs, os::unix::fs::DirBuilderExt, path::PathBuf, thread, time::Duration,
-};
+use flow_store::native_task::{CommandError, SqliteTaskStore, StoreClock};
+use std::{cell::OnceCell, convert::Infallible, fs, os::unix::fs::DirBuilderExt, path::PathBuf};
 
 const SPACE: &str = "once-only-cases";
 const LEASE_MS: u32 = 60_000;
-/// Long enough to authorize dispatch, short enough to lapse during `expire()`.
+/// The lease that `Scratch::expire` moves the store clock past.
 const LOST_LEASE_MS: u32 = 250;
 
-struct Scratch(PathBuf);
+/// One store file whose every connection shares a frozen clock: a lease lapses
+/// only where `expire` moves time past it, never because a loaded host was slow
+/// between a reservation and its dispatch authorization.
+struct Scratch(PathBuf, OnceCell<StoreClock>);
 
 impl Scratch {
     fn new() -> Self {
@@ -43,7 +44,7 @@ impl Scratch {
                 std::process::id()
             ));
             match fs::DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Self(path),
+                Ok(()) => return Self(path, OnceCell::new()),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
                 Err(e) => panic!("create once-only fixture: {e}"),
             }
@@ -56,11 +57,25 @@ impl Scratch {
     }
 
     fn initialize(&self) -> SqliteTaskStore {
-        SqliteTaskStore::initialize(&self.db(), SPACE).unwrap()
+        let store = SqliteTaskStore::initialize(&self.db(), SPACE).unwrap();
+        assert!(self.1.set(StoreClock::freeze(&store)).is_ok());
+        store
     }
 
     fn reopen(&self) -> SqliteTaskStore {
-        SqliteTaskStore::open(&self.db()).unwrap()
+        let store = SqliteTaskStore::open(&self.db()).unwrap();
+        self.clock().hold(&store);
+        store
+    }
+
+    fn clock(&self) -> &StoreClock {
+        self.1.get().expect("initialized store")
+    }
+
+    /// Move every connection's clock past a lease of `LOST_LEASE_MS`.
+    fn expire(&self) {
+        let clock = self.clock();
+        clock.advance_to(clock.now() + i64::from(LOST_LEASE_MS) + 1);
     }
 }
 
@@ -142,10 +157,6 @@ fn succeed(store: &mut SqliteTaskStore, fence: Fence, commit: &str, outcome: &[u
     receipt
 }
 
-fn expire() {
-    thread::sleep(Duration::from_millis(u64::from(LOST_LEASE_MS) + 150));
-}
-
 fn no_body(_: &Fence) {
     panic!("a refused once-only dispatch ran user work");
 }
@@ -199,6 +210,7 @@ enum Route {
 
 /// Admit the original, lose its lease, and require the conservative hold.
 fn admit_and_lose_lease(
+    scratch: &Scratch,
     store: &mut SqliteTaskStore,
     route: Route,
     original: &Invocation,
@@ -225,7 +237,7 @@ fn admit_and_lose_lease(
         }
     };
     assert_eq!(fence.epoch, 1);
-    expire();
+    scratch.expire();
     assert!(store.expired(100).unwrap().contains(&original.id));
     assert_eq!(store.recover_expired(&original.id).unwrap(), Recovery::Held);
     assert_eq!(store.recover_expired(&original.id).unwrap(), Recovery::Held);
@@ -292,7 +304,8 @@ fn lease_loss_keeps_admission_and_hold_and_new_runs_cannot_bypass_it() {
         let fresh = store.register_worker("fresh-worker").unwrap();
         let original = invocation("original");
         let scopes = original_writes();
-        let (fence, hold) = admit_and_lose_lease(&mut store, route, &original, &scopes, &lost);
+        let (fence, hold) =
+            admit_and_lose_lease(&scratch, &mut store, route, &original, &scopes, &lost);
         original_not_redispatched(&mut store, route, &original, &scopes, &fence, &fresh);
 
         // P30: new run IDs, an edited definition, and a backfill of the whole
@@ -594,7 +607,8 @@ fn exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate() {
         // and a fresh once-only run of the same scope.
         let queued_replacement = invocation("queued-replacement");
         let queued_rerun = edited("queued-rerun");
-        let (fence, hold) = admit_and_lose_lease(&mut store, route, &original, &scopes, &lost);
+        let (fence, hold) =
+            admit_and_lose_lease(&scratch, &mut store, route, &original, &scopes, &lost);
         store
             .submit_gated_once(&queued_replacement, &scopes)
             .unwrap();
@@ -675,7 +689,7 @@ fn exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate() {
         let other_scopes = writes(&[orders(Some("2026-12-03"))]);
         let held = invocation("override-original");
         let (_, override_hold) =
-            admit_and_lose_lease(&mut store, route, &held, &other_scopes, &lost);
+            admit_and_lose_lease(&scratch, &mut store, route, &held, &other_scopes, &lost);
         let replacement = invocation("override-replacement");
         store
             .submit_gated_once(&replacement, &other_scopes)

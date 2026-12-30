@@ -132,6 +132,9 @@ pub(crate) enum Error {
     RetainedInspection(flow_model::Error),
     RetainedLaunch(flow_model::Error),
     Contract,
+    /// A pre-plan static declaration check outlived its whole-process bound
+    /// (the limit it had); the request was not judged.
+    StaticCheckDeadline(std::time::Duration),
     /// A plan refused by the admission table: its diagnostics in table order.
     Plan(Vec<wire::rules::Diagnostic>),
     KeyedExpansion(flow_model::Error),
@@ -226,6 +229,7 @@ impl Error {
                 return error.to_string().into();
             }
             Self::Contract => "invalid version-1 DAG request",
+            Self::StaticCheckDeadline(limit) => return format!("STATIC_CHECK_DEADLINE: the static declaration check did not finish within its {} ms bound; the request was not judged invalid, and the check can be repeated", limit.as_millis()).into(),
             Self::Plan(diagnostics) => {
                 let Some(first) = diagnostics.first() else {
                     return "invalid version-1 DAG request".into();

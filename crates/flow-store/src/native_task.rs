@@ -173,9 +173,11 @@ mod reconciliation;
 mod repeat;
 mod retention_gap;
 mod submission;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(target_os = "linux", any(test, feature = "store-clock-fixture")))]
 mod test_clock;
 pub use retention_gap::{PendingCapturePage, RetentionDecision, RetentionGap};
+#[cfg(all(target_os = "linux", feature = "store-clock-fixture"))]
+pub use test_clock::StoreClock;
 #[cfg(target_os = "linux")]
 mod restore;
 #[cfg(all(
