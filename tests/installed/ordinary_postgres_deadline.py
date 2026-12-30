@@ -171,8 +171,14 @@ def check_live(pg):
     check_effects(case.cwd, {"a_timely": 1, "independent": 1, "overrun": 1})
 
 
+# A settled run's cutoffs are recorded and never reached: the case is about a
+# cancellation beside cutoffs that have not passed, not about when one passes,
+# so they lie far enough ahead that no loaded host reaches them mid-run.
+SETTLED_AHEAD_MS = 30 * 86_400_000
+
+
 def check_settled_cancel(pg):
-    cutoff = now_ms() + LIVE_MS
+    cutoff = now_ms() + SETTLED_AHEAD_MS
     body = ROOT_TASK + f"""
 @task(deadline_at_ms={cutoff})
 def timely():
