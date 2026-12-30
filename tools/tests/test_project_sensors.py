@@ -219,6 +219,50 @@ class SqliteSensors(unittest.TestCase):
         self.assertEqual(self.cli("sensors", "reset", "inbox.watch", *where)[0], 2)
         self.assertEqual(self.cli("sensors", "show", "absent", *where)[0], 2)
 
+    def test_a_manual_evaluation_starts_one_and_is_refused_unapplied_paused_or_in_flight(self):
+        project = _project_dir(self)
+        where = ("--target", "lite", "--project", str(project))
+        manual = ("sensors", "evaluate", "inbox.watch", *where, "--actor", "ops")
+        # No deployment yet, then a deployment that has not applied it.
+        code, _text, err = self.cli(*manual)
+        self.assertEqual(code, 2)
+        self.assertIn("PROJECT_NOT_APPLIED", err)
+        self.assertEqual(self.cli("deploy", "init", *where)[0], 0)
+        code, _text, err = self.cli(*manual)
+        self.assertEqual(code, 2)
+        self.assertIn("PROJECT_NOT_APPLIED", err)
+        plan = project / "plan.json"
+        self.assertEqual(self.cli("project", "plan", *where, "--out", str(plan))[0], 0)
+        self.assertEqual(self.cli("project", "apply", str(plan), *where)[0], 0)
+        code, text, err = self.cli("sensors", "show", "inbox.watch", *where)
+        due = json.loads(text)["sensor"]["due_at_ms"]
+        # Started now, marked manual; the due time stays.
+        code, text, err = self.cli(*manual)
+        self.assertEqual(code, 0, err)
+        started = json.loads(text)
+        self.assertEqual((started["evaluation"], started["run"]), (1, "inbox.watch:eval-1"))
+        self.assertEqual(started["manual"]["actor"], "ops")
+        self.assertEqual(started["sensor"]["due_at_ms"], due)
+        self.assertIn("rflow run --target lite", err)
+        code, text, err = self.cli("sensors", "show", "inbox.watch", *where)
+        [request] = json.loads(text)["requests"]
+        self.assertEqual((request["key"], request["context"]["manual"]["actor"]),
+                         ("eval-1", "ops"))
+        # In flight, paused: refused.
+        code, _text, err = self.cli(*manual)
+        self.assertEqual(code, 2)
+        self.assertIn("SENSOR_REFUSED", err)
+        self.cli("sensors", "pause", "inbox.idle", *where)
+        code, _text, err = self.cli("sensors", "evaluate", "inbox.idle", *where)
+        self.assertEqual(code, 2)
+        self.assertIn("SENSOR_REFUSED", err)
+        # --cursor is only for a dry run; a dry run records no actor.
+        self.assertEqual(self.cli(*manual, "--cursor", "1")[0], 2)
+        self.assertEqual(self.cli("sensors", "evaluate", "inbox.watch", "--dry-run",
+                                  "--actor", "ops", *where)[0], 2)
+        self.assertEqual(self.cli("sensors", "evaluate", "inbox.watch",
+                                  "--project", str(project))[0], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

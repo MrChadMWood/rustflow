@@ -579,7 +579,8 @@ mod schedules {
 
 /// Sensor evaluation (AU-05): two evaluators, a lost evaluation commit, a
 /// dispatcher, a worker that completes the evaluator body (its commit kept
-/// or its acknowledgement lost), an operator cursor reset and the clock
+/// or its acknowledgement lost), an operator cursor reset, an operator's
+/// manual evaluation (`rflow sensors evaluate`) and the clock
 /// moving by the sensor's `every`, in every order up to a fixed depth. The
 /// body requests `k<cursor>` and moves the cursor by one. After every step
 /// at most one evaluation is outstanding, every evaluator request is
@@ -600,7 +601,7 @@ mod sensors {
     use serde_json::{Value as Json, json};
 
     const MINUTE: i64 = 60_000;
-    const OPS: usize = 8;
+    const OPS: usize = 9;
     const FLOW: &str = "etl.orders";
     const SENSOR: &str = "files.watch";
 
@@ -781,6 +782,12 @@ mod sensors {
                 6 => {
                     self.engine(None).reset_sensor_cursor(SENSOR, None).unwrap();
                 }
+                // A manual evaluation (`rflow sensors evaluate`): refused
+                // while one is in flight.
+                7 => match self.engine(None).evaluate_sensor(SENSOR, "ops") {
+                    Ok(_) | Err(Error::Invalid(_)) => {}
+                    Err(error) => panic!("manual evaluation: {error:?}"),
+                },
                 _ => self.clock_ms += MINUTE,
             }
         }
@@ -905,7 +912,7 @@ mod sensors {
     fn every_short_interleaving_of_two_evaluators_applies_each_evaluation_once() {
         let mut visited = 0;
         explore(&World::new(), 4, &mut visited);
-        assert_eq!(visited, 8 + 64 + 512 + 4096);
+        assert_eq!(visited, 9 + 81 + 729 + 6561);
     }
 }
 

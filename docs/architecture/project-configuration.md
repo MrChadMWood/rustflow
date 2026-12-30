@@ -1309,10 +1309,16 @@ Commands (`flow-local sensors`, JSON): `rflow sensors list`, `show NAME
 evaluation's explanation: requested, replayed and conflicting keys),
 `pause NAME`, `resume NAME` (due at once), `reset NAME (--cursor JSON |
 --clear)` (revision + 1; an evaluation in flight is superseded; requests
-already made stay, so an old key replays) and `evaluate NAME --dry-run`
-(runs the body locally on the stored cursor, or `--cursor`, and prints the
-evaluation; writes nothing). Each takes `--target`, `--backend` or
-`--profile`. Missing sensors are `SENSOR_NOT_FOUND`.
+already made stay, so an old key replays), `evaluate NAME --target T
+[--actor NAME]` (one manual evaluation now, started as a due one is under
+the row lock and run by workers; its context and evaluation rows carry
+`manual: {actor, at_ms}`, an empty one is recorded `no_action`, the next
+due time stays; `SENSOR_REFUSED` while paused, retired or in flight,
+`PROJECT_NOT_APPLIED` when the target's applied project is not the file's)
+and `evaluate NAME --dry-run` (runs the body locally on the stored cursor,
+or `--cursor`, and prints the evaluation; writes nothing). Each takes
+`--target`, `--backend` or `--profile`; a manual `evaluate` takes only
+`--target`. Missing sensors are `SENSOR_NOT_FOUND`.
 
 Not yet: YAML `sensor:` on producers, `sensors.on-missing`, a dry run that
 also reports which keys would replay, recovery evaluators (AU-11 reuses

@@ -32,7 +32,17 @@ the evaluator and the worker through the installed ``rflow``:
    evaluation returns all three files; the two already requested replay and
    only the new one runs. ``sensors show --evaluation N`` prints the
    replayed keys. ``pause`` stops evaluation and ``resume`` restarts it.
-5. (PT-08, P12 and the S13 catalog clause) the project adds the flow
+5. (manual evaluation) ``rflow sensors evaluate NAME --target shared``
+   without ``--dry-run`` is refused with ``SENSOR_REFUSED`` while an
+   evaluation is in flight and while the sensor is paused, and with
+   ``PROJECT_NOT_APPLIED`` while the project file has changes the target
+   has not applied, writing nothing. Then it starts one evaluation, marked
+   ``manual`` with the actor and the time, and leaves the next due time;
+   one ``rflow run --target shared`` runs the body, whose acceptance
+   requests the new file and moves the cursor, and the requested run.
+   ``sensors show`` lists the manual evaluation with its actor and the
+   request, and the file ran once.
+6. (PT-08, P12 and the S13 catalog clause) the project adds the flow
    ``bill``, whose asset is partitioned by the dynamic domain ``customers``,
    and the sensor ``tenants.watch``, which discovers a tenant directory's
    names as members of ``customers``, retires those listed in a ``gone``
@@ -368,8 +378,60 @@ def reset_and_replay(case):
     case.sensors("show", "absent", code=2, error="SENSOR_NOT_FOUND")
 
 
+def manual(case):
+    # 5. A manual evaluation: refused while one is in flight, while paused
+    # and while the project file is not applied; then one evaluation now.
+    row = case.show()["sensor"]
+    n = row["evaluation"]
+    require(row["evaluation_run"] == f"{SENSOR}:eval-{n}", f"none in flight: {row}")
+    evaluate = ("manual", "sensors", "evaluate", SENSOR, "--target", "shared", "--actor", "ops")
+    before = case.dump()
+    case.command(*evaluate, code=2, error="SENSOR_REFUSED")
+    require(case.dump() == before, "a refused manual evaluation in flight wrote rows")
+    case.run("finish in flight", "--role", "tasks")
+    case.sensors("pause", SENSOR)
+    paused = case.dump()
+    case.command(*evaluate, code=2, error="SENSOR_REFUSED")
+    require(case.dump() == paused, "a refused manual evaluation of a paused sensor wrote rows")
+    case.sensors("resume", SENSOR)
+    project = case.project / "rflow_project.yml"
+    applied_text = project.read_text()
+    project.write_text(applied_text.replace("every: 1m", "every: 2m"))
+    unapplied = case.dump()
+    case.command(*evaluate, code=2, error="PROJECT_NOT_APPLIED")
+    require(case.dump() == unapplied, "a manual evaluation of an unapplied project wrote rows")
+    project.write_text(applied_text)
+    (case.inbox / "a4").write_text("a4")
+    due = case.show()["sensor"]["due_at_ms"]
+    started = json.loads(case.command(*evaluate))
+    require((started["evaluation"], started["run"], started["sensor"]["due_at_ms"])
+            == (n + 1, f"{SENSOR}:eval-{n + 1}", due), f"manual start: {started}")
+    require(started["manual"]["actor"] == "ops", f"manual: {started}")
+    require(case.show()["sensor"]["due_at_ms"] == due, "a manual evaluation moved the due time")
+    request = next(r for r in case.show()["requests"] if r["key"] == f"eval-{n + 1}")
+    require(request["context"]["manual"]["actor"] == "ops", f"manual request: {request}")
+    # The command started it; the next worker runs the body and the run it
+    # requests.
+    case.run("manual work")
+    require(sorted(case.lines(case.loads)) == ["a1", "a2", "a3", "a4"],
+            f"loads: {case.lines(case.loads)}")
+    shown = case.sensors("show", SENSOR, "--evaluation", str(n + 1))
+    explained = shown["evaluation"]
+    require(explained["result"] == "requested"
+            and explained["explanation"]["requested"] == ["a4"]
+            and explained["explanation"]["manual"] == started["manual"],
+            f"manual evaluation: {explained}")
+    require(any(e["evaluation"] == n + 1 and e["explanation"].get("manual")
+                for e in shown["evaluations"]), f"show: {shown['evaluations']}")
+    require(shown["sensor"]["cursor"] == '"a4"' and "a4" in case.requested(),
+            f"after the manual evaluation: {shown['sensor']}")
+    request = next(r for r in shown["requests"] if r["key"] == "a4")
+    require((request["run"], request["outcome"]) == (f"{SENSOR}:a4", "succeeded"),
+            f"a4: {request}")
+
+
 def membership(case):
-    # 5. A sensor's discoveries and retirements, with its requests.
+    # 6. A sensor's discoveries and retirements, with its requests.
     tenants, gone = case.root / "tenants", case.root / "gone"
     tenants.mkdir()
     for name in ("acme", "bolt"):
@@ -466,6 +528,7 @@ def run(journey, postgres):
     before_acceptance(case)
     before_dispatch(case)
     reset_and_replay(case)
+    manual(case)
     membership(case)
 
 

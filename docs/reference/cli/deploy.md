@@ -92,6 +92,7 @@ usage:
   rflow sensors pause|resume NAME (--backend NAME | --profile FILE | --target T)
   rflow sensors reset NAME (--cursor JSON | --clear)
                     (--backend NAME | --profile FILE | --target T)
+  rflow sensors evaluate NAME --target T [--actor NAME]
   rflow sensors evaluate NAME --dry-run [--target T | --cursor JSON]
   rflow recovery evaluate NAME --dry-run (--target T --run RUN --task TASK
                     --epoch N | --context FILE)
@@ -256,9 +257,17 @@ commands:
                         already made still run
   sensors reset         set the sensor's cursor (--cursor JSON) or clear it
                         (--clear); an evaluation in flight is superseded
-  sensors evaluate      --dry-run: run the sensor body once here on the
-                        cursor stored on --target (or --cursor JSON, or no
-                        cursor) and print the evaluation; writes nothing
+  sensors evaluate      start one evaluation now, as if the sensor were
+                        due, recorded manual with --actor (default: the
+                        login name) and the time; the next due time stays.
+                        Workers run it like a scheduled one (or `rflow run
+                        --target T`): its acceptance requests the runs and
+                        moves the cursor. Refused when the sensor is paused
+                        or retired, an evaluation is in flight, or the
+                        target has not applied the project. --dry-run: run
+                        the body once here on the cursor stored on --target
+                        (or --cursor JSON, or no cursor) and print the
+                        evaluation; writes nothing
   recovery evaluate     --dry-run: run recovery evaluator NAME's body once
                         here on the context it would read for the hold on
                         --target (or the context document in --context

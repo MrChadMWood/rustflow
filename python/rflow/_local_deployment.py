@@ -119,6 +119,7 @@ _USAGE = """usage:
   rflow sensors pause|resume NAME (--backend NAME | --profile FILE | --target T)
   rflow sensors reset NAME (--cursor JSON | --clear)
                     (--backend NAME | --profile FILE | --target T)
+  rflow sensors evaluate NAME --target T [--actor NAME]
   rflow sensors evaluate NAME --dry-run [--target T | --cursor JSON]
   rflow recovery evaluate NAME --dry-run (--target T --run RUN --task TASK
                     --epoch N | --context FILE)
@@ -283,9 +284,17 @@ commands:
                         already made still run
   sensors reset         set the sensor's cursor (--cursor JSON) or clear it
                         (--clear); an evaluation in flight is superseded
-  sensors evaluate      --dry-run: run the sensor body once here on the
-                        cursor stored on --target (or --cursor JSON, or no
-                        cursor) and print the evaluation; writes nothing
+  sensors evaluate      start one evaluation now, as if the sensor were
+                        due, recorded manual with --actor (default: the
+                        login name) and the time; the next due time stays.
+                        Workers run it like a scheduled one (or `rflow run
+                        --target T`): its acceptance requests the runs and
+                        moves the cursor. Refused when the sensor is paused
+                        or retired, an evaluation is in flight, or the
+                        target has not applied the project. --dry-run: run
+                        the body once here on the cursor stored on --target
+                        (or --cursor JSON, or no cursor) and print the
+                        evaluation; writes nothing
   recovery evaluate     --dry-run: run recovery evaluator NAME's body once
                         here on the context it would read for the hold on
                         --target (or the context document in --context
@@ -840,9 +849,10 @@ class _NotApplied(Exception):
 
 
 def _applied_message(name, why, run_args):
+    also = ("" if run_args is None else f", or apply it as part of this run with "
+            f"`rflow run --target {name}{run_args} --apply`")
     return (f"target {name} {why}; apply it first (`rflow project plan --target {name} "
-            f"--out plan.json`, then `rflow project apply plan.json`), or apply it as part "
-            f"of this run with `rflow run --target {name}{run_args} --apply`; nothing was "
+            f"--out plan.json`, then `rflow project apply plan.json`){also}; nothing was "
             f"written")
 
 
@@ -862,7 +872,8 @@ def _check_applied(name, frame, backend, apply, run_args):
     """Refuse (``_NotApplied``) a target whose applied project is not the
     file's: one read-only plan of the project against the deployment. With
     ``apply``, apply that plan as `rflow project apply` would and print what
-    it applied; a plan that retires a flow is still refused."""
+    it applied; a plan that retires a flow is still refused. ``run_args``
+    None: the refusal offers no `rflow run --apply`."""
     plan_bytes = _project._call(["project", "plan", *backend], frame)
     plan = json.loads(plan_bytes)
     pending = _pending(plan)
@@ -1111,23 +1122,35 @@ print(json.dumps(reply, sort_keys=True))
 """
 
 
-def _sensor_dry_run(argv):
-    """``rflow sensors evaluate NAME --dry-run``: run the sensor body once in
-    a child interpreter on the stored (or given) cursor; nothing is written."""
+def _sensor_evaluate(argv):
+    """``rflow sensors evaluate NAME``: with ``--dry-run``, run the sensor
+    body once in a child interpreter on the stored (or given) cursor and
+    write nothing; without, start one real evaluation on ``--target``."""
     parser = argparse.ArgumentParser(prog="rflow sensors evaluate", add_help=False)
     parser.add_argument("name")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--target")
     parser.add_argument("--project")
     parser.add_argument("--cursor")
+    parser.add_argument("--actor")
     parser.add_argument("--json", action="store_true")
     try:
         options = parser.parse_args(argv)
     except SystemExit:
         print(_USAGE, file=sys.stderr, end="")
         return 2
-    if not options.dry_run or (options.target is not None and options.cursor is not None):
-        print("flow: sensors evaluate needs --dry-run, and at most one of --target and --cursor",
+    if not options.dry_run:
+        if options.target is None or options.cursor is not None:
+            print("flow: sensors evaluate needs --target T (or --dry-run); --cursor is only "
+                  "for --dry-run", file=sys.stderr)
+            return 2
+        return _sensor_manual(options)
+    if options.actor is not None:
+        print("flow: --actor records who evaluated; a --dry-run records nothing",
+              file=sys.stderr)
+        return 2
+    if options.target is not None and options.cursor is not None:
+        print("flow: sensors evaluate --dry-run takes at most one of --target and --cursor",
               file=sys.stderr)
         return 2
     try:
@@ -1175,6 +1198,62 @@ def _sensor_dry_run(argv):
     print(json.dumps({"version": 1, "sensor": options.name, "dry_run": True,
                       "cursor_before": cursor, "evaluation": evaluation},
                      indent=2, sort_keys=True))
+    return 0
+
+
+def _sensor_manual(options):
+    """``rflow sensors evaluate NAME --target T``: one real evaluation,
+    started as if the sensor were due and recorded ``manual`` with the
+    actor and the time. Refused unless the target applied this project."""
+    actor = options.actor
+    if actor is None:
+        try:
+            import getpass
+
+            actor = getpass.getuser()
+        except (ImportError, KeyError, OSError):
+            print("flow: give --actor NAME, who evaluates the sensor", file=sys.stderr)
+            return 2
+    try:
+        root = _project.find_root(options.project if options.project is not None else os.getcwd())
+        document = _project.load(root, target=options.target)
+        desired = _project._desired(document, root, options.target)
+    except _project.ProjectError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    _target_warnings(document, options.target)
+    target = document["settings"]["targets"][options.target]
+    with _project.scratch("target") as temp:
+        try:
+            backend, fresh = _target_profile(target, root, temp)
+        except (OSError, ValueError) as exc:
+            print(f"flow: target {options.target}: {exc}", file=sys.stderr)
+            return 2
+        try:
+            if fresh:
+                raise _NotApplied(_applied_message(
+                    options.target, "does not exist yet (`rflow deploy init --target "
+                    f"{options.target}` creates it) and has never applied this project", None))
+            _check_applied(options.target, local._encode(desired), backend, False, None)
+            started = local._native(
+                (["sensors", "evaluate", options.name, "--actor", actor, *backend], None),
+                capture=True, diagnostic=True)
+        except _NotApplied as exc:
+            print(f"flow: PROJECT_NOT_APPLIED: {exc}", file=sys.stderr)
+            return 2
+        except (_project.ProjectError, local.LocalCommandError) as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+    sys.stderr.write(started.stderr.decode("utf-8", errors="replace"))
+    if started.returncode != 0:
+        return _status(started.returncode)
+    sys.stdout.buffer.write(started.stdout)
+    sys.stdout.flush()
+    reply = json.loads(started.stdout)
+    print(f"flow: started evaluation {reply['evaluation']} of sensor {options.name} (run "
+          f"{reply['run']}); workers holding automation and tasks run it and the runs it "
+          f"requests, or run them now with `rflow run --target {options.target}`",
+          file=sys.stderr)
     return 0
 
 
@@ -1373,7 +1452,7 @@ def main(argv):
     if argv[:2] == ["maintenance", "run"]:
         return _maintenance_run(argv[2:])
     if argv[:2] == ["sensors", "evaluate"]:
-        return _sensor_dry_run(argv[2:])
+        return _sensor_evaluate(argv[2:])
     if argv[:2] == ["recovery", "evaluate"]:  # AU-11.
         return _recovery_dry_run(argv[2:])
     if argv[:2] == ["limits", "native"]:

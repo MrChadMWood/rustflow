@@ -432,6 +432,7 @@ evaluated again at once.
 ```sh
 rflow sensors list --target prod
 rflow sensors show --target prod inbox.new_files [--evaluation N]
+rflow sensors evaluate inbox.new_files --target prod             # one evaluation now
 rflow sensors evaluate inbox.new_files --dry-run --target prod   # runs the body here, writes nothing
 rflow sensors pause --target prod inbox.new_files
 rflow sensors resume --target prod inbox.new_files
@@ -444,6 +445,23 @@ returned with other params than before refuses the whole evaluation
 (`request_conflict`) and the cursor stays. `reset` supersedes an evaluation
 in flight; runs already requested are not run again. `rflow run --target T
 inbox.new_files` is refused with `FLOW_IS_EVALUATOR`.
+
+`rflow sensors evaluate NAME --target T` evaluates the sensor once now, as
+if it were due, without waiting for `every`. It starts the next evaluation
+the way a worker holding `automation` does and returns; it does not run the
+body itself. Workers holding `automation` and `tasks` then run it like any
+evaluation: the transaction that accepts the body's result records the
+evaluation, requests its runs (a key already requested replays, as always)
+and moves the cursor. With no standing workers, run that work now with
+`rflow run --target T`. The evaluation is recorded as manual: `sensors show`
+lists it with `manual: {actor, at_ms}`, the actor being `--actor NAME` or by
+default your login name, and records it even when the body found nothing
+(`no_action`). The sensor's next due time does not change. The command is
+refused, writing nothing, with `SENSOR_REFUSED` while the sensor is paused or
+retired or an evaluation is still in flight (run the workers, then try
+again), and with `PROJECT_NOT_APPLIED` when the target has not applied the
+project file as it is now. `--dry-run` runs the body in the command's own
+process instead and writes nothing.
 
 A sensor of a partitioned flow can also maintain its dynamic domain's
 members ([Partition assets](partitions.md)) and request runs of the members
