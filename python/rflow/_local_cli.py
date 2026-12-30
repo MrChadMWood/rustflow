@@ -63,7 +63,8 @@ DELEGATED = (
     (("streams",), "_local_deployment",
      "list or show ordered streams, or start a stream and pass a unit"),
     (("limits",), "_local_deployment",
-     "list or show the named limits a project applied, or show the native size limits"),
+     "list, show, pause or resume the named limits a project applied, or show the "
+     "native size limits"),
     (("recovery",), "native",
      "inspect and resolve protected recovery holds, or dry-run a recovery evaluator"),
 )

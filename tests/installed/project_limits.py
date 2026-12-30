@@ -1,5 +1,5 @@
-"""A one-slot named limit across two concurrent runs, from an exact
-installed wheel.
+"""A one-slot named limit across two concurrent runs, then a rate limit
+across two processes and a pause, from an exact installed wheel.
 
     python3 -B tests/installed/project_limits.py WHEEL [--postgres]
 
@@ -26,10 +26,25 @@ Through the installed ``rflow``:
    wrote alternate, and the stored attempt intervals of the two runs are
    disjoint;
 4. ``rflow limits show journal`` ends with no holder and no waiter, and ``rflow
-   limits native`` prints the size limits without a deployment.
+   limits native`` prints the size limits without a deployment;
+5. two more flows ``north`` and ``south`` have five tasks each, every one
+   a single call, all in the group ``vendor`` that the limit ``calls``
+   (``rate: 1/2s``) bounds. The limit is paused with a reason before
+   anything runs: a ``rflow run --target T north`` process starts no body
+   and exits, ``rflow limits list`` and ``show`` report the pause and the
+   waiting tasks, and ``rflow explain`` and ``rflow inspect`` report
+   ``waiting_on`` with the reason ``paused`` and the resume command;
+6. ``rflow limits resume calls`` ends the pause. Two processes then serve
+   the two runs at once. All ten tasks succeed with one attempt each, and
+   by the times the store recorded for their admissions any two starts
+   are at least two seconds apart, on whichever process they started:
+   every window holds at most one start plus one for each whole interval.
+   A waiting task met on the way reports ``waiting_on`` with the reason
+   ``rate`` and the time its unit comes.
 
 Every wait polls a condition, bounded by the processes that can make it
-true.
+true. A process that exits while tasks still wait for their unit leaves
+them to the next invocation, as a scheduled job does.
 """
 
 import argparse
@@ -52,10 +67,11 @@ GATE_LANES = {
     "family": "named limits",
     "interpreters": "3.14",
     "summary": (
-        "a `limits:` entry's plan and apply actions, its slots at claim, the parked waiter "
-        "and its wake are native engine behaviour in the claim and completion transactions "
-        "on SQLite and PostgreSQL, driven through two installed `rflow run --target` "
-        "processes and the `rflow limits` commands; the Python bodies only mark when they run."
+        "a `limits:` entry's plan and apply actions, its slots and its rate at claim, the "
+        "parked waiter and its wake, and an operator's pause are native engine behaviour in "
+        "the claim and completion transactions on SQLite and PostgreSQL, driven through two "
+        "installed `rflow run --target` processes and the `rflow limits` commands; the Python "
+        "bodies only mark when they run."
     ),
     "lanes": {"project_limits": (), "postgres-project_limits": ("--postgres",)},
 }
@@ -98,6 +114,31 @@ def write():
         marks.write("end {name}\\n")
     return 1
 """
+
+
+RATED = """\
+limits:
+  calls:
+    rate: 1/2s
+    groups: [vendor]
+"""
+INTERVAL_MS = 2000
+CALLS = 5
+# Each task is one call: it records that it ran.
+CALLER = """\
+from pathlib import Path
+
+from rflow.local import task
+
+MARKS = Path({marks!r})
+
+""" + "".join(f"""
+@task(groups=["vendor"])
+def call{at}():
+    with MARKS.open("a") as marks:
+        marks.write("{{name}}.call{at}\\n")
+    return {at}
+""" for at in range(CALLS))
 
 
 class Invocation:
@@ -293,12 +334,132 @@ def after(case):
     require("max_plan_tasks" in native, f"limits native: {native}")
 
 
+def started_run(invocation):
+    """The run a finished ``rflow run --target T FLOW`` process started."""
+    code, lines, stderr = invocation.finish()
+    require(code == 0, f"{invocation.name}: exit {code}\n{lines}\n{stderr}")
+    (exited,) = [line for line in lines if line.get("event") == "exited"]
+    return exited["runs"]["started"]
+
+
+def paused(case):
+    # 5. The rate limit is applied and paused before anything runs.
+    case.calls = case.root / "calls"
+    for name in ("north", "south"):
+        (case.project / "flows" / f"{name}.py").write_text(
+            CALLER.format(marks=str(case.calls), name=name))
+    case.config.write_text(case.base + RATED)
+    plan = case.root / "rated.json"
+    text = case.command("project plan", "project", "plan", "--out", plan)
+    require("create limit calls" in text and "retire limit journal" in text,
+            f"plan of the rate limit: {text}")
+    case.command("project apply", "project", "apply", plan)
+    listed = {row["name"]: row for row in
+              case.json("limits", "list", "--target", "shared")["limits"]}
+    calls = listed["calls"]
+    require((calls["rate"], calls["interval_ms"], calls["burst"], calls["jitter"], calls["slots"],
+             calls["groups"], calls["paused"]) == ("1/2s", INTERVAL_MS, 1, "0%", None,
+                                                    ["vendor"], False),
+            f"limits list: {calls}")
+    shown = case.json("limits", "pause", "calls", "--reason", "vendor maintenance",
+                      "--target", "shared")["limit"]
+    require(shown["paused"] and shown["paused_until_ms"] is None
+            and shown["pause"]["reason"] == "vendor maintenance", f"limits pause: {shown}")
+    # Another process finds the pause in the store: it starts no body.
+    north = started_run(Invocation(case, "north-paused", "north"))
+    require(not case.calls.exists(), "a paused limit started a task")
+    shown = case.json("limits", "show", "calls", "--target", "shared")
+    require(shown["limit"]["paused"] and shown["limit"]["waiting"] >= 1
+            and shown["limit"]["running"] == 0 and shown["holders"] == []
+            and {waiter["run"] for waiter in shown["waiters"]} == {north},
+            f"limits show of a paused limit: {shown}")
+    waiter = shown["waiters"][0]["task"]
+    explained = case.json("explain", "--run-id", north, "--task", waiter, "--target", "shared")
+    waiting_on = explained.get("waiting_on") or {}
+    require((waiting_on.get("limit"), waiting_on.get("reason"), waiting_on.get("until_ms"),
+             waiting_on.get("pause_reason"), waiting_on.get("resume"))
+            == ("calls", "paused", None, "vendor maintenance", "rflow limits resume calls")
+            and waiting_on.get("paused_at_ms") == shown["limit"]["pause"]["at_ms"],
+            f"explain of a paused task: {explained}")
+    inspected = case.json("inspect", "--run-id", north, "--target", "shared")
+    require(inspected["tasks"][waiter].get("waiting_on", {}).get("reason") == "paused",
+            f"inspect of a paused task: {inspected['tasks'][waiter]}")
+    # The pause is no setting: the plan shows nothing to change.
+    text = case.command("project plan", "project", "plan", "--out", plan)
+    require("0 changes" in text, f"a pause changed the plan: {text}")
+    return north
+
+
+def spaced(case, north):
+    # 6. Resumed, two processes serve both runs; the store spaces the starts.
+    shown = case.json("limits", "resume", "calls", "--target", "shared")["limit"]
+    require((shown["paused"], shown["pause"], shown["paused_until_ms"]) == (False, None, None),
+            f"limits resume: {shown}")
+    first = Invocation(case, "south", "south", "--idle-exit", "10")
+    second = Invocation(case, "serve", "--idle-exit", "10")
+    met = {}
+
+    def waiting():
+        # Any task seen waiting for its unit says so, with its time.
+        shown = case.json("limits", "show", "calls", "--target", "shared")
+        for waiter in shown["waiters"]:
+            explained = case.json("explain", "--run-id", waiter["run"], "--task",
+                                  waiter["task"], "--target", "shared")
+            waiting_on = explained.get("waiting_on")
+            if waiting_on is not None and waiting_on.get("reason") == "rate":
+                met.update(waiting_on)
+                return True
+        return first.process.poll() is not None and second.process.poll() is not None
+
+    case.wait("a task waits for its unit", waiting)
+    south = started_run(first)
+    second.finish()
+
+    def state(run):
+        return case.json("inspect", "--run-id", run, "--target", "shared")["state"]
+
+    # A process that exited before the last unit came left the rest to the
+    # next invocation.
+    while (state(north), state(south)) != ("succeeded", "succeeded"):
+        require(all(state(run) in ("active", "succeeded") for run in (north, south)),
+                f"runs: {state(north)}, {state(south)}")
+        code, lines, stderr = Invocation(
+            case, f"serve-{len(case.started)}", "--idle-exit", "10").finish()
+        require(code == 0, f"serve: exit {code}\n{lines}\n{stderr}")
+    require(met == {} or (met["limit"], met["rate"], met["interval_ms"], met["burst"])
+            == ("calls", "1/2s", INTERVAL_MS, 1) and type(met["due_ms"]) is int,
+            f"explain of a task waiting for its unit: {met}")
+    starts = []
+    for run in (north, south):
+        report = case.json("inspect", "--run-id", run, "--attempts", "--target", "shared")
+        require(len(report["invocations"]) == CALLS, f"{run}: {report['invocations']}")
+        for invocation in report["invocations"]:
+            (attempt,) = invocation["attempts"]
+            require(attempt["state"] == "succeeded", f"{run}: {attempt}")
+            starts.append(attempt["started_at_ms"])
+    starts.sort()
+    gaps = [later - earlier for earlier, later in zip(starts, starts[1:])]
+    require(len(starts) == 2 * CALLS and min(gaps) >= INTERVAL_MS,
+            f"two starts closer than {INTERVAL_MS} ms by the store's admission times: {gaps}")
+    for at, start in enumerate(starts):
+        for units, end in enumerate(starts[at:], 1):
+            require(units <= 1 + (end - start) // INTERVAL_MS,
+                    f"{units} starts in {end - start} ms: {starts}")
+    calls = sorted(case.calls.read_text().splitlines())
+    require(calls == sorted(f"{name}.call{at}" for name in ("north", "south")
+                            for at in range(CALLS)), f"calls: {calls}")
+    shown = case.json("limits", "show", "calls", "--target", "shared")
+    require((shown["holders"], shown["waiters"], shown["limit"]["waiting"]) == ([], [], 0),
+            f"limits show afterwards: {shown}")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres)
     try:
         define(case)
         release(case, *contend(case))
         after(case)
+        spaced(case, paused(case))
     finally:
         for invocation in case.started:
             if invocation.process.poll() is None:

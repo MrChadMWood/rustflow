@@ -65,7 +65,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (218). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (219). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -277,7 +277,7 @@ queries read a fresh READ COMMITTED snapshot.
 
 | Table | Key | Notes |
 | --- | --- | --- |
-| `deployment`, `deployment_incarnation` | singleton / incarnation | namespace, current incarnation, active flag, format marker; incarnation history |
+| `deployment`, `deployment_incarnation` | singleton / incarnation | namespace, current incarnation, active flag, format marker, `limits` (set by the first `named_limit` insert and never cleared: a claim reads no limit row while it is unset); incarnation history |
 | `plan` | `revision` | plan document bytes, stored once |
 | `run` | `run` | revision, parameters digest, deadline, `max_running`, declared task count, `sealed`, cancel intent, the registered `flow` it was submitted as (`NULL` for a plan submitted directly; immutable, partial index `(flow, run)`), the creation time (index `run_created (created_at_ms, run)` for the newest-first run list, and partial index `run_flow_created (flow, created_at_ms, run)` for one flow's), and its `context` (why it started, canonical JSON, immutable, `NULL` without one) |
 | `invocation` | `(run, task)` | state, epoch, `retries_used`, `not_before_ms`, deadline, timeout, pinned digests, `output_slots`, `checkpoint` contract, loss policy, queue, trigger rule, retry policy, failure, cancel flag, `assets` (the task's asset declarations: slot per asset and checks, `{}` when none) |
@@ -327,9 +327,9 @@ queries read a fresh READ COMMITTED snapshot.
 | `order_mark` | `(stream, position, action, record_digest)` | one operator mark: `start` (position `''`, with its `value`) or `pass` of one unit, actor, explanation, time. Never deleted |
 | `order_member` | `(run, task, stream, position)`; `order_occupant (stream, position, run, task)` | one unit an invocation occupies, resolved at submission. Immutable; deleted with its run |
 | `order_decision` | `(run, task, epoch, kind)` | guard 9's retained decision for one dispatch: `admitted`, `failed` or `skipped`, the bounded gate evidence (2 to 4096 bytes), cut and decision times. Immutable; deleted with its run |
-| `named_limit` | `name` | one named limit: `state` (`active` or `retired`; a retired limit bounds nothing), `slots` (`NULL` bounds nothing), `members` (canonical JSON `{"groups":[...],"tasks":[...]}`), revision and change time. The row is lock 11. Never deleted |
+| `named_limit` | `name` | one named limit: `state` (`active` or `retired`; a retired limit bounds nothing), `slots` (`NULL` bounds nothing), the rate (`rate_count` units each `rate_period_ms`, both `NULL` for none; `burst`, `jitter_pct`), `next_unit_ms` (the one stored time of the rate: when its next unit is admitted; `NULL` until the first is spent), the operator's pause (`paused_until_ms`, the largest integer for no end, and the `pause` record; both `NULL` when not paused), `members` (canonical JSON `{"groups":[...],"tasks":[...]}`), revision and change time. An apply writes the definition and keeps `next_unit_ms` and the pause. The row is lock 11. Never deleted |
 | `limit_reservation` | `(limit_name, run, task, epoch)`; `limit_reservation_active (limit_name, reserved_at_ms)` where `reserved` or `held`; `(run, task)` | one slot of a limit taken by one dispatch, with the write-scope reservation states: `reserved` while it runs or is deferred, `held` with its recovery hold, `released`. Deleted with its run |
-| `limit_waiter` | `(limit_name, run, task)`; `limit_waiter_order (limit_name, parked_at_ms, run, task)`; `(run, task)` | a claimable invocation parked because the limit had no free slot: `parked_at_ms` is its place in the wake order and is kept when it is parked again, `woken_at_ms` is set by a wake and cleared by the next park. A hint that a claim rebuilds: deleted at the invocation's admission and with its run, and deletable at any time |
+| `limit_waiter` | `(limit_name, run, task)`; `limit_waiter_order (limit_name, parked_at_ms, run, task)`; `(run, task)` | a claimable invocation parked because the limit had no free slot, no unit of its rate, or is paused: `parked_at_ms` is its place in the wake order and is kept when it is parked again, `woken_at_ms` is set by a wake and cleared by the next park. A hint that a claim rebuilds: deleted at the invocation's admission and with its run, and deletable at any time |
 
 The invocation row also carries its declared `writes` (canonical JSON, `[]` when none),
 `once` and its ordering `gate` (canonical JSON, `{}` when none), all

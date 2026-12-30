@@ -92,10 +92,10 @@ macro_rules! queries {
 // `@` is the quoted schema prefix. `/*lock*/ ...` ends a statement whose lock
 // clause is dropped in read transactions; both forms are prepared.
 queries! {
-    DEPLOYMENT = "SELECT namespace, incarnation, active, format,
+    DEPLOYMENT = "SELECT namespace, incarnation, active, format, limits,
         floor(extract(epoch FROM now()) * 1000)::bigint
         FROM @deployment WHERE singleton = 1 /*lock*/ FOR SHARE";
-    DEPLOYMENT_EXCLUSIVE = "SELECT namespace, incarnation, active, format,
+    DEPLOYMENT_EXCLUSIVE = "SELECT namespace, incarnation, active, format, limits,
         floor(extract(epoch FROM now()) * 1000)::bigint
         FROM @deployment WHERE singleton = 1 /*lock*/ FOR UPDATE";
     FRESH_ID = "SELECT replace(gen_random_uuid()::text, '-', '')";
@@ -350,9 +350,11 @@ queries! {
         VALUES ($1, $2, $3, $4)";
     POLICY_HEAD = "SELECT generation, revision, document, published_at_ms FROM @route_policy
         ORDER BY generation DESC LIMIT 1";
-    // Every claim that would admit reads the limits: one prepared exchange.
-    LIMITS = "SELECT \"name\", state, slots, members, revision, changed_at_ms FROM @named_limit
-        ORDER BY \"name\"";
+    // A claim that would admit in a deployment with limits reads them: one
+    // prepared exchange.
+    LIMITS = "SELECT \"name\", state, slots, members, revision, changed_at_ms, rate_count,
+        rate_period_ms, burst, jitter_pct, next_unit_ms, paused_until_ms, pause
+        FROM @named_limit ORDER BY \"name\"";
     INSERT_TASK_GROUP = "INSERT INTO @task_group (policy, name, tasks, children)
         VALUES ($1, $2, $3, $4)";
     TASK_GROUPS = "SELECT policy, name, tasks, children FROM @task_group WHERE policy = $1
@@ -603,8 +605,8 @@ impl PostgresStore {
         }
         tx.execute(
             &format!(
-                "INSERT INTO \"{schema}\".deployment (singleton, namespace, incarnation, active, format)
-                 VALUES (1, $1, replace(gen_random_uuid()::text, '-', ''), true, $2)"
+                "INSERT INTO \"{schema}\".deployment (singleton, namespace, incarnation, active, format, limits)
+                 VALUES (1, $1, replace(gen_random_uuid()::text, '-', ''), true, $2, false)"
             ),
             &[&namespace, &FORMAT],
         )
@@ -1211,13 +1213,14 @@ impl PostgresTx<'_> {
             incarnation: get(&row, 1)?,
             active: get(&row, 2)?,
             format: get(&row, 3)?,
+            limits: get(&row, 4)?,
         };
         if deployment.format != FORMAT {
             return Err(StoreError::Format {
                 found: format!("execution format {}", deployment.format),
             });
         }
-        Ok((deployment, get(&row, 4)?))
+        Ok((deployment, get(&row, 5)?))
     }
 
     fn deployment(&mut self) -> StoreResult<(DeploymentRow, i64)> {
@@ -2689,6 +2692,17 @@ impl Tx for PostgresTx<'_> {
                     members: get(r, 3)?,
                     revision: get(r, 4)?,
                     changed_at_ms: get(r, 5)?,
+                    rate: match (get(r, 6)?, get(r, 7)?) {
+                        (Some(count), Some(period_ms)) => {
+                            Some(flow_store_api::limits::Rate { count, period_ms })
+                        }
+                        _ => None,
+                    },
+                    burst: get(r, 8)?,
+                    jitter_pct: get(r, 9)?,
+                    next_unit_ms: get(r, 10)?,
+                    paused_until_ms: get(r, 11)?,
+                    pause: get(r, 12)?,
                 })
             })
             .collect()

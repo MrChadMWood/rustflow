@@ -178,7 +178,8 @@ the claim scan.
 
 Guard 7 then reads `ClaimContext.limits` (R32-M4-02, `src/limits.rs`): the named limits
 the task is a member of, each with its `slots` and the reservations other invocations hold
-in it. A limit is a project resource of kind `limit` (`slots`, `groups`, `tasks`); an apply
+in it. A limit is a project resource of kind `limit` (`slots`, `rate`, `burst`, `jitter`,
+`groups`, `tasks`; one of `slots` and `rate` is required); an apply
 also writes its `named_limit` row, which is all a claim reads. Members are `FLOW.TASK`
 names and task groups as placement defines them (`eligibility::memberships`: the groups the
 plan declares for the task, the policy groups that list it, and their ancestors). No plan
@@ -198,8 +199,33 @@ and survives a wake) and `not_before_ms` moved `Limits::limit_recheck_ms` ahead,
 never fill the claim scan. A deferred member re-entering holds its own slot (its own
 reservations are not counted against it). Whenever a claim took a limit lock and did not
 admit, it commits what it wrote and continues in a new transaction, so lock 11 is never
-held while the claim waits for another lock. A deployment with no limit rows runs the
-unchanged candidate query and one extra read (`Tx::load_limits`) per admission.
+held while the claim waits for another lock. A deployment that never had a limit reads no
+limit row: `deployment.limits`, which the first `named_limit` insert sets in its own
+transaction, is in the deployment row every command already loads, and `ClaimNamed::fill`
+and `settle` return before any read while it is unset.
+
+Guard 7 decides each limit in a fixed order: pause, slots, rate. The rate is one stored
+time, `named_limit.next_unit_ms`, read under lock 11 and compared with the store clock of
+the claim. With `interval` the period divided by the count (rounded up to a whole
+millisecond), a unit is due at `next_unit_ms - (burst - 1) * interval`; an admission
+writes `max(next_unit_ms, now) + interval + jitter` (`LimitMutation::Spend`, in the
+admitting transaction), so an idle limit saves up at most `burst` units, a clock that
+steps back shortens no wait, and any window holds at most `burst + window / interval`
+admissions. Jitter lengthens the interval by a share of `jitter` percent of it that a
+SHA-256 of the limit, run, task and epoch fixes (`limits::spent`). A unit is spent only by
+an admission: a member with no free slot waits for the slot (`Wait::Limit`) and the rate
+is not looked at. A member with no unit is `Wait::LimitRate` and is parked at its own due
+time (`LimitMutation::Queue`): `not_before_ms` is the due time plus one interval for each
+live waiter ahead of it in park order, so waiters are offered in order, one each interval,
+and nothing polls. A release wakes nobody of a limit without `slots`.
+
+`Engine::pause_limit` and `resume_limit` write `named_limit.paused_until_ms` (the largest
+integer for a pause with no end) and `pause` (when it began and the reason) under lock 11
+(`LimitMutation::Pause`). A paused limit admits no member (`Wait::LimitPaused`, parked
+until the pause's end, or `Limits::limit_recheck_ms` ahead when it has none); a resume
+clears both columns and wakes every waiter. The pause is not part of the definition: an
+apply keeps it, as it keeps `next_unit_ms`. A candidate that is deferred and finds its
+limit paused or without a unit is not parked; the scan reaches it again.
 
 A reservation follows its dispatch as a write-scope reservation does (`limits::release`,
 `retain`, `resolve`): released on success, final failure, a retry wait, a return and a

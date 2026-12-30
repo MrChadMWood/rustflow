@@ -119,6 +119,9 @@ usage:
                     (--backend NAME | --profile FILE | --target T)
   rflow limits list (--backend NAME | --profile FILE | --target T)
   rflow limits show NAME (--backend NAME | --profile FILE | --target T)
+  rflow limits pause NAME [--for DURATION] [--reason TEXT]
+                    (--backend NAME | --profile FILE | --target T)
+  rflow limits resume NAME (--backend NAME | --profile FILE | --target T)
   rflow limits native
 
 commands:
@@ -310,13 +313,22 @@ commands:
                         unit nobody requested is created; write scopes,
                         once admissions and holds still apply; once per
                         unit (ORDER_UNIT_PASSED)
-  limits list           list the deployment's named limits: slots, members
-                        (groups and tasks), and how many slots are running,
-                        held by a recovery hold, free and waited for
+  limits list           list the deployment's named limits: slots, rate,
+                        members (groups and tasks), how many slots are
+                        running, held by a recovery hold, free and waited
+                        for, when the rate admits its next start, and
+                        whether the limit is paused
   limits show           one limit with the tasks that hold its slots, the
                         slots a recovery hold retains (each with the
                         command that inspects the hold) and the tasks
-                        waiting for a slot, oldest first
+                        waiting for it, oldest first
+  limits pause          start no member task of limit NAME until it is
+                        resumed, or for --for DURATION (a number and ms, s,
+                        m, h or d; at most 30d); running tasks continue.
+                        --reason TEXT is recorded and shown. The pause is
+                        stored: it survives restarts and project applies
+  limits resume         end the pause of limit NAME and wake its waiting
+                        tasks; a limit that is not paused is unchanged
   limits native         the native plan, wire and request size limits as
                         JSON; needs no deployment
 

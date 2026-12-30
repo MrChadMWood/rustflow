@@ -32,6 +32,8 @@ pub struct Controls {
     lose_propagation: Arc<AtomicBool>,
     /// Expiring-lease reads begun so far: an ordering hook for recovery.
     expiry_scans: Arc<AtomicU64>,
+    /// Named-limit loads so far, of every kind.
+    limit_reads: Arc<AtomicU64>,
 }
 
 impl Default for Controls {
@@ -42,6 +44,7 @@ impl Default for Controls {
             commit_fault: Arc::default(),
             lose_propagation: Arc::default(),
             expiry_scans: Arc::default(),
+            limit_reads: Arc::default(),
         }
     }
 }
@@ -86,6 +89,12 @@ impl Controls {
     /// whole recovery step of that handle ran in between.
     pub fn expiry_scans(&self) -> u64 {
         self.expiry_scans.load(Ordering::SeqCst)
+    }
+
+    /// How many named-limit loads (`Tx::load_limits` and every
+    /// `Tx::load_limit_*`) any handle has made.
+    pub fn limit_reads(&self) -> u64 {
+        self.limit_reads.load(Ordering::SeqCst)
     }
 }
 
@@ -741,6 +750,7 @@ impl<T: Tx> Tx for ControlledTx<T> {
     }
 
     fn load_limits(&mut self) -> StoreResult<Vec<crate::limits::LimitRow>> {
+        self.controls.limit_reads.fetch_add(1, Ordering::SeqCst);
         self.inner.load_limits()
     }
 
@@ -751,6 +761,7 @@ impl<T: Tx> Tx for ControlledTx<T> {
         task: &str,
         wait: bool,
     ) -> StoreResult<crate::limits::LimitSlots> {
+        self.controls.limit_reads.fetch_add(1, Ordering::SeqCst);
         self.inner.load_limit_slots(names, run, task, wait)
     }
 
@@ -759,6 +770,7 @@ impl<T: Tx> Tx for ControlledTx<T> {
         run: &str,
         task: &str,
     ) -> StoreResult<Vec<crate::limits::LimitReservationRow>> {
+        self.controls.limit_reads.fetch_add(1, Ordering::SeqCst);
         self.inner.load_limit_reservations(run, task)
     }
 
@@ -767,6 +779,7 @@ impl<T: Tx> Tx for ControlledTx<T> {
         limit: &str,
         most: u32,
     ) -> StoreResult<Vec<crate::limits::LimitReservationRow>> {
+        self.controls.limit_reads.fetch_add(1, Ordering::SeqCst);
         self.inner.load_limit_holders(limit, most)
     }
 
@@ -775,10 +788,12 @@ impl<T: Tx> Tx for ControlledTx<T> {
         limit: &str,
         most: u32,
     ) -> StoreResult<Vec<crate::limits::LimitWaiter>> {
+        self.controls.limit_reads.fetch_add(1, Ordering::SeqCst);
         self.inner.load_limit_waiters(limit, most)
     }
 
     fn load_limit_usage(&mut self, limit: &str) -> StoreResult<crate::limits::LimitUsage> {
+        self.controls.limit_reads.fetch_add(1, Ordering::SeqCst);
         self.inner.load_limit_usage(limit)
     }
 
@@ -787,6 +802,7 @@ impl<T: Tx> Tx for ControlledTx<T> {
         run: &str,
         task: &str,
     ) -> StoreResult<Vec<crate::limits::LimitWaiterRow>> {
+        self.controls.limit_reads.fetch_add(1, Ordering::SeqCst);
         self.inner.load_limit_waits(run, task)
     }
 

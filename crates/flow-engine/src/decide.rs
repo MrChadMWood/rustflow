@@ -66,6 +66,27 @@ pub enum Wait {
         held: i64,
         holders: Vec<LimitHolder>,
     },
+    /// A named limit the task is a member of does not admit one more unit
+    /// of its rate before `due_ms`. A `ready` or `retry_wait` invocation
+    /// is parked until then, behind the waiters ahead of it. Nothing was
+    /// spent.
+    LimitRate {
+        limit: String,
+        /// `COUNT/PERIOD`, as the limit is shown.
+        rate: String,
+        interval_ms: i64,
+        burst: i64,
+        due_ms: i64,
+    },
+    /// A named limit the task is a member of is paused: until `until_ms`,
+    /// or until it is resumed (`None`). A `ready` or `retry_wait`
+    /// invocation is parked with a waiter row; a resume wakes it.
+    LimitPaused {
+        limit: String,
+        until_ms: Option<i64>,
+        paused_at_ms: Option<i64>,
+        reason: Option<String>,
+    },
     /// Another transaction is deciding one of the task's limits right now.
     LimitBusy,
     /// Another transaction is deciding one of the declared scopes right now.
@@ -380,22 +401,42 @@ pub(crate) fn guard_budget(ctx: &ClaimContext) -> Verdict {
     }
 }
 
-/// Guard 7's named limits: every limit the task is a member of has a slot
-/// that no other invocation's dispatch holds. The invocation's own
-/// reservations (a deferral's) never count against it.
+/// Guard 7's named limits: no limit the task is a member of is paused,
+/// each has a slot that no other invocation's dispatch holds, and each
+/// admits one more unit of its rate now. The invocation's own
+/// reservations (a deferral's) never count against it. A pause is
+/// reported before a full limit and a full limit before a rate: a task
+/// that finds no slot is never parked for a rate. Of several rates the
+/// one whose unit comes last is reported.
 pub(crate) fn guard_limits(ctx: &ClaimContext) -> Verdict {
+    use flow_store_api::limits::PAUSE_OPEN;
     if ctx.limits.contended {
         return Verdict::Wait(Wait::LimitBusy);
     }
-    match ctx
-        .limits
-        .standings
-        .iter()
-        .find(|standing| standing.others >= standing.slots)
-    {
-        Some(full) => Verdict::Wait(Wait::Limit {
-            limit: full.limit.clone(),
-            slots: full.slots,
+    let standings = &ctx.limits.standings;
+    if let Some(paused) = standings.iter().find(|s| s.row.paused(ctx.now_ms)) {
+        let record = paused
+            .row
+            .pause
+            .as_deref()
+            .and_then(crate::limits::PauseRecord::parse);
+        return Verdict::Wait(Wait::LimitPaused {
+            limit: paused.row.name.clone(),
+            until_ms: paused
+                .row
+                .paused_until_ms
+                .filter(|until| *until != PAUSE_OPEN),
+            paused_at_ms: record.as_ref().map(|record| record.at_ms),
+            reason: record.and_then(|record| record.reason),
+        });
+    }
+    if let Some((full, slots)) = standings.iter().find_map(|standing| {
+        let slots = standing.row.slots?;
+        (standing.others >= slots).then_some((standing, slots))
+    }) {
+        return Verdict::Wait(Wait::Limit {
+            limit: full.row.name.clone(),
+            slots,
             held: full.others,
             holders: full
                 .holders
@@ -407,6 +448,21 @@ pub(crate) fn guard_limits(ctx: &ClaimContext) -> Verdict {
                     held: row.state == ReservationState::Held,
                 })
                 .collect(),
+        });
+    }
+    // The latest of the due times: the task is parked once, at the time
+    // every one of its rates admits it.
+    let early = standings.iter().filter_map(|standing| {
+        let due_ms = standing.row.due_ms().filter(|due| ctx.now_ms < *due)?;
+        Some((standing, standing.row.rate?, due_ms))
+    });
+    match early.max_by_key(|(_, _, due_ms)| *due_ms) {
+        Some((early, rate, due_ms)) => Verdict::Wait(Wait::LimitRate {
+            limit: early.row.name.clone(),
+            rate: crate::limits::rate_text(&rate),
+            interval_ms: rate.interval_ms(),
+            burst: early.row.burst,
+            due_ms,
         }),
         None => Verdict::Admit,
     }
@@ -907,6 +963,43 @@ pub fn decide_claim(
             };
             let parked = update(row, |set| {
                 set.not_before_ms = ctx.now_ms.saturating_add(i64::from(limit_recheck_ms));
+            });
+            let waiter = crate::limits::park(ctx, limit);
+            ClaimDecision::Park(wait, vec![parked, waiter])
+        }
+        // A rate that does not admit yet parks its candidate at the time
+        // it will, one interval later for each waiter ahead: nothing
+        // polls, and the park spends nothing.
+        Verdict::Wait(wait @ Wait::LimitRate { .. })
+            if matches!(
+                row.state,
+                InvocationState::Ready | InvocationState::RetryWait
+            ) =>
+        {
+            let Wait::LimitRate { limit, due_ms, .. } = &wait else {
+                unreachable!("matched a rate wait")
+            };
+            let queued = crate::limits::queue(ctx, limit, *due_ms);
+            ClaimDecision::Park(wait, vec![queued])
+        }
+        // A paused limit parks its candidate until the pause ends; a
+        // resume wakes it. A pause with no end is looked at again as a
+        // full limit is.
+        Verdict::Wait(wait @ Wait::LimitPaused { .. })
+            if matches!(
+                row.state,
+                InvocationState::Ready | InvocationState::RetryWait
+            ) =>
+        {
+            let Wait::LimitPaused {
+                limit, until_ms, ..
+            } = &wait
+            else {
+                unreachable!("matched a pause wait")
+            };
+            let parked = update(row, |set| {
+                set.not_before_ms = until_ms
+                    .unwrap_or_else(|| ctx.now_ms.saturating_add(i64::from(limit_recheck_ms)));
             });
             let waiter = crate::limits::park(ctx, limit);
             ClaimDecision::Park(wait, vec![parked, waiter])

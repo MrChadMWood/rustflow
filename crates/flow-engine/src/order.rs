@@ -1604,7 +1604,8 @@ mod tests {
                 namespace: "deployment".into(),
                 incarnation: "i".into(),
                 active: true,
-                format: 218,
+                format: 219,
+                limits: false,
             },
             worker: None,
             run: RunRow {
