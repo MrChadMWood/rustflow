@@ -543,7 +543,9 @@ FILE_NOT_PRIVATE warning). For example:
 The password is optional (a Unix socket with peer or trust authentication
 needs none). "roles": true (optional "role_prefix", default the schema)
 makes deploy init and restore activate keep the group roles; a SQLite
-profile ignores it with a warning. --target T [--project DIR] uses target T
+profile ignores it with a warning. "create_schema": true (PostgreSQL) lets
+rflow run --apply create the deployment when its schema does not exist,
+as deploy init would. --target T [--project DIR] uses target T
 of the project instead of a profile.
 """
 
@@ -807,6 +809,8 @@ def _target_profile(target, root, temp):
             fields["password_file"] = str(secret if secret.is_absolute() else root / secret)
         elif password is not None:
             fields["password_env"] = password["env"]
+        if postgres.get("create-schema"):
+            fields["create_schema"] = True
         if target["roles"]["value"]:
             fields["roles"] = True
             fields["role_prefix"] = target["role-prefix"]["value"]
@@ -816,6 +820,30 @@ def _target_profile(target, root, temp):
     with open(os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
         json.dump({"version": 1, "namespace": namespace, **fields}, file)
     return ["--profile", str(profile)], fresh
+
+
+def _may_create_schema(target):
+    """Whether ``rflow run --apply`` may create the target's missing schema:
+    a PostgreSQL backend with ``create-schema: true``, or a named profile,
+    whose own ``create_schema`` the engine reads."""
+    backend = target["backend"]["value"]
+    return "profile" in backend or bool(backend.get("postgres", {}).get("create-schema"))
+
+
+def _ensure(name, backend):
+    """``deploy ensure``: create the deployment of target ``name`` when its
+    profile sets ``create_schema`` and the schema does not exist; said on
+    stderr, as `rflow run --apply` says what it applies."""
+    done = local._native((["deploy", "ensure", *backend], None), capture=True, diagnostic=True)
+    sys.stderr.write(done.stderr.decode(errors="replace"))
+    code = _status(done.returncode)
+    if code != 0:
+        sys.stderr.write(done.stdout.decode(errors="replace"))
+        return code
+    if json.loads(done.stdout)["created"]:
+        print(f"rflow: created PostgreSQL schema and the deployment of target {name} "
+              "(create-schema)", file=sys.stderr)
+    return 0
 
 
 def _target_warnings(document, name):
@@ -1061,6 +1089,10 @@ def _run_target(argv):
                     return code
                 print(f"rflow: created the deployment of target {options.target}",
                       file=sys.stderr)
+            elif options.apply and _may_create_schema(target):
+                code = _ensure(options.target, backend)
+                if code != 0:
+                    return code
             _check_applied(options.target, frame, backend, options.apply, run_args)
             started = None
             if plan is not None:

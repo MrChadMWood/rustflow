@@ -13,7 +13,7 @@
 //!     [--only missing|empty|current|stale|in-progress|unknown] [--after KEY] [--limit N]
 //! ```
 
-use super::{Backend, PostgresStore, store_error};
+use super::Backend;
 use super::{Error, Profile, Result, engine_error, project_error, refused, write_response};
 use flow_engine::Engine;
 use flow_engine::partition::status::{AssetStatus, Span, Status, StatusQuery};

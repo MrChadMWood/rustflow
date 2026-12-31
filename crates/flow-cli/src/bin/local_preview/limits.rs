@@ -16,7 +16,7 @@
 //! or a resume, and is kept by every later apply. `rflow limits native` is
 //! the engine's size-limit table, answered without a deployment.
 
-use super::{Backend, PostgresStore, store_error};
+use super::Backend;
 use super::{Error, Profile, Result, engine_error, project_error, refused, write_response};
 use flow_engine::limits::{
     LIMIT_INVALID, LIMIT_UNKNOWN, LimitDetail, LimitView, MAX_REASON_BYTES, REPORT_PAGE,

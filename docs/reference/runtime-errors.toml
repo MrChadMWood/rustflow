@@ -455,8 +455,13 @@ next = "Use the existing deployment (`rflow deploy status` reads it), or choose 
 
 [codes.DEPLOY_NOT_FOUND]
 section = "deployments"
-when = "No usable deployment exists at the profile's path or schema."
-next = "Create it with `rflow deploy init` and the same `--target`, `--backend` or `--profile`."
+when = "No usable deployment exists at the profile's path or schema. A PostgreSQL schema that exists but is empty holds no deployment, and an existing schema is never adopted."
+next = "Create it with `rflow deploy init` and the same `--target`, `--backend` or `--profile`; for an empty schema, drop it first or name another schema."
+
+[codes.DEPLOY_SCHEMA_MISSING]
+section = "deployments"
+when = "The profile's or target's PostgreSQL schema does not exist, so there is no deployment to open. The message names the schema."
+next = "Create the deployment with `rflow deploy init` and the same `--target`, `--backend` or `--profile`, as a login with `CREATE` on the database, or set `create-schema: true` on the target's PostgreSQL backend (`\"create_schema\": true` in a backend profile) so that `rflow run --target T FLOW --apply` creates it. Nothing was written."
 
 [codes.DEPLOY_UNREACHABLE]
 section = "deployments"
@@ -528,8 +533,8 @@ next = "Remove the flag, or change the profile itself. Nothing was written."
 
 [codes.DEPLOY_PERMISSION]
 section = "logins"
-when = "PostgreSQL refused this login the statement. A login that runs work needs the deployment's runtime role, and one that reads needs its read role."
-next = "Have the schema owner run `rflow deploy grants --apply` and an administrator grant the role to the login. Nothing was written."
+when = "PostgreSQL refused this login the statement. A login that runs work needs the deployment's runtime role, and one that reads needs its read role. Creating a deployment (`rflow deploy init`, or `rflow run --apply` with `create-schema`) needs `CREATE` on the database; the message names the schema and PostgreSQL's reason."
+next = "Have the schema owner run `rflow deploy grants --apply` and an administrator grant the role to the login, or, to create a deployment, run it as a login with `CREATE` on the database. Nothing was written."
 
 [codes.DEPLOY_NOT_OWNER]
 section = "logins"

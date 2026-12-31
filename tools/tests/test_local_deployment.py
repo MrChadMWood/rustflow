@@ -296,6 +296,10 @@ class SqliteProfile(unittest.TestCase):
             "unknown": dict(backend="sqlite", path="/tmp/x.db", extra=1),
             "bad_role_prefix": dict(backend="postgres", schema="rf", roles=True,
                                     role_prefix="Team", url="postgresql://u@%2Ftmp/x"),
+            # create_schema is a PostgreSQL setting; a SQLite file is created anyway.
+            "sqlite_create_schema": dict(backend="sqlite", path="/tmp/x.db", create_schema=True),
+            "create_schema_text": dict(backend="postgres", schema="rf", create_schema="yes",
+                                       url="postgresql://u@%2Ftmp/x"),
         }
         for name, fields in cases.items():
             with self.subTest(name=name):
@@ -304,6 +308,14 @@ class SqliteProfile(unittest.TestCase):
                 with contextlib.redirect_stderr(err):
                     self.assertEqual(self.flow("deploy", "init", "--backend", name)[0], 2)
         self.assertEqual(self.flow("deploy", "init", "--backend", "absent")[0], 2)
+
+    def test_deploy_ensure_writes_nothing_without_create_schema(self):
+        # Only a PostgreSQL profile with create_schema creates anything; a
+        # missing SQLite file stays missing (`rflow run --apply` creates it).
+        self.profile("plain", backend="sqlite", path=str(self.directory / "plain.db"))
+        code, reply = self.flow("deploy", "ensure", "--backend", "plain")
+        self.assertEqual((code, reply["created"]), (0, False))
+        self.assertFalse((self.directory / "plain.db").exists())
 
     def test_a_profile_other_users_can_read_warns_and_is_used(self):
         loose = self.profile("loose", backend="sqlite", path=str(self.directory / "loose.db"))
@@ -1052,9 +1064,6 @@ class S3Destinations(unittest.TestCase):
                 self.values(destination)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class RolesSetting(unittest.TestCase):
     """`targets.NAME.roles` and `role-prefix`, resolved without a backend."""
@@ -1094,3 +1103,69 @@ class RolesSetting(unittest.TestCase):
         with self.assertRaisesRegex(_project.ProjectError, "set role-prefix"):
             self.load("  shared:\n    backend: {postgres: {url: 'postgresql://u@db/x', "
                       f"schema: {'s' * 60}}}}}\n    roles: true\n")
+
+
+class CreateSchemaSetting(unittest.TestCase):
+    """`targets.NAME.backend.postgres.create-schema` (D5): off unless set,
+    a boolean, and passed to the backend profile as `create_schema`."""
+
+    def setUp(self):
+        use_engine(self)
+
+    def load(self, targets):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (directory / "rflow_project.yml").write_text(
+            "version: 1\nname: team\ntargets:\n" + targets)
+        return directory, _project.load(directory)
+
+    def profile_of(self, directory, target):
+        with tempfile.TemporaryDirectory() as temp:
+            backend, fresh = _local_deployment._target_profile(target, directory, temp)
+            profile = json.loads(Path(backend[1]).read_text())
+        self.assertFalse(fresh)
+        return profile
+
+    def test_default_off_and_set_on_the_postgres_backend(self):
+        directory, document = self.load(
+            "  plain:\n    backend: {postgres: {url: 'postgresql://u@db/x', schema: rf_a}}\n"
+            "  auto:\n    backend: {postgres: {url: 'postgresql://u@db/x', schema: rf_b, "
+            "create-schema: true}}\n"
+            "  disabled:\n    backend: {postgres: {url: 'postgresql://u@db/x', schema: rf_c, "
+            "create-schema: false}}\n"
+            "  lite:\n    backend: {sqlite: lite.db}\n"
+            "  named:\n    backend: {profile: team}\n")
+        targets = document["settings"]["targets"]
+        self.assertNotIn("create-schema", targets["plain"]["backend"]["value"]["postgres"])
+        self.assertTrue(targets["auto"]["backend"]["value"]["postgres"]["create-schema"])
+        self.assertNotIn("create_schema", self.profile_of(directory, targets["plain"]))
+        self.assertNotIn("create_schema", self.profile_of(directory, targets["disabled"]))
+        self.assertEqual(self.profile_of(directory, targets["auto"])["create_schema"], True)
+        may = {name: _local_deployment._may_create_schema(target)
+               for name, target in targets.items()}
+        # A named profile's own create_schema is read by the engine.
+        self.assertEqual(may, {"plain": False, "auto": True, "disabled": False, "lite": False,
+                               "named": True})
+        with _project._backend_args(argparse_namespace(), directory, document, "auto") as args:
+            self.assertEqual(json.loads(Path(args[1]).read_text())["create_schema"], True)
+        with _project._backend_args(argparse_namespace(), directory, document, "plain") as args:
+            self.assertNotIn("create_schema", json.loads(Path(args[1]).read_text()))
+
+    def test_a_value_other_than_true_or_false_and_a_misplaced_key_are_refused(self):
+        with self.assertRaisesRegex(_project.ProjectError,
+                                    "create-schema must be true or false"):
+            self.load("  auto:\n    backend: {postgres: {url: 'postgresql://u@db/x', "
+                      "schema: rf, create-schema: 'yes'}}\n")
+        with self.assertRaisesRegex(_project.ProjectError, "create-schema"):
+            self.load("  auto:\n    backend: {postgres: {url: 'postgresql://u@db/x', "
+                      "schema: rf}}\n    create-schema: true\n")
+
+
+def argparse_namespace():
+    """Options that name neither --backend nor --profile."""
+    import argparse
+
+    return argparse.Namespace(backend=None, profile=None)
+
+
+if __name__ == "__main__":
+    unittest.main()

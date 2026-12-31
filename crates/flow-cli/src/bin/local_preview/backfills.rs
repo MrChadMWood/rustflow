@@ -17,7 +17,7 @@
 //! rflow backfills repair NAME KEY
 //! ```
 
-use super::{Backend, PostgresStore, store_error};
+use super::Backend;
 use super::{Error, Profile, Result, engine_error, project_error, refused, write_response};
 use flow_core::slices::Selection;
 use flow_engine::Engine;

@@ -319,6 +319,10 @@ _POSTGRES = ('native PostgreSQL store or CLI proof below the installed journeys;
 _FOCUSED = ('focused native proof of a component the installed journeys rely on; '
             'no acceptance command names its test')
 
+_FIRST_TARGET = ('the first-target guide and the opt-in PostgreSQL create-schema (user '
+                 'feedback W10, decision D5); no r3.2 acceptance case states first-run '
+                 'deployment creation')
+
 _SCHEDULED = ('the scheduled-job contract that one repeated plain `rflow run` continues the '
               'one unfinished run or starts the next (the decision that orchestration is '
               'decoupled from scheduling); no r3.2 acceptance case states it yet')
@@ -330,6 +334,8 @@ _SCHEDULED = ('the scheduled-job contract that one repeated plain `rflow run` co
 UNBOUND_LANES = {
     'installed/ordinary_scheduled_reentry': _SCHEDULED,
     'installed/postgres-ordinary_scheduled_reentry': _SCHEDULED,
+    'installed/first_target': _FIRST_TARGET,
+    'installed/postgres-first_target': _FIRST_TARGET,
     'native/format': _LINT,
     'native/clippy': _LINT,
     'native/clippy-aarch64': _LINT,

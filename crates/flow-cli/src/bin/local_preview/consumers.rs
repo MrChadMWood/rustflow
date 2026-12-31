@@ -17,7 +17,7 @@
 //! delivered or kept for the consumer. Reading needs the deployment's read
 //! role; `reprocess` and `skip` write.
 
-use super::{Backend, PostgresStore, store_error};
+use super::Backend;
 use super::{Error, Profile, Result, engine_error, project_error, write_response};
 use flow_engine::Engine;
 use flow_engine::consumers::ConsumerStatus;

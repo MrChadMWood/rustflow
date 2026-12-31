@@ -13,9 +13,8 @@
 //! Without the setting nothing here runs. On SQLite the setting is ignored
 //! with a warning.
 
-use super::{Backend, Error, Profile, Result, engine_error, refused, store_error, write_response};
+use super::{Backend, Error, Profile, Result, engine_error, refused, write_response};
 use flow_engine::Engine;
-use flow_store_postgres::v2::PostgresStore;
 use flow_store_postgres::v2::roles::{self, Names, RoleState};
 use serde_json::{Value, json};
 use std::io::Write;
