@@ -1,8 +1,9 @@
 # Cancel work
 
 `rflow cancel` stops RustFlow from starting a task, or every task in a run, and
-from accepting a late result. It does not kill code that is already running,
-so check what a cancelled task may already have done.
+from accepting a late result. The `rflow run` that is running a cancelled
+task stops its process within a few seconds, but that code may already have
+had effects, so check what a cancelled task may already have done.
 
 ## Cancel one task
 
@@ -85,7 +86,7 @@ answer lists each task's outcome:
 | `cancelled` | No task had started. |
 | `partially_completed` | Some tasks had already finished; every other task never started. |
 | `already_completed` | Every task had already finished. |
-| `unresolved` | At least one task was running and is now held. Its code may still be running or may already have had effects. |
+| `unresolved` | At least one task was running and is now held. Its code may already have had effects, and may still be running if its `rflow run` is gone. |
 
 `rflow inspect` then reports `"cancel_requested":true` for the run. Repeating
 the command returns the same answer and changes nothing.

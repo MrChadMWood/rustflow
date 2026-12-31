@@ -41,9 +41,11 @@ A successful call acknowledges the native decision, for example:
 
 Tasks that require success from a cancelled or held task are reported as
 `blocked`. Work that does not depend on it can still complete. Cancellation
-does not kill a running body or undo its effects. The body may finish after
-the acknowledgement, with external effects still present even though no late
-value is accepted. The original `rflow run` can exit `2` when its late result
+does not undo a running body's effects. The worker running the body learns
+of the hold at its next lease renewal, within about two seconds, and kills
+the body's process group; the body may have had external effects before then,
+or may finish first, and no late value is accepted. A body whose worker is
+gone keeps running unobserved. The original `rflow run` can exit `2` when its late result
 is refused; inspect the retained report to distinguish a hold from an outcome.
 
 If the CLI exits with an error, its acknowledgement is lost, or the SDK
@@ -79,7 +81,7 @@ claimed or become ready again. The acknowledgement lists each task's winner:
 | `cancelled` | No task had been dispatched. This is the only completed cancellation. |
 | `partially_completed` | Some completions won before the intent. Every other task never started. |
 | `already_completed` | Every task had already been accepted. |
-| `unresolved` | At least one dispatched task is held. Its body might still be running or might have had effects. |
+| `unresolved` | At least one dispatched task is held. Its body might have had effects, and might still be running if its worker is gone. |
 
 `rflow inspect` reports `"cancel_requested":true` and each task's state; it
 does not repeat the acknowledgement, so read the winners again with a repeated
@@ -103,4 +105,5 @@ commit: inspect the store.
 Run-wide cancellation covers the unconfigured scalar preview graph on SQLite
 (format 99 and later) and dedicated PostgreSQL. It refuses a store holding invocations
 outside the listed preview tasks, such as private named-return tasks, rather
-than leave any of them runnable. It neither stops bodies nor releases holds.
+than leave any of them runnable. It does not release holds; a running body
+is stopped by its worker as for a single task.
