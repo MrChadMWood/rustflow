@@ -46,7 +46,7 @@ function Sources({ list, sel }: { list: Listed<Source>; sel: string | null }) {
   if (!list.rows.length) return <Empty>No sources are recorded.</Empty>;
   const current = sel ? list.rows.find(s => s.id === sel) ?? null : list.rows.length === 1 ? list.rows[0] : null;
   return (
-    <div class="grid g-main">
+    <div class="stack">
       <Card title="Sources" flush>
         <table>
           <thead><tr><th scope="col">Source</th><th scope="col">Task</th><th scope="col" class="r">Revision</th><th scope="col">Cursor</th><th scope="col" class="r">Polls</th><th scope="col" class="r">Landed</th><th scope="col">Changed</th></tr></thead>
@@ -93,7 +93,7 @@ function SourceDetail({ s }: { s: Source }) {
       )}
       <h3>Polls</h3>
       <Show a={polls} what="Reading polls">{p => !p ? <p>Polls are <NR kind="not exported" />.</p> : !p.rows.length ? <p class="muted">No polls recorded.</p> : (
-        <table class="polls">
+        <div class="table-wrap"><table class="polls">
           <thead><tr><th scope="col" class="r">Revision</th><th scope="col">Coverage</th><th scope="col">Run</th><th scope="col">Cursor</th><th scope="col">Range</th><th scope="col" class="r">Landed</th><th scope="col">Accepted</th></tr></thead>
           <tbody>{p.rows.map(x => (
             <tr key={x.id}>
@@ -106,7 +106,7 @@ function SourceDetail({ s }: { s: Source }) {
               <td class="num muted">{dateTime(x.accepted_at)}</td>
             </tr>
           ))}</tbody>
-        </table>
+        </table></div>
       )}</Show>
     </>
   );
@@ -117,7 +117,7 @@ function Consumers({ list, sel }: { list: Listed<Consumer>; sel: string | null }
   if (!list.rows.length) return <Empty>No consumers are recorded.</Empty>;
   const current = sel ? list.rows.find(c => c.id === sel) ?? null : list.rows.length === 1 ? list.rows[0] : null;
   return (
-    <div class="grid g-main">
+    <div class="stack">
       <Card title="Consumers" flush>
         <table>
           <thead><tr><th scope="col">Consumer</th><th scope="col">Asset</th><th scope="col" class="r">Generation</th><th scope="col" class="r">Pending</th><th scope="col" class="r">Admitted</th><th scope="col" class="r">Consumed</th><th scope="col" class="r">Skipped</th></tr></thead>
@@ -156,7 +156,7 @@ function ConsumerDetail({ c }: { c: Consumer }) {
       ]} />
       <h3>Versions given</h3>
       <Show a={apps} what="Reading applications">{p => !p ? <p>Applications are <NR kind="not exported" />.</p> : !p.rows.length ? <p class="muted">No versions given yet.</p> : (
-        <table class="applications">
+        <div class="table-wrap"><table class="applications">
           <thead><tr><th scope="col" class="r">Generation</th><th scope="col">Partition</th><th scope="col">Version</th><th scope="col">State</th><th scope="col">Run</th><th scope="col" class="r">Changed rows</th><th scope="col">Receipt</th></tr></thead>
           <tbody>{p.rows.map(x => (
             <tr key={x.id}>
@@ -169,7 +169,7 @@ function ConsumerDetail({ c }: { c: Consumer }) {
               <td class="mono">{x.receipt ?? <NR kind="none" />}</td>
             </tr>
           ))}</tbody>
-        </table>
+        </table></div>
       )}</Show>
     </>
   );
@@ -180,7 +180,7 @@ function Imports({ list, sel }: { list: Listed<LineageImport>; sel: string | nul
   if (!list.rows.length) return <Empty>No lineage imports are recorded.</Empty>;
   const current = sel ? list.rows.find(i => i.id === sel) ?? null : list.rows.length === 1 ? list.rows[0] : null;
   return (
-    <div class="grid g-main">
+    <div class="stack">
       <Card title="Imports" flush>
         <table>
           <thead><tr><th scope="col">Import</th><th scope="col">Location</th><th scope="col" class="r">Objects</th><th scope="col" class="r">Events</th><th scope="col" class="r">Invalid</th></tr></thead>

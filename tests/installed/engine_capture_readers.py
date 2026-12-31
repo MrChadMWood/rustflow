@@ -385,12 +385,18 @@ def restored(case, ex):
             [consumer] = ex.collection("consumers")
             given = ex.related(consumer, "applications")[1]
             with closing(sqlite3.connect(copy)) as db, db:
+                # Damage the copy: the schema refuses a delete, so drop its
+                # guards on this one table first.
+                for (trigger,) in db.execute("SELECT name FROM sqlite_master WHERE type = "
+                                             "'trigger' AND tbl_name = 'materialization'"):
+                    db.execute(f'DROP TRIGGER "{trigger}"')
                 deleted = db.execute("DELETE FROM materialization WHERE commit_id = ? AND asset = ?",
                                      (given["commit"], "raw:orders")).rowcount
             require(deleted == 1, f"deleted {deleted} materializations")
+        # A copy with a problem exits 1 with the report.
         reports.append(json.loads(case.command(
             f"restore validate {name}", "restore", "validate", "--db", copy,
-            "--expect-incarnation", incarnation)))
+            "--expect-incarnation", incarnation, code=int(name == "damaged.db"))))
     intact, damaged = reports
     require(intact["problems"] == [] and intact["active"] is False, f"validate: {intact}")
     require(len(damaged["problems"]) == 1
