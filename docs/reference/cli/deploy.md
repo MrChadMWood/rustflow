@@ -139,7 +139,9 @@ usage:
   rflow lineage imports step (--backend NAME | --profile FILE | --target T)
 
 commands:
-  deploy init           create the deployment; an existing one is refused
+  deploy init           create the deployment, in a new PostgreSQL schema or
+                        an existing one that is empty and owned by the
+                        login; an existing deployment is refused
   deploy status         show the deployment, its workers, its runs and pending work
   deploy grants         print the SQL that creates the deployment's group
                         roles <prefix>_read and <prefix>_runtime (when
@@ -547,7 +549,7 @@ The password is optional (a Unix socket with peer or trust authentication
 needs none). "roles": true (optional "role_prefix", default the schema)
 makes deploy init and restore activate keep the group roles; a SQLite
 profile ignores it with a warning. "create_schema": true (PostgreSQL) lets
-rflow run --apply create the deployment when its schema does not exist,
-as deploy init would. --target T [--project DIR] uses target T
+rflow run --apply create the deployment when its schema does not exist
+or is empty and owned by the login, as deploy init would. --target T [--project DIR] uses target T
 of the project instead of a profile.
 ```

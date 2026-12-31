@@ -376,6 +376,7 @@ UNBOUND_LANES = {
     'native-postgres/worker_loop_passes_every_case_on_postgres': _POSTGRES,
     'native-postgres/a_read_member_reads_and_every_write_is_a_named_denial': _POSTGRES,
     'native-postgres/apply_is_idempotent_and_an_owner_without_createrole_grants_what_exists': _POSTGRES,
+    'native-postgres/group_roles_work_on_an_adopted_empty_schema': _POSTGRES,
     'native-postgres/every_conformance_case_passes_as_a_runtime_member': _POSTGRES,
     'native-postgres/neither_role_can_remove_a_guard_and_the_guard_binds_runtime': _POSTGRES,
     'native-postgres/an_exporter_never_skips_an_event_committed_after_a_later_one': _POSTGRES,

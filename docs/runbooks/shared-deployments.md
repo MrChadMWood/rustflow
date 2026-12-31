@@ -87,20 +87,42 @@ Unless the URL sets them, sessions use `connect_timeout=10`,
 
 ```console
 $ rflow deploy init --backend team
-{"created":true,"deployment":{"backend":"postgres","endpoint":"tls(verify-full) db.internal:5432 database rustflow as rf_team","schema":"rf_team","tls":"verify-full"},"incarnation":"…","namespace":"team","version":1}
+{"adopted":false,"created":true,"deployment":{"backend":"postgres","endpoint":"tls(verify-full) db.internal:5432 database rustflow as rf_team","schema":"rf_team","tls":"verify-full"},"incarnation":"…","namespace":"team","version":1}
 $ rflow deploy status --backend team
 ```
 
-`deploy init` creates the schema and never adopts an existing one: a second
-`init` of the same schema exits with `DEPLOY_EXISTS` and writes nothing.
-Creating the schema needs `CREATE` on the database: a login without it is
-refused with `DEPLOY_PERMISSION`, PostgreSQL's message and that privilege
-named, and nothing is written. Any command on a schema that does not exist
-is refused with `DEPLOY_SCHEMA_MISSING`, which names the schema and both
-ways forward: `deploy init` as a login with `CREATE`, or `create_schema`
-(a project target's `create-schema: true`) so that `rflow run --target T
-FLOW --apply` creates it as `deploy init` would. The setting changes no
-schema that exists. A first target on either backend is walked through in
+`deploy init` creates the schema, or initialises an existing schema that is
+completely empty and owned by the login it runs as, and adopts no other
+schema. `"adopted"` in its report says which. A second `init` of the same
+schema exits with `DEPLOY_EXISTS` and writes nothing, and so does an `init`
+of a schema that holds anything at all (a table, view, sequence, function,
+type, extension or any other object; the message names a few of them).
+Default privileges set on the schema (`ALTER DEFAULT PRIVILEGES IN SCHEMA`)
+are not objects and do not count, and privileges already granted on the
+schema are kept. An empty schema owned by another role, even one the login
+is a member of, is refused with `DEPLOY_NOT_OWNER`, which names the owner:
+an administrator can run `ALTER SCHEMA s OWNER TO login`, or the owner can
+run `init`. Concurrent `init`s of one schema are serialized: one initialises
+it and the others exit with `DEPLOY_EXISTS`.
+
+Creating the schema needs `CREATE` on the database. A login without it is
+refused with `DEPLOY_PERMISSION`, with PostgreSQL's message and that
+privilege named, and nothing is written. If you would rather not grant
+`CREATE` on the database, have an administrator create the schema empty and
+owned by the login instead:
+
+```sql
+CREATE SCHEMA rf_team AUTHORIZATION rf_team;
+```
+
+`rflow deploy init` then initialises it with no privilege on the database.
+Any command on a schema that does not exist is refused with
+`DEPLOY_SCHEMA_MISSING`, which names the schema and the ways forward:
+`deploy init` as a login with `CREATE` (or after the schema is created
+empty for the login), or `create_schema` (a project target's
+`create-schema: true`) so that `rflow run --target T FLOW --apply` creates
+it as `deploy init` would. The setting initialises an empty schema the login
+owns as `deploy init` does, and changes no other schema that exists. A first target on either backend is walked through in
 [Set up a first project target](first-target.md).
 `deploy status` reports the deployment, its registered workers (with
 `draining`), its run count and `pending`, the deployment's unfinished work by
@@ -1075,7 +1097,7 @@ as the owner runs without a warning; `rflow deploy check` reports it.
 | Situation | What to do |
 | --- | --- |
 | One developer, local SQLite or a private PostgreSQL | nothing; the setting is off by default |
-| A shared PostgreSQL deployment | an administrator creates the owner login with `CREATE` on the database (and `CREATEROLE`, or creates the roles from the printed SQL); the owner runs `rflow deploy init` with `roles` on |
+| A shared PostgreSQL deployment | an administrator creates the owner login with `CREATE` on the database, or, without that, creates its schema empty for it (`CREATE SCHEMA s AUTHORIZATION login`), and gives it `CREATEROLE` or creates the roles from the printed SQL; the owner runs `rflow deploy init` with `roles` on |
 | Adding task nodes, CI or dashboards | one login per kind of credential, created however you like; then `GRANT <prefix>_runtime TO login` (task nodes, CI) or `GRANT <prefix>_read TO login` (dashboards) |
 | An existing deployment opts in | the owner sets `roles` and runs `rflow deploy grants --apply`, then grants the roles to logins |
 | `deploy check` or `project plan` reports the roles out of date | the owner runs `rflow deploy grants --apply` |
