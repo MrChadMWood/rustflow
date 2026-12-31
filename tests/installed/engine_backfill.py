@@ -82,7 +82,7 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    two domains without ``DOMAIN=``, an unknown domain, ``--chunk 0``,
    ``--reprocess stale`` without partitions and an ``--asset`` not
    recorded on the domain with ``BACKFILL_INVALID``; a key that is no day
-   of the daily domain and a key outside a dynamic domain with
+   of the daily domain and a multi key whose month is no month with
    ``PARTITION_KEY_INVALID``.
 """
 
@@ -827,8 +827,8 @@ def invalid(case):
          "BACKFILL_INVALID"),
         ("a key that is no day", ("days", "--partitions", "2026-13-01..2026-13-02"),
          "PARTITION_KEY_INVALID"),
-        ("a key outside the dynamic domain", ("stores", "--partitions", "zeta"),
-         "PARTITION_KEY_INVALID"),
+        ("a multi key whose month is no month",
+         ("captions", "--partition", "source.month=alpha|2026-13"), "PARTITION_KEY_INVALID"),
     ):
         case.backfills("create", *args, "--name", "refused", code=2, error=code)
     require(case.count("automation", "kind = 'backfill'") == before,
