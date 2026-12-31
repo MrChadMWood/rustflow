@@ -25,7 +25,7 @@ ONCE_ROUTE	wire	stage 5	once requires an unconfigured scalar run, resume or link
 ONCE_WITH_LOSS_POLICY	wire	semantic: A loss policy repeats a lost task, and a once-only task is never repeated without an operator's decision.	a plan with once-only scopes declares no loss_policy	remove loss_policy: a once-protected task is never repeated without resolution
 ONCE_WITH_FACET	wire	stage 5	a plan with once-only scopes declares no trigger rules, managed objects, named outputs, deadlines, deferral, extended retry, assets or asset selections	split the once-protected work into its own plan
 KEYED_CHILD_SHAPE	wire	stage 6	a keyed child template needs exactly one root producer task and a distinct leaf with sorted, bounded identifier inputs	declare one producer with no inputs, resources or after, and a distinct leaf
-KEYED_CHILD_ROUTE	wire	stage 6	keyed children run without mappings or repair	run the keyed producer as an ordinary run or resume
+KEYED_CHILD_ROUTE	wire	stage 6	keyed children run without mappings or repair	run the keyed producer with rflow run or rflow resume
 KEYED_CHILD_PRODUCER	wire	stage 6	a keyed producer has no retry and returns bounded built-in JSON	declare a JSON output codec within the keyed byte bound and no retry
 CHECKS_WITHOUT_RECORDED_ASSETS	wire	stage 6	asset checks require record_assets, and record_assets requires declared assets	declare assets and record_assets together with checks
 RECORDED_ASSETS_ROUTE	wire	stage 6	recorded assets require a fresh unconfigured run or resume with an artifact root and no other specialized facet	record assets in a plan without repair, keyed children, mappings, named outputs, deferral, trigger rules, deadlines, once or asset selections

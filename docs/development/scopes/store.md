@@ -118,6 +118,10 @@ covers the installed journey on both backends.
 
 ### Stock SQLite keyed child admission (R32-S18)
 
+This section describes code of the older route, frozen and pending deletion:
+no command reaches it since `--keyed-child` runs as an
+[engine expansion](../../../crates/flow-engine/ARCHITECTURE.md#expansions-keyed-children).
+
 `submit_local_keyed_child_plan` installs one unconfigured stock producer and
 its authored child template in a fresh workspace. The declaration binds the
 producer, its graph revision and JSON v1 output contract, the child executable
@@ -152,9 +156,8 @@ matching schema, including before sealing and for a sealed empty result. Preview
 reads, retained link and retry proofs, and native claims also check that the
 marker and attachment agree in their own transactions, so an already-open store
 cannot fall back to the ordinary route when either witness is lost. The
-ordinary preview format is unchanged. The
-[installed keyed route](../../runbooks/local-python-tasks-details.md#run-keyed-children-from-one-json-result)
-does not include selected rerun, inactive restore or PostgreSQL.
+ordinary preview format is unchanged. This older code does not include
+selected rerun, inactive restore or PostgreSQL.
 
 ```sh
 CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/keyed-child-store.XXXXXX)" \

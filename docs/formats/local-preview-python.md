@@ -336,7 +336,7 @@ report without source or CAS access.
   Relative imports stay refused for the same reason.
 - The input is a regular UTF-8 file of at most 8 MiB for an ordinary plan
   (specialized routes such as named returns, once,
-  keyed children, mapped windows and linked repair keep 64 KiB and 64 tasks,
+  mapped windows and linked repair keep 64 KiB and 64 tasks,
   refused natively with `PLAN_TOO_LARGE_FOR_ROUTE`). The planner validates
   syntax, declarations, bindings and the whole graph without importing source,
   executing it, or opening the database. The worker receives the exact decoded

@@ -233,7 +233,6 @@ workspace/flow-cli: unittests src/bin/flow-local.rs	9.439
 tools-tests/test_authoring_provenance.py	9.268
 postgres-ordinary_multi_repair	9.132
 ordinary_recovery	9.051
-ordinary_keyed_seal_loss	9.000
 postgres-many_runs	9.000
 ordinary_typed_config_cli	9.000
 engine_values	8.938
@@ -249,7 +248,6 @@ native-postgres/postgres_store_never_duplicates_an_effect_across_the_fault_corpu
 postgres-ordinary_object_schedule	8.328
 local-hij/ordered-sensor-race	8.201
 postgres-structural_columns	8.147
-ordinary_keyed_children	8.017
 ordinary_asset_run	8.000
 tools-tests/test_sdk_transport.py	7.991
 tools-tests/test_command_result_contract.py	7.689

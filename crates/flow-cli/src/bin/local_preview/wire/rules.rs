@@ -1412,7 +1412,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(6),
         message: "keyed children run without mappings or repair",
-        hint: "run the keyed producer as an ordinary run or resume",
+        hint: "run the keyed producer with rflow run or rflow resume",
         check: |i| {
             keyed_producer(i.plan)?;
             let plan = i.plan;

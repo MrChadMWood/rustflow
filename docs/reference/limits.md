@@ -20,8 +20,8 @@ RustFlow refuses a plan or request that exceeds one of these bounds. `rflow limi
 | `plan_tasks_default` | 100,000 | Task limit of one plan when the deployment does not configure one. |
 | `recorded_assets` | 16 | Assets one task records (its declared assets). |
 | `request_bytes` | 67,108,864 (64 MiB) | Bytes of one complete plan request: the source plus every task declaration. |
-| `route_task_inputs` | 64 | Data inputs, and distinct predecessor tasks, of one task on an older route: keyed children, approved PostgreSQL runs and capture links. |
-| `route_tasks` | 64 | Tasks of one plan on the specialized routes that read their whole graph per attempt: named returns, once-only scopes, keyed children, mapped windows and linked rerun selections. |
+| `route_task_inputs` | 64 | Data inputs, and distinct predecessor tasks, of one task on an older route: approved PostgreSQL runs and capture links. |
+| `route_tasks` | 64 | Tasks of one plan on the specialized routes that read their whole graph per attempt: named returns, once-only scopes, mapped windows and linked rerun selections. |
 | `source_bytes` | 65,536 (64 KiB) | Source bytes of the single-source routes: typed configuration, capture workspaces and YAML materialization. |
 | `task_inputs` | 10,000 | Data inputs (parameters bound to another task's output) of one task on the execution engine; each is also one of its `task_predecessors`. |
 | `task_predecessors` | 10,000 | Predecessors of one task on the execution engine: one per data input and one per `after` entry that no input names. More, or more data inputs, is refused with `TASK_PREDECESSORS_LIMIT` by `rflow plan` and by apply and run alike. |

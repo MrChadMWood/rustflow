@@ -1237,7 +1237,7 @@ pub fn owns(args: &[OsString]) -> Result<bool> {
             None => false,
         },
         Some("cancel") => match rest.split_first() {
-            Some((task, flags)) if task.to_str().is_some_and(wire::identifier) => {
+            Some((task, flags)) if task.to_str().is_some_and(wire::task_name) => {
                 profiled(flags) || holds_runs(flags)?
             }
             _ => false,
@@ -1803,7 +1803,7 @@ fn parse_options(
                     *slot = Some(
                         flag.into_string()
                             .ok()
-                            .filter(|name| wire::identifier(name))
+                            .filter(|name| wire::task_name(name))
                             .ok_or(Error::Usage)?,
                     );
                     continue;
@@ -1866,7 +1866,7 @@ fn parse_options(
                     value
                         .into_string()
                         .ok()
-                        .filter(|name| wire::identifier(name))
+                        .filter(|name| wire::task_name(name))
                         .ok_or(Error::Usage)?,
                 );
             }

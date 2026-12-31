@@ -185,10 +185,10 @@ LIMIT_MEANINGS = {
     "request_bytes": "Bytes of one complete plan request: the source plus "
     "every task declaration.",
     "route_task_inputs": "Data inputs, and distinct predecessor tasks, of one task "
-    "on an older route: keyed children, approved PostgreSQL runs and capture links.",
+    "on an older route: approved PostgreSQL runs and capture links.",
     "route_tasks": "Tasks of one plan on the specialized routes that read "
     "their whole graph per attempt: named returns, "
-    "once-only scopes, keyed children, mapped windows and linked "
+    "once-only scopes, mapped windows and linked "
     "rerun selections.",
     "source_bytes": "Source bytes of the single-source routes: typed "
     "configuration, capture workspaces and YAML materialization.",

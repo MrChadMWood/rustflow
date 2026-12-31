@@ -16,6 +16,10 @@ compatibility or frozen-golden requirement overrides the adopted semantics.
 
 ### Bounded stock keyed child plan (R32-S18)
 
+This section describes code of the older route, frozen and pending deletion:
+no command reaches it since `--keyed-child` runs as an
+[engine expansion](../../../crates/flow-engine/ARCHITECTURE.md#expansions-keyed-children).
+
 `flow_model::keyed_child_plan::KeyedChildPlan::prepare` is the model seam
 between native producer acceptance and mapped child submission. It consumes an
 ordinary managed JSON v1 return containing an array of existing `KeyedRowContract`
