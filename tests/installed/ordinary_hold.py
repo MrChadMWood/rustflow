@@ -305,13 +305,11 @@ def check_held(root, flow, storage, invoke, snapshot):
         "resolution replay differs",
     )
     require(snapshot() == settled, "resolution replay wrote state")
-    # The cancellation reaches the dependant when a worker loop next
-    # propagates it; until then the dependant still waits.
+    # The resolution settles the task and propagates it at once: the
+    # dependant is `upstream_failed` before any worker looks again.
     final = {**expected, "lost": ("cancelled", NO_VALUE)}
-    after = check_report(
-        invoke("inspect after resolution", inspect, operator),
-        {**final, "dependent": ("pending", NO_VALUE)},
-    )
+    after = check_report(invoke("inspect after resolution", inspect, operator), final)
+    require(after["dependent"]["state"] == "upstream_failed", "resolution did not propagate")
     require(after["z_independent"] == ran["z_independent"], "accepted task changed")
     require(
         json.loads(invoke("list after resolution", [flow, "recovery", "list", *storage],

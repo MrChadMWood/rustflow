@@ -131,8 +131,9 @@ rflow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH"
 rflow resume dag.py --db run.sqlite
 ```
 
-The task becomes `cancelled` and never runs again. The next `rflow resume`
-marks the tasks that needed it `upstream_failed` and finishes the run.
+The task becomes `cancelled` and never runs again. Recording the decision
+also marks the tasks that needed it `upstream_failed`; the next `rflow resume`
+runs whatever else is left and finishes the run.
 
 Running the same `resolve` command again returns the same record with
 `"replayed":true`. A different decision for a hold that is already resolved
