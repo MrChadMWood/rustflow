@@ -650,6 +650,11 @@ fn resolve<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<Value>
         )),
         other => engine_error(other),
     })?;
+    // A reconciled or abandoned task settles here; its dependants become
+    // ready (or upstream-failed) now, not only when a worker next looks,
+    // so a `resume` of a run another hold still blocks runs them. An exact
+    // replay propagates again: the step is idempotent.
+    while engine.propagate(PROPAGATION_STEPS).map_err(engine_error)? {}
     let state = engine
         .hold(&request.id, Some(request.epoch))
         .map_err(engine_error)?
@@ -680,6 +685,8 @@ fn inspect<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<(Value
 }
 
 const BACKEND: [&str; 2] = ["--db", "--postgres"];
+/// Propagation pages one step of the drain after a resolution evaluates.
+const PROPAGATION_STEPS: u32 = 16;
 
 /// The command after `recovery`, for the lines [`owns`] selected.
 /// The flags of one recovery verb, after the backend flags.

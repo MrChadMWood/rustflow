@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from rflow import _local_repair, _local_worker, local
-from local_plan_check import admit_checks, assert_admitted, assert_refused, assert_refused_or_raises
+from local_plan_check import admit_checks, assert_admitted, assert_refused_or_raises
 
 
 _IMPORT = "from rflow.local import task, RetryTask\n"
@@ -520,11 +520,7 @@ class LocalPlanSDK(unittest.TestCase):
                 "not literal": ('@task(once=dict(asset="a"))\ndef extra(): pass\n', "once requires"),
                 "loss policy": (
                     '@task(once={"asset": "x"}, loss_policy="retry_safe")\ndef extra(): pass\n',
-                    "once requires an unconfigured",
-                ),
-                "extended retry": (
-                    '@task(once={"asset": "x"}, retry={"delay_ms": 5, "max_retries": 2})\ndef extra(): pass\n',
-                    "once requires an unconfigured",
+                    "once cannot be combined with loss_policy",
                 ),
             }
             for reason, (suffix, diagnostic) in refusals.items():
@@ -532,16 +528,26 @@ class LocalPlanSDK(unittest.TestCase):
                     path.write_text(source + suffix, encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, diagnostic):
                         local.plan(path)
+            # A once task may declare an extended retry: the engine never
+            # retries a body that may have started.
+            path.write_text(
+                source + '@task(once={"asset": "x"}, retry={"delay_ms": 5, "max_retries": 2})\n'
+                'def extra(): pass\n', encoding="utf-8")
+            self.assertEqual(
+                {entry["name"]: entry["once"] for entry in local.plan(path)["tasks"]}["extra"],
+                [{"asset": "x"}])
             path.write_text(source, encoding="utf-8")
+            # The execution engine takes the once scopes with any request
+            # option, such as an artifact root, on SQLite and PostgreSQL.
             for command, args, kwargs in (
                 (local.run, (path, db), {"artifact_root": Path(folder) / "cas"}),
                 (local.run, (path, None), {"postgres": True, "artifact_root": Path(folder) / "cas"}),
             ):
                 with self.subTest(command=command.__name__, **kwargs):
-                    assert_refused(self, ["ONCE_REQUEST_SCOPE"], command, *args, **kwargs)
+                    assert_admitted(self, command, *args, **kwargs)
             native.assert_not_called()
             self.assertFalse(db.exists())
-            # The unconfigured scalar PostgreSQL route carries the same pins.
+            # The PostgreSQL request carries the same pins.
             for command in ("run", "resume"):
                 with self.subTest(postgres=command):
                     _, frame = local._run_request(path, None, 1, postgres=True, command=command)

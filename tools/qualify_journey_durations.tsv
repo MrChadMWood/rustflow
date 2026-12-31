@@ -33,7 +33,6 @@ tools-tests/test_credential_driver_workflow.py	100.167
 tools-tests/test_native_controls.py	99.195
 postgres-ordinary_materialization_staging_retry	99.000
 tools-tests/test_trusted_python_results.py	98.637
-manual_policy_bypass	93.005
 tools-tests/test_trusted_builder.py	91.432
 shared_deployment_control	88.569
 shared_deployment_workers	86.000

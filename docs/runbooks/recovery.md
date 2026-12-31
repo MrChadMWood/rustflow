@@ -172,88 +172,47 @@ lists at most eight scopes, and scopes in one DAG must not overlap. In an
 [YAML DAG](yaml-dag-details.md#require-manual-recovery-for-a-once-only-scope)
 use the same mapping, or list of mappings, under `once:`.
 
-RustFlow records the admission before the body can start and keeps it after
-success or failure:
+`rflow run`, `resume` and `rerun` run such a DAG on the execution engine, on
+SQLite, PostgreSQL and shared deployments, with any other option a run takes
+(an artifact root, an object store, retries). RustFlow records the admission
+before the body can start and keeps it after success or failure:
 
-- If the worker is lost, the task is held (`rflow inspect` shows `held`) with
-  reason `prior_dispatch_unresolved`. Lease expiry, `rflow resume`, concurrent
-  resumes and restarts do not release it, and downstream tasks stay blocked.
-- A `retry` policy on the task never repeats it. A `RetryTask` failure is
-  final and keeps the scope reserved.
-- `rflow rerun` refuses any selection that would execute a once task again,
-  including through `--include-downstream` or `--include-upstream`, before
-  it creates a target. Unrelated tasks can still rerun and read the once
-  task's accepted value. Changing or removing the declaration makes `flow
-  resume` and `rflow rerun` refuse the edited DAG.
-- Independent scopes and tasks continue in the same run.
+- If the worker is lost, or the body fails after it started, the task is held
+  (`rflow inspect` shows `held`) with reason `prior_dispatch_unresolved`.
+  Lease expiry, `rflow resume`, a `retry` policy and restarts do not release
+  it, and the tasks that need it keep waiting.
+- `rflow rerun` refuses a held once task (`RERUN_UNCERTAIN`) and a completed
+  one (`RERUN_ONCE_ONLY`). Unrelated tasks can still rerun and read the once
+  task's accepted value.
+- A new run, also of an edited DAG, whose once scope overlaps a retained
+  admission never starts that task: `rflow run` exits `1` with it `ready`,
+  and `rflow explain` reports the `once` guard waiting for the run that holds
+  the admission. Independent scopes and tasks continue.
 
-Inspect and resolve the hold with the commands in the next section:
-`rflow recovery list "$DB" --limit 10`, `rflow recovery hold "$DB"
-local-preview-v1 "$REVISION" "$TASK"`, and `release-without-repeat` to
-release exclusion while keeping the once admission. The revision is the
-`parent_revision` reported by `rflow rerun ... --dry-run` for an unaffected task.
-Resolve a held once task in one of two ways; neither stops an old process.
+List, inspect and resolve the hold with `rflow recovery list`, `inspect` and
+`resolve` as for any held task (see [Resolve a held task](held-task.md)).
+`inspect` also shows the `once_admissions` and the held reservations. Every
+decision records its actor, explanation and the affected scopes; none stops
+an old process:
 
-**The effect completed: reconcile its result without running it again.**
-After checking the destination, record the task's result (`null`, `true`,
-`false` or a 64-bit integer) for the exact held attempt and generation:
+- `--action reconcile-completion --value JSON --evidence sha256:HEX`: the
+  effect completed. The plain JSON value is accepted as the task's result
+  without running it again, and the admission stays completed. For a result
+  that is not a default-codec return value, pass `--result PATH` with the
+  retained result document instead.
+- `--action authorise-repeat --risk possible_overlap_and_duplicate_effects`:
+  the next `rflow resume` runs the body once more on its original inputs.
+- `--action release-exclusion --evidence sha256:HEX`: other tasks may write
+  the scope again; this task stays held and is not repeated.
+- `--action established-non-start` and `--action abandon`, as for any hold.
 
-```sh
-rflow recovery reconcile-once "$DB" "$NAMESPACE" "$INCARNATION" \
-  local-preview-v1 "$REVISION" "$TASK" "$ATTEMPT" "$HOLD_GENERATION" "$VALUE" \
-  "$ACTOR" "$REASON" --json
-rflow recovery once-reconciliation "$DB" local-preview-v1 "$REVISION" "$TASK" --json
-rflow resume dag.py --db "$DB"
-```
-
-One native transaction accepts that value as the task's result and records
-the actor, reason, original attempt and scopes, and a new resolution
-generation. The once admission is kept, so the task never runs again. The
-next `rflow resume` runs downstream tasks with the reconciled value. An exact
-replay returns the retained record; a different value, actor or reason, a
-stale attempt or generation, a failed task or a hold with a recorded
-deliberate repeat is `ONCE_RECONCILE_DENIED` without a record. After
-`ONCE_RECONCILE_UNKNOWN_CHECK_HISTORY` read `once-reconciliation` before
-acting. The SDK equivalents are `reconcile_once` (raising
-`OnceReconcileUnknown`) and `once_reconciliation_history`. On PostgreSQL
-replace `"$DB"` with `--postgres-socket "$SOCKET_DIR" 5432 "$DATABASE" "$ROLE"`
-(an owner-private socket, as for
-[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat));
-the `once-reconciliation` read then also takes `"$NAMESPACE" "$INCARNATION"`
-before the invocation, and `rflow resume dag.py --postgres` continues the run.
-The SDK functions take a `PostgresRecoverySocket` in place of the path.
-
-**Deliberately retry it.** Record one deliberate repeat with
-`rflow recovery repeat-once` (next sections), naming the derived replacement
-`local-preview-repeat-v1 "$REVISION" "$TASK"`; any other replacement is
-denied. Recording submits that replacement with the original's definition,
-inputs, output contract and scopes, but runs nothing. The next `rflow resume`
-on the original source and database reserves the replacement under the
-recorded decision, takes a fresh dispatch grant and runs the task body once
-on the original's pinned inputs. Concurrent resumes cannot run it twice, and
-the decision cannot be used again. When the replacement succeeds, the same
-native transaction accepts its value as the original task's result
-(`once-reconciliation` reports `adopt_deliberate_repeat` with the
-replacement receipt) and downstream tasks use it. If the replacement is lost
-it stays held under its own selector (`local-preview-repeat-v1`); reconcile
-that hold with `reconcile-once` to resolve both, as no further repeat is
-allowed. A failed replacement, or a once task whose failure was accepted,
-cannot be reconciled or repeated: accepted outcomes are immutable.
-
-The admission belongs to the database. A new `rflow run` against the same
-database is refused, but a different database is a separate deployment and
-does not see the hold. Keep one authoritative database per protected target.
-The declaration requires an unconfigured scalar `run`, `resume` or `rerun`
-on SQLite or dedicated Unix-socket PostgreSQL. On PostgreSQL the admission,
-hold on loss, refusal of an automatic repeat, exact resume comparison,
-`reconcile-once`, a recorded `repeat-once` replacement run by `rflow resume
---postgres` and adopted on success, a lost replacement's reconciliation,
-[`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat),
-run-wide cancellation and `rflow rerun --postgres` of unaffected tasks behave
-as on SQLite, with the same denial codes and records. Managed outputs, artifacts,
-named outputs, assets, control rules, deadlines, checkpoint deferral,
-`loss_policy`, extended retry budgets and recovery copy are refused.
-Native fencing does not stop an old process or prove its effects.
+An exact replay returns the retained record with `"replayed":true`; a
+different decision is refused with `ENGINE_RESOLUTION_REFUSED` and records
+nothing. The admission belongs to the deployment: a different database does
+not see it. Keep one authoritative deployment per protected target.
+`once=` cannot be combined with `loss_policy`, checkpoint deferral or an
+ordered `unit: group`, and its partition key is literal outside a scheduled
+root.
 
 ### Once scopes on a scheduled root
 
@@ -338,6 +297,11 @@ sensor-requested roots and the stock capture or campaign routes do not accept
 `once`.
 
 ## Release protected exclusion without permission to repeat
+
+The commands of this section and the next act on the holds of captures,
+inbox deliveries and scheduled roots. A held task of a `rflow run` is resolved
+with `rflow recovery resolve` instead
+(see [Require manual recovery for a once-only scope](#require-manual-recovery-for-a-once-only-scope)).
 
 On Linux with local SQLite or a dedicated local PostgreSQL 16 deployment, the
 deployment owner can release the original protected hold without authorizing
@@ -437,9 +401,8 @@ The record is stored separately from any release: the full original hold and
 scopes, deployment, named replacement, actor, reason and the risk label.
 Recording does not release exclusion, reserve the replacement or start
 anything, and a queued repeat stays blocked. The decision is spent by one
-explicit replacement run. On the [once route](#require-manual-recovery-for-a-once-only-scope)
-`rflow resume` runs it; for other gated once originals only the trusted native
-replacement worker runs it. After that run,
+explicit replacement run, which the scheduled route's launch or the trusted
+native replacement worker runs. After that run,
 or after a different decision, further repeat decisions on the hold are
 denied, and the original and other queued repeats stay refused.
 

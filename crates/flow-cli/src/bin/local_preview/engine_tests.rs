@@ -1774,6 +1774,8 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
     let (inspected, _) = reply(call(&["inspect", "--run", "third"]));
     assert_eq!(inspected["tasks"]["a"]["state"], "succeeded");
     assert_eq!(inspected["tasks"]["a"]["value"], 7);
+    // The resolution moved the dependant on: `b` is ready without a worker.
+    assert_eq!(inspected["tasks"]["b"]["state"], "ready");
 }
 
 /// A run cancellation that reached only settled tasks leaves the run's

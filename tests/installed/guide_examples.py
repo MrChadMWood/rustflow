@@ -17,6 +17,7 @@ page shows. Those steps run directly and are not documented commands.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -694,50 +695,53 @@ def held_task(root, env):
     require(states(value)["report"] == "succeeded" and (safe / "load-started").exists(),
             f"retry_safe resume: {value}")
 
+    def resolve(work, action, *extra):
+        line = " ".join(('rflow recovery resolve --db run.sqlite --run "$RUN" --task load '
+                         '--epoch "$EPOCH"', f"--action {action}", *extra))
+        return json.loads(page.run(work, line))
+
     for name, work in dirs.items():
         held = report(page.run(work, "rflow resume dag.py --db run.sqlite", code=1))
         require(states(held)["load"] == "held", f"{name}: {held}")
-        page.assign("DB", work / "run.sqlite")
-        page.env["DB"] = str(work / "run.sqlite")
-        listed = json.loads(page.run(work, 'rflow recovery list "$DB" --limit 10 --json'))
-        authority = json.loads(page.run(work, 'rflow recovery authority "$DB" --json'))["data"]
-        hold = listed["data"]["holds"][0]
-        page.assign("REVISION", hold["invocation"]["revision"])
-        page.assign("ATTEMPT", hold["attempt"])
-        page.assign("GENERATION", hold["generation"])
-        page.assign("NAMESPACE", authority["namespace"])
-        page.assign("INCARNATION", authority["incarnation"])
-        decided = ('rflow recovery once-reconciliation "$DB" local-preview-v1 "$REVISION" '
-                   "load --json")
+        hold = json.loads(flow(work, env, "recovery", "list", "--db", "run.sqlite").stdout)
+        [hold] = hold["holds"]
+        page.env["RUN"], page.env["EPOCH"] = hold["run"], str(hold["epoch"])
+        detail = json.loads(page.run(work, 'rflow recovery inspect --db run.sqlite --run "$RUN" --task load'))
+        require([o["state"] for o in detail["once_admissions"]] == ["admitted"], f"{detail}")
         if name == "reconcile":
-            line = ('rflow recovery reconcile-once "$DB" "$NAMESPACE" "$INCARNATION" '
-                    'local-preview-v1 "$REVISION" load "$ATTEMPT" "$GENERATION" 42 '
-                    "alice load-confirmed --json")
-            first = page.run(work, line)
+            checked = "orders 2026-12-20: 42 rows"
+            page.run(work, "EVIDENCE=\"sha256:$(printf '%s' '" + checked
+                     + "' | sha256sum | cut -d' ' -f1)\"")
+            page.env["EVIDENCE"] = "sha256:" + hashlib.sha256(checked.encode()).hexdigest()
+            extra = ('--value 42 --evidence "$EVIDENCE"', "--actor alice",
+                     '--explanation "The orders table has the 2026-12-20 rows."')
+            first = resolve(work, "reconcile-completion", *extra)
+            (work / "load-started").unlink()
             value = report(page.run(work, "rflow resume dag.py --db run.sqlite"))
             require(states(value)["report"] == "succeeded"
-                    and value["tasks"]["report"]["value"] == 43, f"{value}")
-            record = json.loads(page.run(work, decided))
-            require("reconcile_completed" in json.dumps(record), f"{record}")
-            require(json.loads(page.run(work, line))["data"] == json.loads(first)["data"],
-                    "repeating reconcile-once must return the same record")
+                    and value["tasks"]["report"]["value"] == 43
+                    and not (work / "load-started").exists(), f"reconcile: {value}")
+            again = resolve(work, "reconcile-completion", *extra)
+            require(again["replayed"] and again["resolution"] == first["resolution"],
+                    "repeating reconcile-completion must return the same record")
         elif name == "repeat":
             (work / "load-started").unlink()
-            page.run(work, 'rflow recovery repeat-once "$DB" "$NAMESPACE" "$INCARNATION" '
-                     'local-preview-v1 "$REVISION" load "$ATTEMPT" "$GENERATION" '
-                     'local-preview-repeat-v1 "$REVISION" load '
-                     "alice rerun-load possible_overlap_and_duplicate_effects --json")
+            resolve(work, "authorise-repeat", "--risk possible_overlap_and_duplicate_effects",
+                    "--actor alice",
+                    '--explanation "Checked the orders table: the first load wrote nothing."')
             value = report(page.run(work, "rflow resume dag.py --db run.sqlite"))
             require(value["tasks"]["load"]["value"] == 42 and (work / "load-started").exists(),
                     f"repeat: {value}")
-            record = json.loads(page.run(work, decided))
-            require("adopt_deliberate_repeat" in json.dumps(record), f"{record}")
         else:
-            page.run(work, 'rflow recovery release-without-repeat "$DB" "$NAMESPACE" '
-                     '"$INCARNATION" local-preview-v1 "$REVISION" load "$ATTEMPT" '
-                     '"$GENERATION" alice not-needed --json')
-            listed = json.loads(page.run(work, 'rflow recovery list "$DB" --limit 10 --json'))
-            require(listed["data"]["holds"] == [], f"released: {listed}")
+            checked = "load job 2026-12-20 stopped"
+            page.run(work, "EVIDENCE=\"sha256:$(printf '%s' '" + checked
+                     + "' | sha256sum | cut -d' ' -f1)\"")
+            page.env["EVIDENCE"] = "sha256:" + hashlib.sha256(checked.encode()).hexdigest()
+            released = resolve(work, "release-exclusion", '--evidence "$EVIDENCE"',
+                               "--actor alice",
+                               '--explanation "The load job is stopped and will not write."')
+            require([r["state"] for r in released["after"]["reservations"]] == ["released"],
+                    f"released: {released}")
             value = report(flow(work, env, "resume", "dag.py", "--db", "run.sqlite",
                                 code=1).stdout)
             require(states(value)["load"] == "held", f"released: {value}")
