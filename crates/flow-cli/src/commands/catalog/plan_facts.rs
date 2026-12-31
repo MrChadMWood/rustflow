@@ -33,6 +33,7 @@ use flow_store_api::{EdgeKind, Representation};
 use std::collections::BTreeMap;
 
 pub(crate) mod automation;
+mod capture;
 mod order;
 mod partitions;
 mod python;
@@ -165,6 +166,7 @@ pub(crate) fn facts(snapshot: &Snapshot) -> Result<CatalogWorkspaceFacts, flow_m
         asset_domains: partitions::asset_domains(snapshot),
         selections: partitions::selections(snapshot),
         slice_pins: partitions::slice_pins(snapshot),
+        capture: capture::capture(snapshot),
     })
 }
 

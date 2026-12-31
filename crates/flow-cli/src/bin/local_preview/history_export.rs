@@ -265,6 +265,58 @@ fn run_entry(namespace: &str, manifest: &RunManifest) -> Value {
             })
             .collect();
     }
+    // A capturing run's polls and a consuming run's decided versions;
+    // absent for a run with neither, so its entry is unchanged.
+    if !manifest.polls.is_empty() {
+        entry["polls"] = manifest
+            .polls
+            .iter()
+            .map(|p| {
+                json!({
+                    "source": p.source,
+                    "revision": p.revision,
+                    "coverage": p.coverage.as_str(),
+                    "commit": p.commit,
+                    "task": p.task,
+                    "epoch": p.epoch,
+                    "cursor": p.cursor,
+                    "range": p.range.as_deref().and_then(|r| serde_json::from_str::<Value>(r).ok()),
+                    "gap": p.gap.as_deref().and_then(|g| serde_json::from_str::<Value>(g).ok()),
+                    "schema": p.schema_digest,
+                    "schema_changed": p.schema_changed,
+                    "landed": p.landed,
+                    "accepted_at_ms": p.accepted_at_ms,
+                })
+            })
+            .collect();
+    }
+    if !manifest.applications.is_empty() {
+        entry["applications"] = manifest
+            .applications
+            .iter()
+            .map(|a| {
+                json!({
+                    "consumer": a.consumer,
+                    "generation": a.generation,
+                    "asset": a.asset,
+                    "partition": a.partition,
+                    "commit": a.commit,
+                    "materialization": record(&a.commit, &a.asset, a.partition.as_deref()),
+                    "state": a.state.as_str(),
+                    "reason": a.reason,
+                    "task": a.task,
+                    "epoch": a.epoch,
+                    "operation": a.operation,
+                    "sequence": a.sequence,
+                    "admitted_at_ms": a.admitted_at_ms,
+                    "decided_at_ms": a.decided_at_ms,
+                    "confirmed_commit": a.confirmed_commit,
+                    "changed_rows": a.changed_rows,
+                    "receipt": a.receipt,
+                })
+            })
+            .collect();
+    }
     entry
 }
 

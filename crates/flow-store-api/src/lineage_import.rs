@@ -152,7 +152,7 @@ fn progress_row(row: Vec<crate::read::Cell>) -> StoreResult<ObjectProgress> {
     })
 }
 
-fn occurrence_row(row: Vec<crate::read::Cell>) -> StoreResult<Occurrence> {
+pub(crate) fn occurrence_row(row: Vec<crate::read::Cell>) -> StoreResult<Occurrence> {
     let mut c = Cells::new(row);
     Ok(Occurrence {
         import: c.text()?,

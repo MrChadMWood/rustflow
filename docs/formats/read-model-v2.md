@@ -139,6 +139,42 @@ evaluated gate tree as stored, `cut_at` and `decided_at`). Root coverage
 `not_recorded` when none is. Stream names may hold `/`, so streams have no
 `id_index` entry; the `streams` collection lists them in name order.
 
+Capture (CAP-06 of `docs/architecture/capture-consumption.md`, store
+formats 224 to 228, engine source) fills three collections. A `source` names
+its `revision`, opaque `cursor`, the `flow` and `task` of its newest poll,
+its current `schema` digest, the `schema_history` (each reported schema with
+the first poll that reported it, its `format` and `fields`) and `counts` of
+polls by coverage and of landed versions; its `polls` relation lists every
+`source_poll` newest revision first: `coverage` (`batch`, `empty` or
+`reset`), the accepting `commit`, `run` and `epoch`, the `cursor` after it,
+the `range` and `gap` documents the task reported, the reported `schema`,
+`schema_changed`, `landed` and, for a reset, `actor` and `reason`. A
+`consumer` names its asset, task and parameter, its policy (`versions`,
+`order`, `start`, `limit`, `allow_empty`), its current `generation` and the
+`counts` of that generation (`pending` is derived from the store at the
+cut). Its `applications` relation lists each version given to a generation:
+the `materialization` it names, `state` (`admitted`, `confirmed`, `skipped`
+or `void`) and `reason`, the selecting `run`, `epoch`, `operation` and
+`sequence`, and for a confirmed version the `confirmed_commit`,
+`changed_rows` and `receipt`. Each materialization adds `consumers`, every
+consumer generation given that version with its state, reason and run, and
+`current` for the consumer's current generation. A `lineage_import` names
+its `location_kind` (`directory` or `s3`; the location itself is not
+exported), its object, byte, occurrence, invalid and raw counts and its claim
+counts; its `occurrences` relation lists each imported record where it was
+read (object, position, length), its arrival `ordinal`, SHA-256, `kind`,
+error code, event type, time, producer and `runId`, state, and its exact
+`text` when the record is UTF-8 and at most 65,536 bytes (null otherwise;
+`rflow lineage imports show --raw` reads it from the store). Its `claims`
+relation holds the `lineage_claim` rows computed from the projected
+occurrences (`kind` `run`, `job`, `dataset`, `edge` or `facet`, each naming
+the occurrences it rests on). An import is an observation, never native
+authority: `native_authority` is always `false` and no claim is a run,
+attempt or materialization of the deployment. Root coverage `capture` is
+`complete` when every source is an engine source and `not_recorded` when
+none is. Capture names may hold `/`, so these resources have no `id_index`
+entry; their collections list them in name order.
+
 Partitions (store format 217, engine source): an asset bound to a domain has
 one `partitioning` dimension named by the domain with its `kind` (`static`,
 `dynamic`, `time` or `multi`), the `revision` read and its `state` (`active`
@@ -165,6 +201,9 @@ declared key of a static domain, a key without a record as missing.
 | `recovery_holds` | `recovery_hold` (open or resolved, every declared write in `scopes`, the release in `history`; an asset scope that names no exported asset keeps its native name in `asset_key`) |
 | `automations`, `automation_evaluations` | registered schedules and fenced sensors with their evaluations; relation `evaluations` |
 | `streams` | `stream` (start, marks, counts) from an engine source; relation `units` (`stream_unit` resources, newest position first) |
+| `sources` | `source` (revision, cursor, task, `schema_history`, poll counts) from an engine source; relation `polls` (`source_poll` resources, newest revision first) |
+| `consumers` | `consumer` (asset, task, parameter, policy, generation, counts) from an engine source; relation `applications` (`application` resources, newest generation and version first) |
+| `lineage_imports` | `lineage_import` (location kind, counts, `native_authority: false`) from an engine source; relations `occurrences` (`lineage_occurrence`, by arrival) and `claims` (`lineage_claim`, runs, jobs, datasets, edges and facets) |
 | `lineage_edges` | execution DATA-input edges, retained predecessors, and task-to-asset materialization edges |
 
 Invocations and attempts have no top-level collection: they are reached
@@ -482,7 +521,7 @@ declaration, `check` is the check's contract ID and `severity` is `null`.
 ## Versioning
 
 `schema` carries the major version and `format.version` on the root the minor
-(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`, and the declared asset `description`, `owners`, `tags` and `declared`). The declared asset fields are optional additions made to 2.3 before the initial release, so they share its minor version. Engine asset materializations and check results (store format 212) fill the existing `materialization` and `check_result` relations with no new field, so they are additive to 2.3 too, as are observed schemas (store format 215: invocation output `schema`, materialization `metadata.rows`, the asset relation `schema_history` and the coverage code `observed_only`). Engine automations and run triggers (store format 216, AU-08: the automation fields and kinds listed above, evaluation `requested`, `explanation` and `run`, run trigger `key`, `scheduled_at`, `upstream` and `evaluation`) are optional additions to 2.3 as well. So are ordered streams and gate decisions (store format 217: the `streams` collection with its `stream` and `stream_unit` resources, invocation `order` and `gate_decisions`, and the coverage domain `streams`), and partitions (store format 217: dimension `revision` and `state` and the kinds `dynamic`, `time` and `multi`, run `partitions` and invocation `asset_inputs`). The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
+(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`, and the declared asset `description`, `owners`, `tags` and `declared`). The declared asset fields are optional additions made to 2.3 before the initial release, so they share its minor version. Engine asset materializations and check results (store format 212) fill the existing `materialization` and `check_result` relations with no new field, so they are additive to 2.3 too, as are observed schemas (store format 215: invocation output `schema`, materialization `metadata.rows`, the asset relation `schema_history` and the coverage code `observed_only`). Engine automations and run triggers (store format 216, AU-08: the automation fields and kinds listed above, evaluation `requested`, `explanation` and `run`, run trigger `key`, `scheduled_at`, `upstream` and `evaluation`) are optional additions to 2.3 as well. So are ordered streams and gate decisions (store format 217: the `streams` collection with its `stream` and `stream_unit` resources, invocation `order` and `gate_decisions`, and the coverage domain `streams`), and partitions (store format 217: dimension `revision` and `state` and the kinds `dynamic`, `time` and `multi`, run `partitions` and invocation `asset_inputs`), and capture (CAP-06: the `sources`, `consumers` and `lineage_imports` collections with their `source`, `source_poll`, `consumer`, `application`, `lineage_import`, `lineage_occurrence` and `lineage_claim` resources, materialization `consumers`, and the coverage domain `capture`). The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
 relations and derived bodies. Readers ignore unknown fields. Removing or
 renaming a field, or changing an ID scheme, unit, enum meaning, the meaning
 of null or the file layout, is a new major version. Readers refuse an

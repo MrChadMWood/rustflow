@@ -11,6 +11,7 @@ use flow_store_api::read::{self, Scope};
 use flow_store_api::{EdgeKind, Intent, TriggerRule};
 
 mod assets;
+mod capture;
 mod declared;
 mod observed;
 mod partitions;

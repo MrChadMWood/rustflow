@@ -106,7 +106,8 @@ RFLOW = ("RflowAttemptRunFacet-1-0-0.json", "RflowTaskJobFacet-1-0-0.json",
          "RflowStructureJobFacet-1-0-0.json", "RflowAssetDatasetFacet-1-0-0.json",
          "RflowMaterializationDatasetFacet-1-0-0.json", "RflowSchemaDatasetFacet-1-0-0.json",
          "RflowTriggerRunFacet-1-0-0.json", "RflowGateRunFacet-1-0-0.json",
-         "RflowPartitionsRunFacet-1-0-0.json", "RflowSlicesDatasetFacet-1-0-0.json")
+         "RflowPartitionsRunFacet-1-0-0.json", "RflowSlicesDatasetFacet-1-0-0.json",
+         "RflowConsumedDatasetFacet-1-0-0.json")
 PRODUCER = re.compile(r"urn:rustflow:flow-engine:[0-9]+\.[0-9]+\.[0-9]+\S*")
 SSN = "{'ssn': '123-45-6789'}"
 LONG = "load_quarterly_customer_revenue_into_finance_warehouse"

@@ -55,13 +55,16 @@ mod supplied_inputs;
 pub use supplied_inputs::{CatalogSuppliedInputSelection, CatalogSuppliedInputs};
 mod workspace;
 pub use workspace::{
-    CatalogWorkspaceAttempt, CatalogWorkspaceAutomation, CatalogWorkspaceAutomationEvaluation,
-    CatalogWorkspaceAutomationRequest, CatalogWorkspaceBinding, CatalogWorkspaceCheck,
-    CatalogWorkspaceCode, CatalogWorkspaceDecision, CatalogWorkspaceDomain, CatalogWorkspaceEdge,
+    CatalogWorkspaceApplication, CatalogWorkspaceAttempt, CatalogWorkspaceAutomation,
+    CatalogWorkspaceAutomationEvaluation, CatalogWorkspaceAutomationRequest,
+    CatalogWorkspaceBinding, CatalogWorkspaceCapture, CatalogWorkspaceCaptureSource,
+    CatalogWorkspaceCheck, CatalogWorkspaceCode, CatalogWorkspaceConsumer,
+    CatalogWorkspaceDecision, CatalogWorkspaceDomain, CatalogWorkspaceEdge,
     CatalogWorkspaceEvaluation, CatalogWorkspaceFacts, CatalogWorkspaceGate, CatalogWorkspaceHold,
-    CatalogWorkspaceHoldRelease, CatalogWorkspaceInput, CatalogWorkspaceInvocation,
-    CatalogWorkspaceLifecycle, CatalogWorkspaceMark, CatalogWorkspaceOutput,
-    CatalogWorkspacePartition, CatalogWorkspacePlanBudgets, CatalogWorkspaceReceipt,
+    CatalogWorkspaceHoldRelease, CatalogWorkspaceImport, CatalogWorkspaceInput,
+    CatalogWorkspaceInvocation, CatalogWorkspaceLifecycle, CatalogWorkspaceMark,
+    CatalogWorkspaceOccurrence, CatalogWorkspaceOutput, CatalogWorkspacePartition,
+    CatalogWorkspacePlanBudgets, CatalogWorkspacePoll, CatalogWorkspaceReceipt,
     CatalogWorkspaceSchema, CatalogWorkspaceSelection, CatalogWorkspaceSlicePin,
     CatalogWorkspaceSource, CatalogWorkspaceStartedBy, CatalogWorkspaceStream,
     CatalogWorkspaceStructure, CatalogWorkspaceTask, CatalogWorkspaceTrigger, CatalogWorkspaceUnit,

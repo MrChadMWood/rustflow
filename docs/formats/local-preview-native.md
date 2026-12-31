@@ -472,7 +472,14 @@ ARCHIVE/runs-<hex>.json   rustflow.history-runs/1, <hex> the batch digest
      "materialization":"..."}],
    "records":[{"task":"extract","asset":"dw:regional","partition":"eu","coverage":"value",
      "commit":"...","slot":"return@eu","order_key":0,"accepted_at_ms":0,"materialization":"...",
-     "checks":[{"name":"balanced","severity":"warn","verdict":"pass"}]}]}],
+     "checks":[{"name":"balanced","severity":"warn","verdict":"pass"}]}],
+   "polls":[{"source":"orders","revision":3,"coverage":"batch","commit":"...","task":"extract",
+     "epoch":1,"cursor":"...","range":{"...":"..."},"gap":null,"schema":"sha256:...",
+     "schema_changed":false,"landed":1,"accepted_at_ms":0}],
+   "applications":[{"consumer":"apply.orders","generation":1,"asset":"sales:orders",
+     "partition":null,"commit":"...","materialization":"...","state":"confirmed","reason":null,
+     "task":"apply","epoch":1,"operation":"...","sequence":1,"admitted_at_ms":0,
+     "decided_at_ms":0,"confirmed_commit":"...","changed_rows":2,"receipt":"..."}]}],
  "partition_domains":[{"domain":"regions","kind":"static","revision":1,"definition_revision":1,
    "digest":"sha256:...","definition":{"...":"..."},"members":["eu","us","fr"]}],
  "schema":"rustflow.history-runs/1"}
@@ -495,6 +502,16 @@ record it read), and `records`, each materialization its acceptances wrote
 (per slice: `value` or `empty` coverage, commit, slot, order key and every
 declared check's verdict). These are in the run's digest only when present,
 so an unpartitioned run's digest is unchanged and its entry has none of them.
+A capturing run (CAP-06) adds `polls`, each poll its acceptances recorded
+(source, revision, `batch` or `empty` coverage, commit, cursor after it,
+the reported `range`, `gap` and schema digest, `schema_changed`, landed
+count), and a consuming run `applications`, each version its consumer ports
+were given and that is decided (`confirmed` or `skipped`, with its
+materialization, operation, sequence, confirming commit, changed rows and
+receipt); `admitted` and `void` rows can still change and are left to the
+catalog. Both are in the digest only when present. The rows themselves
+belong to the source and the consumer: they outlive the run's removal and
+stay in the static catalog.
 `partition_domains` holds each domain revision a run in the batch pinned:
 the definition at that revision and a static or dynamic domain's members
 then (null for a time or multi domain), so a removed run's keys stay
@@ -610,6 +627,7 @@ or `observed` (the deployment recorded it).
 | `rflow_gate` | every attempt run of an ordered or gated invocation | `urn:rustflow:openlineage:facet:rflow_gate:1-0-0` (`RflowGateRunFacet-1-0-0.json`) | `level: observed`; `units` (each stream unit the invocation occupies: `stream`, `position`, `label`) when it is ordered, and `decision` (`kind: admitted`, the evaluated `gates` tree as stored and `cutTime`, the instant its evidence was read) when guard 9 retained the admission of that attempt's dispatch | `observed` |
 | `rflow_partitions` | the DAG run of a partitioned run (START and terminal event) | `urn:rustflow:openlineage:facet:rflow_partitions:1-0-0` (`RflowPartitionsRunFacet-1-0-0.json`) | `level: pinned`; `selections`, each domain the plan uses as pinned at submission: `domain`, `kind`, `revision`, `selection` (`{"keys": [..]}`, `{"range": [F, L]}`, or null when unselected) and `count` | `pinned` |
 | `rflow_slices` | a partitioned asset: the task's `COMPLETE` output (level `accepted`), its input (level `pinned`), and the declared task job's input and output (level `declared`) | `urn:rustflow:openlineage:facet:rflow_slices:1-0-0` (`RflowSlicesDatasetFacet-1-0-0.json`) | `asset`, `domain`; accepted: `count` and `slices` (`partition`, `state` `value` or `empty`, `materialization`, `slot` and `version` for a value, each declared check's verdict); pinned: `slices` (`parameter`, `partition`, `state` `bound`, `empty`, `missing` or `out_of_range`, `materialization`, `commit`, `sourceRun`); declared: `ports` (`parameter` and `mapping` or `inferred`, `missing` for an input; `mapping` and `reported` for an output). Above 64 slices, `slices` is replaced by `first`, `last` and the `digest` of the full list, so an event stays bounded; the full list is in the catalog and history | `accepted`, `pinned`, `declared` |
+| `rflow_consumed` | a consuming attempt: its input dataset per consumed asset (START and terminal event) | `urn:rustflow:openlineage:facet:rflow_consumed:1-0-0` (`RflowConsumedDatasetFacet-1-0-0.json`) | `level: pinned`; `consumer`, `generation`, `count` and `versions` (`commit`, `materialization`, `partition`, `state` `admitted`, `confirmed`, `skipped` or `void`, `reason`), the versions given at the first admission; above 64 versions, `versions` is replaced by `first`, `last` and the `digest` of the full list. Imported events are never re-emitted | `pinned` |
 | `rflow_attempt` | every attempt run | `urn:rustflow:openlineage:facet:rflow_attempt:1-0-0` (`RflowAttemptRunFacet-1-0-0.json`) | `attempt` ID, `epoch`, `state`; `inputs: {level: supplied}` when the event lists inputs; `outputs: {level: accepted, commit}` on the accepted attempt's `COMPLETE` | `observed`, with `supplied` inputs and `accepted` outputs |
 
 An event carries names, digests, numbers and times only: no host or worker

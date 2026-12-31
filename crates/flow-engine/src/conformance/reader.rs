@@ -57,6 +57,10 @@ where
             "lineage_imports_acknowledge_raw_occurrences_once_then_project_each_once",
             super::lineage_import::reader_case,
         ),
+        (
+            "capture_reads_carry_sources_polls_consumers_applications_and_imported_lineage",
+            capture_reads,
+        ),
     ]
 }
 
@@ -1422,4 +1426,136 @@ where
     let mut keys = domains[0].members.clone().unwrap();
     keys.sort();
     assert_eq!(keys, ["eu", "fr", "us"]);
+}
+
+/// CAP-06: the snapshot reads every capture record (a source and its poll,
+/// a consumer with its applications and counts, an import with its
+/// occurrences); a run scope holds its own polls and applications with what
+/// they name and no imported lineage; and a finished run's manifest carries
+/// its polls and its decided applications.
+fn capture_reads<B: Backend>(h: &mut Harness<B>)
+where
+    B::Store: Sessions,
+{
+    use super::{consumers, sources};
+    use flow_store_api::consumers::ApplicationState;
+    use flow_store_api::history;
+    use flow_store_api::lineage_import::{self as stored, Acknowledgement, NewOccurrence};
+    let mut e = h.engine();
+    let worker = e.register_worker("reader-worker", "reader-host").unwrap();
+    let polled = e.submit(&sources::plan(None), &request("poll-1")).unwrap();
+    let a = admit(&mut e, &worker, &id(&polled, "extract"));
+    e.complete(&sources::batch(&a, "poll-1-extract", "c1"))
+        .unwrap();
+    consumers::produce(&mut e, &worker, "load-1", "v1");
+    consumers::produce(&mut e, &worker, "load-2", "v2");
+    let plan = consumers::consumer(task("apply"), consumers::port(|_| {}));
+    let applied = e.submit(&plan, &request("apply-1")).unwrap();
+    let a = admit(&mut e, &worker, &id(&applied, "apply"));
+    e.complete(&succeed(&a, "apply-1")).unwrap();
+
+    let mut store = h.connect();
+    let event = r#"{"eventType":"COMPLETE","eventTime":"2026-12-31T00:00:00Z","run":{"runId":"00000000-0000-4000-8000-000000000001"},"job":{"namespace":"vendor","name":"etl"},"inputs":[],"outputs":[{"namespace":"pg","name":"orders"}],"producer":"urn:producer","schemaURL":"https://openlineage.io/spec/2-0-2/OpenLineage.json"}"#;
+    let line = format!("{event}\n");
+    let digest = blob_digest(line.as_bytes());
+    let classified = crate::lineage_import::classify(event.as_bytes());
+    let records = [NewOccurrence {
+        position: 0,
+        length: event.len() as u64,
+        sha256: blob_digest(event.as_bytes()),
+        raw: Some(event.as_bytes().to_vec()),
+        kind: classified.kind,
+        error: classified.error,
+        event_type: classified.event_type,
+        event_time: classified.event_time,
+        producer: classified.producer,
+        run_id: classified.run_id,
+    }];
+    let ack = Acknowledgement {
+        import: "vendor",
+        object: "a.ndjson",
+        location: "/srv/inbox",
+        expect: None,
+        consumed: line.len() as u64,
+        prefix_sha256: &digest,
+        records: &records,
+    };
+    read::session(&mut store, Intent::Write, |s| stored::acknowledge(s, &ack)).unwrap();
+    let projection = crate::lineage_import::project(event.as_bytes()).unwrap();
+    read::session(&mut store, Intent::Write, |s| {
+        stored::record_projection(s, 1, Some(&projection))
+    })
+    .unwrap();
+
+    let all = snapshot(&mut store, Scope::Deployment);
+    let capture = &all.capture;
+    assert_eq!(capture.sources.len(), 1);
+    assert_eq!(capture.sources[0].name, "orders");
+    let polls = capture.polls_of("orders");
+    assert_eq!(polls.len(), 1);
+    assert_eq!(
+        (polls[0].run.as_deref(), polls[0].commit.as_deref()),
+        (Some("poll-1"), Some("poll-1-extract"))
+    );
+    assert_eq!(capture.consumers.len(), 1);
+    let (consumer, counts) = &capture.consumers[0];
+    assert_eq!(consumer.name, consumers::NAME);
+    assert_eq!((counts.pending, counts.confirmed), (0, 2));
+    let decided: Vec<(&str, ApplicationState)> = capture
+        .applications_of(consumers::NAME)
+        .iter()
+        .map(|a| (a.commit.as_str(), a.state))
+        .collect();
+    assert_eq!(
+        decided,
+        [
+            ("v1", ApplicationState::Confirmed),
+            ("v2", ApplicationState::Confirmed)
+        ]
+    );
+    assert_eq!(capture.imports.len(), 1);
+    assert_eq!(capture.occurrences.len(), 1);
+    assert_eq!(
+        capture.occurrences[0].raw.as_deref(),
+        Some(event.as_bytes())
+    );
+    assert_eq!(capture.occurrences[0].state, "projected");
+
+    // A run scope: its own applications and the consumer they name.
+    let scoped = snapshot(&mut store, Scope::Run("apply-1"));
+    assert_eq!(scoped.capture.applications.len(), 2);
+    assert_eq!(scoped.capture.consumers.len(), 1);
+    assert!(scoped.capture.polls.is_empty() && scoped.capture.sources.is_empty());
+    assert!(scoped.capture.imports.is_empty() && scoped.capture.occurrences.is_empty());
+    let scoped = snapshot(&mut store, Scope::Run("poll-1"));
+    assert_eq!(
+        (scoped.capture.polls.len(), scoped.capture.sources.len()),
+        (1, 1)
+    );
+    assert!(scoped.capture.applications.is_empty());
+
+    // Finished manifests carry their polls and decided applications.
+    let batch = read::session(&mut store, Intent::Write, |s| {
+        read::reserve_history(s, 10, &[])
+    })
+    .unwrap()
+    .unwrap();
+    let mut published = batch.clone();
+    published.manifest = Some(pin_of(&batch, 'c'));
+    read::session(&mut store, Intent::Write, |s| {
+        read::acknowledge_history(s, &published)
+    })
+    .unwrap();
+    let manifest = |store: &mut B::Store, run: &str| {
+        read::session(store, Intent::Read, |s| history::run_manifest(s, run))
+            .unwrap()
+            .unwrap()
+    };
+    let poll = manifest(&mut store, "poll-1");
+    assert_eq!(poll.polls, capture.polls_of("orders"));
+    assert!(poll.applications.is_empty());
+    let apply = manifest(&mut store, "apply-1");
+    assert_eq!(apply.applications, capture.applications_of(consumers::NAME));
+    assert!(apply.polls.is_empty());
+    assert!(manifest(&mut store, "load-1").polls.is_empty());
 }

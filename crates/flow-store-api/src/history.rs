@@ -166,6 +166,15 @@ pub struct RunManifest {
     /// Every record its acceptances wrote, by `(task, asset, partition,
     /// commit)`.
     pub records: Vec<RunRecord>,
+    /// The source polls its accepted successes wrote, by `(source,
+    /// revision)`.
+    pub polls: Vec<crate::sources::SourcePollRow>,
+    /// The versions its consumer ports were given that it decided for
+    /// good (`confirmed` or `skipped`), by `(consumer, generation, asset,
+    /// partition, commit)`. A `void` version is pending again and belongs
+    /// to whichever invocation is given it next; an `admitted` one belongs
+    /// to an unfinished invocation.
+    pub applications: Vec<crate::consumers::ApplicationRow>,
 }
 
 /// Length-prefixed fields: no value can be read as another field.
@@ -293,6 +302,41 @@ impl RunManifest {
                     d.text(severity.as_str());
                     d.text(verdict.as_str());
                 }
+            }
+        }
+        // Likewise appended only for a run that polled a source or
+        // consumed a version.
+        if !self.polls.is_empty() || !self.applications.is_empty() {
+            d.text("capture");
+            d.int(self.polls.len() as i64);
+            for p in &self.polls {
+                d.text(&p.source);
+                d.int(p.revision);
+                d.text(p.coverage.as_str());
+                d.opt(p.commit.as_deref());
+                d.opt(p.task.as_deref());
+                d.opt(p.cursor.as_deref());
+                d.opt(p.range.as_deref());
+                d.opt(p.gap.as_deref());
+                d.opt(p.schema_digest.as_deref());
+                d.int(i64::from(p.schema_changed));
+                d.int(p.landed);
+                d.int(p.accepted_at_ms);
+            }
+            d.int(self.applications.len() as i64);
+            for a in &self.applications {
+                d.text(&a.consumer);
+                d.int(a.generation);
+                d.text(&a.asset);
+                d.opt(a.partition.as_deref());
+                d.text(&a.commit);
+                d.text(a.state.as_str());
+                d.opt(a.reason.as_deref());
+                d.opt(a.task.as_deref());
+                d.opt(a.operation.as_deref());
+                d.opt(a.confirmed_commit.as_deref());
+                d.int(a.changed_rows.unwrap_or(-1));
+                d.opt(a.receipt.as_deref());
             }
         }
         d.finish()
@@ -532,6 +576,7 @@ pub fn run_manifest(session: &mut dyn Session, run: &str) -> StoreResult<Option<
     let partitions = crate::partitions::run_partitions(session, run)?;
     let asset_inputs = crate::partitions::asset_inputs(session, run, None)?;
     let records = run_records(session, run)?;
+    let (polls, applications) = run_capture(session, run)?;
     Ok(Some(RunManifest {
         run: row.run,
         flow: row.flow,
@@ -548,7 +593,51 @@ pub fn run_manifest(session: &mut dyn Session, run: &str) -> StoreResult<Option<
         partitions,
         asset_inputs,
         records,
+        polls,
+        applications,
     }))
+}
+
+/// The polls `run` wrote and the applications it decided for good. A poll
+/// is immutable; a `confirmed` or `skipped` application never changes.
+fn run_capture(
+    session: &mut dyn Session,
+    run: &str,
+) -> StoreResult<(
+    Vec<crate::sources::SourcePollRow>,
+    Vec<crate::consumers::ApplicationRow>,
+)> {
+    let dialect = session.dialect();
+    let query = select(
+        &dialect,
+        "source_poll",
+        "WHERE \"run\" = ?1 ORDER BY \"source\", \"revision\"",
+    );
+    let polls = session
+        .query(&query, &[Param::Text(run)])?
+        .into_iter()
+        .map(crate::sources::poll_row)
+        .collect::<StoreResult<Vec<_>>>()?;
+    let query = select(
+        &dialect,
+        "application",
+        "WHERE \"run\" = ?1 AND \"state\" IN ('confirmed', 'skipped')",
+    );
+    let mut applications = session
+        .query(&query, &[Param::Text(run)])?
+        .into_iter()
+        .map(crate::consumers::application_row)
+        .collect::<StoreResult<Vec<_>>>()?;
+    applications.sort_by(|a, b| {
+        (&a.consumer, a.generation, &a.asset, &a.partition, &a.commit).cmp(&(
+            &b.consumer,
+            b.generation,
+            &b.asset,
+            &b.partition,
+            &b.commit,
+        ))
+    });
+    Ok((polls, applications))
 }
 
 /// The records `run`'s acceptances wrote, with their check verdicts.
@@ -767,7 +856,11 @@ pub fn reserve_runs(
         }
         let manifest =
             run_manifest(session, &run)?.ok_or_else(|| corrupt("archivable run vanished"))?;
-        let weight = tasks + (manifest.asset_inputs.len() + manifest.records.len()) as i64;
+        let weight = tasks
+            + (manifest.asset_inputs.len()
+                + manifest.records.len()
+                + manifest.polls.len()
+                + manifest.applications.len()) as i64;
         if !members.is_empty() && rows + weight > RUNS_BATCH_ROWS {
             break;
         }
@@ -987,6 +1080,8 @@ mod tests {
             partitions: Vec::new(),
             asset_inputs: Vec::new(),
             records: Vec::new(),
+            polls: Vec::new(),
+            applications: Vec::new(),
         }
     }
 
@@ -1086,5 +1181,61 @@ mod tests {
             format!("runs-{}.json", &id[7..])
         );
         assert_eq!(RunsBatch::file_name("runs"), None);
+    }
+
+    #[test]
+    fn a_poll_and_a_decided_application_each_change_the_digest() {
+        let base = manifest();
+        let mut polled = base.clone();
+        polled.polls = vec![crate::sources::SourcePollRow {
+            source: "orders".into(),
+            revision: 1,
+            coverage: crate::sources::PollCoverage::Batch,
+            commit: Some("c".into()),
+            run: Some("r".into()),
+            task: Some("t".into()),
+            epoch: Some(1),
+            cursor: Some("2".into()),
+            range: Some(r#"{"after":0}"#.into()),
+            gap: None,
+            schema_digest: None,
+            schema_changed: false,
+            landed: 1,
+            actor: None,
+            reason: None,
+            accepted_at_ms: 1,
+        }];
+        let mut moved = polled.clone();
+        moved.polls[0].cursor = Some("3".into());
+        let mut consumed = base.clone();
+        consumed.applications = vec![crate::consumers::ApplicationRow {
+            consumer: "load.apply.batches".into(),
+            generation: 1,
+            asset: "raw:orders".into(),
+            partition: None,
+            commit: "c".into(),
+            slot: "asset.0".into(),
+            version_at_ms: 1,
+            state: crate::consumers::ApplicationState::Confirmed,
+            reason: None,
+            run: Some("r".into()),
+            task: Some("t".into()),
+            epoch: Some(1),
+            operation: Some("op".into()),
+            sequence: Some(1),
+            admitted_at_ms: 1,
+            decided_at_ms: Some(2),
+            confirmed_commit: Some("d".into()),
+            changed_rows: Some(3),
+            receipt: None,
+        }];
+        let mut unchanged = consumed.clone();
+        unchanged.applications[0].changed_rows = Some(0);
+        let digests: std::collections::BTreeSet<String> =
+            [&base, &polled, &moved, &consumed, &unchanged]
+                .iter()
+                .map(|m| m.digest())
+                .collect();
+        assert_eq!(digests.len(), 5);
     }
 }

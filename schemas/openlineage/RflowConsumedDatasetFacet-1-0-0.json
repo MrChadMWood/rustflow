@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:openlineage:facet:rflow_consumed:1-0-0",
+  "$defs": {
+    "RflowConsumedDatasetFacet": {
+      "description": "The versions of a RustFlow asset that one consumer generation was given at an invocation's first admission, on the attempt's input dataset for that asset: each version's materialization and commit and where it stands for the consumer (admitted, confirmed, skipped or void, with the reason). These are what was delivered, never what the body read. At most 64 versions are listed; above that the facet gives the count, the first and last commit and a digest of the full list.",
+      "allOf": [
+        {
+          "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetFacet"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {"description": "pinned: selected in the admission transaction.", "type": "string", "enum": ["pinned"]},
+            "consumer": {"description": "The consumer name.", "type": "string"},
+            "generation": {"description": "The consumer generation the versions were given to.", "type": "integer", "minimum": 1},
+            "count": {"description": "The number of versions.", "type": "integer", "minimum": 0},
+            "versions": {
+              "description": "At most 64: one per version, oldest first.",
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "commit": {"description": "The commit that wrote the version.", "type": "string"},
+                  "materialization": {"description": "The version's published identity (materialization:sha256:...), as the read model names it.", "type": "string"},
+                  "partition": {"description": "The partition key; absent for the whole asset.", "type": "string"},
+                  "state": {"description": "admitted, confirmed, skipped or void.", "type": "string"},
+                  "reason": {"description": "Why the version was skipped or voided, as recorded.", "type": "string"}
+                },
+                "required": ["commit", "materialization", "state"]
+              }
+            },
+            "first": {"description": "Above 64 versions: the first commit.", "type": "string"},
+            "last": {"description": "Above 64 versions: the last commit.", "type": "string"},
+            "digest": {"description": "Above 64 versions: sha256 of the full version list as compact JSON.", "type": "string"}
+          },
+          "required": ["level", "consumer", "generation", "count"]
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "rflow_consumed": {
+      "$ref": "#/$defs/RflowConsumedDatasetFacet"
+    }
+  }
+}

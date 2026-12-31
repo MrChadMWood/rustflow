@@ -359,6 +359,12 @@
         {"if": {"properties": {"type": {"const": "backfill"}}}, "then": {"$ref": "#/$defs/backfill"}},
         {"if": {"properties": {"type": {"const": "stream"}}}, "then": {"$ref": "#/$defs/stream"}},
         {"if": {"properties": {"type": {"const": "stream_unit"}}}, "then": {"$ref": "#/$defs/stream_unit"}},
+        {"if": {"properties": {"type": {"const": "source"}}}, "then": {"$ref": "#/$defs/source"}},
+        {"if": {"properties": {"type": {"const": "source_poll"}}}, "then": {"$ref": "#/$defs/source_poll"}},
+        {"if": {"properties": {"type": {"const": "consumer"}}}, "then": {"$ref": "#/$defs/consumer"}},
+        {"if": {"properties": {"type": {"const": "application"}}}, "then": {"$ref": "#/$defs/application"}},
+        {"if": {"properties": {"type": {"const": "lineage_import"}}}, "then": {"$ref": "#/$defs/lineage_import"}},
+        {"if": {"properties": {"type": {"const": "lineage_occurrence"}}}, "then": {"$ref": "#/$defs/lineage_occurrence"}},
         {"if": {"properties": {"type": {"const": "lineage_edge"}}}, "then": {"$ref": "#/$defs/lineage_edge"}},
         {"if": {"properties": {"type": {"const": "observed_dataset_event"}}}, "then": {"$ref": "#/$defs/observed_dataset_event"}}
       ]
@@ -700,7 +706,164 @@
         "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "attempt": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "accepted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
-        "metadata": {"type": ["object", "null"], "properties": {"rows": {"type": ["integer", "null"]}, "bytes": {"type": ["integer", "null"]}}}
+        "metadata": {"type": ["object", "null"], "properties": {"rows": {"type": ["integer", "null"]}, "bytes": {"type": ["integer", "null"]}}},
+        "consumers": {
+          "description": "since 2.3, engine source: every consumer generation that was given this version, with where the version stands for it (admitted, confirmed, skipped or void, and why) and the run that selected it; current is true for the consumer's current generation. Empty when no consumer was given it.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["consumer", "generation", "current", "state"],
+            "properties": {
+              "consumer": {"$ref": "#/$defs/ref"},
+              "generation": {"type": "integer", "minimum": 1},
+              "current": {"type": "boolean"},
+              "state": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["admitted", "confirmed", "skipped", "void"]},
+              "reason": {"type": ["string", "null"]},
+              "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]}
+            }
+          }
+        }
+      }
+    },
+    "source": {
+      "description": "since 2.3, engine source: one capture source, its revision and opaque cursor, the task of its newest poll, its reported schema history (each schema with the first poll that reported it) and poll counts; its polls relation lists every poll and reset, newest revision first.",
+      "type": "object",
+      "required": ["type", "id", "deployment", "revision", "schema_history", "counts"],
+      "properties": {
+        "deployment": {"$ref": "#/$defs/ref"},
+        "revision": {"type": "integer", "minimum": 0},
+        "cursor": {"type": ["string", "null"]},
+        "flow": {"type": ["string", "null"]},
+        "task": {"type": ["string", "null"]},
+        "schema": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/digest"}]},
+        "schema_history": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["revision", "schema"],
+            "properties": {
+              "revision": {"type": "integer", "minimum": 1},
+              "schema": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/digest"}]},
+              "format": {"type": ["string", "null"]},
+              "fields": {"description": "The reported schema body as stored (reported/1)."},
+              "accepted_at": {"$ref": "#/$defs/instant"}
+            }
+          }
+        },
+        "created_at": {"$ref": "#/$defs/instant"},
+        "changed_at": {"$ref": "#/$defs/instant"},
+        "counts": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "links": {"$ref": "#/$defs/links"}
+      }
+    },
+    "source_poll": {
+      "description": "since 2.3, engine source: one poll (batch or empty) or operator reset of a source at its revision: the accepting commit and run, the cursor after it, the range and gap documents the task reported, its reported schema and how many versions it landed.",
+      "type": "object",
+      "required": ["type", "id", "source", "revision", "coverage", "landed", "accepted_at"],
+      "properties": {
+        "source": {"$ref": "#/$defs/ref"},
+        "revision": {"type": "integer", "minimum": 1},
+        "coverage": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["batch", "empty", "reset"]},
+        "commit": {"type": ["string", "null"]},
+        "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "task": {"type": ["string", "null"]},
+        "epoch": {"type": ["integer", "null"]},
+        "cursor": {"type": ["string", "null"]},
+        "range": {},
+        "gap": {},
+        "schema": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/digest"}]},
+        "schema_changed": {"type": "boolean"},
+        "landed": {"$ref": "#/$defs/count"},
+        "actor": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]},
+        "accepted_at": {"$ref": "#/$defs/instant"}
+      }
+    },
+    "consumer": {
+      "description": "since 2.3, engine source: one consumer port, its policy, its current generation's counts (pending is derived from the store's records at the cut) and its applications relation, newest generation and version first.",
+      "type": "object",
+      "required": ["type", "id", "deployment", "asset", "task", "parameter", "generation", "counts"],
+      "properties": {
+        "deployment": {"$ref": "#/$defs/ref"},
+        "asset": {"$ref": "#/$defs/ref"},
+        "task": {"type": "string"},
+        "parameter": {"type": "string"},
+        "generation": {"type": "integer", "minimum": 1},
+        "versions": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["latest", "all"]},
+        "order": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["arrival", "independent"]},
+        "start": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "limit": {"type": "integer", "minimum": 1},
+        "allow_empty": {"type": "boolean"},
+        "revision": {"type": "integer", "minimum": 1},
+        "created_at": {"$ref": "#/$defs/instant"},
+        "changed_at": {"$ref": "#/$defs/instant"},
+        "counts": {"type": "object", "required": ["pending", "admitted", "confirmed", "skipped"], "additionalProperties": {"$ref": "#/$defs/count"}},
+        "links": {"$ref": "#/$defs/links"}
+      }
+    },
+    "application": {
+      "description": "since 2.3, engine source: one version given to one consumer generation: the materialization it names, its state and reason, the invocation and operation that selected it, and for a confirmed version the confirming commit, changed-row count and receipt the body reported.",
+      "type": "object",
+      "required": ["type", "id", "consumer", "generation", "asset", "commit", "materialization", "state"],
+      "properties": {
+        "consumer": {"$ref": "#/$defs/ref"},
+        "generation": {"type": "integer", "minimum": 1},
+        "asset": {"$ref": "#/$defs/ref"},
+        "partition_key": {"type": ["string", "null"]},
+        "commit": {"type": "string"},
+        "materialization": {"$ref": "#/$defs/ref"},
+        "state": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["admitted", "confirmed", "skipped", "void"]},
+        "reason": {"type": ["string", "null"]},
+        "run": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "task": {"type": ["string", "null"]},
+        "epoch": {"type": ["integer", "null"]},
+        "operation": {"type": ["string", "null"]},
+        "sequence": {"type": ["integer", "null"]},
+        "version_at": {"$ref": "#/$defs/instant"},
+        "admitted_at": {"$ref": "#/$defs/instant"},
+        "decided_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "confirmed_commit": {"type": ["string", "null"]},
+        "changed_rows": {"type": ["integer", "null"]},
+        "receipt": {"type": ["string", "null"]}
+      }
+    },
+    "lineage_import": {
+      "description": "since 2.3, engine source: one OpenLineage import (its location is not exported, only its kind), its counts, and its occurrences (by arrival) and claims (runs, jobs, datasets, edges and current facets, each naming the occurrences it rests on) relations. Imported events are observations: native_authority is always false.",
+      "type": "object",
+      "required": ["type", "id", "deployment", "location_kind", "occurrences", "claims", "native_authority"],
+      "properties": {
+        "deployment": {"$ref": "#/$defs/ref"},
+        "location_kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["directory", "s3"]},
+        "objects": {"$ref": "#/$defs/count"},
+        "consumed_bytes": {"$ref": "#/$defs/count"},
+        "occurrences": {"$ref": "#/$defs/count"},
+        "invalid": {"$ref": "#/$defs/count"},
+        "raw": {"$ref": "#/$defs/count"},
+        "claims": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}},
+        "native_authority": {"const": false},
+        "links": {"$ref": "#/$defs/links"}
+      }
+    },
+    "lineage_occurrence": {
+      "description": "since 2.3, engine source: one imported record where it was read (import, object, byte position and length), its arrival ordinal and SHA-256, its classification and, for a UTF-8 record of at most 65,536 bytes, its exact text (null otherwise; rflow lineage imports show --raw reads it).",
+      "type": "object",
+      "required": ["type", "id", "import", "object", "position", "length", "ordinal", "sha256", "kind", "state"],
+      "properties": {
+        "import": {"$ref": "#/$defs/ref"},
+        "object": {"type": "string"},
+        "position": {"$ref": "#/$defs/count"},
+        "length": {"$ref": "#/$defs/count"},
+        "ordinal": {"type": "integer", "minimum": 1},
+        "sha256": {"$ref": "#/$defs/digest"},
+        "kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["run", "job", "dataset", "invalid"]},
+        "error": {"type": ["string", "null"]},
+        "event_type": {"type": ["string", "null"]},
+        "event_time": {"type": ["string", "null"]},
+        "producer": {"type": ["string", "null"]},
+        "run_id": {"type": ["string", "null"]},
+        "state": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["raw", "projected"]},
+        "text": {"type": ["string", "null"]},
+        "imported_at": {"$ref": "#/$defs/instant"}
       }
     },
     "coverage_record": {

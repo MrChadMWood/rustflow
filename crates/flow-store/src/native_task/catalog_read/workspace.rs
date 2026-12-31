@@ -15,6 +15,9 @@ use flow_model::result_bundle::{
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+mod capture;
+pub use capture::*;
+
 /// Bounded discovery: refuse rather than truncate. Each bound protects the
 /// exporter's memory for one source (about 300 bytes per retained row) and is
 /// above the read model's beta scale (1,000,000 attempts in a window).
@@ -398,6 +401,10 @@ pub struct CatalogWorkspaceFacts {
     /// parameter, key).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub slice_pins: Vec<CatalogWorkspaceSlicePin>,
+    /// Sources, consumers and imported lineage. Absent from the evidence
+    /// cut when empty.
+    #[serde(skip_serializing_if = "CatalogWorkspaceCapture::is_empty")]
+    pub capture: CatalogWorkspaceCapture,
 }
 
 impl CatalogWorkspaceFacts {
@@ -413,6 +420,7 @@ impl CatalogWorkspaceFacts {
             && self.asset_domains.is_empty()
             && self.selections.is_empty()
             && self.slice_pins.is_empty()
+            && self.capture.is_empty()
     }
 
     /// One partition domain.
