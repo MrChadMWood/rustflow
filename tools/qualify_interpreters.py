@@ -70,6 +70,11 @@ SDK_JOURNEYS = {
     "scheduled re-entry": ("ordinary_scheduled_reentry", "postgres-ordinary_scheduled_reentry"),
     "one PostgreSQL journey": ("postgres_preview",),
     "one S3 journey": ("ordinary_postgres_s3_objects",),
+    # The evaluator body is the lane's SDK: `@recovery`, the `Recovery`
+    # reply and the refusal of any other reply (R32-AU11-6).
+    "recovery evaluators": (
+        "engine_recovery_evaluator", "postgres-engine_recovery_evaluator",
+    ),
 }
 
 # Journeys that run on 3.14 only in the release gate and on every lane of
@@ -183,9 +188,6 @@ LATEST_JOURNEYS = {
         "engine_backfill_policy", "postgres-engine_backfill_policy",
     ),
     "sensors": ("engine_sensor", "postgres-engine_sensor"),
-    "recovery evaluators": (
-        "engine_recovery_evaluator", "postgres-engine_recovery_evaluator",
-    ),
     "missed schedule ticks": ("engine_schedules", "postgres-engine_schedules"),
     "run retention": ("run_retention", "postgres-run_retention"),
     "value retention and orphan sweep": ("value_expiry", "postgres-value_expiry"),

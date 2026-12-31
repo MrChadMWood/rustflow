@@ -8476,10 +8476,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_recovery",
-        "covers": "The installed journey's held phase (dry run, FLOW_IS_EVALUATOR, rflow recovery evaluators) on SQLite and PostgreSQL and tools/tests/test_project_recovery.py: SDK value bounds, discovery with recovery.settings and refusals with file and line (missing allow, unknown action, reconcile_completion, settings for no evaluator), apply, list, dry run and the by-hand refusal.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_recovery_evaluator.py steps 0-1 on SQLite and PostgreSQL: rflow project plan refusals with file and line (missing allow, unknown action, reconcile_completion, settings for no evaluator), apply, rflow recovery evaluators, rflow recovery evaluate --dry-run printing the decision with a dump unchanged, rflow run of the evaluator flow refused FLOW_IS_EVALUATOR.",
         "limitations": "YAML producers cannot declare a recovery evaluator. reconcile_completion is not offered: no store or host retains the held attempt's result.",
-        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -8508,10 +8508,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "flow-engine conformance recovery_evaluators on the memory, SQLite and PostgreSQL stores: one request per hold with its bounded context, resolution as evaluator:NAME with reason and evidence digest, no_action, not_allowed, every decide_resolve refusal with the operator's word, and the reserved evaluator: actor.",
-        "limitations": "The PostgreSQL step needs a disposable database.",
-        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build).",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_recovery_evaluator.py steps 2 and 6-7: each hold offered once, its context bounded to 4096 bytes and equal to rflow recovery context; resolutions recorded once as evaluator:NAME with reason and evidence digest; no_action and actions outside allow record nothing; each decide_resolve refusal the operator gets (release_exclusion, established_non_start without evidence, authorise_repeat of a cancelled run) is the evaluator's resolution_refused with the same word; an operator actor evaluator:... refused RESOLUTION_ACTOR_RESERVED.",
+        "limitations": "Installed SQLite and PostgreSQL deployments.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -8544,10 +8544,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
-        "covers": "Conformance first_writer_wins (operator first: superseded; evaluator first: operator Stale; hold_closed skip) and the installed decided phase (an operator abandon before acceptance, a later operator resolve refused Stale).",
-        "limitations": "None beyond the inputs.",
-        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build).",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_recovery_evaluator.py steps 3 and 6: operator abandon before the evaluator's acceptance makes it superseded; the evaluator's resolution makes a later operator resolve Stale; a hold closed before its evaluation dispatches is skipped hold_closed and its body never runs.",
+        "limitations": "Installed SQLite and PostgreSQL deployments.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -8576,10 +8576,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
-        "covers": "Conformance lost_failed_and_max_actions (failed body, lost commit, lost acknowledgement, max-actions) and the installed killed phase (a worker SIGKILLed in two evaluator bodies; the next worker resolves once; no load runs twice).",
-        "limitations": "None beyond the inputs.",
-        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build).",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_recovery_evaluator.py steps 4-7: a tasks worker SIGKILLed inside evaluator bodies leaves the holds and the next worker acts once; a raising body leaves the hold with no second action; max-actions refuses a later hold of the task (max_actions); on PostgreSQL a COMMIT gate on the resolution table with a SIGKILL of the waiting worker: a lost completion commit records nothing and the retry_safe evaluator runs once more, a lost acknowledgement records one resolution and the evaluator never runs again.",
+        "limitations": "Installed SQLite and PostgreSQL deployments. Lost commit and lost acknowledgement are proved on PostgreSQL only (a database-side COMMIT gate, engine_commit_gate.py, and a real SIGKILL of the waiting installed worker); SQLite has no such gate.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -8611,10 +8611,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=DSN cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "Conformance only_through_resolve: W15, FLOW_IS_EVALUATOR, a sensor-shaped reply refused, a paused evaluator applies nothing, an evaluator's own hold is never evaluated; plan_checks.",
-        "limitations": "None beyond the inputs.",
-        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build).",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_recovery_evaluator.py steps 0, 2, 6 and 8: held tasks never run until a resolution; an evaluator selecting another evaluator's flow is refused RECOVERY_INVALID at plan, so its holds are never evaluated; an evaluator paused through the project file while its body runs applies nothing (resolution_refused: paused); a body returning sensor requests fails and the hold stays.",
+        "limitations": "Installed SQLite and PostgreSQL deployments. An evaluator's own hold cannot arise installed: selecting an evaluator flow is refused at plan.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -8646,10 +8646,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
-        "covers": "tests/installed/engine_recovery_evaluator.py on SQLite and PostgreSQL under the lane's CPython (qualify lanes recovery evaluators on 3.14 and 3.11).",
-        "limitations": "Local preview wheel only.",
-        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build).",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4 && TMPDIR=/tmp/opencode \"${PYTHON311:?set an exact CPython 3.11}\" -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode \"${PYTHON311:?set an exact CPython 3.11}\" -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_recovery_evaluator.py on SQLite and PostgreSQL under CPython 3.14 (python3) and 3.11 (the qualify lanes recovery evaluators run on 3.14 and 3.11, tools/qualify_interpreters.py SDK_JOURNEYS).",
+        "limitations": "Local preview wheel only; the wheel is installed into a venv of each interpreter.",
+        "inputs": "An exact source-built Linux preview wheel; GIL-enabled CPython 3.14 as python3 and CPython 3.11 as PYTHON311; Docker with a cached postgres:16.4 image for the --postgres lanes.",
         "route": "engine"
       },
       "subset_result": {
@@ -8677,10 +8677,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite",
-        "covers": "The engine conformance cases a_run_trigger_requests_its_flow_once_per_finished_upstream_run and a_lost_commit_or_acknowledgement_never_requests_an_upstream_run_twice on the memory store, SQLite and PostgreSQL, and the anti_join case of the automation store (outcome filter, a 128-byte run id keyed by its digest).",
-        "limitations": "Unpartitioned assets and run predicates only (part b, mapped partitions, waits for R32-M4-01); in-progress and dependency predicates are not built. Conformance runs one process's transactions in sequence on a frozen store clock.",
-        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_conditions.py steps 1-4 and 8 on SQLite and PostgreSQL: the trigger planned and applied, one request and run per succeeded run of A, none for a failed one; two workers started together (each evaluating and dispatching) write one request and one run NAME:KEY with the upstream context; a 128-byte --run-id of A is keyed by its 64-character digest; on PostgreSQL a COMMIT gate on automation_request with a SIGKILL of the waiting worker: a lost evaluation commit stores nothing and a lost acknowledgement stores once, each requests B once.",
+        "limitations": "Unpartitioned run predicates. Two evaluators and two dispatchers are two concurrent installed workers with every role. Lost commit and lost acknowledgement are proved on PostgreSQL only (a database-side COMMIT gate, engine_commit_gate.py, and a real SIGKILL of the waiting installed worker); SQLite has no such gate.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -8712,10 +8712,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite",
-        "covers": "The engine conformance cases false_and_unknown_conditions_record_their_reasons_once_and_request_nothing and asset_updates_are_per_subject_deltas_suppressed_while_in_flight on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Unpartitioned assets and run predicates only (part b, mapped partitions, waits for R32-M4-01); in-progress and dependency predicates are not built. Conformance runs one process's transactions in sequence on a frozen store clock.",
-        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_conditions.py step 9: ghost (unregistered flow: unknown, flow_not_registered), present (no materialization: false, no_materialization) and on-fx (no finished run / not_updated) stored once in rflow triggers show, nothing requested, no second evaluation of an unchanged state; with two workers running together an asset update requests once per version, a newer update while that run waits is suppressed in_flight and the trigger's own run's update is absorbed (own_run).",
+        "limitations": "A whole-asset condition on a statically partitioned asset is refused at plan (CONDITION_INVALID, name the slices), so 'a partitioned asset is unknown' cannot arise from the installed product; 'two evaluators of the same cut' is two concurrent installed workers.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -8744,10 +8744,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite",
-        "covers": "The engine conformance cases a_gated_upstream_run_waits_for_its_asset_and_pause_resume_follow_catch_up and triggers_are_planned_checked_applied_and_retired_from_the_project on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Unpartitioned assets and run predicates only (part b, mapped partitions, waits for R32-M4-01); in-progress and dependency predicates are not built. Conformance runs one process's transactions in sequence on a frozen store clock.",
-        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_conditions.py steps 5-6 and 10: an asset-gated run candidate explains waiting until the asset is materialized, then requests it; paused nothing is evaluated; resume --catch-up none, latest (newest only) and all (every one); a leaf partition key, a run predicate on the trigger's own flow and an unknown run state refused at plan with rflow_project.yml:LINE; a trigger removed under schedules.on-missing: warn is planned retire and retired.",
+        "limitations": "The product has no CONDITION_PARTITIONED code: a partition key in a leaf is refused CONDITION_INVALID with the file and line, which the journey asserts; the expected result's code is a wording issue.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -8970,10 +8970,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "Conformance an_automatic_backfill_fills_only_gaps_inside_its_lookback_and_never_a_failed_tick and a_rolling_lookback_follows_the_clock_and_stops_at_an_outstanding_tick on the memory, SQLite and PostgreSQL stores. engine_backfill_policy step 1: six coalesced daily ticks inside a fixed lookback filled by one policy backfill, four coalesced ticks before it never run, rflow schedules show reporting the policy; step 2 a rolling 3d lookback.",
-        "limitations": "The installed journey's days are counted from the UTC midnight at its start; a journey that crosses UTC midnight sees one more scheduled tick.",
-        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build).",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_backfill_policy.py steps 1-2 and 5: coalesced ticks inside a fixed lookback filled by one policy backfill SCHEDULE.fill-KEY started by SCHEDULE.fill with reprocess missing, never a tick before the lookback; a rolling lookback; operator-skipped (rflow schedules skip), late (past start-deadline) and run-limit (on-limit skip) ticks filled; a schedule applied paused: true is never evaluated by its policy; rflow schedules show reports the policy's cursor.",
+        "limitations": "The journey's days are counted from the UTC midnight at its start; a journey that crosses UTC midnight sees one more scheduled tick.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -9004,10 +9004,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "Conformance an_automatic_backfill_fills_only_gaps_inside_its_lookback_and_never_a_failed_tick: a failed scheduled tick inside the range is passed over and never run. engine_backfill_policy step 1: the scheduled tick T and the member T-3d fail and later workers run neither again (seven runs of the flow in all).",
-        "limitations": "The operator's --reprocess failed is AU-07's and is not exercised here.",
-        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build).",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_backfill_policy.py steps 1 and 5: a failed tick and a cancelled tick are never filled and a failed policy member is not run again by later evaluations; rflow backfills create --reprocess failed re-runs only the failed tick.",
+        "limitations": "Installed SQLite and PostgreSQL deployments.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -9037,10 +9037,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "Conformance a_policy_starts_one_backfill_through_lost_commits_and_a_second_evaluator on every store. engine_backfill_policy step 1: two concurrently started workers with short leases, both SIGKILLed inside the first member's retry-safe body; one policy backfill; a third worker re-dispatches the lost attempt and completes the campaign.",
-        "limitations": "A kill inside the evaluation transaction is the conformance lost-commit fault, not an installed signal.",
-        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build).",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_backfill_policy.py: two workers SIGKILLed while the first member runs leave one policy backfill whose members each ran once; repeated evaluations start nothing twice; on PostgreSQL a COMMIT gate on the automation table holds the evaluation inserting the backfill and its worker is SIGKILLed: a lost commit stores neither backfill nor cursor, a lost acknowledgement both, and the replacement worker starts exactly one backfill.",
+        "limitations": "Installed SQLite and PostgreSQL deployments. Lost commit and lost acknowledgement are proved on PostgreSQL only (a database-side COMMIT gate, engine_commit_gate.py, and a real SIGKILL of the waiting installed worker); SQLite has no such gate.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -9070,10 +9070,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-engine --lib link::tests && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_backfill",
-        "covers": "Conformance a_policy_backfill_skips_excluded_tasks_and_their_dependants_as_not_selected (with a repair) on every store; link::exclude unit tests; test_project_backfill parsing refusals. engine_backfill_policy step 1: publish skipped in every member, the member context carrying exclude.",
-        "limitations": "Only exclusion: there is no fresh-run task selection (AU-10b not built); task-level fill comes with partitions (AU-12).",
-        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build).",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_backfill_policy.py steps 1 and 5: publish (backfill: false) and its dependant notify are skipped not_selected through the context's exclude while load runs, also in rflow backfills repair of a failed member; load refusals with rflow_project.yml:LINE for an opt-in (accepts only false), an exclusion without the block, an unknown task and every task excluded.",
+        "limitations": "Only exclusion: there is no fresh-run task selection; task-level fill comes with partitions (AU-12).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -9136,10 +9136,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_backfill",
-        "covers": "Conformance backfill_policies_are_checked_at_plan_and_applied_as_project_conditions on every store. test_project_backfill: parsing, the desired frame, plan, apply, schedules show, triggers list/show/pause refusing the policy, update and retire on SQLite.",
-        "limitations": "Linux, one host.",
-        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build).",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_backfill_policy.py steps 1 and 5: rflow project plan shows create condition SCHEDULE.fill and apply records it as a condition; malformed blocks (missing or malformed lookback, an exclusion of an unknown task or of every task, out-of-range max-active 0 and max-members 4097, an opt-in, an exclusion without the block) and a schedule of the flow with a 42-character name (wrong name) refused at load with rflow_project.yml:LINE; a changed block plans only update condition SCHEDULE.fill; a removed block retires it; rflow triggers list does not list it and triggers pause is refused.",
+        "limitations": "The project file loader refuses every malformed block first, with the file and line and exit 2: BACKFILL_POLICY_INVALID is the engine's plan-time check of derived policy values, which a project file cannot reach. A policy is derived from the flow's own schedules, so an unknown schedule cannot be written in the project file.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -9168,10 +9168,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "The engine conformance case R32-AU08-1_automation_retention_removes_nothing_without_a_rule (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
-        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/automation_lineage.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/automation_lineage.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "automation_lineage.py step 5: with no retention.automation rule rflow maintenance status reports the job not due; after retention.runs, --job retention.automation removes nothing and writes nothing (dump equal) and rflow retention explain-automation names no_rule (run_exists for the request whose run remains).",
+        "limitations": "Installed SQLite and PostgreSQL deployments; a schedule's records.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -9200,10 +9200,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "The engine conformance case R32-AU08-2_keep_last_keeps_a_live_automations_latest_evaluation_and_history_keeps_all (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
-        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/automation_lineage.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/automation_lineage.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "automation_lineage.py steps 6, 8 and 9: evaluations.keep-last 1 with maintenance.max-items 1 removes every older evaluation but the latest in steps of at most one record (status epoch delta); with a history destination applied no unexported evaluation is removed until rflow history export-engine --limit 1 acknowledged them.",
+        "limitations": "Installed SQLite and PostgreSQL deployments; schedule evaluations.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -9232,10 +9232,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "The engine conformance case R32-AU08-3_a_schedule_request_goes_once_its_run_is_gone_and_its_fill_policy_passed_it_and_its_id_stays_spent (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
-        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/automation_lineage.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/automation_lineage.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "automation_lineage.py steps 6-8: requests stay fill_pending until the flow's backfill policy considered their ticks, pending while at the run limit, run_exists while the run exists, and go once their run is removed; deploy submit of a removed tick and of a tick before the schedule's start is refused RUN_EXPIRED with nothing written; the pending ticks still dispatch and run once released.",
+        "limitations": "Installed SQLite and PostgreSQL deployments.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -9265,10 +9265,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "The engine conformance case R32-AU08-4_sensor_and_condition_requests_stay_until_keep_for_and_while_their_upstream_exists (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
-        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" --postgres --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_recovery_evaluator.py \"$wheel\" --postgres --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_sensor.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_sensor.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_conditions.py step 11 (condition requests: upstream_exists while the upstream run exists, run_exists while the requested run exists, keep_for once that run is gone), engine_recovery_evaluator.py step 9 (evaluator requests: run_exists, then upstream_exists while the held run exists, keep_for after) and engine_sensor.py step 7 (sensor requests: run_exists, then keep_for once retention.runs removed the run; a sensor request names no upstream run), on SQLite and PostgreSQL: under keep-for 30d retention.automation removes none of them; re-applied with keep-for 1s it removes exactly the keep_for requests once explain-automation reports them due, and those whose run or upstream run exists stay.",
+        "limitations": "The lapse of the keep-for is shown with a 1-second keep-for re-applied, not by waiting out 30 days.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -9297,10 +9297,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "The engine conformance case R32-AU08-5_a_live_backfill_keeps_its_requests_and_its_sources_and_an_ended_automation_goes_with_its_members (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
-        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_backfill_policy.py step 6 on SQLite and PostgreSQL: the live operator backfill live (sequential, on-failure wait, stopped behind a failed member) keeps every request (live_backfill) and those of its prior early (backfill_source) after retention.runs removed their runs, and retention.automation removes none of them; the cancelled backfill dropped and the schedule keeper, retired by its removal from the project, lose their requests, listed members, evaluations (evaluations.keep-last 0) and finally their automation rows once their runs are gone (read-only SQL and backfills show BACKFILL_NOT_FOUND).",
+        "limitations": "An ended automation's row goes only with its evaluations, so the journey sets retention.automation.evaluations.keep-last: 0. The retired automation shown is a schedule. Linux, one host, socket-only PostgreSQL.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -9330,10 +9330,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "The engine conformance case R32-AU08-6_with_every_guarded_record_present_the_step_attempts_no_forbidden_delete (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
-        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/automation_lineage.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/automation_lineage.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "automation_lineage.py steps 6 and 8: rflow maintenance run --job retention.automation --dry-run lists the items and writes nothing (dump equal); with pending requests, a request with a run and unexported evaluations present the real step removes none of them and records no error (last_error null), so no guarded delete is attempted; rflow retention explain-automation gives each request's reason (pending, run_exists, fill_pending, no_rule, due).",
+        "limitations": "Installed SQLite and PostgreSQL deployments; the guards are observed through the step's report and status, not by provoking a refused delete.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
@@ -9364,10 +9364,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/automation_lineage.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/automation_lineage.py \"$wheel\" --postgres",
-        "covers": "tests/installed/automation_lineage.py: project plan/apply of schedule hourly (every 1h, catchup all), the cursor moved back three hours in the store, one rflow worker --no-maintenance; deploy inspect contexts and run_context().automation; catalog openlineage-engine facets validated against the pinned NominalTimeRunFacet 1-0-1 and RflowTriggerRunFacet 1-0-0; catalog export-engine automation and run triggers; history export-engine manifest context; retention explain-automation, maintenance run --job retention.runs then retention.automation; deploy submit of a spent tick refused with RUN_EXPIRED.",
-        "limitations": "The installed binary has no test clock: missed ticks are made by moving the stored cursor, not by elapsed time. Schedules only; sensor, condition and backfill runs arrive with AU-05..07. Linux, one host, socket-only PostgreSQL.",
-        "inputs": "An exact source-built Linux preview wheel and a matching CPython; Docker with a cached postgres:16.4 image for --postgres.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/automation_lineage.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/automation_lineage.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "automation_lineage.py: project plan/apply of schedule hourly (every 1h, catchup all, batch 1) with a start three hours in the past, so the missed ticks are the schedule's own; one rflow worker --no-maintenance; deploy inspect contexts and run_context().automation; catalog openlineage-engine facets validated against the pinned NominalTimeRunFacet 1-0-1 and RflowTriggerRunFacet 1-0-0, task events without them; catalog export-engine automation and run triggers; history export-engine manifest context; retention.automation removes exactly the requests of the runs retention.runs removed; deploy submit of a spent tick refused RUN_EXPIRED, nothing written.",
+        "limitations": "Schedules only; sensor, condition and backfill runs are covered by their own journeys. Linux, one host, socket-only PostgreSQL.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {

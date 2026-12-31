@@ -61,6 +61,17 @@ the evaluator and the worker through the installed ``rflow``:
    is recorded ``skipped`` (reason ``partition_selection_required``, code
    ``PARTITION_SELECTION_REQUIRED``) at its first dispatch and never tried
    again; ``sensors show --evaluation N`` lists it under ``refused``.
+7. (R32-AU08-4) with ``retention.runs.keep-last: 1`` and
+   ``retention.automation.requests.keep-for: 30d`` applied, ``rflow
+   retention explain-automation inbox.watch`` keeps each request, its
+   deduplication record, while its run exists (``run_exists``); once
+   ``rflow maintenance run --job retention.runs`` removed all but each
+   flow's newest run, the request whose run is the newest still stays for
+   ``run_exists`` and every other for the keep-for (``keep_for``); a sensor
+   request names no upstream run, so ``upstream_exists`` never applies.
+   ``--job retention.automation`` removes none of them; applied with
+   ``keep-for: 1s``, it removes exactly the requests kept for the keep-for
+   once they are due, and the one whose run exists stays.
 """
 
 import argparse
@@ -587,6 +598,83 @@ def membership(case):
     require(case.dump() == before, "a manual evaluation of a retired sensor wrote rows")
 
 
+RETENTION = """\
+retention:
+  runs: {keep-last: 1}
+  automation:
+    requests: {keep-for: 30d}
+"""
+
+
+def retained(case):
+    # 7. A sensor's request is its deduplication record: it stays while its
+    # run exists and for requests.keep-for once that run is gone.
+    (case.project / "rflow_project.yml").write_text(
+        PROJECT.format(backend=case.backend) + "partitions:\n  customers: {kind: dynamic}\n"
+        + RETENTION)
+    out = case.root / "plan-retention.json"
+    case.command("plan retention", "project", "plan", "--out", out, "--json")
+    case.command("apply retention", "project", "apply", out, "--json")
+    requests = case.show()["requests"]
+    require(len(requests) >= 3, f"too few sensor requests: {requests}")
+
+    def exists(run):
+        """Whether the run's row is still stored (read-only SQL)."""
+        statement = f"SELECT count(*) FROM {{}}run WHERE run = '{run}'"
+        if case.postgres:
+            return int(case.journey.sql(DATABASE, statement.format(f"{SCHEMA}.")).strip()) == 1
+        with sqlite3.connect(case.database.as_uri() + "?mode=ro", uri=True) as connection:
+            return connection.execute(statement.format("")).fetchone()[0] == 1
+
+    def expected():
+        return {r["key"]: ("kept", "run_exists" if r["run"] and exists(r["run"]) else "keep_for")
+                for r in requests}
+
+    def explained():
+        report = json.loads(case.command("explain-automation", "retention", "explain-automation",
+                                         SENSOR, "--target", "shared", "--json"))
+        return {r["key"]: (r["state"], r["reason"]) for r in report["requests"]}
+
+    before = expected()
+    require(explained() == before and set(before.values()) == {("kept", "run_exists")},
+            f"before run retention: {explained()} != {before}")
+    removed = json.loads(case.command("retention.runs", "maintenance", "run", "--job",
+                                      "retention.runs", "--target", "shared", "--json"))
+    [job] = removed["jobs"]
+    require(job["removed"], f"retention.runs removed nothing: {job}")
+    want = expected()
+    require(explained() == want, f"after run retention: {explained()} != {want}")
+    require({("kept", "run_exists"), ("kept", "keep_for")} <= set(want.values()),
+            f"not every reason is shown: {want}")
+    removed = json.loads(case.command("retention.automation", "maintenance", "run", "--job",
+                                      "retention.automation", "--target", "shared", "--json"))
+    [job] = removed["jobs"]
+    require(not any(item.startswith(f"request:{SENSOR}:") for item in job["removed"])
+            and case.show()["requests"] == requests,
+            f"retention.automation removed a sensor request: {job}")
+    # With requests.keep-for: 1s each request kept only for the keep-for is
+    # due once it finished more than a second ago, and goes; the one whose
+    # run exists stays.
+    project = case.project / "rflow_project.yml"
+    project.write_text(project.read_text().replace("{keep-for: 30d}", "{keep-for: 1s}"))
+    out = case.root / "plan-keep-for.json"
+    case.command("plan keep-for", "project", "plan", "--out", out, "--json")
+    case.command("apply keep-for", "project", "apply", out, "--json")
+    lapsed = sorted(k for k, why in want.items() if why == ("kept", "keep_for"))
+    while not all(explained().get(k, ("",))[0] == "due" for k in lapsed):
+        time.sleep(0.1)
+    removed = json.loads(case.command("retention.automation", "maintenance", "run", "--job",
+                                      "retention.automation", "--target", "shared", "--json"))
+    [job] = removed["jobs"]
+    gone = sorted(item.split(":", 2)[2] for item in job["removed"]
+                  if item.startswith(f"request:{SENSOR}:"))
+    left = {k: why for k, why in want.items() if k not in lapsed}
+    require(gone == lapsed and explained() == left,
+            f"keep-for 1s: removed {gone}, kept {explained()}, expected {lapsed} then {left}")
+    print("retained: a sensor's requests stay while their run exists (run_exists) and for "
+          "requests.keep-for (keep_for), and go once the keep-for passed")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres)
     applied(case)
@@ -595,6 +683,7 @@ def run(journey, postgres):
     reset_and_replay(case)
     manual(case)
     membership(case)
+    retained(case)
 
 
 def main():

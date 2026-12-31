@@ -59,6 +59,19 @@ class Parsing(unittest.TestCase):
         self.assertNotIn("every", nightly)
         self.assertEqual(document["settings"]["schedules"]["on-missing"]["value"], "retire")
 
+    def test_evaluations_keep_last_accepts_zero_for_ended_automations(self):
+        # keep-last 0 lets an ended automation's evaluations, and then the
+        # automation, go (R32-AU08-5); a live one still keeps its latest.
+        retention = "retention:\n  automation:\n    evaluations: {keep-last: %s}\n"
+        document = self.load(retention % "0")
+        leaf = document["settings"]["retention"]["automation"]["evaluations"]["keep-last"]
+        self.assertEqual((leaf["value"], leaf["origin"]), (0, "explicit"))
+        for value in ("-1", "1.5", "many"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(_project.ProjectError,
+                                            "rflow_project.yml:.*non-negative integer"):
+                    self.load(retention % value)
+
     def test_catchup_is_a_mode_or_a_mapping(self):
         document = self.load("schedules:\n  on-missing: warn\n  a:\n    flow: orders\n"
                              "    every: 15m\n    catchup: none\n  b:\n    flow: orders\n"

@@ -266,7 +266,11 @@ retention:
 
 The maintenance job `retention.automation` (the `retention` role) applies
 the rules. `evaluations.keep-last` keeps each automation's newest
-evaluations; the latest one always stays. While a history destination is
+evaluations; a live automation's latest one always stays. An automation
+that ended (removed from the project, a cancelled or completed backfill)
+keeps only as many as the rule says, so `keep-last: 0` lets all of its
+evaluations go, and with them, once its requests and members are gone, the
+automation itself. While a history destination is
 applied, an evaluation is removed only once the history export has written
 it to the destination, so the history holds every one. The export writes
 each automation's evaluations in batches of 256 once that many are waiting

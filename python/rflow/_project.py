@@ -120,7 +120,7 @@ SETTINGS = (
     ("retention.orphans.grace", "duration", "7d", "an unreferenced artifact younger than this is never removed"),
     ("retention.orphans.sweep", "bool", False, "remove unreferenced artifacts older than retention.orphans.grace"),
     ("retention.tombstones.keep-for", "duration", "forever", "how long a removed run's tombstone is kept"),
-    ("retention.automation.evaluations.keep-last", "int", None, "keep the newest this many evaluations per automation; a live automation always keeps its latest"),
+    ("retention.automation.evaluations.keep-last", "count", None, "keep the newest this many evaluations per automation; a live automation always keeps its latest, and with 0 an ended one keeps none"),
     ("retention.automation.requests.keep-for", "duration", "forever", "keep a sensor's or run condition's requests at least this long; a schedule's or backfill's request goes once its run is gone"),
     ("maintenance.max-delay", "duration", "24h", "a maintenance job overdue this long is claimed before tasks"),
     ("maintenance.max-items", "int", 1000, "items per maintenance batch"),
@@ -636,6 +636,10 @@ def _value(node, path, kind, choices=None):
     if kind == "int":
         if node.kind != "int" or node.value < 1:
             _fail(node, f"{path} must be a positive integer")
+        return node.value
+    if kind == "count":
+        if node.kind != "int" or node.value < 0:
+            _fail(node, f"{path} must be a non-negative integer")
         return node.value
     if kind == "duration":
         if node.kind != "text" or not _DURATION.fullmatch(node.value):
@@ -2445,6 +2449,7 @@ _ACCEPTS = {
     "path": "path",
     "bool": "true or false",
     "int": "positive integer",
+    "count": "non-negative integer",
     "duration": "`forever` or an age such as `90d`",
     "auto|bool": "`auto`, true or false",
     "run|job|dataset list": "list of `run`, `job`, `dataset`",
