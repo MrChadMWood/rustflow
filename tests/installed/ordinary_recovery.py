@@ -664,8 +664,10 @@ def check_engine_live_backup(case):
             reload_in_place(case.pg, db)
             require(restore(case, "status", db) == active,
                     "the reload changed the deployment identity")
-            # The survivor's session ended with the dropped database.
-            release.touch()
+            # The survivor's session ended with the dropped database: its
+            # next write (the lease renewal) fails and it stops with its
+            # body, before the barrier releases. Releasing first let the
+            # body return when the renewal had not yet failed (gate 28c67020).
             stdout, stderr = incumbent.communicate()
         finally:
             release.touch()
