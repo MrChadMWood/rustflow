@@ -454,6 +454,11 @@ _JOURNEY_GROUPS = (
             # stop and resume, re-entry, hold, restore and YAML.
             journey("engine_deferral"),
             postgres("engine_deferral"),
+            # A task's loss policy on the execution engine: hold, retry_safe
+            # replacement after a SIGKILLed engine, retry beside it, a
+            # 64-task plan and YAML.
+            journey("engine_loss_policy"),
+            postgres("engine_loss_policy"),
             journey("ordinary_daily_schedule"),
             journey("ordinary_typed_config_cli"),
             journey("ordinary_typed_config_sdk"),
@@ -494,7 +499,6 @@ _JOURNEY_GROUPS = (
             journey("ordinary_objects"),
             journey("ordinary_linked_json", "--yaml", name="yaml-sqlite-linked-json"),
             journey("ordinary_renewal"),
-            journey("ordinary_renewal", "--yaml-retry-safe-loss", name="yaml-sqlite-retry-safe-loss"),
             *(
                 item
                 for script in (
@@ -618,7 +622,6 @@ _JOURNEY_GROUPS = (
                     "ordinary_postgres_named_recovery",
                     "ordinary_postgres_s3_objects",
                     "ordinary_postgres_linked_json_recovery",
-                    "ordinary_postgres_retry_safe_loss",
                     "ordinary_postgres_deadline",
                     "ordinary_postgres_lifecycle",
                     "ordinary_postgres_rerun",
@@ -852,10 +855,6 @@ _JOURNEY_GROUPS = (
             journey("ordinary_postgres_lifecycle", "--lifetime", name="postgres-renewable-lifetimes"),
             journey("ordinary_postgres_named_json", "--acceptance-ack", name="postgres-named-acceptance-ack"),
             postgres("ordinary_linked_json"),
-            journey("ordinary_postgres_retry_safe_loss", "--yaml", name="yaml-postgres-retry-safe-loss"),
-            journey("ordinary_postgres_retry_safe_loss", "--ready-sweep", name="postgres-ready-sweep"),
-            journey("ordinary_postgres_retry_safe_loss", "--ready-sweep", "--yaml",
-                    name="yaml-postgres-ready-sweep"),
             *map(
                 postgres,
                 (

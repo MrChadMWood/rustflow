@@ -3,8 +3,6 @@
 //! This is the whole translation: `engine::lower` calls it once per task
 //! after the `TaskSpec` is built, so a local `rflow run`/`resume`/`rerun`
 //! and a shared deployment's `deploy submit` lower the declaration alike.
-//! A `loss_policy` on a checkpoint task lowers here too; on any other task
-//! it is still the `loss_policy` legacy facet of a local run.
 //!
 //! What the declaration means on the engine:
 //!
@@ -13,10 +11,10 @@
 //!   later dispatch receives the latest committed checkpoint as its
 //!   `checkpoint` keyword. `PlanSpec` validation refuses it together with
 //!   `once`.
-//! - `loss_policy="retry_safe"` on that task lowers to
-//!   `LossPolicy::RetrySafe`. For a checkpoint task the engine reads it as
-//!   the old route did: a lost dispatch is ready again only when a committed
-//!   checkpoint exists to re-enter, and a lost first segment is held.
+//! - `loss_policy="retry_safe"` lowers in `engine::lower` for every task.
+//!   For a checkpoint task the engine reads it as the old route did: a lost
+//!   dispatch is ready again only when a committed checkpoint exists to
+//!   re-enter, and a lost first segment is held.
 //! - The `checkpoint` parameter is not an input edge; the authored plan
 //!   already keeps it out of `inputs`.
 //!
@@ -25,10 +23,9 @@
 //! deadline beside `loss_policy`) are properties of that route and are not
 //! lowered: the engine bounds a deferral by `Limits` and the task deadline.
 
-use super::wire::{self, AuthoredLossPolicy, DeferralContract};
+use super::wire::{self, DeferralContract};
 use flow_engine::TaskSpec;
 use flow_model::identity::blob_digest;
-use flow_model::native_task::LossPolicy;
 
 /// Codec of a `checkpoint_v1` checkpoint: the exact bytes the body returned.
 pub const CHECKPOINT_V1: &str = "rustflow/codec/checkpoint-bytes/v1";
@@ -45,9 +42,6 @@ pub fn lower_deferral(task: &wire::Task, spec: &mut TaskSpec) {
         return;
     };
     spec.checkpoint = Some(checkpoint_v1_contract());
-    if let Some(AuthoredLossPolicy::RetrySafe) = task.loss_policy {
-        spec.loss_policy = LossPolicy::RetrySafe;
-    }
 }
 
 #[cfg(test)]
@@ -55,6 +49,7 @@ mod tests {
     use super::super::engine;
     use super::*;
     use flow_engine::{Engine, PlanSpec, Selector};
+    use flow_model::native_task::LossPolicy;
     use flow_store_api::memory::MemoryStore;
 
     const SOURCE: &str = "def poll(*, checkpoint):\n    return 1\n";

@@ -114,18 +114,11 @@ class QualificationTests(unittest.TestCase):
         )
         self.assertNotIn("--features", loss_policy.args)
         self.assertIn(qualify.journey("ordinary_postgres_s3_objects"), journeys)
-        self.assertIn(qualify.journey("ordinary_postgres_retry_safe_loss"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_deadline"), journeys)
         self.assertIn(qualify.journey("ordinary_renewal"), journeys)
-        self.assertIn(
-            qualify.journey("ordinary_renewal", "--yaml-retry-safe-loss", name="yaml-sqlite-retry-safe-loss"),
-            journeys,
-        )
-        self.assertIn(
-            qualify.journey("ordinary_postgres_retry_safe_loss", "--yaml", name="yaml-postgres-retry-safe-loss"),
-            journeys,
-        )
         self.assertIn(qualify.journey("engine_deferral"), journeys)
+        self.assertIn(qualify.journey("engine_loss_policy"), journeys)
+        self.assertIn(qualify.postgres("engine_loss_policy"), journeys)
         self.assertIn(qualify.journey("ordinary_daily_schedule"), journeys)
         self.assertIn(qualify.journey("worked_case_sqlite"), journeys)
         self.assertIn(qualify.journey("ordinary_yaml"), journeys)

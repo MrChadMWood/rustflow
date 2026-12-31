@@ -50,8 +50,6 @@ mod deployment;
 mod engine;
 /// `rflow catalog upstream` over an execution-engine deployment.
 pub(crate) use engine::artifact::upstream as engine_upstream;
-// Not wired yet: see the module.
-#[cfg_attr(not(test), allow(dead_code))]
 #[path = "engine_checkpoint.rs"]
 mod engine_checkpoint;
 #[cfg(all(target_os = "linux", not(test)))]

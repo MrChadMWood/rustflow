@@ -12,7 +12,7 @@ POSTGRES_DEFERRAL_WITH_RETRY	request	stage 5	PostgreSQL checkpoint deferral does
 RECORD_ASSETS_REQUEST_SCOPE	request	stage 6	record_assets requires a fresh unconfigured run or resume with --artifact-root	run with a local artifact root, without keyed_child, repair, max_attempts, object store or config
 LINKED_OBJECTS_REQUEST_SCOPE	request	stage 5	linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, without assets; pickle does not support body repair, and PostgreSQL linked JSON supports at most one repair task	pass the artifact root of the original run, without asset seeds
 CHECKPOINT_REENTRY_REQUEST_SCOPE	request	stage 5	loss_policy on a checkpoint task requires a scalar root without an artifact root	remove the artifact root or object store
-LOSS_POLICY_REQUEST_SCOPE	request	stage 5	loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume	run the plan without an artifact root, or remove loss_policy
+LOSS_POLICY_REQUEST_SCOPE	request	stage 5	loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume	remove the option that keeps this plan off the execution engine, or remove loss_policy
 ONCE_REQUEST_SCOPE	request	stage 5	once requires an unconfigured scalar SQLite or PostgreSQL run, resume or rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs	run once-protected tasks without an artifact root
 PLAN_LIMIT_INVALID	wire	semantic: An invalid task limit setting cannot be applied.	RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer within the hard ceiling	unset RUSTFLOW_MAX_PLAN_TASKS or set it from 1 to the ceiling in `rflow limits native`
 PLAN_TOO_LARGE	wire	semantic: Every plan stays within the configured task limit.	the plan has more tasks than the configured limit	set RUSTFLOW_MAX_PLAN_TASKS or split the plan
@@ -44,7 +44,7 @@ SEMANTIC_YIELD_OUTSIDE_MATERIALIZATION	wire	stage 6	semantic_yield applies only 
 PLAN_VERSION	wire	semantic: Plans of another version are not understood by this release.	the plan version must be 1	rebuild the plan with this SDK
 PLAN_EMPTY	wire	semantic: A plan without tasks has nothing to run.	the plan declares no tasks	declare at least one task
 REQUESTED_ASSET_AND_ASSETS	wire	stage 6	select one of requested_asset and requested_assets	select one asset selection
-LOSS_POLICY_ROUTE	wire	stage 5	loss_policy requires unconfigured scalar run or resume, without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task	run them on a project target (rflow run --target T), or run retry-safe tasks unconfigured without an artifact root
+LOSS_POLICY_ROUTE	wire	stage 5	loss_policy requires unconfigured scalar run or resume, without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task	remove the option that keeps this plan off the execution engine, or remove loss_policy
 OBJECTS_IN_MATERIALIZATION	wire	stage 6	materialization does not take managed objects	remove output_codec from the materialized plan
 OBJECTS_WITH_REPAIR	wire	stage 5	a managed-object plan is repaired only through a linked rerun	use rflow rerun with a repair source
 OBJECTS_WITH_UNRECORDED_ASSETS	wire	stage 6	a managed-object plan declares assets only on recording tasks	set record_assets, or remove the asset declarations

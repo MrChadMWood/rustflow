@@ -1360,12 +1360,12 @@ def task(
     Set ``loss_policy="retry_safe"`` only if this task can safely repeat after
     losing a dispatched attempt, including when that attempt already acted
     or is still running. The default is to hold the lost attempt. This option
-    cannot share a task with ``deadline_at_ms``. On a project target each
-    task chooses it on its own, beside ``retry`` (a lost attempt spends no
-    retry) and trigger rules on any task. A plain ``rflow run FILE`` needs an
-    unconfigured scalar Python SQLite or PostgreSQL run or resume without
-    trigger rules, and refuses ``retry`` on the same task
-    (``LOSS_POLICY_ROUTE``).
+    cannot share a task with ``deadline_at_ms``. Each task chooses it on its
+    own, beside ``retry`` (a lost attempt spends no retry) and trigger rules
+    on any task, on ``rflow run FILE``, ``resume``, ``rerun`` and a project
+    target alike. Only a plan that another option keeps off the execution
+    engine is bounded to an unconfigured scalar run or resume without
+    ``retry`` on the same task (``LOSS_POLICY_ROUTE``).
 
     Set ``once={"asset": "warehouse:orders", "partition": "2026-11-29"}`` (or a
     list of up to eight such scopes; omit ``partition`` for the whole asset) to
@@ -1432,7 +1432,7 @@ def task(
     the execution engine records each key's materialization and every check
     verdict with the task's accepted success, on SQLite and PostgreSQL; a
     key's value is any value of the default codec. There the task may
-    declare ``retry`` and, on a project target, ``loss_policy``: what a
+    declare ``retry`` and ``loss_policy``: what a
     failed, retried or lost attempt returned is never recorded, a lost
     attempt's late completion is refused, and only the succeeding attempt's
     records commit, with its completion. Under ``loss_policy="retry_safe"``
@@ -3141,20 +3141,8 @@ def _plan(
                         },
                         **json.loads(json.dumps(described.get(binding["asset"], {}))),
                     }
-    # The execution engine (``open_scope_out``: project, deployment and
-    # engine runs) applies loss_policy per task, with any other task options
-    # in the plan; only the older scalar route needs a plain plan.
-    if open_scope_out is None and any("loss_policy" in options for options in tasks.values()) and (
-        has_asset_declaration or any(
-            not options.keys().isdisjoint(
-                ("semantic_yield", "trigger_rule", "subsettable")
-                if _checkpoint_reentry(tasks.values())
-                else ("deferral", "semantic_yield", "trigger_rule", "output_codec", "subsettable")
-            )
-            for options in tasks.values()
-        )
-    ):
-        raise ValueError("loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume")
+    # A loss policy is each task's own on the execution engine; the plan
+    # rules (LOSS_POLICY_ROUTE) bound a plan another option keeps off it.
     if any("once" in options for options in tasks.values()):
         _check_once_plan(tasks.values(), has_asset_declaration)
     deferring = [options for options in tasks.values() if "deferral" in options]
@@ -3490,7 +3478,7 @@ def _yaml_projection(report, raw, digest):
                 raise invalid
             tasks[name]["retry"] = retry
         if "loss_policy" in entry:
-            if entry["loss_policy"] != "retry_safe" or "retry" in entry or "deadline_at_ms" in entry:
+            if entry["loss_policy"] != "retry_safe" or "deadline_at_ms" in entry:
                 raise invalid
             tasks[name]["loss_policy"] = entry["loss_policy"]
         if "once" in entry:
@@ -3552,7 +3540,7 @@ def _yaml_projection(report, raw, digest):
             if checks:
                 tasks[name]["checks"] = checks
     if any("trigger_rule" in task for task in tasks.values()) and any(
-        "deadline_at_ms" in task or "loss_policy" in task for task in tasks.values()
+        "deadline_at_ms" in task for task in tasks.values()
     ):
         raise invalid
     for task in tasks.values():
@@ -4124,19 +4112,6 @@ def _reject_once(tasks):
 def _reject_loss_policy(tasks):
     if any("loss_policy" in entry for entry in tasks):
         raise ValueError("loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume")
-
-
-def _checkpoint_reentry(tasks):
-    """Whether loss_policy appears only on the deferral root, without retry or deadline.
-
-    There it permits re-entry from the committed checkpoint after a lost
-    continuation, not a restart of the first segment.
-    """
-    opted = [entry for entry in tasks if "loss_policy" in entry]
-    return (
-        len(opted) == 1 and "deferral" in opted[0]
-        and "retry" not in opted[0] and "deadline_at_ms" not in opted[0]
-    )
 
 
 def _reject_deadlines(tasks, *, reason=None):

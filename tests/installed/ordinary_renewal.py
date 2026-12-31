@@ -1,4 +1,9 @@
-"""Exercise installed SQLite renewal and ordinary runner-loss recovery."""
+"""Exercise installed SQLite renewal and ordinary runner-loss recovery.
+
+The default Hold of a lost attempt is the ``--runner-loss`` case; the
+opted-in ``loss_policy="retry_safe"`` recovery is
+``tests/installed/engine_loss_policy.py``.
+"""
 
 import argparse
 import json
@@ -117,53 +122,6 @@ def z_independent(flag):
     assert flag is False
     return 42
 '''
-
-LOSS_OPT_IN = ', loss_policy="retry_safe"'
-LOSS_YAML_OPT_IN = "    loss_policy: retry_safe\n"
-LOSS_YAML = """\
-schema_version: 1
-dag_id: loss
-producers:
-  a_seed:
-    callable: tasks.a_seed
-  producer:
-    callable: tasks.producer
-    inputs:
-      flag: {task: a_seed, output: result}
-{loss_policy}  consumer:
-    callable: tasks.consumer
-    inputs:
-      value: {task: producer, output: result}
-  z_independent:
-    callable: tasks.z_independent
-    inputs:
-      flag: {task: a_seed, output: result}
-"""
-
-
-def loss_authoring(source, *, opted_in, yaml, cutoff=None):
-    cutoff_arg = f", deadline_at_ms={cutoff}" if cutoff is not None else ""
-    default = LOSS.format(producer_options="", independent_options=cutoff_arg)
-    if yaml:
-        body = "".join(
-            line for line in default.splitlines(keepends=True)
-            if not line.startswith(("@task", "from rflow.local import task"))
-        )
-        source.write_text(body, encoding="utf-8")
-        manifest = source.with_suffix(".yaml")
-        template = LOSS_YAML
-        if cutoff is not None:
-            template += f"    deadline_at_ms: {cutoff}\n"
-        default = template.replace("{loss_policy}", "")
-        declared = template.replace("{loss_policy}", LOSS_YAML_OPT_IN)
-        authoring_file, options = manifest, ["--yaml", manifest]
-    else:
-        declared = LOSS.format(producer_options=LOSS_OPT_IN, independent_options=cutoff_arg)
-        authoring_file, options = source, []
-    authored, changed = (declared, default) if opted_in else (default, declared)
-    authoring_file.write_text(authored, encoding="utf-8")
-    return authoring_file, authored, changed, options
-
 
 def now_ms():
     return time_ns() // 1_000_000
@@ -489,111 +447,12 @@ def runner_loss(root, flow, env):
     )
 
 
-def retry_safe_runner_loss(root, flow, env, *, yaml=False):
-    cwd = root / "retry-safe-loss"
-    cwd.mkdir()
-    source, db = cwd / "dag.py", cwd / "run.sqlite"
-    cutoff = now_ms() + 90_000
-    authoring_file, authored, changed, options = loss_authoring(
-        source, opted_in=True, yaml=yaml, cutoff=cutoff,
-    )
-    storage = ["--db", db]
-    args = [source, *storage, "--workers", "1", *options]
-    inspect = [flow, "inspect", *storage]
-    resume = [flow, "resume", *args]
-
-    def snapshot():
-        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
-            conn.execute("BEGIN")
-            return (
-                conn.execute(
-                    "SELECT id, epoch, deployment, worker, deadline, state FROM attempt "
-                    "WHERE task = 'producer' ORDER BY epoch"
-                ).fetchall(),
-                dict(conn.execute(
-                    "SELECT task, commit_id FROM accepted ORDER BY task"
-                ).fetchall()),
-                conn.execute(
-                    "SELECT task, revision, retry_safe, deadline_at_ms FROM invocation "
-                    "WHERE task IN ('producer', 'z_independent') ORDER BY task"
-                ).fetchall(),
-            )
-
-    lost = None
-
-    def before_kill():
-        nonlocal lost
-        lost = snapshot()
-        attempts, accepted, pins = lost
-        require(
-            len(attempts) == 1 and attempts[0][1] == 1 and attempts[0][-1] == "dispatch"
-            and accepted.keys() == {"a_seed"} and len(pins) == 2
-            and pins[0][2:] == (1, None) and pins[1][2:] == (0, cutoff),
-            "missing the original running attempt or its loss-policy/cutoff pin",
-        )
-
-    lose_runner([flow, "run", *args], cwd, env, flow, before_kill, held_task="producer")
-    first, accepted, pin = lost
-    original = first[0]
-    require(snapshot() == lost, "orphan return changed native state")
-    pending = ("pending", NO_VALUE)
-    check_report(
-        command("inspect lost retry-safe runner", inspect, cwd, env),
-        {"a_seed": ("succeeded", False), "producer": pending,
-         "consumer": pending, "z_independent": pending},
-    )
-    # Same body, dependencies and deadline, but no longer the original policy.
-    authoring_file.write_text(changed, encoding="utf-8")
-    command("refuse changed loss policy", resume, cwd, env, code=2)
-    require(snapshot() == lost, "changed policy altered the original attempt")
-    authoring_file.write_text(authored, encoding="utf-8")
-    require(now_ms() < original[-2] < cutoff, "resume missed the original live lease")
-
-    expected = {
-        "a_seed": ("succeeded", False), "producer": ("succeeded", 99),
-        "consumer": ("succeeded", 99), "z_independent": ("succeeded", 42),
-    }
-    final_report = check_report(command("resume retry-safe loss", resume, cwd, env), expected)
-    retained = snapshot()
-    attempts, commits, renewed_pin = retained
-    require(
-        len(attempts) == 2 and attempts[0] == (*original[:-1], "expired")
-        and attempts[1][0] != original[0] and attempts[1][1:3] == (2, original[2])
-        and attempts[1][3] != original[3] and attempts[1][-1] == "accepted"
-        and renewed_pin == pin
-        and commits.keys() == expected.keys() and commits["a_seed"] == accepted["a_seed"],
-        "resume did not fence the original and accept epoch two under the original plan",
-    )
-    returned_at = int((cwd / "return.ms").read_text(encoding="ascii"))
-    require(original[-2] <= returned_at < cutoff, "replacement ran before original lease expiry")
-    require(
-        check_report(command("inspect recovered retry-safe run", inspect, cwd, env), expected)
-        == check_report(command("reopen recovered retry-safe run", resume, cwd, env), expected)
-        == final_report and snapshot() == retained,
-        "reopen changed accepted results",
-    )
-    require(
-        {p.stem: p.read_bytes() for p in cwd.glob("*.effect")}
-        == {
-            "a_seed": b"once\n", "producer": b"once\n" * 2, "late_return": b"once\n" * 2,
-            "consumer": b"once\n", "z_independent": b"once\n",
-        },
-        "unrelated tasks or the recovered producer ran an unexpected number of times",
-    )
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
     lanes = parser.add_mutually_exclusive_group()
     lanes.add_argument(
         "--runner-loss", action="store_true", help="run the SQLite runner-loss case only"
-    )
-    lanes.add_argument(
-        "--retry-safe-loss", action="store_true", help="run only the opted-in runner-loss case"
-    )
-    lanes.add_argument(
-        "--yaml-retry-safe-loss", action="store_true", help="declare the retry-safe runner-loss case in YAML"
     )
     args = parser.parse_args()
     wheel = args.wheel.resolve()
@@ -612,24 +471,18 @@ def main():
             flow, _ = install(root, wheel, env, codec_source=codec)
             if args.runner_loss:
                 runner_loss(root, flow, env)
-            elif args.retry_safe_loss or args.yaml_retry_safe_loss:
-                retry_safe_runner_loss(root, flow, env, yaml=args.yaml_retry_safe_loss)
             else:
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     pending = [
                         pool.submit(journey, root, flow, env, kind)
                         for kind in ("scalar", "codec", "cutoff")
                     ]
-                    pending.append(pool.submit(retry_safe_runner_loss, root, flow, env))
                     for result in pending:
                         result.result()
     except (AssertionError, OSError, sqlite3.Error, ValueError) as error:
         print(f"FAIL installed ordinary renewal (SQLite): {error}", file=sys.stderr)
         return 1
-    if args.yaml_retry_safe_loss:
-        lane = " YAML retry-safe loss"
-    else:
-        lane = " runner loss" if args.runner_loss else " retry-safe loss" if args.retry_safe_loss else ""
+    lane = " runner loss" if args.runner_loss else ""
     print(f"PASS installed ordinary renewal{lane} (SQLite): {wheel}")
     return 0
 

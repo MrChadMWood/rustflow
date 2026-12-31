@@ -11,6 +11,7 @@ postgres-ordinary_subset_materialization	250.012
 daily_backfill_large_resume	237.000
 tools-tests/test_prepared_projects.py	234.617
 engine_deferral	120.000
+engine_loss_policy	150.000
 native-postgres/local_preview_ten_thousand_task_plan_pages_and_records_budgets	202.595
 tools-tests/test_publication_journey.py	200.093
 ordinary_environment_lifecycle	199.400
@@ -28,16 +29,12 @@ ui_sizes	10.000
 ordinary_sensor_atomic	119.340
 ordinary_daily_schedule	119.000
 worked_case_sqlite	109.667
-yaml-postgres-ready-sweep	100.340
 tools-tests/test_credential_driver_workflow.py	100.167
 tools-tests/test_native_controls.py	99.195
 postgres-ordinary_materialization_staging_retry	99.000
-postgres-ready-sweep	98.933
 tools-tests/test_trusted_python_results.py	98.637
 manual_policy_bypass	93.005
-yaml-postgres-retry-safe-loss	91.486
 tools-tests/test_trusted_builder.py	91.432
-ordinary_postgres_retry_safe_loss	88.745
 shared_deployment_control	88.569
 shared_deployment_workers	86.000
 postgres-ordinary_environment_lifecycle	82.800
@@ -48,6 +45,7 @@ local-hij/postgres-history	80.913
 tools-tests/test_selected_provider_dependencies.py	171.645
 postgres-fault-paused-worker	77.621
 postgres-engine_deferral	120.000
+postgres-engine_loss_policy	160.000
 fault-paused-worker	75.287
 protected_once_inbox	71.187
 daily_backfill_stage_restart	66.502
@@ -89,7 +87,6 @@ tools-tests/test_gate.py	40.016
 shared_deployment_isolated_nodes	40.000
 postgres-remote-destination	39.778
 tools-tests/test_asset_authoring.py	38.729
-yaml-sqlite-retry-safe-loss	38.561
 ordinary_renewal	38.233
 postgres-ordinary_materialization_artifact_restore	38.027
 ordinary_hold	37.988

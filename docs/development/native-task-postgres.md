@@ -953,15 +953,11 @@ remains, the next poll begins at the head. The worker also starts from the head
 after an attempt. The cursor is local to that worker and is never used as claim
 authority or retained across restarts.
 
-Run `python3 -EBs tests/installed/ordinary_postgres_retry_safe_loss.py "$wheel"
---ready-sweep` (and again with `--yaml`) against a disposable same-host server.
-The 64-task retained plan keeps an entire page blocked behind the original
-live lease while a later independent task accepts. After expiry, the same
-worker finds the earlier retry-safe work and its dependents on fresh scans.
-The Hold variant preserves the original attempt and never dispatches its
-dependents. The fixture checks the cursor transitions in PostgreSQL's
-statement log and the original attempts and receipts in retained state.
-The stock launcher still binds to one exact retained plan in a dedicated
+A plain `rflow run` or `resume` of a plan declaring `loss_policy` runs on
+the execution engine (`tests/installed/engine_loss_policy.py "$wheel"
+--postgres`), so the installed retained-plan ready-sweep journey is gone; the
+approved-runs journey below still pages the old retained plan. The stock
+launcher still binds to one exact retained plan in a dedicated
 database: `run` requires a fresh database and `resume` verifies the original
 plan before dispatch. Installed execution across several runs in one database
 uses the separate approved-run route below.
@@ -1041,11 +1037,11 @@ journey through the installed CLI and SDK.
 The present `rflow run` and `rflow resume` continue to use one dedicated
 database for one retained graph.
 
-The installed `ordinary_postgres_retry_safe_loss` fixture stops the runner and
-crash-restarts its private PostgreSQL server while the original retry-safe lease
-is still live. Stock `rflow resume` verifies the same retained plan, runs an
-independent task before expiry, and polls until it can claim and accept a new
-epoch for the retry-safe task. The default Hold control retains the held
+The installed `engine_loss_policy --postgres` journey SIGKILLs the engine and
+crash-restarts its private PostgreSQL server while the original retry-safe
+lease is still live. Stock `rflow resume` runs an independent task before
+expiry, then expires the lost attempt and accepts a new epoch for the
+retry-safe task on the execution engine. The default Hold case keeps the held
 attempt and blocks its dependent without stopping independent progress.
 
 

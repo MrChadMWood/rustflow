@@ -43,7 +43,6 @@ ALLOWED = {
     ("_local_cli.py", "_main"): (6, "stage 7: landing and civil publication options"),
     ("_local_worker.py", "_request_message"): (4, "stage 6: worker materialization protocol"),
     ("local.py", "_task_options"): (1, "stage 5: once scopes"),
-    ("local.py", "_plan"): (1, "stage 5: loss_policy authoring"),
     ("local.py", "_reject_objects"): (1, "stage 3: object routes"),
     ("local.py", "_reject_subsettable"): (1, "stage 6: selected materialization"),
     ("local.py", "_reject_all_done"): (1, "stage 2: trigger rules"),

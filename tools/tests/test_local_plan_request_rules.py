@@ -93,10 +93,21 @@ def _cases():
                     yield name, "_resume_linked_request", kwargs
 
 
+def _legacy_checkpoint_reentry(tasks):
+    opted = [entry for entry in tasks if "loss_policy" in entry]
+    return (
+        len(opted) == 1 and "deferral" in opted[0]
+        and "retry" not in opted[0] and "deadline_at_ms" not in opted[0]
+    )
+
+
 def _legacy():
     namespace = dict(vars(local))
     namespace["environment"] = lambda *args, **kwargs: {}
     namespace["_valid_environment"] = lambda report: True
+    # A base-commit helper the SDK no longer has (the execution engine
+    # lowers every task's loss_policy itself), verbatim.
+    namespace["_checkpoint_reentry"] = _legacy_checkpoint_reentry
     exec(compile(LEGACY.read_text(encoding="utf-8"), str(LEGACY), "exec"), namespace)
     return namespace
 

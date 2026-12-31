@@ -557,12 +557,11 @@ def report(): return 1
         self.assertEqual((shown["tasks"]["poll"]["attempts"], shown["tasks"]["poll"]["value"]),
                          (2, 1))
         self.assertEqual(shown["tasks"]["report"]["state"], "succeeded")
-        # Only the old route refuses the combination.
-        refused = self.directory / "refused.py"
-        refused.write_text((project / "flows" / "watch.py").read_text(), encoding="utf-8")
-        with self.assertRaises(local.PlanRefused) as caught:
-            local.run(str(refused), db=str(self.directory / "plain.sqlite"))
-        self.assertIn("LOSS_POLICY_ROUTE", caught.exception.codes)
+        # A plain run takes the same combination on the execution engine.
+        plain = self.directory / "plain.py"
+        plain.write_text((project / "flows" / "watch.py").read_text(), encoding="utf-8")
+        report = local.run(str(plain), db=str(self.directory / "plain.sqlite"))
+        self.assertEqual(report["tasks"]["report"]["state"], "succeeded", report)
         # rflow worker --target: the target's deployment, no profile.
         self.assertEqual(self.run_target(project, "other", "--run-id", "o1")[0], 0)
         with contextlib.redirect_stderr(io.StringIO()):

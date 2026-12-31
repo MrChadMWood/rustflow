@@ -74,6 +74,12 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
         ]),
         r#"{"version":1,"source":"...","artifacts":true,"tasks":[{"name":"root","inputs":{}}]}"#
             .to_owned(),
+        // Each task's loss policy lowers onto its own `TaskSpec`.
+        frame(&[r#"{"name":"a","inputs":{},"loss_policy":"retry_safe"}"#]),
+        frame(&[
+            r#"{"name":"a","inputs":{},"loss_policy":"retry_safe","retry":{"delay_ms":10}}"#,
+            r#"{"name":"b","inputs":{"x":"a"},"trigger_rule":"all_done"}"#,
+        ]),
     ] {
         assert_eq!(
             names(&legacy_facets(&parse(&raw), false)),
@@ -82,10 +88,6 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
         );
     }
     let legacy: &[(String, &[&str])] = &[
-        (
-            frame(&[r#"{"name":"a","inputs":{},"loss_policy":"retry_safe"}"#]),
-            &["loss_policy"],
-        ),
         (
             frame(&[r#"{"name":"a","inputs":{},"assets":["s:a"]}"#]),
             &["assets"],
@@ -446,18 +448,21 @@ fn a_recording_task_retries_on_the_engine_and_is_refused_on_old_routes() {
 }
 
 /// A recording task's loss policy, with its retry, is admitted on the
-/// engine (a project target lifts the `loss_policy` facet, see
-/// `deployment::lower_submission`): a lost attempt's fence is stale once
-/// recovery settles it, so only the succeeding attempt's records commit.
-/// Every old route (a plain run, an artifact root, a subsettable
-/// recording) still refuses it.
+/// engine (`engine::lower` sets it on the task's spec): a lost attempt's
+/// fence is stale once recovery settles it, so only the succeeding
+/// attempt's records commit. Every old route (a plan that an artifact
+/// root or a subsettable recording keeps there) still refuses it.
 #[test]
 fn a_recording_task_declares_a_loss_policy_on_the_engine_and_is_refused_on_old_routes() {
     let task = r#"{"name":"a","inputs":{},"assets":["history:raw"],"record_assets":true,"retry":{"delay_ms":1000,"max_retries":2},"loss_policy":"retry_safe"}"#;
     let raw = frame(&[task]);
-    assert_eq!(names(&legacy_facets(&parse(&raw), false)), ["loss_policy"]);
+    assert!(legacy_facets(&parse(&raw), false).is_empty());
     let plan = routed(&raw, true).unwrap();
     let lowered = lower(&plan, Some("history")).unwrap();
+    assert_eq!(
+        lowered.plan.tasks[0].loss_policy,
+        flow_model::native_task::LossPolicy::RetrySafe
+    );
     let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
     engine.submit(&lowered.plan, &lowered.request).unwrap();
 
@@ -778,12 +783,12 @@ fn submit_list_inspect_explain_and_cancel_many_runs_in_one_sqlite_deployment() {
         failure(dispatch(args(&words, &db), raw.as_bytes(), None)).starts_with("ENGINE_NOT_LINKED")
     );
     // A plan with legacy facets is never submitted to the engine.
-    let held = frame(&[r#"{"name":"a","inputs":{},"loss_policy":"retry_safe"}"#]);
+    let held = frame(&[r#"{"name":"a","inputs":{},"resources":{"db":"main"}}"#]);
     let mut words = RUN.to_vec();
     words.extend(["--slots", "0"]);
     assert!(
         failure(dispatch(args(&words, &db), held.as_bytes(), None))
-            .starts_with("ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route because of loss_policy (stage 5)")
+            .starts_with("ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route because of resources (stage 6)")
     );
     // Without engine flags it goes back to the old route with the same bytes.
     match dispatch(args(RUN, &db), held.as_bytes(), None) {
@@ -2241,7 +2246,7 @@ fn a_partitioned_plan_lowers_selects_and_dry_runs() {
     // An old route would ignore the facet: a partitioned plan never goes there.
     let legacy = raw.replace(
         r#""record_assets":true"#,
-        r#""record_assets":true,"loss_policy":"retry_safe""#,
+        r#""record_assets":true,"resources":{"db":"main"}"#,
     );
     let refused = failure(dispatch(args(RUN, &db), legacy.as_bytes(), None));
     assert!(

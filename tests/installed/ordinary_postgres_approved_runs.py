@@ -12,6 +12,7 @@ producer stays held at epoch 1 and its dependents are never dispatched.
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -21,7 +22,6 @@ from pathlib import Path
 from time import sleep
 
 from local_preview import ROOT, require
-from ordinary_postgres_retry_safe_loss import ready_scans
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE
 
@@ -73,6 +73,23 @@ WAITING_TASK = '''
 def waiting_{index:02d}(value):
     return value
 '''
+
+
+def ready_scans(pg):
+    # Observe the ordinary authoritative SQL at the disposable server. This
+    # distinguishes actual worker paging from the old one-read-per-plan path.
+    logs = subprocess.run(
+        [*pg.docker, "logs", pg.name], capture_output=True, text=True, check=True,
+    ).stderr
+    return [
+        (task, int(limit))
+        for task, limit in re.findall(
+            r"LOG:  execute [^\n]*: -- Bound queued candidates before checking their predecessor evidence\.\n"
+            r"(?:\t[^\n]*\n)*"
+            r"[^\n]*DETAIL:  parameters: \$1 = '[^']*', \$2 = '[^']*', \$3 = '([^']*)', \$4 = '(\d+)'",
+            logs,
+        )
+    ]
 
 
 def write_source(path, run, *, retry_safe):

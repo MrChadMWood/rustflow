@@ -304,8 +304,6 @@ VALUE_OPTIONS = frozenset((
 # Command variants a broader lane runs: (journey, variant flags) -> (the lane
 # flags whose run includes it, why).
 COVERED_VARIANTS = {
-    ('ordinary_renewal', frozenset({'--retry-safe-loss'})): (
-        frozenset(), 'the default run includes the retry-safe runner-loss case'),
     ('manual_policy_bypass', frozenset({'--once-only'})): (
         frozenset(), 'the default run is the once-only checks plus the held-bypass campaign'),
     ('standard_observation_journey', frozenset({'--case'})): (

@@ -2362,13 +2362,7 @@ fn lower_submission(raw: Vec<u8>, postgres: bool, run: Option<&str>) -> Result<e
     let (raw, declared) = eligibility::split_declarations(raw)?;
     let mut facets = Vec::new();
     let routed = Plan::read_ordinary_routed(&raw[..], postgres, |plan| {
-        facets = engine::legacy_facets(plan, postgres)
-            .into_iter()
-            // An authored `retry_safe` loss policy is an engine facet on a
-            // shared deployment for every task; a checkpoint task's lowers
-            // with its deferral.
-            .filter(|facet| facet.name != "loss_policy")
-            .collect();
+        facets = engine::legacy_facets(plan, postgres);
         facets.is_empty()
     });
     if !facets.is_empty() {
@@ -2387,14 +2381,10 @@ fn lower_submission(raw: Vec<u8>, postgres: bool, run: Option<&str>) -> Result<e
     let (plan, _) = routed?;
     let mut lowered = engine::lower(&plan, run)?;
     lowered.plan.placement = declared;
-    for task in &mut lowered.plan.tasks {
-        let authored = plan.tasks.iter().find(|t| t.name == task.task);
-        if authored.is_some_and(|t| t.loss_policy.is_some()) {
-            task.loss_policy = LossPolicy::RetrySafe;
-        }
-        // An evaluator's result is its evaluation, not an output, and its
-        // body only reads: a lost attempt is run again.
-        if evaluator.is_some() {
+    // An evaluator's result is its evaluation, not an output, and its
+    // body only reads: a lost attempt is run again.
+    if evaluator.is_some() {
+        for task in &mut lowered.plan.tasks {
             task.outputs.clear();
             task.loss_policy = LossPolicy::RetrySafe;
         }

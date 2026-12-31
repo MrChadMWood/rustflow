@@ -104,12 +104,12 @@ engine does not run yet, only up to 60000 ms and 3 retries, without
 Set `loss_policy="retry_safe"` only if this task can safely repeat after
 losing a dispatched attempt, including when that attempt already acted
 or is still running. The default is to hold the lost attempt. This option
-cannot share a task with `deadline_at_ms`. On a project target each
-task chooses it on its own, beside `retry` (a lost attempt spends no
-retry) and trigger rules on any task. A plain `rflow run FILE` needs an
-unconfigured scalar Python SQLite or PostgreSQL run or resume without
-trigger rules, and refuses `retry` on the same task
-(`LOSS_POLICY_ROUTE`).
+cannot share a task with `deadline_at_ms`. Each task chooses it on its
+own, beside `retry` (a lost attempt spends no retry) and trigger rules
+on any task, on `rflow run FILE`, `resume`, `rerun` and a project
+target alike. Only a plan that another option keeps off the execution
+engine is bounded to an unconfigured scalar run or resume without
+`retry` on the same task (`LOSS_POLICY_ROUTE`).
 
 Set `once={"asset": "warehouse:orders", "partition": "2026-11-29"}` (or a
 list of up to eight such scopes; omit `partition` for the whole asset) to
@@ -176,7 +176,7 @@ this task's outputs on `rflow run` (no deadline, trigger rule,
 the execution engine records each key's materialization and every check
 verdict with the task's accepted success, on SQLite and PostgreSQL; a
 key's value is any value of the default codec. There the task may
-declare `retry` and, on a project target, `loss_policy`: what a
+declare `retry` and `loss_policy`: what a
 failed, retried or lost attempt returned is never recorded, a lost
 attempt's late completion is refused, and only the succeeding attempt's
 records commit, with its completion. Under `loss_policy="retry_safe"`
