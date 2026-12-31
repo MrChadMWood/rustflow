@@ -31,6 +31,7 @@ pub mod sensor;
 pub mod slice_condition;
 pub mod slices;
 pub mod started;
+pub mod stop;
 
 use crate::*;
 
@@ -141,6 +142,9 @@ impl<S: Store> Engine<S> {
                 .map(|row| row.name)
                 .collect::<Vec<_>>()
         };
+        for name in &candidates {
+            stop::at(stop::EVALUATION_READ, name);
+        }
         let mut out = Evaluated::default();
         for name in candidates {
             match self.evaluate_one(&name, limit) {
@@ -217,7 +221,9 @@ impl<S: Store> Engine<S> {
             } // AU-11 recovery evaluators: end
         };
         tx.apply(step.mutations)?;
+        stop::at(stop::EVALUATION_COMMIT, name);
         committed(tx)?;
+        stop::at(stop::EVALUATION_COMMITTED, name);
         Ok(Some((step.result, step.requested)))
     }
 
@@ -231,6 +237,9 @@ impl<S: Store> Engine<S> {
             let (_, now_ms) = tx.load_deployment()?;
             (now_ms, tx.load_pending_requests(limit)?)
         };
+        for request in &pending {
+            stop::at(stop::DISPATCH_READ, &request.automation);
+        }
         let mut out = Dispatched::default();
         let mut keeps: BTreeMap<String, bool> = BTreeMap::new();
         let mut pins: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -240,7 +249,11 @@ impl<S: Store> Engine<S> {
                 break;
             }
             // A backfill's member runs the revision it pinned.
+            stop::at(stop::DISPATCH_RUN, &request.automation);
             let submitted = self.submit_request(&request, &mut pins);
+            if submitted.is_ok() {
+                stop::at(stop::DISPATCH_SUBMITTED, &request.automation);
+            }
             let mark = match submitted {
                 Ok(submitted) => Mark::Dispatched(submitted),
                 Err(error) if undecided(&error) => {
@@ -351,6 +364,7 @@ impl<S: Store> Engine<S> {
             expect_state: RequestState::Pending,
             set,
         }])?;
+        stop::at(stop::DISPATCH_MARK, &request.automation);
         committed(tx)?;
         Ok(marked)
     }

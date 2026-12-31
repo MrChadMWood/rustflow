@@ -342,6 +342,18 @@ schedule and tick, so two workers evaluating at once write one request per
 tick, and a crash or a lost commit at any point is completed by the next
 pass with no tick lost and none run twice (PC11-8, PC11-9).
 
+For crash tests, `RUSTFLOW_AUTOMATION_STOP=DIR` (a test hook in
+`flow_engine::automation::stop`, read once per process) holds a pass at a
+named point so a test can SIGKILL the process there: a point is requested
+by the file `DIR/POINT`, whose content, when not empty, names the one
+automation it applies to; the holding process writes `DIR/POINT.PID.stopped`
+and waits until `DIR/POINT.go` exists. The points are `evaluation-read`
+(due candidates read), `evaluation-commit` (evaluation written, not
+committed), `evaluation-committed`, `dispatch-read` (pending requests read),
+`dispatch-run` (before the run is submitted), `dispatch-submitted` (run
+committed, request not marked) and `dispatch-mark` (mark written, not
+committed). Unset, the hook costs one environment read per process.
+
 ## PC-11 run context (AU-03)
 
 Design: the same report, sections 2.2 and 5.3. A run carries the reason it
