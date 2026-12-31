@@ -72,6 +72,12 @@
 //! select the domain), which `partition_keys` reads outside the task's own
 //! outputs.
 //!
+//! Sources (CAP-01): a task that captures from a source receives
+//! `"source": {"parameter", "name", "revision", "cursor"}` (the cursor
+//! `null` before the first poll), and its succeeded reply must carry
+//! `"capture": {"coverage": "batch" | "empty", "cursor"?, "range"?, "gap"?,
+//! "schema"?: [[field, type], ...]}`; an empty poll writes no output file.
+//!
 //! A linked run's task whose code did not change keeps its parent's
 //! definition, and so its parent's code: `PlanSpec::code` is then a
 //! [`PlanCode`] that names, besides the plan's own reference, the earlier
@@ -728,6 +734,11 @@ impl Programs for PythonPrograms {
             functions,
             tasks,
             bound,
+            sources: plan
+                .sources
+                .iter()
+                .map(|(task, spec)| (task.clone(), spec.parameter.clone()))
+                .collect(),
             assets: plan
                 .assets
                 .iter()
@@ -765,6 +776,9 @@ pub struct PythonTasks {
     /// Task to `{parameter: {"key": asset, "roles": {...}}}` for its bound
     /// parameters (structural columns); absent for a task with none.
     bound: HashMap<String, Value>,
+    /// Task to the parameter that receives its source, for a task that
+    /// captures from one.
+    sources: HashMap<String, String>,
     /// The asset declarations of each task that has any.
     assets: HashMap<String, flow_engine::TaskAssets>,
 }
@@ -797,6 +811,51 @@ struct Reply {
     /// called `rflow.local.limit` for.
     #[serde(default)]
     limits: Option<BTreeMap<String, WireUnits>>,
+    /// A capturing task's success: what it reported of its poll.
+    #[serde(default)]
+    capture: Option<WireCapture>,
+}
+
+/// `{"coverage": "batch" | "empty", "cursor"?, "range"?, "gap"?,
+/// "schema"?: [[FIELD, TYPE], ...]}`: a capturing body's poll
+/// (`flow_engine::sources::Capture`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireCapture {
+    coverage: String,
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    range: Option<Value>,
+    #[serde(default)]
+    gap: Option<Value>,
+    #[serde(default)]
+    schema: Option<Vec<(String, String)>>,
+}
+
+impl WireCapture {
+    /// The capture, or `None` outside its bounds.
+    fn capture(self) -> Option<flow_engine::sources::Capture> {
+        use flow_store_api::sources::PollCoverage;
+        let coverage = match self.coverage.as_str() {
+            "batch" => PollCoverage::Batch,
+            "empty" => PollCoverage::Empty,
+            _ => return None,
+        };
+        let document = |value: Option<Value>| match value {
+            None | Some(Value::Null) => Some(None),
+            Some(value @ Value::Object(_)) => Some(Some(value.to_string())),
+            Some(_) => None,
+        };
+        let capture = flow_engine::sources::Capture {
+            coverage,
+            cursor: self.cursor,
+            range: document(self.range)?,
+            gap: document(self.gap)?,
+            schema: self.schema,
+        };
+        capture.is_well_formed().then_some(capture)
+    }
 }
 
 /// `{"units": N, "age_ms": N, "waited_ms": N}`: the units the body spent
@@ -1238,6 +1297,21 @@ impl Program for PythonTasks {
         if let Some(selection) = &attempt.selection {
             request["selection"] = selection_json(selection);
         }
+        // A capturing task's source as its claim read it.
+        if let Some(source) = &attempt.source {
+            let Some(parameter) = self.sources.get(attempt.task()) else {
+                return Outcome::not_started(
+                    class::PROGRAM_UNAVAILABLE,
+                    "the plan names no parameter for the task's source",
+                );
+            };
+            request["source"] = json!({
+                "parameter": parameter,
+                "name": source.name,
+                "revision": source.revision,
+                "cursor": source.cursor,
+            });
+        }
         // The named limits the dispatch holds: how the body paces itself
         // by an exclusive one, `null` for a shared one. A dispatch that
         // holds none sends nothing.
@@ -1354,6 +1428,7 @@ impl Program for PythonTasks {
                 empty: None,
                 retry_after_ms: None,
                 limits: None,
+                capture: None,
             }) if status == "deferred" && resumable => match from_hex(&checkpoint) {
                 Some(checkpoint) => Outcome::Deferred {
                     delay_ms,
@@ -1373,6 +1448,7 @@ impl Program for PythonTasks {
                 empty: None,
                 retry_after_ms: None,
                 limits: None,
+                capture: None,
             }) if status == "succeeded" && facts.evaluator.is_some() => {
                 let Some(evaluation) = evaluation.evaluation() else {
                     return broken("the child replied with a recovery action that does not exist");
@@ -1396,6 +1472,7 @@ impl Program for PythonTasks {
                 empty: None,
                 retry_after_ms,
                 limits: None,
+                capture: None,
             }) if status == "throttled" => Outcome::Throttled {
                 retry_after_ms,
                 report: report(line, true),
@@ -1411,7 +1488,11 @@ impl Program for PythonTasks {
                 empty: reported_empty,
                 retry_after_ms: None,
                 limits: None,
+                capture,
             }) => match status.as_str() {
+                _ if capture.is_some() && (status != "succeeded" || attempt.source.is_none()) => {
+                    broken("the child replied with a capture of a task that captures nothing")
+                }
                 "succeeded" if facts.evaluator.is_some() => {
                     broken("the evaluator child replied without an evaluation")
                 }
@@ -1424,6 +1505,18 @@ impl Program for PythonTasks {
                     let Some(checks) = reported_checks(declared, &keyed, checks) else {
                         return broken("the child reported a check its task does not declare");
                     };
+                    let capture = match capture.map(WireCapture::capture) {
+                        None => None,
+                        Some(Some(capture)) => Some(capture),
+                        Some(None) => {
+                            return broken("the child replied with a capture outside its bounds");
+                        }
+                    };
+                    // An empty poll lands nothing: a slot it wrote no file
+                    // for carries no value.
+                    let empty_poll = capture.as_ref().is_some_and(|capture| {
+                        capture.coverage == flow_store_api::sources::PollCoverage::Empty
+                    });
                     let mut reported_slices = reported_slices.unwrap_or_default();
                     let mut empty = reported_empty.unwrap_or_default();
                     let mut values = Vec::with_capacity(files.len());
@@ -1434,6 +1527,7 @@ impl Program for PythonTasks {
                             }
                             match dir.read(file) {
                                 Some(bytes) => values.push((slot.clone(), bytes)),
+                                None if empty_poll => {}
                                 None => {
                                     return broken("the child did not write an output it reported");
                                 }
@@ -1476,6 +1570,7 @@ impl Program for PythonTasks {
                         report: report(line, false),
                         checks,
                         empty,
+                        capture,
                     }
                 }
                 "failed" => failed(class::TASK),

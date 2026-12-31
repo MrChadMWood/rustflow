@@ -29,7 +29,9 @@ class Values(unittest.TestCase):
         self.assertEqual(_order.requirement("checked"), "checked")
         self.assertEqual(_order.requirement({"any": ["checked", "succeeded", "checked"]}),
                          {"any": ["succeeded", "checked"]})
-        for value, message in (("covered", "has no writer yet"), ("done", "is not a fact"),
+        # A source poll writes covered and changed (CAP-01); consumed waits for CAP-02.
+        self.assertEqual(_order.requirement("covered"), "covered")
+        for value, message in (("consumed", "has no writer yet"), ("done", "is not a fact"),
                                ({"any": []}, "non-empty"), ({"or": ["checked"]}, "requires is")):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, message):
                 _order.requirement(value)
@@ -77,7 +79,9 @@ class Values(unittest.TestCase):
         deep = {"task": "a", "is": "checked"}
         for _ in range(_order.MAX_DEPTH):
             deep = {"not": deep}
-        for value in ({"task": "a", "is": "covered"}, {"task": "a"}, {"all": []}, deep,
+        self.assertEqual(_order.gate({"task": "a", "is": "covered"}),
+                         {"task": "a", "is": "covered", "otherwise": "wait"})
+        for value in ({"task": "a", "is": "consumed"}, {"task": "a"}, {"all": []}, deep,
                       {"asset": "x", "is": "checked", "partition": "2026"}):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "GATE_INVALID"):
                 _order.gate(value)

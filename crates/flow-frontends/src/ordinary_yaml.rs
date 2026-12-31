@@ -603,6 +603,9 @@ pub(crate) fn project(
         if let Some(ports) = producer.get("ports") {
             task["ports"] = ports.clone();
         }
+        if let Some(source) = producer.get("source") {
+            task["source"] = source.clone();
+        }
         for field in ["order", "gate"] {
             if let Some(value) = producer.get(field) {
                 task[field] = value.clone();

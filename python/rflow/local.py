@@ -50,6 +50,7 @@ __all__ = [
     "Partitions",
     "PortMapping",
     "Slices",
+    "Source",
     "Evaluation",
     "Hold",
     "LocalCommandError",
@@ -98,6 +99,7 @@ __all__ = [
     "runs",
     "sensor",
     "set_stream_start",
+    "source",
     "static",
     "stream",
     "streams",
@@ -430,6 +432,131 @@ def limit(name):
         )
     _worker_alive()
     pacer.spend()
+
+
+_SOURCE_CURSOR_LIMIT = 3072
+_SOURCE_DOCUMENT_LIMIT = 4096
+_SOURCE_SCHEMA_FIELDS = 4096
+
+
+class _SourceDefault:
+    """What ``source(...)`` evaluates to in a module: the planner reads the
+    call, and the worker replaces the default with the task's ``Source``."""
+
+    __slots__ = ("name",)
+
+    def __init__(self, name):
+        self.name = name
+
+    def __repr__(self):
+        return "source()" if self.name is None else f"source({self.name!r})"
+
+
+def source(name=None):
+    """Declare, as a task parameter's default, the source the task captures from.
+
+    ``def extract(src=source("orders")): ...`` makes ``extract`` a capturing
+    task: its parameter receives a ``Source`` with the cursor of the source's
+    last accepted poll, and its body returns ``src.batch(value, ...)`` or
+    ``src.empty(...)``. Without a name the source is ``FLOW.TASK`` of the
+    run's registered flow. One poll of a source runs at a time: a second
+    waits for the first to complete and then reads its cursor. YAML:
+    ``inputs: {src: {source: orders}}``.
+    """
+    if name is not None and (type(name) is not str or not 1 <= len(name) <= 128):
+        raise TypeError("source takes the name of a source as a string of 1 to 128 characters")
+    return _SourceDefault(name)
+
+
+class _Capture:
+    """A capturing body's result: its value (a batch) and what it polled."""
+
+    __slots__ = ("coverage", "value", "cursor", "range", "gap", "schema")
+
+    def __init__(self, coverage, value, cursor, range, gap, schema):
+        self.coverage, self.value = coverage, value
+        self.cursor, self.range, self.gap, self.schema = cursor, range, gap, schema
+
+    def reply(self):
+        reply = {"coverage": self.coverage}
+        for field in ("cursor", "range", "gap", "schema"):
+            if getattr(self, field) is not None:
+                reply[field] = getattr(self, field)
+        return reply
+
+
+def _source_document(value, what):
+    if value is None:
+        return None
+    if type(value) is not dict:
+        raise TypeError(f"{what} is a dict of JSON values")
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    if len(text) > _SOURCE_DOCUMENT_LIMIT:
+        raise ValueError(f"{what} is at most {_SOURCE_DOCUMENT_LIMIT} bytes of JSON")
+    return value
+
+
+def _source_schema(schema):
+    if schema is None:
+        return None
+    pairs = list(schema.items()) if type(schema) is dict else schema
+    if (
+        type(pairs) not in (list, tuple) or not 1 <= len(pairs) <= _SOURCE_SCHEMA_FIELDS
+        or not all(
+            type(pair) in (list, tuple) and len(pair) == 2
+            and all(type(part) is str and 1 <= len(part) <= 1024 for part in pair)
+            for pair in pairs
+        )
+        or len({name for name, _ in pairs}) != len(pairs)
+    ):
+        raise TypeError(
+            "schema is a dict (or list of pairs) of distinct field names to type names"
+        )
+    return [list(pair) for pair in pairs]
+
+
+class Source:
+    """The source a capturing task polls, as its claim read it.
+
+    ``name`` is the source's name, ``revision`` the number of polls and
+    resets accepted so far (0 before the first) and ``cursor`` the text the
+    last one left (``None`` before the first). The body returns
+    ``batch(...)`` with what it read or ``empty(...)`` when nothing was new;
+    either may advance the cursor.
+    """
+
+    __slots__ = ("name", "revision", "cursor")
+
+    def __init__(self, name, revision, cursor):
+        self.name, self.revision, self.cursor = name, revision, cursor
+
+    def __repr__(self):
+        return f"Source({self.name!r}, revision={self.revision}, cursor={self.cursor!r})"
+
+    def _capture(self, coverage, value, cursor, range, gap, schema):
+        if cursor is None:
+            cursor = self.cursor
+        if cursor is not None and (
+            type(cursor) is not str or len(cursor.encode()) > _SOURCE_CURSOR_LIMIT
+        ):
+            raise TypeError(f"cursor is a string of at most {_SOURCE_CURSOR_LIMIT} bytes")
+        return _Capture(
+            coverage, value, cursor, _source_document(range, "range"),
+            _source_document(gap, "gap"), _source_schema(schema),
+        )
+
+    def batch(self, value, *, cursor=None, range=None, schema=None, gap=None):
+        """The task's result for a poll that read something: ``value`` is
+        what the task returns (its output, or its assets), ``cursor`` where
+        the next poll starts (unchanged when omitted), ``range`` a JSON
+        dict naming what was read, ``schema`` the fields read (``{name:
+        type}``) and ``gap`` a JSON dict naming what the source lost."""
+        return self._capture("batch", value, cursor, range, gap, schema)
+
+    def empty(self, *, cursor=None, range=None, schema=None, gap=None):
+        """The task's result for a poll that found nothing new: no output
+        is written, the poll is recorded ``covered``."""
+        return self._capture("empty", None, cursor, range, gap, schema)
 
 
 # The worker compares by identity, never by equality or truthiness.
@@ -1315,8 +1442,13 @@ def task(
     bind=None,
     order=None,
     gate=None,
+    source=None,
 ):
     """Mark a task with optional inputs, retry, control and asset declarations.
+
+    ``source`` is reserved for YAML-lowered modules (a manifest's
+    ``{source: NAME}`` input); Python code captures from a source with a
+    parameter default of ``source("NAME")``.
 
     Return the function itself with two markers for consumers:
     ``function.output`` stands for its return value and
@@ -1497,8 +1629,9 @@ def task(
 
     ``gate=`` makes the task wait for stored evidence before it runs:
     ``{"task": "extract", "is": "materialized"}`` (a task of this flow:
-    ``succeeded``, ``materialized`` or ``checked``; the task need not also
-    be in ``after``), ``{"asset": "sales:fx", "is": "checked"}`` (the newest
+    ``succeeded``, ``materialized`` or ``checked``, and for a task that
+    captures from a source ``covered`` (its poll was empty) or ``changed``
+    (its reported schema changed); the task need not also be in ``after``), ``{"asset": "sales:fx", "is": "checked"}`` (the newest
     whole-asset materialization: ``materialized`` or ``checked``), combined
     with ``{"all": [...]}``, ``{"any": [...]}`` and ``{"not": ...}``. Each
     leaf's ``otherwise`` (default ``"wait"``) says what a definitively false
@@ -1546,6 +1679,11 @@ def task(
             raise ValueError(_ORDER_WITH_ONCE_GROUP)
     if gate is not None:
         _order.gate(gate)
+    if source is not None and (
+        type(source) is not dict or len(source) != 1
+        or not all(_identifier(key) and type(name) is str for key, name in source.items())
+    ):
+        raise ValueError("INVALID_SOURCE: a YAML source names one input")
     if loss_policy is not None and (type(loss_policy) is not str or loss_policy != "retry_safe"):
         raise ValueError('loss_policy must be "retry_safe"')
     if loss_policy is not None and deadline_at_ms is not _DEADLINE_OMITTED:
@@ -1677,7 +1815,7 @@ def _declaration_error(node, message):
 
 def _task_options(
     node, direct_references, *, allow_deferral=False, allow_semantic_yield=False,
-    function=None, defined=(), allow_eligibility=False,
+    function=None, defined=(), allow_eligibility=False, allow_source=False,
 ):
     options = {"inputs": {}}
     if isinstance(node, ast.Name) and node.id == "task":
@@ -1734,6 +1872,22 @@ def _task_options(
                 )
             except ValueError as exc:
                 raise _declaration_error(value, str(exc)) from None
+            continue
+        if option == "source" and allow_source:
+            # Only a YAML-lowered module states a source here: it is how the
+            # lowered source keeps the manifest's ``{source: NAME}`` input.
+            try:
+                literal = ast.literal_eval(value)
+            except ValueError:
+                literal = None
+            if (
+                option in seen or type(literal) is not dict or len(literal) != 1
+                or not all(_identifier(key) and type(name) is str for key, name in literal.items())
+            ):
+                raise _declaration_error(value, "INVALID_SOURCE: a YAML source names one input")
+            seen.add(option)
+            ((parameter, name),) = literal.items()
+            options["source"] = {"parameter": parameter, "name": name}
             continue
         if option == "bind":
             if option in seen:
@@ -2308,6 +2462,9 @@ def _parameters(node, *, typed_defaults=(), structural=(), as_task=None):
             raise _declaration_error(default, (
                 f"{default.func.value.id}.data() names no asset(...) declaration of this module"
             ))
+        if _source_call(default):
+            # ``source(...)``: the task's source (read by the planner).
+            continue
         try:
             if any(isinstance(part, ast.Call) for part in ast.walk(default)):
                 raise ValueError
@@ -2401,6 +2558,8 @@ _DECLARATION_IMPORTS = frozenset((
     "Partitions", "hourly", "daily", "weekly", "monthly", "static", "dynamic", "multi",
     "AssetData", "PortMapping", "window", "latest", "dimensions", "EMPTY", "Slices",
     "partition_keys", "partition_window",
+    # CAP-01: sources.
+    "source", "Source",
 ))
 
 
@@ -2664,6 +2823,48 @@ def _data_call(node):
     )
 
 
+_YAML_LOWERED = re.compile(r"# RustFlow YAML source sha256:[0-9a-f]{64}(?:\r\n|\r|\n)")
+
+
+def _source_call(node):
+    """Whether a default has the shape ``source(...)``."""
+    return (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "source"
+    )
+
+
+def _source_parameter(node):
+    """``{"parameter", "name"?}`` of the task parameter whose default is
+    ``source(...)``, or ``None``: what makes the task capture from a source."""
+    found = None
+    for argument, default in _parameter_defaults(node):
+        if default is None or not _source_call(default):
+            continue
+        if found is not None:
+            raise _declaration_error(default, (
+                "INVALID_SOURCE: a task captures from at most one source"
+            ))
+        found = {"parameter": argument.arg}
+        arguments = [*default.args, *(keyword.value for keyword in default.keywords)]
+        if len(arguments) > 1 or any(
+            keyword.arg != "name" for keyword in default.keywords
+        ):
+            raise _declaration_error(default, "INVALID_SOURCE: source takes one name")
+        if arguments:
+            name = arguments[0]
+            if not (
+                isinstance(name, ast.Constant) and type(name.value) is str
+                and _NATIVE_KEY.fullmatch(name.value) and len(name.value) <= 128
+            ):
+                raise _declaration_error(name, (
+                    "INVALID_SOURCE: a source name is a literal string of 1 to 128 letters, "
+                    "digits and '_', '.', ':' or '-'"
+                ))
+            found["name"] = name.value
+    return found
+
+
 def _data_ports(node, names):
     """``{parameter: port}`` of the task parameters whose default reads a
     module ``asset(...)`` declaration (``NAME.data(...)``): its input ports."""
@@ -2778,8 +2979,13 @@ def _plan(
     domains and bindings of the partitioned assets the tasks record) is
     added to ``partitions_out`` (a dict) when it is not empty. ``ports_in``
     maps a YAML task to its input ports (``{parameter: port}``), as a
-    parameter's ``ASSET.data()`` default gives them.
+    parameter's ``ASSET.data()`` default gives them;
+    A YAML-lowered module (its first line the ``# RustFlow YAML source``
+    header) states a manifest's ``{source: NAME}`` input as
+    ``@task(source={parameter: NAME})``, which plans as that parameter's
+    ``source(NAME)`` default; no other module accepts that option.
     """
+    yaml_lowered = _YAML_LOWERED.match(source) is not None
     tree, code = _parse_source(source)
     _check_entry_calls(tree)
     (asset_names, roles, aliases, described, ordered, partitioned,
@@ -2828,6 +3034,7 @@ def _plan(
     function_nodes, function_parameters = {}, {}
     task_nodes = {}  # Task name -> (function, statement that declares it).
     data_ports = {}  # Task name -> {parameter: input port} (ASSET.data()).
+    capture_sources = {}  # Task name -> {"parameter", "name"?} (source()).
 
     def declare(name, node, decorator, where, arguments):
         """Plan the task ``name`` that runs function ``node``.
@@ -2843,9 +3050,10 @@ def _plan(
         options = _task_options(
             decorator, direct_references, allow_deferral=allow_deferral,
             allow_semantic_yield=allow_semantic_yield, function=node, defined=tasks,
-            allow_eligibility=eligibility_out is not None,
+            allow_eligibility=eligibility_out is not None, allow_source=yaml_lowered,
         )
         bind = options.pop("bind", {})
+        yaml_source = options.pop("source", None)
         skip = ()
         if arguments is not None:
             # An argument of bind replaces the function's own binding of that
@@ -2891,6 +3099,25 @@ def _plan(
                 ))
         if ports:
             data_ports[name] = ports
+        captured = None if arguments is not None else _source_parameter(node)
+        if captured is not None and "source" not in bindings:
+            raise _declaration_error(where, "import source from rflow.local before using it")
+        if yaml_source is not None:
+            if captured is not None:
+                raise _declaration_error(where, (
+                    "INVALID_SOURCE: the task names a source in YAML and has a source() default"
+                ))
+            captured = yaml_source
+        if captured is not None:
+            if (
+                captured["parameter"] in options["inputs"] or captured["parameter"] in bind
+                or captured["parameter"] in ports
+            ):
+                raise _declaration_error(where, (
+                    f"INVALID_SOURCE: parameter {captured['parameter']} receives the task's "
+                    "source and is also bound to an input, an asset or an asset view"
+                ))
+            capture_sources[name] = captured
         bound = _structure.resolve(
             node, bind, asset_names, roles, aliases, skip=skip,
             stated_in="python" if declared_tasks is None else "yaml",
@@ -3125,6 +3352,12 @@ def _plan(
         )
     ):
         raise ValueError("resource bindings require a task plan without asset outputs or checkpoints")
+    for name, captured in capture_sources.items():
+        # The native plan's own field order (``SourceSpec``).
+        tasks[name]["source"] = {
+            "parameter": captured["parameter"],
+            **({"name": captured["name"]} if "name" in captured else {}),
+        }
     if declared_tasks is not None and _without_bind(tasks) != _without_bind(declared_tasks):
         raise LocalCommandError("lowered Python does not match the local YAML authoring projection")
     _lower_order(tasks, task_nodes, ordered)
@@ -3224,6 +3457,7 @@ def _plan(
             required = (
                 _required_parameters(function) - resources.keys() - options.get("bind", {}).keys()
                 - data_ports.get(name, {}).keys()
+                - {options.get("source", {}).get("parameter")}
             )
             missing = required - options["inputs"].keys()
             if infer and "trigger_rule" not in options:
@@ -3415,7 +3649,7 @@ def _yaml_projection(report, raw, digest):
                 "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
                 "output_codec", "deferral", "named_outputs", "input_slots", "infer_inputs", "once",
                 "assets", "record_assets", "subsettable", "checks", "bind", "function",
-                "order", "gate", "ports",
+                "order", "gate", "ports", "source",
             }
         ):
             raise invalid
@@ -3450,6 +3684,17 @@ def _yaml_projection(report, raw, digest):
             ):
                 raise invalid
             tasks[name]["ports"] = ports
+        if "source" in entry:
+            captured = entry["source"]
+            if (
+                type(captured) is not dict or captured.keys() != {"parameter", "name"}
+                or not _yaml_name(captured["parameter"]) or captured["parameter"] in inputs
+                or captured["parameter"] in entry.get("ports", {})
+                or type(captured["name"]) is not str
+                or not _NATIVE_KEY.fullmatch(captured["name"]) or len(captured["name"]) > 128
+            ):
+                raise invalid
+            tasks[name]["source"] = captured
         if "infer_inputs" in entry:
             if type(entry["infer_inputs"]) is not bool:
                 raise invalid
@@ -3960,6 +4205,10 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
             arguments.append(f"checks={options['checks']!r}")
         if "deferral" in options:
             arguments.append('deferral="checkpoint_v1"')
+        if "source" in options:
+            # The manifest's ``{source: NAME}`` input (see ``_plan``).
+            source = options["source"]
+            arguments.append(f"source={ {source['parameter']: source['name']}!r}")
         if "bind" in options:
             bind = {
                 parameter: entry if "uses" in entry else entry["asset"]

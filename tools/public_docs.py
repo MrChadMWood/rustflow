@@ -602,7 +602,7 @@ CLI_GROUPS = (
     ("Projects", ("project", "limits")),
     (
         "Automate a project",
-        ("schedules", "triggers", "sensors", "backfills", "partitions", "streams"),
+        ("schedules", "triggers", "sensors", "backfills", "partitions", "streams", "sources"),
     ),
     (
         "Materialize assets",

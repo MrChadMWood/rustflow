@@ -110,6 +110,7 @@ fn assets_run(db: &Path, runs: usize) {
                 evaluation: None,
                 empty: Vec::new(),
                 paced: Vec::new(),
+                capture: None,
             })
             .unwrap();
         while engine.propagate(16).unwrap() {}

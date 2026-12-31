@@ -57,6 +57,10 @@ title = "Partitions"
 [sections.streams]
 title = "Ordered streams and gates"
 
+[sections.sources]
+title = "Sources and polls"
+intro = "A task captures from a source with a parameter default of `source(\"NAME\")` (or a YAML input `{source: NAME}`). Read sources with `rflow sources list`, `show` and `polls`."
+
 [sections.declarations]
 title = "Declaring tasks and assets in Python"
 intro = "The SDK checks these declarations when it reads the module, before anything runs. The message starts with the file and line of the declaration."
@@ -1040,3 +1044,28 @@ next = "Repeat the handoff later to read its original receipt."
 section = "catalog"
 when = "A catalog command for stores that keep their own storage named an execution-engine database."
 next = "Publish it with `rflow catalog export-workspace DIRECTORY DB...`; read one consumer's ancestry with `rflow catalog upstream DB TASK ATTEMPT`."
+
+[codes.SOURCE_SUPERSEDED]
+section = "sources"
+when = "A source moved past the revision a poll or a reset expected: `rflow sources reset` reset it, or another poll was accepted first. A superseded poll writes nothing (no poll, no landing) and its attempt fails `source_superseded`, which an authored `retry` retries from the source's current cursor."
+next = "For a reset, read the current revision with `rflow sources show NAME` and repeat with that `--expect-revision`. For a poll, nothing to do when the task retries; otherwise run it again."
+
+[codes.SOURCE_NAME_REQUIRED]
+section = "sources"
+when = "A task's `source()` default names no source, so it captures from the derived source `FLOW.TASK`, and its run is of no registered flow (for example a local `rflow run FILE`)."
+next = "Name the source (`source(\"orders\")`), or run the flow the project applied with `rflow run --target T FLOW`."
+
+[codes.INVALID_SOURCE]
+section = "sources"
+when = "A task's source declaration is malformed: more than one `source()` parameter, a name that is not a literal key (at most 128 letters, digits, `_`, `-`, `.` or `:`), a parameter that is also bound to an input or an asset, or a task's capture that does not match its source."
+next = "Give the task one `source(\"NAME\")` parameter that nothing else binds."
+
+[codes.SOURCE_UNKNOWN]
+section = "sources"
+when = "The deployment has no source of that name: no poll of it has been accepted."
+next = "List the sources with `rflow sources list` and use an existing name."
+
+[codes.SOURCE_RESET_INVALID]
+section = "sources"
+when = "`rflow sources reset` is missing `--expect-revision`, names both or neither of `--cursor` and `--clear`, or gives a cursor, `--actor` or `--reason` that is too long."
+next = "Give exactly one of `--cursor TEXT` (at most 3072 bytes) and `--clear`, the revision from `rflow sources show NAME`, an `--actor` without spaces and a one-line `--reason`."

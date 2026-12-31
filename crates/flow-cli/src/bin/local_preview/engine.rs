@@ -243,8 +243,8 @@ fn task_assets(task: &wire::Task) -> flow_engine::TaskAssets {
 }
 
 /// The engine policy of an authored retry, which the admission table
-/// already held to the engine's range; it retries only `RetryTask` and
-/// `Throttled`.
+/// already held to the engine's range; it retries only `RetryTask`,
+/// `Throttled` and a poll a source reset superseded (which wrote nothing).
 pub fn retry_policy(retry: wire::TaskRetry) -> Result<RetryPolicy> {
     let policy = RetryPolicy {
         max_retries: u32::try_from(retry.max_retries).map_err(|_| Error::Contract)?,
@@ -255,7 +255,11 @@ pub fn retry_policy(retry: wire::TaskRetry) -> Result<RetryPolicy> {
         },
         max_delay_ms: retry.max_delay_ms,
         jitter_permille: retry.jitter_permille().ok_or(Error::Contract)?,
-        retry_on: RetryOn::Only(vec![RETRY_CLASS.to_owned(), THROTTLED_CLASS.to_owned()]),
+        retry_on: RetryOn::Only(vec![
+            RETRY_CLASS.to_owned(),
+            THROTTLED_CLASS.to_owned(),
+            flow_engine::sources::FAILURE_SOURCE_SUPERSEDED.to_owned(),
+        ]),
     };
     if policy.is_valid() {
         Ok(policy)
@@ -418,6 +422,13 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             // The SDK's partition facet, as it lowered it: plan::validate
             // and submission check it.
             partitions: plan.partitions.clone().unwrap_or_default(),
+            // `source(...)` parameter defaults: the engine derives each
+            // capturing task's `source` write scope from them.
+            sources: plan
+                .tasks
+                .iter()
+                .filter_map(|task| Some((task.name.clone(), task.source.clone()?)))
+                .collect(),
         },
         request: RunRequest {
             run: run.map(str::to_owned),
@@ -818,6 +829,7 @@ fn engine_error(error: flow_engine::Error) -> Error {
         flow_engine::Error::Rejected(_) => format!("ENGINE_REJECTED: {text}; nothing was written"),
         flow_engine::Error::Refused(_) => format!("ENGINE_CLAIM_REFUSED: {text}; nothing was written"),
         flow_engine::Error::StoreAgain(_) => format!("ENGINE_STORE_AGAIN: {text}; nothing was written"),
+        flow_engine::Error::SourceSuperseded(_) => text,
     })
 }
 
@@ -842,6 +854,7 @@ pub(super) fn refused_text(error: &flow_engine::Error) -> String {
             "the outcome is unknown; repeat the same command (it is idempotent)".to_owned()
         }
         flow_engine::Error::Store(error) => error.to_string(),
+        flow_engine::Error::SourceSuperseded(message) => message.clone(),
     }
 }
 

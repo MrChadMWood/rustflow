@@ -237,6 +237,18 @@ Most messages also say what was written. *Nothing was written* means that repeat
 | <code id="ORDER_WAIT_WITH_RUN_LIMIT">ORDER_<wbr>WAIT_<wbr>WITH_<wbr>RUN_<wbr>LIMIT</code> | Warning: a run waits for its flow's active-run limit while an active run of the flow has a gated task waiting, so neither may progress. | Raise `max-active-runs`, or let the waiting gate pass with `rflow streams pass`. |
 | <code id="ORDER_WITH_ONCE_GROUP">ORDER_<wbr>WITH_<wbr>ONCE_<wbr>GROUP</code> | An ordered task with unit `group` is also once-only. One admission cannot cover several positions. | Use unit `strict`, or remove `once=`. |
 
+## Sources and polls
+
+A task captures from a source with a parameter default of `source("NAME")` (or a YAML input `{source: NAME}`). Read sources with `rflow sources list`, `show` and `polls`.
+
+| Code | When it happens | What to do |
+| --- | --- | --- |
+| <code id="INVALID_SOURCE">INVALID_<wbr>SOURCE</code> | A task's source declaration is malformed: more than one `source()` parameter, a name that is not a literal key (at most 128 letters, digits, `_`, `-`, `.` or `:`), a parameter that is also bound to an input or an asset, or a task's capture that does not match its source. | Give the task one `source("NAME")` parameter that nothing else binds. |
+| <code id="SOURCE_NAME_REQUIRED">SOURCE_<wbr>NAME_<wbr>REQUIRED</code> | A task's `source()` default names no source, so it captures from the derived source `FLOW.TASK`, and its run is of no registered flow (for example a local `rflow run FILE`). | Name the source (`source("orders")`), or run the flow the project applied with `rflow run --target T FLOW`. |
+| <code id="SOURCE_RESET_INVALID">SOURCE_<wbr>RESET_<wbr>INVALID</code> | `rflow sources reset` is missing `--expect-revision`, names both or neither of `--cursor` and `--clear`, or gives a cursor, `--actor` or `--reason` that is too long. | Give exactly one of `--cursor TEXT` (at most 3072 bytes) and `--clear`, the revision from `rflow sources show NAME`, an `--actor` without spaces and a one-line `--reason`. |
+| <code id="SOURCE_SUPERSEDED">SOURCE_<wbr>SUPERSEDED</code> | A source moved past the revision a poll or a reset expected: `rflow sources reset` reset it, or another poll was accepted first. A superseded poll writes nothing (no poll, no landing) and its attempt fails `source_superseded`, which an authored `retry` retries from the source's current cursor. | For a reset, read the current revision with `rflow sources show NAME` and repeat with that `--expect-revision`. For a poll, nothing to do when the task retries; otherwise run it again. |
+| <code id="SOURCE_UNKNOWN">SOURCE_<wbr>UNKNOWN</code> | The deployment has no source of that name: no poll of it has been accepted. | List the sources with `rflow sources list` and use an existing name. |
+
 ## Declaring tasks and assets in Python
 
 The SDK checks these declarations when it reads the module, before anything runs. The message starts with the file and line of the declaration.

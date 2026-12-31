@@ -589,6 +589,9 @@ pub(crate) fn render(
         // policy and source pass through as written; the Python planner
         // lowers them with the constructors `ASSET.data()` uses.
         let mut ports = serde_json::Map::new();
+        // A source (CAP-01): `{source: NAME}`, the YAML form of a
+        // `source("NAME")` default; at most one per task.
+        let mut captured: Option<Value> = None;
         if let Some(inputs) = properties.get("inputs") {
             let Kind::Map(inputs) = &inputs.node.kind else {
                 return Err(fail(&inputs.node, "YAML_EXPECTED_MAPPING"));
@@ -605,7 +608,9 @@ pub(crate) fn render(
                 let binding = fields(
                     &input.node,
                     if ordinary {
-                        &["task", "output", "asset", "mapping", "missing", "from"]
+                        &[
+                            "task", "output", "asset", "mapping", "missing", "from", "source",
+                        ]
                     } else {
                         &[
                             "literal",
@@ -619,6 +624,23 @@ pub(crate) fn render(
                     &[],
                 )?;
                 if ordinary {
+                    if let Some(source) = binding.get("source") {
+                        if binding.len() != 1 || captured.is_some() {
+                            return Err(at_key(source, "YAML_INVALID_SOURCE"));
+                        }
+                        let source_name = text(&source.node)
+                            .ok()
+                            .filter(|found| {
+                                (1..=128).contains(&found.len())
+                                    && found.bytes().all(|byte| {
+                                        byte.is_ascii_alphanumeric()
+                                            || matches!(byte, b'_' | b'-' | b'.' | b':')
+                                    })
+                            })
+                            .ok_or_else(|| fail(&source.node, "YAML_INVALID_SOURCE"))?;
+                        captured = Some(json!({"parameter": name, "name": source_name}));
+                        continue;
+                    }
                     let port_fields = ["mapping", "missing", "from"];
                     if let Some(asset) = binding.get("asset") {
                         if let Some(entry) = binding.get("task").or_else(|| binding.get("output")) {
@@ -863,6 +885,9 @@ pub(crate) fn render(
         }
         if !ports.is_empty() {
             producer["ports"] = Value::Object(ports);
+        }
+        if let Some(source) = captured {
+            producer["source"] = source;
         }
         // Ordered admission and evidence gates pass through as
         // written: the Python planner checks them as it checks

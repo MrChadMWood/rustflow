@@ -3,6 +3,49 @@
 Poll sealed orders snapshots, repair a missing landing and schedule polls. Install the preview and run a first DAG with the
 [local workflow guide](local-preview.md).
 
+## Capture from a source on a deployment
+
+On the execution engine a task captures from a named source with a
+parameter default; nothing else is declared. The task reads its data after
+`src.cursor` and returns a batch (recorded like any `record_assets` result)
+or an empty poll:
+
+```python
+from rflow.local import source, task
+
+
+@task(assets=["raw:orders"], record_assets=True, retry={"delay_ms": 1000})
+def extract(src=source("orders")):
+    rows, cursor = read_after(src.cursor)
+    if not rows:
+        return src.empty(cursor=cursor, range={"after": src.cursor})
+    return src.batch(rows, cursor=cursor,
+                     range={"after": src.cursor, "through": cursor},
+                     schema={"id": "int64", "amount": "float64"})
+
+
+@task(after=["extract"],
+      gate={"task": "extract", "is": "materialized", "otherwise": "skip"})
+def load():
+    ...
+```
+
+In YAML the input `src: {source: orders}` does the same. One poll of a
+source runs at a time across the deployment, and the poll's cursor, range,
+reported schema and landed values are accepted together. An empty poll
+lands nothing and succeeds; gate its successors as above. Read and reset
+sources with:
+
+```sh
+rflow sources list --target dev
+rflow sources show orders --target dev
+rflow sources polls orders --limit 20 --target dev
+rflow sources reset orders --cursor 0 --expect-revision 7 --reason "replay from 0" --target dev
+```
+
+A poll that was running when the source was reset writes nothing and fails
+`source_superseded`; with a `retry` it runs again from the reset cursor.
+
 ## Poll a sealed orders snapshot
 
 For the `sample-orders-v1` source, `rflow capture poll` reads a typed snapshot

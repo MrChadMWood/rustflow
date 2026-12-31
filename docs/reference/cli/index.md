@@ -46,6 +46,7 @@ Workers on a project target evaluate what these commands list: the `schedules:` 
 | [`rflow backfills`](deploy.md) | create, list, show, pause, resume, cancel or repair backfill campaigns |
 | [`rflow partitions`](deploy.md) | list or show partition domains, add and retire dynamic keys, or show an asset's status |
 | [`rflow streams`](deploy.md) | list or show ordered streams, or start a stream and pass a unit |
+| [`rflow sources`](deploy.md) | list or show the sources capturing tasks poll, page their polls, or reset one |
 
 ## Materialize assets
 

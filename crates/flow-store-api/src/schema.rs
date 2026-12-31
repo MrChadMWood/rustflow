@@ -9,6 +9,7 @@ use crate::limits::LimitState;
 use crate::orders::{OrderDecisionKind, OrderMarkAction};
 use crate::partitions::{AssetInputState, Coverage, DomainKind, DomainState};
 use crate::rows::*;
+use crate::sources::PollCoverage;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
@@ -496,15 +497,16 @@ pub const TABLES: &[Table] = &[
         deletable: OF_RUN,
     },
     // One observed schema: the canonical field names and types
-    // of an `arrow/1` value, or the dtype of an `npy/1` value, stored once
-    // per digest and shared by every output that has it. Names and types
-    // only, never a value. Immutable and kept: it outlives the runs whose
+    // of an `arrow/1` value, the dtype of an `npy/1` value, or a schema a
+    // capturing task reported for its source (`reported/1`), stored once
+    // per digest and shared by every output and poll that has it. Names
+    // and types only, never a value. Immutable and kept: it outlives the runs whose
     // outputs named it.
     Table {
         name: "observed_schema",
         columns: &[
             col("digest", Text),
-            col("format", Text).one_of(&["arrow/1", "npy/1"]),
+            col("format", Text).one_of(&["arrow/1", "npy/1", "reported/1"]),
             col("body", Text),
         ],
         primary_key: &["digest"],
@@ -1663,6 +1665,75 @@ pub const TABLES: &[Table] = &[
         ],
         checks: &[],
         deletable: Deletion::Always,
+    },
+    // A source a capturing task polls (CAP-01): its revision, raised by
+    // every accepted poll and reset, and the opaque cursor the next poll
+    // reads. Written under the source's scope anchor (lock 8). Never
+    // deleted.
+    Table {
+        name: "source",
+        columns: &[
+            col("name", Text),
+            col("revision", Int).mutable(),
+            col("cursor", Text).null().mutable(),
+            // The flow and task of the newest accepted poll; null until a
+            // task polled (a reset names no task).
+            col("flow", Text).null().mutable(),
+            col("task", Text).null().mutable(),
+            // The digest of the newest reported schema (`reported/1`).
+            col("schema_digest", Text).null().mutable(),
+            col("created_at_ms", Int),
+            col("changed_at_ms", Int).mutable(),
+        ],
+        primary_key: &["name"],
+        indexes: &[],
+        checks: &[
+            "length(name) BETWEEN 1 AND 128",
+            "revision >= 0",
+            "cursor IS NULL OR length(cursor) <= 3072",
+        ],
+        deletable: Deletion::Never,
+    },
+    // One accepted poll or operator reset of a source, at the revision it
+    // made. Never updated. A poll names the commit that accepted it; its
+    // landed versions are that commit's `materialization` rows. A reset
+    // names its operator instead.
+    Table {
+        name: "source_poll",
+        columns: &[
+            col("source", Text),
+            col("revision", Int),
+            col("coverage", Text).one_of(PollCoverage::NAMES),
+            col("commit_id", Text).null(),
+            col("run", Text).null(),
+            col("task", Text).null(),
+            col("epoch", Int).null(),
+            col("cursor", Text).null(),
+            col("range_doc", Text).null(),
+            col("gap", Text).null(),
+            col("schema_digest", Text).null(),
+            // Whether the reported schema differs from the newest one
+            // reported before (the source `changed` fact).
+            col("schema_changed", Bool),
+            col("landed", Int),
+            col("actor", Text).null(),
+            col("reason", Text).null(),
+            col("accepted_at_ms", Int),
+        ],
+        primary_key: &["source", "revision"],
+        indexes: &[index("source_poll_commit", &["commit_id"])],
+        checks: &[
+            "revision >= 1",
+            "(coverage = 'reset') = (commit_id IS NULL)",
+            "(commit_id IS NULL) = (run IS NULL)",
+            "(commit_id IS NULL) = (epoch IS NULL)",
+            "(commit_id IS NULL) <> (actor IS NULL)",
+            "cursor IS NULL OR length(cursor) <= 3072",
+            "range_doc IS NULL OR length(range_doc) BETWEEN 2 AND 4096",
+            "gap IS NULL OR length(gap) BETWEEN 2 AND 4096",
+            "landed >= 0",
+        ],
+        deletable: Deletion::Never,
     },
 ];
 

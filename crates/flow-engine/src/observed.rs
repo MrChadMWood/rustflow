@@ -168,7 +168,7 @@ impl Observed {
     }
 }
 
-fn schema_digest(body: &str) -> String {
+pub(crate) fn schema_digest(body: &str) -> String {
     blob_digest(format!("{DOMAIN}{body}").as_bytes())
 }
 

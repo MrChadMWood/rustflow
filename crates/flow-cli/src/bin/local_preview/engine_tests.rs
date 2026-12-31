@@ -221,7 +221,11 @@ fn lowering_maps_edges_rules_retry_and_deadline_and_the_engine_admits_it() {
     assert_eq!(retry.backoff, Backoff::Exponential);
     assert_eq!(
         retry.retry_on,
-        RetryOn::Only(vec![RETRY_CLASS.into(), THROTTLED_CLASS.into()])
+        RetryOn::Only(vec![
+            RETRY_CLASS.into(),
+            THROTTLED_CLASS.into(),
+            flow_engine::sources::FAILURE_SOURCE_SUPERSEDED.into(),
+        ])
     );
     assert_eq!(j.trigger_rule, flow_store_api::TriggerRule::NoneFailed);
     assert_eq!(b.trigger_rule, flow_store_api::TriggerRule::AllSuccess);
@@ -279,7 +283,11 @@ fn retry_authoring_reaches_the_engine_policy() {
             backoff: Backoff::Exponential,
             max_delay_ms: Some(2_592_000_000),
             jitter_permille: 250,
-            retry_on: RetryOn::Only(vec![RETRY_CLASS.into(), THROTTLED_CLASS.into()]),
+            retry_on: RetryOn::Only(vec![
+                RETRY_CLASS.into(),
+                THROTTLED_CLASS.into(),
+                flow_engine::sources::FAILURE_SOURCE_SUPERSEDED.into(),
+            ]),
         })
     );
     // The same policy written in another key order and number spelling is
@@ -407,7 +415,11 @@ fn a_recording_task_retries_on_the_engine_and_is_refused_on_old_routes() {
     assert_eq!((retry.max_retries, retry.delay_ms), (2, 1000));
     assert_eq!(
         retry.retry_on,
-        RetryOn::Only(vec![RETRY_CLASS.into(), THROTTLED_CLASS.into()])
+        RetryOn::Only(vec![
+            RETRY_CLASS.into(),
+            THROTTLED_CLASS.into(),
+            flow_engine::sources::FAILURE_SOURCE_SUPERSEDED.into(),
+        ])
     );
     assert_eq!(
         lowered.plan.assets["a"].outputs,
@@ -628,6 +640,7 @@ fn drive<S: Store>(engine: &mut Engine<S>, job: &Job<'_>) -> Result<()> {
                 evaluation: None,
                 empty: Vec::new(),
                 paced: Vec::new(),
+                capture: None,
             })
             .map_err(engine_error)?;
     }

@@ -1,7 +1,7 @@
 """`rflow deploy`, `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`,
 `rflow domains`, `rflow maintenance`, `rflow schedules`, `rflow triggers`,
 `rflow backfills`, `rflow sensors`, `rflow partitions`, `rflow streams`,
-`rflow limits` and `rflow run --target`: shared deployments.
+`rflow sources`, `rflow limits` and `rflow run --target`: shared deployments.
 
 A backend profile names one deployment (a SQLite file, or one schema of a
 PostgreSQL database over a Unix socket or verified TLS). The native engine
@@ -143,6 +143,14 @@ _USAGE = """usage:
   rflow streams start STREAM --at POSITION --actor NAME --reason TEXT
                     (--backend NAME | --profile FILE | --target T)
   rflow streams pass STREAM POSITION --actor NAME --reason TEXT
+                    (--backend NAME | --profile FILE | --target T)
+  rflow sources list [--after NAME] [--limit N]
+                    (--backend NAME | --profile FILE | --target T)
+  rflow sources show NAME [--polls N] (--backend NAME | --profile FILE | --target T)
+  rflow sources polls NAME [--before REVISION] [--limit N]
+                    (--backend NAME | --profile FILE | --target T)
+  rflow sources reset NAME (--cursor TEXT | --clear) --expect-revision N
+                    [--actor NAME] [--reason TEXT]
                     (--backend NAME | --profile FILE | --target T)
   rflow limits list (--backend NAME | --profile FILE | --target T)
   rflow limits show NAME (--backend NAME | --profile FILE | --target T)
@@ -340,6 +348,21 @@ commands:
                         unit nobody requested is created; write scopes,
                         once admissions and holds still apply; once per
                         unit (ORDER_UNIT_PASSED)
+  sources list          list the deployment's sources: revision (polls and
+                        resets accepted), cursor, the flow and task that
+                        last polled it and its reported schema digest
+  sources show          one source with its newest polls (coverage batch,
+                        empty or reset, cursor, range, gap, landed values,
+                        whether the reported schema changed) and the
+                        reported schema
+  sources polls         a page of one source's polls, newest first, below
+                        --before REVISION
+  sources reset         set (--cursor) or clear (--clear) the cursor the
+                        next poll reads, if the source is still at
+                        --expect-revision (else SOURCE_SUPERSEDED); a poll
+                        running across the reset fails without writing
+                        (source_superseded) and its retry reads the new
+                        cursor
   limits list           list the deployment's named limits: slots, rate,
                         members (groups and tasks), how many slots are
                         running, held by a recovery hold, free and waited

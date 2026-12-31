@@ -207,6 +207,11 @@ pub struct Task {
     /// callable).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function: Option<String>,
+    /// The source the task captures from: the parameter whose default is
+    /// `source(...)` (YAML `inputs: {P: {source: NAME}}`) and the name it
+    /// gives, if any (`flow_engine::sources`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<flow_engine::sources::SourceSpec>,
 }
 
 /// One bound parameter: the asset key, the roles the task says it uses for

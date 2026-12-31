@@ -329,6 +329,7 @@ fn run_job(mut job: Job) -> Done {
             report,
             checks,
             empty,
+            capture,
         } => Done {
             attempt,
             placed: Some(place_outputs(
@@ -343,6 +344,7 @@ fn run_job(mut job: Job) -> Done {
                 report,
                 checks,
                 empty,
+                capture,
             },
             unavailable,
         },
@@ -399,6 +401,8 @@ struct Running {
     generation: GenerationSettings,
     /// The named limits the dispatch holds.
     limits: Vec<Held>,
+    /// The task captures from a source: its success carries a capture.
+    captures: bool,
 }
 
 /// What the envelope of `outcome` reports of the units its body spent
@@ -1781,6 +1785,7 @@ impl<S: Store> Worker<'_, S> {
             context,
             output_slices,
             limits: held,
+            source,
             ..
         } = admission;
         let attempt = fence.attempt.clone();
@@ -1800,6 +1805,7 @@ impl<S: Store> Worker<'_, S> {
                 capped,
                 generation,
                 limits: held.clone(),
+                captures: source.is_some(),
             },
         );
         stop.lease_until(lease_before + self.lease());
@@ -1831,6 +1837,7 @@ impl<S: Store> Worker<'_, S> {
                 output_slices,
                 selection,
                 limits: held,
+                source,
             },
             program,
             stop,
@@ -2109,6 +2116,7 @@ impl<S: Store> Worker<'_, S> {
         let paced = paced(&running.limits, &outcome);
         let mut evaluation = None;
         let mut reported_empty = Vec::new();
+        let mut reported_capture = None;
         let (status, outputs, report, checks) = match outcome {
             Outcome::Evaluated {
                 evaluation: evaluated,
@@ -2162,13 +2170,20 @@ impl<S: Store> Worker<'_, S> {
                 body_started,
                 worker_note("the program reported a malformed failure class"),
             ),
+            Outcome::Succeeded { capture: None, .. } if running.captures => failed(
+                "output_contract",
+                BodyStarted::Yes,
+                worker_note("a task that captures from a source returned no capture"),
+            ),
             Outcome::Succeeded {
                 outputs,
                 report,
                 checks,
                 empty,
+                capture,
             } => {
                 reported_empty = empty;
+                reported_capture = capture.filter(|_| running.captures);
                 let placed = placed.unwrap_or_else(|| {
                     place_outputs(
                         &self.options.artifacts,
@@ -2224,6 +2239,7 @@ impl<S: Store> Worker<'_, S> {
             evaluation,
             empty: reported_empty,
             paced,
+            capture: reported_capture,
         };
         if envelope.status == Status::Succeeded
             && let Some(why) = slice_problem(&envelope, &running.outputs, &running.output_slices)
@@ -2397,6 +2413,7 @@ impl<S: Store> Worker<'_, S> {
             evaluation: None,
             empty: Vec::new(),
             paced,
+            capture: None,
         };
         if let Completed::Unknown = self.complete(&envelope)? {
             self.pending.push(envelope);
@@ -2432,11 +2449,33 @@ impl<S: Store> Worker<'_, S> {
                     evaluation: None,
                     empty: Vec::new(),
                     paced: envelope.paced.clone(),
+                    capture: None,
                 };
                 result = self.engine.complete(&failure);
                 break;
             }
             result = self.engine.complete(envelope);
+        }
+        // The source moved since the claim (an operator reset): nothing
+        // was written, and the attempt fails so its retry policy decides.
+        if let Err(Error::SourceSuperseded(why)) = &result {
+            let failure = Envelope {
+                commit: envelope.commit.clone(),
+                fence: envelope.fence.clone(),
+                status: Status::Failed {
+                    class: flow_engine::sources::FAILURE_SOURCE_SUPERSEDED.to_owned(),
+                    body_started: BodyStarted::Yes,
+                    retry_after_ms: None,
+                },
+                outputs: Vec::new(),
+                report: encode_report(&worker_note(why), self.engine.limits().report_bytes),
+                checks: Vec::new(),
+                evaluation: None,
+                empty: Vec::new(),
+                paced: envelope.paced.clone(),
+                capture: None,
+            };
+            result = self.engine.complete(&failure);
         }
         match result {
             Ok(receipt) => {

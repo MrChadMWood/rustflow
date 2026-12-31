@@ -3,8 +3,9 @@
 //! later, the gates of claim guard 9.
 //!
 //! - **Facts** ([`Fact`]) are what an accepted success established, fixed
-//!   at acceptance: `succeeded`, `materialized`, `checked`, the reserved
-//!   `covered`, `changed` and `consumed`, and the operator marks `seeded`
+//!   at acceptance: `succeeded`, `materialized`, `checked`, a source poll's
+//!   `covered` and `changed` (CAP-01), the reserved `consumed`, and the
+//!   operator marks `seeded`
 //!   and `passed`. A [`Requirement`] is a fact, or `any` / `all` of facts;
 //!   a mark satisfies every requirement.
 //! - **Subjects** ([`Subjects`]) are what one cut read: per asset its
@@ -83,15 +84,15 @@ pub(crate) fn invalid(message: impl Into<String>) -> Refused {
 }
 
 /// Something an accepted success established. The vocabulary is closed;
-/// the reserved facts have no writer yet.
+/// the reserved `consumed` has no writer yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Fact {
     Succeeded,
     Materialized,
     Checked,
-    /// Reserved: the body declared completed-empty coverage.
+    /// A source poll found nothing new (`Source.empty`, CAP-01).
     Covered,
-    /// Reserved: the accepted logical data version changed.
+    /// A source poll reported a schema other than the source's last.
     Changed,
     /// Reserved: destination-confirmed consumption.
     Consumed,

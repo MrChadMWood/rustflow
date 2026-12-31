@@ -2275,6 +2275,45 @@ impl Tx for SqliteTx<'_> {
         flow_store_api::orders::decisions(&mut self.session(), run, task)
     }
 
+    fn load_source(
+        &mut self,
+        name: &str,
+        lock: bool,
+    ) -> StoreResult<Option<flow_store_api::sources::SourceRow>> {
+        flow_store_api::sources::source(&mut self.session(), name, lock)
+    }
+
+    fn load_sources(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::sources::SourceRow>> {
+        flow_store_api::sources::sources(&mut self.session(), after, limit)
+    }
+
+    fn load_source_polls(
+        &mut self,
+        source: &str,
+        before: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::sources::SourcePollRow>> {
+        flow_store_api::sources::polls(&mut self.session(), source, before, limit)
+    }
+
+    fn load_source_poll(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<Option<flow_store_api::sources::SourcePollRow>> {
+        flow_store_api::sources::poll_by_commit(&mut self.session(), commit)
+    }
+
+    fn load_observed_schema(
+        &mut self,
+        digest: &str,
+    ) -> StoreResult<Option<flow_store_api::ObservedSchemaRow>> {
+        flow_store_api::sources::observed_schema(&mut self.session(), digest)
+    }
+
     fn load_limits(&mut self) -> StoreResult<Vec<flow_store_api::limits::LimitRow>> {
         flow_store_api::limits::limits(&mut self.session())
     }
@@ -3138,6 +3177,9 @@ impl SqliteTx<'_> {
             }
             Mutation::Limits(mutation) => {
                 flow_store_api::limits::apply(&mut self.session(), &mutation)
+            }
+            Mutation::Capture(mutation) => {
+                flow_store_api::sources::apply(&mut self.session(), &mutation)
             }
         }
     }

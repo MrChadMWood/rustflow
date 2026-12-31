@@ -463,6 +463,7 @@ mod grants;
 pub(super) mod limits;
 mod maintenance_run;
 mod partitions;
+mod sources;
 mod streams;
 // `pub(super)` for `rflow recovery evaluators` (AU-11).
 pub(super) mod project;
@@ -548,6 +549,7 @@ pub fn owns(args: &[OsString]) -> bool {
                 | "sensors"
                 | "partitions"
                 | "streams"
+                | "sources"
         )
     )
 }
@@ -1304,6 +1306,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
         Some("backfills") => backfills::command(args.collect()),
         Some("partitions") => partitions::command(args.collect()),
         Some("streams") => streams::command(args.collect()),
+        Some("sources") => sources::command(args.collect()),
         Some("limits") => limits::command(args.collect()),
         Some("schedules") => {
             let operation = args.next().and_then(|verb| verb.into_string().ok());

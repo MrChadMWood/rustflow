@@ -1064,6 +1064,7 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         evaluation: None,
         empty: Vec::new(),
         paced: Vec::new(),
+        capture: None,
     };
     let accepted = engine.complete(&success).unwrap();
     let late = Envelope {
@@ -1080,6 +1081,7 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         evaluation: None,
         empty: Vec::new(),
         paced: Vec::new(),
+        capture: None,
     };
     // The 10 ms lease expires on real time; wait for it, without a budget.
     while engine.expired(1).unwrap().is_empty() {
