@@ -8,7 +8,8 @@ counted from ``T``, the UTC midnight at the start of the journey. Through
 the installed ``rflow``, ``rflow project`` and ``rflow worker`` only:
 
 1. (R32-AU10-1, R32-AU10-2, R32-AU10-3, R32-AU10-4) the flow ``orders``
-   (``load``, retry-safe, then ``publish``, marked ``backfill: false``) has a
+   (``load``, retry-safe, then ``publish``, marked ``backfill: false``, then
+   ``notify``) has a
    daily schedule from ``T-10d`` under ``catchup: latest`` and a
    ``backfill:`` block with the fixed lookback ``T-6d``. Two workers start
    at once with short leases: the schedule runs only ``T`` (whose ``load``
@@ -55,10 +56,38 @@ the installed ``rflow``, ``rflow project`` and ``rflow worker`` only:
    every filled key's body ran once and ``rflow partitions status`` reads
    each current, the failed ones missing.
 
-Killing the process inside the evaluation transaction itself is engine
-conformance (``a_policy_starts_one_backfill_through_lost_commits_and_a_
-second_evaluator``: a lost commit stores neither the backfill nor the
-cursor, a lost acknowledgement both).
+5. (R32-AU10-1, R32-AU10-2, R32-AU10-6) the flow ``tally`` (``count``,
+   then ``report``, marked ``backfill: false``) and the flow ``capped``
+   (``max-active-runs: 1``, ``on-limit: skip``). Eight malformed blocks are
+   refused at load with the project file's line (a missing lookback, an
+   unknown task, every task excluded, ``max-active: 0``, an opt-in, an
+   exclusion without the block, ``max-members: 4097``, a malformed
+   lookback), and so is a schedule of the flow named with 42 characters,
+   too long for its policy's backfill names. The schedule ``tally`` (from ``T-6d``,
+   ``catchup: all``, ``start-deadline: 2d``) is applied ``paused: true``:
+   its policy is never evaluated. ``rflow schedules skip`` records
+   ``T-3d`` and ``T-1d``; resumed, ``T-6d`` .. ``T-2d`` are past the start
+   deadline and the tick ``T`` is cancelled before its dispatch (the worker
+   then running excludes ``count``). ``capped``'s schedule
+   (from ``T-2d``, ``catchup: latest``) meets a manual run at the limit:
+   its tick ``T`` is skipped ``run_limit``. The policy ``tally.fill`` fills
+   ``T-5d`` .. ``T-1d`` (late and operator-skipped, never ``T-6d`` before
+   the lookback nor the cancelled ``T``), ``report`` skipped in each;
+   ``capped.fill`` fills ``T-1d`` and ``T``. A changed block plans only
+   ``update condition tally.fill``; a removed block retires
+   ``capped.fill``; ``rflow triggers pause tally.fill`` is refused. With
+   ``--postgres`` (R32-AU10-3), a database-side gate at COMMIT on the
+   ``automation`` table (``engine_commit_gate.py``) holds the policy
+   evaluation that inserts a new schedule's backfill; its worker is
+   SIGKILLed while it waits: a lost commit stores neither the backfill nor
+   the policy's cursor, a lost acknowledgement both, and the next worker
+   starts exactly one backfill.
+
+Step 1 also creates ``rflow backfills create orders --reprocess failed``,
+which alone runs the failed member ``T-3d`` again (R32-AU10-2), and
+repairs that member once its tick loads (``rflow backfills repair``):
+``publish`` and its dependant ``notify`` stay ``skipped: not_selected``
+(R32-AU10-4).
 """
 
 import argparse
@@ -80,6 +109,8 @@ from rflow.local import run_context, task
 FAIL = {fail!r}
 STALL = {stall!r}
 MARKER = Path({marker!r})
+# Once HEALED exists the broken ticks load (a repair, step 1).
+HEALED = Path({healed!r})
 
 
 @task(loss_policy="retry_safe")
@@ -89,13 +120,18 @@ def load():
         MARKER.write_text("started")
         while True:
             time.sleep(1)
-    if current in FAIL:
+    if current in FAIL and not HEALED.exists():
         raise ValueError(f"{{current}} is broken")
     return current
 
 
 @task(after=["load"])
 def publish():
+    return 1
+
+
+@task(after=["publish"])
+def notify():
     return 1
 """
 # Only the first member stalls, and only while STALL exists.
@@ -187,7 +223,7 @@ def month(at_s, back):
     return f"{index // 12:04}-{index % 12 + 1:02}"
 
 
-def project(case, ledger, sales=False, captions=None):
+def project(case, ledger, sales=False, captions=None, extra=("", "")):
     t = case.t
     text = (f"schedules:\n  daily:\n    flow: orders\n    every: 1d\n"
             f"    start: '{instant(t - 10 * DAY)}'\n")
@@ -209,6 +245,8 @@ def project(case, ledger, sales=False, captions=None):
                  f"    start: '{month(t, 3)}-01T00:00:00Z'\n    partitions: {rule}\n")
         settings += (f"    captions:\n      backfill:\n"
                      f"        lookback: '{month(t, 3)}-01'\n        max-members: {members}\n")
+    text += extra[0]
+    settings += extra[1]
     path = case.project / "rflow_project.yml"
     base = path.read_text().split("schedules:")[0]
     path.write_text(base + text + settings)
@@ -228,8 +266,9 @@ def gaps(case):
     t = case.t
     marker = case.root / "orders.started"
     first = key(t - 6 * DAY)
+    healed = case.root / "orders.healed"
     case.flow_file("orders", ORDERS.format(fail=[key(t), key(t - 3 * DAY)], stall=first,
-                                           marker=str(marker)))
+                                           marker=str(marker), healed=str(healed)))
     project(case, ledger=False)
     case.flow("deploy", "init")
     case.apply()
@@ -255,7 +294,8 @@ def gaps(case):
                 and request["context"]["exclude"] == ["publish"],
                 f"member: {request}")
         tasks = inspect(case, request["run"])["tasks"]
-        require(tasks["publish"]["state"] == "skipped", f"{request['run']}: {tasks}")
+        require(tasks["publish"]["state"] == "skipped" and tasks["notify"]["state"] == "skipped",
+                f"{request['run']}: {tasks}")
     scheduled = inspect(case, f"daily:{key(t)}")
     require(scheduled["state"] == "failed", f"the scheduled tick: {scheduled}")
     # Later workers start nothing more: the failed tick and the failed
@@ -271,8 +311,31 @@ def gaps(case):
     require(show["policy"]["name"] == "daily.fill" and show["started"] == 1
             and show["through"] >= instant(t - DAY), f"schedules show: {show}")
     require(case.flow("triggers", "list", "--json")["triggers"] == [], "a policy is a trigger")
+    # Only the operator's --reprocess failed runs the failed member again
+    # (R32-AU10-2): the other ticks succeeded and are passed over.
+    case.backfills("create", "orders", "--schedule", "daily", "--from", instant(t - 6 * DAY),
+                   "--to", instant(t), "--reprocess", "failed", "--name", "refill")
+    Worker(case, "refill", "--idle-exit", "15").exited()
+    refill = case.show("refill")
+    again = [r for r in refill["requests"] if r["run"]]
+    require([r["key"] for r in again] == [key(t - 3 * DAY)]
+            and refill["backfill"]["state"] == "completed", f"--reprocess failed: {refill}")
+    require(case.count("run", "flow = 'orders'") == 8, "--reprocess failed ran other ticks")
+    # A repair of the policy's failed member keeps the exclusion
+    # (R32-AU10-4): load runs again, publish and its dependant notify stay
+    # skipped.
+    healed.write_text("healed")
+    repair = case.backfills("repair", name, key(t - 3 * DAY))
+    require(repair["parent"] == f"{name}:{key(t - 3 * DAY)}", f"repair: {repair}")
+    Worker(case, "repair", "--idle-exit", "15").exited()
+    repaired = inspect(case, repair["run"])
+    tasks = repaired["tasks"]
+    require(repaired["state"] == "succeeded" and tasks["load"]["state"] == "succeeded"
+            and tasks["publish"]["state"] == "skipped" and tasks["notify"]["state"] == "skipped",
+            f"the repaired member: {repaired}")
     print("gaps: two killed evaluating workers left one policy backfill of the six coalesced "
-          "ticks inside the lookback; publish skipped; failed ticks never re-run")
+          "ticks inside the lookback; publish and notify skipped, also in a repair; failed "
+          "ticks never re-run but by --reprocess failed")
 
 
 def held(case):
@@ -466,7 +529,8 @@ def multi(case):
     require(filled(first) == first_keys, f"the first fills: {campaigns()}")
 
     target("partitions", "add", "sources", "gamma")
-    project(case, ledger=True, sales=True, captions=(rule, 32))
+    case.captions = (rule, 32)
+    project(case, ledger=True, sales=True, captions=case.captions)
     case.apply()
     gamma = [f"gamma|{months[n]}" for n in (3, 2, 1)]
     until("the new source's fills", sorted(first_keys + gamma))
@@ -491,6 +555,283 @@ def multi(case):
           "caught the new source up along time")
 
 
+# Step 5: the flow tally (count, then report, marked backfill: false) and
+# the flow capped, which admits one active run and skips the next.
+TALLY = """\
+from rflow.local import task
+
+
+@task
+def count():
+    return 1
+
+
+@task(after=["count"])
+def report():
+    return 1
+"""
+
+
+CAPPED = """\
+import time
+from pathlib import Path
+
+from rflow.local import task
+
+HOLD = Path({hold!r})
+
+
+@task
+def cap():
+    if HOLD.exists():
+        HOLD.write_text("started")
+        while HOLD.exists():
+            time.sleep(0.05)
+    return 1
+"""
+# Load refusals of the backfill: block (R32-AU10-4, R32-AU10-6), each with
+# the project file's line: the settings replacing tally's block.
+POLICY_REFUSALS = (
+    ("a missing lookback", "      backfill: {max-active: 2}\n", "lookback is required"),
+    ("an unknown task", "      backfill: {lookback: 3d}\n      tasks:\n"
+     "        nothere: {backfill: false}\n", "names no task of flow tally"),
+    ("every task excluded", "      backfill: {lookback: 3d}\n      tasks:\n"
+     "        count: {backfill: false}\n        report: {backfill: false}\n",
+     "every task opts out"),
+    ("out-of-range bounds", "      backfill: {lookback: 3d, max-active: 0}\n",
+     "max-active must be a positive integer"),
+    ("an opt-in", "      backfill: {lookback: 3d}\n      tasks:\n"
+     "        report: {backfill: true}\n", "accepts only false"),
+    ("an exclusion without the block", "      tasks:\n        report: {backfill: false}\n",
+     "applies only with flows.settings.tally.backfill"),
+    ("too many members", "      backfill: {lookback: 3d, max-members: 4097}\n",
+     "max-members must be at most 4096"),
+    ("a malformed lookback", "      backfill: {lookback: yesterday}\n",
+     "must be a date YYYY-MM-DD"),
+)
+# A schedule name whose policy and backfill names would be too long.
+LONG_SCHEDULE = "s" * 42
+
+
+def ticks(case):
+    """Step 5 (R32-AU10-1, R32-AU10-2, R32-AU10-3, R32-AU10-6): late,
+    operator-skipped and run-limit ticks are gaps, a cancelled tick is not;
+    a paused schedule pauses its policy; plan refusals; the block's change
+    and removal; on PostgreSQL, a lost evaluation commit and
+    acknowledgement."""
+    t = case.t
+    hold = case.root / "capped.hold"
+    case.flow_file("tally", TALLY)
+    case.flow_file("capped", CAPPED.format(hold=str(hold)))
+    lookback = {"tally": day(t - 5 * DAY), "capped": day(t - DAY)}
+
+    def write(paused, capped, tally_block=None, extra_schedules="", capped_block=True):
+        schedules = (f"  tally:\n    flow: tally\n    every: 1d\n"
+                     f"    start: '{instant(t - 6 * DAY)}'\n"
+                     f"    catchup: all\n    start-deadline: 2d\n    paused: {paused}\n")
+        block = tally_block or (f"      backfill: {{lookback: '{lookback['tally']}'}}\n"
+                                "      tasks:\n        report: {backfill: false}\n")
+        settings = "    tally:\n" + block
+        settings += "    capped:\n      max-active-runs: 1\n      on-limit: skip\n"
+        if capped:
+            schedules += (f"  capped:\n    flow: capped\n    every: 1d\n"
+                          f"    start: '{instant(t - 2 * DAY)}'\n    catchup: latest\n")
+            if capped_block:
+                settings += f"      backfill: {{lookback: '{lookback['capped']}'}}\n"
+        project(case, ledger=True, sales=True, captions=case.captions,
+                extra=(schedules + extra_schedules, settings))
+
+    def plan(label, code=0, error=None):
+        return case.journey.command(
+            f"project plan {label}", [case.journey.flow, "project", "plan", "--out",
+                                      case.root / f"ticks-{label.replace(' ', '-')}.json"],
+            cwd=case.project, env=case.env, code=code, error=error)
+
+    # Refusals at load, each naming the project file's line.
+    for label, block, words in POLICY_REFUSALS:
+        write("true", False, tally_block=block)
+        for expected in ("rflow_project.yml:", words):
+            plan(label, code=2, error=expected)
+    write("true", False, extra_schedules=f"  {LONG_SCHEDULE}:\n    flow: tally\n    every: 1d\n")
+    for expected in ("rflow_project.yml:", "a name of at most 41 characters"):
+        plan("a long schedule name", code=2, error=expected)
+    write("true", False)
+    planned = plan("created")
+    require("create condition tally.fill" in planned, f"plan: {planned}")
+    case.apply()
+
+    def policy(schedule):
+        return case.flow("schedules", "show", schedule, "--json")["backfill"]
+
+    # capped's flow runs one manual run that waits: its schedule's tick
+    # will meet the run limit. This worker never runs tally's count, so
+    # tally's tick T is cancelled before its dispatch.
+    hold.write_text("")
+    case.flow("deploy", "submit", "--flow", "capped", "--run-id", "cap-manual")
+    worker = Worker(case, "ticks", "--slots", "4", "--idle-exit", "15", "--exclude-task", "count")
+    case.wait("the manual capped run", lambda: hold.read_text() == "started", worker)
+    # Paused, the schedule's policy is paused too: never evaluated.
+    paused = policy("tally")
+    require(paused["evaluations"] == [] and paused["started"] == 0, f"paused policy: {paused}")
+    for n in (1, 3):
+        case.flow("schedules", "skip", "tally", "--at", instant(t - n * DAY), "--reason",
+                  "the source was down")
+    def requested(schedule):
+        rows = case.flow("schedules", "show", schedule, "--json")["requests"]
+        return {r["key"]: (r["state"], r.get("reason")) for r in rows}
+
+    # Resumed, and capped's schedule applied: T is requested and cancelled
+    # before its dispatch; T-6d .. T-2d are past the start deadline; T-3d
+    # and T-1d skipped by the operator.
+    write("false", True)
+    case.apply()
+    case.wait("tally's tick T", lambda: requested("tally").get(key(t), ("",))[0]
+              == "dispatched", worker)
+    cancelled = case.flow("deploy", "cancel", "--run-id", f"tally:{key(t)}")
+    require(set(cancelled.get("tasks", {}).values()) == {"cancelled_before_dispatch"},
+            f"tally's T: {cancelled}")
+
+    def campaign(schedule):
+        found = [b for b in policy_backfills(case) if b["started_by"] == f"policy {schedule}.fill"]
+        return found if found and all(b["state"] == "completed" for b in found) else None
+
+    # capped's tick T was skipped at the run limit (on-limit: skip).
+    case.wait("capped's tick at the run limit", lambda: requested("capped").get(key(t))
+              == ("skipped", "run_limit"), worker)
+    hold.unlink()
+    ticks_of = {"tally": [key(t - n * DAY) for n in range(5, 0, -1)],
+                "capped": [key(t - DAY), key(t)]}
+
+    def members(schedule):
+        """Each completed campaign's members, once they cover the gaps: the
+        policy may have examined capped's T while it was still pending,
+        and then fills it with a second campaign."""
+        found = sorted(campaign(schedule) or [], key=lambda b: b["name"])
+        shown = [(b["name"], case.show(b["name"])) for b in found]
+        rows = sorted(r["key"] for _, one in shown for r in one["requests"])
+        return shown if rows == ticks_of[schedule] else None
+
+    # A policy that met an outstanding tick is due again a minute later; a
+    # worker that idled out meanwhile is replaced until the fill is there.
+    workers = [worker]
+
+    def fill(schedule):
+        found = members(schedule)
+        if not found and workers[-1].process.poll() is not None:
+            workers.append(Worker(case, f"ticks-{len(workers)}", "--slots", "4",
+                                  "--idle-exit", "15"))
+        return found
+
+    def filled(schedule):
+        try:
+            return case.wait(f"{schedule}'s policy backfill", lambda: fill(schedule))
+        except AssertionError as error:
+            found = [(b["name"], b["state"], b["started_by"],
+                      sorted((r["key"], r["outcome"]) for r in case.show(b["name"])["requests"]))
+                     for b in policy_backfills(case)]
+            raise AssertionError(f"{error}: backfills {found}; {schedule}'s ticks "
+                                 f"{requested(schedule)}; its policy {policy(schedule)}") from None
+
+    (tally,) = filled("tally")
+    capped = filled("capped")
+    for one in workers:
+        one.exited()
+    Worker(case, "ticks-later", "--idle-exit", "15").exited()
+    require(len(campaign("tally")) == 1 and len(campaign("capped")) == len(capped),
+            "a further fill")
+    for schedule, shown in (("tally", [tally]), ("capped", capped)):
+        require(shown[0][0] == f"{schedule}.fill-{ticks_of[schedule][0]}"
+                and all(one["backfill"]["values"]["reprocess"] == "missing"
+                        and all(r["outcome"] == "succeeded" for r in one["requests"])
+                        for _, one in shown), f"{schedule}: {shown}")
+    tally = {"name": tally[0]}
+    # Under catchup: all the ticks past the start deadline are one range of
+    # the evaluation's explanation, never request rows.
+    states = requested("tally")
+    require(states.get(key(t - DAY)) == ("skipped", "operator")
+            and states.get(key(t - 3 * DAY)) == ("skipped", "operator")
+            and key(t - 4 * DAY) not in states and key(t - 5 * DAY) not in states,
+            f"tally's ticks: {states}")
+    shown = case.flow("schedules", "show", "tally", "--json")["evaluations"]
+    require(any((e["explanation"] or {}).get("missed_deadline") for e in shown),
+            f"tally's evaluations: {shown}")
+    require(inspect(case, f"tally:{key(t)}")["state"] == "cancelled", "T was not cancelled")
+    require(case.count("run", f"run LIKE '%{key(t - 6 * DAY)}%' AND flow = 'tally'") == 0,
+            "a tick before the lookback ran")
+    for member in ticks_of["tally"]:
+        tasks = inspect(case, f"{tally['name']}:{member}")["tasks"]
+        require(tasks["count"]["state"] == "succeeded" and tasks["report"]["state"] == "skipped",
+                f"{member}: {tasks}")
+
+    # The block changed: only its policy is planned; removed: retired.
+    write("false", True, tally_block=(f"      backfill: {{lookback: '{lookback['tally']}', "
+                                      "max-active: 2}\n      tasks:\n"
+                                      "        report: {backfill: false}\n"))
+    planned = plan("changed")
+    changes = [line for line in planned.splitlines()
+               if line.startswith(("create ", "update ", "retire ", "reactivate "))]
+    require(changes == ["update condition tally.fill"], f"a changed block planned: {planned}")
+    case.apply()
+    write("false", True, capped_block=False)
+    planned = plan("removed")
+    require("retire condition capped.fill" in planned, f"plan: {planned}")
+    case.apply()
+    retired = policy("capped")
+    require(retired["policy"]["state"] == "retired", f"capped's policy: {retired}")
+    require(case.flow("triggers", "list", "--json")["triggers"] == [], "a policy is a trigger")
+    case.flow("triggers", "pause", "tally.fill", code=2)
+    if case.postgres:
+        lost(case, write)
+    print("ticks: late (past the start deadline), operator-skipped and run-limit ticks filled, a cancelled tick not, "
+          "nothing before the lookback; paused schedule, paused policy; refusals with their "
+          "line; a changed block plans only the policy, a removed one retires it")
+
+
+def lost(case, write):
+    """PostgreSQL (R32-AU10-3): the policy's evaluation transaction, which
+    inserts its backfill, is held at COMMIT and its worker SIGKILLed."""
+    from engine_commit_gate import CommitGate
+    from engine_backfill import DATABASE, SCHEMA
+    t = case.t
+    names = []
+    for schedule, how in (("lostc", "commit"), ("losta", "acknowledgement")):
+        names.append(schedule)
+        extra = "".join(f"  {name}:\n    flow: tally\n    every: 1d\n"
+                        f"    start: '{instant(t - 3 * DAY)}'\n" for name in names)
+        write("false", True, extra_schedules=extra, capped_block=False)
+        case.apply()
+
+        def started():
+            return [b for b in policy_backfills(case)
+                    if b["started_by"] == f"policy {schedule}.fill"]
+
+        gate = CommitGate(case.journey, DATABASE, SCHEMA, "automation")
+        try:
+            evaluator = Worker(case, f"{schedule}-automation", "--role", "automation")
+            pid = gate.waiting(f"{schedule}.fill at COMMIT", evaluator.process)
+            evaluator.kill()
+            if how == "commit":
+                gate.lose_commit(pid)
+            else:
+                gate.lose_acknowledgement(pid)
+        finally:
+            gate.close()
+        through = case.flow("schedules", "show", schedule, "--json")["backfill"]
+        if how == "commit":
+            require(started() == [] and through["started"] == 0,
+                    f"{schedule}: a lost commit stored {started()} {through}")
+        else:
+            require(len(started()) == 1 and through["started"] == 1,
+                    f"{schedule}: a lost acknowledgement stored {started()} {through}")
+        Worker(case, f"{schedule}-after", "--idle-exit", "15").exited()
+        found = started()
+        require(len(found) == 1 and found[0]["state"] == "completed"
+                and found[0]["name"] == f"{schedule}.fill-{key(t - 3 * DAY)}",
+                f"{schedule}: after the lost {how}: {found}")
+    print("lost: a lost evaluation commit stored neither the backfill nor the cursor, a lost "
+          "acknowledgement both; the next worker started nothing twice")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres, "policy")
     case.t = int(time.time()) // DAY * DAY
@@ -499,6 +840,7 @@ def run(journey, postgres):
         held(case)
         partitioned(case)
         multi(case)
+        ticks(case)
     finally:
         case.stop_all()
 
