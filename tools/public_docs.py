@@ -171,6 +171,7 @@ LIMIT_MEANINGS = {
     "codec_source_files": "Source files hashed for one pinned "
     "custom-codec package.",
     "keyed_child_bytes": "Largest keyed-children result of one task, in bytes.",
+    "keyed_children": "Children one keyed-children result may name (its rows).",
     "materialization_assets": "Declared assets of one task materialized on "
     "the older route (mapped windows).",
     "once_scopes": "Once-only write scopes (`once=`) of one task.",
@@ -184,10 +185,10 @@ LIMIT_MEANINGS = {
     "request_bytes": "Bytes of one complete plan request: the source plus "
     "every task declaration.",
     "route_task_inputs": "Data inputs, and distinct predecessor tasks, of one task "
-    "on an older route: keyed children, approved PostgreSQL runs and capture links.",
+    "on an older route: approved PostgreSQL runs and capture links.",
     "route_tasks": "Tasks of one plan on the specialized routes that read "
     "their whole graph per attempt: named returns, "
-    "once-only scopes, keyed children, mapped windows and linked "
+    "once-only scopes, mapped windows and linked "
     "rerun selections.",
     "source_bytes": "Source bytes of the single-source routes: typed "
     "configuration, capture workspaces and YAML materialization.",
@@ -1167,7 +1168,7 @@ def legacy_facets_region(root):
     body = text[start:text.index("\n}\n", start)]
     names = re.findall(r'\bfacet\(\s*"([a-z_]+)"', body)
     if not names:
-        raise ValueError(f"`legacy_facets` in {LEGACY_FACETS_SOURCE} names no facet")
+        return "none: no plan facet takes the older route.\n"
     quoted = [f"`{name}`" for name in names]
     listed = quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
     return listed + ".\n"

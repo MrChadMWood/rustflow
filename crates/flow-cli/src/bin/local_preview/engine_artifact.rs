@@ -259,7 +259,7 @@ pub fn restore(args: Vec<OsString>) -> Result<Outcome> {
     let task = args
         .next()
         .and_then(|task| task.into_string().ok())
-        .filter(|task| wire::identifier(task))
+        .filter(|task| wire::task_name(task))
         .ok_or_else(|| usage("TASK must be a task name"))?;
     let file = args
         .next()
@@ -564,7 +564,7 @@ pub fn upstream(
     task: &str,
     attempt: &str,
 ) -> std::result::Result<Option<Value>, &'static str> {
-    if !(wire::identifier(task) && valid_key(attempt)) {
+    if !(wire::task_name(task) && valid_key(attempt)) {
         return Err(UNAVAILABLE);
     }
     if selector == "--postgres" {

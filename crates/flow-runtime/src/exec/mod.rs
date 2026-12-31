@@ -7,6 +7,7 @@
 //! any run in its queues and obtains each plan's code through [`Programs`].
 
 pub mod child;
+pub mod expansion;
 mod program;
 pub mod python;
 mod worker;

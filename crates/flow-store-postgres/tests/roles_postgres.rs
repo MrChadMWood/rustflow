@@ -272,6 +272,7 @@ fn neither_role_can_remove_a_guard_and_the_guard_binds_runtime() {
             paced: Vec::new(),
             capture: None,
             consumption: None,
+            expanded: None,
         })
         .unwrap();
     drop(engine);

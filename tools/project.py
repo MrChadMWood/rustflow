@@ -508,16 +508,15 @@ def contract_source(root, source, context, cache):
 
 
 def legacy_facets(root: Path) -> frozenset[str]:
-    """The facet names `engine::legacy_facets` checks, read from its source."""
+    """The facet names `engine::legacy_facets` checks, read from its source.
+
+    The function may name none: then no plan facet is an old-route use."""
     text = local_path(root, LEGACY_FACETS_SOURCE).read_text(encoding='utf-8')
     start = text.find('pub fn legacy_facets(')
     end = text.find('\n}\n', start)
     if start < 0 or end < 0:
         raise ValueError('Missing legacy facet list: ' + LEGACY_FACETS_SOURCE)
-    names = frozenset(re.findall(r'facet\("([a-z_]+)"', text[start:end]))
-    if not names:
-        raise ValueError('Missing legacy facet list: ' + LEGACY_FACETS_SOURCE)
-    return names
+    return frozenset(re.findall(r'facet\("([a-z_]+)"', text[start:end]))
 
 
 def validate_binding_route(root: Path, binding: dict, context: str, facets: dict) -> None:

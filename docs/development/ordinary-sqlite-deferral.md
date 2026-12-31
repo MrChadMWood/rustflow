@@ -20,8 +20,8 @@ The engine checkpoint is per task, so the deferral wire rules
 (`DEFERRAL_*`, `CHECKPOINT_REENTRY_REQUEST_SCOPE`,
 `POSTGRES_DEFERRAL_WITH_RETRY`) are `Removal::Lifted`: `check` skips them for
 an engine plan, `refusals.tsv` and the diagnostics page omit them, and they
-guard only the old routes that a legacy facet (`keyed_child`) or an old
-command form (a monthly window, `--expect-incarnation`) still takes. The
+guard only the old routes that an old command form (a monthly window,
+`--expect-incarnation`) still takes; no plan facet selects an old route. The
 SDK accepts `deferral` on any task whose keyword-only `checkpoint` is not an
 input, and the YAML frontend on any producer. The one combination the
 engine refuses is a once-only task that defers (`CHECKPOINT_WITH_ONCE` in

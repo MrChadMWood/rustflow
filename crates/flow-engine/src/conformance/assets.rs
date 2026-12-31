@@ -87,6 +87,7 @@ fn plan() -> PlanSpec {
                 ("balanced".into(), check(TOTALS, CheckSeverity::Error)),
             ]),
             partitions: None,
+            expands: None,
         },
     );
     plan

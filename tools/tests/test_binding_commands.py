@@ -438,7 +438,6 @@ def problems(commands):
 # whose segment names the key needs each token in the case's ``inputs`` text
 # (an environment variable may instead be assigned in that segment).
 DECLARED_INPUTS = (
-    ('tests/installed/ordinary_keyed_seal_loss.py', ('flow-local.debug',)),
     ('wheel_installed_public_schedule_batch_then_empty', ('RF_M405_INSTALLED_FLOW',)),
     ('web/catalog/postgres_operator_fixture.sh', ('INSTALLED_FLOW', 'CATALOG_BROWSER_PYTHON')),
     ('web/app/tests/', ('npm ci --offline --ignore-scripts',)),
@@ -498,14 +497,14 @@ class BindingCommandsResolve(unittest.TestCase):
 
 class DeclaredInputs(unittest.TestCase):
     def test_a_missing_input_is_detected_unless_declared_or_assigned(self):
-        command = ('python3 -B tests/installed/ordinary_keyed_seal_loss.py "$wheel" && cargo test -p flow-cli '
+        command = ('npm test -- web/app/tests/ && cargo test -p flow-cli '
                    '--test schedule_operator -- --exact wheel_installed_public_schedule_batch_then_empty')
         self.assertEqual(undeclared_inputs({'X': (command, 'A wheel.')}), {
-            ('X', 'tests/installed/ordinary_keyed_seal_loss.py', 'flow-local.debug'),
+            ('X', 'web/app/tests/', 'npm ci --offline --ignore-scripts'),
             ('X', 'wheel_installed_public_schedule_batch_then_empty', 'RF_M405_INSTALLED_FLOW')})
         self.assertEqual(undeclared_inputs({'X': (
             'RF_M405_INSTALLED_FLOW="$flow" ' + command.split(' && ')[1] + ' && ' + command.split(' && ')[0],
-            'flow-local.debug beside the wheel.')}), set())
+            'Run npm ci --offline --ignore-scripts first.')}), set())
         # A longer name that merely contains the token does not declare it.
         self.assertEqual(undeclared_inputs({'X': (
             'bash web/catalog/postgres_operator_fixture.sh',

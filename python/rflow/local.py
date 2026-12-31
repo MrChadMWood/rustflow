@@ -132,6 +132,7 @@ _LIMITS = {
     "assets_per_task": 16,
     "codec_source_files": 4096,
     "keyed_child_bytes": 1048576,
+    "keyed_children": 1024,
     "materialization_assets": 4,
     "once_scopes": 8,
     "plan_assets": 64,
@@ -1925,6 +1926,18 @@ def task(
 
 def _identifier(value):
     return type(value) is str and _IDENTIFIER.fullmatch(value) is not None
+
+
+_KEYED_CHILD_TASK = re.compile(r"[0-9a-f]{32}")
+
+
+def _task_name(value):
+    """A task of a run: a declared task, or a keyed child (``LEAF:`` and
+    32 hex digits, as a run report's ``keyed_children`` names it)."""
+    if type(value) is not str:
+        return False
+    leaf, colon, child = value.partition(":")
+    return _identifier(leaf) and (not colon or _KEYED_CHILD_TASK.fullmatch(child) is not None)
 
 
 _ELIGIBILITY_LIMIT = 256
@@ -5562,14 +5575,46 @@ def _engine_waiting_on(found):
     return found["until_ms"] is None or type(found["until_ms"]) is int
 
 
+def _engine_keyed_children(report):
+    """The child task names of a run report's ``keyed_children``: each
+    sealed producer with its leaf and the child task of every key."""
+    keyed = report.get("keyed_children", {})
+    tasks = report.get("tasks")
+    if type(keyed) is not dict or type(tasks) is not dict or ("keyed_children" in report and not keyed):
+        raise ValueError
+    names = set()
+    for producer, sealed in keyed.items():
+        if (
+            producer not in tasks
+            or type(sealed) is not dict
+            or sealed.keys() != {"template", "sealed_at_ms", "children"}
+            or not _identifier(sealed["template"])
+            or type(sealed["sealed_at_ms"]) is not int
+            or type(sealed["children"]) is not dict
+        ):
+            raise ValueError
+        for key, child in sealed["children"].items():
+            leaf, _, digest = child.partition(":") if type(child) is str else ("", "", "")
+            if (
+                type(key) is not str or not key
+                or leaf != sealed["template"]
+                or _KEYED_CHILD_TASK.fullmatch(digest) is None
+                or child not in tasks or child in names
+            ):
+                raise ValueError
+            names.add(child)
+    return names
+
+
 def _engine_report(result, *, running):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise _engine_failure(result, "report")
     try:
         report = _decode(result.stdout)
         _check_engine_run(report)
+        children = _engine_keyed_children(report)
         if (
-            report.keys() - {"assets"}
+            report.keys() - {"assets", "keyed_children"}
             != {"version", "route", "state", "counts", "tasks", *_ENGINE_RUN_FIELDS}
             or ("assets" in report and not _engine_structure(report["assets"]))
             or report["state"] not in _ENGINE_RUN_STATES
@@ -5582,7 +5627,7 @@ def _engine_report(result, *, running):
             raise ValueError
         for name, task in report["tasks"].items():
             if (
-                not _identifier(name)
+                not (_identifier(name) or name in children)
                 or type(task) is not dict
                 or task.get("state") not in _ENGINE_TASK_STATES
                 or not {"state", "attempts", "retries_used", "trigger_rule"} <= task.keys() <= {
@@ -5904,7 +5949,7 @@ def decisions(run_id, target, *, task=None, project=None):
     """
     if not _native_key(run_id):
         raise ValueError("run_id must be a run key")
-    if task is not None and not _identifier(task):
+    if task is not None and not _task_name(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
     if target is None:
         raise ValueError("target must name a target of the project")
@@ -5964,7 +6009,7 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None, target=No
     ``db``, ``postgres=True`` or ``target`` (a target of the project found from
     ``project``, default the current directory).
     """
-    if not _identifier(task):
+    if not _task_name(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
     args = ["explain", *_engine_run_id(run_id, required=True), "--task", task]
     if worker is not None:
@@ -6012,7 +6057,7 @@ def explain_run(run_id, task, db=None, *, postgres=False, worker=None, target=No
 def _engine_cancel(run_id, task, db, postgres, target=None, project=None):
     args = ["cancel", *_engine_run_id(run_id, required=True)]
     if task is not None:
-        if not _identifier(task):
+        if not _task_name(task):
             raise ValueError("task must be an ASCII identifier up to 64 characters")
         args.append(task)
     with _deployment_args(db, postgres, target, project) as backend:
@@ -6300,7 +6345,7 @@ def _inspect_attempts_request(db, *, postgres=False, backend=None):
 
 
 def _cancel_request(task, db, *, postgres=False, backend=None):
-    if not _identifier(task):
+    if not _task_name(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
     return ["cancel", task, *(backend or _backend_args(db, postgres))], None
 
@@ -6346,7 +6391,7 @@ def _check_run_cancellation(value):
 
 def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root=None, slot=None,
                               object_store=None, run_id=None):
-    if not _identifier(task):
+    if not _task_name(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
     if slot is not None and (not _identifier(slot) or slot == "result"):
         raise ValueError("slot must be an ASCII named output identifier other than 'result'")
@@ -6905,9 +6950,10 @@ def run(
     persist return values as objects. A success reports "object" with its
     codec and reference; codec failures report a fixed "stage". With one
     worker, pass ``max_attempts=1`` to stop after one attempt and resume later.
-    On unconfigured Python SQLite, ``keyed_child="leaf"`` pins a plain leaf
-    function. The sole task must return a bounded JSON list of keyed input rows.
-    Pass the same declaration on resume.
+    ``keyed_child="leaf"`` runs a plain function once per keyed row that
+    the plan's one JSON task returns (SQLite or PostgreSQL). The report's
+    ``keyed_children`` maps each key to its child task once the task has
+    succeeded. Pass the same declaration on resume.
     In unconfigured Python SQLite execution with a private artifact root,
     ``config=ConfigSnapshot(...)`` adds a JSON v1 ``configuration`` producer.
     Bind it by name with task inputs. Supply only nonsecret values,
@@ -8101,8 +8147,9 @@ def resume(
     Unconfigured SQLite object plans and local PostgreSQL JSON object or
     stock named JSON plans with one worker may use ``max_attempts=1`` to
     bound this resume command.
-    For keyed children, pass the original ``keyed_child`` declaration. Resume
-    uses the sealed argument rows once available.
+    For keyed children, pass the original ``keyed_child`` declaration. Once
+    the children exist, resume runs them from the retained rows and never
+    calls the producer again.
     If run used ``config=ConfigSnapshot(...)``, pass the same semantic
     snapshot again. Its lowered source is part of the exact retained plan;
     pending consumers read the accepted JSON object, not caller values.

@@ -167,3 +167,9 @@ fn visit(
     }
     Ok(())
 }
+
+/// `text` in Unicode normalization form C: the form an expansion key is
+/// compared and identified in.
+pub fn nfc(text: &str) -> String {
+    text.nfc().collect()
+}

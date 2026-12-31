@@ -777,9 +777,10 @@ Unconfigured SQLite plans can declare `output_codec` to
 persist return values as objects. A success reports "object" with its
 codec and reference; codec failures report a fixed "stage". With one
 worker, pass `max_attempts=1` to stop after one attempt and resume later.
-On unconfigured Python SQLite, `keyed_child="leaf"` pins a plain leaf
-function. The sole task must return a bounded JSON list of keyed input rows.
-Pass the same declaration on resume.
+`keyed_child="leaf"` runs a plain function once per keyed row that
+the plan's one JSON task returns (SQLite or PostgreSQL). The report's
+`keyed_children` maps each key to its child task once the task has
+succeeded. Pass the same declaration on resume.
 In unconfigured Python SQLite execution with a private artifact root,
 `config=ConfigSnapshot(...)` adds a JSON v1 `configuration` producer.
 Bind it by name with task inputs. Supply only nonsecret values,
@@ -879,8 +880,9 @@ dispatch lease expires.
 Unconfigured SQLite object plans and local PostgreSQL JSON object or
 stock named JSON plans with one worker may use `max_attempts=1` to
 bound this resume command.
-For keyed children, pass the original `keyed_child` declaration. Resume
-uses the sealed argument rows once available.
+For keyed children, pass the original `keyed_child` declaration. Once
+the children exist, resume runs them from the retained rows and never
+calls the producer again.
 If run used `config=ConfigSnapshot(...)`, pass the same semantic
 snapshot again. Its lowered source is part of the exact retained plan;
 pending consumers read the accepted JSON object, not caller values.

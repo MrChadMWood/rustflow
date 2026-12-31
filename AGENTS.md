@@ -43,14 +43,14 @@ New behavior goes on the execution-engine path:
 The older route is frozen and pending deletion: `PreviewStore`
 (`local_preview/store.rs`) and the commands built on it, routes that consume only
 `wire::Plan`, the `flow-store`/`flow-store-postgres` modules outside `v2`, and the
-route-based half of `flow-runtime`. Do not extend it. A plan still takes it only
-when `engine::legacy_facets` names one of its facets (every task that declares
-assets records them on the engine, and `rflow materialize` is an engine run of
-the plan in every form; `rflow mapped run-window` and `resume-window`, and a
-first run pinned with `--expect-incarnation`, are the old command forms);
-`python3 tools/public_docs.py generate` lists them from that function:
+route-based half of `flow-runtime`. Do not extend it. Only the old command
+forms still take it: `rflow mapped run-window` and `resume-window`, a run
+pinned with `--expect-incarnation`, and `run` or `resume` against a store the
+older route wrote. A plan would also take it when `engine::legacy_facets` named
+one of its facets; `python3 tools/public_docs.py generate` lists them from
+that function:
 <!-- generated: legacy-facets -->
-`keyed_child`.
+none: no plan facet takes the older route.
 <!-- end generated: legacy-facets -->
 Moving a facet means lowering it onto the kernel and deleting its entry.
 

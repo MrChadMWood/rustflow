@@ -131,6 +131,17 @@ class BindingRoutes(CatalogFixture):
         self.assert_refuses('Unknown old-route use (not a legacy facet or old journey): '
                             'CASE-A current binding: deferral')
 
+    def test_an_empty_facet_list_leaves_only_the_old_journeys(self):
+        source = self.root / 'crates/flow-cli/src/bin/local_preview/engine.rs'
+        source.parent.mkdir(parents=True)
+        source.write_text('pub fn legacy_facets(plan: &Plan) -> Vec<Facet> {\n    Vec::new()\n}\n')
+        self.bind(0, route='old', old_route=['keyed_child'])
+        self.assert_refuses('Unknown old-route use (not a legacy facet or old journey): '
+                            'CASE-A current binding: keyed_child')
+        self.bind(0, route='old', old_route=['mapped'])
+        result = command(self.root, 'check-contracts')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_old_route_pass_is_never_counted_as_engine_pass(self):
         self.write_facets()
         self.bind(0, 'PASS', route='old', old_route=['loss_policy'])

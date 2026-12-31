@@ -73,6 +73,7 @@ fn partitioned_runs(db: &Path, domain: &[String], selected: usize, values: usize
                 },
             )]),
             partitions: None,
+            expands: None,
         },
     );
     producer
@@ -126,6 +127,7 @@ fn partitioned_runs(db: &Path, domain: &[String], selected: usize, values: usize
             paced: Vec::new(),
             capture: None,
             consumption: None,
+            expanded: None,
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}
@@ -501,6 +503,7 @@ fn a_bound_asset_without_records_states_its_domain_and_the_run_its_selection() {
             outputs: BTreeMap::from([(ORDERS.into(), "asset_00".into())]),
             checks: BTreeMap::new(),
             partitions: None,
+            expands: None,
         },
     );
     plan.partitions

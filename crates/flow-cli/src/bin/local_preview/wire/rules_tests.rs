@@ -44,13 +44,11 @@ mod legacy {
             let [producer] = plan.tasks.as_slice() else {
                 return Err(Error::Contract);
             };
-            if !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite))
-                || !identifier(template.task())
+            if !identifier(template.task())
                 || template.task() == producer.name
                 || !template.inputs().iter().all(|name| identifier(name))
                 || template.inputs().len() > MAX_PREDECESSORS
                 || !template.inputs().windows(2).all(|pair| pair[0] < pair[1])
-                || !plan.artifacts
                 || plan.monthly_window.is_some()
                 || plan.repair_source.is_some()
                 || !producer.inputs.is_empty()

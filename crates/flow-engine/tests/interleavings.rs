@@ -167,6 +167,7 @@ impl World {
             paced: Vec::new(),
             capture: None,
             consumption: None,
+            expanded: None,
         };
         let task = admission.invocation.id.task.clone();
         match engine.complete(&envelope) {
@@ -479,6 +480,7 @@ mod schedules {
                             paced: Vec::new(),
                             capture: None,
                             consumption: None,
+                            expanded: None,
                         };
                         engine.complete(&envelope).unwrap();
                     }
@@ -760,6 +762,7 @@ mod sensors {
                 paced: Vec::new(),
                 capture: None,
                 consumption: None,
+                expanded: None,
             };
             if let Some(fault) = fault {
                 engine.store_mut().controls.fail_next_commit(fault);
@@ -1011,6 +1014,7 @@ mod gates {
                     outputs: BTreeMap::from([("sales:inbox".into(), "asset.0".into())]),
                     checks: BTreeMap::new(),
                     partitions: None,
+                    expands: None,
                 },
             );
             plan.requires.insert(
@@ -1131,6 +1135,7 @@ mod gates {
                 paced: Vec::new(),
                 capture: None,
                 consumption: None,
+                expanded: None,
             };
             match engine.complete(&envelope) {
                 Ok(receipt) => {
@@ -1413,6 +1418,7 @@ mod ordered {
                 paced: Vec::new(),
                 capture: None,
                 consumption: None,
+                expanded: None,
             };
             match engine.complete(&envelope) {
                 Ok(receipt) => {
@@ -1721,6 +1727,7 @@ mod grouped {
                 paced: Vec::new(),
                 capture: None,
                 consumption: None,
+                expanded: None,
             };
             match engine.complete(&envelope) {
                 Ok(receipt) => {
@@ -2022,6 +2029,7 @@ mod admissions {
                     paced: Vec::new(),
                     capture: None,
                     consumption: None,
+                    expanded: None,
                 })
                 .unwrap();
             let output = engine.outputs(&name).unwrap().remove(0);
@@ -2108,6 +2116,7 @@ mod admissions {
                 paced: Vec::new(),
                 capture: None,
                 consumption: None,
+                expanded: None,
             };
             match engine.complete(&envelope) {
                 Ok(_) | Err(Error::Rejected(Rejection::Stale)) => {}

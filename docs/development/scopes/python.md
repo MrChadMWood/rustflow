@@ -104,12 +104,15 @@ input and removed authoring source, keeps the first receipt and allocation
 unchanged, and runs only the remaining children before collecting the results.
 The test checks the exact bindings and receipts, one attempt per task, and
 passive replay without a worker. This fixture exercises a separate native
-Definition route. The [installed SQLite `--keyed-child` route](../../runbooks/local-python-tasks-details.md#run-keyed-children-from-one-json-result)
-uses the stock JSON return path and supports one producer and one plain leaf.
-The worker receives one sealed read-only descriptor for the original row and
-binds the exact declared keywords to that callable. For the focused installed
-journey, run `python3.14 -E -s -B tests/installed/ordinary_keyed_children.py
-/absolute/path/to/cp314-preview.whl` against a matching stock wheel.
+Definition route. [`--keyed-child`](../../runbooks/local-python-tasks-details.md#run-keyed-children-from-one-json-result)
+is an expansion of the execution engine
+([design](../../../crates/flow-engine/ARCHITECTURE.md#expansions-keyed-children)):
+the SDK lowers one producer and one plain leaf, the engine worker checks the
+producer's rows and runs each child with the values of its own row, read from
+the producer's retained result. For the focused installed journey, run
+`python3.14 -B tests/installed/engine_keyed_children.py
+/absolute/path/to/cp314-preview.whl` (add `--postgres` for PostgreSQL)
+against a matching stock wheel.
 
 ### Dependency authoring
 

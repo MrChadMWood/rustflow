@@ -316,6 +316,7 @@ fn empty_prior_day<B: Backend>(h: &mut Harness<B>) {
                 outputs: BTreeMap::from([(asset.into(), "asset.0".into())]),
                 checks: BTreeMap::new(),
                 partitions: None,
+                expands: None,
             },
         );
     }

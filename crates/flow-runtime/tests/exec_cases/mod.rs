@@ -1243,6 +1243,7 @@ fn refusals<D: Deployment>(h: &Harness<D>) {
             checks: Vec::new(),
             empty: Vec::new(),
             capture: None,
+            expanded: None,
         },
         "b" => Outcome::Succeeded {
             outputs: vec![("undeclared".into(), b"1".to_vec())],
@@ -1250,6 +1251,7 @@ fn refusals<D: Deployment>(h: &Harness<D>) {
             checks: Vec::new(),
             empty: Vec::new(),
             capture: None,
+            expanded: None,
         },
         _ => Outcome::value(vec![b'x'; 64 * 1024]),
     });

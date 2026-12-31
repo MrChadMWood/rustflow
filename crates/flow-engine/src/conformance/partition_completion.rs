@@ -108,6 +108,7 @@ pub(super) fn plan(optional: bool) -> PlanSpec {
                 ),
             ]),
             partitions: None,
+            expands: None,
         },
     );
     plan.partitions.domains.insert(REGIONS.into(), regions());

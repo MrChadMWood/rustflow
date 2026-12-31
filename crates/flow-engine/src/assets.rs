@@ -69,11 +69,19 @@ pub struct TaskAssets {
     /// in `PlanSpec.partitions`, never here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partitions: Option<crate::partition::TaskPartitions>,
+    /// The template the invocation's accepted success expands, written by
+    /// submission only ([`crate::expansion`]): a plan declares templates
+    /// in `PlanSpec.expand`, never here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expands: Option<String>,
 }
 
 impl TaskAssets {
     pub fn is_empty(&self) -> bool {
-        self.outputs.is_empty() && self.checks.is_empty() && self.partitions.is_none()
+        self.outputs.is_empty()
+            && self.checks.is_empty()
+            && self.partitions.is_none()
+            && self.expands.is_none()
     }
 
     /// The stored `invocation.assets` text: `{}` when none.
@@ -402,6 +410,7 @@ mod tests {
                 ),
             ]),
             partitions: None,
+            expands: None,
         };
         let text = assets.text();
         assert_eq!(

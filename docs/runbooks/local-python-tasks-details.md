@@ -262,11 +262,12 @@ raw bytes route does not apply to managed objects.
 
 ### Run keyed children from one JSON result
 
-On unconfigured local SQLite, select a plain Python leaf function with
-`--keyed-child`. Declare one `@task` producer with JSON v1 and
-`max_bytes` at most 1 MiB. Return a list of rows with exactly `key` and `inputs`.
-Every row supplies all named leaf arguments, including keyword-only parameters.
-The leaf returns a scalar (`False` and `None` are both successes).
+Select a plain Python leaf function with `--keyed-child` to run it once per
+row that the plan's one task returns. Declare one `@task` producer with JSON
+v1 and `max_bytes` at most 1 MiB. Return a list of rows with exactly `key` and
+`inputs`. Every row supplies all named leaf arguments, including keyword-only
+parameters. The leaf needs no decorator and returns one value (`False` and
+`None` are both successes).
 
 ```python
 from rflow.local import task
@@ -281,36 +282,66 @@ def score(*, count):
 ```
 
 ```sh
-mkdir -m 700 objects
-rflow run source.py --db keyed.sqlite --artifact-root objects --keyed-child score --max-attempts 1
+rflow run source.py --db keyed.sqlite --keyed-child score
 rflow inspect --db keyed.sqlite
-rflow resume source.py --db keyed.sqlite --artifact-root objects --keyed-child score --max-attempts 1
-rflow resume source.py --db keyed.sqlite --artifact-root objects --keyed-child score
 ```
 
-The SDK uses `keyed_child="score"` on `run` and `resume`. Keep the original
-source and declaration for resume. With one worker, each `--max-attempts 1`
-command stops after one attempt; exit 1 reports incomplete work. A stop just
-after the producer accepts leaves no children yet. The next command seals the
-entire expansion from that accepted return before claiming a child. Missing or
-invalid bytes before sealing refuse the whole batch. Resume after sealing uses
-the original argument rows and does not reopen the producer blob or repeat
-accepted tasks. Ambiguous attempts retain the hold policy.
+The SDK uses `keyed_child="score"` on `run` and `resume`. It works the same on
+SQLite and PostgreSQL. A producer result above the inline value limit needs
+`--artifact-root` or `--object-store`, like any other value.
 
-Keys are case-sensitive NFC identities, independent of row order. Duplicate
-normalized keys refuse the entire expansion. The native limits are 63 rows, 256
-UTF-8 bytes per key, 1 MiB for the producer result and aggregate canonical rows
-and keys, depth 32, and 4,096 JSON nodes. Input values use structural JSON
-(including integers of magnitude below 2⁵³); argument values are not NFC
-normalized. `[]` seals a successful empty expansion.
+When the producer succeeds, the same store transaction that accepts its result
+also creates every child and records the key-to-child map. There is no state
+with an accepted result and missing children, and none with children of a
+result that was not accepted: if the process dies before that transaction
+commits, no child exists and the producer is an interrupted attempt (held for
+`rflow recovery`, or retried by the worker when you run `resume`, as for any
+task); if it dies afterwards, every child exists exactly once.
 
-`inspect` works without source or the artifact root. `keyed_children` reports the
-template digest and callable, original successful producer receipt, and `children`
-as a key-to-task-ID map (`null` until sealed). The `tasks` map reports outcomes
-under those IDs. Inspection does not decode or expose the argument rows.
-This route covers one producer and one leaf template; YAML, linked and selected
-reuse, passive restore, PostgreSQL, collection tasks and
-nested expansion are outside this route.
+A child is named by its key alone: `LEAF:` and the first 32 hex digits of the
+SHA-256 of `rustflow/expansion-child/v1`, a zero byte and the key in Unicode
+normalization form C. The order of the rows, their position and their values
+do not change it, so a producer that is run again after an interruption and
+finds the same keys in another order names the same children. Keys are
+case-sensitive; two keys that are equal after normalization are an error.
+
+After the children are created the producer never runs again for them. Each
+child reads the values of its own row from the producer's retained result,
+exactly as the producer encoded them (argument values are not normalized).
+`resume` continues the run with the same source and `--keyed-child`; another
+leaf, no leaf or a changed source is another plan, which `resume` refuses with
+`ENGINE_RESUME_MISMATCH`.
+
+A child is an ordinary task of the run: `inspect` lists it under its task
+name with its state, attempts and value; `explain`, `cancel` and `recovery`
+take that name as `--task`; an interrupted child is held or retried like any
+task. The run report adds `keyed_children`, once the children exist:
+
+```json
+"keyed_children": {
+  "discover": {
+    "template": "score",
+    "sealed_at_ms": 1798745100671,
+    "children": {"north": "score:5f0c…", "south": "score:91ab…"}
+  }
+}
+```
+
+`task_count` counts the producer and its children. `[]` creates no children
+and the run succeeds.
+
+A result that cannot be expanded fails the producer with failure class
+`expansion_invalid` and
+creates no child: a result that is not a list of `{"key", "inputs"}` rows, a
+row whose inputs are not exactly the leaf's parameters, an empty key or one
+longer than 256 UTF-8 bytes, two keys equal after normalization, or more than
+1,024 rows. The failure is the task's outcome: correct the producer and start
+a new run.
+
+Not supported: more than one producer or leaf in a plan, tasks before the
+producer or after the children, a retry policy on the producer, YAML sources,
+`--config`, and `rflow rerun` of a keyed run (refused with
+`RERUN_EXPANSION_UNSUPPORTED`; start a new run instead).
 
 ### Run a control join after a known failure
 

@@ -330,6 +330,7 @@ fn run_job(mut job: Job) -> Done {
             checks,
             empty,
             capture,
+            expanded,
         } => Done {
             attempt,
             placed: Some(place_outputs(
@@ -345,6 +346,7 @@ fn run_job(mut job: Job) -> Done {
                 checks,
                 empty,
                 capture,
+                expanded,
             },
             unavailable,
         },
@@ -2201,6 +2203,7 @@ impl<S: Store> Worker<'_, S> {
         let mut evaluation = None;
         let mut reported_empty = Vec::new();
         let mut reported_capture = None;
+        let mut reported_expanded = None;
         let (status, outputs, report, checks) = match outcome {
             Outcome::Evaluated {
                 evaluation: evaluated,
@@ -2265,7 +2268,9 @@ impl<S: Store> Worker<'_, S> {
                 checks,
                 empty,
                 capture,
+                expanded,
             } => {
+                reported_expanded = expanded;
                 reported_empty = empty;
                 reported_capture = capture.filter(|_| running.captures);
                 let placed = placed.unwrap_or_else(|| {
@@ -2331,10 +2336,38 @@ impl<S: Store> Worker<'_, S> {
             paced,
             capture: reported_capture,
             consumption,
+            expanded: None,
         };
+        if envelope.status == Status::Succeeded {
+            envelope.expanded = reported_expanded;
+        }
+        let too_many = envelope
+            .expanded
+            .as_ref()
+            .is_some_and(|expanded| !expanded.is_well_formed(&limits));
+        if too_many {
+            // More children than the deployment seals for one producer.
+            envelope.status = Status::Failed {
+                class: flow_engine::expansion::FAILURE_INVALID.into(),
+                body_started: BodyStarted::Yes,
+                retry_after_ms: None,
+            };
+            envelope.outputs.clear();
+            envelope.checks.clear();
+            envelope.empty.clear();
+            envelope.consumption = None;
+            envelope.expanded = None;
+            envelope.report = encode_report(
+                &running.generation.report(worker_note(
+                    "the result has more rows than one expansion may have children",
+                )),
+                limits.report_bytes,
+            );
+        }
         if envelope.status == Status::Succeeded
             && let Some(why) = slice_problem(&envelope, &running.outputs, &running.output_slices)
         {
+            envelope.expanded = None;
             // Established here, not left to a completion the store would
             // refuse and leave to expire.
             envelope.status = Status::Failed {
@@ -2364,6 +2397,7 @@ impl<S: Store> Worker<'_, S> {
             envelope.empty.clear();
             envelope.evaluation = None;
             envelope.consumption = None;
+            envelope.expanded = None;
             envelope.report = encode_report(
                 &running
                     .generation
@@ -2508,6 +2542,7 @@ impl<S: Store> Worker<'_, S> {
             paced,
             capture: None,
             consumption: None,
+            expanded: None,
         };
         if let Completed::Unknown = self.complete(&envelope)? {
             self.pending.push(envelope);
@@ -2545,6 +2580,7 @@ impl<S: Store> Worker<'_, S> {
                     paced: envelope.paced.clone(),
                     capture: None,
                     consumption: None,
+                    expanded: None,
                 };
                 result = self.engine.complete(&failure);
                 break;
@@ -2570,6 +2606,7 @@ impl<S: Store> Worker<'_, S> {
                 paced: envelope.paced.clone(),
                 capture: None,
                 consumption: None,
+                expanded: None,
             };
             result = self.engine.complete(&failure);
         }

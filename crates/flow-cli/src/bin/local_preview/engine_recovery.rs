@@ -422,6 +422,7 @@ fn retained(path: &std::path::Path) -> Result<Envelope> {
         paced: Vec::new(),
         capture: None,
         consumption: None,
+        expanded: None,
     })
 }
 
@@ -487,6 +488,7 @@ fn confirmed(value: &str, held: Held) -> Result<Envelope> {
         paced: Vec::new(),
         capture: None,
         consumption: None,
+        expanded: None,
     })
 }
 

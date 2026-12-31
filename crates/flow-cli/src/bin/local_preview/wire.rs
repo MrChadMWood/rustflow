@@ -1022,6 +1022,13 @@ pub fn identifier(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// A task of an engine run as a command names it: a declared task, or a
+/// keyed child (`LEAF:` and the 32 hex digits a run report's
+/// `keyed_children` shows).
+pub fn task_name(name: &str) -> bool {
+    identifier(flow_engine::expansion::member_name(name))
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum OrdinaryExecution {
     Sqlite,

@@ -593,6 +593,11 @@ pub enum Mutation {
     InsertResolution(ResolutionRow),
     /// The link of a linked run; written with its first submission page.
     InsertRunLink(RunLinkRow),
+    /// The sealed expansion of a producer; written with the acceptance of
+    /// its success and the children's invocations. Fails on an existing one.
+    /// Adds its `children` to the run's `tasks`: the run's task count is
+    /// its invocations.
+    InsertExpansion(ExpansionRow),
     /// One applied project plan. Fails on an existing generation or plan
     /// digest.
     InsertProjectRevision(ProjectRevisionRow),
@@ -925,6 +930,10 @@ pub trait Tx {
     /// The link of a linked run, or `None` for a run submitted without one.
     /// Takes no lock: the row is immutable once written.
     fn load_run_link(&mut self, run: &str) -> StoreResult<Option<RunLinkRow>>;
+
+    /// The sealed expansions of a run, ascending by producer. Takes no
+    /// lock: a row is immutable once written.
+    fn load_expansions(&mut self, run: &str) -> StoreResult<Vec<ExpansionRow>>;
 
     /// The binding of one invocation of a linked run, if it is bound.
     /// Takes no lock: the row is immutable once written.

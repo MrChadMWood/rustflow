@@ -550,6 +550,87 @@ selection with `RERUN_PARTITION_OUTSIDE_PARENT` (also `preview_rerun`). `link::d
 compares each task's slice digest, so a narrowed task re-executes on the subset, a task
 whose slices do not change binds, and a slice left out keeps the parent's record.
 
+## Expansions (keyed children)
+
+REVISED-PLAN §6.1: "Dynamic mapped children receive stable mapping identities and immutable
+expansion manifests. A crash while publishing an expansion cannot create untracked children
+or silently duplicate admitted branches." (case R32-S18). One mechanism serves it: a
+task's accepted success may *expand* a template into child invocations of the same run.
+Children are ordinary invocations from then on; nothing else in the lifecycle is special.
+
+**Plan** (`PlanSpec.expand`, absent when empty so other plans keep their revision):
+template name to `ExpandSpec { over, task, inputs }`. `over` is the producer, a task of the
+plan; `task` is the template, a whole `TaskSpec` whose `after` names only the producer (a
+`data` edge delivers the producer's value to every child, a `control` edge only orders);
+`inputs` are the names every row gives a value for, which the engine stores and the
+worker checks. A template is not an invocation: submission writes none for it. A producer
+feeds one template. A task that joins the children declares an `expansion` edge to the producer
+(`EdgeKind::Expansion`, no slot or parameter): "after the producer and every child it
+seals". Authoring stays one line (`rflow run FILE --keyed-child LEAF`,
+`keyed_child="leaf"`): the template is derived from the leaf function's signature.
+
+**Identity.** A child of key `K` is task `TEMPLATE:H`, `H` the first 32 hex digits of
+`sha256("rustflow/expansion-child/v1\0" + NFC(K))` (`expansion::child_task`). It depends
+on the template name and the key only, never on the order, the position or the values
+of the discovery, so a producer that discovers the same keys in another order on a later
+attempt names the same children. Plan validation reserves the form: no task or template
+name ends in `:` and 32 hex digits.
+
+**Seal.** The producer's success envelope carries `expanded`: the template and its keys
+(NFC, unique, ascending, each 1 to `expansion_key_bytes` = 256 bytes, at most
+`Limits::expansion_children` = 1024). The worker derives them from the body's result
+(`flow_runtime::exec::expansion`: a JSON list of `{"key", "inputs"}` rows); a result it
+cannot expand (not such a list, two keys equal after NFC, a row whose inputs are not
+exactly the template's, too many rows) is the attempt's failure `expansion_invalid`, and
+nothing is sealed. A child's body receives the inputs of its own row, found in the
+producer's retained value by the child's task key and passed byte for byte. The completion transaction that accepts the
+success (`complete`, and `resolve` with `reconcile_completion`) also writes, through
+`expansion::Sealing`:
+
+- one `expansion` row (`run`, `producer`, `template`, `commit_id`, `children`, `manifest`,
+  `sealed_at_ms`): the immutable manifest, canonical JSON `{KEY: CHILD TASK}` ascending by
+  key. Insert-only, primary key `(run, producer)`; removed with its run;
+- one `invocation` per key, copied from the template (definition, inputs, slots, retry,
+  loss policy, queue, trigger rule, deadline bounded by the run's), `ready`;
+- the template's edges for each child, and one `control` edge from each child to every
+  task that holds an `expansion` edge to the producer.
+
+There is no state in which the outcome is accepted and the children are not: a crash
+before the commit leaves an unaccepted attempt (the producer's own loss policy decides;
+a repeated discovery names the same children), a crash after it leaves every child, and
+a replay of the commit writes nothing. A success of a producer without a well-formed
+`expanded` for its template, or one from any other task, is `Conflict`. Discovery is
+never repeated after the seal: the children read the producer's retained value through
+their `data` edge like any dependant (guard 8 input availability applies; an expired or
+missing value holds or fails the child, it does not rediscover).
+
+**Joins.** The producer's invocation stores the template it expands
+(`invocation.assets.expands`, written by submission). `decide::readiness` counts an
+`expansion` edge as its producer until the producer succeeds and ignores it afterwards:
+from then on the join's trigger rule reads the children. The completion that seals
+overlays the new children (`ready`) on the producer's loaded dependants before it
+advances them, so a join never becomes ready in the sealing transaction; an expansion of
+no children is a join over nothing, ready under every rule. A failed, skipped or
+cancelled producer counts as that predecessor state.
+
+**Everything else is the ordinary lifecycle.** A child is claimed through the same
+guards, retried by the template's policy, held or dispatched again by its loss policy,
+cancelled with its run, bounded by the run's deadline and concurrency, explained by
+`explain`, and exported by history as any invocation. Limit and task-group membership
+reads a child as its template (`expansion::template_of`). The run's outcome counts
+children like any task, and the seal adds them to `run.tasks`
+(`Mutation::InsertExpansion`), so the count is the run's invocations.
+`Engine::expansions` reads a run's manifests (the report's `keyed_children`).
+
+**Refused** (`INVALID_EXPANSION` at validation unless noted): a template with
+predecessors other than its producer, `once`/write scopes, a checkpoint, assets,
+partition ports, a gate, an order, a source or a consumer port; inputs that are not
+distinct ascending names; a template or task named like a child; a second template over one producer; an `expansion` edge to a task
+that expands nothing, or beside another edge to the same producer; an evaluator plan with
+one. A linked rerun of a plan with an expansion is refused with
+`RERUN_EXPANSION_UNSUPPORTED` (inheriting a parent's manifest is not built); a run is
+continued with `resume`, and a child that failed is retried there.
+
 ## Run context
 
 `RunRequest.context` is an optional document stored as `run.context`, immutable: what a

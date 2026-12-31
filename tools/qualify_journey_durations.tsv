@@ -10,6 +10,7 @@ daily_backfill_large_resume	237.000
 tools-tests/test_prepared_projects.py	234.617
 engine_deferral	120.000
 engine_loss_policy	150.000
+engine_keyed_children	45.000
 engine_budgets	60.000
 native-postgres/local_preview_ten_thousand_task_plan_pages_and_records_budgets	202.595
 tools-tests/test_publication_journey.py	200.093
@@ -41,6 +42,7 @@ tools-tests/test_selected_provider_dependencies.py	171.645
 postgres-fault-paused-worker	77.621
 postgres-engine_deferral	120.000
 postgres-engine_loss_policy	160.000
+postgres-engine_keyed_children	53.000
 postgres-engine_budgets	70.000
 fault-paused-worker	75.287
 daily_backfill_stage_restart	66.502
@@ -233,7 +235,6 @@ workspace/flow-cli: unittests src/bin/flow-local.rs	9.439
 tools-tests/test_authoring_provenance.py	9.268
 postgres-ordinary_multi_repair	9.132
 ordinary_recovery	9.051
-ordinary_keyed_seal_loss	9.000
 postgres-many_runs	9.000
 ordinary_typed_config_cli	9.000
 engine_values	8.938
@@ -249,7 +250,6 @@ native-postgres/postgres_store_never_duplicates_an_effect_across_the_fault_corpu
 postgres-ordinary_object_schedule	8.328
 local-hij/ordered-sensor-race	8.201
 postgres-structural_columns	8.147
-ordinary_keyed_children	8.017
 ordinary_asset_run	8.000
 tools-tests/test_sdk_transport.py	7.991
 tools-tests/test_command_result_contract.py	7.689

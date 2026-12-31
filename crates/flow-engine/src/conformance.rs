@@ -25,6 +25,7 @@ mod conditions;
 mod consumers;
 mod context;
 mod eligibility;
+mod expansions;
 pub mod faults;
 mod fill;
 mod gates;
@@ -266,6 +267,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(limit_pacing::cases::<B>());
     cases.extend(consumers::cases::<B>());
     cases.extend(protected_consumers::cases::<B>());
+    cases.extend(expansions::cases::<B>());
     cases
 }
 
@@ -441,6 +443,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         paced: Vec::new(),
         capture: None,
         consumption: None,
+        expanded: None,
     }
 }
 
@@ -461,6 +464,7 @@ fn fail(admission: &Admission, commit: &str, class: &str) -> Envelope {
         paced: Vec::new(),
         capture: None,
         consumption: None,
+        expanded: None,
     }
 }
 

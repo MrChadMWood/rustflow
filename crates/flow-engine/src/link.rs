@@ -278,6 +278,15 @@ pub fn decide(
     slices: &BTreeMap<String, String>,
 ) -> Result<RerunDecision, Vec<Diagnostic>> {
     let mut found = Vec::new();
+    // Inheriting a parent's sealed children is not built: a run with an
+    // expansion is continued, not rerun.
+    if !plan.expand.is_empty() {
+        return Err(vec![diagnostic(
+            crate::expansion::RERUN_EXPANSION_UNSUPPORTED,
+            None,
+            "a plan with keyed children is not rerun; resume the run, or run it again",
+        )]);
+    }
     if !parent.run.sealed {
         found.push(diagnostic(
             "RERUN_PARENT_UNSEALED",
@@ -857,6 +866,7 @@ pub fn narrow(
             .map(|(name, check)| (name.clone(), check.clone()))
             .collect(),
         partitions: assets.partitions.clone(),
+        expands: None,
     };
     (slots, narrowed)
 }

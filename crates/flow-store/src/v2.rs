@@ -1659,6 +1659,30 @@ impl Tx for SqliteTx<'_> {
             .map_err(db)
     }
 
+    fn load_expansions(&mut self, run: &str) -> StoreResult<Vec<ExpansionRow>> {
+        self.tx
+            .prepare(
+                "SELECT run, producer, template, commit_id, children, manifest, sealed_at_ms
+                 FROM expansion WHERE run = ?1 ORDER BY producer",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map([run], |r| {
+                        Ok(ExpansionRow {
+                            run: r.get(0)?,
+                            producer: r.get(1)?,
+                            template: r.get(2)?,
+                            commit: r.get(3)?,
+                            children: r.get(4)?,
+                            manifest: r.get(5)?,
+                            sealed_at_ms: r.get(6)?,
+                        })
+                    })
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)
+    }
+
     fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
         self.tx
             .query_row(
@@ -3186,6 +3210,26 @@ impl SqliteTx<'_> {
                 "INSERT INTO run_link (run, parent, request, decision) VALUES (?1, ?2, ?3, ?4)",
                 params![row.run, row.parent, row.request, row.decision],
             ),
+            Mutation::InsertExpansion(row) => self
+                .one(
+                    "run of an expansion",
+                    "UPDATE run SET tasks = tasks + ?2 WHERE run = ?1",
+                    params![row.run, row.children],
+                )
+                .and_then(|()| self.one(
+                "expansion",
+                "INSERT INTO expansion (run, producer, template, commit_id, children, manifest,
+                    sealed_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    row.run,
+                    row.producer,
+                    row.template,
+                    row.commit,
+                    row.children,
+                    row.manifest,
+                    row.sealed_at_ms
+                ],
+            )),
             Mutation::InsertBinding(row) => self.one(
                 "binding",
                 "INSERT INTO binding (run, task, source_run, commit_id) VALUES (?1, ?2, ?3, ?4)",

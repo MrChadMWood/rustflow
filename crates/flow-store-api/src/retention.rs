@@ -290,6 +290,7 @@ fn shape(table: RunTable) -> (&'static [&'static str], &'static str) {
         RunTable::Checkpoint => (&["run", "task", "epoch"], RUN),
         RunTable::Binding => (&["run", "task"], RUN),
         RunTable::RunLink => (&["run"], RUN),
+        RunTable::Expansion => (&["run", "producer"], RUN),
         RunTable::OutputSchema => (&["commit_id", "slot"], RUN),
         RunTable::CheckResult => (&["commit_id", "check_name", "partition_key"], RUN),
         RunTable::Materialization => (&["commit_id", "asset", "partition_key"], RUN),

@@ -602,6 +602,11 @@ pub fn decide_resolve(
                     StoreError::Corrupt("stored asset declarations do not parse".into()).into(),
                 );
             };
+            // A producer's reconciled success carries its expansion, which
+            // the caller seals with it ([`crate::expansion::seal`]).
+            if !crate::expansion::matches(assets.expands.as_deref(), envelope) {
+                return Err(Rejection::Conflict.into());
+            }
             let Some(recorded) =
                 crate::assets::records(&assets, &acceptance, envelope, ctx.recording)
             else {

@@ -68,7 +68,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (229). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (231). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -286,9 +286,10 @@ queries read a fresh READ COMMITTED snapshot.
 | --- | --- | --- |
 | `deployment`, `deployment_incarnation` | singleton / incarnation | namespace, current incarnation, active flag, format marker, `limits` (set by the first `named_limit` insert and never cleared: a claim reads no limit row while it is unset); incarnation history |
 | `plan` | `revision` | plan document bytes, stored once |
-| `run` | `run` | revision, parameters digest, deadline, `max_running`, declared task count, `sealed`, cancel intent, the registered `flow` it was submitted as (`NULL` for a plan submitted directly; immutable, partial index `(flow, run)`), the creation time (index `run_created (created_at_ms, run)` for the newest-first run list, and partial index `run_flow_created (flow, created_at_ms, run)` for one flow's), and its `context` (why it started, canonical JSON, immutable, `NULL` without one) |
+| `run` | `run` | revision, parameters digest, deadline, `max_running`, task count (`tasks`: the declared tasks, raised by each expansion's children, format 231), `sealed`, cancel intent, the registered `flow` it was submitted as (`NULL` for a plan submitted directly; immutable, partial index `(flow, run)`), the creation time (index `run_created (created_at_ms, run)` for the newest-first run list, and partial index `run_flow_created (flow, created_at_ms, run)` for one flow's), and its `context` (why it started, canonical JSON, immutable, `NULL` without one) |
 | `invocation` | `(run, task)` | state, epoch, `retries_used`, `not_before_ms`, deadline, timeout, pinned digests, `output_slots`, `checkpoint` contract, loss policy, queue, trigger rule, retry policy, failure, cancel flag, `assets` (the task's asset declarations: slot per asset and checks, `{}` when none) |
-| `edge` | `(run, task, predecessor)` | kind, slot, parameter, optional |
+| `edge` | `(run, task, predecessor)` | kind (`data`, `control`, or `expansion`: a join's wait for the children its predecessor names), slot, parameter, optional |
+| `expansion` | `(run, producer)` | one sealed expansion (format 231): the template, the accepting commit, the canonical JSON map of key to child task, the child count and the seal time; inserted once by `InsertExpansion` in the transaction that accepts the producer's success, with the children's invocations and edges; immutable; deleted with its run |
 | `attempt` | `id`; unique `(run, task, epoch)`; unique `commit_id` | worker and deployment incarnation, state, lease, timing, commit id, status, outcome digest, failure class, report |
 | `acceptance` | `commit_id`; unique `(run, task)` | the one outcome dependants bind to |
 | `output` | `(commit_id, slot)` | codec contract, size, digest and `representation`: `inline` with the value bytes, or `external` with the identity of the artifact `store` and no bytes; `expired_at_ms` once value retention let the value go (an expired inline output has no bytes; `RestoreOutput` puts them back). Indexed on `(store, digest)` for the orphan sweep |

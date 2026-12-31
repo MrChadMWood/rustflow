@@ -96,6 +96,7 @@
 //! references such tasks keep. Each task runs with exactly the code its
 //! definition digest commits to.
 
+use super::RETURN_SLOT;
 use super::child::{ChildCommand, Exchange, exchange};
 use super::program::{Attempt, Outcome, Program, Programs, Stop, class, worker_note};
 use flow_engine::{BodyStarted, Evaluation, EvaluationRequest, Evaluator, PlanSpec, ReportedCheck};
@@ -724,6 +725,7 @@ impl Programs for PythonPrograms {
         let tasks = plan
             .tasks
             .iter()
+            .chain(plan.expand.values().map(|spec| &spec.task))
             .map(|task| {
                 (
                     task.task.clone(),
@@ -759,9 +761,23 @@ impl Programs for PythonPrograms {
                 .iter()
                 .map(|(task, assets)| (task.clone(), assets.clone()))
                 .collect(),
+            templates: plan
+                .expand
+                .iter()
+                .map(|(name, spec)| (name.clone(), (spec.over.clone(), spec.inputs.clone())))
+                .collect(),
+            producers: plan
+                .expand
+                .iter()
+                .map(|(name, spec)| (spec.over.clone(), name.clone()))
+                .collect(),
         }))
     }
 }
+
+/// First value file index of a child's row inputs: past every edge and
+/// asset input an attempt can have.
+const ROW_FILES: usize = 50_000;
 
 /// A task body's environment: the worker's own, as it was when the plan was
 /// loaded (proxies, credentials, locale and anything else the user set), plus
@@ -796,6 +812,11 @@ pub struct PythonTasks {
     sources: HashMap<String, String>,
     /// The asset declarations of each task that has any.
     assets: HashMap<String, flow_engine::TaskAssets>,
+    /// Template to its producer and row inputs, for each expansion of the
+    /// plan. A child runs its template's function with its row.
+    templates: HashMap<String, (String, Vec<String>)>,
+    /// Producer to the template its result expands.
+    producers: HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -1207,7 +1228,59 @@ fn report(line: Option<&[u8]>, failed: bool) -> AttemptReport {
 
 impl Program for PythonTasks {
     fn run(&self, attempt: &Attempt, stop: &Stop) -> Outcome {
-        let Some(facts) = self.tasks.get(attempt.task()).copied() else {
+        let outcome = self.exchange(attempt, stop);
+        let Some(template) = self.producers.get(attempt.task()) else {
+            return outcome;
+        };
+        // A producer's success is the expansion its rows declare.
+        match outcome {
+            Outcome::Succeeded {
+                outputs,
+                report,
+                checks,
+                empty,
+                capture,
+                expanded: _,
+            } => {
+                let inputs = &self.templates[template].1;
+                let rows = outputs
+                    .iter()
+                    .find(|(slot, _)| slot == RETURN_SLOT)
+                    .ok_or("the task returned no value")
+                    .and_then(|(_, value)| super::expansion::expanded(template, value, inputs));
+                match rows {
+                    Ok(expanded) => Outcome::Succeeded {
+                        outputs,
+                        report,
+                        checks,
+                        empty,
+                        capture,
+                        expanded: Some(expanded),
+                    },
+                    Err(why) => Outcome::Failed {
+                        class: flow_engine::expansion::FAILURE_INVALID.to_owned(),
+                        body_started: BodyStarted::Yes,
+                        report: AttemptReport {
+                            limits: report.limits,
+                            ..worker_note(why)
+                        },
+                    },
+                }
+            }
+            other => other,
+        }
+    }
+}
+
+impl PythonTasks {
+    /// One exchange with a child process: the request of `attempt` and the
+    /// outcome its reply reports.
+    fn exchange(&self, attempt: &Attempt, stop: &Stop) -> Outcome {
+        // A child of an expansion runs its template's function.
+        let template = flow_engine::expansion::template_of(attempt.task())
+            .and_then(|template| self.templates.get_key_value(template));
+        let name = template.map_or(attempt.task(), |(template, _)| template.as_str());
+        let Some(facts) = self.tasks.get(name).copied() else {
             return Outcome::not_started(
                 class::PROGRAM_UNAVAILABLE,
                 "the plan's code does not name this task",
@@ -1226,6 +1299,33 @@ impl Program for PythonTasks {
             let (EdgeKind::Data, Some(parameter)) = (input.kind, &input.parameter) else {
                 continue;
             };
+            if let Some((template, (producer, names))) = template
+                && input.predecessor == *producer
+            {
+                // The producer's rows: this child receives the inputs of
+                // its own, each under the producer's codec.
+                let row = input.value.as_deref().and_then(|value| {
+                    super::expansion::row(template, attempt.task(), value, names)
+                });
+                let codec = input
+                    .codec
+                    .as_ref()
+                    .and_then(|codec| self.codecs.get(codec));
+                let (Some(row), Some(codec)) = (row, codec) else {
+                    return Outcome::not_started(
+                        class::INPUT_UNAVAILABLE,
+                        "the producer's result holds no row for this child",
+                    );
+                };
+                for (at, (parameter, value)) in row.into_iter().enumerate() {
+                    let file = format!("in-{}", ROW_FILES + at);
+                    if let Err(why) = dir.write(&file, &value) {
+                        return Outcome::not_started(class::LAUNCH, &why);
+                    }
+                    inputs.insert(parameter, json!({"file": file, "codec": codec}));
+                }
+                continue;
+            }
             let entry = match (&input.value, &input.codec) {
                 // An optional input whose producer did not succeed is None.
                 (None, _) => Value::Null,
@@ -1322,14 +1422,14 @@ impl Program for PythonTasks {
         }
         let partitioned = !slices.is_empty();
         let mut request = json!({
-            "version": 1, "code": self.kept.get(attempt.task()).unwrap_or(&self.reference),
-            "task": attempt.task(), "inputs": inputs, "outputs": outputs,
+            "version": 1, "code": self.kept.get(name).unwrap_or(&self.reference),
+            "task": name, "inputs": inputs, "outputs": outputs,
             "dir": dir_text, "trusted": self.trusted, "retry": facts.retry,
         });
-        if let Some(function) = self.functions.get(attempt.task()) {
+        if let Some(function) = self.functions.get(name) {
             request["function"] = Value::String(function.clone());
         }
-        if let Some(bound) = self.bound.get(attempt.task()) {
+        if let Some(bound) = self.bound.get(name) {
             request["bound"] = bound.clone();
         }
         // A consumer port also names its consumer, the operation identity
@@ -1359,7 +1459,7 @@ impl Program for PythonTasks {
         }
         // A capturing task's source as its claim read it.
         if let Some(source) = &attempt.source {
-            let Some(parameter) = self.sources.get(attempt.task()) else {
+            let Some(parameter) = self.sources.get(name) else {
                 return Outcome::not_started(
                     class::PROGRAM_UNAVAILABLE,
                     "the plan names no parameter for the task's source",
@@ -1392,7 +1492,7 @@ impl Program for PythonTasks {
                 .collect();
             request["limits"] = Value::Object(held);
         }
-        let declared = self.assets.get(attempt.task());
+        let declared = self.assets.get(name);
         if let Some(assets) = declared {
             // The asset slots this invocation has: a run's selection may
             // narrow a subsettable task to some of its assets
@@ -1677,6 +1777,7 @@ impl Program for PythonTasks {
                     }
                     Outcome::Succeeded {
                         outputs: values,
+                        expanded: None,
                         report: AttemptReport {
                             consumption,
                             ..report(line, false)

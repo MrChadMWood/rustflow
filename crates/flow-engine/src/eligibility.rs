@@ -1098,7 +1098,8 @@ pub fn evaluate(
     worker: &WorkerRow,
     placement: &PlacementContext,
 ) -> Eligibility {
-    let task = invocation.id.task.as_str();
+    // A child of an expansion is placed as its template.
+    let task = crate::expansion::member_name(invocation.id.task.as_str());
     let declared = match TaskPlacement::parse(&invocation.placement) {
         Some(declared) => declared,
         None => {
@@ -1355,7 +1356,8 @@ pub(crate) fn memberships(
     invocation: &InvocationRow,
     placement: &PlacementContext,
 ) -> BTreeSet<String> {
-    let task = invocation.id.task.as_str();
+    // A child of an expansion is placed as its template.
+    let task = crate::expansion::member_name(invocation.id.task.as_str());
     let mut groups: BTreeSet<String> = TaskPlacement::parse(&invocation.placement)
         .map(|declared| declared.groups.into_iter().collect())
         .unwrap_or_default();

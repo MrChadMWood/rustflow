@@ -231,6 +231,9 @@ pub enum Outcome {
         /// What a capturing task's body reported of its poll
         /// (`flow_engine::sources`); `None` for any other task.
         capture: Option<flow_engine::sources::Capture>,
+        /// The children a producer's result declares (`super::expansion`);
+        /// `None` for any other task.
+        expanded: Option<flow_engine::expansion::Expanded>,
     },
     Failed {
         class: String,
@@ -278,6 +281,7 @@ impl Outcome {
             checks: Vec::new(),
             empty: Vec::new(),
             capture: None,
+            expanded: None,
         }
     }
 
