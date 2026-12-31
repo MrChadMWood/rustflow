@@ -83,6 +83,22 @@ the installed ``rflow``, ``rflow project`` and ``rflow worker`` only:
    the policy's cursor, a lost acknowledgement both, and the next worker
    starts exactly one backfill.
 
+6. (R32-AU08-5) the flow ``keep`` runs three operator backfills over
+   listed keys: ``early`` (``k1``, ``k2``) completes; ``live`` (``k1`` ..
+   ``k4``, ``--reprocess failed``, sequential, ``on-failure: wait``) reads
+   ``early`` as its prior, records ``k1`` and ``k2`` already succeeded and
+   stays live behind its failed ``k3``; ``dropped`` (created after ``live``)
+   is cancelled after its failed ``k6``. A schedule ``keeper`` of ``keep``
+   runs its tick and is removed from the project (retired). With
+   ``retention.runs.keep-last: 1``, ``retention.automation.evaluations.
+   keep-last: 0`` and ``requests.keep-for: 30d``, once ``--job
+   retention.runs`` removed every member and tick run, ``rflow retention
+   explain-automation`` keeps ``live``'s requests (``live_backfill``) and
+   ``early``'s (``backfill_source``) and reports ``dropped``'s and
+   ``keeper``'s due; ``--job retention.automation`` removes ``dropped``'s
+   and ``keeper``'s requests, members, evaluations and rows, and none of
+   ``live``'s or ``early``'s requests.
+
 Step 1 also creates ``rflow backfills create orders --reprocess failed``,
 which alone runs the failed member ``T-3d`` again (R32-AU10-2), and
 repairs that member once its tick loads (``rflow backfills repair``):
@@ -782,8 +798,8 @@ def ticks(case):
     case.flow("triggers", "pause", "tally.fill", code=2)
     if case.postgres:
         lost(case, write)
-    print("ticks: late (past the start deadline), operator-skipped and run-limit ticks filled, a cancelled tick not, "
-          "nothing before the lookback; paused schedule, paused policy; refusals with their "
+    print("ticks: late (past the start deadline), operator-skipped and run-limit ticks "
+          "filled, a cancelled tick not, nothing before the lookback; paused schedule, paused policy; refusals with their "
           "line; a changed block plans only the policy, a removed one retires it")
 
 
@@ -832,6 +848,136 @@ def lost(case, write):
           "acknowledgement both; the next worker started nothing twice")
 
 
+KEEP = """\
+from rflow.local import run_context, task
+
+FAIL = {fail!r}
+
+
+@task
+def work():
+    if run_context().key in FAIL:
+        raise RuntimeError("the member fails on purpose")
+    return 1
+"""
+RETENTION = """\
+retention:
+  runs: {keep-last: 1}
+  automation:
+    evaluations: {keep-last: 0}
+    requests: {keep-for: 30d}
+"""
+ENDED = ("completed", "cancelled", "retired")
+
+
+def ended(case):
+    """Step 6 (R32-AU08-5): a live backfill keeps every request and those
+    of the earlier backfill it reads as a reprocess source; a cancelled
+    backfill and a retired schedule lose their requests, members and row
+    once their runs are gone."""
+    case.flow_file("keep", KEEP.format(fail=["k3", "k6"]))
+    case.apply()
+
+    def create(name, *keys, extra=()):
+        listed = case.root / f"keys-{name}.txt"
+        listed.write_text("".join(f"{k}\n" for k in keys))
+        case.backfills("create", "keep", "--keys", str(listed), "--name", name, *extra)
+        Worker(case, name, "--idle-exit", "15").exited()
+        return case.show(name)
+
+    def outcomes(shown):
+        return [(r["key"], r["state"], r["outcome"]) for r in shown["requests"]]
+
+    early = create("early", "k1", "k2", extra=("--reprocess", "all"))
+    require(early["backfill"]["state"] == "completed"
+            and [(k, o) for k, _, o in outcomes(early)] == [("k1", "succeeded"),
+                                                              ("k2", "succeeded")],
+            f"early: {early}")
+    # live reads early as a prior: k1 and k2 already succeeded there; its
+    # failed k3 holds k4 back (sequential, on-failure wait), so it stays live.
+    sequential = ("--order", "sequential", "--on-failure", "wait")
+    live = create("live", "k1", "k2", "k3", "k4", extra=("--reprocess", "failed", *sequential))
+    require(live["backfill"]["state"] not in ENDED
+            and live["backfill"]["values"]["prior"] == ["early"]
+            and [(k, o) for k, _, o in outcomes(live)] == [("k1", None), ("k2", None),
+                                                             ("k3", "failed")],
+            f"live: {live}")
+    # dropped is created after live, so live never reads it; it is
+    # cancelled once its first member failed.
+    dropped = create("dropped", "k6", "k7", extra=("--reprocess", "all", *sequential))
+    require([(k, o) for k, _, o in outcomes(dropped)] == [("k6", "failed")],
+            f"dropped: {dropped}")
+    case.backfills("cancel", "dropped", "--reason", "the journey ends it")
+    require(case.show("dropped")["backfill"]["state"] == "cancelled", "dropped not cancelled")
+    members = case.count("automation_member", "automation = 'dropped'")
+    require(members == 2, f"dropped lists {members} members")
+    # A schedule of keep runs its latest tick and is then removed from the
+    # project: retired (schedules.on-missing: retire by default).
+    path = case.project / "rflow_project.yml"
+    before = path.read_text()
+    keeper = (f"  keeper:\n    flow: keep\n    every: 1d\n"
+              f"    start: '{instant(case.t - DAY)}'\n")
+    path.write_text(before.replace("schedules:\n", "schedules:\n" + keeper, 1)
+                    if "schedules:\n" in before else before + "schedules:\n" + keeper)
+    case.apply()
+    Worker(case, "keeper", "--idle-exit", "15").exited()
+    ticks = case.flow("schedules", "show", "keeper", "--json")["requests"]
+    require(ticks and all(r["run"] and inspect(case, r["run"])["state"] == "succeeded"
+                          for r in ticks), f"keeper's ticks: {ticks}")
+    path.write_text(before)
+    case.apply()
+    shown = case.flow("schedules", "show", "keeper", "--json")
+    require(shown["schedule"]["state"] == "retired", f"keeper: {shown['schedule']}")
+    # The flow's newest run: every member and tick run is older, so
+    # retention.runs (keep-last 1) removes them.
+    case.flow("deploy", "submit", "--flow", "keep", "--run-id", "keep-newest")
+    Worker(case, "keep-newest", "--idle-exit", "15").exited()
+    path.write_text(before + RETENTION)
+    case.apply()
+
+    def reasons(name):
+        report = case.flow("retention", "explain-automation", name, "--json")
+        return {r["key"]: (r["state"], r["reason"]) for r in report["requests"]}
+
+    def exists(run):
+        return case.count("run", f"run = '{run}'") == 1
+
+    removed = case.flow("maintenance", "run", "--job", "retention.runs", "--json")
+    [job] = removed["jobs"]
+    for run in ("early:k1", "early:k2", "live:k3", "dropped:k6", *(r["run"] for r in ticks)):
+        require(not exists(run), f"retention.runs kept {run}: {job}")
+    require(exists("keep-newest"), "retention.runs removed the newest run")
+    require(reasons("live") == {k: ("kept", "live_backfill") for k in ("k1", "k2", "k3")},
+            f"live: {reasons('live')}")
+    require(reasons("early") == {k: ("kept", "backfill_source") for k in ("k1", "k2")},
+            f"early: {reasons('early')}")
+    require(reasons("dropped") == {"k6": ("due", None)}, f"dropped: {reasons('dropped')}")
+    require(reasons("keeper") == {r["key"]: ("due", None) for r in ticks},
+            f"keeper: {reasons('keeper')}")
+    removed = case.flow("maintenance", "run", "--job", "retention.automation", "--json")
+    [job] = removed["jobs"]
+    items = job["removed"]
+    require({"request:dropped:k6", "automation:dropped", "automation:keeper",
+             *(f"request:keeper:{r['key']}" for r in ticks)} <= set(items),
+            f"retention.automation kept dropped or keeper: {items}")
+    for name in ("dropped", "keeper"):
+        require(case.count("automation", f"name = '{name}'") == 0
+                and case.count("automation_member", f"automation = '{name}'") == 0
+                and case.count("automation_request", f"automation = '{name}'") == 0
+                and case.count("automation_evaluation", f"automation = '{name}'") == 0,
+                f"{name}'s rows stayed")
+    require(not any(item.startswith(("request:live:", "request:early:", "automation:live",
+                                     "automation:early")) for item in items),
+            f"retention.automation removed a live backfill's or its source's record: {items}")
+    require(outcomes(case.show("live")) == outcomes(live)
+            and outcomes(case.show("early")) == outcomes(early),
+            "a live backfill's or its source's requests changed")
+    case.backfills("show", "dropped", code=2, error="BACKFILL_NOT_FOUND")
+    print("ended: a live backfill kept its requests and its prior's (backfill_source); a "
+          "cancelled backfill and a retired schedule lost their requests, members, "
+          "evaluations and row once their runs were gone")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres, "policy")
     case.t = int(time.time()) // DAY * DAY
@@ -841,6 +987,7 @@ def run(journey, postgres):
         partitioned(case)
         multi(case)
         ticks(case)
+        ended(case)
     finally:
         case.stop_all()
 

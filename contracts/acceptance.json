@@ -9297,10 +9297,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
-        "covers": "The engine conformance case R32-AU08-5_a_live_backfill_keeps_its_requests_and_its_sources_and_an_ended_automation_goes_with_its_members (conformance/automation_retention.rs) on the memory store, SQLite and PostgreSQL.",
-        "limitations": "Conformance writes automation rows through the store in the form the evaluators and project apply write them, on a frozen store clock; sensor and backfill evaluators (AU-05, AU-07) are not yet built, and condition records are written directly too, so every kind's records are written in the form its evaluator writes them.",
-        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill_policy.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "engine_backfill_policy.py step 6 on SQLite and PostgreSQL: the live operator backfill live (sequential, on-failure wait, stopped behind a failed member) keeps every request (live_backfill) and those of its prior early (backfill_source) after retention.runs removed their runs, and retention.automation removes none of them; the cancelled backfill dropped and the schedule keeper, retired by its removal from the project, lose their requests, listed members, evaluations (evaluations.keep-last 0) and finally their automation rows once their runs are gone (read-only SQL and backfills show BACKFILL_NOT_FOUND).",
+        "limitations": "An ended automation's row goes only with its evaluations, so the journey sets retention.automation.evaluations.keep-last: 0. The retired automation shown is a schedule. Linux, one host, socket-only PostgreSQL.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
       "subset_result": {
