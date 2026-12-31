@@ -138,6 +138,21 @@ struct AsRuntime {
     schema: String,
 }
 
+/// Once a case is done with its schema the owner drops it, unless the case
+/// failed: a whole-suite run keeps one case's tables at a time, as each
+/// relation left behind stays in the server's catalog and cumulative
+/// statistics (dynamic shared memory, which a container's default 64 MiB
+/// /dev/shm bounds).
+impl Drop for AsRuntime {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            login(&self.owner)
+                .batch_execute(&format!("DROP SCHEMA \"{}\" CASCADE", self.schema))
+                .unwrap();
+        }
+    }
+}
+
 impl Backend for AsRuntime {
     type Store = PostgresStore;
 
