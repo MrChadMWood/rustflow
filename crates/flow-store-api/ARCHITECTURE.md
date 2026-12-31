@@ -251,8 +251,9 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
   and succeeds when there is none.
 
 A networked backend should issue each load as one pipelined exchange; the engine makes at
-most a bounded number of loads per command (claim: up to `Limits::claim_scan`, normally
-one; every other command: one or two).
+most a bounded number of loads per command transaction (a claim page: up to
+`Limits::claim_scan` examined plus `Limits::eligibility_scan` passed, normally one; every
+other command: one or two).
 
 ## Schema
 

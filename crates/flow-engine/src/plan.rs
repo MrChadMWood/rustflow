@@ -539,10 +539,12 @@ pub struct Limits {
     pub code_bytes: usize,
     /// Invocations inserted per submit transaction.
     pub submit_page: usize,
-    /// Candidates one claim examines before giving up.
+    /// Candidates one claim transaction (`Engine::claim_page`) examines
+    /// before it commits and the claim goes on in the next one.
     pub claim_scan: u32,
-    /// Further candidates one claim may skip because guard 5 or 6 refuses
-    /// them for this worker. They stay `ready` for eligible workers.
+    /// Further candidates one claim transaction may pass in place: refused
+    /// for this worker by guard 5 or 6 (they stay `ready` for eligible
+    /// workers), parked waits, and runs waiting for their flow's limit.
     pub eligibility_scan: u32,
     /// Direct successors a completion evaluates itself; more become a propagation row.
     pub fanout: u32,

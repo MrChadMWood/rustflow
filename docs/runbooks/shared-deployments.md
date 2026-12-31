@@ -327,7 +327,10 @@ within its bounds, then exits:
    left, or when a bound is reached.
 
 Worker options (`--role`, `--max-wall`, `--max-items`, `--slots`, …) pass
-through. With nothing to do, the worker exits at once; with `--idle-exit
+through. A worker looks at every ready task before it decides there is
+nothing to do: tasks waiting for a limit, runs waiting for their flow's
+limit and tasks it may not run (`--allow-task`, …) never hide one it may run.
+With nothing to do, the worker exits at once; with `--idle-exit
 SECONDS` it waits up to that long for work, such as a schedule's next tick.
 A SQLite target that does not exist yet is refused like any
 target that never applied the project (`rflow project plan` names
@@ -423,6 +426,9 @@ started is never stopped by a limit lowered later; only runs that have not
 started wait. The decision is taken in the store transaction that admits the
 run or claims its task, under the deployment lock and a per-flow admission
 anchor, the same way on SQLite and PostgreSQL, so it holds across nodes.
+Any number of runs may wait: a worker passes them over and still takes the
+started run's next tasks, so a backlog of queued runs drains one run after
+another without an external window.
 Replaying an existing `--run-id` is never refused.
 
 The limit is deployment state: the target must have applied it. When the

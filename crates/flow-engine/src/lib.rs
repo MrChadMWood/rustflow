@@ -229,6 +229,19 @@ pub(crate) fn committed<T: Tx>(tx: T) -> Result<()> {
     }
 }
 
+/// One page of a claim scan ([`Engine::claim_page`]).
+#[derive(Debug)]
+pub enum ClaimPage {
+    /// This worker holds the admitted invocation.
+    Claimed(Box<Admission>),
+    /// The scan ended: no candidate is left, or the next is not due yet.
+    /// Nothing this worker may run is claimable now.
+    Empty,
+    /// The page's budget ran out first; the scan goes on strictly after
+    /// this cursor, in a new transaction.
+    More(ClaimCursor),
+}
+
 /// Which work a claim may take.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selector {
@@ -1330,12 +1343,42 @@ impl<S: Store> Engine<S> {
     /// Admit one invocation to this worker, or nothing. The claim commits
     /// before any dispatch. Settlements decided on the way (a passed
     /// deadline, a trigger rule that can no longer be met) commit too.
+    ///
+    /// `None` means a whole scan found nothing this worker may run now:
+    /// the scan goes on page by page ([`Engine::claim_page`]), each page
+    /// one bounded transaction, until it admits, reaches a candidate that
+    /// is not due yet, or runs out of candidates. Waiting runs and tasks
+    /// this worker may not run never end it early.
     pub fn claim(
         &mut self,
         worker: &str,
         selector: &Selector,
         lease_ms: u32,
     ) -> Result<Option<Admission>> {
+        let mut from = None;
+        loop {
+            match self.claim_page(worker, selector, lease_ms, from.take())? {
+                ClaimPage::Claimed(admission) => return Ok(Some(*admission)),
+                ClaimPage::Empty => return Ok(None),
+                ClaimPage::More(cursor) => from = Some(cursor),
+            }
+        }
+    }
+
+    /// One bounded transaction of a claim scan, starting strictly after
+    /// `from` (from the first candidate when `None`). It examines at most
+    /// `Limits::claim_scan` candidates and passes at most
+    /// `Limits::eligibility_scan` that wait in place (parked waits, runs
+    /// waiting for their flow's limit, tasks this worker may not run).
+    /// [`ClaimPage::More`] says the budget ran out before the scan ended:
+    /// continue from its cursor; it is never a reason to idle.
+    pub fn claim_page(
+        &mut self,
+        worker: &str,
+        selector: &Selector,
+        lease_ms: u32,
+        from: Option<ClaimCursor>,
+    ) -> Result<ClaimPage> {
         require(
             valid_key(worker)
                 && (1..=MAX_LEASE_MS).contains(&lease_ms)
@@ -1348,10 +1391,13 @@ impl<S: Store> Engine<S> {
             worker_incarnation: worker.to_owned(),
             queues: selector.queues.clone(),
             only: selector.only.clone(),
-            after: None,
+            after: from.filter(|_| selector.only.is_none()),
         };
         let mut wrote = false;
         let (mut examined, mut skipped) = (0, 0);
+        // Whether the scan ended (no candidate, or none due yet) rather
+        // than ran out of this page's budget.
+        let mut ended = false;
         let mut placement: Option<PlacementContext> = None;
         // The applied `generation` resource, read once in this transaction
         // like the placement rows; each candidate's flow reduces it.
@@ -1363,6 +1409,7 @@ impl<S: Store> Engine<S> {
         let mut seen: Option<Option<Mutation>> = None;
         while examined < self.limits.claim_scan && skipped <= self.limits.eligibility_scan {
             let Some(mut ctx) = tx.load_claim_context(&selector)? else {
+                ended = true;
                 break;
             };
             Self::active(&self.deployment, &ctx.deployment)?;
@@ -1444,6 +1491,7 @@ impl<S: Store> Engine<S> {
                 limits = runs::ClaimLimits::default();
                 named = limits::ClaimNamed::default();
                 if only {
+                    ended = true;
                     break;
                 }
                 selector.after = Some(ClaimCursor {
@@ -1456,7 +1504,7 @@ impl<S: Store> Engine<S> {
             match decision {
                 // Nothing written: a draining worker simply finds no work.
                 ClaimDecision::Refuse(Refusal::WorkerDraining | Refusal::WorkerExited) => {
-                    return Ok(None);
+                    return Ok(ClaimPage::Empty);
                 }
                 // Not for this worker; the task stays ready for an eligible one.
                 ClaimDecision::Refuse(refusal) if refusal.is_per_task() => {
@@ -1481,7 +1529,7 @@ impl<S: Store> Engine<S> {
                     limits::last(&mut mutations);
                     tx.apply(mutations)?;
                     committed(tx)?;
-                    return Ok(Some(*admission));
+                    return Ok(ClaimPage::Claimed(admission));
                 }
                 ClaimDecision::Settle(mut mutations) => {
                     let ended = consumers::follow(
@@ -1503,6 +1551,7 @@ impl<S: Store> Engine<S> {
                     tx.apply(mutations)?;
                     wrote = true;
                     if selector.only.is_some() {
+                        ended = true;
                         break;
                     }
                     skipped += 1;
@@ -1514,14 +1563,19 @@ impl<S: Store> Engine<S> {
                     continue;
                 }
                 // Candidates come in eligibility order: nothing later is due either.
-                ClaimDecision::Wait(Wait::NotBefore(_)) => break,
+                ClaimDecision::Wait(Wait::NotBefore(_)) => {
+                    ended = true;
+                    break;
+                }
                 // A run waiting for its flow's limit waits with every task:
                 // the cursor passes its other tasks of the same instant (a
                 // task key is never `~`, which sorts after every key byte).
+                // It counts with the waits passed in place, not toward
+                // `claim_scan`, so waiting runs never fill the scan.
                 ClaimDecision::Wait(Wait::RunLimit { .. } | Wait::RunLimitBusy)
                     if selector.only.is_none() =>
                 {
-                    examined += 1;
+                    skipped += 1;
                     selector.after = Some(ClaimCursor {
                         not_before_ms: ctx.invocation.not_before_ms,
                         run: ctx.invocation.id.run,
@@ -1533,6 +1587,7 @@ impl<S: Store> Engine<S> {
             }
             examined += 1;
             if selector.only.is_some() {
+                ended = true;
                 break;
             }
             selector.after = Some(ClaimCursor {
@@ -1556,7 +1611,10 @@ impl<S: Store> Engine<S> {
         if wrote {
             committed(tx)?;
         }
-        Ok(None)
+        Ok(match selector.after {
+            Some(cursor) if !ended => ClaimPage::More(cursor),
+            _ => ClaimPage::Empty,
+        })
     }
 
     /// Fill what guard 8 reads: the asset input slices

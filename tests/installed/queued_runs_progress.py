@@ -1,0 +1,258 @@
+"""Queued runs and restricted workers keep making progress, from an exact
+installed wheel.
+
+    python3 -B tests/installed/queued_runs_progress.py WHEEL [--postgres]
+
+A fresh venv installs only the wheel. The journey writes a project whose
+target is a SQLite deployment or (``--postgres``) a disposable socket-only
+PostgreSQL 16.4 deployment, and through the installed ``rflow``:
+
+1. ``queue``, a four-task flow (``start``, then ``left`` and ``right``, then
+   ``finish``) with ``max-active-runs: 1`` and ``on-limit: wait``, its tasks
+   members of a two-slot named limit ``pool``: 34 runs are submitted
+   (``rflow deploy submit --flow``), more than one claim transaction
+   examines, so 33 of them wait behind the first. Two ``rflow run --target
+   T --slots 4 --max-items 6`` invocations one after the other each claim
+   six tasks (the second is not an idle exit with work left), and a third
+   ``rflow run --target T --slots 4`` drains the backlog: every run
+   succeeds, one run after another in creation order, never two at once;
+2. ``wide``, one run of 520 ready roots and ``z``: ``rflow run --target T
+   --allow-task z`` claims ``z`` behind the 520 tasks it may not run, which
+   stay ready, and a worker that may run them all then drains the run.
+
+Every wait is the exit of a process this journey started.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from contextlib import nullcontext
+from pathlib import Path
+from urllib.parse import quote
+
+from local_preview import ROOT, require
+from postgres_preview import Journey
+
+SCHEMA = "rf_queued"
+DATABASE = "queued"
+RUNS = 34
+ROOTS = 520
+PROJECT = """\
+version: 1
+name: queued
+default-target: shared
+targets:
+  shared:
+    backend: {backend}
+flows:
+  settings:
+    queue:
+      max-active-runs: 1
+      on-limit: wait
+limits:
+  pool:
+    slots: 2
+    tasks: [queue.start, queue.left, queue.right, queue.finish]
+"""
+# Each task appends its run, its name and whether it starts or ends, so the
+# order and the overlap of runs can be checked.
+QUEUE = """\
+import os
+from pathlib import Path
+
+from rflow.local import run_context, task
+
+MARKS = Path({marks!r})
+
+
+def mark(name):
+    n = run_context().params["n"]
+    with MARKS.open("a") as marks:
+        marks.write(f"start {{n}} {{name}}\\n")
+        marks.flush()
+        os.fsync(marks.fileno())
+    with MARKS.open("a") as marks:
+        marks.write(f"end {{n}} {{name}}\\n")
+    return 1
+
+
+@task
+def start():
+    return mark("start")
+
+
+@task(after=["start"])
+def left():
+    return mark("left")
+
+
+@task(after=["start"])
+def right():
+    return mark("right")
+
+
+@task(after=["left", "right"])
+def finish():
+    return mark("finish")
+"""
+WIDE_HEAD = """\
+from rflow.local import task
+"""
+WIDE_ROOT = """
+
+@task
+def m{n:03}():
+    return {n}
+"""
+WIDE_Z = """
+
+@task
+def z():
+    return 0
+"""
+
+
+class Case:
+    def __init__(self, journey, postgres):
+        self.journey, self.postgres = journey, postgres
+        self.root = journey.root / "queued"
+        self.project = self.root / "project"
+        (self.project / "flows").mkdir(parents=True)
+        self.empty = self.root / "empty"
+        self.empty.mkdir()
+        self.profile = self.root / "profile.json"
+        if postgres:
+            journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
+            url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{DATABASE}"
+            fields = {"backend": "postgres", "url": url, "schema": SCHEMA}
+            backend = f"{{postgres: {{url: {json.dumps(url)}, schema: {SCHEMA}}}}}"
+        else:
+            database = self.root / "deployment.db"
+            fields = {"backend": "sqlite", "path": str(database)}
+            backend = f"{{sqlite: {json.dumps(str(database))}}}"
+        self.profile.write_text(json.dumps({"version": 1, "namespace": "queued", **fields}))
+        self.profile.chmod(0o600)
+        (self.project / "rflow_project.yml").write_text(PROJECT.format(backend=backend))
+        self.marks = self.root / "queue.marks"
+        (self.project / "flows" / "queue.py").write_text(QUEUE.format(marks=str(self.marks)))
+        (self.project / "flows" / "wide.py").write_text(
+            WIDE_HEAD + "".join(WIDE_ROOT.format(n=n) for n in range(ROOTS)) + WIDE_Z)
+        journey.command("deploy init", [journey.flow, "deploy", "init", "--profile",
+                                        self.profile], cwd=self.empty)
+        out = self.root / "plan.json"
+        self.command("project plan", "project", "plan", "--out", out, "--json")
+        self.command("project apply", "project", "apply", out, "--json")
+
+    def command(self, label, *args, code=0, error=None):
+        return self.journey.command(label, [self.journey.flow, *args], cwd=self.project,
+                                    code=code, error=error)
+
+    def flow(self, *args):
+        stdout = self.journey.command(
+            f"flow {' '.join(str(a) for a in args[:2])}",
+            [self.journey.flow, *args, "--profile", self.profile], cwd=self.empty)
+        return json.loads(stdout)
+
+    def run(self, label, *options):
+        """One ``rflow run --target shared`` on the deployment's unfinished
+        runs; its ``exited`` event."""
+        stdout = self.command(label, "run", "--target", "shared", *options)
+        lines = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
+        return next(line for line in lines if line.get("event") == "exited")
+
+    def inspect(self, run):
+        return self.flow("deploy", "inspect", "--run-id", run)
+
+
+def queued(case):
+    runs = [f"q{n:03}" for n in range(RUNS)]
+    for run in runs:
+        reply = case.flow("deploy", "submit", "--flow", "queue", "--run-id", run,
+                          "--param", f"n={run}")
+        require(reply["run"] == run, f"submit {run}: {reply}")
+        require(reply["run_limit"]["waiting"] == (run != runs[0]), f"submit {run}: {reply}")
+    first = case.run("first bounded run", "--slots", "4", "--max-items", "6")
+    second = case.run("second bounded run", "--slots", "4", "--max-items", "6")
+    require(first["claimed"] == 6 and second["claimed"] == 6,
+            f"bounded runs claimed {first['claimed']} and {second['claimed']}: {second}")
+    drained = case.run("drain", "--slots", "4")
+    require(drained["exit"] == "idle", f"drain: {drained}")
+    require(first["claimed"] + second["claimed"] + drained["claimed"] == 4 * RUNS,
+            f"claimed {first['claimed']}, {second['claimed']}, {drained['claimed']}")
+    for run in runs:
+        state = case.inspect(run)["state"]
+        require(state == "succeeded", f"run {run}: {state}")
+    # One run after another, in creation order: each run's first start
+    # follows the previous run's last end.
+    lines = case.marks.read_text().splitlines()
+    first_start, last_end = {}, {}
+    for index, line in enumerate(lines):
+        what, run, _ = line.split()
+        if what == "start":
+            first_start.setdefault(run, index)
+        else:
+            last_end[run] = index
+    order = sorted(first_start, key=first_start.get)
+    require(order == runs, f"runs out of creation order: {order}")
+    for earlier, later in zip(runs, runs[1:]):
+        require(last_end[earlier] < first_start[later], f"{earlier} overlapped {later}: {lines}")
+    require(len(lines) == 2 * 4 * RUNS, f"{len(lines)} marks for {RUNS} runs")
+
+
+def restricted(case):
+    reply = case.flow("deploy", "submit", "--flow", "wide", "--run-id", "wide")
+    require(reply["run"] == "wide", f"submit wide: {reply}")
+    only = case.run("only z", "--allow-task", "z")
+    require(only["claimed"] == 1, f"the worker allowed z claimed {only['claimed']}: {only}")
+    tasks = case.inspect("wide")["tasks"]
+    require(tasks["z"]["state"] == "succeeded", f"z: {tasks['z']}")
+    ready = [name for name, task in tasks.items() if task["state"] == "ready"]
+    require(len(ready) == ROOTS, f"{len(ready)} of the {ROOTS} roots stayed ready")
+    rest = case.run("the rest", "--slots", "8")
+    require(rest["claimed"] == ROOTS, f"the rest: {rest}")
+    require(case.inspect("wide")["state"] == "succeeded", "wide did not succeed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument("--postgres", action="store_true",
+                        help="use the socket-only PostgreSQL fixture")
+    parser.add_argument("--image", default="postgres:16.4",
+                        help="cached image for the PostgreSQL fixture")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    backend = "PostgreSQL" if args.postgres else "SQLite"
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-queued-") as temp:
+            root = Path(temp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            docker = shutil.which("docker") if args.postgres else None
+            if args.postgres:
+                require(docker is not None, "the PostgreSQL fixture needs Docker")
+                require(len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
+                        "set TMPDIR to a shorter path for Unix sockets")
+            journey = Journey(root, docker)
+            journey.install(wheel)
+            with journey.server(args.image) if args.postgres else nullcontext():
+                case = Case(journey, args.postgres)
+                queued(case)
+                restricted(case)
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
+            subprocess.SubprocessError) as error:
+        print(f"FAIL installed queued runs progress ({backend}): {error}", file=sys.stderr)
+        return 1
+    print(f"PASS installed queued runs progress ({backend}): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

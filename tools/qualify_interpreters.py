@@ -146,6 +146,7 @@ LATEST_JOURNEYS = {
         "shared_deployment_control", "shared_deployment_modes", "maintenance_jobs",
         "postgres-maintenance_jobs", "worker_roles", "postgres-worker_roles",
         "run_concurrency", "postgres-run_concurrency",
+        "queued_runs_progress", "postgres-queued_runs_progress",
     ),
     "lineage and catalog exports": (
         "engine_lineage_export", "catalog_export_job", "lineage_emit_job",
