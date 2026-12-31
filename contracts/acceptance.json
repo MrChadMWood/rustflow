@@ -2462,12 +2462,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "ced16966f73489900f6c8db1e8d7e211eba3c4dc",
-        "evidence": "Installed parts of current_binding passed at ced16966f7 (commit that recorded the PASS; no separate evidence cut recorded); commit ced16966f73489900f6c8db1e8d7e211eba3c4dc recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) (UNCERTAIN) Installed SQLite and PostgreSQL show one winner; the loser's refreshed ready read is checked explicitly only by the native PostgreSQL race (\"additionally checks the loser's refreshed ready read\") and installed SQLite contention is inferred (\"the installed SQLite lane infers both claims...\"), so whether \"the loser refreshes\" is shown installed is unclear.",
-          "(b) native-only or non-wheel parts: cargo (1 of 3 command parts)",
-          "(c) command identical at gate-passed 6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) Installed SQLite+PG show one second attempt, one body execution and both workers report the accepted value; missing: installed proof that both claims actually contended (PG lane uses SKIP LOCKED and does not observe both claim statements waiting as covers claims - HOLDER constant unused; SQLite contention inferred) and an explicit loser refreshed-ready read (native PG race only)",
+          "(b) binding includes native-only steps: cargo"
         ]
       }
     },
@@ -2496,13 +2495,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "d03da2dc9fdbba8eb1fbf462234f5e28ec329127",
-        "evidence": "Installed parts of current_binding passed at d03da2dc9f (commit message or limitations names the pass cut); commit 2bf755fada0c8bdfb7d287315efc2703dacc7599 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"Its old native completion is rejected.\" <- limitation \"the native predicate rejection of a submitted stale completion is shown by the native step and by installed cancellation fencing, not by that lane.\"",
-          "(a) clause adj1 \"Pair the native race with R32-A installed variable-duration coverage\" <- limitation \"Independent-host replacement, network partition, external effect idempotence, and failover remain outside the current check.\" (R32-A itself is NOT_RUN)",
-          "(b) native-only or non-wheel parts: cargo (1 of 10 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) Missing: installed rejection of a submitted stale native completion (paused-worker lane refuses itself before resubmitting; shown only by native step and cancellation fencing); adjustment pairing with R32-A installed variable-duration coverage absent",
+          "(b) binding includes native-only steps: cargo"
         ]
       },
       "adjustments": [
@@ -2534,15 +2531,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "d03da2dc9fdbba8eb1fbf462234f5e28ec329127",
-        "evidence": "Installed parts of current_binding passed at d03da2dc9f (commit message or limitations names the pass cut); commit 2bf755fada0c8bdfb7d287315efc2703dacc7599 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"Lookup returns the accepted commit",
-          "(a) no new attempt is inferred.\" (SQLite) <- limitation \"SQLite covers one managed JSON return through a native process fixture.\"",
-          "(a) clause adj1 \"Preserve per-item envelopes through grouped metadata rollback/uncertainty\" <- limitation \"Grouped rollback, independent-host recovery, physical backend cleanup and power-loss evidence remain open.\"",
-          "(a) clause adj1 \"Artifact cleanup must follow reachability, in-flight and retention rules\" <- limitation \"...physical backend cleanup ... remain open.\"",
-          "(b) native-only or non-wheel parts: cargo, source-built-exe (1 of 3 command parts)",
-          "(c) command identical at gate-passed cc8ee55e,8d1ffcb3,25d6cbd1,84e60aa2,6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) SQLite lost-ack boundary only via native process fixture (source-built flow-local); missing adjustment clauses: grouped metadata rollback/uncertainty, artifact cleanup by reachability/in-flight/retention; placement part unbound since stage 4",
+          "(b) binding includes native-only steps: cargo"
         ]
       },
       "adjustments": [
@@ -2610,13 +2603,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "610b2bb140c5f676e142de0d8aaff67766b75edf",
-        "evidence": "Installed parts of current_binding passed at 610b2bb140 (commit that recorded the PASS; no separate evidence cut recorded); commit 610b2bb140c5f676e142de0d8aaff67766b75edf recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"Remote submit succeeds before acknowledgement is lost\" <- limitation \"Strict plain per-landing delivery of stock orders landings only (no normalize, merge, group, sensor or placed delivery on this destination).\"",
-          "(a) clause (SQLite and PostgreSQL per PROTOCOLS.md 6 \"run integration fault tests against PostgreSQL and SQLite\") <- covers \"delivers exact PostgreSQL-ordered stock landings\"",
-          "(b) native-only or non-wheel parts: cargo (1 of 2 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) Installed only on PostgreSQL control store to a PG destination (stock orders landings, strict per-landing); missing SQLite control-store lane (PROTOCOLS s6 both-backend rule) and other delivery shapes; DSN validation/second-submission refusal native",
+          "(b) binding includes native-only steps: cargo"
         ]
       }
     },
@@ -2643,13 +2634,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "84e60aa29152bf8ad82ade29e7ca4a6a9324fc71",
-        "evidence": "Installed parts of current_binding passed at 84e60aa291 (ledger validation entry r32_retry_and_trigger_restart_84e60aa2); commit 30fed7b70eb325f97ed6dfed3b84ce2bc141c2e1 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"Original eligibility time and retry budget remain.\" <- limitation \"Linked retry, jitter, remote deadlines, mutable asset inputs and cross-host execution remain unqualified.\"",
-          "(a) clause (retry budget on placed PostgreSQL objects) <- limitation \"placed PostgreSQL objects keep one fixed retry.\"",
-          "(a) clause (deferral) <- limitation \"with configured deferral on SQLite only and no deferral deployment restore.\"",
-          "(c) command identical at gate-passed cc8ee55e,8d1ffcb3,25d6cbd1,84e60aa2,6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) All 9 pass (ordinary_deferral.py needed the gate's provenance source archive beside the wheel - reran with byte-identical gate wheel). Missing: placed-object retry (journeys deleted in stage 4, unbound), linked retry, eligible execution of the 2 h jittered retry only in engine conformance, configured deferral on PostgreSQL, deferral restore"
         ]
       }
     },
@@ -2733,11 +2721,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "3fd5c3e3c9df72bbc5178e24bcf08220610dfd1f",
-        "evidence": "Installed parts of current_binding passed at 3fd5c3e3c9 (commit that recorded the PASS; no separate evidence cut recorded); commit 3fd5c3e3c9df72bbc5178e24bcf08220610dfd1f recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(b) native-only or non-wheel parts: cargo, installed-script-runs-cargo:ordinary_sensor_atomic.py (7 of 8 command parts)",
-          "(c) command identical at gate-passed 6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) All 12 parts pass. Installed SQLite (2 evaluators x 3 rounds, wheel flow-local, one winner + SENSOR_CURSOR_OR_FENCE_STALE) and installed PG 16.4 (two ordered-sensor-wake transactions, one advances) both show at most one advance. Caveat: SQLite installed lane is orchestrated by a source-built cargo harness (ordinary_sensor_atomic.py runs cargo test with RF_SENSOR_INSTALLED_FLOW_LOCAL=wheel binary); PG lane is the ordered merge sensor, not the stock evaluator",
+          "(b) binding includes native-only steps: cargo"
         ]
       }
     },
@@ -2765,13 +2753,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "30fed7b70eb325f97ed6dfed3b84ce2bc141c2e1",
-        "evidence": "Installed parts of current_binding passed at 30fed7b70e (commit that recorded the PASS; no separate evidence cut recorded); commit 30fed7b70eb325f97ed6dfed3b84ce2bc141c2e1 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"All accepted requests remain reachable.\" <- limitation \"Evaluator-commit exit uses the native SQLite test evaluator.\"",
-          "(a) clause (PostgreSQL) <- limitation \"No PostgreSQL, restore or power-loss claim.\"",
-          "(b) native-only or non-wheel parts: cargo, installed-script-runs-cargo:ordinary_sensor_atomic.py (2 of 2 command parts)",
-          "(c) command identical at gate-passed 716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) Commit-before-reply exit injected only in the native SQLite test evaluator; installed evaluator shows only stopped reopen/exact replay; no PostgreSQL lane",
+          "(b) binding includes native-only steps: cargo"
         ]
       }
     },
@@ -2799,13 +2785,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "30fed7b70eb325f97ed6dfed3b84ce2bc141c2e1",
-        "evidence": "Installed parts of current_binding passed at 30fed7b70e (commit that recorded the PASS; no separate evidence cut recorded); commit 30fed7b70eb325f97ed6dfed3b84ce2bc141c2e1 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"Stable request ID finds the same run.\" <- limitation \"The stock SQLite fault is injected on a dedicated native dispatcher connection after the installed evaluator has exited.\"",
-          "(a) clause (PostgreSQL) <- limitation \"No PostgreSQL, restore or power-loss claim.\"",
-          "(b) native-only or non-wheel parts: cargo, installed-script-runs-cargo:ordinary_sensor_atomic.py (2 of 2 command parts)",
-          "(c) command identical at gate-passed 716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) Run-creation-before-ack fault injected on a native dispatcher connection after the installed evaluator exits; no PostgreSQL lane",
+          "(b) binding includes native-only steps: cargo"
         ]
       }
     },
@@ -2833,14 +2817,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "3fd5c3e3c9df72bbc5178e24bcf08220610dfd1f",
-        "evidence": "Installed parts of current_binding passed at 3fd5c3e3c9 (commit that recorded the PASS; no separate evidence cut recorded); commit 3fd5c3e3c9df72bbc5178e24bcf08220610dfd1f recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"Dependent requests wait or use a correctly scoped accepted view.\" (lagging projection) <- limitation \"Native store commands exercise the lagging projection itself\"",
-          "(a) <- limitation \"The installed stock route stages the owner-selected cut in the acceptance transaction, so it cannot lag\"",
-          "(a) clause (PostgreSQL) <- limitation \"The public PostgreSQL sensor route has no catalog projection.\"",
-          "(b) native-only or non-wheel parts: cargo, installed-script-runs-cargo:ordinary_sensor_atomic.py (4 of 4 command parts)",
-          "(c) command identical at gate-passed 6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) Lagging projection exercised only natively (installed stock route stages the cut in the acceptance transaction so cannot lag); public PG sensor route has no catalog projection",
+          "(b) binding includes native-only steps: cargo"
         ]
       }
     },
@@ -2869,15 +2850,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "2911f47683cf68e56fd2583825f5e0c205794bd5",
-        "evidence": "Installed parts of current_binding passed at 2911f47683 (commit that recorded the PASS; no separate evidence cut recorded); commit 2911f47683cf68e56fd2583825f5e0c205794bd5 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause adj1 \"Exercise lost/duplicate hints, startup/reconnect scans\" <- covers \"Native readiness advances through blocked pages and recovers work behind the cursor on a fresh sweep without a wake hint\" (hint loss native only)",
-          "(a) clause adj1 \"including conservative polling when optional accelerators are unavailable\" <- not covered",
-          "(a) clause adj1 \"bounded scans must continue beyond filtered/held pages\" (SQLite) <- limitation \"Same-host PostgreSQL with one deployment operator owning approval\"",
-          "(a) <- limitation \"Each retained or approved plan is an ordinary inline scalar plan of up to 64 tasks, and one cohort works at most eight supplied approved runs.\"",
-          "(b) native-only or non-wheel parts: cargo (2 of 5 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) Installed PG only; missing: lost/duplicate wake-hint and conservative-polling-without-accelerators (adjustment) installed, any SQLite lane; bounded to 64-task plans / 8 approved runs",
+          "(b) binding includes native-only steps: cargo"
         ]
       },
       "adjustments": [
@@ -2930,12 +2907,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "8d29ec650aa7afbd1e4bac08cc5ad1b165bd37bc",
-        "evidence": "Installed parts of current_binding passed at 8d29ec650a (commit message or limitations names the pass cut); commit cf897c7e86d59b09cbca555d842dfce50d18847e recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"run intent is not falsely reported as completed cancellation\" <- limitation \"Run-wide cancellation covers the unconfigured scalar preview graph and refuses stores with invocations outside the listed preview tasks\"",
-          "(a) <- limitation \"the fully never-started `cancelled` run outcome is verified natively on both backends, not installed.\"",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) Missing installed never-started `cancelled` run outcome (native only); run-wide cancel limited to unconfigured scalar preview graph; placement cancel journey deleted (unbound)"
         ]
       }
     },
@@ -2964,13 +2939,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "5b7f32ae9570536e4c4b6fd0cb0271219fa119c4",
-        "evidence": "Installed parts of current_binding passed at 5b7f32ae95 (commit message or limitations names the pass cut); commit 6091c810b2c8e8fc92d072a1e18066a0603da5fe recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"Native fencing holds",
-          "(a) physical exclusion is not falsely asserted.\" (SQLite) <- limitation \"No SQLite installed protected route, independent-host workers, physical stop, or exclusion of nonparticipating clients\"",
-          "(b) native-only or non-wheel parts: native-script:test-resource-expiry-cases.sh (1 of 2 command parts)",
-          "(c) command identical at gate-passed 6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) Installed only on PostgreSQL orders merge; no SQLite installed protected route; native expiry via tools/test-resource-expiry-cases.sh",
+          "(b) binding includes native-only steps: tools/test-resource-expiry-cases.sh"
         ]
       }
     },
@@ -2997,14 +2970,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "afbc67d3f92ba8e7621985eeae13e05a318db019",
-        "evidence": "Installed parts of current_binding passed at afbc67d3f9 (commit that recorded the PASS; no separate evidence cut recorded); commit afbc67d3f92ba8e7621985eeae13e05a318db019 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"No event is skipped by an allocation-order watermark.\" <- covers \"The native exporter publishes and acknowledges a higher-sorting committed event before a lower-sorting transaction commits\" (race native",
-          "(a) installed exporter only \"uses the same reservation and publisher\")",
-          "(a) clause (SQLite) <- limitation \"Dedicated local PostgreSQL 16.4 and one owner-enrolled local Parquet archive.\"",
-          "(b) native-only or non-wheel parts: installed-script-runs-cargo:postgres_history.sh (1 of 1 command parts)",
-          "(c) command identical at gate-passed cc8ee55e,8d1ffcb3,25d6cbd1,84e60aa2,6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) The allocation-order race itself (higher event acked before lower txn commits) is native; installed exporter only resumes/refuses; no SQLite lane; stores are seeded by native harness"
         ]
       }
     },
@@ -3031,11 +3000,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "afbc67d3f92ba8e7621985eeae13e05a318db019",
-        "evidence": "Installed parts of current_binding passed at afbc67d3f9 (commit that recorded the PASS; no separate evidence cut recorded); commit afbc67d3f92ba8e7621985eeae13e05a318db019 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(b) native-only or non-wheel parts: cargo, installed-script-runs-cargo:postgres_history.sh (4 of 4 command parts)",
-          "(c) command identical at gate-passed cc8ee55e,8d1ffcb3,25d6cbd1,84e60aa2,6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) All pass. Missing: SQLite publish-before-ACK loss is injected by a source-built native exporter child (export_link_loss_child) on a natively seeded legacy native-task store; installed rflow performs only the resume; neither lane exports history of a run made by the current engine route (`rflow run` now reports route=engine)",
+          "(b) binding includes native-only steps: cargo"
         ]
       }
     },
@@ -3099,13 +3068,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "50547be646cc260a3be03b4d307d0a073100f60e",
-        "evidence": "Installed parts of current_binding passed at 50547be646 (commit that recorded the PASS; no separate evidence cut recorded); commit 50547be646cc260a3be03b4d307d0a073100f60e recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"Ingestion and history include them\" (history export) <- limitation \"Late-event Parquet export, compaction, static catalog export and remote providers are outside this binding.\"",
-          "(a) clause (PostgreSQL) <- limitation \"Bounded stock local indexed OpenLineage ingestion and retained SQLite observation history.\"",
-          "(b) native-only or non-wheel parts: tools.tests:test_standard_observation_journey (1 of 1 command parts)",
-          "(c) command identical at gate-passed cc8ee55e,8d1ffcb3,25d6cbd1,84e60aa2,6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) SQLite indexed OpenLineage only; missing PostgreSQL lane and late-event Parquet history export",
+          "(b) binding includes native-only steps: -m unittest, tools.tests."
         ]
       }
     },
@@ -3133,14 +3100,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "18b838deb488b4aa7b5fa57ef1f207287fb69f8d",
-        "evidence": "Installed parts of current_binding passed at 18b838deb4 (commit message or limitations names the pass cut); commit 2a6006d08b60c6db707c350c79d48c2d1ee18b4f recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"Restore remains inactive/new incarnation\" <- limitation \"a physical clone (base backup, PITR, storage snapshot, promoted replica) keeps the identity and must be fenced externally\"",
-          "(a) clause \"Restore remains inactive\" <- limitation \"a raw file copy of an active workspace keeps its active flag, so SQLite restore relies on recovery-deactivate/recovery-copy\"",
-          "(a) clause \"no fencing or admission identity rollback\" (old nodes) <- limitation \"old-node presentation against the restored database is exercised by a separate installed resume process and the native probe, not by that runner reconnecting\"",
-          "(b) native-only or non-wheel parts: cargo, native-script:test-native-postgres.sh, source-built-exe (5 of 6 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) Physical clone (PITR/base backup/snapshot) keeps identity, fenced externally; SQLite has no physical binding; old-node presentation via separate process/native probe; --postgres --live-backup still drives recovery-* verbs, not rebound to engine; owned-domains journey deleted (unbound)",
+          "(b) binding includes native-only steps: cargo, tools/test-native-postgres.sh"
         ]
       }
     },
@@ -3168,11 +3132,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "d03da2dc9fdbba8eb1fbf462234f5e28ec329127",
-        "evidence": "Installed parts of current_binding passed at d03da2dc9f (commit message or limitations names the pass cut); commit 2bf755fada0c8bdfb7d287315efc2703dacc7599 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"stop/reconcile effects according to contract\" <- limitation \"No remote/TLS or shared-host failover, network partition, power loss, physical PostgreSQL backend cleanup, SQLite backend loss, or protected external effect reconciliation.\"",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) PG deployment surface only; missing: stop/reconcile of protected external effects, SQLite backend loss, physical backend cleanup"
         ]
       }
     },
@@ -3199,11 +3162,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "58e141aeb8b65c5adbc6914feb36c5099cdaec66",
-        "evidence": "Installed parts of current_binding passed at 58e141aeb8 (commit that recorded the PASS; no separate evidence cut recorded); commit 58e141aeb8b65c5adbc6914feb36c5099cdaec66 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(b) native-only or non-wheel parts: cargo (1 of 2 command parts)",
-          "(c) command identical at gate-passed 9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) SQLite only (schedule part via cargo harness with wheel rflow); missing PostgreSQL lane per PROTOCOLS s6 (PG scheduled capture route exists, cf. P26)",
+          "(b) binding includes native-only steps: cargo"
         ]
       }
     },
@@ -3231,12 +3194,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "f4943253f6131c2aead3deae46217a5fe2d5219a",
-        "evidence": "Installed parts of current_binding passed at f4943253f6 (ledger validation entry r32_capture_checkpoint_contention_f4943253); commit 987132febcae46ef43fb8b0653d296e2fa73d64d recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"One atomic result/checkpoint transition wins\" <- limitation \"Private Linux SQLite capture fixture with a native stale-completion control. Winner order is not forced by the installed command.\"",
-          "(b) native-only or non-wheel parts: cargo (1 of 1 command parts)",
-          "(c) command identical at gate-passed cc8ee55e,8d1ffcb3,25d6cbd1,84e60aa2,6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) Single cargo-driven fixture using wheel flow-local on SQLite; winner order not forced; stale completion is a native control; no PostgreSQL lane",
+          "(b) binding includes native-only steps: cargo"
         ]
       }
     },
@@ -3263,11 +3225,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "50547be646cc260a3be03b4d307d0a073100f60e",
-        "evidence": "Installed parts of current_binding passed at 50547be646 (commit that recorded the PASS; no separate evidence cut recorded); commit 50547be646cc260a3be03b4d307d0a073100f60e recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(b) native-only or non-wheel parts: cargo (1 of 1 command parts)",
-          "(c) command identical at gate-passed 6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) SQLite only, via cargo harness with wheel rflow; missing PostgreSQL lane per PROTOCOLS s6",
+          "(b) binding includes native-only steps: cargo"
         ]
       }
     },
@@ -3294,10 +3256,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "58e141aeb8b65c5adbc6914feb36c5099cdaec66",
-        "evidence": "Installed parts of current_binding passed at 58e141aeb8 (commit that recorded the PASS; no separate evidence cut recorded); commit 58e141aeb8b65c5adbc6914feb36c5099cdaec66 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"run integration fault tests against PostgreSQL and SQLite\" (PROTOCOLS.md section 6 closing paragraph, applied to every failure-matrix row) <- limitation \"Dedicated same-host PostgreSQL and a fixed SQLite orders destination.\" (no SQLite control-store run)"
+          "(a) PostgreSQL control store only (fixed SQLite orders destination); missing SQLite control-store lane per PROTOCOLS s6"
         ]
       }
     },
@@ -3324,11 +3286,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "f72faaad18ef1f1eac60044332db631debb547b6",
-        "evidence": "Both lanes of current_binding passed at f72faaad18 against its exact wheel (worker run, not a maintained gate): evidence/development/r32-or10-journeys/journeys-f72faaad1 (logs and wheel sha256); the named conformance cases passed at the same cut in evidence/development/r32-or10-journeys/conformance-f72faaad1.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"including when started by another run/node\" <- the two nodes are emulated independent hosts on one kernel reaching PostgreSQL over plain TCP",
-          "(c) not yet run in a passing maintained gate"
+          "(a) Installed SQLite and PG 16.4: wait/skip/fail across schedule, backfill and manual runs, across node-a/node-b each with own installation. Caveat: nodes are emulated hosts (private namespaces on one kernel, plain TCP)"
         ]
       }
     },
@@ -3355,11 +3316,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "f72faaad18ef1f1eac60044332db631debb547b6",
-        "evidence": "Both lanes of current_binding passed at f72faaad18 against its exact wheel (worker run, not a maintained gate): evidence/development/r32-or10-journeys/journeys-f72faaad1 (logs and wheel sha256); the named conformance cases passed at the same cut in evidence/development/r32-or10-journeys/conformance-f72faaad1.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) the empty day is a plain task's success; a recording task that completes without materializing is not expressible through the public SDK",
-          "(c) not yet run in a passing maintained gate"
+          "(a) Distinct succeeded vs materialized results shown on both stores, but the empty prior day is a plain task's success; a recording (asset) task that completes empty is not expressible through the public SDK, so completed-empty coverage of a recording task is not exercised"
         ]
       }
     },
@@ -3386,11 +3346,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "b8c5ce490cf441bbfdd787fba8d3be49fae50fbb",
-        "evidence": "Installed parts of current_binding passed at b8c5ce490c (commit that recorded the PASS; no separate evidence cut recorded); commit b8c5ce490cf441bbfdd787fba8d3be49fae50fbb recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(b) native-only or non-wheel parts: native-script:test-once-only-cases.sh (1 of 4 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) Installed SQLite (append inbox + public once policy: hold PriorDispatchUnresolved epoch 1, no re-run across CLI/SDK/3 concurrent resumes) and installed PG orders merge (SIGKILL, ordered-recover hold, survives server restart). Caveat: on PG the once-only operation is the fixed orders-merge route; the public once task policy is SQLite-only",
+          "(b) binding includes native-only steps: tools/test-once-only-cases.sh"
         ]
       }
     },
@@ -3417,14 +3377,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "b8c5ce490cf441bbfdd787fba8d3be49fae50fbb",
-        "evidence": "Installed parts of current_binding passed at b8c5ce490c (commit that recorded the PASS; no separate evidence cut recorded); commit b8c5ce490cf441bbfdd787fba8d3be49fae50fbb recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"new run IDs cannot bypass the hold\" <- limitation \"They derive the invocation and operation from the destination scope and the exact landing, so they have no run ID, operation key, edited definition or backfill",
-          "(a) on PostgreSQL those variants are native only.\"",
-          "(a) clause \"New run/backfill targets a held scope\" <- limitation \"Backfills are fixture invocations over declared write scopes, not the public backfill planner.\" and \"it has no public backfill or deliberate-repeat route\"",
-          "(b) native-only or non-wheel parts: native-script:test-once-only-cases.sh (1 of 4 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) Missing installed backfill targeting a held scope (no public once backfill route; backfills are native fixtures) and PG new-run-ID/operation-key variants (native only)",
+          "(b) binding includes native-only steps: tools/test-once-only-cases.sh"
         ]
       }
     },
@@ -3451,11 +3408,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "1e54812ecff60ac59de5f545f6d449e5f3d2c5c3",
-        "evidence": "Installed parts of current_binding passed at 1e54812ecf (commit that recorded the PASS; no separate evidence cut recorded); commit 1e54812ecff60ac59de5f545f6d449e5f3d2c5c3 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(b) native-only or non-wheel parts: native-script:test-once-only-cases.sh (1 of 3 command parts)",
-          "(c) command identical at gate-passed 6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) Installed SQLite append inbox and PG merge replay the original receipt for completed B1 (and reconciled B3/B4) with no attempt/effect; fresh incarnation refused. Caveat: new-run/operation-key requests of a completed once operation are native only",
+          "(b) binding includes native-only steps: tools/test-once-only-cases.sh"
         ]
       }
     },
@@ -3482,12 +3439,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "16a36640b79ce68c787639ab134da00570751e87",
-        "evidence": "Installed parts of current_binding passed at 16a36640b7 (commit that recorded the PASS; no separate evidence cut recorded); commit 16a36640b79ce68c787639ab134da00570751e87 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"A queued repeat does not start.\" <- limitation \"the installed step drives the public release, history and SDK over native-seeded holds, not an installed task journey or real external effects.\"",
-          "(b) native-only or non-wheel parts: installed-script-runs-cargo:protected_exclusion_release.sh, native-script:test-once-only-cases.sh (2 of 2 command parts)",
-          "(c) command identical at gate-passed 6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) Installed step drives public release/history/SDK over natively seeded holds and queued repeats (protected_exclusion_release.sh = cargo harness), not an installed task journey",
+          "(b) binding includes native-only steps: tools/test-once-only-cases.sh"
         ]
       }
     },
@@ -3515,11 +3471,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "252b7db3849fe69e5d5083ef224eeb770ac5a899",
-        "evidence": "Installed parts of current_binding passed at 252b7db384 (commit that recorded the PASS; no separate evidence cut recorded); commit 252b7db3849fe69e5d5083ef224eeb770ac5a899 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(b) native-only or non-wheel parts: native-script:test-grouped-order-cases.sh, native-script:test-regroup-cases.sh (2 of 4 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) Installed SQLite (--grouped inbox) and PG (ordered-deliver --grouped) refuse regrouped B1 with no attempt; strict receipt unchanged. Caveat: regrouping a held (not completed) B1 is native only",
+          "(b) binding includes native-only steps: tools/test-grouped-order-cases.sh, tools/test-regroup-cases.sh"
         ]
       }
     },
@@ -3546,11 +3502,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "252b7db3849fe69e5d5083ef224eeb770ac5a899",
-        "evidence": "Installed parts of current_binding passed at 252b7db384 (commit that recorded the PASS; no separate evidence cut recorded); commit 252b7db3849fe69e5d5083ef224eeb770ac5a899 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(b) native-only or non-wheel parts: cargo, native-script:test-grouped-order-cases.sh (5 of 7 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) Installed SQLite and PG: strict default refuses a multi-landing unit, grouped scope only by explicit up-front declaration, later/overlapping groups not_admitted, PG held group released only by exact reconcile. SQLite held-group case native only",
+          "(b) binding includes native-only steps: cargo, tools/test-grouped-order-cases.sh"
         ]
       }
     },
@@ -3578,12 +3534,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "389fd53b6563bfd5ca172020cb5dec0377dc083b",
-        "evidence": "Installed parts of current_binding passed at 389fd53b65 (commit that recorded the PASS; no separate evidence cut recorded); commit 389fd53b6563bfd5ca172020cb5dec0377dc083b recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"Claim is rejected with a compatibility explanation\" <- limitation \"the installed runner filters denied pairs before claiming, so the native claim-denial path is covered by the cargo steps.\"",
-          "(b) native-only or non-wheel parts: cargo (2 of 4 command parts)",
-          "(c) command identical at gate-passed 6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) PG deployment surface only; missing adjustment: object decoder/project/artifact-access incompatibility (journey covers capability/pool eligibility only); missing SQLite lane (shared deployments support SQLite)"
         ]
       },
       "adjustments": [
@@ -3615,13 +3569,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "37319c96c158626466ad3acf84731813fbff23e2",
-        "evidence": "Installed parts of current_binding passed at 37319c96c1 (commit that recorded the PASS; no separate evidence cut recorded); commit 37319c96c158626466ad3acf84731813fbff23e2 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"Claim and policy activation have a defined transactional order.\" <- limitation \"Free-running installed races do not prove that any claim coincided with an activation",
-          "(a) the forced claim-behind-activation order is installed on PostgreSQL only and native (commit-hook) on SQLite.\"",
-          "(b) native-only or non-wheel parts: cargo (2 of 4 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) Free-running race only; forced claim-behind-activation order not exercised (native lock-order test named in limitations is not in the command); no SQLite lane"
         ]
       }
     },
@@ -3648,12 +3599,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "2c212769dede42b4fa8646e80c10969ce020d696",
-        "evidence": "Installed parts of current_binding passed at 2c212769de (commit that recorded the PASS; no separate evidence cut recorded); commit 2c212769dede42b4fa8646e80c10969ce020d696 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"run integration fault tests against PostgreSQL and SQLite\" (PROTOCOLS.md section 6 closing paragraph, applied to every failure-matrix row) <- owned domains run only on PostgreSQL",
-          "(b) native-only or non-wheel parts: cargo (2 of 4 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) Clause met on PostgreSQL via fault proxy; missing SQLite lane (spec has domain ownership on PostgreSQL/SQLite)"
         ]
       }
     },
@@ -3680,12 +3629,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "2c212769dede42b4fa8646e80c10969ce020d696",
-        "evidence": "Installed parts of current_binding passed at 2c212769de (commit that recorded the PASS; no separate evidence cut recorded); commit 2c212769dede42b4fa8646e80c10969ce020d696 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"run integration fault tests against PostgreSQL and SQLite\" (PROTOCOLS.md section 6 closing paragraph, applied to every failure-matrix row) <- owned domains run only on PostgreSQL",
-          "(b) native-only or non-wheel parts: cargo (2 of 4 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "(a) Drain/replace/domain reassignment keep admitted task on PG; missing SQLite lane"
         ]
       }
     },
@@ -3713,13 +3660,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "c1a31d545c32048cc97b59aff04eb017a513ad63",
-        "evidence": "Installed parts of current_binding passed at c1a31d545c (commit message or limitations names the pass cut); commit 3e6f2b5d12a11be792ee8d4445f713da9f731369 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Binding parts run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs and per-case reasons: evidence/development/r32-strict-15b7543f/g3/results.tsv and REPORT.md.",
         "unmet": [
-          "(a) clause \"Protected admission and manual hold remain",
-          "(a) placement is not retry authorization.\" <- limitation \"SQLite: deliberate repeat with possible overlap and duplicate effects, not evidence of non-start or safe automatic retry.\" and covers \"Installed on PostgreSQL with the exact wheel\"",
-          "(b) native-only or non-wheel parts: cargo, native-script:test-resource-expiry-cases.sh (2 of 3 command parts)",
-          "(c) command identical at gate-passed 6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "(a) No installed lane at all: native PostgreSQL protected seam only; a published worker/pool policy change over a held protected task is not exercised (store placement route deleted in stage 4)",
+          "(b) binding includes native-only steps: tools/test-resource-expiry-cases.sh"
         ]
       }
     },
