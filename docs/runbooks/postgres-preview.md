@@ -1383,7 +1383,7 @@ psql -d "$DB" -Atc "SELECT namespace, incarnation FROM flow_native_v2.deployment
 Each source exports the same read model as its SQLite counterpart: engine runs
 with their attempts, accepted outcomes and named DATA inputs, the
 materialization chain's supplied inputs and asset key, recorded asset outputs
-and check results of old-route `rflow run` plans, and recorded plan budgets. Lineage edges of other databases, such as operator-approved runs,
+and check results of old-route `rflow run` plans, and the recorded plan budgets of those plans. Lineage edges of other databases, such as operator-approved runs,
 are their retained predecessor lists (`declared`, not proof of reads). The export
 is the versioned `rustflow.read/2` read model, served with the RustFlow web
 app as its `index.html`. See

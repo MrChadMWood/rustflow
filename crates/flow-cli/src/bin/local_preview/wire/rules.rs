@@ -998,15 +998,16 @@ pub static RULES: &[Rule] = &[
         code: "BUDGETS_UNSUPPORTED",
         phase: Phase::Wire,
         kind: Kind::BudgetsUnsupported,
-        // Budgets bound leases, exchanges and staging, whose expiry outcomes
-        // (`held`) are stage 5's recovery rules; budgeted plans stay on the
-        // old route until then.
+        // The old routes' bound; the engine lowers budgets for every plan
+        // (`engine::lower`), so this row bounds only a plan another legacy
+        // facet keeps on an old route.
         removal: Removal::Stage(5),
         message: "configured budgets apply to unconfigured run and resume without deferral, named returns or materialization",
-        hint: "remove budgets",
+        hint: "remove the option that keeps this plan off the execution engine, or remove budgets",
         check: |i| {
             at(
-                i.plan.budgets.is_some_and(|budgets| budgets.is_valid())
+                !i.read.engine
+                    && i.plan.budgets.is_some_and(|budgets| budgets.is_valid())
                     && (i.plan.specialized_route(i.read.materialization)
                         || (i.plan.artifacts && !i.plan.has_objects())),
                 "/budgets",

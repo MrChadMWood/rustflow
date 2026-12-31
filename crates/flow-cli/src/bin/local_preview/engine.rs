@@ -149,8 +149,7 @@ pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
 /// no facet; it is a parameter because later stages add backend facets.
 pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
-    let checks: [(bool, Facet); 9] = [
-        (plan.budgets.is_some(), facet("budgets", 5)),
+    let checks: [(bool, Facet); 8] = [
         (plan.keyed_child.is_some(), facet("keyed_child", 6)),
         (plan.monthly_window.is_some(), facet("monthly_window", 6)),
         // A `record_assets` task records its assets on the engine (G-04);
@@ -402,7 +401,10 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
                 .map(|retry| retry_policy(retry, task.source.is_some()))
                 .transpose()?,
             deadline_at_ms: task.deadline_at_ms,
-            attempt_timeout_ms: None,
+            // The plan's `budgets.task_ms` bounds each attempt: past it the
+            // worker stops the body and the attempt fails with class
+            // `timeout` (retried only if a retry policy names it).
+            attempt_timeout_ms: plan.budgets.map(|budgets| i64::from(budgets.task_ms)),
             after: edges.into_values().collect(),
             writes: once_writes(task),
             once: task.once.is_some(),
@@ -1058,6 +1060,19 @@ pub struct Job<'a> {
     pub artifacts: flow_runtime::flow_artifacts::Stores,
     /// The trust policy: whether pickle and custom codecs may run.
     pub trusted: bool,
+    /// The claim lease of this worker, from the plan's budgets
+    /// ([`lease_ms`]); `None` keeps the worker loop's default.
+    pub lease_ms: Option<u32>,
+}
+
+/// The claim lease the worker of a `run`/`resume` (or linked rerun) of
+/// `plan` requests: the plan's `budgets.exchange_ms` sets it to
+/// `PreviewBudgets::LEASE_EXCHANGES` exchanges, as on the old routes. A
+/// lease is a worker setting, not part of any task's spec (an edited source
+/// is still another revision through its text), and a shared deployment's
+/// `rflow worker` keeps its own `--lease-ms`.
+pub fn lease_ms(plan: &Plan) -> Option<u32> {
+    plan.budgets.map(|budgets| budgets.lease_ms())
 }
 
 /// The boundary to the stage-2 worker loop. An implementation opens its own
@@ -1080,6 +1095,9 @@ impl Executor for WorkerLoop {
         let options = ExecOptions {
             artifacts: job.artifacts.clone(),
             slots: job.slots,
+            lease_ms: job
+                .lease_ms
+                .unwrap_or_else(|| ExecOptions::default().lease_ms),
             max_attempts: job.stop_after_attempts.map(u64::from),
             // A store that stops answering (a frozen backend) blocks the
             // coordinator in a call nothing can interrupt. Each body has
@@ -2328,6 +2346,7 @@ fn execute(
                 mode,
                 artifacts,
                 trusted: options.storage.trusted,
+                lease_ms: lease_ms(&plan),
             })
             .map_err(|message| Error::Engine(format!("ENGINE_EXECUTION: {message}")))?;
     }
@@ -2891,6 +2910,10 @@ fn task_json<S: Store>(
     }
     if invocation.cancel_requested {
         task["cancel_requested"] = true.into();
+    }
+    // The plan's `budgets.task_ms`, as persisted with the invocation.
+    if let Some(timeout) = invocation.attempt_timeout_ms {
+        task["attempt_timeout_ms"] = timeout.into();
     }
     // The persisted time a scheduled retry, or a deferral's continuation
     // (its wake), becomes claimable. Never the checkpoint bytes.

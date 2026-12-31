@@ -1,7 +1,7 @@
 # Rerun selected tasks in a fresh SQLite revision
 
 This page describes the older `rflow rerun --from-db` form. It applies only to
-runs that the execution engine does not run yet: runs with budgets,
+runs that the execution engine does not run yet: runs with
 once-only tasks, body repair, keyed children, partition
 mappings, assets or resources. Rerun every other run, including one with an
 artifact store, with `rflow rerun --parent` as [Rerun selected tasks](rerun.md)

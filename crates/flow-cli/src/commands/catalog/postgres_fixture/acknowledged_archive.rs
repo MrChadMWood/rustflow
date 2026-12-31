@@ -25,23 +25,26 @@ fn postgres_static_acknowledged_archive() {
     let mut admin = connect(DB, "postgres");
     let source = work.join("archive-tasks.py");
     // Old-route-only fixture: the PostgreSQL history operator, its archive
-    // and the archive-backed catalog read the old route's outbox. Default-valued
-    // budgets keep this plan there; a plain DAG runs on the execution engine,
-    // whose outbox `rflow history export-engine` exports. Stage 8 ports these
-    // readers to the engine; stage 3 moves the budgets facet, so it must
-    // re-seed this fixture or land that port first.
+    // and the archive-backed catalog read the old route's outbox. A no-op
+    // resource on one task keeps this plan there (the `resources` facet); a
+    // plain DAG runs on the execution engine, whose outbox `rflow history
+    // export-engine` exports. Stage 8 ports these readers to the engine; a
+    // move of the resources facet must re-seed this fixture or land that
+    // port first.
     fs::write(
         &source,
-        "from rflow.local import task\n\
-         @task\n\
-         def first():\n    return False\n\
+        "from contextlib import nullcontext\n\
+         from rflow.local import resource, task\n\
+         @resource\n\
+         def fixture():\n    return nullcontext()\n\
+         @task(resources={'unused': 'fixture'})\n\
+         def first(unused):\n    return False\n\
          @task\n\
          def second():\n    return None\n\
          @task(after=['first', 'second'])\n\
          def third():\n    return 42\n\
          @task(after=['third'])\n\
-         def fourth():\n    return 43\n\
-         budgets = {\"task_ms\": 600000, \"exchange_ms\": 5000, \"staging_ms\": 30000}\n",
+         def fourth():\n    return 43\n",
     )
     .unwrap();
     let flow = || {

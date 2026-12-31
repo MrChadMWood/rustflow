@@ -48,7 +48,7 @@ when `engine::legacy_facets` names one of its facets (`assets` only without
 `record_assets`);
 `python3 tools/public_docs.py generate` lists them from that function:
 <!-- generated: legacy-facets -->
-`budgets`, `keyed_child`, `monthly_window`, `assets`, `asset_yield`, `asset_selection`, `empty_asset`, `resources` and `hook_trigger_rule`.
+`keyed_child`, `monthly_window`, `assets`, `asset_yield`, `asset_selection`, `empty_asset`, `resources` and `hook_trigger_rule`.
 <!-- end generated: legacy-facets -->
 Moving a facet means lowering it onto the kernel and deleting its entry.
 

@@ -1,7 +1,7 @@
 """Verify live and retained launch diagnostics and relocated SQLite resume.
 
 `--lifecycle` extends the same relocated-install journey with variable-duration
-tasks, Python objects, a long task beyond the fixed lease, distinct budgets and
+tasks, Python objects, a long task beyond the fixed lease and
 the largest accepted graph (see ordinary_environment_lifecycle.py).
 """
 
@@ -346,7 +346,7 @@ def main():
     parser.add_argument("--lifecycle", action="store_true",
                         help="run the variable-duration, object, budget and graph-size journey")
     parser.add_argument("--postgres", action="store_true",
-                        help="with --lifecycle: the large graph and budgets on socket-only PG16")
+                        help="with --lifecycle: the large graph on socket-only PG16")
     parser.add_argument("--image", default="postgres:16.4", help="cached PG16 image")
     args = parser.parse_args()
     wheel = args.wheel.resolve()

@@ -144,21 +144,44 @@ A plan may declare its budgets once at module scope:
 budgets = {"task_ms": 120_000, "exchange_ms": 2_000, "staging_ms": 5_000}
 ```
 
-All three keys are required integers in milliseconds:
+All three keys are required integers in milliseconds. Invalid values are
+refused before any state is written with `BUDGETS_INVALID`. On the execution
+engine, which runs every plan without a
+[legacy facet](../../AGENTS.md#where-new-work-goes), budgets apply to every
+backend and plan shape (artifact roots, named outputs, deferral, trigger
+rules, shared deployments):
 
-| Budget | Bounds | Default | Bounds what | When exceeded |
-| --- | --- | --- | --- | --- |
-| `task_ms` | 1,000–86,400,000 | 600,000 | Waiting for one attempt's task process (import, codec hooks and body) | The process group is killed, the attempt stays **held**, and the command exits 2 naming `TASK_BUDGET_EXCEEDED` |
-| `exchange_ms` | 1,000–60,000 | 5,000 | One control-store exchange: claim, renewal or one completion transaction | Authority cannot be confirmed: the process is stopped, the attempt stays **held**, and the command exits 2 naming `EXCHANGE_BUDGET_EXCEEDED` |
-| `staging_ms` | 10 to six exchanges | 30,000 | Each runner-side staging step: input staging, output installation and final artifact verification | The attempt is accepted as **failed** at its object stage (for example `output_write`), and other work continues |
+| Budget | Bounds | Default | On the execution engine |
+| --- | --- | --- | --- |
+| `task_ms` | 1,000–86,400,000 | none | Each attempt of every task: past it the worker stops the task process and the attempt **fails** with `failure_class` `timeout`. Other work continues, dependents of the task do not run (an `all_done` join does), the command exits 1, and the timeout is not retried by a `retry` policy |
+| `exchange_ms` | 1,000–60,000 | none | The claim lease that the worker of `rflow run`, `rflow resume` or `rflow rerun --parent` requests: seven exchanges, renewed by the worker loop as any lease. A body whose lease could not be renewed by its end is stopped and its attempt goes to its [loss policy](held-task.md) |
+| `staging_ms` | 10 to six exchanges | none | No separate bound: input staging and output publication run inside the attempt, under its lease |
 
-The claim lease is seven exchanges and renewal is scheduled every two
-exchanges, as with the default 35-second lease and 10-second renewal. A fixed
-lease or exchange never limits task duration: renewal keeps a long task
-alive. Staging is at most six exchanges so that the final, non-renewed
-verification fits in one lease after reserving one exchange for acceptance.
-Invalid values are refused before any state is written with
-`BUDGETS_INVALID`; budgets on a specialized route are refused with
+`task_ms` is persisted with each invocation and shown as `attempt_timeout_ms`
+by `rflow inspect` (and `rflow inspect --attempts`, which also shows each
+attempt's `lease_until_ms`), including on a restored store. It is part of the
+plan revision: a resume of a source with another `task_ms` is refused with
+`ENGINE_RESUME_MISMATCH`, as is a resume of any other edit to the source,
+including one that changes only `exchange_ms`. The lease is not part of any
+task's spec: it is the setting of the worker that `rflow run`, `rflow resume`
+or `rflow rerun --parent` starts, and a shared deployment's `rflow worker`
+keeps its own `--lease-ms`. Without
+`budgets` an attempt has no timeout and the worker keeps its default lease.
+
+A plan that another facet keeps on the old route has these old-route budgets:
+
+| Budget | Default | Bounds what | When exceeded |
+| --- | --- | --- | --- |
+| `task_ms` | 600,000 | Waiting for one attempt's task process (import, codec hooks and body) | The process group is killed, the attempt stays **held**, and the command exits 2 naming `TASK_BUDGET_EXCEEDED` |
+| `exchange_ms` | 5,000 | One control-store exchange: claim, renewal or one completion transaction | Authority cannot be confirmed: the process is stopped, the attempt stays **held**, and the command exits 2 naming `EXCHANGE_BUDGET_EXCEEDED` |
+| `staging_ms` | 30,000 | Each runner-side staging step: input staging, output installation and final artifact verification | The attempt is accepted as **failed** at its object stage (for example `output_write`), and other work continues |
+
+On the old route the claim lease is seven exchanges and renewal is scheduled
+every two exchanges, as with the default 35-second lease and 10-second
+renewal. A fixed lease or exchange never limits task duration: renewal keeps
+a long task alive. Staging is at most six exchanges so that the final,
+non-renewed verification fits in one lease after reserving one exchange for
+acceptance. Budgets on an old specialized route are refused with
 `BUDGETS_UNSUPPORTED`. The plan revision includes the declared budgets, so an
 exact resume uses the same values and a changed declaration is a different
 plan. Configured budgets are also recorded beside the plan and shown as

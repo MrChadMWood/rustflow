@@ -122,6 +122,8 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("engine_deferral"), journeys)
         self.assertIn(qualify.journey("engine_loss_policy"), journeys)
         self.assertIn(qualify.postgres("engine_loss_policy"), journeys)
+        self.assertIn(qualify.journey("engine_budgets"), journeys)
+        self.assertIn(qualify.postgres("engine_budgets"), journeys)
         self.assertIn(qualify.journey("ordinary_daily_schedule"), journeys)
         self.assertIn(qualify.journey("worked_case_sqlite"), journeys)
         self.assertIn(qualify.journey("ordinary_yaml"), journeys)

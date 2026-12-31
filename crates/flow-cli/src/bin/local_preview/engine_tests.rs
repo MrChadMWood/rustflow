@@ -125,6 +125,58 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
     }
 }
 
+/// `budgets` lowers onto the engine: `task_ms` is every task's attempt
+/// timeout (part of the plan revision), `exchange_ms` the claim lease of the
+/// command's worker (seven exchanges, not part of any task's spec), whatever
+/// else the plan declares (artifacts, named outputs, a deferral, a trigger
+/// rule), which the old route refused beside budgets.
+#[test]
+fn budgets_lower_onto_attempt_timeouts_and_the_worker_lease() {
+    let budgets = |task_ms: u32, exchange_ms: u32| {
+        format!(r#""budgets":{{"task_ms":{task_ms},"exchange_ms":{exchange_ms},"staging_ms":10}}"#)
+    };
+    let named = r#""named_outputs":{"l":{"id":"json","version":1,"max_bytes":64}}"#;
+    let raw = |budgets: &str| {
+        format!(
+            r#"{{"version":1,"source":"...","artifacts":true,{budgets},"tasks":[{{"name":"a","inputs":{{}},{named}}},{{"name":"b","inputs":{{"x":"a"}},"input_slots":{{"x":"l"}},"trigger_rule":"all_done","retry":{{"delay_ms":1}}}}]}}"#
+        )
+    };
+    let plan = parse(&raw(&budgets(2_000, 1_000)));
+    assert!(legacy_facets(&plan, false).is_empty());
+    assert!(legacy_facets(&plan, true).is_empty());
+    let lowered = lower(&plan, Some("run")).unwrap();
+    assert!(
+        lowered
+            .plan
+            .tasks
+            .iter()
+            .all(|task| task.attempt_timeout_ms == Some(2_000))
+    );
+    assert_eq!(lease_ms(&plan), Some(7_000));
+    // Over the same source text another task budget is another plan; another
+    // exchange budget is not (an edited source differs by its text anyway).
+    let revision = |raw: &str| lower(&parse(raw), Some("run")).unwrap().plan.revision();
+    assert_ne!(
+        revision(&raw(&budgets(3_000, 1_000))),
+        lowered.plan.revision()
+    );
+    assert_eq!(
+        revision(&raw(&budgets(2_000, 2_000))),
+        lowered.plan.revision()
+    );
+    // Without budgets nothing is bounded and the worker keeps its lease.
+    let plain = parse(&frame(&CHAIN));
+    assert_eq!(lease_ms(&plain), None);
+    let unbounded = lower(&plain, Some("run")).unwrap();
+    assert!(
+        unbounded
+            .plan
+            .tasks
+            .iter()
+            .all(|task| task.attempt_timeout_ms.is_none())
+    );
+}
+
 /// `once=` lowers onto the kernel's once-only write scopes on every route
 /// that lowers: each declared scope is an asset write scope, in the wire's
 /// canonical order, and the task is once-only. With the engine's plan rows
@@ -1376,6 +1428,7 @@ fn postgres_engine_surface_submits_lists_inspects_explains_cancels_and_executes(
         mode: JobMode::Execute,
         artifacts: Default::default(),
         trusted: false,
+        lease_ms: None,
     };
     Scripted.run(&job).unwrap();
     let done = report(&target, "pg-a").unwrap();

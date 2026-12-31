@@ -460,6 +460,11 @@ _JOURNEY_GROUPS = (
             # 64-task plan and YAML.
             journey("engine_loss_policy"),
             postgres("engine_loss_policy"),
+            # A plan's budgets on the execution engine: the attempt timeout
+            # beside retry and an all_done join, the worker lease, revisions,
+            # storage beside budgets and invalid budgets.
+            journey("engine_budgets"),
+            postgres("engine_budgets"),
             journey("ordinary_daily_schedule"),
             journey("ordinary_typed_config_cli"),
             journey("ordinary_typed_config_sdk"),
