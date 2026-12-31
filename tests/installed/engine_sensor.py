@@ -41,7 +41,13 @@ the evaluator and the worker through the installed ``rflow``:
    one ``rflow run --target shared`` runs the body, whose acceptance
    requests the new file and moves the cursor, and the requested run.
    ``sensors show`` lists the manual evaluation with its actor and the
-   request, and the file ran once.
+   request, the cursor moved once and the file ran once. Repeating it with
+   nothing new records a manual ``no_action`` evaluation that requests
+   nothing and leaves the cursor; after ``reset --cursor`` to the earlier
+   file the next manual evaluation replays the key already requested and
+   starts no second run. A missing sensor is refused with
+   ``SENSOR_NOT_FOUND``, and (end of step 6) a retired one with
+   ``SENSOR_REFUSED``, writing nothing.
 6. (PT-08, P12 and the S13 catalog clause) the project adds the flow
    ``bill``, whose asset is partitioned by the dynamic domain ``customers``,
    and the sensor ``tenants.watch``, which discovers a tenant directory's
@@ -402,7 +408,8 @@ def manual(case):
     require(case.dump() == unapplied, "a manual evaluation of an unapplied project wrote rows")
     project.write_text(applied_text)
     (case.inbox / "a4").write_text("a4")
-    due = case.show()["sensor"]["due_at_ms"]
+    before = case.show()["sensor"]
+    due = before["due_at_ms"]
     started = json.loads(case.command(*evaluate))
     require((started["evaluation"], started["run"], started["sensor"]["due_at_ms"])
             == (n + 1, f"{SENSOR}:eval-{n + 1}", due), f"manual start: {started}")
@@ -428,6 +435,49 @@ def manual(case):
     request = next(r for r in shown["requests"] if r["key"] == "a4")
     require((request["run"], request["outcome"]) == (f"{SENSOR}:a4", "succeeded"),
             f"a4: {request}")
+    # The cursor moved once, from a3 to a4.
+    require((before["cursor"], shown["sensor"]["revision"]) == ('"a3"', before["revision"] + 1),
+            f"cursor moved other than once: {before} -> {shown['sensor']}")
+    manual_repeat(case, evaluate, n + 2, shown["sensor"]["revision"])
+
+
+def manual_repeat(case, evaluate, n, revision):
+    # 5 (continued). Repeating the manual evaluation is idempotent: with
+    # nothing new it is recorded no_action, requests nothing and leaves the
+    # cursor; after a reset to an earlier cursor the key already requested
+    # replays and no second run starts. A missing sensor is refused.
+    requests = [r for r in case.show()["requests"] if not r["key"].startswith("eval-")]
+    again = json.loads(case.command(*evaluate))
+    require((again["evaluation"], again["manual"]["actor"]) == (n, "ops"), f"repeat: {again}")
+    case.run("manual repeat work")
+    shown = case.sensors("show", SENSOR, "--evaluation", str(n))
+    explained = shown["evaluation"]
+    require((explained["result"], explained["explanation"]["requested"])
+            == ("no_action", []) and explained["explanation"]["manual"] == again["manual"],
+            f"empty manual evaluation: {explained}")
+    require((shown["sensor"]["cursor"], shown["sensor"]["revision"]) == ('"a4"', revision),
+            f"an empty manual evaluation moved the cursor: {shown['sensor']}")
+    require([r for r in shown["requests"] if not r["key"].startswith("eval-")] == requests,
+            "an empty manual evaluation changed the requests")
+    reset = case.sensors("reset", SENSOR, "--cursor", '"a3"')["sensor"]
+    require((reset["cursor"], reset["revision"]) == ('"a3"', revision + 1), f"reset: {reset}")
+    replay = json.loads(case.command(*evaluate))
+    require(replay["evaluation"] == n + 1, f"replay start: {replay}")
+    case.run("manual replay work")
+    shown = case.sensors("show", SENSOR, "--evaluation", str(n + 1))
+    explained = shown["evaluation"]["explanation"]
+    require((explained["requested"], explained.get("replayed")) == ([], ["a4"])
+            and explained["manual"] == replay["manual"], f"manual replay: {explained}")
+    require((shown["sensor"]["cursor"], shown["sensor"]["revision"]) == ('"a4"', revision + 2),
+            f"after the manual replay: {shown['sensor']}")
+    require([r for r in shown["requests"] if not r["key"].startswith("eval-")] == requests,
+            "a replayed key changed the requests")
+    require(sorted(case.lines(case.loads)) == ["a1", "a2", "a3", "a4"],
+            f"a replayed key ran again: {case.lines(case.loads)}")
+    before = case.dump()
+    case.command("manual absent", "sensors", "evaluate", "absent", "--target", "shared",
+                 code=2, error="SENSOR_NOT_FOUND")
+    require(case.dump() == before, "a manual evaluation of a missing sensor wrote rows")
 
 
 def membership(case):
@@ -520,6 +570,17 @@ def membership(case):
             f"refused: {explained}")
     case.run("dispatch again", "--role", "automation")
     require(unselected() == request, f"unselected changed: {unselected()}")
+    # Removing the function retires its sensor; a manual evaluation of a
+    # retired sensor is refused, writing nothing.
+    (case.project / "flows" / "tenants.py").unlink()
+    out = case.root / "plan-retire.json"
+    case.command("plan retire", "project", "plan", "--out", out, "--json")
+    case.command("apply retire", "project", "apply", out, "--json")
+    require(shown()["sensor"]["state"] == "retired", f"retired: {shown()['sensor']}")
+    before = case.dump()
+    case.command("manual retired", "sensors", "evaluate", TENANT_SENSOR, "--target", "shared",
+                 code=2, error="SENSOR_REFUSED")
+    require(case.dump() == before, "a manual evaluation of a retired sensor wrote rows")
 
 
 def run(journey, postgres):
