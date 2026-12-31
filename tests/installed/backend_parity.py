@@ -20,7 +20,9 @@ rustflow.read/2 generation (tests/installed/workspace_export.py): input route,
 counts, runs with their recorded plan budgets, invocations with their lineage
 edges, assets, materializations and check results. They cover recorded asset
 outputs beside object passing, a budgeted plan with DATA inputs and a
-control-only follower, and a standalone materialization.
+control-only follower (on the execution engine, which records its task budget
+as each invocation's attempt timeout, not as plan budgets), and a standalone
+materialization.
 
 ``--concurrent-kill`` is PostgreSQL-specific: four installed processes, each
 with two workers, contend for one run, and one engine is killed while its
@@ -904,8 +906,7 @@ def scenario_export_budgets(store):
     store.invoke("run", store.args("run", "--workers", "1"), expect=0)
     view = export_view(store, "budgets")
     [run] = view["runs"].values()
-    require(run["plan_budgets"] == {"task_ms": 120000, "exchange_ms": 2000, "staging_ms": 5000},
-            f"budgets: {run['plan_budgets']}")
+    require(run["plan_budgets"] is None, f"budgets: {run['plan_budgets']}")
     require(run["tasks"]["c_load"]["inputs"]
             and run["tasks"]["d_sibling"]["inputs"] == [], f"budgets: {run['tasks']}")
 

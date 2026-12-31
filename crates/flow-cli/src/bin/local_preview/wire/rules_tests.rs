@@ -1316,6 +1316,28 @@ fn structure_on_an_old_route_is_refused() {
     assert_eq!(codes, ["STRUCTURE_ROUTE_SCOPE"]);
 }
 
+/// Budgets beside an artifact root without objects, or beside a specialized
+/// route, are refused only on the old route: the engine lowers them.
+#[test]
+fn budgets_are_route_limited_only_off_the_engine() {
+    let codes = |extra: &str, engine: bool| -> Vec<&str> {
+        let frame = format!(
+            r#"{{"version":1,"source":"...","artifacts":true,"budgets":{{"task_ms":2000,"exchange_ms":1000,"staging_ms":10}},"tasks":[{{"name":"a","inputs":{{}}{extra}}}]}}"#
+        );
+        let mut request = requests()[0];
+        request.artifact_root = true;
+        Plan::check_request(frame.as_bytes(), &request, |_| None, |_| engine)
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect()
+    };
+    assert_eq!(codes("", false), ["BUDGETS_UNSUPPORTED"]);
+    assert!(codes("", true).is_empty());
+    let named = r#","named_outputs":{"l":{"id":"json","version":1,"max_bytes":64}}"#;
+    assert!(codes(named, false).contains(&"BUDGETS_UNSUPPORTED"));
+    assert!(codes(named, true).is_empty());
+}
+
 /// A task's `order` or `gate` is carried by the wire plan but admitted by no
 /// route until claim guard 9 evaluates it.
 #[test]

@@ -62,7 +62,7 @@ SDK_JOURNEYS = {
         "ordinary_retry", "ordinary_retry_budget", "ordinary_cancel", "ordinary_resume",
         "ordinary_renewal", "ordinary_renewal_runner_loss", "ordinary_hold", "ordinary_deadline",
         "fault-paused-worker", "ordinary_durable_progress", "engine_deferral", "engine_once",
-        "engine_loss_policy", "ordinary_provisional_yields",
+        "engine_loss_policy", "engine_budgets", "ordinary_provisional_yields",
     ),
     # The repeated plain `rflow run` goes through the lane's console entry
     # point, and `python orders.py` repeats it through the lane's own
@@ -91,7 +91,7 @@ LATEST_JOURNEYS = {
         "postgres-ordinary_resume", "postgres-ordinary_asset_run", "postgres-ordinary_durable_progress",
         "postgres-ordinary_linked_json", "postgres-scalar-renewal", "postgres-renewable-lifetimes",
         "postgres-named-acceptance-ack", "postgres-engine_deferral", "postgres-engine_loss_policy",
-        "postgres-engine_once",
+        "postgres-engine_once", "postgres-engine_budgets",
         "postgres-fault-paused-worker",
         "postgres-fault-cancel-race", "postgres-fault-run-cancel-race", "postgres-fault-backend-loss",
         "postgres-ordinary_claim_race", "postgres-ordinary_shared_join",

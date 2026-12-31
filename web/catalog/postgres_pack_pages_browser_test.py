@@ -55,14 +55,17 @@ def publish(journey, row_limits):
     journey.sql("postgres", f"CREATE DATABASE {DB}")
     source = root / "history_tasks.py"
     # Old-route-only fixture: PostgreSQL history export, its archive and pack
-    # pages read the old route's outbox. Default-valued budgets keep the plan
-    # there; a plain DAG runs on the execution engine, whose outbox `flow
-    # history export-engine` exports. Stage 8 ports these readers to the
-    # engine; stage 3 moves the budgets facet, so it must re-seed this fixture
-    # or land that port first.
-    source.write_text("from rflow.local import task\n" + "".join(
-        f"@task\ndef item_{i:02d}():\n    return {i}\n" for i in range(64)
-    ) + 'budgets = {"task_ms": 600000, "exchange_ms": 5000, "staging_ms": 30000}\n')
+    # pages read the old route's outbox. A no-op resource on one task keeps
+    # the plan there (the `resources` facet); a plain DAG runs on the
+    # execution engine, whose outbox `flow history export-engine` exports.
+    # Stage 8 ports these readers to the engine; a move of the resources
+    # facet must re-seed this fixture or land that port first.
+    source.write_text(
+        "from contextlib import nullcontext\n"
+        "from rflow.local import resource, task\n"
+        "@resource\ndef fixture():\n    return nullcontext()\n"
+        "@task(resources={'unused': 'fixture'})\ndef item_00(unused):\n    return 0\n"
+        + "".join(f"@task\ndef item_{i:02d}():\n    return {i}\n" for i in range(1, 64)))
     journey.command("accept 64 ordinary tasks", [journey.flow, "run", "--postgres", source, "--workers", "2"],
                     env=journey.flow_env(DB))
     source.unlink()

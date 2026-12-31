@@ -557,7 +557,7 @@ fn inspect(s: &Snapshot, backend: &str) -> Result<Value, Error> {
             let accepted = s.acceptance(&i.id.run, &i.id.task);
             json!({"task":i.id.task,"state":i.state.as_str(),"epoch":i.epoch,
                 "retries_used":i.retries_used,"trigger_rule":i.trigger_rule.as_str(),
-                "queue":i.queue,"failure":i.failure,
+                "queue":i.queue,"failure":i.failure,"attempt_timeout_ms":i.attempt_timeout_ms,
                 "after":s.edges_into(&i.id.run, &i.id.task).iter().map(|e| json!({
                     "task":e.predecessor,"kind":e.kind.as_str(),"slot":e.slot,
                     "parameter":e.parameter,"optional":e.optional})).collect::<Vec<_>>(),
@@ -578,7 +578,8 @@ fn inspect(s: &Snapshot, backend: &str) -> Result<Value, Error> {
                     .record();
                     json!({"id":a.id,"epoch":a.epoch,"state":a.state.as_str(),
                         "worker":a.worker_incarnation,"started_at_ms":a.started_at_ms,
-                        "ended_at_ms":a.ended_at_ms,"commit":a.commit,
+                        "lease_until_ms":a.lease_until_ms,"ended_at_ms":a.ended_at_ms,
+                        "commit":a.commit,
                         "failure_class":a.failure_class,"report":report,"generate":generate})
                 }).collect::<Vec<_>>(),
                 "order":order_json(s, &i.id.run, &i.id.task),

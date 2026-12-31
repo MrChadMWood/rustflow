@@ -1,4 +1,4 @@
-"""Variable-duration, object, graph-size and budget lifecycle for the ordinary environment.
+"""Variable-duration, object and graph-size lifecycle for the ordinary environment.
 
 Every graph runs through the ordinary installed `rflow run`/`rflow resume` on
 local SQLite, first from one venv and then, after that venv is retired, from a
@@ -17,14 +17,8 @@ A 2,000-task fan/chain graph (fan-out, a reverse-named chain, and joins at the
 inspect and an idempotent resume. Plans above the configured or default
 limit, and an invalid limit, are refused before any state is written.
 
-A plan's separately configured budgets (which keep it on the renewable
-preview route) each end with their documented
-outcome: a task over `task_ms` is killed and held (TASK_BUDGET_EXCEEDED), a
-renewal that cannot finish within `exchange_ms` holds the attempt
-(EXCHANGE_BUDGET_EXCEEDED), and object installation over `staging_ms` is an
-accepted failure at `output_write`. Invalid budgets are refused. Inspect, also
-on a restored store, shows the recorded budgets. With `--postgres` the large
-graph and the task and exchange budgets run on socket-only PostgreSQL 16.
+With `--postgres` the large graph runs on socket-only PostgreSQL 16. A plan's
+budgets run on the execution engine (tests/installed/engine_budgets.py).
 """
 
 import hashlib
@@ -401,7 +395,7 @@ def check_deadlines(root, installs):
     return {"renewed_leases": len(seen), "cap_ms_after_start": capped - start}
 
 
-def large_source(total, budgets=None):
+def large_source(total):
     """A root, a scalar fan-out, a reverse-named chain and fan-in joins.
 
     Every join has the per-task maximum of 64 upstreams (63 fan members and the
@@ -412,8 +406,6 @@ def large_source(total, budgets=None):
     joins = 8
     fan = total - 1 - chain - joins
     lines = ["from rflow.local import task", ""]
-    if budgets is not None:
-        lines += [f"budgets = {budgets!r}", ""]
     lines += ["@task", "def r():", "    return 1", ""]
     for i in range(fan):
         lines += [f"@task(inputs={{'value': 'r'}})", f"def f{i:05d}(value):",
@@ -535,188 +527,8 @@ def check_scale(root, installs):
     return measured
 
 
-BUDGET_TASKS = """\
-from pathlib import Path
-from time import sleep
-
-from rflow.local import task
-
-budgets = %r
-
-
-@task
-def quick():
-    return 7
-
-
-@task(after=["quick"])
-def slow():
-    Path("slow.entered").touch()
-    sleep(%d)
-    return 1
-"""
-
-STAGING_TASKS = """\
-from rflow.local import task
-
-budgets = %r
-
-
-@task
-def small():
-    return 1
-
-
-@task(after=["small"], output_codec={"id": "pickle", "max_bytes": 67108864})
-def large():
-    return b"x" * (16 * 1024 * 1024)
-"""
-
-
-def held_report(out):
-    """A budget error exits 2; a route that still reports shows the task held."""
-    if not out.strip():
-        return True
-    tasks = json.loads(out)["tasks"]
-    return tasks["quick"]["status"] == "succeeded" and tasks["slow"]["status"] == "held"
-
-
-def wait_for(path, proc):
-    while not path.exists():  # bounded by the run, not the wall clock
-        require(proc.poll() is None or path.exists(), f"{path.name} never appeared")
-        sleep(0.02)
-
-
-def budget_run(args, cwd, env, hold=None):
-    """Run a budget plan; ``hold`` runs while ``slow`` is executing."""
-    start = monotonic()
-    with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE) as proc:
-        try:
-            if hold is not None:
-                wait_for(cwd / "slow.entered", proc)
-                hold()
-            stdout, stderr = proc.communicate()
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.communicate()
-    return proc.returncode, stdout.decode(), stderr.decode(), monotonic() - start
-
-
-def hold_sqlite_writer(db, seconds):
-    """Hold the SQLite write lock so one renewal exchange cannot complete."""
-    def hold():
-        with closing(sqlite3.connect(db, timeout=10, isolation_level=None)) as con:
-            con.execute("BEGIN IMMEDIATE")
-            sleep(seconds)
-            con.execute("ROLLBACK")
-    return hold
-
-
-def check_budget_outcomes(label, cwd, flow, env, storage, inspect, hold_exchange):
-    """Task, exchange and staging budgets each end with their documented outcome."""
-    measured = {}
-    # Task budget: the process group is killed and the attempt is held.
-    task_budget = {"task_ms": 2_000, "exchange_ms": 1_000, "staging_ms": 1_000}
-    case = cwd / "task-budget"
-    case.mkdir()
-    source = case / "dag.py"
-    source.write_text(BUDGET_TASKS % (task_budget, 60), encoding="utf-8")
-    code, out, err, elapsed = budget_run([flow, "run", source, *storage(case)], case, env)
-    require(code == 2 and held_report(out) and "TASK_BUDGET_EXCEEDED" in err and elapsed < 30,
-            f"{label} task budget: exit {code} after {elapsed:.1f}s: {err} stdout={out}")
-    view = json.loads(inspect(case))
-    require(view["tasks"]["quick"]["status"] == "succeeded"
-            and view["tasks"]["slow"]["status"] == "held"
-            and view["budgets"] == task_budget,
-            f"{label} task budget: unexpected retained state {view}")
-    measured["task_s"] = round(elapsed, 1)
-
-    # Exchange budget: one renewal cannot finish while a writer holds the store.
-    exchange_budget = {"task_ms": 60_000, "exchange_ms": 1_000, "staging_ms": 1_000}
-    case = cwd / "exchange-budget"
-    case.mkdir()
-    source = case / "dag.py"
-    source.write_text(BUDGET_TASKS % (exchange_budget, 20), encoding="utf-8")
-    code, out, err, elapsed = budget_run([flow, "run", source, *storage(case)], case, env,
-                                         hold=hold_exchange(case))
-    require(code == 2 and held_report(out) and "EXCHANGE_BUDGET_EXCEEDED" in err and elapsed < 60,
-            f"{label} exchange budget: exit {code} after {elapsed:.1f}s: {err}")
-    view = json.loads(inspect(case))
-    require(view["tasks"]["quick"]["status"] == "succeeded"
-            and view["tasks"]["slow"]["status"] in ("held", "pending")
-            and view["budgets"] == exchange_budget,
-            f"{label} exchange budget: unexpected retained state {view}")
-    measured["exchange_s"] = round(elapsed, 1)
-
-    # Invalid budgets are refused before any state is written.
-    case = cwd / "invalid-budget"
-    case.mkdir()
-    source = case / "dag.py"
-    source.write_text(BUDGET_TASKS % ({"task_ms": 60_000, "exchange_ms": 1_000,
-                                       "staging_ms": 7_000}, 1), encoding="utf-8")
-    result = subprocess.run([flow, "run", source, *storage(case)], cwd=case, env=env,
-                            capture_output=True, text=True)
-    require(result.returncode == 2 and "BUDGETS_INVALID" in result.stderr
-            and not result.stdout.strip(),
-            f"{label} invalid budgets were not refused: {result.stderr}")
-    return measured
-
-
-def check_staging_budget(cwd, flow, env, storage, inspect):
-    """Staging budget: object installation over budget is an accepted failure."""
-    staging_budget = {"task_ms": 60_000, "exchange_ms": 5_000, "staging_ms": 10}
-    cwd.mkdir()
-    source = cwd / "dag.py"
-    source.write_text(STAGING_TASKS % (staging_budget,), encoding="utf-8")
-    code, out, err, elapsed = budget_run([flow, "run", source, *storage(cwd)], cwd, env)
-    report = json.loads(out)
-    require(code == 1 and report["tasks"]["small"]["status"] == "succeeded"
-            and report["tasks"]["large"]["status"] == "failed"
-            and report["tasks"]["large"].get("stage") == "output_write",
-            f"staging budget: exit {code}: {out} {err}")
-    view = json.loads(inspect(cwd))
-    require(view["budgets"] == staging_budget and view["tasks"] == report["tasks"],
-            f"staging budget: unexpected retained state {view}")
-    return {"staging_s": round(elapsed, 1), "stage": "output_write"}
-
-
-def check_sqlite_budgets(root, installs):
-    _, (flow, env), _ = installs
-    cwd = root / "budgets"
-    cwd.mkdir()
-
-    def storage(case):
-        # Scalar plans; only the managed-object staging case adds a CAS root.
-        if case.name != "staging-budget":
-            return ["--db", case / "run.sqlite"]
-        cas = case / "cas"
-        cas.mkdir(mode=0o700, exist_ok=True)
-        return ["--db", case / "run.sqlite", "--artifact-root", cas]
-
-    def inspect(case):
-        return command("budget inspect", [flow, "inspect", "--db", case / "run.sqlite"],
-                       case, env)
-
-    measured = check_budget_outcomes(
-        "sqlite", cwd, flow, env, storage, inspect,
-        lambda case: hold_sqlite_writer(case / "run.sqlite", 4))
-    measured.update(check_staging_budget(cwd / "staging-budget", flow, env, storage, inspect))
-    # A copied (restored) store shows the same recorded budgets without source.
-    restored = cwd / "restored"
-    restored.mkdir()
-    with closing(sqlite3.connect(cwd / "task-budget/run.sqlite")) as live, \
-            closing(sqlite3.connect(restored / "run.sqlite")) as copy:
-        live.backup(copy)
-    view = json.loads(inspect(restored))
-    require(view["budgets"] == {"task_ms": 2_000, "exchange_ms": 1_000, "staging_ms": 1_000},
-            f"restored store lost its budgets: {view}")
-    return measured
-
-
 def run_postgres(root, wheel, image):
-    """The large graph and the task/exchange budgets on socket-only PostgreSQL 16."""
+    """The large graph on socket-only PostgreSQL 16."""
     import shutil
 
     from postgres_preview import Journey
@@ -749,76 +561,7 @@ def run_postgres(root, wheel, image):
         )
         require(journey.sql("scale", "SELECT count(*), max(epoch) FROM flow_native_v2.attempt")
                 .strip() == f"{LARGE_TASKS}|1", "postgres large graph: extra attempts")
-
-        counter = iter(range(100))
-        databases = {}
-
-        def storage(case):
-            if case not in databases:
-                databases[case] = f"budget_{next(counter)}"
-                journey.sql("postgres", f"CREATE DATABASE {databases[case]}")
-            return ["--postgres"]
-
-        def env_for(case):
-            return journey.flow_env(databases[case])
-
-        def inspect(case):
-            return journey.command("budget inspect", [journey.flow, "inspect", "--postgres"],
-                                   cwd=case, env=env_for(case))
-
-        def hold_row(case):
-            def hold():
-                journey.sql(databases[case],
-                            "BEGIN; SELECT 1 FROM flow_native_v1.attempt WHERE task = 'slow' "
-                            "FOR UPDATE; SELECT pg_sleep(4); COMMIT;")
-            return hold
-
-        budgets = root / "pg-budgets"
-        budgets.mkdir()
-        flow = journey.flow
-        measured["budgets"] = check_budget_outcomes_postgres(
-            budgets, flow, storage, env_for, inspect, hold_row)
-        # A dump restored into a fresh database verifies its format and
-        # shows the recorded budgets.
-        task_db = databases[budgets / "task-budget"]
-        journey.sql("postgres", "CREATE DATABASE restored")
-        journey.command("dump and restore", [
-            *journey.docker, "exec", journey.name, "sh", "-c",
-            f"pg_dump -h /run/rustflow -U postgres -Fc {task_db} | "
-            "pg_restore -h /run/rustflow -U postgres -d restored --no-owner"])
-        view = json.loads(journey.command(
-            "restored inspect", [flow, "inspect", "--postgres"], cwd=budgets,
-            env=journey.flow_env("restored")))
-        require(view["budgets"] == {"task_ms": 2_000, "exchange_ms": 1_000,
-                                    "staging_ms": 1_000},
-                f"restored PostgreSQL store lost its budgets: {view}")
     return version, measured
-
-
-def check_budget_outcomes_postgres(cwd, flow, storage, env_for, inspect, hold_row):
-    measured = {}
-    for name, budgets, seconds, hold, marker, statuses in (
-        ("task-budget", {"task_ms": 2_000, "exchange_ms": 1_000, "staging_ms": 1_000}, 60,
-         None, "TASK_BUDGET_EXCEEDED", ("held",)),
-        ("exchange-budget", {"task_ms": 60_000, "exchange_ms": 1_000, "staging_ms": 1_000}, 20,
-         hold_row, "EXCHANGE_BUDGET_EXCEEDED", ("held", "pending")),
-    ):
-        case = cwd / name
-        case.mkdir()
-        source = case / "dag.py"
-        source.write_text(BUDGET_TASKS % (budgets, seconds), encoding="utf-8")
-        args = [flow, "run", source, *storage(case)]
-        code, out, err, elapsed = budget_run(args, case, env_for(case),
-                                             hold=hold(case) if hold else None)
-        require(code == 2 and held_report(out) and marker in err and elapsed < 60,
-                f"postgres {name}: exit {code} after {elapsed:.1f}s: {err}")
-        view = json.loads(inspect(case))
-        require(view["tasks"]["quick"]["status"] == "succeeded"
-                and view["tasks"]["slow"]["status"] in statuses
-                and view["budgets"] == budgets,
-                f"postgres {name}: unexpected retained state {view}")
-        measured[name] = round(elapsed, 1)
-    return measured
 
 
 def tested_versions(flow, env, cwd):
@@ -858,5 +601,4 @@ def run(root, wheel):
     measured = {"deadlines": check_deadlines(root, deadline_installs)}
     measured["objects"] = check_objects(root, deadline_installs)
     measured["scale"] = check_scale(root, deadline_installs)
-    measured["budgets"] = check_sqlite_budgets(root, deadline_installs)
     return versions, measured
