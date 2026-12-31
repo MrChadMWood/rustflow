@@ -40,6 +40,7 @@ fn extract_plan() -> PlanSpec {
             outputs: BTreeMap::from([(ORDERS.into(), "return".into())]),
             checks: BTreeMap::new(),
             partitions: None,
+            expands: None,
         },
     );
     plan
@@ -98,6 +99,7 @@ fn envelope(admission: &Admission, commit: &str, capture: Option<Capture>) -> En
         paced: Vec::new(),
         capture,
         consumption: None,
+        expanded: None,
     }
 }
 
