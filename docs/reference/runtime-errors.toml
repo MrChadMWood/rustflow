@@ -455,8 +455,8 @@ next = "Use the existing deployment (`rflow deploy status` reads it), or choose 
 
 [codes.DEPLOY_NOT_FOUND]
 section = "deployments"
-when = "No usable deployment exists at the profile's path or schema."
-next = "Create it with `rflow deploy init` and the same `--target`, `--backend` or `--profile`."
+when = "No usable deployment exists at the profile's path or schema. A PostgreSQL schema that exists but is empty holds no deployment, and an existing schema is never adopted."
+next = "Create it with `rflow deploy init` and the same `--target`, `--backend` or `--profile`; for an empty schema, drop it first or name another schema."
 
 [codes.DEPLOY_SCHEMA_MISSING]
 section = "deployments"

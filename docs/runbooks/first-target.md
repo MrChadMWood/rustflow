@@ -116,7 +116,8 @@ rflow: created PostgreSQL schema and the deployment of target shared (create-sch
 ```
 
 The setting never touches a schema that exists: a deployment there is used
-as it is. The login still needs `CREATE` on the database; without it the
+as it is, and a schema without one, even an empty one, is refused with
+`DEPLOY_NOT_FOUND` rather than adopted. The login still needs `CREATE` on the database; without it the
 command is refused with `DEPLOY_PERMISSION` and PostgreSQL's reason, and
 nothing is created. A `{profile: NAME}` target reads the same setting from
 its backend profile, `"create_schema": true`. `rflow project plan` never

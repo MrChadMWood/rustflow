@@ -673,6 +673,12 @@ _JOURNEY_GROUPS = (
             # it first, on SQLite and socket-only PostgreSQL.
             journey("run_applied"),
             postgres("run_applied"),
+            # The first-target guide's commands verbatim on SQLite and
+            # socket-only PostgreSQL, and the opt-in create-schema: a missing
+            # schema refused by name by default, created when set, an
+            # existing one untouched, a login without CREATE refused.
+            journey("first_target"),
+            postgres("first_target"),
             # Schedules as project resources (PC-11) on SQLite and
             # socket-only PostgreSQL: pinned calendars, create, update,
             # pause, retire, reactivate, protect, adopt, PROJECT_NOT_APPLIED

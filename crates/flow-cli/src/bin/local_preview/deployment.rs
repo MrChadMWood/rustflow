@@ -444,14 +444,31 @@ pub(crate) fn open_postgres(
         Ok(store) => Ok(store),
         Err(error @ StoreError::Format { .. }) => {
             // Only the refusal reads the catalog again.
-            let missing = endpoint.connect().ok().is_some_and(|mut client| {
-                flow_store_postgres::v2::schema_exists(&mut client, schema)
-                    .is_ok_and(|exists| !exists)
+            let found = endpoint.connect().ok().and_then(|mut client| {
+                let exists = flow_store_postgres::v2::schema_exists(&mut client, schema).ok()?;
+                let tables: i64 = client
+                    .query_one(
+                        "SELECT count(*) FROM pg_class c JOIN pg_namespace n \
+                         ON n.oid = c.relnamespace WHERE n.nspname = $1",
+                        &[&schema],
+                    )
+                    .ok()?
+                    .get(0);
+                Some((exists, tables))
             });
-            Err(if missing {
-                schema_missing(schema, create_schema)
-            } else {
-                store_error(error)
+            Err(match found {
+                Some((false, _)) => schema_missing(schema, create_schema),
+                Some((true, 0)) => refused(
+                    "DEPLOY_NOT_FOUND",
+                    format!(
+                        "PostgreSQL schema {schema} exists but is empty: it holds no deployment, \
+                         and an existing schema is never adopted, so neither `rflow deploy \
+                         init` nor create-schema writes into it; drop the empty schema and run \
+                         `rflow deploy init` as a login with CREATE on the database, or name \
+                         another schema; nothing was written"
+                    ),
+                ),
+                _ => store_error(error),
             })
         }
         Err(error) => Err(store_error(error)),
