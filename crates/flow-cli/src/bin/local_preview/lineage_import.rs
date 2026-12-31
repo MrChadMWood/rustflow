@@ -393,7 +393,7 @@ fn read_one(
 }
 
 /// One step over every applied import: the report, and the objects that
-/// advanced as `IMPORT/OBJECT`.
+/// advanced as `IMPORT:OBJECT`.
 pub(crate) fn step(
     store: &mut dyn Sessions,
     imports: &LineageImports,
@@ -446,7 +446,14 @@ pub(crate) fn step(
                 )?;
             }
             if report["records"].as_u64().is_some_and(|n| n > 0) {
-                advanced.push(format!("{}/{name}", source.name));
+                // Reported as maintenance items: `IMPORT:OBJECT`, each `/`
+                // of a key as `:`.
+                let item = format!("{}:{}", source.name, name.replace('/', ":"));
+                if flow_model::native_task::valid_key(&item)
+                    && advanced.len() < flow_model::native_task::MAX_DISCOVERY_PAGE as usize
+                {
+                    advanced.push(item);
+                }
             }
             object_reports.push(report);
         }

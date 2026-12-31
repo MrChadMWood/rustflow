@@ -36,6 +36,7 @@ mod limit_rates;
 mod limit_throttles;
 mod limits;
 mod lineage;
+mod lineage_import;
 mod linked;
 mod maintenance;
 mod observed;
@@ -226,6 +227,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(retention::cases::<B>());
     cases.extend(catalog::cases::<B>());
     cases.extend(lineage::cases::<B>());
+    cases.extend(lineage_import::cases::<B>());
     cases.extend(history::cases::<B>());
     cases.extend(generation::cases::<B>());
     cases.extend(values::cases::<B>());

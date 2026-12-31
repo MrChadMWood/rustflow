@@ -53,6 +53,10 @@ where
             "history_export_leaves_out_the_runs_of_a_flow_with_history_export_off",
             super::generation::history_leaves_out_a_flow_with_history_export_off,
         ),
+        (
+            "lineage_imports_acknowledge_raw_occurrences_once_then_project_each_once",
+            super::lineage_import::reader_case,
+        ),
     ]
 }
 

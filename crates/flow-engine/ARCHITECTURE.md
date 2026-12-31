@@ -32,6 +32,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/history.rs` | `history.export`: the applied history destination (`HistoryExport`) a claim carries, the destination refusal, and where a removed run's archived manifest is (`Engine::history_archive`) |
 | `src/observed.rs` | Observed schemas (G-05): the bounded reader of an encoded `arrow/1` IPC stream's schema and record batch headers and an `npy/1` header (never a value buffer), the canonical schema body and digest, and the `observed_schema` and `output_schema` rows an accepted success writes under `generate.observed-schema` |
 | `src/lineage.rs` | `lineage.emit`: the applied lineage destinations and settings (`LineageEmit`) a claim carries, and the destination refusal |
+| `src/lineage_import.rs` | `lineage.import` (CAP-05): the applied `lineage.imports` (`LineageImports`) a claim carries, how a record is split and classified (`records`, `classify`), its projection, and what an import's occurrences claim (`claims`: runs, jobs, datasets, edges, current facets), never native authority |
 | `src/limits.rs` | Named limits (R32-M4-02): a limit's definition as a project resource, guard 7's evidence (`ClaimNamed`), the reservation rules of every way a dispatch ends, the waiter wake, and the limit reports |
 | `src/consumers.rs` | Consumers (CAP-02): a consumer port's policy and validation (`INVALID_CONSUMER`), guard 8's selection at first admission and its reuse across retry, deferral and recovery (`Delivery`, the operation identity), confirmation, void and keep for every way a dispatch ends (`follow`), the `consumed` unit fact, registration at project apply, and the `rflow consumers` reads and operator changes (`reprocess`, `skip`) |
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
@@ -776,7 +777,7 @@ bounded step and completes it. Nothing runs while no worker runs.
   capability, parses its `WorkerProfile` and keeps only the kinds its roles hold
   (`maintenance::refusal`): a declared role covering the kind, its family
   (`eligibility::role_family`: `retention` for `retention.*`, `artifacts.sweep` and
-  `workers.reap`; `history` for `history.*`; `lineage` for `lineage.emit`; `catalog` for
+  `workers.reap`; `history` for `history.*`; `lineage` for `lineage.emit` and `lineage.import`; `catalog` for
   `catalog.export` and `contracts.generate`), `maintenance` or `all`; the default roles hold every kind unless
   `MaintenanceSettings::strict`. An unreadable capability holds none. `workers inspect`
   reports the same verdict per kind (`MaintenanceRefusal`: `role_not_held`,
@@ -863,6 +864,11 @@ bounded step and completes it. Nothing runs while no worker runs.
   `src/lineage.rs`, `src/history.rs`) are external, produce only and are due only while
   a destination of their kind is applied; the claim carries the applied destination
   settings, and the worker's probe gates each step.
+- **`lineage.import`** (`src/lineage_import.rs`) is external and due only while the
+  applied project declares `lineage.imports`; the claim carries the applied imports and
+  the worker's probe (an acknowledged record not projected yet, or new complete bytes in
+  a location) gates each step. It writes only `lineage_import` and `lineage_occurrence`:
+  an imported event never triggers a run or satisfies a condition.
 
 ## Project plan and apply
 
