@@ -141,6 +141,32 @@ def waiting_on_control(pid):
             or number in _TIMED_WAITS.get(machine, ()))
 
 
+# write and writev, by machine.
+_WRITES = {'x86_64': {1, 20}, 'aarch64': {64, 66}}
+
+
+def blocked_writing_pipe(pid, fd):
+    """Whether a thread of ``pid`` is asleep writing its descriptor ``fd`` into a full pipe.
+
+    The thread is in ``write``/``writev`` naming ``fd`` itself and sleeps in the
+    kernel's pipe write wait. Nothing about ``pid``'s files or databases is
+    opened to decide this.
+    """
+    machine = os.uname().machine
+    for task in Path(f'/proc/{pid}/task').glob('*'):
+        try:
+            fields = (task / 'syscall').read_text().split()
+            state = (task / 'stat').read_text().rsplit(')', 1)[1].split()[0]
+            wchan = (task / 'wchan').read_text().strip()
+        except OSError:
+            continue
+        if (state == 'S' and wchan.endswith('pipe_write') and len(fields) > 1
+                and fields[0].isdigit() and int(fields[0]) in _WRITES.get(machine, ())
+                and int(fields[1], 16) == fd):
+            return True
+    return False
+
+
 def gated_python_worker_waiting(pid):
     """A Python worker of a native gate in ``pid``'s tree waiting for a parent frame.
 
