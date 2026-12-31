@@ -1682,6 +1682,90 @@ pub fn pending_history(session: &mut dyn Session, excluded: &[String]) -> StoreR
     Cells::new(row).int()
 }
 
+/// The deployment's unfinished work by why it is not running, at one
+/// read: what a worker's `exited` event and `rflow deploy status` report.
+/// Each count is of invocations, except `blocked_runs`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pending {
+    /// `ready` or `retry_wait` and due now: claimable by some worker unless
+    /// its run waits for its flow's active-run limit or no worker may run
+    /// it.
+    pub ready: i64,
+    /// The earliest `not_before_ms` of `ready`, when there is one.
+    pub oldest_ready_at_ms: Option<i64>,
+    /// Parked for a named limit (a waiter row no wake has woken).
+    pub named_limit: i64,
+    /// `ready` or `retry_wait` and not due yet: a retry's backoff, a
+    /// parked gate wait, a scheduled start.
+    pub not_before: i64,
+    /// Waiting for predecessors.
+    pub waiting: i64,
+    pub running: i64,
+    pub deferred: i64,
+    /// Held for recovery: an operator or a recovery evaluator resolves it.
+    pub held: i64,
+    /// Runs with an open recovery hold.
+    pub blocked_runs: i64,
+}
+
+/// [`Pending`], from the partial indexes of the invocation states that are
+/// not terminal and the open holds.
+pub fn pending(session: &mut dyn Session) -> StoreResult<Pending> {
+    deployment(session)?;
+    let now_ms = session.now_ms()?;
+    let statement = Statement {
+        sql: render(
+            &session.dialect(),
+            "SELECT p.\"reason\", count(*), min(p.\"at\") FROM (
+                SELECT CASE
+                    WHEN i.\"state\" = 'deferred' THEN 'deferred'
+                    WHEN EXISTS (SELECT 1 FROM @limit_waiter w WHERE w.\"run\" = i.\"run\"
+                        AND w.\"task\" = i.\"task\" AND w.\"woken_at_ms\" IS NULL) THEN 'named_limit'
+                    WHEN i.\"not_before_ms\" > ?1 THEN 'not_before'
+                    ELSE 'ready' END AS \"reason\", i.\"not_before_ms\" AS \"at\"
+                FROM @invocation i WHERE i.\"state\" IN ('ready', 'retry_wait', 'deferred')
+                UNION ALL SELECT 'waiting', NULL FROM @invocation i WHERE i.\"state\" = 'waiting'
+                UNION ALL SELECT 'running', NULL FROM @invocation i WHERE i.\"state\" = 'running'
+                UNION ALL SELECT 'held', NULL FROM @hold h WHERE h.\"state\" = 'open'
+             ) p GROUP BY p.\"reason\"",
+        ),
+        columns: vec![Type::Text, Type::Int, Type::Int],
+    };
+    let mut pending = Pending::default();
+    for row in session.query(&statement, &[Param::Int(now_ms)])? {
+        let mut c = Cells::new(row);
+        let reason = c.text()?;
+        let count = c.int()?;
+        let at = c.opt_int()?;
+        match reason.as_str() {
+            "ready" => {
+                pending.ready = count;
+                pending.oldest_ready_at_ms = at;
+            }
+            "named_limit" => pending.named_limit = count,
+            "not_before" => pending.not_before = count,
+            "deferred" => pending.deferred = count,
+            "waiting" => pending.waiting = count,
+            "running" => pending.running = count,
+            "held" => pending.held = count,
+            other => return Err(corrupt(&format!("pending reason {other}"))),
+        }
+    }
+    let blocked = Statement {
+        sql: render(
+            &session.dialect(),
+            "SELECT count(DISTINCT h.\"run\") FROM @hold h WHERE h.\"state\" = 'open'",
+        ),
+        columns: vec![Type::Int],
+    };
+    let row = session
+        .query(&blocked, &[])?
+        .pop()
+        .ok_or_else(|| corrupt("count"))?;
+    pending.blocked_runs = Cells::new(row).int()?;
+    Ok(pending)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

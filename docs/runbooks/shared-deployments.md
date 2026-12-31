@@ -91,7 +91,8 @@ $ rflow deploy status --backend team
 `deploy init` creates the schema and never adopts an existing one: a second
 `init` of the same schema exits with `DEPLOY_EXISTS` and writes nothing.
 `deploy status` reports the deployment, its registered workers (with
-`draining`) and its run count.
+`draining`), its run count and `pending`, the deployment's unfinished work by
+why it is not running (below).
 
 ## Submit runs
 
@@ -174,7 +175,21 @@ CPUs, memory, Python version, RustFlow version, slots, queues), registers a
 new **incarnation** with that document and its revision, prints one
 `registered` event, and serves every run of the deployment. On exit it prints
 one `exited` event with its counts (`claimed`, `succeeded`, `failed`, `lost`,
-`rejected`, `abandoned`, `recovered_ready`, `recovered_held`, …).
+`rejected`, `abandoned`, `recovered_ready`, `recovered_held`, …) and
+`pending`: what is left in the whole deployment, read once at exit, so a
+scheduler can tell an idle exit with nothing left from one that leaves work
+to other workers or to an operator. Each count is of tasks:
+
+| Field | Tasks that are |
+| --- | --- |
+| `ready` | due now: another worker may run them, or their run waits for its flow's `max-active-runs` (an idle exit means this worker may run none of them) |
+| `oldest_ready_at_ms` | when the longest-due of them became due, or `null` |
+| `named_limit` | parked until a slot of a named limit is free |
+| `not_before` | not due yet: a retry's backoff, a gate looked at again later, a later start |
+| `waiting` | waiting for their predecessors |
+| `running` | running on some worker |
+| `deferred` | deferred until their wake time |
+| `held` | held for recovery (`rflow recovery list`); `blocked_runs` counts their runs |
 
 In a project directory, `rflow worker --target T` runs a worker on target T
 of `rflow_project.yml` instead of a profile (`--project DIR` names another
@@ -349,7 +364,10 @@ The exit status tells a scheduler how the runs ended: the run the command
 started and every run whose task its worker claimed or recovered, in their
 state when the worker exited. The `exited` event's `runs` counts them by
 state (`succeeded`, `active`, `failed`, `blocked`, `cancelled`) and names
-the first unsuccessful ones under `unsuccessful`.
+the first unsuccessful ones under `unsuccessful`. A hold anywhere in the
+deployment is reported too, also when this invocation touched none of its
+runs: until it is resolved every `rflow run --target T` exits `4` unless one
+of its runs failed.
 
 | Exit | Meaning |
 | --- | --- |
@@ -357,8 +375,8 @@ the first unsuccessful ones under `unsuccessful`.
 | `1` | `RUN_FAILED`: one of them failed |
 | `2` | A usage error or a refusal, such as `PROJECT_NOT_APPLIED` or `PARTITION_KEY_INVALID`; nothing was started |
 | `3` | `RUN_LIMIT_REACHED` (nothing was started), or the worker was stopped by a second signal |
-| `4` | `RUN_BLOCKED`: none failed, and one is blocked: held work, or an input whose bytes are gone, waits for an operator (`rflow recovery list --target T`); or the run `FLOW` started is still active and waits for a named limit that is paused until `rflow limits resume NAME --target T` |
-| `5` | `RUN_CANCELLED`: none failed or is blocked, and one was cancelled |
+| `4` | `RUN_BLOCKED`: none failed, and one is blocked: held work, or an input whose bytes are gone, waits for an operator (`rflow recovery list --target T`); or any run of the deployment has held work (`pending.blocked_runs` of the `exited` event); or the run `FLOW` started is still active and waits for a named limit that is paused until `rflow limits resume NAME --target T` |
+| `5` | `RUN_CANCELLED`: none failed or is blocked, no run of the deployment is blocked, and one was cancelled |
 
 Each run behind exit `1`, `4` or `5` is named on standard error with its
 code. Read a run with `rflow deploy inspect --run-id RUN --target T`

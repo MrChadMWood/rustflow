@@ -13,8 +13,11 @@ PostgreSQL 16.4 deployment, and through the installed ``rflow``:
    (``rflow deploy submit --flow``), more than one claim transaction
    examines, so 33 of them wait behind the first. Two ``rflow run --target
    T --slots 4 --max-items 6`` invocations one after the other each claim
-   six tasks (the second is not an idle exit with work left), and a third
-   ``rflow run --target T --slots 4`` drains the backlog: every run
+   six tasks (the second is not an idle exit with work left; its ``exited``
+   event's ``pending`` counts the waiting runs' ready roots and nothing
+   held), and a third ``rflow run --target T --slots 4`` drains the
+   backlog, leaving ``pending`` all zero there and in ``rflow deploy
+   status``: every run
    succeeds, one run after another in creation order, never two at once;
 2. ``wide``, one run of 520 ready roots and ``z``: ``rflow run --target T
    --allow-task z`` claims ``z`` behind the 520 tasks it may not run, which
@@ -179,8 +182,20 @@ def queued(case):
     second = case.run("second bounded run", "--slots", "4", "--max-items", "6")
     require(first["claimed"] == 6 and second["claimed"] == 6,
             f"bounded runs claimed {first['claimed']} and {second['claimed']}: {second}")
+    # The second worker leaves 31 runs waiting for the limit: their roots
+    # are ready (for a worker once their run may start), the rest wait for
+    # predecessors, and nothing is held.
+    pending = second["pending"]
+    require(pending["ready"] >= RUNS - 3 and pending["waiting"] > 0 and pending["held"] == 0
+            and pending["blocked_runs"] == 0 and pending["oldest_ready_at_ms"] is not None,
+            f"pending after the second bounded run: {pending}")
     drained = case.run("drain", "--slots", "4")
     require(drained["exit"] == "idle", f"drain: {drained}")
+    idle = {"ready": 0, "oldest_ready_at_ms": None, "named_limit": 0, "not_before": 0,
+            "waiting": 0, "running": 0, "deferred": 0, "held": 0, "blocked_runs": 0}
+    require(drained["pending"] == idle, f"pending after the drain: {drained['pending']}")
+    status = case.flow("deploy", "status")
+    require(status["pending"] == idle, f"deploy status pending: {status['pending']}")
     require(first["claimed"] + second["claimed"] + drained["claimed"] == 4 * RUNS,
             f"claimed {first['claimed']}, {second['claimed']}, {drained['claimed']}")
     for run in runs:

@@ -1805,6 +1805,7 @@ fn status(profile: Profile) -> Result<u8> {
         "workers": workers.iter().map(|(row, doc)| worker_json(row, doc.as_deref())).collect::<Vec<_>>(),
         "draining": workers.iter().filter(|(row, _)| row.drain_requested_at_ms.is_some()).count(),
         "runs": runs.len(),
+        "pending": pending_json(&profile)?,
     }))?;
     Ok(0)
 }
@@ -2814,6 +2815,31 @@ fn runs_json(
     Ok(out)
 }
 
+/// The deployment's unfinished work by why it is not running
+/// ([`flow_store_api::read::pending`]), as the `exited` event and
+/// `rflow deploy status` print it.
+fn pending_json(profile: &Profile) -> Result<Value> {
+    let pending = with_profile!(profile, |engine| {
+        flow_store_api::read::session(
+            engine.store_mut(),
+            flow_store_api::Intent::Read,
+            |session| flow_store_api::read::pending(session),
+        )
+        .map_err(store_error)
+    })?;
+    Ok(json!({
+        "ready": pending.ready,
+        "oldest_ready_at_ms": pending.oldest_ready_at_ms,
+        "named_limit": pending.named_limit,
+        "not_before": pending.not_before,
+        "waiting": pending.waiting,
+        "running": pending.running,
+        "deferred": pending.deferred,
+        "held": pending.held,
+        "blocked_runs": pending.blocked_runs,
+    }))
+}
+
 /// `rflow worker`: join the profile's deployment and serve it.
 fn worker(options: Options) -> Result<u8> {
     let started = options.report_run.clone();
@@ -2824,6 +2850,7 @@ fn worker(options: Options) -> Result<u8> {
         ..
     } = serve_worker(options, &Mode::Worker)?;
     let runs = runs_json(&profile, report.as_ref(), started.as_deref())?;
+    let pending = pending_json(&profile)?;
     let Some(report) = report else {
         // `--once` found nothing this worker could do and registered nothing.
         event(&json!({
@@ -2833,6 +2860,7 @@ fn worker(options: Options) -> Result<u8> {
             "claimed": 0,
             "maintenance": [],
             "runs": runs,
+            "pending": pending,
         }))?;
         return Ok(0);
     };
@@ -2867,6 +2895,7 @@ fn worker(options: Options) -> Result<u8> {
         },
         "next_due_at_ms": report.next_automation_ms,
         "runs": runs,
+        "pending": pending,
         "maintenance": report.maintenance.iter().map(|step| json!({
             "kind": step.kind.as_str(),
             "epoch": step.epoch,

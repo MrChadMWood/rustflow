@@ -148,6 +148,23 @@ class Arguments(unittest.TestCase):
                      "rflow deploy inspect --run-id r-failed --target lite"):
             self.assertIn(text, err)
         self.assertEqual(status(blocked=1, cancelled=1)[0], 4)
+        # A hold anywhere in the deployment is 4 unless a run failed, also
+        # when this invocation touched no blocked run.
+        def held(blocked_runs, **counts):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = _local_deployment._runs_status(
+                    {**counts, "unsuccessful": []}, "lite", {"blocked_runs": blocked_runs})
+            return code, err.getvalue()
+
+        code, err = held(1, succeeded=1)
+        self.assertEqual(code, 4)
+        self.assertIn("RUN_BLOCKED: 1 run of the deployment is blocked", err)
+        self.assertIn("rflow recovery list --target lite", err)
+        self.assertEqual(held(2)[0], 4)
+        self.assertEqual(held(1, cancelled=1)[0], 4)
+        self.assertEqual(held(1, failed=1)[0], 1)
+        self.assertEqual(held(0, succeeded=1), (0, ""))
         self.assertEqual(status(cancelled=1, succeeded=1)[0], 5)
 
 
