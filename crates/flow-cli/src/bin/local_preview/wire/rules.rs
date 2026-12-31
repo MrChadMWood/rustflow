@@ -650,18 +650,14 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Request,
         kind: Kind::Contract,
         removal: Removal::Stage(6),
-        message: "keyed_child requires unconfigured Python SQLite with an artifact root",
-        hint: "run the keyed producer from Python on SQLite with artifact_root and no config or expected_incarnation",
+        message: "keyed_child requires an unconfigured Python source and no expected incarnation",
+        hint: "run the keyed producer from a Python source without yaml, config or expected_incarnation",
         check: |i| {
             let s = sdk(i)?;
             at(
                 s.run_resume()
                     && s.plan.keyed_child.is_some()
-                    && (s.r.postgres
-                        || s.r.yaml
-                        || !s.storage()
-                        || s.r.config
-                        || s.r.expected_incarnation),
+                    && (s.r.yaml || s.r.config || s.r.expected_incarnation),
                 "/keyed_child",
             )
         },
@@ -1415,16 +1411,13 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(6),
-        message: "keyed children require SQLite run or resume with artifacts, without mappings or repair",
-        hint: "run the keyed producer unconfigured on SQLite with an artifact root",
+        message: "keyed children run without mappings or repair",
+        hint: "run the keyed producer as an ordinary run or resume",
         check: |i| {
             keyed_producer(i.plan)?;
             let plan = i.plan;
             at(
-                !sqlite(i)
-                    || !plan.artifacts
-                    || plan.monthly_window.is_some()
-                    || plan.repair_source.is_some(),
+                plan.monthly_window.is_some() || plan.repair_source.is_some(),
                 "/keyed_child",
             )
         },
@@ -2584,6 +2577,10 @@ pub fn static_limits() -> std::collections::BTreeMap<&'static str, usize> {
         ("assets_per_task", ASSETS_PER_TASK),
         ("codec_source_files", CODEC_SOURCE_FILES),
         ("keyed_child_bytes", MAX_KEYED_CHILD_BYTES),
+        (
+            "keyed_children",
+            flow_engine::Limits::default().expansion_children,
+        ),
         (
             "materialization_assets",
             flow_store::native_task::preview_materialization::MAX_OUTPUTS,

@@ -298,6 +298,9 @@ fn guard_deadline(ctx: &ClaimContext) -> Verdict {
 /// The trigger rule over the first edges (`binding = 0`) of a task, with
 /// `asset` edges ordering only: they keep a task that would be ready
 /// pending until their producer is terminal, and count for nothing else.
+/// An `expansion` edge counts as its producer until the producer succeeds
+/// and for nothing afterwards: the `control` edges to the children the
+/// success sealed count then ([`crate::expansion`]).
 pub fn readiness(
     rule: TriggerRule,
     edges: impl IntoIterator<Item = (InvocationState, EdgeKind)>,
@@ -308,6 +311,8 @@ pub fn readiness(
         .filter_map(|(state, kind)| {
             if kind == EdgeKind::Asset {
                 ordering |= !state.is_terminal();
+                None
+            } else if kind == EdgeKind::Expansion && state == InvocationState::Succeeded {
                 None
             } else {
                 Some(state)
@@ -1533,6 +1538,10 @@ pub fn decide_complete(
     let Some(assets) = crate::assets::TaskAssets::parse(&row.assets) else {
         return Err(StoreError::Corrupt("stored asset declarations do not parse".into()).into());
     };
+    // A producer's success carries its expansion; nothing else carries one.
+    if !crate::expansion::matches(assets.expands.as_deref(), envelope) {
+        return Err(Rejection::Conflict.into());
+    }
     let now_ms = ctx.now_ms;
     let next = next_state(&envelope.status, row, &attempt.id, now_ms, throttle)?;
     let class = envelope.failure_class().map(str::to_owned);

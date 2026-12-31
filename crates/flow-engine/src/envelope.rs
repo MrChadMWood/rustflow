@@ -338,6 +338,11 @@ pub struct Envelope {
     /// `None` for every other outcome. Part of the outcome digest when
     /// present.
     pub consumption: Option<flow_model::native_lifecycle::Consumption>,
+    /// What the success of an expansion's producer expands: its template
+    /// and keys ([`crate::expansion`]); `None` for every other outcome.
+    /// Part of the outcome digest when present; the transaction that
+    /// accepts the outcome seals the children.
+    pub expanded: Option<crate::expansion::Expanded>,
 }
 
 /// The separator of a keyed slot instance, `SLOT@KEY`.
@@ -635,6 +640,10 @@ impl Envelope {
         if let Some(consumption) = &self.consumption {
             consumption.digest_text(&mut text);
         }
+        // Likewise an envelope that expands nothing.
+        if let Some(expanded) = &self.expanded {
+            expanded.digest_text(&mut text);
+        }
         blob_digest(text.as_bytes())
     }
 
@@ -690,6 +699,11 @@ impl Envelope {
                 self.status == Status::Succeeded
                     && self.evaluation.is_none()
                     && consumption.is_valid()
+            })
+            && self.expanded.as_ref().is_none_or(|expanded| {
+                self.status == Status::Succeeded
+                    && self.evaluation.is_none()
+                    && expanded.is_well_formed(limits)
             })
     }
 

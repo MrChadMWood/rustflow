@@ -77,6 +77,7 @@ pub(super) fn producer() -> PlanSpec {
             outputs: BTreeMap::from([(ORDERS.into(), "return".into())]),
             checks: BTreeMap::new(),
             partitions: None,
+            expands: None,
         },
     );
     plan
@@ -438,6 +439,7 @@ fn unchanged_slot<B: Backend>(h: &mut Harness<B>) {
             outputs: BTreeMap::from([(SUMMARY.into(), "return".into())]),
             checks: BTreeMap::new(),
             partitions: None,
+            expands: None,
         },
     );
     let run = e.submit(&plan, &request("apply")).unwrap();

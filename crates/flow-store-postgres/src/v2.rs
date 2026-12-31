@@ -477,6 +477,11 @@ queries! {
     INSERT_RUN_LINK = "INSERT INTO @run_link (run, parent, request, decision)
         VALUES ($1, $2, $3, $4)";
     RUN_LINK = "SELECT run, parent, request, decision FROM @run_link WHERE run = $1";
+    ADD_RUN_TASKS = "UPDATE @run SET tasks = tasks + $2 WHERE run = $1";
+    INSERT_EXPANSION = "INSERT INTO @expansion (run, producer, template, commit_id, children,
+        manifest, sealed_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7)";
+    EXPANSIONS = "SELECT run, producer, template, commit_id, children, manifest, sealed_at_ms
+        FROM @expansion WHERE run = $1 ORDER BY producer";
     BINDING = "SELECT run, task, source_run, commit_id FROM @binding WHERE run = $1 AND task = $2";
     INSERT_BINDING = "INSERT INTO @binding (run, task, source_run, commit_id)
         VALUES ($1, $2, $3, $4)";
@@ -2235,6 +2240,23 @@ impl Tx for PostgresTx<'_> {
             .transpose()
     }
 
+    fn load_expansions(&mut self, run: &str) -> StoreResult<Vec<ExpansionRow>> {
+        self.query(Q::EXPANSIONS, &[&run])?
+            .iter()
+            .map(|r| {
+                Ok(ExpansionRow {
+                    run: get(r, 0)?,
+                    producer: get(r, 1)?,
+                    template: get(r, 2)?,
+                    commit: get(r, 3)?,
+                    children: get(r, 4)?,
+                    manifest: get(r, 5)?,
+                    sealed_at_ms: get(r, 6)?,
+                })
+            })
+            .collect()
+    }
+
     fn load_plan(&mut self, revision: &str) -> StoreResult<Option<Vec<u8>>> {
         self.query(Q::PLAN_DOCUMENT, &[&revision])?
             .first()
@@ -3585,6 +3607,27 @@ impl PostgresTx<'_> {
                 Q::INSERT_RUN_LINK,
                 &[&row.run, &row.parent, &row.request, &row.decision],
             ),
+            Mutation::InsertExpansion(row) => self
+                .one(
+                    "run of an expansion",
+                    Q::ADD_RUN_TASKS,
+                    &[&row.run, &row.children],
+                )
+                .and_then(|()| {
+                    self.one(
+                        "expansion",
+                        Q::INSERT_EXPANSION,
+                        &[
+                            &row.run,
+                            &row.producer,
+                            &row.template,
+                            &row.commit,
+                            &row.children,
+                            &row.manifest,
+                            &row.sealed_at_ms,
+                        ],
+                    )
+                }),
             Mutation::InsertBinding(row) => self.one(
                 "binding",
                 Q::INSERT_BINDING,

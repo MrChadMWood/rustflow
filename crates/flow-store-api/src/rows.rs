@@ -114,11 +114,15 @@ impl TriggerRule {
 vocabulary! {
     /// `Asset` (reserved for PT-04a): an edge the engine
     /// derives from an asset input port; it orders, but does not count in
-    /// the trigger rule.
+    /// the trigger rule. `Expansion`: an edge to the producer of an
+    /// expansion, "after the producer and every child it seals": it counts
+    /// as the producer until the producer succeeds and for nothing
+    /// afterwards, when the `control` edges to the sealed children count.
     EdgeKind {
         Data => "data",
         Control => "control",
         Asset => "asset",
+        Expansion => "expansion",
     }
 }
 
@@ -487,6 +491,7 @@ vocabulary! {
         Checkpoint => "checkpoint",
         Binding => "binding",
         RunLink => "run_link",
+        Expansion => "expansion",
         OutputSchema => "output_schema",
         CheckResult => "check_result",
         Materialization => "materialization",
@@ -1277,6 +1282,23 @@ pub struct RunLinkRow {
     pub request: String,
     /// Canonical JSON of the per-task decision the engine took.
     pub decision: Vec<u8>,
+}
+
+/// The sealed expansion of one producer: the children its accepted success
+/// created, written once in the transaction that accepted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpansionRow {
+    pub run: String,
+    /// The task whose accepted success sealed the children.
+    pub producer: String,
+    /// The plan's template the children are invocations of.
+    pub template: String,
+    /// The commit of the accepted success.
+    pub commit: String,
+    pub children: i64,
+    /// Canonical JSON `{KEY: CHILD TASK}`, ascending by key.
+    pub manifest: String,
+    pub sealed_at_ms: i64,
 }
 
 /// An invocation of a linked run that binds the accepted outcome of its

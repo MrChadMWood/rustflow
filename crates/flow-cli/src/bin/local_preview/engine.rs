@@ -67,10 +67,6 @@ pub struct Facet {
     pub stage: u8,
 }
 
-const fn facet(name: &'static str, stage: u8) -> Facet {
-    Facet { name, stage }
-}
-
 /// Run-level storage and trust options of the command line: where values
 /// above the inline limit go, and whether pickle and custom codecs may run.
 /// Both stores may be configured together: a value is published to the
@@ -163,11 +159,70 @@ pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     // Resources open in the engine worker's child around the body (stage
     // 6); hooks are the engine's `on_success`/`on_failure` rules (stage 9).
     // A monthly window is an old command form ([`old_command_form`]).
-    let checks: [(bool, Facet); 1] = [(plan.keyed_child.is_some(), facet("keyed_child", 6))];
-    checks
-        .into_iter()
-        .filter_map(|(present, facet)| present.then_some(facet))
-        .collect()
+    // Keyed children are an expansion of the engine ([`lower_expansion`]).
+    // No facet is left: every ordinary plan runs on the engine.
+    let _ = plan;
+    Vec::new()
+}
+
+/// The parameter a keyed-child template's data edge names. A child's body
+/// never receives it: the worker hands the child the inputs of its own row
+/// of the producer's result (`flow_runtime::exec::expansion`).
+const ROWS_PARAMETER: &str = "rows";
+
+/// `--keyed-child LEAF` as the engine's expansion: the plan's one task is
+/// the producer, and `LEAF` is the template its accepted rows expand, one
+/// child per key. The leaf is a plain function of the plan's code; a child
+/// returns one value under the default codec.
+fn lower_expansion(
+    plan: &Plan,
+    code: &CodeRef,
+) -> Result<BTreeMap<String, flow_engine::expansion::ExpandSpec>> {
+    let Some(template) = &plan.keyed_child else {
+        return Ok(BTreeMap::new());
+    };
+    let [producer] = plan.tasks.as_slice() else {
+        return Err(Error::Contract);
+    };
+    let leaf = template.task();
+    let definition = json!({"code": code.identity(), "module": code.module(), "task": leaf});
+    let inputs = json!({"rows": producer.name, "inputs": template.inputs()});
+    let task = TaskSpec {
+        task: leaf.to_owned(),
+        definition: digest("rustflow/python-task/v2", &definition),
+        inputs: digest("rustflow/python-inputs/v1", &inputs),
+        outputs: vec![SlotContract {
+            slot: RETURN_SLOT.to_owned(),
+            codec_contract: default_codec_contract(),
+            required: true,
+            keyed: false,
+        }],
+        loss_policy: flow_model::native_task::LossPolicy::Hold,
+        queue: flow_engine::plan::DEFAULT_QUEUE.to_owned(),
+        trigger_rule: flow_store_api::TriggerRule::AllSuccess,
+        retry: None,
+        deadline_at_ms: None,
+        attempt_timeout_ms: plan.budgets.map(|budgets| i64::from(budgets.task_ms)),
+        after: vec![EdgeSpec {
+            predecessor: producer.name.clone(),
+            kind: EdgeKind::Data,
+            slot: Some(RETURN_SLOT.to_owned()),
+            parameter: Some(ROWS_PARAMETER.to_owned()),
+            optional: false,
+            binding: 0,
+        }],
+        writes: Vec::new(),
+        once: false,
+        checkpoint: None,
+    };
+    Ok(BTreeMap::from([(
+        leaf.to_owned(),
+        flow_engine::expansion::ExpandSpec {
+            over: producer.name.clone(),
+            task,
+            inputs: template.inputs().to_vec(),
+        },
+    )]))
 }
 
 /// The engine's submission of one validated plan.
@@ -233,6 +288,7 @@ fn task_assets(task: &wire::Task) -> flow_engine::TaskAssets {
             })
             .collect(),
         partitions: None,
+        expands: None,
     }
 }
 
@@ -298,6 +354,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
     }
     let code = code_ref(plan);
     let identity = code.identity();
+    let expand = lower_expansion(plan, &code)?;
     let mut tasks = Vec::with_capacity(plan.tasks.len());
     let mut functions = BTreeMap::new();
     let mut codecs = BTreeMap::new();
@@ -471,6 +528,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
                 .iter()
                 .filter_map(|task| Some((task.name.clone(), task.source.clone()?)))
                 .collect(),
+            expand,
         },
         request: RunRequest {
             run: run.map(str::to_owned),
@@ -2568,6 +2626,25 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     .into();
     json["counts"] = serde_json::to_value(&counts).map_err(|_| Error::Output)?;
     json["tasks"] = Value::Object(tasks);
+    // Each sealed expansion: the producer, the leaf it expanded and the
+    // child task of every key. Absent while nothing is sealed.
+    let expansions = engine.expansions(run).map_err(engine_error)?;
+    if !expansions.is_empty() {
+        let mut keyed = serde_json::Map::new();
+        for expansion in expansions {
+            let children =
+                flow_engine::expansion::parse_manifest(&expansion.manifest).ok_or(Error::Output)?;
+            keyed.insert(
+                expansion.producer,
+                json!({
+                    "template": expansion.template,
+                    "sealed_at_ms": expansion.sealed_at_ms,
+                    "children": children,
+                }),
+            );
+        }
+        json["keyed_children"] = Value::Object(keyed);
+    }
     // Structural columns of the stored revision: what `inspect` shows of each
     // asset's roles, read from the store with no process running.
     if let Some(assets) = engine

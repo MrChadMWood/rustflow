@@ -245,9 +245,10 @@ facet that a later migration stage moves. `flow-local plan route --json`
 reads a plan frame and writes `{"version":1,"route":"engine"|"legacy",
 "facets":[{"name","stage"}],"executor_linked":BOOL}`; each facet (artifact
 root, object store, managed objects, named outputs, once, loss policy, assets, resources,
-follow-up hooks, plan size above the engine's task limit, ...) once named the
-PLAN.md stage that moved it; only keyed children (`keyed_child`, stage 6)
-remain. A monthly window plan (bound only by `rflow mapped run-window` and
+follow-up hooks, keyed children, plan size above the engine's task limit, ...)
+once named the PLAN.md stage that moved it; none remain, so `facets` is
+empty. Keyed children are an engine expansion (store format 231, the
+`expansion` table). A monthly window plan (bound only by `rflow mapped run-window` and
 `resume-window`) is an old command form rather than a facet: `run` hands it
 to the old route, `plan route` reports `legacy` with no facet, and every
 other engine command refuses it with `ENGINE_ROUTE_UNAVAILABLE`. A plan with any facet behaves exactly as before on its old,
@@ -341,7 +342,7 @@ shared reader `__engine_read` (`export-workspace`, `history`, `openlineage`,
 
 | Command | Reply |
 | --- | --- |
-| `run|resume ... --slots N [--run NAME]` (or `--workers N`) | run report: `{version, route:"engine", run, revision, created_at_ms, task_count, sealed, cancel_requested, state, counts, tasks:{T:{state, attempts, retries_used, trigger_rule, failure?, failure_class?, failure_message?, cancel_requested?, attempt_timeout_ms?, eligible_at_ms?, value?}}}` (`attempt_timeout_ms` is the plan's `budgets.task_ms`, each attempt's timeout; a timed-out attempt fails with `failure_class` `timeout`; `eligible_at_ms` is the persisted time a `retry_wait` task, or a `deferred` checkpoint task at its wake, becomes claimable; checkpoint bytes are never reported; `failure_message` is the current attempt's bounded, redacted failure message, as in [attempt lifecycle](attempt-lifecycle.md)); exit 1 when executed and not all succeeded (a failed or skipped hook excepted) |
+| `run|resume ... --slots N [--run NAME]` (or `--workers N`) | run report: `{version, route:"engine", run, revision, created_at_ms, task_count, sealed, cancel_requested, state, counts, tasks:{T:{state, attempts, retries_used, trigger_rule, failure?, failure_class?, failure_message?, cancel_requested?, attempt_timeout_ms?, eligible_at_ms?, value?}}, keyed_children?:{PRODUCER:{template, sealed_at_ms, children:{KEY:TASK}}}}` (`keyed_children` is present once a keyed producer has succeeded and its children, `TEMPLATE:` and 32 hex digits of the key's SHA-256, are tasks of the run; `task_count` counts them; `attempt_timeout_ms` is the plan's `budgets.task_ms`, each attempt's timeout; a timed-out attempt fails with `failure_class` `timeout`; `eligible_at_ms` is the persisted time a `retry_wait` task, or a `deferred` checkpoint task at its wake, becomes claimable; checkpoint bytes are never reported; `failure_message` is the current attempt's bounded, redacted failure message, as in [attempt lifecycle](attempt-lifecycle.md)); exit 1 when executed and not all succeeded (a failed or skipped hook excepted) |
 | `runs list [--flow NAME] [--state STATE] [--newest] [--after RUN] [--limit N]` | `{version, route, runs:[{run, revision, created_at_ms, task_count, sealed, cancel_requested, flow, context, state}], next}` in run-key order, or with `--newest` by `created_at_ms` then run key, both descending; at most 256 per page. `next` is the last run when the page is full; with `--newest`, an `--after` run that no longer exists (not even as a tombstone) is refused with `ENGINE_RUN_NOT_FOUND` |
 | `inspect [--run NAME]` | the run report; exit 0 |
 | `cancel-run [--run NAME]` | the run cancel reply below with `tasks:{T: outcome}`; exit 0 |

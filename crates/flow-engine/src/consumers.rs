@@ -283,6 +283,7 @@ pub fn reconciliation(
         paced: Vec::new(),
         capture: None,
         consumption: Some(consumption),
+        expanded: None,
     })
 }
 

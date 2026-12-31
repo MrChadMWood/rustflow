@@ -777,10 +777,7 @@ top-level harness totals. Format and Clippy use their exit statuses.
      that the engine's debug link names the debug file with its CRC-32, and
      that the debug file has the digest of the provenance. `native.json`
      records them. Each lane's
-     `SHA256SUMS` covers both wheels, the source archive and the debug file, and the
-     installed GDB journey that breaks on bundled SQLite symbols
-     (`ordinary_keyed_seal_loss`) loads the debug file by build ID, so GDB
-     attaches to the exact installed bytes;
+     `SHA256SUMS` covers both wheels, the source archive and the debug file;
    - after that build, **one cross-built ARM64 native build**, beside the
      native track and the lanes. `wheels/aarch64` packages it into one
      `py3-none-manylinux_2_28_aarch64` wheel under `<out>/aarch64/wheel/`,

@@ -74,6 +74,7 @@ struct State {
     holds: BTreeMap<(String, String, i64), HoldRow>,
     resolutions: BTreeMap<(String, String, i64, ResolutionAction), ResolutionRow>,
     run_links: BTreeMap<String, RunLinkRow>,
+    expansions: BTreeMap<(String, String), ExpansionRow>,
     /// `(run, task)` of the bound invocation.
     bindings: BTreeMap<Key2, BindingRow>,
     /// `(kind, scope)`.
@@ -261,6 +262,7 @@ impl State {
             RunTable::Checkpoint => self.checkpoints.keys().filter(|(r, _, _)| of(r)).count(),
             RunTable::Binding => self.bindings.keys().filter(|(r, _)| of(r)).count(),
             RunTable::RunLink => usize::from(self.run_links.contains_key(run)),
+            RunTable::Expansion => self.expansions.keys().filter(|(r, _)| of(r)).count(),
             RunTable::OutputSchema => self.output_schemas.values().filter(|o| of(&o.run)).count(),
             RunTable::CheckResult => self.check_results.values().filter(|c| of(&c.run)).count(),
             RunTable::Materialization => self
@@ -368,6 +370,9 @@ impl State {
             }
             RunTable::RunLink => {
                 self.run_links.remove(run);
+            }
+            RunTable::Expansion => {
+                take(&mut self.expansions, limit, |(r, _), _| of(r));
             }
             RunTable::OutputSchema => {
                 take(&mut self.output_schemas, limit, |_, o| of(&o.run));
@@ -1204,6 +1209,16 @@ impl Tx for MemoryTx<'_> {
 
     fn load_run_link(&mut self, run: &str) -> StoreResult<Option<RunLinkRow>> {
         Ok(self.state.run_links.get(run).cloned())
+    }
+
+    fn load_expansions(&mut self, run: &str) -> StoreResult<Vec<ExpansionRow>> {
+        Ok(self
+            .state
+            .expansions
+            .values()
+            .filter(|row| row.run == run)
+            .cloned()
+            .collect())
     }
 
     fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>> {
@@ -3030,6 +3045,16 @@ impl Tx for MemoryTx<'_> {
                         || state.run_links.insert(row.run.clone(), row).is_some()
                     {
                         return conflict("run link exists or run missing");
+                    }
+                }
+                Mutation::InsertExpansion(row) => {
+                    let position = (row.run.clone(), row.producer.clone());
+                    let Some(run) = state.runs.get_mut(&row.run) else {
+                        return conflict("expansion exists or run missing");
+                    };
+                    run.tasks += row.children;
+                    if row.children < 0 || state.expansions.insert(position, row).is_some() {
+                        return conflict("expansion exists or run missing");
                     }
                 }
                 Mutation::InsertBinding(row) => {

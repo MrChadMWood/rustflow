@@ -155,6 +155,11 @@ section = "runs"
 when = "The engine refused the rerun. The message lists each problem as `[CODE] task: message`, such as an unknown parent run or task, or a selection the parent cannot satisfy."
 next = "Fix the selection or the parent run id, then repeat the rerun. Nothing was written."
 
+[codes.INVALID_EXPANSION]
+section = "runs"
+when = "The plan's keyed children cannot be run. The message lists each problem as `[INVALID_EXPANSION] task: message`: the task whose result names the children is not a task of the plan, or the function run per key is also a task of the plan, depends on something other than that task, or declares assets, once-only scopes, a partition or a checkpoint."
+next = "Run one JSON `@task` producer with `--keyed-child FUNCTION` naming a plain function. Nothing was written."
+
 [codes.ENGINE_REPAIR_SOURCE]
 section = "runs"
 when = "An execution-engine run was given a repair source. The engine repairs a task by a linked rerun of the edited file, not by a second source beside the original."
@@ -242,12 +247,12 @@ next = "Set `RUSTFLOW_POSTGRES_DSN` to a keyword DSN such as `host=/socket/dir d
 
 [codes.EXCHANGE_BUDGET_EXCEEDED]
 section = "tasks"
-when = "On a run that the execution engine does not run yet (for example one with assets, keyed children or resources), a lease renewal did not finish within the plan's exchange budget, so the worker could not confirm that it still owned the task. The task process was stopped and the attempt is held."
+when = "On a run of the older route (a mapped window or a run pinned with `--expect-incarnation`), a lease renewal did not finish within the plan's exchange budget, so the worker could not confirm that it still owned the task. The task process was stopped and the attempt is held."
 next = "Inspect the task with `rflow inspect`, then resolve the hold with `rflow recovery`. Raise `exchange_ms` if the store is slow."
 
 [codes.TASK_BUDGET_EXCEEDED]
 section = "tasks"
-when = "On a run that the execution engine does not run yet (for example one with assets, keyed children or resources), a task process ran past the plan's task budget and was killed. The attempt is held because its effects may have begun. On the execution engine the attempt fails with `failure_class` `timeout` instead."
+when = "On a run of the older route (a mapped window or a run pinned with `--expect-incarnation`), a task process ran past the plan's task budget and was killed. The attempt is held because its effects may have begun. On the execution engine the attempt fails with `failure_class` `timeout` instead."
 next = "Inspect the task, resolve the hold with `rflow recovery`, and raise `task_ms` if the task needs longer."
 
 [codes.TRUST_POLICY_FORBIDS_CODEC]
@@ -435,6 +440,11 @@ source = "crates/flow-cli/src/bin/local_preview/engine_rerun.rs"
 section = "selection"
 when = "The rerun's partitions name a slice or a domain that the parent run did not select."
 next = "Rerun only partitions the parent run selected, or start a new run for the others."
+
+[codes.RERUN_EXPANSION_UNSUPPORTED]
+section = "selection"
+when = "`rflow rerun` named a parent run with keyed children. A linked run cannot reuse or repeat part of a keyed result."
+next = "Start a new run of the source with `--keyed-child`. Nothing was written."
 
 # Deployments and workers
 

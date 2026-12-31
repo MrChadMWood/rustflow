@@ -5,7 +5,7 @@
 # are omitted: they no longer refuse a plan that runs on the execution engine
 # (`--all` lists them).
 code	phase	removed_by	message	hint
-KEYED_CHILD_REQUEST_SCOPE	request	stage 6	keyed_child requires unconfigured Python SQLite with an artifact root	run the keyed producer from Python on SQLite with artifact_root and no config or expected_incarnation
+KEYED_CHILD_REQUEST_SCOPE	request	stage 6	keyed_child requires an unconfigured Python source and no expected incarnation	run the keyed producer from a Python source without yaml, config or expected_incarnation
 EXPECTED_INCARNATION_REQUEST_SCOPE	request	stage 4	expected_incarnation requires an unconfigured PostgreSQL JSON first run with its provisioned artifact root	pass expected_incarnation only to the first PostgreSQL run of a provisioned deployment
 YAML_WITH_REPAIR	request	stage 5	YAML execution does not support repair	repair a Python DAG, or rerun the YAML DAG without a repair source
 RECORD_ASSETS_REQUEST_SCOPE	request	stage 6	record_assets requires a fresh unconfigured run or resume with --artifact-root	run with a local artifact root, without keyed_child, repair, max_attempts, object store or config
@@ -25,7 +25,7 @@ ONCE_ROUTE	wire	stage 5	once requires an unconfigured scalar run, resume or link
 ONCE_WITH_LOSS_POLICY	wire	semantic: A loss policy repeats a lost task, and a once-only task is never repeated without an operator's decision.	a plan with once-only scopes declares no loss_policy	remove loss_policy: a once-protected task is never repeated without resolution
 ONCE_WITH_FACET	wire	stage 5	a plan with once-only scopes declares no trigger rules, managed objects, named outputs, deadlines, deferral, extended retry, assets or asset selections	split the once-protected work into its own plan
 KEYED_CHILD_SHAPE	wire	stage 6	a keyed child template needs exactly one root producer task and a distinct leaf with sorted, bounded identifier inputs	declare one producer with no inputs, resources or after, and a distinct leaf
-KEYED_CHILD_ROUTE	wire	stage 6	keyed children require SQLite run or resume with artifacts, without mappings or repair	run the keyed producer unconfigured on SQLite with an artifact root
+KEYED_CHILD_ROUTE	wire	stage 6	keyed children run without mappings or repair	run the keyed producer as an ordinary run or resume
 KEYED_CHILD_PRODUCER	wire	stage 6	a keyed producer has no retry and returns bounded built-in JSON	declare a JSON output codec within the keyed byte bound and no retry
 CHECKS_WITHOUT_RECORDED_ASSETS	wire	stage 6	asset checks require record_assets, and record_assets requires declared assets	declare assets and record_assets together with checks
 RECORDED_ASSETS_ROUTE	wire	stage 6	recorded assets require a fresh unconfigured run or resume with an artifact root and no other specialized facet	record assets in a plan without repair, keyed children, mappings, named outputs, deferral, trigger rules, deadlines, once or asset selections

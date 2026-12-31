@@ -871,7 +871,11 @@ impl ClaimNamed {
             .iter()
             .filter(|(row, members)| {
                 row.state == LimitState::Active
-                    && members.has(ctx.run.flow.as_deref(), &id.task, &groups)
+                    && members.has(
+                        ctx.run.flow.as_deref(),
+                        crate::expansion::member_name(&id.task),
+                        &groups,
+                    )
             })
             .map(|(row, _)| row.clone())
             .collect();

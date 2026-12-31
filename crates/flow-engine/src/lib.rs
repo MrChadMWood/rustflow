@@ -17,6 +17,7 @@ pub mod destination;
 pub mod eligibility;
 pub mod envelope;
 pub mod evidence;
+pub mod expansion;
 pub mod generation;
 pub mod history;
 pub mod limits;
@@ -1234,6 +1235,7 @@ impl<S: Store> Engine<S> {
                 if let Some(found) = task_planned {
                     declared.partitions = Some(found.partitions.clone());
                 }
+                declared.expands = expansion::template_over(plan, &task.task).map(str::to_owned);
                 let assets = declared.text();
                 let (output_slots, output_contract) = plan::output_contract(&slots);
                 let deadline_at_ms = match (task.deadline_at_ms, run_deadline) {
@@ -1805,12 +1807,23 @@ impl<S: Store> Engine<S> {
     pub fn complete_wake(&mut self, envelope: &Envelope) -> Result<(Receipt, Option<i64>)> {
         require(envelope.is_well_formed(&self.limits))?;
         let mut tx = self.store.begin(Intent::Write)?;
-        let ctx = tx.load_completion_context(
+        let mut ctx = tx.load_completion_context(
             &envelope.fence,
             Some(&envelope.commit),
             self.limits.fanout,
         )?;
         Self::active(&self.deployment, &ctx.deployment)?;
+        // The children a producer's success seals: the dependants that
+        // join them are advanced over them, not over the producer alone.
+        let sealing = match (&ctx.run, &ctx.invocation) {
+            (Some(run), Some(invocation)) if ctx.prior.is_none() => {
+                expansion::seal(&mut tx, run, invocation, envelope, ctx.now_ms)?
+            }
+            _ => None,
+        };
+        if let Some(sealing) = &sealing {
+            sealing.overlay(&mut ctx.dependents);
+        }
         // The requested slices and the order keys of the reported ones,
         // for a success of an invocation with partitions; a replay needs
         // none.
@@ -1925,6 +1938,12 @@ impl<S: Store> Engine<S> {
                 let facts =
                     order::accept(&mut tx, &mutations, ctx.invocation.as_ref(), ctx.now_ms)?;
                 mutations.extend(facts);
+                // The expansion row, the children and their edges.
+                mutations.extend(
+                    sealing
+                        .map(expansion::Sealing::mutations)
+                        .unwrap_or_default(),
+                );
                 // The backfill whose member run this ends is due now.
                 let wakes =
                     automation::wake::follow(&mut tx, &mutations, ctx.run.as_ref(), ctx.now_ms)?;
@@ -2334,6 +2353,12 @@ impl<S: Store> Engine<S> {
             )?,
             _ => None,
         };
+        let sealing = match (&request.action, &settle.run) {
+            (Resolve::ReconcileCompletion(envelope), Some(run)) => {
+                expansion::seal(&mut tx, run, row, envelope, settle.now_ms)?
+            }
+            _ => None,
+        };
         let ctx = protect::ResolveContext {
             recording: recording.as_ref(),
             pinned: &self.deployment,
@@ -2373,6 +2398,13 @@ impl<S: Store> Engine<S> {
                     settle.now_ms,
                 )?;
                 mutations.extend(facts);
+                // A reconciled producer seals its children as a completion
+                // does; its dependants follow by propagation.
+                mutations.extend(
+                    sealing
+                        .map(expansion::Sealing::mutations)
+                        .unwrap_or_default(),
+                );
                 let wakes = automation::wake::follow(
                     &mut tx,
                     &mutations,
@@ -2834,6 +2866,14 @@ impl<S: Store> Engine<S> {
     pub fn plan_document(&mut self, revision: &str) -> Result<Option<Vec<u8>>> {
         require(flow_model::native_task::valid_digest(revision))?;
         Ok(self.store.begin(Intent::Read)?.load_plan(revision)?)
+    }
+
+    /// The sealed expansions of a run, ascending by producer: each
+    /// producer's template and the immutable manifest of its children
+    /// ([`expansion::parse_manifest`]).
+    pub fn expansions(&mut self, run: &str) -> Result<Vec<flow_store_api::ExpansionRow>> {
+        require(valid_key(run))?;
+        Ok(self.store.begin(Intent::Read)?.load_expansions(run)?)
     }
 
     /// The run row and its invocation count per state. A summary for

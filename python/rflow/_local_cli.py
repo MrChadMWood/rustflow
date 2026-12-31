@@ -1019,7 +1019,7 @@ def build_parser():
         )
         command.add_argument(
             "--keyed-child", metavar="FUNCTION",
-            help="pin a leaf function for one JSON producer (Python SQLite)",
+            help="run this plain function once per keyed row the plan's one JSON task returns",
         )
         command.add_argument(
             "--config", metavar="FILE", action="append",

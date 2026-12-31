@@ -648,6 +648,7 @@ fn returned(admission: &Admission, commit: &str, evaluation: Evaluation) -> Enve
         paced: Vec::new(),
         capture: None,
         consumption: None,
+        expanded: None,
     }
 }
 

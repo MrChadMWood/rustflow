@@ -11,6 +11,7 @@ RustFlow refuses a plan or request that exceeds one of these bounds. `rflow limi
 | `assets_per_task` | 16 | Declared assets of one `rflow run` or `rflow materialize` task. |
 | `codec_source_files` | 4,096 | Source files hashed for one pinned custom-codec package. |
 | `keyed_child_bytes` | 1,048,576 (1 MiB) | Largest keyed-children result of one task, in bytes. |
+| `keyed_children` | 1,024 | Children one keyed-children result may name (its rows). |
 | `materialization_assets` | 4 | Declared assets of one task materialized on the older route (mapped windows). |
 | `once_scopes` | 8 | Once-only write scopes (`once=`) of one task. |
 | `plan_assets` | 64 | Declared assets of one plan. |

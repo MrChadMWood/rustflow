@@ -38,6 +38,7 @@ fn observed_run(db: &Path) {
             outputs: BTreeMap::from([(ORDERS.into(), "return".into())]),
             checks: BTreeMap::new(),
             partitions: None,
+            expands: None,
         },
     );
     let worker = engine

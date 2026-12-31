@@ -277,6 +277,13 @@ pub struct PlanSpec {
     /// their revision.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sources: BTreeMap<String, crate::sources::SourceSpec>,
+    /// Templates by name ([`crate::expansion`]): the accepted success of
+    /// each one's producer creates one child invocation of the template
+    /// per key it reports. A template is not a task of `tasks` and has no
+    /// invocation of its own. Absent when the plan expands nothing, so
+    /// other plans keep their revision.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub expand: BTreeMap<String, crate::expansion::ExpandSpec>,
 }
 
 /// The kinds of evaluator plan. A sensor's body reads its cursor and
@@ -324,6 +331,7 @@ impl PlanSpec {
             order: BTreeMap::new(),
             partitions: crate::partition::PlanPartitions::default(),
             sources: Default::default(),
+            expand: Default::default(),
         }
     }
 
@@ -346,6 +354,24 @@ impl PlanSpec {
                 ..slot.clone()
             })
             .collect()
+    }
+
+    /// A plan of no tasks: the base of a literal that names what it has.
+    pub fn empty() -> Self {
+        Self {
+            tasks: Vec::new(),
+            code: None,
+            placement: BTreeMap::new(),
+            structure: Structure::default(),
+            codecs: BTreeMap::new(),
+            assets: BTreeMap::new(),
+            evaluator: None,
+            requires: BTreeMap::new(),
+            order: BTreeMap::new(),
+            partitions: Default::default(),
+            sources: BTreeMap::new(),
+            expand: BTreeMap::new(),
+        }
     }
 
     /// The stored `invocation.assets` of a task: `{}` when it declares none.
@@ -576,6 +602,9 @@ pub struct Limits {
     /// work and the documents of one submission page, admission and
     /// completion.
     pub port_slices: usize,
+    /// Most children one expansion seals ([`crate::expansion`]): it bounds
+    /// the sealing transaction and its manifest.
+    pub expansion_children: usize,
 }
 
 impl Default for Limits {
@@ -598,6 +627,7 @@ impl Default for Limits {
             gate_recheck_ms: 10_000,
             limit_recheck_ms: 60_000,
             port_slices: flow_core::slices::PORT_SLICES,
+            expansion_children: 1024,
         }
     }
 }
@@ -929,6 +959,20 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
                 // Derived by the engine from an asset input port (PT-04a),
                 // never declared.
                 EdgeKind::Asset => false,
+                // After the producer of an expansion and every child it
+                // seals: the task's only edge to that producer.
+                EdgeKind::Expansion => {
+                    edge.slot.is_none()
+                        && edge.parameter.is_none()
+                        && !edge.optional
+                        && crate::expansion::template_over(plan, &edge.predecessor).is_some()
+                        && task
+                            .after
+                            .iter()
+                            .filter(|other| other.predecessor == edge.predecessor)
+                            .count()
+                            == 1
+                }
             };
             if !well_formed {
                 found.push(diagnostic(
@@ -942,8 +986,9 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             }
         }
     }
+    found.extend(crate::expansion::problems(plan, limits));
     for (task, placement) in &plan.placement {
-        if !index.contains_key(task.as_str()) {
+        if !index.contains_key(task.as_str()) && !plan.expand.contains_key(task) {
             found.push(diagnostic(
                 "INVALID_PLACEMENT",
                 Some(task),

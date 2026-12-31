@@ -14,7 +14,7 @@ use crate::sources::PollCoverage;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 229;
+pub const FORMAT: i64 = 231;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -247,7 +247,9 @@ pub const TABLES: &[Table] = &[
             col("created_at_ms", Int),
             col("deadline_at_ms", Int).null(),
             col("max_running", Int).null(),
-            col("tasks", Int),
+            // The plan's tasks, and the children every sealed expansion
+            // of the run added.
+            col("tasks", Int).mutable(),
             col("sealed", Bool).mutable(),
             col("cancel_requested_at_ms", Int).null().mutable(),
             col("flow", Text).null(),
@@ -954,6 +956,26 @@ pub const TABLES: &[Table] = &[
         primary_key: &["run"],
         indexes: &[index("run_link_parent", &["parent", "run"])],
         checks: &[],
+        deletable: OF_RUN,
+    },
+    // The sealed expansion of a producer's accepted success: the immutable
+    // manifest of the children it created, canonical JSON `{KEY: CHILD
+    // TASK}` ascending by key. Written in the transaction that accepts the
+    // producer's success, with the children's invocations. Immutable.
+    Table {
+        name: "expansion",
+        columns: &[
+            col("run", Text),
+            col("producer", Text),
+            col("template", Text),
+            col("commit_id", Text),
+            col("children", Int),
+            col("manifest", Text),
+            col("sealed_at_ms", Int),
+        ],
+        primary_key: &["run", "producer"],
+        indexes: &[],
+        checks: &["children >= 0"],
         deletable: OF_RUN,
     },
     // One row per maintenance duty, from deployment init; updated in place.

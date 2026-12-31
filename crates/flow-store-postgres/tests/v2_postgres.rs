@@ -462,6 +462,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         paced: Vec::new(),
         capture: None,
         consumption: None,
+        expanded: None,
     }
 }
 
@@ -1793,6 +1794,7 @@ fn a_gate_never_skips_on_a_completion_paused_in_its_commit() {
                 },
             )]
             .into(),
+            expands: None,
         },
     );
     let mut consumer = plan(vec![task("report")]);

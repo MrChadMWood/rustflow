@@ -961,6 +961,10 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_run_link(run)
     }
 
+    fn load_expansions(&mut self, run: &str) -> StoreResult<Vec<ExpansionRow>> {
+        self.inner.load_expansions(run)
+    }
+
     fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>> {
         self.inner.load_binding(run, task)
     }

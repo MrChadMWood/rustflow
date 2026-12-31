@@ -94,6 +94,7 @@ fn finish(engine: &mut Engine<SqliteStore>, worker: &str, id: &InvocationId, ok:
             paced: Vec::new(),
             capture: None,
             consumption: None,
+            expanded: None,
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}
@@ -903,6 +904,7 @@ fn complete(
             paced: Vec::new(),
             capture: None,
             consumption: None,
+            expanded: None,
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}

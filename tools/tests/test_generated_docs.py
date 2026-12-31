@@ -93,6 +93,10 @@ class GeneratedRegions(unittest.TestCase):
                 "- alpha family: it proves alpha. `alpha`.\n"
                 "- zeta family: it proves zeta. `zeta`, `postgres-zeta`.\n"
                 "<!-- end generated: declared-lanes-3.14 -->\nEnd.\n"))
+            engine.write_text('pub fn legacy_facets(plan: &Plan) -> Vec<Facet> {\n    Vec::new()\n}\n'
+                              'fn other() { facet("elsewhere") }\n')
+            self.assertEqual(public_docs.legacy_facets_region(root),
+                             "none: no plan facet takes the older route.\n")
             page.write_text("No regions.\n")
             with self.assertRaisesRegex(ValueError, "needs one"):
                 public_docs.generated_regions(root)

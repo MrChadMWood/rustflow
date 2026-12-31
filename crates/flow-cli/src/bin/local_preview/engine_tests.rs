@@ -12,7 +12,7 @@ fn frame(tasks: &[&str]) -> String {
     )
 }
 
-/// The one plan that still keeps its own route: keyed children.
+/// Keyed children: one producer and the plain leaf its rows expand.
 const KEYED: &str = r#"{"version":1,"source":"def discover():\n    return []\n\ndef leaf(id):\n    return id\n","keyed_child":{"task":"leaf","inputs":["id"]},"tasks":[{"name":"discover","inputs":{},"output_codec":{"id":"json","version":1,"max_bytes":1048576}}]}"#;
 
 fn parse(raw: &str) -> Plan {
@@ -104,14 +104,21 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
             "{raw}"
         );
     }
-    let legacy: &[(String, &[&str])] = &[(KEYED.to_owned(), &["keyed_child"])];
-    for (raw, expected) in legacy {
-        assert_eq!(
-            names(&legacy_facets(&parse(raw), false)),
-            *expected,
-            "{raw}"
-        );
-    }
+    // Keyed children are the engine's expansion: the leaf is the template
+    // of the plan's one task, and no task of the plan.
+    let keyed = parse(KEYED);
+    assert_eq!(names(&legacy_facets(&keyed, false)), Vec::<&str>::new());
+    let lowered = lower(&keyed, Some("run")).unwrap().plan;
+    assert_eq!(lowered.tasks.len(), 1);
+    let template = &lowered.expand["leaf"];
+    assert_eq!(
+        (template.over.as_str(), template.task.task.as_str()),
+        ("discover", "leaf")
+    );
+    assert_eq!(template.inputs, ["id"]);
+    assert_eq!(template.task.after.len(), 1);
+    assert_eq!(template.task.after[0].predecessor, "discover");
+    assert_eq!(template.task.after[0].kind, EdgeKind::Data);
     // A repair source is no facet: the engine refuses it at lowering and
     // names the edited-source rerun that replaces it.
     let artifacts = r#"{"version":1,"source":"...","artifacts":true,"repair_source":"new","tasks":[{"name":"root","inputs":{}}]}"#;
@@ -774,6 +781,7 @@ fn drive<S: Store>(engine: &mut Engine<S>, job: &Job<'_>) -> Result<()> {
                 paced: Vec::new(),
                 capture: None,
                 consumption: None,
+                expanded: None,
             })
             .map_err(engine_error)?;
     }
@@ -945,19 +953,17 @@ fn submit_list_inspect_explain_and_cancel_many_runs_in_one_sqlite_deployment() {
     assert!(
         failure(dispatch(args(&words, &db), raw.as_bytes(), None)).starts_with("ENGINE_NOT_LINKED")
     );
-    // A plan with legacy facets is never submitted to the engine.
-    let held = KEYED;
+    // A keyed-children plan is submitted to the engine like any other:
+    // its one task, and no child before the producer's success seals them.
+    let mut words = RUN.to_vec();
+    words.extend(["--slots", "0", "--run", "keyed"]);
+    let (keyed, _) = reply(dispatch(args(&words, &db), KEYED.as_bytes(), None));
+    assert_eq!(keyed["route"], "engine");
+    assert_eq!(keyed["task_count"], 1);
+    assert_eq!(keyed["tasks"]["discover"]["state"], "ready");
+    assert!(keyed.get("keyed_children").is_none());
     let mut words = RUN.to_vec();
     words.extend(["--slots", "0"]);
-    assert!(
-        failure(dispatch(args(&words, &db), held.as_bytes(), None))
-            .starts_with("ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route because of keyed_child (stage 6)")
-    );
-    // Without engine flags it goes back to the old route with the same bytes.
-    match dispatch(args(RUN, &db), held.as_bytes(), None) {
-        Ok(Outcome::Legacy(bytes)) => assert_eq!(bytes, held.as_bytes()),
-        _ => panic!("legacy"),
-    }
     // A first run pinned to a provisioned deployment is admitted only by the
     // old route, so even a plain plan goes back with it; with engine-only
     // bounds the pin is a usage error.
@@ -2503,17 +2509,6 @@ fn a_partitioned_plan_lowers_selects_and_dry_runs() {
     words.extend(["--partition", "us", "--slots", "0"]);
     let refused = failure(dispatch(args(&words, &db), chain.as_bytes(), None));
     assert!(refused.contains("has none"), "{refused}");
-    // An old route would ignore the facet: a partitioned plan never goes there.
-    let legacy = raw.replacen(
-        r#""version":1,"#,
-        r#""version":1,"keyed_child":{"task":"leaf","inputs":["id"]},"#,
-        1,
-    );
-    let refused = failure(dispatch(args(RUN, &db), legacy.as_bytes(), None));
-    assert!(
-        refused.contains("ENGINE_ROUTE_UNAVAILABLE: a plan with partitioned assets"),
-        "{refused}"
-    );
 }
 
 /// Every asset declaration records on the engine, without `record_assets`:

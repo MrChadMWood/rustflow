@@ -122,6 +122,8 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("engine_deferral"), journeys)
         self.assertIn(qualify.journey("engine_loss_policy"), journeys)
         self.assertIn(qualify.postgres("engine_loss_policy"), journeys)
+        self.assertIn(qualify.journey("engine_keyed_children"), journeys)
+        self.assertIn(qualify.postgres("engine_keyed_children"), journeys)
         self.assertIn(qualify.journey("engine_budgets"), journeys)
         self.assertIn(qualify.postgres("engine_budgets"), journeys)
         for engine in ("engine_hooks", "engine_resources"):
@@ -294,19 +296,6 @@ class QualificationTests(unittest.TestCase):
         gate.assert_not_called()
         self.assertIn(f"is {length} bytes; fixtures put Unix sockets", stderr.getvalue())
         self.assertIn(f"at most {length - 1} bytes", stderr.getvalue())
-
-    def test_gdb_journeys_load_the_debug_file_next_to_the_wheel(self):
-        lane = self.root / "python3.14"
-        lane.mkdir()
-        wheel = lane / "preview-cp314.whl"
-        for script in ("ordinary_keyed_seal_loss",):
-            with self.subTest(script=script), patch.object(self.gate, "command") as command:
-                self.gate.installed_check("/mock/python3.14", lane, wheel, "d" * 64, qualify.journey(script))
-                (argv,) = [call.args[0] for call in command.call_args_list if "--native-debug" in call.args[0]]
-                self.assertEqual(argv[argv.index("--native-debug") + 1],
-                                 lane / qualify.build_local_preview.NATIVE_DEBUG)
-                self.assertEqual(argv[argv.index("--wheel-sha256") + 1], "d" * 64)
-                self.assertNotIn("--image", argv)
 
     def test_postgres_json_runs_once_per_interpreter(self):
         spec = qualify.journey("ordinary_postgres_json")

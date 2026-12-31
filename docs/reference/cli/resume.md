@@ -35,8 +35,8 @@ options:
   --trust-codecs        allow pickle and custom codecs to encode and decode
                         this run's values
   --keyed-child FUNCTION
-                        pin a leaf function for one JSON producer (Python
-                        SQLite)
+                        run this plain function once per keyed row the plan's
+                        one JSON task returns
   --config FILE         nonsecret UTF-8 JSON snapshot (schema and values;
                         Python SQLite with --artifact-root)
   --max-attempts MAX_ATTEMPTS

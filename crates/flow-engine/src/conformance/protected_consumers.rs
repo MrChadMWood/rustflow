@@ -50,6 +50,7 @@ fn protected(
             outputs: BTreeMap::from([(SUMMARY.into(), "return".into())]),
             checks: BTreeMap::new(),
             partitions: None,
+            expands: None,
         },
     );
     plan

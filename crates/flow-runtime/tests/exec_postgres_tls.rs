@@ -136,6 +136,7 @@ fn a_recovered_worker_is_fenced_over_tls_and_the_run_completes_on_another() {
         paced: Vec::new(),
         capture: None,
         consumption: None,
+        expanded: None,
     };
     assert!(matches!(
         a.renew(&held.fence, 1_500),

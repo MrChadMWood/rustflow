@@ -52,6 +52,7 @@ fn assets_run(db: &Path, runs: usize) {
                 ("balanced".into(), check(TOTALS, CheckSeverity::Error)),
             ]),
             partitions: None,
+            expands: None,
         },
     );
     let worker = engine
@@ -112,6 +113,7 @@ fn assets_run(db: &Path, runs: usize) {
                 paced: Vec::new(),
                 capture: None,
                 consumption: None,
+                expanded: None,
             })
             .unwrap();
         while engine.propagate(16).unwrap() {}

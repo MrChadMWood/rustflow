@@ -162,6 +162,7 @@ fn envelope(
         paced: Vec::new(),
         capture: None,
         consumption: None,
+        expanded: None,
     })
 }
 

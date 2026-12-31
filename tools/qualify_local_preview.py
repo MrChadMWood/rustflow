@@ -460,6 +460,11 @@ _JOURNEY_GROUPS = (
             # 64-task plan and YAML.
             journey("engine_loss_policy"),
             postgres("engine_loss_policy"),
+            # Keyed children on the execution engine: stable child names
+            # across reordered discovery, a stop, and an engine SIGKILLed
+            # before and after the seal; empty and invalid rows.
+            journey("engine_keyed_children"),
+            postgres("engine_keyed_children"),
             # A plan's budgets on the execution engine: the attempt timeout
             # beside retry and an all_done join, the worker lease, revisions,
             # storage beside budgets and invalid budgets.
@@ -523,7 +528,6 @@ _JOURNEY_GROUPS = (
                     "grouped_inbox_delivery",
                     "asset_yaml_fragments",
                     "asset_yaml_materialization",
-                    "ordinary_keyed_children",
                     "ordinary_named_outputs",
                     "ordinary_named_custom",
                     "ordinary_named_fanout",
@@ -845,7 +849,6 @@ _JOURNEY_GROUPS = (
             journey("ordinary_durable_progress"),
             postgres("ordinary_durable_progress"),
             journey("ordinary_postgres_approved_runs"),
-            journey("ordinary_keyed_seal_loss"),
             journey("ordinary_renewal", "--runner-loss", name="ordinary_renewal_runner_loss"),
             journey("ordinary_recovery", "--live-source", name="recovery-live-source"),
             journey("ordinary_recovery", "--postgres", "--live-backup",
@@ -1552,14 +1555,10 @@ class Gate:
 
     def installed_check(self, interpreter, lane, wheel, wheel_digest, spec):
         script, *args = spec.args
-        if script in ("ordinary_postgres_preprovision.py", "ordinary_keyed_seal_loss.py"):
-            # These journeys check the exact wheel digest (preprovision is
-            # pinned to the measured stock 16.4 fixture).
+        if script == "ordinary_postgres_preprovision.py":
+            # This journey checks the exact wheel digest (it is pinned to
+            # the measured stock 16.4 fixture).
             args.extend(("--wheel-sha256", wheel_digest))
-            if script == "ordinary_keyed_seal_loss.py":
-                # GDB attaches to the shipped stripped engine and loads its
-                # symbols from the debug file next to the wheel by build ID.
-                args.extend(("--native-debug", Path(wheel).parent / build_local_preview.NATIVE_DEBUG))
         elif script == HOST_LAB:
             pass
         elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.", "backend_parity.")):
