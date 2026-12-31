@@ -467,6 +467,7 @@ fn confirmed(value: &str, held: Held) -> Result<Envelope> {
         evaluation: None,
         empty: Vec::new(),
         paced: Vec::new(),
+        capture: None,
     })
 }
 
