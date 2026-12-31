@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 from time import sleep
 
@@ -24,6 +25,7 @@ from ordinary_retry import EARLY_DELAY_MS, now_ms, wait_until_eligible
 from postgres_preview import Journey
 
 DAG = """\
+from fcntl import LOCK_EX, flock
 from os import getcwd
 from pathlib import Path
 from time import sleep
@@ -65,12 +67,16 @@ def pre_dispatch_child(value):
 
 @task
 def in_flight():
-    record("in_flight.effect")
-    gate("in_flight")
-    try:
-        return 99
-    finally:
-        record("in_flight.returned")
+    # The lock lives exactly as long as this body's process: the test sees
+    # the process end by acquiring it.
+    with Path("in_flight.alive").open("wb") as alive:
+        flock(alive, LOCK_EX)
+        record("in_flight.effect")
+        gate("in_flight")
+        try:
+            return 99
+        finally:
+            record("in_flight.returned")
 
 
 @task(after=["in_flight"])
@@ -160,6 +166,17 @@ def wait_for(label, ready, runner):
         sleep(0.02)
 
 
+def body_ended(path):
+    # The body's process holds an exclusive lock on `path` from before its
+    # first effect until it ends; once the lock can be taken it has ended.
+    with path.open("rb") as alive:
+        try:
+            flock(alive, LOCK_EX | LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+
 def check_overlap(cwd, operator, flow, storage, invoke, snapshot):
     source = cwd / "dag.py"
     source.write_text(DAG, encoding="utf-8")
@@ -173,18 +190,13 @@ def check_overlap(cwd, operator, flow, storage, invoke, snapshot):
             disposition,
         )
 
-    def check_effects(*, returned):
+    def check_effects():
         for name in ("prerequisite.started", "in_flight.effect", "independent.effect"):
             require((cwd / name).read_bytes() == b"once\n", f"wrong effects: {name}")
         for name in ("pre_dispatch", "pre_dispatch_child", "in_flight_child"):
             require(not (cwd / f"{name}.effect").exists(), f"{name} executed")
-        if returned:
-            require(
-                (cwd / "in_flight.returned").read_bytes() == b"once\n",
-                "in-flight body did not reach its return after release",
-            )
-        else:
-            require(not (cwd / "in_flight.returned").exists(), "body returned early")
+        # The worker killed the held body before its release: it never returns.
+        require(not (cwd / "in_flight.returned").exists(), "held body returned")
 
     expected = {
         "prerequisite": ("succeeded", 7),
@@ -195,8 +207,6 @@ def check_overlap(cwd, operator, flow, storage, invoke, snapshot):
         "independent": ("succeeded", False),
     }
     with ThreadPoolExecutor(max_workers=1) as executor:
-        # The original runner reports a native error when its late publication is
-        # refused, even though its child finished and the hold report is usable.
         # The held task leaves the run blocked: a completed report, exit 1.
         live = executor.submit(invoke, "overlapping run", run, cwd, code=1)
         try:
@@ -215,6 +225,11 @@ def check_overlap(cwd, operator, flow, storage, invoke, snapshot):
             )
             cancel("pre_dispatch", "cancelled_before_dispatch")
             cancel("in_flight", "held")
+            # The worker learns of the hold at its next lease renewal and kills
+            # the gated body, which can then never reach its return.
+            wait_for(
+                "held body stopped", lambda: body_ended(cwd / "in_flight.alive"), live
+            )
             # The cancelled task's dependent fails at once; the held task's
             # dependent waits while the run is still active.
             during = {
@@ -226,26 +241,18 @@ def check_overlap(cwd, operator, flow, storage, invoke, snapshot):
             check_report(
                 invoke("inspect while bodies gated", inspect, operator), during
             )
+            # With the held body stopped, the run settles and exits as soon as
+            # the independent task is accepted. Nothing reads the store while
+            # it exits; its report and the passive reopens below show the
+            # independent progress.
             (cwd / "prerequisite.release").touch()
-
-            def independent_accepted():
-                stdout = invoke("inspect independent progress", inspect, operator)
-                if json.loads(stdout)["tasks"]["independent"]["state"] == "succeeded":
-                    check_report(stdout, expected)
-                    return True
-                return False
-
-            wait_for(
-                "independent acceptance before late return", independent_accepted, live
-            )
-            check_effects(returned=False)
         finally:
             # Release both fixture processes even if an assertion failed.
             (cwd / "prerequisite.release").touch()
             (cwd / "in_flight.release").touch()
         ran = check_report(live.result(), expected)
 
-    check_effects(returned=True)
+    check_effects()
     retained = snapshot()
     cancel("independent", "already_accepted")
     ack, reopened = json.loads(
@@ -276,7 +283,7 @@ def check_overlap(cwd, operator, flow, storage, invoke, snapshot):
         snapshot() == retained,
         "accepted cancel, unknown cancel, or inspect wrote state",
     )
-    check_effects(returned=True)
+    check_effects()
 
 
 def check_retry(cwd, operator, flow, storage, invoke, snapshot, env, sentinels):

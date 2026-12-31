@@ -1113,8 +1113,9 @@ def cancel(task, db=None, *, postgres=False, run_id=None, target=None, project=N
 
 Request cancellation of one exact task in an existing local run.
 
-Return the native acknowledgement without stopping a running task body,
-releasing a hold, or authorizing repeat. On LocalCommandError, inspect the
+Return the native acknowledgement without releasing a hold or authorizing
+repeat. A running task body is held, and its worker stops it at the next
+lease renewal; it may already have had effects. On LocalCommandError, inspect the
 stored report; a missing acknowledgement does not establish non-commit.
 With `run_id`, cancel the task in that execution-engine run; the reply's
 `found` is False for an unknown run or task. Name the store with
@@ -1134,8 +1135,8 @@ decision to every task in one transaction: never-started tasks will not
 start, a completion that already won stays accepted and a dispatched task
 is held. Return `{"version": 1, "scope": "run", "outcome": ..., "tasks": {...}}`. `outcome` is `cancelled` only when no task was dispatched;
 otherwise it is `partially_completed`, `already_completed` or
-`unresolved` (a held dispatch). This does not stop a running body,
-release a hold or authorize repeat. Repeating returns the same report. On
+`unresolved` (a held dispatch). A running body's worker stops it at the
+next lease renewal; this does not release a hold or authorize repeat. Repeating returns the same report. On
 LocalCommandError, inspect the stored report; a missing acknowledgement
 does not establish non-commit. With `run_id`, record the intent on that
 execution-engine run and report each task's resolution. Name the store
