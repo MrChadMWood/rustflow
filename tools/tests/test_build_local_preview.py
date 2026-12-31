@@ -608,6 +608,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         out = self.root / "output"
         for extra in ([], ["--semantic-yield"], ["--release"]):
             with mock.patch.object(sys, "argv", ["builder", "--out-dir", str(out), "--offline", *extra]), \
+                    mock.patch.object(preview, "build_host", return_value="x86_64"), \
                     mock.patch.object(preview, "build", return_value=out / "fixture.whl") as build, \
                     mock.patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(preview.main(), 0)
@@ -798,13 +799,15 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         builds = []
         run = subprocess.run
         arch = getattr(self, "wheel_arch", "x86_64")
+        host = getattr(self, "build_host", "x86_64")
         target = preview.PLATFORMS[arch].target
         header = (b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00"
                   + preview.PLATFORMS[arch].elf_machine.to_bytes(2, "little") + bytes(44))
 
         def fixture_run(args, **kwargs):
             if args[0] == "rustc":
-                return subprocess.CompletedProcess(args, 0, stdout=f"fixture rustc\nhost: {preview.TARGET}\n")
+                host_target = preview.PLATFORMS[host].target
+                return subprocess.CompletedProcess(args, 0, stdout=f"fixture rustc\nhost: {host_target}\n")
             if args[:2] == ["cargo", "--version"]:
                 return subprocess.CompletedProcess(args, 0, stdout="fixture cargo\n")
             if args[0] == "fixture-objcopy":
@@ -827,7 +830,8 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         tag = f"py3-none-manylinux_2_28_{arch}"
         with mock.patch.object(preview, "platform_policy",
                                return_value=(tag, preview.REQUIRES_PYTHON, "glibc fixture")), \
-                mock.patch.object(preview, "toolchain", return_value=FIXTURE_TOOLS), \
+                mock.patch.object(preview, "build_host", return_value=host), \
+                mock.patch.object(preview, "toolchain", return_value=FIXTURE_TOOLS) as tools, \
                 mock.patch.object(preview, "native_sqlite", return_value=FIXTURE_SQLITE), \
                 mock.patch.object(preview, "native_identity", side_effect=fixture_identity), \
                 mock.patch.object(preview, "native_debug", side_effect=fixture_debug), \
@@ -835,6 +839,8 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                 mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                 mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")):
             wheel = preview.build(repo, out, offline=True, jobs=16, arch=arch)
+            # The objcopy that splits the symbols is the host toolchain's.
+            self.assertEqual(tools.call_args.args[2:], (arch, host))
             with self.assertRaisesRegex(ValueError, "output already exists"):
                 preview.build(repo, out, offline=True, jobs=16, arch=arch)
         self.assertEqual(len(builds), 1)
@@ -850,6 +856,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         self.assertEqual(prov["wheel_tag"], tag)
         self.assertNotIn("cpython", prov)
         self.assertEqual((prov["target"], prov["native_platform"]), (target, {"arch": arch, "fixture": True}))
+        self.assertEqual(prov["build_host"], {"arch": host, "native": host == arch})
         self.assertEqual(prov["native_sha256"], hashlib.sha256(native).hexdigest())
         source_archive = out / prov["source_archive"]
         self.assertEqual(prov["source_archive_sha256"], hashlib.sha256(source_archive.read_bytes()).hexdigest())
@@ -915,6 +922,75 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
     def test_one_cross_built_native_build_is_packaged_into_one_aarch64_wheel(self):
         self.wheel_arch = "aarch64"
         self.test_one_native_build_is_packaged_into_one_platform_wheel()
+
+    def test_an_aarch64_host_builds_its_own_wheel_natively(self):
+        self.wheel_arch = self.build_host = "aarch64"
+        self.test_one_native_build_is_packaged_into_one_platform_wheel()
+
+
+class BuildHostSelection(unittest.TestCase):
+    """Which wheels a Linux build host may build, and which one it builds by default."""
+
+    def test_linux_x86_64_and_aarch64_hosts_are_build_hosts(self):
+        with mock.patch.object(sys, "platform", "linux"):
+            for machine, host in (("x86_64", "x86_64"), ("AMD64", "x86_64"),
+                                  ("aarch64", "aarch64"), ("arm64", "aarch64")):
+                self.assertEqual(preview.build_host(machine), host)
+            for machine in ("riscv64", "armv7l", "i686", "ppc64le"):
+                with self.assertRaisesRegex(ValueError, f"64-bit Linux build host.*this host: linux {machine}"):
+                    preview.build_host(machine)
+        with mock.patch.object(sys, "platform", "darwin"):
+            with self.assertRaisesRegex(ValueError, "this host: darwin arm64"):
+                preview.build_host("arm64")
+
+    def test_an_x86_64_host_builds_both_wheels_and_an_aarch64_host_only_its_own(self):
+        self.assertEqual(preview.BUILD_HOSTS, {"x86_64": ("x86_64", "aarch64"), "aarch64": ("aarch64",)})
+        libc = os.confstr("CS_GNU_LIBC_VERSION") or ""
+        if not libc.startswith("glibc ") or sys.version_info[:2] not in {(3, m) for m in preview.PYTHON_MINORS}:
+            self.skipTest("the rest of the policy needs a glibc CPython this builder supports")
+        for host, arch in (("x86_64", "x86_64"), ("x86_64", "aarch64"), ("aarch64", "aarch64")):
+            with mock.patch.object(preview, "build_host", return_value=host):
+                tag, requires, _ = preview.platform_policy(arch)
+                self.assertEqual((tag, requires), (preview.wheel_tag(arch), preview.REQUIRES_PYTHON))
+        with mock.patch.object(preview, "build_host", return_value="aarch64"), \
+                self.assertRaisesRegex(ValueError, "an aarch64 build host cannot build the x86_64 wheel"):
+            preview.platform_policy("x86_64")
+
+    def test_the_default_wheel_is_the_build_hosts_own(self):
+        out = Path(tempfile.gettempdir()) / "unused-out"
+        for host in ("x86_64", "aarch64"):
+            with mock.patch.object(sys, "argv", ["builder", "--out-dir", str(out)]), \
+                    mock.patch.object(preview, "build_host", return_value=host), \
+                    mock.patch.object(preview, "build", return_value=out / "fixture.whl") as build, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(preview.main(), 0)
+                self.assertEqual(build.call_args.kwargs["arch"], host)
+        # An unsupported host is still refused by the policy with its full reason.
+        with mock.patch.object(preview, "build_host", side_effect=ValueError("refused")):
+            self.assertEqual(preview.default_arch(), preview.HOST_ARCH)
+
+    def test_the_host_toolchain_supplies_objcopy(self):
+        with tempfile.TemporaryDirectory() as root:
+            sysroot = Path(root)
+            for triple in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
+                (sysroot / "lib/rustlib" / triple / "lib").mkdir(parents=True)
+            objcopy = sysroot / "lib/rustlib/aarch64-unknown-linux-gnu/bin/llvm-objcopy"
+            objcopy.parent.mkdir()
+            objcopy.write_bytes(b"")
+            objcopy.chmod(0o755)
+
+            def output(args, **_):
+                return f"{sysroot}\n" if args[1:] == ["--print", "sysroot"] else "fixture\n"
+
+            env = {"PATH": "/fixture", "CARGO_ENCODED_RUSTFLAGS": ""}
+            with mock.patch.object(preview, "zig_path", return_value="zig"), \
+                    mock.patch.object(preview, "which", return_value="cargo-zigbuild"), \
+                    mock.patch.object(subprocess, "check_output", side_effect=output):
+                tools = preview.toolchain(Path(root), dict(env), "aarch64", "aarch64")
+                self.assertEqual(tools["objcopy"], str(objcopy))
+                # An x86_64 host's toolchain has no llvm-tools here: refused with the install hint.
+                with self.assertRaisesRegex(ValueError, "lacks aarch64-unknown-linux-gnu or llvm-tools"):
+                    preview.toolchain(Path(root), dict(env), "aarch64", "x86_64")
 
 
 if __name__ == "__main__":

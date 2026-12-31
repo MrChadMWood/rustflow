@@ -12,8 +12,13 @@ native executable at `rflow/_bin/flow-local`. The supported authoring API is
 ## Target floor and qualified preview
 
 - **x86-64 and ARM64 (aarch64) Linux with glibc 2.28 or newer.** The builder
-  runs on x86-64 Linux and links either platform's engine with cargo-zigbuild
-  against glibc 2.28, so the result does not depend on the build host's glibc.
+  runs on x86-64 or ARM64 Linux (`build_local_preview.BUILD_HOSTS`). An x86-64
+  host builds its own wheel and cross-links the ARM64 one; an ARM64 host builds
+  only its own, natively, and refuses `--arch x86_64`. Without `--arch` the
+  builder makes the host's own wheel. Every build links the engine with
+  cargo-zigbuild against glibc 2.28, so the result does not depend on the build
+  host's glibc, and records the host as `build_host` (`arch`, and `native`:
+  whether the engine was linked on its own platform) in the wheel's provenance.
   The wheel tag is `py3-none-manylinux_2_28_x86_64` or
   `py3-none-manylinux_2_28_aarch64` (`build_local_preview.wheel_tag`): one
   wheel per architecture. Before packaging, the builder reads the
@@ -38,9 +43,11 @@ native executable at `rflow/_bin/flow-local`. The supported authoring API is
   in `flow-local.debug`, written next to the wheel and source archive (see [symbolized backtraces](#symbolized-backtraces)). Build paths are
   remapped, so one commit and toolchain build identical bytes, including the
   debug file.
-- The installed journeys run on x86-64. The ARM64 wheel is built and checked
-  statically in the gate (`wheels/aarch64`, `clippy-aarch64`); its runtime has
-  been checked only under QEMU user-mode emulation. musl Linux, macOS and
+- The installed journeys run on x86-64. The ARM64 wheel is cross-built and
+  checked statically in the gate (`wheels/aarch64`, `clippy-aarch64`); its
+  runtime has been checked only under QEMU user-mode emulation. The ARM64-host
+  build applies the same static checks but has no gate lane of its own yet, so
+  the cross-built wheel stays the verified one. musl Linux, macOS and
   Windows are not covered.
 - The supported interpreters are ordinary **GIL-enabled CPython 3.11, 3.12,
   3.13 and 3.14** with venv and pip on the Linux baseline above
@@ -236,6 +243,33 @@ to build and exercise the release-named artifacts. Keep the wheel, source
 archive, and qualification manifest together; the release filenames do not
 identify a Git commit.
 
+### Release assets
+
+`tools/release_assets.py` turns the builder's per-platform output directories
+of one cut into the flat set of files a release carries, without network
+access and without uploading anything:
+
+```sh
+python3 tools/build_local_preview.py --release --offline --out-dir "$build/x86_64"
+python3 tools/build_local_preview.py --release --offline --arch aarch64 --out-dir "$build/aarch64"
+python3 tools/release_assets.py "$build/x86_64" "$build/aarch64" --out-dir "$assets"
+```
+
+It checks each wheel again as the gate's `wheels/native-identity` step does
+(payload against provenance, ELF platform, SQLite build from the cut's own
+source archive, debug file), and refuses inputs of different commits,
+versions or source archives, two inputs for one platform, differing
+`rflow-ui` wheels, a private preview build, or an output directory that is not
+new or empty. It writes each platform's `rflow` wheel, the one `rflow-ui`
+wheel, the source archive, each engine debug file as
+`flow-local-VERSION-ARCH.debug` (rename it to `flow-local.debug` for lookup by
+debug link; GDB also finds it by build ID), `release-manifest.json`
+(`rflow-release-assets/1`: commit, tree, version, per-platform build host and
+toolchain, every file's SHA-256 and size) and `SHA256SUMS` over all of them.
+Without every platform it refuses unless `--allow-partial` is given; the
+manifest then lists `missing_platforms`. `packaging/container/Dockerfile` runs
+the same builds and this collection in a container.
+
 ## Source identity and verification
 
 For the complete composed-cut check on both interpreters, use the maintained
@@ -261,7 +295,7 @@ bit-for-bit identical native compiler output across rebuild environments.
 Run the focused packaging controls with:
 
 ```sh
-python3 -B -m unittest -v tools.tests.test_build_local_preview
+python3 -B -m unittest -v tools.tests.test_build_local_preview tools.tests.test_release_assets
 ```
 
 The frontend control exercises `pip wheel` against a synthetic committed checkout

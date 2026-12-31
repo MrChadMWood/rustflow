@@ -560,6 +560,7 @@ native-postgres/schedule_wakes_race_and_leave_a_bounded_backlog	0.157
 native-postgres/two_predecessors_completing_together_make_their_dependant_ready	0.154
 native-postgres/recreated_deployment_table_in_place_is_inactive	0.153
 tools-tests/test_frontend_cli.py	0.148
+tools-tests/test_release_assets.py	0.150
 tools-tests/test_local_engine_read.py	0.130
 tools-tests/test_history_cli.py	0.120
 tools-tests/test_local_plan_sdk.py	0.118

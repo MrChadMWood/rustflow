@@ -35,10 +35,11 @@ not yet.
 
 RustFlow is an **Alpha Preview for evaluation** on x86-64 and ARM64 Linux with
 glibc 2.28 or newer and CPython 3.11, 3.12, 3.13 or 3.14; the ARM64 build has
-been checked under emulation, not yet on ARM64 hardware. Today you build the wheel from source with the pinned Rust
-toolchain; a prebuilt wheel download is coming. The
-[install guide](docs/get-started/install.md) has the requirements, the build
-and install commands, and the checks.
+been checked under emulation, not yet on ARM64 hardware. Install the prebuilt
+wheel from the project's releases, or build it from source on an x86-64 or
+ARM64 Linux host or in a container. The
+[install guide](docs/get-started/install.md) has the requirements, the
+download, build and install commands, and the checks.
 
 ## Try it: summarize a CSV and continue without rereading it
 
