@@ -163,6 +163,9 @@ class Case:
                 args += ["--artifact-root", "cas"]
             if leaf is not None:
                 args += ["--keyed-child", leaf]
+        elif verb == "recovery":  # `recovery VERB`
+            args.append(extra[0])
+            extra = extra[1:]
         return [*args, *self.target, *extra]
 
     def call(self, verb, *extra, code=0, error=None, **options):
@@ -336,7 +339,7 @@ def check_before_seal(journey, postgres):
     case.resolve(held["run"], "discover")
     complete(case.call("resume"))
     require(case.attempts() == {
-        "discover": [(1, "held"), (2, "succeeded")],
+        "discover": [(1, "expired"), (3, "succeeded")],
         **{task: [(1, "succeeded")] for task in IDS.values()},
     }, f"before_seal: attempts {case.attempts()}")
     require(case.lines("discovery.log") == ["discover", "discover"]
@@ -366,7 +369,7 @@ def check_after_seal(journey, postgres):
     complete(case.call("resume"))
     require(case.attempts() == {
         "discover": [(1, "succeeded")],
-        IDS[first]: [(1, "held"), (2, "succeeded")],
+        IDS[first]: [(1, "expired"), (3, "succeeded")],
         IDS[other]: [(1, "succeeded")],
     }, f"after_seal: attempts {case.attempts()}")
     require(case.lines("discovery.log") == ["discover"]
