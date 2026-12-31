@@ -1584,10 +1584,12 @@ class Gate:
 
     def installed_check(self, interpreter, lane, wheel, wheel_digest, spec):
         script, *args = spec.args
-        if script in ("ordinary_postgres_preprovision.py", "ordinary_keyed_seal_loss.py"):
-            # This journey is pinned to the measured stock 16.4 fixture.
+        if script in ("ordinary_postgres_preprovision.py", "ordinary_keyed_seal_loss.py",
+                      "standard_observation_journey.py"):
+            # These journeys check the exact wheel digest (preprovision is
+            # pinned to the measured stock 16.4 fixture).
             args.extend(("--wheel-sha256", wheel_digest))
-            if script == "ordinary_keyed_seal_loss.py":
+            if script in ("ordinary_keyed_seal_loss.py", "standard_observation_journey.py"):
                 # GDB attaches to the shipped stripped engine and loads its
                 # symbols from the debug file next to the wheel by build ID.
                 args.extend(("--native-debug", Path(wheel).parent / build_local_preview.NATIVE_DEBUG))
