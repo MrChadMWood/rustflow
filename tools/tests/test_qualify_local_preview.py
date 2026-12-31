@@ -187,6 +187,11 @@ class QualificationTests(unittest.TestCase):
         lock = threading.Lock()
         active, peak, scratch = [0], [0], set()
         calls = {"ordinary_deadline": 0}
+        # The first --soak-jobs runs each wait here until all of them are
+        # running, so the overlap the soak promises is observed exactly
+        # rather than hoped for from a sleep on a loaded host.
+        first_wave = threading.Barrier(3)
+        entered = [0]
         burners = []
         real_popen = qualify.subprocess.Popen
 
@@ -201,9 +206,12 @@ class QualificationTests(unittest.TestCase):
                 scratch.add(gate.env["TMPDIR"])
                 failing = spec.name == "ordinary_deadline" and calls[spec.name] == 1
                 calls[spec.name] = calls.get(spec.name, 0) + 1
+                wave = entered[0] < first_wave.parties
+                entered[0] += 1
             self.assertEqual(run.parent.parent, self.root)
             self.assertEqual(wheel_digest, digest)
-            qualify.time.sleep(0.01)
+            if wave:
+                first_wave.wait()
             with lock:
                 active[0] -= 1
             if failing:

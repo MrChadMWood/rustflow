@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -136,6 +137,24 @@ class BlockLogic(unittest.TestCase):
             self.assertTrue(all(call.kwargs['deadline_ns'] == deadline for call in observe.call_args_list))
 
 
+class StepClock:
+    """The time module, except that perf_counter_ns advances 1 ns per read.
+
+    Real processes still run and are reaped; only the harness deadlines
+    stop depending on how long a loaded host takes to start them.
+    """
+
+    def __init__(self):
+        self.now = time.perf_counter_ns()
+
+    def perf_counter_ns(self):
+        self.now += 1
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 class BlockPhysical(unittest.TestCase):
     """Uses a separately built selected binary. No build, timing assertion or skip."""
 
@@ -173,10 +192,16 @@ class BlockPhysical(unittest.TestCase):
         self.assertTrue(report['fixture_cleanup']['removed'])
 
     def test_physical_nonzero_timeout_and_prefix_only_response_preserve_blocks(self):
-        for body, expected in (('raise SystemExit(7)', 'FAILED'),
-                               ('import time; time.sleep(5)', 'TIMED_OUT'),
-                               ('print("Rustflow development")', 'FAILED')):
-            with self.subTest(expected=expected):
+        # Each outcome is decided by one event, never by which of two comes
+        # first on a loaded host. The program that never ends by itself can
+        # only reach the real 50 ms sample deadline. The programs that exit
+        # (status 7, a prefix-only response) run on a clock that advances
+        # one nanosecond per read, so the deadline is never what ends them:
+        # their own exit and output EOF are, however slowly they start.
+        for body, expected, clock in (('raise SystemExit(7)', 'FAILED', StepClock),
+                                      ('import signal; signal.pause()', 'TIMED_OUT', None),
+                                      ('print("Rustflow development")', 'FAILED', StepClock)):
+            with self.subTest(expected=expected), patch.object(measure, 'time', clock() if clock else time):
                 report = blocks.run(self.program(body), self.root, seed=SEED, measured_blocks=2,
                                     sample_timeout_ms=50)
                 self.assertFalse(report['behavior_checks_passed'])
