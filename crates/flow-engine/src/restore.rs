@@ -7,10 +7,13 @@
 //! invocation has an accepted success, its own or the bound one of a linked
 //! run, whose outputs are intact (an external value is verified in its
 //! artifact store through the engine's `ArtifactCheck`, and a value that
-//! value retention expired stays expired, with its record); each running invocation has its running
+//! value retention expired stays expired, with its record; an empty poll
+//! and a consumer's `UNCHANGED` acceptance keep no output); each running invocation has its running
 //! attempt; each linked run's parent exists; each dispatched automation
 //! request names a run that exists or its tombstone, and each sensor's
-//! latest evaluator run exists. Activation revalidates in its
+//! latest evaluator run exists; each source's polls and each consumer's
+//! applications name what they were given (a stored materialization, or
+//! one retention removed with its run). Activation revalidates in its
 //! own write transaction, refuses while an unsettled invocation carries an
 //! absolute deadline (a restore never renews a cutoff on another clock), then
 //! records a fresh incarnation that was never recorded before and settles
@@ -65,6 +68,7 @@ fn scan<T: Tx + ?Sized>(
     report: &mut RestoreReport,
     artifacts: Option<&ArtifactCheck>,
 ) -> StoreResult<()> {
+    let confirming = confirming_commits(tx)?;
     let mut after_run: Option<String> = None;
     loop {
         let runs = tx.load_runs(after_run.as_deref(), PAGE)?;
@@ -100,7 +104,15 @@ fn scan<T: Tx + ?Sized>(
                 after = Some(last.0.id.task.clone());
                 for (row, attempt) in page.tasks {
                     report.invocations += 1;
-                    check(tx, report, link.as_ref(), &row, attempt.as_ref(), artifacts)?;
+                    check(
+                        tx,
+                        report,
+                        link.as_ref(),
+                        &row,
+                        attempt.as_ref(),
+                        artifacts,
+                        &confirming,
+                    )?;
                     gates.insert(row.id.task.clone(), row.gate.clone());
                 }
             }
@@ -116,7 +128,8 @@ fn scan<T: Tx + ?Sized>(
     }
     scan_automation(tx, report)?;
     scan_partitions(tx, report)?;
-    scan_orders(tx, report)
+    scan_orders(tx, report)?;
+    scan_capture(tx, report)
 }
 
 /// The streams a stored gate names: every string under a `stream` key.
@@ -341,6 +354,110 @@ fn scan_orders<T: Tx + ?Sized>(tx: &mut T, report: &mut RestoreReport) -> StoreR
     Ok(())
 }
 
+/// Whether a record `commit` wrote is gone with its run's retention: its
+/// attempt is gone and the store has removed runs. A present attempt
+/// whose record is missing is damage, not retention.
+fn retained_away<T: Tx + ?Sized>(tx: &mut T, commit: &str) -> StoreResult<bool> {
+    Ok(tx.load_attempt_by_commit(commit)?.is_none()
+        && !tx.load_tombstones(None, None, 1)?.is_empty())
+}
+
+/// Capture's references (CAP-06): every source's newest poll is its
+/// revision, and each poll's commit names an attempt or its run's
+/// tombstone; every application names a stored materialization (or one
+/// retention removed with its run), a generation its consumer reached, and
+/// an `admitted` one a run that exists.
+fn scan_capture<T: Tx + ?Sized>(tx: &mut T, report: &mut RestoreReport) -> StoreResult<()> {
+    let mut after: Option<String> = None;
+    loop {
+        let sources = tx.load_sources(after.as_deref(), PAGE)?;
+        let Some(last) = sources.last() else { break };
+        after = Some(last.name.clone());
+        for source in sources {
+            let newest = tx.load_source_polls(&source.name, None, 1)?;
+            if newest.first().map(|p| p.revision) != Some(source.revision) {
+                report.problems.push(format!(
+                    "source {}: revision {} is not its newest poll",
+                    source.name, source.revision
+                ));
+            }
+            let mut before: Option<i64> = None;
+            loop {
+                let polls = tx.load_source_polls(&source.name, before, PAGE)?;
+                let Some(last) = polls.last() else { break };
+                before = Some(last.revision);
+                for poll in polls {
+                    let (Some(commit), Some(run)) = (&poll.commit, &poll.run) else {
+                        continue;
+                    };
+                    if tx.load_attempt_by_commit(commit)?.is_none()
+                        && tx.load_tombstone(run)?.is_none()
+                    {
+                        report.problems.push(format!(
+                            "source {} poll {}: commit {commit} missing",
+                            source.name, poll.revision
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let mut after: Option<String> = None;
+    loop {
+        let consumers = tx.load_consumers(after.as_deref(), PAGE)?;
+        let Some(last) = consumers.last() else { break };
+        after = Some(last.name.clone());
+        for consumer in consumers {
+            for generation in 1..=consumer.generation {
+                let applications =
+                    tx.load_applications(&consumer.name, generation, None, u32::MAX)?;
+                for a in applications {
+                    let at = format!("consumer {} version {}", consumer.name, a.commit);
+                    let (records, _) = tx.load_asset_records(&a.commit)?;
+                    let stored = records
+                        .iter()
+                        .any(|m| m.asset == a.asset && m.partition == a.partition);
+                    if !stored && !retained_away(tx, &a.commit)? {
+                        report
+                            .problems
+                            .push(format!("{at}: its materialization is missing"));
+                    }
+                    if a.state == flow_store_api::consumers::ApplicationState::Admitted
+                        && let Some(run) = &a.run
+                        && tx.load_run_summary(run)?.is_none()
+                    {
+                        report
+                            .problems
+                            .push(format!("{at}: admitted by run {run}, which is missing"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every commit that confirmed a consumer's application, in any generation.
+fn confirming_commits<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    let mut after: Option<String> = None;
+    loop {
+        let consumers = tx.load_consumers(after.as_deref(), PAGE)?;
+        let Some(last) = consumers.last() else { break };
+        after = Some(last.name.clone());
+        for consumer in consumers {
+            for generation in 1..=consumer.generation {
+                out.extend(
+                    tx.load_applications(&consumer.name, generation, None, u32::MAX)?
+                        .into_iter()
+                        .filter_map(|a| a.confirmed_commit),
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Automation's references: a `dispatched` request names a
 /// run that exists or its tombstone; a sensor's latest evaluator run exists.
 fn scan_automation<T: Tx + ?Sized>(tx: &mut T, report: &mut RestoreReport) -> StoreResult<()> {
@@ -389,6 +506,7 @@ fn check<T: Tx + ?Sized>(
     row: &InvocationRow,
     attempt: Option<&AttemptRow>,
     artifacts: Option<&ArtifactCheck>,
+    confirming: &BTreeSet<String>,
 ) -> StoreResult<()> {
     let at = format!("{}/{}", row.id.run, row.id.task);
     if row.state == InvocationState::Running
@@ -474,10 +592,21 @@ fn check<T: Tx + ?Sized>(
         },
     };
     let outputs = tx.load_outputs(&commit)?;
-    let complete = slots(row)
+    // An empty poll lands nothing: its acceptance has no required output,
+    // as at completion (`Envelope` lets an empty capture omit them).
+    let mut complete = slots(row)
         .iter()
         .filter(|slot| slot.required)
         .all(|slot| outputs.iter().any(|output| output.slot == slot.slot));
+    // Two acceptances keep no required output, as at completion: an empty
+    // poll lands nothing, and a consumer's acceptance may report its slot
+    // `UNCHANGED` (its confirmed applications name the commit).
+    if !complete {
+        complete = confirming.contains(&commit)
+            || tx
+                .load_source_poll(&commit)?
+                .is_some_and(|poll| poll.coverage == flow_store_api::sources::PollCoverage::Empty);
+    }
     let intact = outputs
         .iter()
         .all(|output| output_intact(output, artifacts) || expired_as_recorded(output));

@@ -386,8 +386,8 @@ Retired with their last bound case: every `rflow capture` and
   under a new reason `unconsumed`, beside `pending_consumer`, without
   limit. Only `rflow consumers skip` lets it go: the `skipped` application
   (reason `operator`) is the record of the gap. `source_poll` rows are trimmed by `retention.automation` except
-  the newest per source (not implemented by CAP-01: format 224 keeps every
-  `source` and `source_poll` row).
+  the newest per source (not implemented by CAP-01 or CAP-06: format 224
+  keeps every `source` and `source_poll` row).
 - **History, lineage, catalog.** Poll rows and applications are exported by
   `history.export`; `lineage.emit` adds the consumed input versions to a
   load's events; the catalog shows per asset version its consumers and
@@ -559,6 +559,53 @@ the gate lane `s3-observation-route`. The `rflow observation` commands,
 paths and `observation-local-profile.json` stay: the catalog browser
 journeys bound by R32-H and R32-W17 build their observation catalogs through
 `tools/tests/test_standard_observation_journey.py`, which drives them.
+
+**CAP-06 as delivered.** No store change (format 229 is unused). The shared
+reader snapshot (`flow_store_api::read::snapshot`) carries the capture rows
+(`read::capture`): sources with their polls and the reported schemas they
+name, consumers with their counts and applications, and imports with their
+occurrences (raw text up to 64 KiB each; above, the size only). A run scope
+holds that run's polls and applications. Readers:
+
+- **Catalog.** `rustflow.read/2` (still 2.3; optional additions) gains the
+  collections `sources` (relation `polls`, newest first; `schema_history`
+  with each schema's fields), `consumers` (relation `applications`, newest
+  generation and version first) and `lineage_imports` (relations
+  `occurrences` and `claims`, `native_authority: false`, no location), and
+  each materialization lists its `consumers`. The web app's **Capture** page
+  and the asset page show them.
+- **History.** A run manifest carries its `polls` and its decided
+  (`confirmed`, `skipped`) `applications`, in the digest only when present.
+- **Lineage.** A consuming attempt's input dataset carries
+  `rflow_consumed` (`level: pinned`, the versions given, bounded at 64 like
+  `rflow_slices`).
+- **Restore.** Validation checks that a source's revision is its newest
+  poll, each poll's commit names an attempt or its run's tombstone, and each
+  application names a stored materialization or one that retention removed
+  with its run (its attempt gone, and the store has removed runs: an
+  application does not name its producer's run). An empty
+  poll's acceptance and a consumer's `UNCHANGED` acceptance keep no
+  required output; validation no longer reports them.
+
+Bound: `tests/installed/engine_capture_readers.py` (SQLite, PostgreSQL) and
+`web/app/tests/capture_readers_test.py` (both) to R32-W17, R32-H, R32-I and
+S20's export clause; the `reader` and `consumers` conformance cases. R32-W17
+and R32-H no longer name the observation browser journeys
+(`installed_observed_transform_browser_test.py`, `native_browser_test.py`),
+so no acceptance case binds `tools/tests/test_standard_observation_journey.py`
+(the gate's `observed-transform-browser` lane and `observation` supplement
+still run it); CAP-07 can delete them with the `rflow observation` route. Not applied:
+the `source_poll` trim and `retention.imported-lineage` (every poll and
+imported row is kept). Not deleted, still bound: the catalog
+`capture_window` commands (R32-I's `incremental_capture.py` publishes
+attested capture catalogs through `publish-managed --attested-capture-pins`),
+`exact_consumption` (its projection serves that path; R32-J's
+`native_consumption_browser_test.py` runs its fixtures),
+`freshness::capture_attestation` (the same R32-I journey's `rflow capture
+freshness`), `source_capture` (the frozen old-route runtime and PostgreSQL
+store) and `asset_capture` (`rflow asset capture`, which the old-route
+checked SQL and joined asset graph runbooks still use). They go with
+CAP-07.
 
 ## 5. Decisions
 

@@ -4,7 +4,7 @@
 import { once, type App } from "../app/context.ts";
 import type { Derived } from "../source/source.ts";
 import type {
-  AssetStatusRow, Attempt, Automation, Backfill, RecoveryHold, Run, RunDailyRow, TaskDailyRow, Worker, WorkerHourlyRow,
+  AssetStatusRow, Attempt, Automation, Backfill, Consumer, LineageImport, RecoveryHold, Run, RunDailyRow, Source, TaskDailyRow, Worker, WorkerHourlyRow,
 } from "../source/types.ts";
 
 export const LIST_MAX = 5000;
@@ -13,6 +13,9 @@ export const workers = (app: App) => once("workers", () => app.src.listAll<Worke
 export const holds = (app: App) => once("holds", () => app.src.listAll<RecoveryHold>("recovery_holds", LIST_MAX));
 export const automations = (app: App) => once("automations", () => app.src.listAll<Automation>("automations", LIST_MAX));
 export const backfills = (app: App) => once("backfills", () => app.src.listAll<Backfill>("backfills", LIST_MAX));
+export const sources = (app: App) => once("sources", () => app.src.listAll<Source>("sources", LIST_MAX));
+export const consumers = (app: App) => once("consumers", () => app.src.listAll<Consumer>("consumers", LIST_MAX));
+export const lineageImports = (app: App) => once("lineage_imports", () => app.src.listAll<LineageImport>("lineage_imports", LIST_MAX));
 export const assetStatus = (app: App) => once("asset_status", () => app.src.rollup<AssetStatusRow>("asset_status"));
 /** The first rows of asset status, worst first: enough for Overview without reading every asset. */
 export const assetStatusTop = (app: App) => once("asset_status:top", () => app.src.rollup<AssetStatusRow>("asset_status", { maxRows: 200 }));

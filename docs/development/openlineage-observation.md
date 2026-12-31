@@ -564,7 +564,7 @@ input report, live image check, receipt evidence and terminal
 
 For a stock local workspace, use `rflow observation lineage-snapshot WORKSPACE
 CATALOG_INTENT SOURCE_INTENT` to read the handoff directly. Use
-[`rflow catalog export-sqlite --observation`](../runbooks/local-catalogs.md#browse-native-metadata-and-observed-lineage-with-the-engine-stopped)
+[`rflow catalog export-sqlite --observation`](../runbooks/local-catalogs.md#browse-old-route-stores-with-the-engine-stopped)
 to publish that source's lineage alongside one native run for stopped
 inspection. Both use the same fixed local profile. The development
 `indexed-lineage-snapshot` command still takes an explicit workspace/profile

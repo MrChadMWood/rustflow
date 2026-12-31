@@ -43,7 +43,7 @@ const ORDERS: &str = "orders";
 
 /// `extract` captures from `orders`; `gated` waits for `extract` to show
 /// `fact`.
-fn plan(gate: Option<&str>) -> PlanSpec {
+pub(super) fn plan(gate: Option<&str>) -> PlanSpec {
     let mut tasks = vec![task("extract")];
     let mut requires = BTreeMap::new();
     if let Some(fact) = gate {
@@ -76,7 +76,7 @@ fn capture(coverage: PollCoverage, cursor: &str) -> Capture {
 }
 
 /// A batch success: the value and its capture.
-fn batch(admission: &Admission, commit: &str, cursor: &str) -> Envelope {
+pub(super) fn batch(admission: &Admission, commit: &str, cursor: &str) -> Envelope {
     Envelope {
         capture: Some(capture(PollCoverage::Batch, cursor)),
         ..succeed(admission, commit)
@@ -84,7 +84,7 @@ fn batch(admission: &Admission, commit: &str, cursor: &str) -> Envelope {
 }
 
 /// An empty poll: no value at all.
-fn empty(admission: &Admission, commit: &str, cursor: &str) -> Envelope {
+pub(super) fn empty(admission: &Admission, commit: &str, cursor: &str) -> Envelope {
     Envelope {
         outputs: Vec::new(),
         capture: Some(capture(PollCoverage::Empty, cursor)),

@@ -53,6 +53,7 @@ export const href = {
   cluster: () => "#/cluster",
   worker: (id: string, deployment?: string | null) => `#/workers/${enc(id)}` + qs({ d: deployment }),
   automation: (p: Record<string, string | null | undefined> = {}) => "#/automation" + qs(p),
+  capture: (p: Record<string, string | null | undefined> = {}) => "#/capture" + qs(p),
   recovery: () => "#/recovery",
   exportInfo: () => "#/export",
 };
@@ -70,6 +71,9 @@ export function refHref(r: Ref): string | null {
     case "automation": return href.automation({ a: r.id });
     case "job": return href.runs({ job: r.id });
     case "backfill": return href.automation({ tab: "backfills" });
+    case "source": return href.capture({ s: r.id });
+    case "consumer": return href.capture({ tab: "consumers", c: r.id });
+    case "lineage_import": return href.capture({ tab: "imports", i: r.id });
     default: return null;
   }
 }

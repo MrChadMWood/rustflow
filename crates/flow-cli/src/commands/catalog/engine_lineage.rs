@@ -85,6 +85,7 @@ use flow_store_api::read::Snapshot;
 use flow_store_api::{AttemptState, EdgeKind, InvocationState};
 use serde_json::{Map, Value, json};
 
+mod consumed;
 mod declared;
 mod slices;
 
@@ -818,6 +819,8 @@ pub(crate) fn events(
             }
             // Then the asset input slices its admission pinned.
             inputs.extend(slices::pinned_inputs(snapshot, &ns.assets(), &r.run, task));
+            // And the versions its consumer ports were given.
+            consumed::add_consumed(snapshot, &ns.assets(), &r.run, task, &mut inputs);
             let inputs = if inputs.is_empty() {
                 Value::Null
             } else {

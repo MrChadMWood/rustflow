@@ -10,6 +10,7 @@ import * as data from "./model/data.ts";
 import { StaticSource } from "./source/static.ts";
 import { AssetView } from "./views/Asset.tsx";
 import { AutomationView } from "./views/Automation.tsx";
+import { CaptureView } from "./views/Capture.tsx";
 import { CatalogView } from "./views/Catalog.tsx";
 import { ClusterView } from "./views/Cluster.tsx";
 import { ExportView } from "./views/Export.tsx";
@@ -31,6 +32,7 @@ const NAV: { id: string; label: string; icon: string; href: string }[] = [
   { id: "runs", label: "Runs", icon: "runs", href: href.runs() },
   { id: "cluster", label: "Cluster", icon: "cluster", href: href.cluster() },
   { id: "automation", label: "Automation", icon: "clock", href: href.automation() },
+  { id: "capture", label: "Capture", icon: "catalog", href: href.capture() },
   { id: "recovery", label: "Recovery", icon: "lock", href: href.recovery() },
 ];
 const SECTION: Record<string, string> = { assets: "catalog", tasks: "runs", workers: "cluster" };
@@ -132,6 +134,7 @@ function Page({ path, params }: { path: string[]; params: URLSearchParams }) {
     case "cluster": return <ClusterView />;
     case "workers": return b ? <WorkerView id={b} deployment={params.get("d")} /> : <ClusterView />;
     case "automation": return <AutomationView params={params} />;
+    case "capture": return <CaptureView params={params} />;
     case "recovery": return <RecoveryView />;
     case "export": return <ExportView />;
     default: return <ErrorBox error={new Error("No such page. Use the navigation or search.")} />;

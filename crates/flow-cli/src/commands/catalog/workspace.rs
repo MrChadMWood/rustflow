@@ -24,6 +24,7 @@ use flow_store::native_task::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod capture;
 mod derived;
 mod files;
 #[cfg(test)]
@@ -224,6 +225,8 @@ struct Src<'a> {
     outputs: BTreeMap<usize, Vec<usize>>,
     /// Publish each failed attempt's redacted message beside its class.
     failure_messages: bool,
+    /// The consumers given each materialization, by its keyed ID.
+    applied: BTreeMap<String, Vec<Value>>,
 }
 
 struct Run<'a> {
@@ -403,6 +406,7 @@ impl<'a> Src<'a> {
             consumers,
             outputs,
             failure_messages: false,
+            applied: capture::consumers_of(s.deployment.incarnation.as_str(), &s.facts.capture),
         })
     }
 
@@ -1384,6 +1388,9 @@ fn project_into(
         for stream in &s.facts.streams {
             stream_rows(&mut files, &mut rows, inc, stream)?;
         }
+        // Sources with their polls, consumers with their applications and
+        // imported lineage with its occurrences and claims.
+        capture::rows(&mut files, &mut rows, inc, &s.facts.capture)?;
         // Deployment.
         let dref = deployment_ref(inc);
         let run_refs: Vec<Value> = runs
@@ -1735,6 +1742,9 @@ fn project_into(
         "automations",
         "automation_evaluations",
         "streams",
+        "sources",
+        "consumers",
+        "lineage_imports",
     ] {
         let rows = rows.remove(name).unwrap_or_default();
         sealed(&mut files, name, rows.len(), &mut |i| Ok(rows[i].clone()))?;
@@ -1798,7 +1808,8 @@ fn project_into(
         n if n == sources.len() => "observed_only",
         _ => "partial",
     };
-    // Engine sources record ordered streams and gate decisions; other
+    // Engine sources record ordered streams and gate decisions, and capture
+    // (sources, polls, consumers, applications, imported lineage); other
     // sources none.
     let streams = match sources.iter().filter(|s| s.facts.values_recorded).count() {
         0 => "not_recorded",
@@ -1823,7 +1834,7 @@ fn project_into(
                 "schemas":schemas,"archives":"not_evaluated","observations":"not_exported",
                 "backfills":"not_exported",
                 "automation":if automations_known {"complete"} else {"partial"},
-                "streams":streams,
+                "streams":streams,"capture":streams,
                 "lifecycle_instants":recorded(lifecycle),"worker_identity":recorded(lifecycle),
                 "placement":"not_exported","logs":"not_exported",
                 "resources":if lifecycle {"worker_reported"} else {"not_recorded"},"partition_failures":"not_evaluated",
@@ -2405,7 +2416,8 @@ fn output_json(src: &Src<'_>, k: usize) -> Result<Value, Error> {
             "asset_binding":p.binding,"coordinate":p.coordinate,"commit":p.commit,
             "version":p.version,"data_changed":null,
             "producer":common.0,"run":common.1,"attempt":common.2,"accepted_at":common.3,
-            "metadata":{"rows":observed_of(src, p).and_then(|o| o.rows),"bytes":p.bytes}}),
+            "metadata":{"rows":observed_of(src, p).and_then(|o| o.rows),"bytes":p.bytes},
+            "consumers":src.applied.get(&p.materialization).cloned().unwrap_or_default()}),
         WorkspaceOutputKind::CompletedEmpty => json!({"type":"coverage",
             "id":p.materialization,"asset":asset_ref(&asset),"partition_key":p.partition,
             "asset_binding":p.binding,"coordinate":p.coordinate,"commit":p.commit,

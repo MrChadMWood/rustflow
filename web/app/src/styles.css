@@ -598,3 +598,5 @@ p a.link, li > a.link:only-child, .gap-note a.link, .callout a.link { text-decor
 .sw-warn { background: var(--warn); } .sw-held { background: var(--held); } .sw-queued { background: var(--queued); }
 .card .body.flush > .swimlane { padding: 0 12px 0 16px; }
 .zoomctl button { width: auto; min-width: 30px; padding: 0 8px; justify-content: center; }
+
+ul.claims code, ul.occurrences .mono { overflow-wrap: anywhere; }

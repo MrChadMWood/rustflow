@@ -128,7 +128,7 @@ pub fn check_poll(row: &SourcePollRow) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn source_row(row: Vec<Cell>) -> StoreResult<SourceRow> {
+pub(crate) fn source_row(row: Vec<Cell>) -> StoreResult<SourceRow> {
     let mut c = Cells::new(row);
     Ok(SourceRow {
         name: c.text()?,
@@ -142,7 +142,7 @@ fn source_row(row: Vec<Cell>) -> StoreResult<SourceRow> {
     })
 }
 
-fn poll_row(row: Vec<Cell>) -> StoreResult<SourcePollRow> {
+pub(crate) fn poll_row(row: Vec<Cell>) -> StoreResult<SourcePollRow> {
     let mut c = Cells::new(row);
     Ok(SourcePollRow {
         source: c.text()?,

@@ -21,6 +21,9 @@ use flow_model::native_history::{ObjectPin, OutcomeBatch, OutcomeEvent};
 use flow_model::native_task::{Deployment, InvocationId, MAX_DISCOVERY_PAGE, valid_digest};
 use std::collections::BTreeMap;
 
+mod capture;
+pub use capture::{CaptureRecords, MAX_SNAPSHOT_RECORD};
+
 /// How statements are spelled for a backend.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dialect {
@@ -475,6 +478,10 @@ pub struct Snapshot {
     /// the flow's `generate.*` overrides from it
     /// (`flow_engine::generation::FlowExports`).
     pub flows: Vec<FlowDocument>,
+    /// Sources and their polls, consumers and their applications, and
+    /// imported lineage ([`CaptureRecords`]): every row, or in a run scope
+    /// the run's polls and applications with what they name.
+    pub capture: CaptureRecords,
 }
 
 /// One registered flow and its stored document (`flow.document`).
@@ -541,6 +548,7 @@ impl Snapshot {
         self.order_decisions.retain(|row| !gone(&row.run));
         self.run_partitions.retain(|row| !gone(&row.run));
         self.asset_inputs.retain(|row| !gone(&row.run));
+        self.capture.drop_runs(gone);
         let acceptances = &self.acceptances;
         self.outputs.retain(|row| {
             acceptances
@@ -551,8 +559,11 @@ impl Snapshot {
         self.plans
             .retain(|revision, _| runs.iter().any(|run| &run.revision == revision));
         let output_schemas = &self.output_schemas;
-        self.schemas
-            .retain(|digest, _| output_schemas.iter().any(|row| &row.schema == digest));
+        let capture = &self.capture;
+        self.schemas.retain(|digest, _| {
+            output_schemas.iter().any(|row| &row.schema == digest)
+                || capture::poll_schemas(capture).any(|named| named == digest)
+        });
     }
 
     pub fn invocation(&self, run: &str, task: &str) -> Option<&InvocationRow> {
@@ -1109,20 +1120,27 @@ pub fn snapshot(
         c.text()?;
         plans.insert(run.revision.clone(), c.bytes()?);
     }
+    let Some(capture) = capture::load(session, scope, max_rows)? else {
+        return Ok(None);
+    };
     // Observed schemas are immutable rows keyed by digest; one per digest
-    // the outputs in scope name.
+    // the outputs and polls in scope name.
     let schema_statement = select(&dialect, "observed_schema", "WHERE \"digest\" = ?1");
     let mut schemas = BTreeMap::new();
-    for row in &output_schemas {
-        if schemas.contains_key(&row.schema) {
+    let named = output_schemas
+        .iter()
+        .map(|row| row.schema.as_str())
+        .chain(capture::poll_schemas(&capture));
+    for digest in named {
+        if schemas.contains_key(digest) {
             continue;
         }
         let found = session
-            .query(&schema_statement, &[Param::Text(&row.schema)])?
+            .query(&schema_statement, &[Param::Text(digest)])?
             .into_iter()
             .next()
-            .ok_or_else(|| corrupt("output schema of an unknown observed schema"))?;
-        schemas.insert(row.schema.clone(), observed_schema_row(found)?);
+            .ok_or_else(|| corrupt("schema of an unknown observed schema"))?;
+        schemas.insert(digest.to_owned(), observed_schema_row(found)?);
     }
     Ok(Some(Snapshot {
         deployment,
@@ -1156,6 +1174,7 @@ pub fn snapshot(
         partition_domains,
         asset_partitions,
         flows: self::flows(session)?,
+        capture,
     }))
 }
 

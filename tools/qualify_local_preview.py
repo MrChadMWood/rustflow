@@ -2096,6 +2096,9 @@ class Gate:
                 chain((label, run(browser, "-B", catalog / script, wheel, *flags)))
             chain(("workspace-postgres-browser",
                    run(browser, "-B", ROOT / "web/app/tests/workspace_postgres_test.py", wheel)))
+            for flags in ((), ("--postgres",)):
+                chain(("--".join(("capture-readers-browser", *(f[2:] for f in flags))),
+                       run(browser, "-B", ROOT / "web/app/tests/capture_readers_test.py", wheel, *flags)))
             chain(("capture-ancestry-browser",
                    run(browser, "-B", catalog / "ordinary_capture_ancestry_browser_test.py", wheel)))
             chain(("retained-ancestry-browser",
