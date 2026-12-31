@@ -175,12 +175,15 @@ asset. An **application** binds one consumer to one landed version.
   generation and the sorted selected identities. The body receives it with
   the batches and should write it to the destination in the destination's
   own transaction, so that a repeat can be recognised there.
-- **Policies** (declared on the port, both optional): `versions`
-  (`all`, the default: every unconsumed version of a partition in order;
-  `latest`: only the newest, older ones are recorded `skipped`), and `order`
-  (`arrival`, the default: a selection is a prefix of the pending sequence,
-  so an earlier `admitted` application of another run blocks later ones;
-  `independent`: any pending version may be selected).
+- **Policies** (declared on the port, all optional): `versions`
+  (`latest`, the default: only the newest unconsumed version of a partition
+  is selected, older ones are recorded `skipped`; `all`: every unconsumed
+  version of a partition in arrival order), `order` (`arrival`, the
+  default: a selection is a prefix of the pending sequence, so an earlier
+  `admitted` application of another run blocks later ones; `independent`:
+  any pending version may be selected), and `start` (a UTC date or
+  instant: versions accepted before it are never pending for this
+  consumer; without it every retained version is pending).
 - **Empty selection.** With nothing pending the task is settled `skipped`
   with reason `nothing_pending` without dispatch, unless the port sets
   `allow_empty`.
@@ -349,28 +352,19 @@ A case listed with other old-route features (R32-E, H, I, S03, WP11, WP13,
 P09) loses only its capture or observation dependency in the item named; it
 reaches route `engine` when its other features have moved too.
 
-## 5. Open questions
+## 5. Decisions
 
-1. **Where a new consumer starts.** (a) At the beginning: every retained
-   version is pending. (b) At the moment it is applied. (c) Declared per
-   port. Recommended: (a), with `rflow consumers skip` for an operator who
-   wants (b); it never loses data silently.
-2. **Several unconsumed versions of one partition.** (a) `all` in order by
-   default, `latest` opt-in. (b) `latest` by default. Recommended: (a); a
-   corrected batch usually depends on its predecessor having been applied.
-3. **A held or running earlier selection.** (a) `arrival` order by default:
-   later versions wait behind it. (b) `independent` by default.
-   Recommended: (a); it is the safe reading of "application order" and one
-   word opts out.
-4. **Landed versions nobody has consumed yet.** (a) Retention keeps them
-   without limit; only an explicit command expires them and records a gap.
-   (b) A project setting bounds the age, and expiry records a gap
-   automatically. Recommended: (a) for beta.
-5. **Rebuilding a target.** (a) Only `rflow consumers reprocess`. (b) Also
-   a declared value on the port whose change applies as a reprocess.
-   Recommended: (a); a rebuild is an operation, and a declaration would
-   re-run it on every environment that applies the file.
-6. **Trusted readiness from imported events.** r3.2 allows an optional,
-   separately declared policy under which an imported event satisfies a
-   condition. (a) Not at beta: imports are catalog evidence only. (b)
-   Include it. Recommended: (a).
+The user answered the open questions on 2026-12-31:
+
+1. **Where a new consumer starts.** At the beginning: every retained
+   version is pending. `rflow consumers skip` moves an existing consumer to
+   "now", and the optional `start` policy sets a start date or instant.
+2. **Several unconsumed versions of one partition.** `latest` by default;
+   `versions: all` processes every version in arrival order.
+3. **A held or running earlier selection.** `arrival` order by default:
+   later versions wait behind it; `order: independent` opts out.
+4. **Landed versions nobody has consumed yet.** Retention keeps them without
+   limit; only an explicit command expires them and records a gap.
+5. **Rebuilding a target.** Only `rflow consumers reprocess`.
+6. **Imported OpenLineage events.** Catalog evidence only at beta; an
+   imported event never satisfies a condition or triggers a run.
