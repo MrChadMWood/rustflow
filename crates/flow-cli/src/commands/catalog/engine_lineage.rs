@@ -56,13 +56,26 @@
 //! carries the worker's redacted message, cut to
 //! `MAX_FAILURE_MESSAGE_BYTES` with a ` [truncated]` marker. An event that
 //! still exceeds the bound is not returned: it is listed in
-//! [`Export::skipped`] and every other event is exported.
+//! [`Export::skipped`] and every other event is exported. With
+//! [`Options::source`] (`generate.source-in-exports`) a declared task
+//! JobEvent also carries the standard `sourceCode` facet: the function's
+//! source text from the plan's source bundle, bounded.
+//!
+//! A registered flow's `generate.*` overrides reduce what is exported of
+//! its runs ([`flow_engine::generation::FlowExports`]): with `lineage.emit:
+//! false` none of its runs is exported, `lineage.events` narrows the
+//! families of its runs' events (a declared event is exported while some
+//! exported run of its plan revision keeps its family),
+//! `failure-text.export: class` keeps their failure class alone, and
+//! `source-in-exports: false` leaves out the source of a plan revision any
+//! of its runs used.
 //!
 //! Beside the run events, [`declared::events`] states the plan itself as
 //! static JobEvents and DatasetEvents ([`Export::declared`]).
 use super::plan_facts;
 use super::workspace::instant;
 use flow_engine::automation::started::StartedBy;
+use flow_engine::generation::{Export as GeneratedExport, FlowExports};
 use flow_model::identity;
 use flow_model::native_lifecycle::{bound_failure, failure_class};
 use flow_model::native_task::OutcomeStatus;
@@ -127,6 +140,8 @@ pub(crate) struct Options {
     /// Export sensor and recovery evaluator runs too (`generate.lineage.
     /// include-evaluations`); by default they are left out.
     pub include_evaluations: bool,
+    /// Carry each declared task's source text (`generate.source-in-exports`).
+    pub source: bool,
 }
 
 /// The exported events, and the events left out with the reason.
@@ -298,10 +313,12 @@ pub(crate) fn export(
     run: Option<&str>,
     failure_messages: bool,
     include_evaluations: bool,
+    source: bool,
 ) -> Result<Exported, flow_model::Error> {
     let options = Options {
         failure_messages,
         include_evaluations,
+        source,
     };
     let export = events(snapshot, run, options)?;
     Ok((
@@ -333,10 +350,12 @@ pub(crate) fn emission(
     snapshot: &Snapshot,
     failure_messages: bool,
     include_evaluations: bool,
+    source: bool,
 ) -> Result<(String, Vec<Emitted>), flow_model::Error> {
     let options = Options {
         failure_messages,
         include_evaluations,
+        source,
     };
     let export = events(snapshot, None, options)?;
     let entries = terminal_last(&export.entries)
@@ -673,6 +692,10 @@ pub(crate) fn events(
     run: Option<&str>,
     options: Options,
 ) -> Result<Export, flow_model::Error> {
+    // What the flows' overrides leave out of lineage, then the rest.
+    let flows = FlowExports::of_documents(&snapshot.flows).map_err(|_| UNAVAILABLE)?;
+    let view = flows.view(snapshot, GeneratedExport::Lineage);
+    let snapshot = &view;
     let facts = plan_facts::facts(snapshot)?;
     let ns = Namespace::of(snapshot);
     let namespace = ns.jobs();
@@ -686,6 +709,7 @@ pub(crate) fn events(
         .filter(|(_, started)| {
             options.include_evaluations || !started.as_ref().is_some_and(|s| s.evaluation)
         })
+        .filter(|(r, _)| flows.of(r.flow.as_deref()).emits("run"))
     {
         let dag = dag(&facts, r);
         let parent_id = run_id(&[&ns.id, &r.run]);
@@ -932,7 +956,7 @@ pub(crate) fn events(
         }
     }
     out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    let mut statics = declared::events(snapshot, &facts, &ns, run)?;
+    let mut statics = declared::events(snapshot, &facts, &ns, run, &flows, options.source)?;
     statics.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     let mut export = Export {
         namespace: ns,
@@ -1149,6 +1173,7 @@ mod tests {
                 bundle: Some(digest.clone()),
             }),
             description: None,
+            source: None,
             retry_policy: Some(json!({"max_retries":3,"delay_ms":500})),
             inputs: (0..64)
                 .map(|n| CatalogWorkspaceInput {

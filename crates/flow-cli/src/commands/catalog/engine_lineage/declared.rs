@@ -39,6 +39,7 @@ use super::plan_facts;
 use super::{
     Namespace, PRODUCER, Pending, Skip, UNAVAILABLE, dag, job_type, standard, task_facet, time,
 };
+use flow_engine::generation::FlowExports;
 use flow_engine::structure::{AssetBinding, AssetStructure, Structure};
 use flow_store::native_task::CatalogWorkspaceFacts;
 use flow_store_api::EdgeKind;
@@ -62,6 +63,25 @@ pub(crate) const RFLOW_STRUCTURE: &str =
 pub(crate) const RFLOW_ASSET: &str =
     "urn:rustflow:openlineage:facet:rflow_asset:1-0-0#/$defs/RflowAssetDatasetFacet";
 
+/// The standard job facet of a task's source text
+/// (`generate.source-in-exports`).
+const SOURCE_CODE: &str =
+    "https://openlineage.io/spec/facets/1-0-1/SourceCodeJobFacet.json#/$defs/SourceCodeJobFacet";
+
+/// What one `(DAG, plan revision)` of the exported runs declares, and what
+/// its runs' flows let out of it.
+struct Pair {
+    source: &'static str,
+    /// The first run's creation time: the events' `eventTime`.
+    at: i64,
+    /// Some run's flow keeps `job` events.
+    jobs: bool,
+    /// Some run's flow keeps `dataset` events.
+    datasets: bool,
+    /// Task source is exported: asked for, and no run's flow leaves it out.
+    code: bool,
+}
+
 /// The `Uses` clauses that influence a whole output, with their standard
 /// `INDIRECT` subtype, in clause order.
 const INDIRECT: [(&str, &str); 4] = [
@@ -80,26 +100,45 @@ pub(super) fn events(
     facts: &CatalogWorkspaceFacts,
     ns: &Namespace,
     run: Option<&str>,
+    flows: &FlowExports,
+    with_source: bool,
 ) -> Result<Vec<Pending>, flow_model::Error> {
     let plans = plan_facts::plans(snapshot)?;
-    // (DAG, revision) to its DAG source and first run's creation time.
-    let mut pairs: BTreeMap<(&str, &str), (&'static str, i64)> = BTreeMap::new();
+    // (DAG, revision) to its DAG source, first run's creation time and what
+    // its runs' flows let out.
+    let mut pairs: BTreeMap<(&str, &str), Pair> = BTreeMap::new();
     for r in snapshot
         .runs
         .iter()
         .filter(|r| run.is_none_or(|run| r.run == run))
     {
         let (name, source) = dag(facts, r);
-        let at = pairs
-            .entry((name, r.revision.as_str()))
-            .or_insert((source, r.created_at_ms));
-        at.1 = at.1.min(r.created_at_ms);
+        let flow = flows.of(r.flow.as_deref());
+        let at = pairs.entry((name, r.revision.as_str())).or_insert(Pair {
+            source,
+            at: r.created_at_ms,
+            jobs: false,
+            datasets: false,
+            code: with_source,
+        });
+        at.at = at.at.min(r.created_at_ms);
+        at.jobs |= flow.emits("job");
+        at.datasets |= flow.emits("dataset");
+        // Only reduces: one run of a flow without source hides it.
+        at.code &= !flow.no_source;
     }
     let jobs = ns.jobs();
     let mut out = Vec::new();
     // (asset, revision) to its first time and the jobs bound to it.
     let mut assets: BTreeMap<(&str, &str), (i64, Vec<Value>)> = BTreeMap::new();
-    for (&(name, revision), &(source, at)) in &pairs {
+    for (&(name, revision), pair) in &pairs {
+        let &Pair {
+            source,
+            at,
+            jobs: with_jobs,
+            datasets: with_datasets,
+            code: with_code,
+        } = pair;
         let plan = plans.get(revision).ok_or(UNAVAILABLE)?;
         let structure = &plan.structure;
         let when = time(at)?;
@@ -218,11 +257,13 @@ pub(super) fn events(
                 if !binding.uses.is_empty() {
                     bound["uses"] = json!(binding.uses);
                 }
-                assets
-                    .entry((binding.asset.as_str(), revision))
-                    .or_insert((at, Vec::new()))
-                    .1
-                    .push(bound);
+                if with_datasets {
+                    assets
+                        .entry((binding.asset.as_str(), revision))
+                        .or_insert((at, Vec::new()))
+                        .1
+                        .push(bound);
+                }
             }
             if let [(_, influences)] = outputs.as_mut_slice() {
                 for entry in read_only {
@@ -248,6 +289,14 @@ pub(super) fn events(
             {
                 facets["documentation"] = documentation(text);
             }
+            if let Some(text) = facts
+                .task(revision, task)
+                .filter(|_| with_code)
+                .and_then(|t| t.source.as_ref())
+            {
+                facets["sourceCode"] =
+                    standard(SOURCE_CODE, json!({"language":"python","sourceCode":text}));
+            }
             let mut event = json!({"eventTime":when,"producer":PRODUCER,"schemaURL":JOB_EVENT,
                 "job":{"namespace":jobs,"name":job,"facets":facets}});
             if !inputs.is_empty() {
@@ -256,12 +305,14 @@ pub(super) fn events(
             if !outputs.is_empty() {
                 event["outputs"] = json!(outputs);
             }
-            out.push((
-                at,
-                format!("{name}\0{revision}\0{:06}", n + 1),
-                event,
-                Skip::Static("JobEvent", job),
-            ));
+            if with_jobs {
+                out.push((
+                    at,
+                    format!("{name}\0{revision}\0{:06}", n + 1),
+                    event,
+                    Skip::Static("JobEvent", job),
+                ));
+            }
         }
         let mut facets = json!({"jobType":job_type("DAG"),
             "rflow_structure":standard(RFLOW_STRUCTURE, json!({"level":"declared","dag":name,
@@ -279,12 +330,14 @@ pub(super) fn events(
         if !dag_outputs.is_empty() {
             event["outputs"] = json!(dag_outputs);
         }
-        out.push((
-            at,
-            format!("{name}\0{revision}\0{:06}", 0),
-            event,
-            Skip::Static("JobEvent", name.to_owned()),
-        ));
+        if with_jobs {
+            out.push((
+                at,
+                format!("{name}\0{revision}\0{:06}", 0),
+                event,
+                Skip::Static("JobEvent", name.to_owned()),
+            ));
+        }
     }
     for ((key, revision), (at, bound)) in assets {
         let plan = plans.get(revision).ok_or(UNAVAILABLE)?;

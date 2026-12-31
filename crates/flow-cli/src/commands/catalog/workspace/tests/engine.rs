@@ -599,7 +599,7 @@ fn emission_names_declared_events_by_plan_revision_not_event_time() {
     .unwrap();
     let full = events(&snapshot, None, Options::default()).unwrap();
     assert!(!full.declared.is_empty() && !full.events.is_empty());
-    let (_, emitted) = emission(&snapshot, false, false).unwrap();
+    let (_, emitted) = emission(&snapshot, false, false, false).unwrap();
     assert_eq!(emitted.len(), full.declared.len() + full.events.len());
     let identities: std::collections::BTreeSet<_> = emitted.iter().map(|e| &e.0).collect();
     assert_eq!(identities.len(), emitted.len(), "an identity repeats");
@@ -1370,4 +1370,158 @@ fn ordered_runs_project_their_stream_units_and_gate_decisions() {
             |e| e["run"]["facets"]["rflow_gate"]["decision"]["gates"]["reason"] == "satisfied"
         )
     );
+}
+
+/// A stored flow document of `generate.*` override values.
+fn flow_document(name: &str, values: &[(&str, Value)]) -> read::FlowDocument {
+    read::FlowDocument {
+        name: name.into(),
+        document: Value::Array(
+            values
+                .iter()
+                .map(|(path, value)| {
+                    json!({"path":format!("generate.{path}"),"value":value,
+                        "origin":"explicit","source":"rflow_project.yml:9"})
+                })
+                .collect(),
+        )
+        .to_string(),
+    }
+}
+
+/// PC-09: the catalog and lineage exports apply each registered flow's
+/// `generate.*` overrides, and carry task source only with
+/// `source-in-exports`: a flow with `lineage.emit: false` and
+/// `catalog.export: false` has no run in either, and a flow with
+/// `source-in-exports: false` hides the source of its plan revision.
+#[test]
+fn exports_apply_flow_overrides_and_carry_source_only_when_asked() {
+    use crate::commands::catalog::engine_lineage::{Options, events};
+    let dir = scratch("engine-overrides");
+    let db = dir.0.join("facts.db");
+    facts_runs(&db, "workspace:overrides", &["etl-1", "hr-1"]);
+    let mut store = SqliteStore::open(&db).unwrap();
+    let mut snapshot = read::session(&mut store, Intent::Read, |s| {
+        read::snapshot(s, Scope::Deployment, engine_source::MAX_ROWS)
+    })
+    .unwrap()
+    .unwrap();
+    for run in &mut snapshot.runs {
+        run.flow = Some(
+            if run.run == "etl-1" {
+                "etl.orders"
+            } else {
+                "hr.payroll"
+            }
+            .into(),
+        );
+    }
+    snapshot.flows = vec![flow_document(
+        "hr.payroll",
+        &[
+            ("catalog.export", json!(false)),
+            ("lineage.emit", json!(false)),
+        ],
+    )];
+    let runs = |source: &CatalogWorkspaceSource| -> BTreeSet<String> {
+        source
+            .invocations
+            .iter()
+            .map(|i| i.id.run.clone())
+            .collect()
+    };
+    let with_source = engine_source::export(&snapshot, "sqlite", true).unwrap();
+    assert_eq!(runs(&with_source), BTreeSet::from(["etl-1".to_owned()]));
+    let extract = with_source
+        .facts
+        .tasks
+        .iter()
+        .find(|t| t.task == "extract")
+        .unwrap();
+    let text = extract.source.as_deref().unwrap();
+    assert!(
+        text.starts_with("def extract():") && text.contains("orders_api()"),
+        "{text}"
+    );
+    assert!(!text.contains("@task"), "{text}");
+    let projection = project("g1", vec![with_source]).unwrap();
+    let tasks = collection(&projection, "tasks");
+    assert!(
+        tasks.iter().all(|t| t["code"]["source"].is_string()),
+        "{tasks:?}"
+    );
+    // Without the option, or read beside old-route sources, no source.
+    let plain = engine_source::export(&snapshot, "sqlite", false).unwrap();
+    assert!(plain.facts.tasks.iter().all(|t| t.source.is_none()));
+    let all = engine_source::source(&snapshot, "sqlite").unwrap();
+    assert_eq!(runs(&all).len(), 2);
+    assert!(all.facts.tasks.iter().all(|t| t.source.is_none()));
+
+    let lineage = |snapshot: &read::Snapshot, options: Options| {
+        let export = events(snapshot, None, options).unwrap();
+        [export.declared, export.events].concat()
+    };
+    let emitted = lineage(
+        &snapshot,
+        Options {
+            source: true,
+            ..Options::default()
+        },
+    );
+    let text = serde_json::to_string(&emitted).unwrap();
+    assert!(
+        !text.contains("hr-1") && text.contains("etl-1"),
+        "lineage of hr-1"
+    );
+    let dag_starts = emitted
+        .iter()
+        .filter(|e| e["eventType"] == "START" && e["job"]["facets"]["jobType"]["jobType"] == "DAG")
+        .count();
+    assert_eq!(dag_starts, 1, "one exported run");
+    let declared = |events: &[Value], task: &str| -> Vec<Value> {
+        events
+            .iter()
+            .filter(|e| {
+                e.get("eventType").is_none()
+                    && e["job"]["name"]
+                        .as_str()
+                        .is_some_and(|n| n.ends_with(&format!(".{task}")))
+            })
+            .cloned()
+            .collect()
+    };
+    let [clean] = declared(&emitted, "clean").try_into().unwrap();
+    let code = &clean["job"]["facets"]["sourceCode"];
+    assert_eq!(code["language"], "python");
+    assert!(
+        code["sourceCode"]
+            .as_str()
+            .unwrap()
+            .starts_with("@task(retry="),
+        "{code}"
+    );
+    assert!(
+        declared(&lineage(&snapshot, Options::default()), "clean")[0]["job"]["facets"]
+            .get("sourceCode")
+            .is_none()
+    );
+    // One run of a flow without source hides its plan revision's source.
+    snapshot.flows.push(flow_document(
+        "etl.orders",
+        &[("source-in-exports", json!(false))],
+    ));
+    let hidden = lineage(
+        &snapshot,
+        Options {
+            source: true,
+            ..Options::default()
+        },
+    );
+    assert!(
+        declared(&hidden, "clean")[0]["job"]["facets"]
+            .get("sourceCode")
+            .is_none()
+    );
+    let hidden = engine_source::export(&snapshot, "sqlite", true).unwrap();
+    assert!(hidden.facts.tasks.iter().all(|t| t.source.is_none()));
 }

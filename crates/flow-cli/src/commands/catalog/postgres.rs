@@ -359,6 +359,10 @@ pub(crate) fn export_workspace(args: &[OsString]) -> Result<serde_json::Value, E
     let [destination, profiles @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
+    // Task source is an execution-engine export's (`export-engine`).
+    if options.source {
+        return Err(Error("INVALID_ARGUMENTS"));
+    }
     if profiles.is_empty() || profiles.len() > 8 {
         return Err(Error("INVALID_ARGUMENTS"));
     }

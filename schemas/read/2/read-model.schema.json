@@ -441,14 +441,15 @@
         "group": {"type": ["string", "null"]},
         "owners": {"type": ["array", "null"], "items": {"type": "string"}},
         "code": {
-          "description": "Where the task's function is. Since 2.3 an engine source adds kind, module, function, file, line and bundle: ref is file:line when the line is known, else module.function; file is relative to the source bundle root, never a local path; bundle is the source bundle's digest (null for an installed module). Source text is never exported here.",
+          "description": "Where the task's function is. Since 2.3 an engine source adds kind, module, function, file, line and bundle: ref is file:line when the line is known, else module.function; file is relative to the source bundle root, never a local path; bundle is the source bundle's digest (null for an installed module). source, present only in an export with generate.source-in-exports (--source), is the function's source text from the bundle, decorators through body, at most 32 KiB with a # [truncated] line; it is absent for an installed module and for a plan revision of a flow with source-in-exports false.",
           "type": ["object", "null"],
           "properties": {
             "ref": {"type": "string"}, "revision": {"type": ["string", "null"]},
             "kind": {"type": "string", "x-open": true, "x-known": ["python-bundle/1", "python-installed/1"]},
             "module": {"type": "string"}, "function": {"type": "string"},
             "file": {"type": ["string", "null"]}, "line": {"type": ["integer", "null"], "minimum": 1},
-            "bundle": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/digest"}]}
+            "bundle": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/digest"}]},
+            "source": {"type": "string"}
           }
         },
         "description": {"description": "since 2.3: the function's docstring, cleaned as inspect.cleandoc does, at most 4096 bytes; null when it has none or its source is not in the bundle.", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},

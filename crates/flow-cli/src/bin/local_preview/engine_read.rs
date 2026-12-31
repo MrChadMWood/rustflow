@@ -19,7 +19,9 @@
 //!
 //! `export-workspace` and `openlineage` publish the failure class of a
 //! failed attempt; `--failure-messages` adds its redacted message. `inspect`
-//! is local and always shows the redacted message.
+//! is local and always shows the redacted message. With `--source`
+//! (`generate.source-in-exports`) they also publish each declared task's
+//! source text; each applies the registered flows' `generate.*` overrides.
 //!
 //! Every reader read is one snapshot; only `history`, `history-compact`
 //! and `lineage-emit` write (their reservation, acknowledgement and pack
@@ -48,6 +50,11 @@ pub(crate) type Lineage = (String, Vec<Value>, Vec<Value>, Vec<Value>);
 /// beyond `keep`.
 pub(crate) type Prune = fn(&Path, Option<u32>, bool) -> Result<Vec<String>, Error>;
 
+/// [`Exporters::lineage`]: `(snapshot, run, failure messages, evaluator
+/// runs, task source)`.
+pub(crate) type LineageExport =
+    fn(&Snapshot, Option<&str>, bool, bool, bool) -> Result<Lineage, Error>;
+
 /// The presentation side, which lives with the catalog commands of the
 /// installed binary that links this reader.
 pub(crate) struct Exporters {
@@ -64,11 +71,13 @@ pub(crate) struct Exporters {
     pub prune: Prune,
     /// OpenLineage events of one run, or of every run, with or without
     /// redacted failure messages: `(namespace, declared, events, skipped)`.
-    /// The last flag includes sensor and recovery evaluator runs.
-    pub lineage: fn(&Snapshot, Option<&str>, bool, bool) -> Result<Lineage, Error>,
+    /// The third flag includes sensor and recovery evaluator runs, the
+    /// last each declared task's source text.
+    pub lineage: LineageExport,
     /// Every event of a deployment snapshot, exported or skipped, with its
-    /// identity, for durable emission ([`lineage_emit`]).
-    pub emission: fn(&Snapshot, bool, bool) -> Result<lineage_emit::Emission, Error>,
+    /// identity, for durable emission ([`lineage_emit`]); the flags as for
+    /// `lineage`.
+    pub emission: fn(&Snapshot, bool, bool, bool) -> Result<lineage_emit::Emission, Error>,
     /// Rows per table one snapshot may hold.
     pub max_rows: usize,
 }
@@ -189,6 +198,8 @@ struct Args {
     failure_messages: bool,
     /// `openlineage`: also export sensor and recovery evaluator runs.
     include_evaluations: bool,
+    /// `openlineage` and `export-workspace`: carry each task's source text.
+    source: bool,
     /// Catalog export options, passed to the publisher as given.
     export: Vec<OsString>,
     /// `history`'s S3 store configuration for an `s3://` archive.
@@ -239,6 +250,7 @@ fn parse(args: &[OsString]) -> Result<Args, Error> {
             Some("--include-evaluations") if !out.include_evaluations => {
                 out.include_evaluations = true;
             }
+            Some("--source") if !out.source => out.source = true,
             Some(flag @ ("--runs-per-flow" | "--days" | "--keep-generations")) => {
                 out.export.push(flag.into());
                 out.export.push(rest.next().ok_or(USAGE)?.clone());
@@ -280,6 +292,9 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
     if args.include_evaluations && verb != "openlineage" {
         return Err(USAGE);
     }
+    if args.source && verb != "openlineage" && verb != "export-workspace" {
+        return Err(USAGE);
+    }
     match (verb.to_str(), args.operands.as_slice()) {
         (Some("export-workspace"), [destination]) => {
             if args.run.is_some() || args.limit.is_some() || args.sources.len() > 8 {
@@ -296,6 +311,9 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
             let mut options = args.export.clone();
             if args.failure_messages {
                 options.push("--failure-messages".into());
+            }
+            if args.source {
+                options.push("--source".into());
             }
             (exporters.publish)(Path::new(destination), &snapshots, &options)
         }
@@ -369,6 +387,7 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
                 args.run.as_deref(),
                 args.failure_messages,
                 args.include_evaluations,
+                args.source,
             )?;
             Ok(json!({"schema":"rustflow.openlineage-export/1",
                 "deployment":snapshot.deployment.incarnation,"namespace":namespace,
@@ -402,6 +421,7 @@ pub(crate) fn inspect_run(source: &[OsString], run: &str) -> Result<Value, Error
         || args.limit.is_some()
         || args.failure_messages
         || args.include_evaluations
+        || args.source
         || !args.export.is_empty()
         || !args.operands.is_empty()
     {
@@ -438,7 +458,9 @@ fn emit_lineage(args: &[OsString], exporters: &Exporters) -> Result<Value, Error
                 options.push(OsString::from(flag));
                 options.push(rest.next().ok_or(USAGE)?.clone());
             }
-            Some("--failure-messages") => options.push(arg.clone()),
+            Some("--failure-messages" | "--include-evaluations" | "--source") => {
+                options.push(arg.clone());
+            }
             _ => return Err(USAGE),
         }
     }

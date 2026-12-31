@@ -736,6 +736,9 @@ pub(crate) struct ExportOptions {
     /// After the head moves, keep this many generations (the head and its
     /// newest predecessors); `None` keeps every complete generation.
     pub keep_generations: Option<u32>,
+    /// Publish each task's source text (`generate.source-in-exports`);
+    /// only an execution-engine export takes it.
+    pub source: bool,
 }
 
 /// The sources of one generation, in deployment order, with the evidence
@@ -813,11 +816,14 @@ impl Selection {
     /// published. An unchanged store exported with the same options has
     /// the same generation; capture and publication times are not in it.
     pub(super) fn generation(&self, options: &ExportOptions) -> Result<String, Error> {
-        let identity = serde_json::to_vec(&json!({
+        let mut identity = json!({
             "schema":catalog::READ_SCHEMA,"format":FORMAT_VERSION,
             "exporter":env!("CARGO_PKG_VERSION"),"cut":self.digest,
-            "failure_messages":options.failure_messages,"window":options.window}))
-        .map_err(|_| INVALID)?;
+            "failure_messages":options.failure_messages,"window":options.window});
+        if options.source {
+            identity["source"] = json!(true);
+        }
+        let identity = serde_json::to_vec(&identity).map_err(|_| INVALID)?;
         Ok(format!(
             "native-{}",
             &identity::hex(&identity::sha256_bytes(&identity))[..32]
@@ -1927,9 +1933,14 @@ fn declared_task(
                 (Some(file), Some(line)) => format!("{file}:{line}"),
                 _ => format!("{}.{}", code.module, code.function),
             };
-            json!({"ref":reference,"revision":revision,"kind":code.kind,"module":code.module,
-                "function":code.function,"file":code.file,"line":code.line,
-                "bundle":code.bundle})
+            let mut code = json!({"ref":reference,"revision":revision,"kind":code.kind,
+                "module":code.module,"function":code.function,"file":code.file,
+                "line":code.line,"bundle":code.bundle});
+            // Only an export with `generate.source-in-exports` keeps it.
+            if let Some(source) = &facts.source {
+                code["source"] = json!(source);
+            }
+            code
         }
         None => Value::Null,
     };
@@ -2507,6 +2518,10 @@ pub(super) fn export(
     installed: bool,
     options: &ExportOptions,
 ) -> Result<Value, Error> {
+    // Task source is an execution-engine export's (`export-engine`).
+    if options.source {
+        return Err(Error("INVALID_ARGUMENTS"));
+    }
     publish(destination, read_sources(dbs, installed)?, options)
 }
 

@@ -49,6 +49,10 @@ where
             "partitioned_runs_read_and_archive_their_selections_input_pins_and_slice_records",
             partitioned_reads,
         ),
+        (
+            "history_export_leaves_out_the_runs_of_a_flow_with_history_export_off",
+            super::generation::history_leaves_out_a_flow_with_history_export_off,
+        ),
     ]
 }
 
@@ -309,9 +313,11 @@ where
     let mut store = h.connect();
     let mut acked = Vec::new();
     for sha in ['1', '2', '3'] {
-        let batch = read::session(&mut store, Intent::Write, |s| read::reserve_history(s, 1))
-            .unwrap()
-            .unwrap();
+        let batch = read::session(&mut store, Intent::Write, |s| {
+            read::reserve_history(s, 1, &[])
+        })
+        .unwrap()
+        .unwrap();
         let mut published = batch.clone();
         published.manifest = Some(pin_of(&batch, sha));
         read::session(&mut store, Intent::Write, |s| {
@@ -320,9 +326,11 @@ where
         .unwrap();
         acked.push(published);
     }
-    let open = read::session(&mut store, Intent::Write, |s| read::reserve_history(s, 1))
-        .unwrap()
-        .unwrap();
+    let open = read::session(&mut store, Intent::Write, |s| {
+        read::reserve_history(s, 1, &[])
+    })
+    .unwrap()
+    .unwrap();
     let mut r = |body: &mut dyn FnMut(&mut dyn read::Session) -> StoreResult<()>| {
         read::session(&mut store, Intent::Read, |s| body(s)).unwrap()
     };
@@ -438,9 +446,11 @@ where
     })
     .unwrap();
     // The export recovery still resumes the same open reservation.
-    let resumed = read::session(&mut store_r, Intent::Write, |s| read::reserve_history(s, 3))
-        .unwrap()
-        .unwrap();
+    let resumed = read::session(&mut store_r, Intent::Write, |s| {
+        read::reserve_history(s, 3, &[])
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(resumed, open);
 }
 
@@ -454,9 +464,10 @@ where
         |body: &mut dyn FnMut(&mut dyn read::Session) -> StoreResult<Option<OutcomeBatch>>| {
             read::session(&mut store, Intent::Write, |session| body(session))
         };
-    let pending =
-        |store: &mut B::Store| read::session(store, Intent::Read, read::pending_history).unwrap();
-    let first = write(&mut |s| read::reserve_history(s, 3))
+    let pending = |store: &mut B::Store| {
+        read::session(store, Intent::Read, |s| read::pending_history(s, &[])).unwrap()
+    };
+    let first = write(&mut |s| read::reserve_history(s, 3, &[]))
         .unwrap()
         .unwrap();
     // Outcome events in commit-id order; a retry-scheduled failure is not one.
@@ -479,7 +490,7 @@ where
     );
     assert!(first.manifest.is_none() && first.is_valid());
     // Acknowledgement lost: the same logical batch is reserved again.
-    let again = write(&mut |s| read::reserve_history(s, 1))
+    let again = write(&mut |s| read::reserve_history(s, 1, &[]))
         .unwrap()
         .unwrap();
     assert_eq!(again, first);
@@ -521,9 +532,11 @@ where
             .all(|e| e.exported == (e.batch.as_deref() == Some(first.batch_id.as_str())))
     );
 
-    let second = read::session(&mut store, Intent::Write, |s| read::reserve_history(s, 10))
-        .unwrap()
-        .unwrap();
+    let second = read::session(&mut store, Intent::Write, |s| {
+        read::reserve_history(s, 10, &[])
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(
         second
             .events
@@ -537,7 +550,10 @@ where
     published.manifest = Some(pin_of(&second, 'c'));
     ack(&mut store, &published).unwrap();
     assert_eq!(pending(&mut store), 0);
-    let none = read::session(&mut store, Intent::Write, |s| read::reserve_history(s, 10)).unwrap();
+    let none = read::session(&mut store, Intent::Write, |s| {
+        read::reserve_history(s, 10, &[])
+    })
+    .unwrap();
     assert!(none.is_none());
 }
 
@@ -749,13 +765,16 @@ where
     let mut store = h.connect();
     let reserve = |store: &mut B::Store| {
         read::session(store, Intent::Write, |s| {
-            history::reserve_runs(s, history::MAX_RUNS_BATCH)
+            history::reserve_runs(s, history::MAX_RUNS_BATCH, &[])
         })
         .unwrap()
     };
     let pending = |store: &mut B::Store| {
         read::session(store, Intent::Read, |s| {
-            Ok((history::pending_outcomes(s)?, history::pending_runs(s)?))
+            Ok((
+                history::pending_outcomes(s, &[])?,
+                history::pending_runs(s, &[])?,
+            ))
         })
         .unwrap()
     };
@@ -763,9 +782,11 @@ where
     assert_eq!(pending(&mut store), (true, false));
     assert_eq!(reserve(&mut store), None);
     let outcomes = |store: &mut B::Store, limit, sha| {
-        let batch = read::session(store, Intent::Write, |s| read::reserve_history(s, limit))
-            .unwrap()
-            .unwrap();
+        let batch = read::session(store, Intent::Write, |s| {
+            read::reserve_history(s, limit, &[])
+        })
+        .unwrap()
+        .unwrap();
         let mut published = batch.clone();
         published.manifest = Some(pin_of(&batch, sha));
         read::session(store, Intent::Write, |s| {
@@ -1323,9 +1344,11 @@ where
 
     // Finished manifests carry the selection, the pins and the records,
     // once their outcomes are exported.
-    let batch = read::session(&mut store, Intent::Write, |s| read::reserve_history(s, 10))
-        .unwrap()
-        .unwrap();
+    let batch = read::session(&mut store, Intent::Write, |s| {
+        read::reserve_history(s, 10, &[])
+    })
+    .unwrap()
+    .unwrap();
     let mut published = batch.clone();
     published.manifest = Some(pin_of(&batch, 'p'));
     read::session(&mut store, Intent::Write, |s| {

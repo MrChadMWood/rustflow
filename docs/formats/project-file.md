@@ -113,12 +113,10 @@ settings.
 | `generate.history.export` | `auto`, true or false | `"auto"` | history export; auto is on when a history destination exists |
 | `generate.lineage.emit` | `auto`, true or false | `"auto"` | lineage emission; auto is on when a lineage destination exists |
 | `generate.lineage.events` | list of `run`, `job`, `dataset` | `["run", "job", "dataset"]` | lineage event families |
-| `generate.lineage.include-maintenance` | true or false | `false` | lineage for RustFlow's own maintenance |
 | `generate.lineage.include-evaluations` | true or false | `false` | lineage for sensor and recovery evaluator runs |
 | `generate.catalog.export` | `auto`, true or false | `"auto"` | catalog export; auto is on when a catalog destination exists |
 | `generate.catalog.window.runs-per-flow` | positive integer | `200` | runs per flow in one catalog export |
 | `generate.catalog.window.days` | positive integer | `30` | days of runs in one catalog export |
-| `generate.catalog.contracts` | true or false | `true` | generated data contracts with the catalog |
 | `retention.runs.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep terminal runs per flow at least this long |
 | `retention.runs.keep-last` | positive integer | `null` | also keep the newest this many terminal runs per flow |
 | `retention.values.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep task values at least this long |
@@ -200,10 +198,23 @@ CPU time and peak memory the worker measures; `observed-schema: false`
 records no schema of the values the worker encodes. An override only ever reduces
 what the deployment keeps. `rflow inspect --run-id R --attempts` shows, per
 attempt, the settings it ran under (`generate`) and the project generation
-they came from. `catalog.contracts`, `source-in-exports`
-and `lineage.include-maintenance`, and every override of another key, are
-stored and shown but not yet applied; set explicitly, each carries the
-warning `GENERATION_NOT_APPLIED`.
+they came from.
+
+The history, lineage and catalog exports apply the overrides of the flow
+each run belongs to: `history.export: false` archives none of its runs (retention then
+removes them without waiting for an archive), `lineage.emit: false` and
+`catalog.export: false` export none of them, `lineage.events` narrows the
+event families of its runs, and `failure-text.export: class` exports their
+failure class alone. `generate.source-in-exports: true` adds each task's
+source text (from the plan's source bundle, cut at 32 KiB) to the lineage
+`sourceCode` job facet and the catalog task's `code.source`; an override
+`source-in-exports: false` leaves out the source of the flow's plan
+revisions.
+
+`generate.catalog.contracts` and `generate.lineage.include-maintenance` are
+not supported: a project that sets either, or an override of either, is
+refused with `GENERATION_UNSUPPORTED`. RustFlow generates no data contracts,
+and its own maintenance is never emitted as lineage.
 
 ## Named entries
 

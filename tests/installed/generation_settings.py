@@ -4,8 +4,9 @@
 
 A fresh venv installs only the wheel. On a SQLite deployment or
 (``--postgres``) a disposable socket-only PostgreSQL 16.4 deployment, a
-project with two flows (``etl.orders`` and ``hr.payroll``, each a task that
-succeeds and one that fails with a marker its source never spells out) is
+project with three flows (``etl.orders``, ``hr.payroll`` and ``ops.audit``,
+each a task that succeeds and one that fails with a marker its source never
+spells out) is
 planned and applied with ``rflow project plan/apply``; runs are submitted by
 flow name and run by ``rflow worker``. The journey checks that:
 
@@ -34,13 +35,35 @@ flow name and run by ``rflow worker``. The journey checks that:
    the class alone and an ``etl.orders`` attempt its message (its marker is
    in the database, the ``hr`` marker is not); no attempt of either flow
    keeps a time or measurement; ``project show`` lists the override under
-   ``hr.payroll`` only, and an override's ``lineage.emit`` is accepted with
-   ``GENERATION_NOT_APPLIED``; an override that would enable resources or
-   message text is refused (exit 2, ``may only reduce``) and nothing is
-   applied.
+   ``hr.payroll`` only, and no warning; an override that would enable
+   resources or message text, or a lineage event family the deployment does
+   not emit, is refused (exit 2, ``may only reduce``) and nothing is
+   applied;
+4. (R32-PC09-2, R32-PC09-3) with history, lineage and catalog destinations,
+   ``failure-text.export: message``, ``source-in-exports: true``,
+   ``retention.runs: {keep-last: 1}`` and ``auto-maintenance: false``, the
+   override ``"hr.*": {history: {export: false}, lineage: {emit: false},
+   catalog: {export: false}}`` and ``"ops.*": {failure-text: {export:
+   class}, source-in-exports: false}``: after runs of ``etl.orders`` and
+   ``hr.payroll`` by a tasks-only worker, ``rflow retention explain`` keeps
+   the older ``etl.orders`` run for its history and lineage while the older
+   ``hr.payroll`` run is due with ``keep_last`` alone; the default worker
+   that runs ``ops.audit``, then idle workers, archive, emit and publish
+   until one finds nothing more to export: the
+   history archive holds every ``etl.orders`` and ``ops.audit`` run and no
+   ``hr.payroll`` run, the lineage segments and the catalog head carry no
+   ``hr.payroll`` run, the ``etl.orders`` failure message and the source of
+   its tasks (the standard ``sourceCode`` job facet; the catalog task's
+   ``code.source``), and of ``ops.audit`` the failure class alone and no
+   source; the older ``etl.orders`` run is then due;
+5. (R32-PC09-3) ``generate.catalog.contracts`` and
+   ``generate.lineage.include-maintenance``, set at the deployment or in an
+   override, are refused by ``project show`` and ``project plan`` (exit 2,
+   ``GENERATION_UNSUPPORTED``) and nothing is applied.
 """
 
 import argparse
+import gzip
 import json
 import os
 import shutil
@@ -53,6 +76,9 @@ from urllib.parse import quote
 
 from local_preview import ROOT, require
 from postgres_preview import Journey
+
+sys.path.insert(0, str(ROOT / "web" / "app" / "tests"))
+from read_model import Export  # noqa: E402
 
 SCHEMA = "flow_native_v2"
 DATABASE = "generation"
@@ -74,15 +100,21 @@ PHASE = {phase!r}
 
 
 @task
-def extract():
+def {first}():
     return [1, 2, 3]
 
 
-@task(inputs={{"rows": "extract"}})
-def load(rows):
+@task(inputs={{"rows": "{first}"}})
+def {second}(rows):
     raise ValueError("row " + "-".join(("genmark", PHASE, {name!r})) + " is not valid")
 """
-FLOWS = {"etl.orders": ("etl", "orders"), "hr.payroll": ("hr", "payroll")}
+# Flow name to its directory, module and task names. ops.audit's tasks have
+# their own names: a catalog task is named by its task name alone.
+FLOWS = {
+    "etl.orders": ("etl", "orders", ("extract", "load")),
+    "hr.payroll": ("hr", "payroll", ("extract", "load")),
+    "ops.audit": ("ops", "audit", ("gather", "store")),
+}
 CLASS_ONLY = """\
 generate:
   failure-text: {store: class, export: message}
@@ -108,6 +140,48 @@ generate:
   overrides:
     "etl.*": {failure-text: {store: message}}
 """,
+    "events": """\
+generate:
+  lineage: {events: [run]}
+  overrides:
+    "etl.*": {lineage: {events: [run, job]}}
+""",
+}
+# 4. Every export with a destination; overrides reduce each per flow.
+EXPORTS = """\
+    auto-maintenance: false
+destinations:
+  hist:
+    kind: history
+    location: {root}/history
+  ol:
+    kind: lineage
+    location: {root}/lineage
+  site:
+    kind: catalog
+    location: {root}/site
+retention:
+  runs: {{keep-last: 1}}
+generate:
+  failure-text: {{export: message}}
+  source-in-exports: true
+  overrides:
+    "hr.*":
+      history: {{export: false}}
+      lineage: {{emit: false}}
+      catalog: {{export: false}}
+    "ops.*":
+      failure-text: {{export: class}}
+      source-in-exports: false
+"""
+EXPORT_JOBS = ("history.export", "lineage.emit", "catalog.export")
+# 5. Keys the beta does not support, refused wherever they are set.
+UNSUPPORTED = {
+    "contracts": "generate:\n  catalog: {contracts: false}\n",
+    "maintenance lineage": "generate:\n  lineage: {include-maintenance: true}\n",
+    "contracts override": "generate:\n  overrides:\n    \"hr.*\": {catalog: {contracts: false}}\n",
+    "maintenance override": ("generate:\n  overrides:\n"
+                             "    \"hr.*\": {lineage: {include-maintenance: false}}\n"),
 }
 # Every documented `generate` setting (docs/formats/project-file.md) with
 # its value and origin in a project that sets none and declares no
@@ -121,12 +195,10 @@ DOCUMENTED = {
     "history.export": (False, "derived"),
     "lineage.emit": (False, "derived"),
     "lineage.events": (["run", "job", "dataset"], "default"),
-    "lineage.include-maintenance": (False, "default"),
     "lineage.include-evaluations": (False, "default"),
     "catalog.export": (False, "derived"),
     "catalog.window.runs-per-flow": (200, "default"),
     "catalog.window.days": (30, "default"),
-    "catalog.contracts": (True, "default"),
     "overrides": ({}, "default"),
 }
 MEASURES = ("started_at_ms", "finished_at_ms", "cpu_ms", "peak_rss_bytes")
@@ -134,6 +206,18 @@ MEASURES = ("started_at_ms", "finished_at_ms", "cpu_ms", "peak_rss_bytes")
 
 def marker(phase, flow):
     return "-".join(("genmark", phase, FLOWS[flow][1]))
+
+
+def tree(directory):
+    """`{relative name: bytes}` of every file under `directory`, gzip
+    members decompressed."""
+    out = {}
+    for path in sorted(directory.rglob("*")):
+        if path.is_file():
+            data = path.read_bytes()
+            out[str(path.relative_to(directory))] = (
+                gzip.decompress(data) if path.name.endswith(".gz") else data)
+    return out
 
 
 class Case:
@@ -168,10 +252,10 @@ class Case:
                                     env=self.env, code=code, error=error)
 
     def write(self, phase, extra=""):
-        for flow, (directory, name) in FLOWS.items():
+        for flow, (directory, name, (first, second)) in FLOWS.items():
             path = self.project / "flows" / directory / f"{name}.py"
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(FLOW.format(phase=phase, name=name))
+            path.write_text(FLOW.format(phase=phase, name=name, first=first, second=second))
         (self.project / "rflow_project.yml").write_text(self.base + extra)
 
     def plan(self):
@@ -192,16 +276,39 @@ class Case:
         return json.loads(self.command("project show", "project", "show", "--json",
                                        cwd=self.project))
 
-    def run(self, flow):
+    def run(self, flow, *options):
+        """Submit and run one run of `flow`; `options` go to `rflow worker`."""
         self.runs += 1
         run_id = f"run-{self.runs}"
         self.command(f"submit {run_id}", "deploy", "submit", "--flow", flow, "--run-id", run_id,
                      "--profile", self.profile)
-        stdout = self.command("worker", "worker", "--profile", self.profile, "--idle-exit", "1")
+        stdout = self.command("worker", "worker", "--profile", self.profile, "--idle-exit", "1",
+                              *options)
         events = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
         exited = next(e for e in events if e.get("event") == "exited")
         require(exited["succeeded"] == 1 and exited["failed"] == 1, f"{run_id}: {exited}")
+        self.exited = exited
         return run_id
+
+    def explain(self, run_id):
+        """`(state, sorted reasons)` of `rflow retention explain`."""
+        view = json.loads(self.command(f"retention explain {run_id}", "retention", "explain",
+                                       run_id, "--profile", self.profile, "--json"))["runs"][0]
+        return view["state"], sorted(view.get("reasons", []))
+
+    def worker(self):
+        """`rflow worker` with nothing to run: its `exited` event."""
+        stdout = self.command("idle worker", "worker", "--profile", self.profile,
+                              "--idle-exit", "1")
+        events = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
+        exited = next(e for e in events if e.get("event") == "exited")
+        require(exited["claimed"] == 0, f"an idle worker ran a task: {exited}")
+        return exited
+
+    def jobs(self):
+        status = json.loads(self.command("maintenance status", "maintenance", "status",
+                                         "--profile", self.profile, "--json"))
+        return {job["kind"]: job for job in status["jobs"]}
 
     def attempts(self, run_id):
         """`{task: attempt}` of `rflow inspect --attempts`."""
@@ -287,8 +394,7 @@ def defaults(case):
         leaf = generate[head][tail]
         require(leaf["value"] == value and leaf["origin"] == "default"
                 and leaf["source"] == "builtin", f"generate.{path}: {leaf}")
-    require(not [w for w in shown["warnings"] if w["code"] == "GENERATION_NOT_APPLIED"],
-            f"warnings of the defaults: {shown['warnings']}")
+    require(not shown["warnings"], f"warnings of the defaults: {shown['warnings']}")
     plan = case.apply("p0")
     every_setting(shown, plan)
     run_id = case.run("etl.orders")
@@ -340,12 +446,11 @@ def overrides(case):
     flows = {flow["name"]: flow for flow in shown["flows"]}
     override = flows["hr.payroll"].get("generate", {})
     require(override.get("failure-text", {}).get("store", {}).get("value") == "class"
+            and override.get("lineage", {}).get("emit", {}).get("value") is False
+            and override["lineage"]["emit"]["source"].startswith("rflow_project.yml:")
             and "generate" not in flows["etl.orders"], f"overrides shown: {flows}")
-    warned = [w for w in shown["warnings"] if w["code"] == "GENERATION_NOT_APPLIED"]
-    require([w["setting"] for w in warned] == ["generate.overrides.hr.*.lineage.emit"]
-            and warned[0]["source"].startswith("rflow_project.yml:"), f"warnings: {warned}")
-    require([w for w in plan["warnings"] if w["code"] == "GENERATION_NOT_APPLIED"] == warned,
-            f"plan warnings: {plan['warnings']}")
+    require(not shown["warnings"] and not plan["warnings"],
+            f"warnings: {shown['warnings']} {plan['warnings']}")
     hr = case.attempts(case.run("hr.payroll"))
     etl = case.attempts(case.run("etl.orders"))
     kept = {key: value for key, value in hr["load"]["report"].items() if value is not None}
@@ -374,12 +479,139 @@ def overrides(case):
     require(status["generation"] == applied, f"a refused project was applied: {status}")
 
 
+def exported(exited):
+    """The export steps a worker took, each one that wrote or acknowledged."""
+    steps = [step for step in exited.get("maintenance", []) if step["kind"] in EXPORT_JOBS]
+    require(not any(step.get("refused") for step in steps), f"a refused export: {steps}")
+    return {step["kind"] for step in steps}
+
+
+def lineage_events(directory):
+    """Every event of the lineage destination's segments."""
+    return [json.loads(line) for name, data in tree(directory).items()
+            if name.startswith("segments/") for line in data.splitlines() if line]
+
+
+def exports(case):
+    # 4. The exports apply each flow's overrides.
+    case.apply("p4", EXPORTS.format(root=case.root))
+    shown = case.show()
+    require(shown["settings"]["generate"]["source-in-exports"]["value"] is True,
+            f"source-in-exports: {shown['settings']['generate']['source-in-exports']}")
+    flows = {flow["name"]: flow for flow in shown["flows"]}
+    hr, ops = flows["hr.payroll"]["generate"], flows["ops.audit"]["generate"]
+    require(hr["history"]["export"]["value"] is False and hr["lineage"]["emit"]["value"] is False
+            and hr["catalog"]["export"]["value"] is False
+            and ops["failure-text"]["export"]["value"] == "class"
+            and ops["source-in-exports"]["value"] is False
+            and "generate" not in flows["etl.orders"], f"overrides shown: {flows}")
+    # Retention runs on demand here (auto-maintenance off): at most its warning.
+    require({w["code"] for w in shown["warnings"]} <= {"RETENTION_ON_DEMAND"},
+            f"warnings: {shown['warnings']}")
+    hr_runs = [f"run-{n}" for n in (3,)]
+    etl_runs = [f"run-{n}" for n in (1, 2, 4)]
+    etl_runs.append(case.run("etl.orders", "--role", "tasks"))
+    hr_runs.append(case.run("hr.payroll", "--role", "tasks"))
+    require(case.exited.get("maintenance", []) == [], f"a tasks-only worker exported: {case.exited}")
+    # The older runs are past keep-last; only etl.orders waits for its exports.
+    require(case.explain(hr_runs[0]) == ("due", ["keep_last"]),
+            f"{hr_runs[0]}: {case.explain(hr_runs[0])}")
+    require(case.explain(etl_runs[-2]) == ("kept", ["unemitted_lineage", "unexported_history"]),
+            f"{etl_runs[-2]}: {case.explain(etl_runs[-2])}")
+    jobs = case.jobs()
+    require(all(jobs[kind]["due"] for kind in EXPORT_JOBS), f"export jobs before: {jobs}")
+    ops_run = case.run("ops.audit")
+    # The worker that ran ops.audit, then idle workers, take the export steps
+    # until one finds nothing to export: the hr.payroll runs never count as
+    # pending, so the probes go quiet.
+    exits = [case.exited]
+    while exported(exits[-1]):
+        require(len(exits) < 6, f"the exports never went quiet: {exits}")
+        exits.append(case.worker())
+    done = {kind for exited in exits for kind in exported(exited)}
+    require(done == set(EXPORT_JOBS), f"export steps: {exits}")
+    require(case.explain(etl_runs[-2]) == ("due", ["keep_last"]),
+            f"exported {etl_runs[-2]}: {case.explain(etl_runs[-2])}")
+    etl_marker, ops_marker = marker("p4", "etl.orders"), marker("p4", "ops.audit")
+
+    # History: every run but hr.payroll's.
+    archived = set()
+    for name, data in tree(case.root / "history").items():
+        require(b"hr.payroll" not in data and marker("p2", "hr.payroll").encode() not in data,
+                f"hr.payroll in the history archive: {name}")
+        if name.startswith("runs-"):
+            archived |= {run["run"] for run in json.loads(data)["runs"]}
+    require(archived == {*etl_runs, ops_run}, f"archived runs: {sorted(archived)}")
+
+    # Lineage: no hr.payroll event; etl.orders with its message and source,
+    # ops.audit with its class alone and no source.
+    events = lineage_events(case.root / "lineage")
+    text = json.dumps(events)
+    require(events and "hr.payroll" not in text and ops_marker not in text
+            and etl_marker in text, "lineage events of the overridden flows")
+    dags = {e["job"]["name"] for e in events if e["job"]["facets"].get("jobType", {})
+            .get("jobType") == "DAG"}
+    require(dags == {"etl.orders", "ops.audit"}, f"lineage jobs: {sorted(dags)}")
+    [failed] = [e for e in events if e["job"]["name"] == "ops.audit.store"
+                and e.get("eventType") == "FAIL"]
+    require(failed["run"]["facets"]["errorMessage"]["message"] == "ValueError",
+            f"ops.audit failure: {failed['run']['facets']['errorMessage']}")
+    declared = {}
+    for e in events:
+        if "eventType" not in e and e["job"]["name"].count(".") == 2:
+            declared.setdefault(e["job"]["name"], []).append(e["job"]["facets"])
+    for task in ("extract", "load"):
+        sources = [f["sourceCode"] for f in declared[f"etl.orders.{task}"] if "sourceCode" in f]
+        require(sources and all(s["language"] == "python" and f"def {task}(" in s["sourceCode"]
+                                and s["sourceCode"].startswith("@task")
+                                and s["_schemaURL"].endswith("SourceCodeJobFacet")
+                                for s in sources), f"etl.orders.{task} source: {sources}")
+    for task in ("gather", "store"):
+        require(declared[f"ops.audit.{task}"]
+                and not any("sourceCode" in f for f in declared[f"ops.audit.{task}"]),
+                f"ops.audit.{task} carries its source")
+
+    # Catalog: the same reductions in the published head.
+    export = Export(case.root / "site")
+    runs = {run["id"] for run in export.collection("runs")}
+    require(runs == {*etl_runs, ops_run}, f"catalog runs: {sorted(runs)}")
+    tasks = {task["id"]: task for task in export.collection("tasks")}
+    for task in ("extract", "load"):
+        source = tasks[task]["code"].get("source") or ""
+        require(source.startswith("@task") and f"def {task}(" in source,
+                f"catalog {task} source: {tasks[task]['code']}")
+    for task in ("gather", "store"):
+        require("source" not in tasks[task]["code"], f"catalog {task}: {tasks[task]['code']}")
+    published = b"\n".join(tree(case.root / "site").values()).decode(errors="replace")
+    require(etl_marker in published and ops_marker not in published
+            and "hr.payroll" not in published, "the catalog of the overridden flows")
+
+
+def unsupported(case):
+    # 5. Keys the beta does not support are refused, not stored and ignored.
+    applied = json.loads(case.command("project status", "project", "status", "--json",
+                                      cwd=case.project))["generation"]
+    for name, extra in UNSUPPORTED.items():
+        case.write("p5", extra)
+        refused = case.root / "refused-plan.json"
+        for verb, *args in (("show",), ("plan", "--out", refused)):
+            case.command(f"{name} {verb}", "project", verb, *args, cwd=case.project, code=2,
+                         error="GENERATION_UNSUPPORTED")
+        require(not refused.exists(), f"{name}: a refused project was planned")
+    case.write("p4", EXPORTS.format(root=case.root))
+    status = json.loads(case.command("project status", "project", "status", "--json",
+                                     cwd=case.project))
+    require(status["generation"] == applied, f"a refused project was applied: {status}")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres)
     case.command("deploy init", "deploy", "init", "--profile", case.profile)
     defaults(case)
     class_only(case)
     overrides(case)
+    exports(case)
+    unsupported(case)
 
 
 def main():

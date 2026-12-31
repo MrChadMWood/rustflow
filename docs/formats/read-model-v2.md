@@ -278,8 +278,9 @@ Since 2.3 an execution-engine source also exports what its stored plans and
 output rows already state. One function of the reader snapshot derives them
 (`plan_facts::facts` in `flow-cli`), so a lineage or contract reader of the
 same snapshot reuses it rather than reading the store again. Each fact is a
-name, digest, size or line number: never a value, a parameter value, source
-text or a local path.
+name, digest, size or line number: never a value, a parameter value or a
+local path, and source text only in `code.source`, with `--source`
+(`generate.source-in-exports: true`).
 
 A task's facts come from the newest plan revision its retained invocations
 ran; `code.revision` names it.
@@ -292,6 +293,12 @@ ran; `code.revision` names it.
   `module.function` when the function is not a top-level definition of the
   module's file or the module is installed (then `file`, `line` and
   `bundle` are null). `bundle` is the source bundle's digest.
+  With `--source` (the `catalog.export` job passes it under
+  `generate.source-in-exports: true`) `code` also has `source`: the
+  function's text in the bundle, from its first decorator through its body,
+  cut at 32 KiB with a `# [truncated]` line; absent for an installed
+  module and for a plan revision a run of a flow with `source-in-exports:
+  false` used. The option is part of the generation identity.
 - `description` is the function's docstring, cleaned as `inspect.cleandoc`
   does and cut at 4,096 bytes (marked ` [truncated]`); null when there is
   none.

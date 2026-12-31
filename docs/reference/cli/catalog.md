@@ -200,7 +200,7 @@ Publish every run of up to eight execution-engine deployments as one catalog.
 usage: rflow catalog export-engine [-h] (--db PATH | --postgres | --target T)
                                    [--project DIR] [--failure-messages]
                                    [--runs-per-flow N] [--days N]
-                                   [--keep-generations N]
+                                   [--keep-generations N] [--source]
                                    DIRECTORY
 
 positional arguments:
@@ -224,6 +224,9 @@ options:
   --keep-generations N  after the catalog switches, keep only the served
                         generation and its N-1 newest predecessors (default:
                         keep every generation)
+  --source              also publish each task's source text from the plan's
+                        source bundle (generate.source-in-exports; by default
+                        no source)
 ```
 
 ## rflow catalog openlineage-engine
@@ -234,7 +237,7 @@ Write execution-engine plans and runs as replayable OpenLineage events.
 usage: rflow catalog openlineage-engine [-h] (--db PATH | --postgres |
                                         --target T) [--project DIR]
                                         [--run-id RUN] [--failure-messages]
-                                        [--include-evaluations]
+                                        [--include-evaluations] [--source]
 
 options:
   -h, --help            show this help message and exit
@@ -250,6 +253,9 @@ options:
   --include-evaluations
                         also publish sensor and recovery evaluator runs (by
                         default they are left out)
+  --source              also publish each task's source text from the plan's
+                        source bundle (generate.source-in-exports; by default
+                        no source)
 ```
 
 ## rflow catalog check-sqlite

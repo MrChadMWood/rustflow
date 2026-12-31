@@ -193,7 +193,9 @@ fn the_reader_refuses_another_format_and_changes_nothing() {
         .execute("UPDATE deployment SET format = 77", [])
         .unwrap();
     let before = std::fs::read(&path).unwrap();
-    let refused = read::session(&mut store, Intent::Write, |s| read::reserve_history(s, 10));
+    let refused = read::session(&mut store, Intent::Write, |s| {
+        read::reserve_history(s, 10, &[])
+    });
     assert!(
         matches!(refused, Err(StoreError::Format { .. })),
         "{refused:?}"

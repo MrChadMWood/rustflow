@@ -57,6 +57,13 @@ pub struct RunPolicy {
     /// Evaluator runs are emitted too (`lineage.include-evaluations`);
     /// otherwise the emitter leaves them out, so lineage never keeps one.
     pub lineage_evaluations: bool,
+    /// Flows whose `generate.history.export: false` override leaves their
+    /// runs out of history export, by name: history never keeps one.
+    pub history_excluded: Vec<String>,
+    /// Flows whose overrides leave their run events out of lineage
+    /// (`lineage.emit: false`, or `lineage.events` without `run`), by
+    /// name: lineage never keeps one of their runs.
+    pub lineage_excluded: Vec<String>,
     /// Partitions Q4: an explicit `keep-current: false` lets
     /// a run that holds the current record of a slice go by the rules;
     /// by default such a run is kept.
@@ -83,6 +90,8 @@ impl RunPolicy {
             "history_export": self.history_export,
             "lineage_emit": self.lineage_emit,
             "lineage_evaluations": self.lineage_evaluations,
+            "history_excluded": self.history_excluded,
+            "lineage_excluded": self.lineage_excluded,
             "active": self.active(),
         })
     }
@@ -110,6 +119,11 @@ pub(crate) fn policy<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<RunPolicy> {
     let emit = crate::lineage::applied(tx)?.filter(|emit| emit.runs());
     policy.lineage_emit = emit.is_some();
     policy.lineage_evaluations = emit.is_some_and(|emit| emit.include_evaluations);
+    if policy.history_export || policy.lineage_emit {
+        let flows = crate::generation::FlowExports::load(tx)?;
+        policy.history_excluded = flows.excluded(crate::generation::Export::History);
+        policy.lineage_excluded = flows.lineage_without_runs();
+    }
     Ok(policy)
 }
 
@@ -302,7 +316,17 @@ fn guards(facts: &RetentionFacts, policy: &RunPolicy) -> Vec<Reason> {
     }
     // The export itself is the history owner's; until it records rows as
     // exported, a declared destination keeps every run with history.
-    if policy.history_export && facts.archive_batch.is_none() {
+    // A run of a flow whose override leaves it out of an export is never
+    // exported, so that export keeps nothing.
+    let of_flow = |flows: &[String]| {
+        facts
+            .run
+            .flow
+            .as_ref()
+            .is_some_and(|flow| flows.binary_search(flow).is_ok())
+    };
+    if policy.history_export && !of_flow(&policy.history_excluded) && facts.archive_batch.is_none()
+    {
         found.push(Reason::UnexportedHistory);
     }
     // Likewise the emitter's: it records a run's terminal event last.
@@ -310,7 +334,11 @@ fn guards(facts: &RetentionFacts, policy: &RunPolicy) -> Vec<Reason> {
     let emitted = policy.lineage_evaluations
         || !crate::automation::started::StartedBy::of(facts.run.context.as_deref())
             .is_some_and(|started| started.evaluation);
-    if policy.lineage_emit && emitted && !facts.lineage_emitted {
+    if policy.lineage_emit
+        && emitted
+        && !of_flow(&policy.lineage_excluded)
+        && !facts.lineage_emitted
+    {
         found.push(Reason::UnemittedLineage);
     }
     // A sensor's latest evaluator run: its automation names it, and a
@@ -816,6 +844,23 @@ mod tests {
         assert_eq!(
             guards(&evaluator, &including),
             vec![Reason::UnemittedLineage]
+        );
+        // A run of a flow whose override leaves it out of an export is
+        // kept by neither export; another flow's run is kept by both.
+        let mut payroll = facts(&[(S::Succeeded, 1)]);
+        payroll.run.flow = Some("hr.payroll".into());
+        let excluding = RunPolicy {
+            history_export: true,
+            lineage_emit: true,
+            history_excluded: vec!["hr.payroll".into()],
+            lineage_excluded: vec!["hr.payroll".into()],
+            ..RunPolicy::default()
+        };
+        assert_eq!(guards(&payroll, &excluding), vec![]);
+        payroll.run.flow = Some("etl.orders".into());
+        assert_eq!(
+            guards(&payroll, &excluding),
+            vec![Reason::UnexportedHistory, Reason::UnemittedLineage]
         );
         none.lineage_emitted = true;
         assert_eq!(guards(&none, &emitting), vec![]);

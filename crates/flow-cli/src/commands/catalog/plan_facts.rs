@@ -14,10 +14,12 @@
 //! projects them; a lineage or contract reader of the same snapshot uses the
 //! same function rather than reading the store again.
 //!
-//! Only names, digests, sizes and line numbers are produced: never a value,
-//! a parameter value, source text or a local path. A code location is the
-//! function's file relative to the source bundle and the line of its `def`,
-//! read passively from the bundle the plan carries; nothing is imported.
+//! Only names, digests, sizes and line numbers are produced, and each
+//! task's source text (which an export carries only with
+//! `generate.source-in-exports`): never a value, a parameter value or a
+//! local path. A code location is the function's file relative to the
+//! source bundle and the line of its `def`, read passively from the bundle
+//! the plan carries; nothing is imported.
 use flow_engine::PlanSpec;
 use flow_runtime::exec::python::{
     BUNDLE_KIND, CodeRef, DEFAULT_CODEC, INSTALLED_KIND, PlanCode, default_codec_contract,
@@ -65,15 +67,16 @@ pub(crate) fn facts(snapshot: &Snapshot) -> Result<CatalogWorkspaceFacts, flow_m
             .as_deref()
             .and_then(|text| PlanCode::parse(text).ok());
         for spec in &plan.tasks {
-            let (location, description) = match &code {
+            let (location, description, source) = match &code {
                 Some(code) => code_location(code, &spec.task),
-                None => (None, None),
+                None => (None, None, None),
             };
             tasks.push(CatalogWorkspaceTask {
                 revision: (*revision).to_owned(),
                 task: spec.task.clone(),
                 code: location,
                 description,
+                source,
                 retry_policy: spec
                     .retry
                     .as_ref()
@@ -203,7 +206,10 @@ fn codec_label(descriptor: &str) -> Option<String> {
 }
 
 /// Where `task`'s function is in the code it runs, and its docstring.
-fn code_location(code: &PlanCode, task: &str) -> (Option<CatalogWorkspaceCode>, Option<String>) {
+fn code_location(
+    code: &PlanCode,
+    task: &str,
+) -> (Option<CatalogWorkspaceCode>, Option<String>, Option<String>) {
     let function = code.function(task);
     let reference = code.for_task(task);
     match reference {
@@ -219,6 +225,9 @@ fn code_location(code: &PlanCode, task: &str) -> (Option<CatalogWorkspaceCode>, 
             let found = file
                 .as_ref()
                 .and_then(|name| python::function(&files[name], function));
+            let source = file
+                .as_ref()
+                .and_then(|name| python::function_source(&files[name], function));
             let (file, line, description) = match found {
                 Some((line, description)) => (file, Some(line), description),
                 None => (None, None, None),
@@ -233,6 +242,7 @@ fn code_location(code: &PlanCode, task: &str) -> (Option<CatalogWorkspaceCode>, 
                     bundle: Some(digest.clone()),
                 }),
                 description,
+                source,
             )
         }
         CodeRef::Installed { module, .. } => (
@@ -244,6 +254,7 @@ fn code_location(code: &PlanCode, task: &str) -> (Option<CatalogWorkspaceCode>, 
                 line: None,
                 bundle: None,
             }),
+            None,
             None,
         ),
     }

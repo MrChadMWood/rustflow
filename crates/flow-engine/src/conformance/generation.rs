@@ -253,3 +253,117 @@ fn overrides<B: Backend>(h: &mut Harness<B>) {
         Some("ValueError")
     );
 }
+
+/// PC-09 exports: a flow with `history.export: false` is left out of
+/// history export on every backend: its outcomes are never reserved, its
+/// finished runs never batched, the pending probes do not count them, and
+/// run retention removes them without waiting for an archive, while
+/// another flow's runs keep the guard until they are archived.
+pub(super) fn history_leaves_out_a_flow_with_history_export_off<B: Backend>(h: &mut Harness<B>)
+where
+    B::Store: flow_store_api::read::Sessions,
+{
+    use crate::retention::{Decision, Reason};
+    use flow_store_api::history;
+    use flow_store_api::read;
+    let mut e = h.engine();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let desired = Desired {
+        project: "sales".into(),
+        target: "dev".into(),
+        namespace: "deployment".into(),
+        flows: vec![
+            flow("hr.payroll", "pay", &[("history.export", json!(false))]),
+            flow("etl.orders", "load", &[]),
+        ],
+        policy: crate::eligibility::PolicySpec::parse(b"{}").unwrap(),
+        policy_values: Vec::new(),
+        resources: vec![
+            DesiredResource {
+                kind: ResourceKind::Generation,
+                name: crate::project::SINGLETON.into(),
+                values: super::history::with_destination(),
+            },
+            DesiredResource {
+                kind: ResourceKind::RetentionPolicy,
+                name: crate::retention::RUN_RETENTION.into(),
+                values: super::history::keep_none(),
+            },
+        ],
+        warnings: Vec::new(),
+        on_missing: Default::default(),
+        take_ownership: false,
+        automations: Vec::new(),
+        automation_on_missing: crate::project::OnMissing::Retire,
+        partitions: Default::default(),
+    };
+    let plan = e.plan_project(&desired).unwrap();
+    e.apply_project(&plan.document, Some("ci"), None).unwrap();
+    let hr = e.submit_flow("hr.payroll", &request("hr-1")).unwrap();
+    let etl = e.submit_flow("etl.orders", &request("etl-1")).unwrap();
+    for (run, task) in [(&hr, "pay"), (&etl, "load")] {
+        let admission = admit(&mut e, &worker, &id(run, task));
+        e.complete(&succeed(&admission, &format!("commit-{}", run.run)))
+            .unwrap();
+    }
+    drain(&mut e);
+    let explained = |e: &mut E<B>, run: &str| {
+        let mut report = e.explain_retention(Some(run), None, 1).unwrap().unwrap();
+        report.runs.remove(0).decision
+    };
+    assert!(matches!(explained(&mut e, "hr-1"), Decision::Due(_)));
+    assert!(
+        matches!(explained(&mut e, "etl-1"), Decision::Kept(reasons) if reasons.contains(&Reason::UnexportedHistory))
+    );
+
+    let excluded = vec!["hr.payroll".to_owned()];
+    let mut store = h.connect();
+    let pending = |store: &mut B::Store, excluded: &[String]| {
+        read::session(store, Intent::Read, |s| {
+            Ok((
+                history::pending_outcomes(s, excluded)?,
+                read::pending_history(s, excluded)?,
+            ))
+        })
+        .unwrap()
+    };
+    assert_eq!(pending(&mut store, &excluded), (true, 1));
+    let batch = read::session(&mut store, Intent::Write, |s| {
+        read::reserve_history(s, 10, &excluded)
+    })
+    .unwrap()
+    .expect("etl-1's outcome");
+    assert_eq!(
+        batch
+            .events
+            .iter()
+            .map(|event| event.invocation.run.as_str())
+            .collect::<Vec<_>>(),
+        ["etl-1"]
+    );
+    let mut published = batch.clone();
+    published.manifest = Some(flow_model::native_history::ObjectPin {
+        path: flow_model::native_history::OutcomeBatch::manifest_path(&batch.batch_id).unwrap(),
+        sha256: format!("sha256:{}", "c".repeat(64)),
+        size: 200,
+    });
+    read::session(&mut store, Intent::Write, |s| {
+        read::acknowledge_history(s, &published)
+    })
+    .unwrap();
+    // Nothing is pending for the export; hr-1's outcome stays unreserved.
+    assert_eq!(pending(&mut store, &excluded), (false, 0));
+    assert_eq!(pending(&mut store, &[]), (true, 1));
+    let runs = read::session(&mut store, Intent::Write, |s| {
+        history::reserve_runs(s, history::MAX_RUNS_BATCH, &excluded)
+    })
+    .unwrap()
+    .expect("etl-1 is archivable");
+    assert_eq!(
+        runs.members
+            .iter()
+            .map(|member| member.run.as_str())
+            .collect::<Vec<_>>(),
+        ["etl-1"]
+    );
+}
