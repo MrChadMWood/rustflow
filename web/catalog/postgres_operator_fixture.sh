@@ -100,7 +100,7 @@ container=
 test ! -e "$work/cas"
 echo "PostgreSQL stopped and removed; CAS disconnected before Chromium"
 test ! -e "$work/catalog_static_inputs-cas" && test ! -e "$work/catalog_static_inputs_next-cas"
-test ! -e "$work/enrolled-archive"
+test ! -e "$work/enrolled-archive" && test ! -e "$work/archive-cas"
 mkdir -m700 "$work/detached" "$work/detached-holds" "$work/detached-inputs" "$work/detached-archive"
 cp -a "$work/archive-http/catalog" "$work/detached-archive/catalog"
 if [[ $# -eq 0 ]]; then

@@ -88,9 +88,9 @@ tools-tests/test_partition_execution.py	36.111
 postgres-ordinary_recovery	35.838
 tools-tests/test_candidate_slot.py	35.735
 manual_orders_capture_recovery	35.673
-postgres-ordinary_hooks	34.862
+postgres-engine_hooks	34.862
 tools-tests/test_task_failure_diagnostics.py	34.592
-ordinary_hooks	33.958
+engine_hooks	33.958
 tools-tests/test_ordinary_external_operations.py	33.778
 local-hij/ordered-pass-correction	33.244
 postgres-fault-run-cancel-race	32.828
@@ -162,7 +162,7 @@ native-postgres/local_preview_thousand_task_plan_pages_and_records_budgets	16.41
 postgres-ordinary_cancel	15.956
 local-hij/independent-destinations-restored	15.868
 local-hij/ordinary-capture-consumers	15.766
-postgres-ordinary_resources	15.699
+postgres-engine_resources	15.699
 postgres-control_dag	15.541
 tools-tests/test_task_groups.py	15.344
 native-postgres/postgres_exclusion_release_preserves_once_and_operation_admission	15.291
@@ -263,7 +263,7 @@ tools-tests/test_local_structure.py	7.213
 ordinary_upstream	7.200
 postgres-ordinary_shared_join	7.190
 local-hij/ordered-sparse-associated	7.165
-ordinary_resources	7.101
+engine_resources	7.101
 local-hij/ordered-hold-audit	7.069
 tools-tests/test_cold_publication.py	7.017
 postgres-recovery-live-backup	7.000

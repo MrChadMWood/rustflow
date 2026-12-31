@@ -410,7 +410,10 @@ impl RunStatus {
             RunState::Active
         } else if counts.cancelled > 0 {
             RunState::Cancelled
-        } else if counts.failed + counts.upstream_failed > 0 {
+        } else if counts.failed + counts.upstream_failed
+            > u64::try_from(summary.failed_hooks).unwrap_or(0)
+        {
+            // A failed hook is not the run's failure.
             RunState::Failed
         } else {
             RunState::Succeeded

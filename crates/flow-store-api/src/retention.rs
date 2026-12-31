@@ -224,7 +224,13 @@ pub fn facts(
 fn states(session: &mut dyn Session, run: &str) -> StoreResult<Vec<(InvocationState, i64)>> {
     let query = statement(
         session,
-        "SELECT \"state\", count(*) FROM @invocation WHERE \"run\" = ?1 GROUP BY \"state\"",
+        // A failed hook is not its run's failure: it never decides the
+        // outcome, and it is terminal.
+        &format!(
+            "SELECT i.\"state\", count(*) FROM @invocation i WHERE i.\"run\" = ?1 AND NOT {}
+             GROUP BY i.\"state\"",
+            TriggerRule::FAILED_HOOK_SQL
+        ),
         vec![Type::Text, Type::Int],
     );
     let mut states = session

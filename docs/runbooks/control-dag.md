@@ -66,17 +66,17 @@ rflow run follow_up.py --db follow-up.sqlite
 ```
 
 `load` succeeds, so `notify_loaded` runs and `notify_failed` is
-`not_applicable`.
+`skipped`.
 
 - A follow-up waits until every parent has a final outcome. A retry that is
   still waiting, a held parent or a parent that never started is not a final
   outcome.
 - `on_success` runs when all parents succeeded; `on_failure` runs when at
   least one failed.
-- A follow-up whose condition does not match is reported as `not_applicable`
-  and does not run.
+- A follow-up whose condition does not match is reported as `skipped` and
+  does not run.
 - A follow-up takes no inputs and has no retry policy of its own. Its own
-  failure does not fail the run.
+  failure does not fail the run, unless another task depends on it.
 
 To run a cleanup task after every parent has finished, whether it succeeded or
 failed, use `trigger_rule="all_done"`.

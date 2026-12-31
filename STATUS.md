@@ -32,9 +32,9 @@ separately as `subset_result`, which lists its unmet clauses.
 or mixed case uses of the old route. This page does not restate them. The open work includes:
 
 - running the features the earlier route still handles on the execution engine
-  (assets without `record_assets`, capture and confirmed consumption,
-  resources, hooks, keyed children and mapped windows), then deleting that
-  route;
+  (capture and confirmed consumption, keyed children, and the old command
+  forms: mapped windows and pinned `provision-postgres` runs), then deleting
+  that route;
 - replacing native, sidecar and source-built binding steps with installed product
   routes;
 - passing the maintained gate on a current integrated cut.

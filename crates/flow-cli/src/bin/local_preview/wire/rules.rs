@@ -1893,9 +1893,11 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(6),
         message: "hooks do not combine with asset declarations",
-        hint: "remove the hook or the asset declarations",
+        hint: "remove the option that keeps this plan off the execution engine, or the hook or the asset declarations",
+        // The old routes' bound: on the engine a hook is an ordinary
+        // follow-up task beside any asset task.
         check: |i| {
-            if !i.plan.tasks.iter().any(|task| !task.assets.is_empty()) {
+            if i.read.engine || !i.plan.tasks.iter().any(|task| !task.assets.is_empty()) {
                 return None;
             }
             task_at(i.plan, "trigger_rule", |task| {

@@ -183,7 +183,7 @@ def report(stdout):
 
 
 def states(value):
-    """Each task's state; follow-up rules report ``status`` instead."""
+    """Each task's state."""
     return {name: row.get("state", row.get("status")) for name, row in value["tasks"].items()}
 
 
@@ -950,7 +950,7 @@ def control_dag(root, env):
 
     value = report(page.run(work, "rflow run follow_up.py --db follow-up.sqlite"))
     expect_states(value, {"load": "succeeded", "notify_loaded": "succeeded",
-                          "notify_failed": "not_applicable"})
+                          "notify_failed": "skipped"})
     value = report(page.run(work, "rflow run resource.py --db resource.sqlite"))
     require(value["tasks"]["count_rows"]["value"] == 2, f"{value}")
     page.finish()

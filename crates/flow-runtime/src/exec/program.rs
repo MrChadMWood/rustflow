@@ -105,6 +105,16 @@ pub mod class {
     /// A pickle or custom codec without the worker's trust policy. The body
     /// did not start.
     pub const CODEC_UNTRUSTED: &str = "codec_untrusted";
+    /// A resource the task binds (`@task(resources=...)`) could not be
+    /// opened. Its factories are user code, so effects may exist; the body
+    /// did not run and nothing was written.
+    pub const RESOURCE_SETUP: &str = "resource_setup";
+    /// The body ended but a resource could not be closed. No output was
+    /// written; effects of the body may exist.
+    pub const RESOURCE_CLEANUP: &str = "resource_cleanup";
+    /// A resource could not be opened and an already-open one could not be
+    /// closed.
+    pub const RESOURCE_SETUP_AND_CLEANUP: &str = "resource_setup_and_cleanup";
 }
 
 /// One edge of the attempt as pinned at admission.

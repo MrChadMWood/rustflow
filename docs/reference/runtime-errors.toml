@@ -122,7 +122,7 @@ next = "Install the released `rflow` wheel."
 
 [codes.ENGINE_ROUTE_UNAVAILABLE]
 section = "runs"
-when = "The command form or option cannot be used with this plan: a plan that keeps its own store cannot take `--slots`, `--run`, more than 2 workers or `--max-attempts` above 1, a plan with partitioned assets cannot use the named feature, and an execution-engine deployment is rerun, restored and recovered with its own commands."
+when = "The command form or option cannot be used with this plan: a plan that keeps its own store cannot take `--slots`, `--run`, more than 2 workers or `--max-attempts` above 1, a plan with partitioned assets cannot use the named feature, an execution-engine deployment is rerun, restored and recovered with its own commands, and a monthly window plan runs only through `rflow mapped run-window` or `resume-window`."
 next = "Remove the option the message names, or use the command it suggests: `rflow rerun --parent RUN`, `rflow restore` or `rflow recovery`."
 
 [codes.ENGINE_RUN_NOT_FOUND]

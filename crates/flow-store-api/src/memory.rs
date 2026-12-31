@@ -11,6 +11,11 @@ use flow_model::native_task::{Fence, InvocationId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+/// [`TriggerRule::FAILED_HOOK_SQL`] over one invocation.
+fn failed_hook(invocation: &InvocationRow) -> bool {
+    invocation.state == InvocationState::Failed && invocation.trigger_rule.is_hook()
+}
+
 mod consumers;
 mod limits;
 mod partitions_orders;
@@ -1055,7 +1060,10 @@ impl Tx for MemoryTx<'_> {
                 .take_while(|((run, _), _)| *run == row.run)
                 .map(|(_, invocation)| invocation)
                 .collect();
-            let has = |wanted: InvocationState| tasks.iter().any(|i| i.state == wanted);
+            // A failed hook is not its run's failure.
+            let has = |wanted: InvocationState| {
+                tasks.iter().any(|i| i.state == wanted && !failed_hook(i))
+            };
             let waits_for_bytes = |task: &str| {
                 state
                     .unavailable
@@ -1215,6 +1223,7 @@ impl Tx for MemoryTx<'_> {
             return Ok(None);
         };
         let mut states = BTreeMap::new();
+        let mut failed_hooks = 0;
         let from = (run.to_owned(), String::new());
         for ((_, _), invocation) in self
             .state
@@ -1223,10 +1232,12 @@ impl Tx for MemoryTx<'_> {
             .take_while(|((owner, _), _)| owner == run)
         {
             *states.entry(invocation.state).or_insert(0) += 1;
+            failed_hooks += i64::from(failed_hook(invocation));
         }
         Ok(Some(RunSummary {
             run: row.clone(),
             states: states.into_iter().collect(),
+            failed_hooks,
         }))
     }
 
@@ -1403,6 +1414,7 @@ impl Tx for MemoryTx<'_> {
                     .invocations
                     .range((run.to_owned(), String::new())..)
                     .take_while(|((owner, _), _)| owner == run)
+                    .filter(|(_, invocation)| !failed_hook(invocation))
                 {
                     *states.entry(invocation.state).or_insert(0) += 1;
                 }
@@ -1822,6 +1834,7 @@ impl Tx for MemoryTx<'_> {
                 .invocations
                 .range((row.run.clone(), String::new())..)
                 .take_while(|((owner, _), _)| *owner == row.run)
+                .filter(|(_, invocation)| !failed_hook(invocation))
             {
                 *states.entry(invocation.state).or_insert(0) += 1;
             }

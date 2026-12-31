@@ -102,7 +102,10 @@ returns) or ``Source.empty(...)`` (no output file is written). The
 succeeded reply carries ``"capture": {"coverage": "batch" | "empty",
 "cursor"?, "range"?, "gap"?, "schema"?}``.
 The reply's status is ``"succeeded"`` (every output file written),
-``"failed"``, ``"retryable"``, ``"throttled"`` (the body raised ``Throttled``;
+``"failed"``, ``"retryable"``, ``"resource_setup"``, ``"resource_cleanup"`` or
+``"resource_setup_and_cleanup"`` (a resource factory of the task's
+``resources`` failed to open, to close, or both; nothing is written),
+``"throttled"`` (the body raised ``Throttled``;
 ``"retry_after_ms"`` carries the delay it asked for, when it gave one),
 ``"unavailable"``, ``"input_codec"`` (an input
 could not be decoded; the body did not start), ``"output_codec"`` (the
@@ -123,7 +126,9 @@ import sys
 import types
 
 from . import _structure, _values, local
-from ._local_worker import _HEX_DIGITS, _REPLY_HOOK, _REPORTED_FAILURE, main
+from ._local_worker import (
+    _HEX_DIGITS, _REPLY_HOOK, _REPORTED_FAILURE, _ResourceError, _bind_resources, main,
+)
 from .local import (
     COMPLETED_EMPTY, EMPTY, UNCHANGED, AssetResult, Batch, Batches, Evaluation, RetryTask, RunContext, Slices,
     Source, Throttled, _Capture, _Defer, _KEEP_CURSOR, _decode, _identifier, _version_one,
@@ -938,11 +943,17 @@ def _decode_request(raw):
         try:
             if evaluator is not None:
                 return _evaluate(function, message["run"])
-            value = function(**inputs)
+            # Resources (``@task(resources=...)``) open before the body and
+            # close after it, in reverse order; a setup or cleanup failure is
+            # its own outcome and leaves no output.
+            with _bind_resources(function, inputs) as arguments:
+                value = function(**arguments)
             if assets is not None and isinstance(value, types.GeneratorType):
                 value = _yielded(value, set(assets.values()))
                 if value is None:
                     return {"version": 1, "status": "output_codec"}
+        except _ResourceError as exc:
+            return {"version": 1, "status": exc.stage}
         except RetryTask as exc:
             if retry and type(exc) is RetryTask:
                 _REPORTED_FAILURE[0] = exc

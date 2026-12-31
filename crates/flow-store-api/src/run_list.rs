@@ -41,6 +41,14 @@ fn state_sql() -> String {
         has(&[I::Waiting])
     );
     let cancel = "r.\"cancel_requested_at_ms\" IS NOT NULL";
+    // A failed hook is not its run's failure.
+    let failed = format!(
+        "EXISTS (SELECT 1 FROM @invocation i WHERE i.\"run\" = r.\"run\"
+            AND i.\"state\" IN ('{}', '{}') AND NOT {})",
+        I::Failed.as_str(),
+        I::UpstreamFailed.as_str(),
+        TriggerRule::FAILED_HOOK_SQL
+    );
     format!(
         "CASE WHEN EXISTS (SELECT 1 FROM @run_tombstone t WHERE t.\"run\" = r.\"run\") THEN '{expiring}'
               WHEN {active} AND {cancel} THEN '{cancelling}'
@@ -55,7 +63,6 @@ fn state_sql() -> String {
         blocked = RunState::Blocked.as_str(),
         cancelled = has(&[I::Cancelled]),
         cancelled_name = RunState::Cancelled.as_str(),
-        failed = has(&[I::Failed, I::UpstreamFailed]),
         failed_name = RunState::Failed.as_str(),
         succeeded = RunState::Succeeded.as_str(),
     )

@@ -1638,7 +1638,9 @@ def task(
     Pass ``resources={"parameter": "factory"}`` to open resources for each
     attempt. Names refer to top-level ``@resource`` functions in the same
     source. Factory parameters name other resources. Resources close in
-    reverse order before the attempt publishes an outcome.
+    reverse order before the attempt publishes an outcome. A setup or cleanup
+    failure fails the task with ``failure_class`` ``resource_setup``,
+    ``resource_cleanup`` or ``resource_setup_and_cleanup``, and is not retried.
 
     To opt in to retrying an exact ``RetryTask`` failure, use a literal ``retry``
     dict, written in the decorator, with integer ``delay_ms`` (1 to
@@ -1725,10 +1727,10 @@ def task(
     never run does not satisfy the rule.
 
     Use ``trigger_rule="on_success"`` or ``"on_failure"`` with a nonempty
-    ``after`` list for an independent follow-up task on that same route.
-    After every parent has accepted a definitive outcome, a success hook runs
-    if all succeeded and a failure hook runs if any failed. The other hook
-    reports ``not_applicable``. A failed hook does not change any parent receipt.
+    ``after`` list for a follow-up task (a hook). After every parent has a
+    committed outcome, a success hook runs if all succeeded and a failure hook
+    runs if any failed. The other hook is ``skipped``. A failed hook does not fail
+    the run unless a task depends on it.
 
     For assets, use a literal list of keys of the form namespace:path[/part...],
     each written as a string in the decorator: declarations are read without
@@ -3645,7 +3647,9 @@ def _plan(
         options.get("trigger_rule") in _HOOK_RULES for options in tasks.values()
     ):
         raise ValueError("output_codec plans support only the all_done trigger rule")
-    if has_asset_declaration and any(
+    # On the execution engine a hook is an ordinary follow-up task beside
+    # asset tasks (HOOK_WITH_ASSETS bounds only the old routes).
+    if has_asset_declaration and not engine and any(
         options.get("trigger_rule") in _HOOK_RULES for options in tasks.values()
     ):
         raise ValueError("hooks require a plan without asset declarations")

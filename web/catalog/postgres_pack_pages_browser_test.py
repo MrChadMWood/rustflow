@@ -55,18 +55,24 @@ def publish(journey, row_limits):
     journey.sql("postgres", f"CREATE DATABASE {DB}")
     source = root / "history_tasks.py"
     # Old-route-only fixture: PostgreSQL history export, its archive and pack
-    # pages read the old route's outbox. A no-op resource on one task keeps
-    # the plan there (the `resources` facet); a plain DAG runs on the
-    # execution engine, whose outbox `flow history export-engine` exports.
-    # Stage 8 ports these readers to the engine; a move of the resources
-    # facet must re-seed this fixture or land that port first.
+    # pages read the old route's outbox. Every ordinary plan now runs on the
+    # execution engine (whose outbox `rflow history export-engine` exports),
+    # so the fixture uses the old command form that only the old route
+    # admits: a first run pinned to a `provision-postgres` deployment
+    # (`--expect-incarnation`), which needs the artifact root and a managed
+    # JSON object (`output_codec`) on one task.
+    # Stage 8 ports these readers to the engine.
     source.write_text(
-        "from contextlib import nullcontext\n"
-        "from rflow.local import resource, task\n"
-        "@resource\ndef fixture():\n    return nullcontext()\n"
-        "@task(resources={'unused': 'fixture'})\ndef item_00(unused):\n    return 0\n"
+        "from rflow.local import task\n"
+        "@task(output_codec='json')\ndef item_00():\n    return 0\n"
         + "".join(f"@task\ndef item_{i:02d}():\n    return {i}\n" for i in range(1, 64)))
-    journey.command("accept 64 ordinary tasks", [journey.flow, "run", "--postgres", source, "--workers", "2"],
+    cas = root / "cas"
+    cas.mkdir(mode=0o700)
+    provisioned = json.loads(journey.command(
+        "provision", [journey.flow, "provision-postgres", "--artifact-root", cas], env=journey.flow_env(DB)))
+    journey.command("accept 64 ordinary tasks",
+                    [journey.flow, "run", "--postgres", source, "--workers", "2", "--artifact-root", cas,
+                     "--expect-incarnation", provisioned["incarnation"]],
                     env=journey.flow_env(DB))
     source.unlink()
     columns = journey.sql(DB, "SELECT namespace, incarnation FROM flow_native_v1.deployment").strip().split("|")

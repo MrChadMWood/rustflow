@@ -169,24 +169,22 @@ Each hook names one or more `after` parents. Hooks are control-only, with no inp
 declarations, or retry policy of their own. On SQLite, the same declaration
 can be written [in YAML](yaml-dag-details.md#run-a-follow-up).
 
-`False` and `None` are successful parent returns. Every parent must have a
-definitive accepted outcome before a hook is eligible. A success hook runs
-when all parents succeeded; a failure hook runs when at least one failed.
-Waiting to retry, being held, or never starting is not a definitive failure. After
-`rflow resume` the scheduler reuses accepted parent and hook receipts, and
-does not repeat accepted bodies. A lost, unaccepted attempt is subject to
-the hold policy, not an exactly-once guarantee for external effects.
+`False` and `None` are successful parent returns. A hook runs on the execution
+engine like any task, on SQLite and PostgreSQL, beside asset tasks too. Every
+parent must have a committed outcome before a hook is decided: a success hook
+runs when all parents succeeded, a failure hook when at least one failed or
+was `upstream_failed`. Waiting to retry, being held, or not having started yet
+is not an outcome. After `rflow resume` the engine reuses committed results,
+and does not repeat accepted bodies. A lost attempt is subject to the task's
+loss policy, not an exactly-once guarantee for external effects.
 
-Reports list hooks in `follow_ups`. Once all parents have finished, a condition
-that does not match reports `not_applicable` without creating a task attempt or
-receipt. A hook's own failure is retained separately and does not by itself
-fail the run or change the parents' receipts. To make a successful hook a
-required postcondition, have a task depend on it with `after`;
-that task will be blocked if the hook fails or does not apply.
-Graphs without hook declarations keep their existing behavior and report
-shape. This route is for `run`, exact `resume`, and `inspect`, not managed
-objects, deadlines, deferral, `RetrySafe`, or linked
-execution.
+A hook whose condition does not match is `skipped`, with no attempt. Its
+`trigger_rule` in `rflow inspect` is `on_success` or `on_failure`. A hook's
+own failure is its own history: it does not fail the run, does not change the
+run's state in `rflow runs list` and does not change the exit status of
+`rflow run`. To make a successful hook a required postcondition, have a task
+depend on it with `after`; that task is `upstream_failed` if the hook fails,
+which fails the run, and `skipped` if the hook does not apply.
 
 ## Bind a resource to a Python task
 
@@ -233,5 +231,9 @@ inherit the submitter's environment. Exact resume of an accepted task does
 not reopen its resources. A Python producer or consumer in a supported named
 output graph can bind resources. Cleanup must succeed before encoding the
 producer's returned values, so a failed cleanup cannot publish a partial
-bundle or release a consumer. YAML resource declarations, process-scoped
-resources, and checkpoint or asset plans with resources are not supported.
+bundle or release a consumer. The execution engine's worker opens and closes
+a task's resources in the body's own process, on SQLite and PostgreSQL. A
+failed task's `failure_class` in `rflow inspect` is `resource_setup`,
+`resource_cleanup` or `resource_setup_and_cleanup`, with no message.
+YAML resource declarations, process-scoped resources, and checkpoint or asset
+plans with resources are not supported.

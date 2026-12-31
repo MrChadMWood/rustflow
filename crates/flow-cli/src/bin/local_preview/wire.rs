@@ -347,8 +347,8 @@ use flow_model::preview_submission::TerminalRule;
 
 /// An authored trigger rule. `all_done` and the two hooks are the old
 /// scalar routes' terminal rules; the four others exist only on the
-/// execution engine (`legacy_facets` keeps a plan using them off the old
-/// routes, and the admission table refuses them on an old route).
+/// execution engine (the admission table refuses them on an old route).
+/// Every rule lowers onto the engine ([`TriggerRule::engine`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerRule {
@@ -376,16 +376,17 @@ impl TriggerRule {
         matches!(self, Self::OnSuccess | Self::OnFailure)
     }
 
-    /// The execution engine's rule; hooks have none.
-    pub fn engine(self) -> Option<flow_store_api::TriggerRule> {
+    /// The execution engine's rule.
+    pub fn engine(self) -> flow_store_api::TriggerRule {
         use flow_store_api::TriggerRule as E;
         match self {
-            Self::AllDone => Some(E::AllDone),
-            Self::AllSuccess => Some(E::AllSuccess),
-            Self::OneSuccess => Some(E::OneSuccess),
-            Self::NoneFailed => Some(E::NoneFailed),
-            Self::NoneFailedMinOneSuccess => Some(E::NoneFailedMinOneSuccess),
-            Self::OnSuccess | Self::OnFailure => None,
+            Self::AllDone => E::AllDone,
+            Self::AllSuccess => E::AllSuccess,
+            Self::OneSuccess => E::OneSuccess,
+            Self::NoneFailed => E::NoneFailed,
+            Self::NoneFailedMinOneSuccess => E::NoneFailedMinOneSuccess,
+            Self::OnSuccess => E::OnSuccess,
+            Self::OnFailure => E::OnFailure,
         }
     }
 

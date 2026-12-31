@@ -80,13 +80,35 @@ vocabulary! {
 }
 
 vocabulary! {
+    /// `OnSuccess` and `OnFailure` are follow-up hooks: after every
+    /// predecessor settled, the task runs when all succeeded (`on_success`)
+    /// or when at least one failed (`on_failure`), and is `skipped`
+    /// otherwise. A hook's own failure does not fail its run
+    /// ([`TriggerRule::is_hook`]).
     TriggerRule {
         AllSuccess => "all_success",
         AllDone => "all_done",
         OneSuccess => "one_success",
         NoneFailed => "none_failed",
         NoneFailedMinOneSuccess => "none_failed_min_one_success",
+        OnSuccess => "on_success",
+        OnFailure => "on_failure",
     }
+}
+
+impl TriggerRule {
+    /// A follow-up hook: its failure is its own history, not its run's
+    /// outcome. A task that lists the hook in `after` makes the hook's
+    /// success part of the run's success condition (it is then
+    /// `upstream_failed` or `skipped`).
+    pub const fn is_hook(self) -> bool {
+        matches!(self, Self::OnSuccess | Self::OnFailure)
+    }
+
+    /// SQL over invocation alias `i`: the invocation is a failed hook, which
+    /// does not count toward its run's outcome.
+    pub const FAILED_HOOK_SQL: &'static str =
+        "(i.\"state\" = 'failed' AND i.\"trigger_rule\" IN ('on_success', 'on_failure'))";
 }
 
 vocabulary! {
