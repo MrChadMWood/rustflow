@@ -39,8 +39,10 @@ checks that:
    state and each accepted outcome naming an outcome batch that is in the
    archive, also with every other file of the archive moved away; with the
    batch file gone it answers ``HISTORY_BATCH_UNAVAILABLE``, with other
-   bytes under its name ``HISTORY_BATCH_DIVERGED`` and, on S3 with the keys
-   refused, ``HISTORY_DESTINATION_UNAVAILABLE`` (R32-PC07-8 with ``--s3``);
+   bytes under its name (the same size, or the pinned bytes followed by
+   more) ``HISTORY_BATCH_DIVERGED`` and, on S3 with the keys refused or the
+   applied endpoint unreachable (a closed loopback port),
+   ``HISTORY_DESTINATION_UNAVAILABLE`` (R32-PC07-8 with ``--s3``);
 5. (R32-PC07-5) a default worker that exits after its tasks archives its run
    first, also with ``auto-maintenance`` off; a later idle worker finds
    nothing to export and writes nothing; a ``history``-role worker whose
@@ -56,6 +58,8 @@ import hashlib
 import json
 import os
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -110,6 +114,17 @@ workers:
     archiver:
       roles: [history]
       destinations: [archive]
+"""
+# Run argv[2:] as a forked child and write its peak RSS (KiB) to argv[1].
+PEAK = """\
+import os, sys
+pid = os.fork()
+if pid == 0:
+    os.execv(sys.argv[2], sys.argv[2:])
+_, status, usage = os.wait4(pid, 0)
+with open(sys.argv[1], "w") as out:
+    out.write(str(usage.ru_maxrss))
+sys.exit(os.waitstatus_to_exitcode(status))
 """
 BUCKET = "rf-history"
 CRASH = "RUSTFLOW_HISTORY_CRASH"
@@ -218,6 +233,22 @@ class Case:
     def inspect(self, run_id):
         return self.json(f"inspect {run_id}", "deploy", "inspect", "--run-id", run_id,
                          "--profile", self.profile)
+
+    def inspect_peak(self, run_id):
+        """`deploy inspect` of `run_id` and the peak resident memory, in
+        bytes, of the command and every process it waited for. A fresh
+        launcher forks the command, so the peak is the command's own and not
+        this process's (which a spawned child's exec would record)."""
+        peak = self.root / "peak"
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", PEAK, peak, self.journey.flow, "deploy", "inspect",
+             "--run-id", run_id, "--profile", self.profile],
+            cwd=self.empty, env=self.env, stdin=subprocess.DEVNULL, capture_output=True,
+            check=False)
+        text = result.stdout.decode("utf-8", errors="replace")
+        require(result.returncode == 0, f"inspect {run_id}: {result.returncode}: "
+                f"{text[-2000:]} {result.stderr[-2000:]!r}")
+        return json.loads(text), int(peak.read_text()) * 1024
 
     def export(self, env=None, code=0, error=None):
         stdout = self.command("history export-engine", "history", "export-engine",
@@ -402,6 +433,22 @@ def removed(case, document):
     require(diverged == {"batch": document["batch"], "error": "HISTORY_BATCH_DIVERGED"},
             f"inspect of other bytes: {diverged}")
     case.archive.remove(name)
+    # The pinned bytes followed by 64 MiB more: the object is not the batch,
+    # and the read is bounded by the pinned size, so the command's peak
+    # memory stays far below what reading the object would take.
+    case.archive.write(name, aside[name])
+    _, baseline = case.inspect_peak(second)
+    extra = 64 << 20
+    case.archive.remove(name)
+    case.archive.write(name, aside[name] + b" " * extra)
+    longer, peak = case.inspect_peak(second)
+    require(longer["archive"] == {"batch": document["batch"], "error": "HISTORY_BATCH_DIVERGED"},
+            f"inspect of a longer object: {longer}")
+    require(peak < baseline + extra // 2,
+            f"inspect of a longer object peaked at {peak} bytes ({baseline} for the batch)")
+    print(f"inspect peak RSS: {baseline} bytes for the batch, {peak} bytes with "
+          f"{extra} bytes more in the object")
+    case.archive.remove(name)
     for other, data in aside.items():
         case.archive.write(other, data)
     if case.minio is not None:
@@ -410,6 +457,17 @@ def removed(case, document):
         require(refused == {"batch": document["batch"],
                             "error": "HISTORY_DESTINATION_UNAVAILABLE"},
                 f"inspect with refused keys: {refused}")
+        # The applied endpoint cannot be reached: nothing listens on it.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            closed = f"http://127.0.0.1:{probe.getsockname()[1]}"
+        case.apply(DESTINATION.format(location=case.location.replace(
+            json.dumps(case.minio.endpoint), json.dumps(closed))))
+        unreachable = case.inspect(second)["archive"]
+        require(unreachable == {"batch": document["batch"],
+                                "error": "HISTORY_DESTINATION_UNAVAILABLE"},
+                f"inspect with an unreachable endpoint: {unreachable}")
+        case.apply(DESTINATION.format(location=case.location))
     require(case.inspect(second) == report, "inspect after the archive was restored")
 
 
