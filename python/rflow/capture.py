@@ -36,18 +36,18 @@ def sealed_json_rows():
 
 
 def _read_declaration(path):
-    from .local import _SOURCE_LIMIT, _read_regular_file
+    from .local import _SOURCE_LIMIT, _ast_shape, _read_regular_file
 
     source = _read_regular_file(path, _SOURCE_LIMIT, "capture declaration")
     try:
-        actual = ast.dump(ast.parse(source.decode("utf-8")))
-    except (ValueError, SyntaxError, RecursionError):
+        actual = _ast_shape(ast.parse(source.decode("utf-8")))
+    except (ValueError, SyntaxError, RecursionError, MemoryError):
         raise ValueError("invalid capture declaration") from None
     for marker, declaration in (
         ("python-declaration", _ORDERS_DECLARATION),
         ("sealed-json-declaration", _SEALED_JSON_DECLARATION),
     ):
-        if actual == ast.dump(ast.parse(declaration)):
+        if actual == _ast_shape(ast.parse(declaration)):
             # Pass the checked bytes, not a path to reopen after claim.
             return marker, source
     raise ValueError("capture requires a standalone stock orders or sealed JSON rows declaration")

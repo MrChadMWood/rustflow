@@ -2616,23 +2616,29 @@ def _merge_dependency_defaults(options, function, defined, seen):
 
 
 def _passive_annotation(node):
-    """A type expression that only names types: no calls, lambdas or operators but ``|``."""
-    try:
+    """A type expression that only names types: no calls, lambdas or operators but ``|``.
+
+    The walk keeps its own stack, so a long ``A | B | ...`` union is read at
+    any depth Python parses."""
+    pending = [node]
+    while pending:
+        node = pending.pop()
         if isinstance(node, ast.Name):
-            return True
+            continue
         if isinstance(node, ast.Attribute):
-            return _passive_annotation(node.value)
-        if isinstance(node, ast.Constant):
-            return node.value is None or node.value is Ellipsis or type(node.value) is str
-        if isinstance(node, ast.Subscript):
-            return _passive_annotation(node.value) and _passive_annotation(node.slice)
-        if isinstance(node, (ast.Tuple, ast.List)):
-            return all(_passive_annotation(element) for element in node.elts)
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-            return _passive_annotation(node.left) and _passive_annotation(node.right)
-    except RecursionError:
-        pass
-    return False
+            pending.append(node.value)
+        elif isinstance(node, ast.Constant):
+            if not (node.value is None or node.value is Ellipsis or type(node.value) is str):
+                return False
+        elif isinstance(node, ast.Subscript):
+            pending += (node.value, node.slice)
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            pending += node.elts
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            pending += (node.left, node.right)
+        else:
+            return False
+    return True
 
 
 def _is_task_function(node):
@@ -2954,7 +2960,11 @@ def _parse_source(source):
             warnings.simplefilter("ignore")  # Compile warnings may contain source text.
             tree = ast.parse(source, filename="<local source>")
             # Parsing alone misses scope errors, e.g. return outside a function.
-            code = compile(tree, "<local source>", "exec", dont_inherit=True)
+            # Compile the text, not the tree: Python 3.11 converts a tree
+            # back recursively, within the recursion limit (about 990
+            # levels), while its compiler takes the text about three times
+            # as deep.
+            code = compile(source, "<local source>", "exec", dont_inherit=True)
         for token in tokenize.generate_tokens(
             io.StringIO(source, newline=None).readline
         ):
@@ -2962,10 +2972,146 @@ def _parse_source(source):
                 raise ValueError(f"line {token.start[0]}: use ASCII identifiers")
     except SyntaxError as exc:
         location = f"line {exc.lineno}: " if exc.lineno is not None else ""
+        if exc.msg.startswith("too many "):
+            # A nesting limit of Python's own (parentheses, blocks).
+            raise ValueError(f"{location}{exc.msg} for Python's compiler") from None
         raise ValueError(f"{location}invalid Python syntax") from None
-    except (RecursionError, tokenize.TokenError):
-        raise ValueError("invalid or too complex Python source") from None
+    except (RecursionError, MemoryError):
+        # CPython's parser and compiler bound how deeply an expression or
+        # an elif chain nests; past that they raise these, without a line.
+        raise ValueError(_too_deep(source)) from None
+    except tokenize.TokenError:
+        raise ValueError("invalid Python source") from None
     return tree, code
+
+
+# What CPython accepts in a function body, measured for each version.
+_NESTING_LIMITS = (
+    "Python 3.11 accepts about 2,900 chained operators or elif branches; 3.12 and "
+    "later about 5,900 elif branches and 9,900 (3.14: 28,000) chained operators"
+)
+
+
+def _too_deep(source):
+    """The refusal of a source nested past Python's own compiler limits: it
+    names the first top-level statement that fails alone, as ``task NAME``
+    when a ``@task`` decorates it, and the limits by version."""
+    where, subject = "", "the module"
+    try:
+        found = _deep_statement(source)
+    except (SyntaxError, ValueError, tokenize.TokenError):
+        found = None
+    if found is not None:
+        line, subject = found
+        where = f"line {line}: "
+    version = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    return (
+        f"{where}{subject} nests too deeply for Python {version}'s compiler "
+        f"({_NESTING_LIMITS}); split the expression, e.g. sum([a, b, ...]) "
+        "for a + b + ..., or use a dict lookup for a long elif chain"
+    )
+
+
+def _deep_statement(source):
+    """``(line, subject)`` of the first top-level statement (with its
+    decorators) that Python cannot parse or compile alone for its depth."""
+    lines = io.StringIO(source, newline="").readlines()
+    statements = []  # [first line, [first tokens of each logical line]]
+    level, start = 0, True
+    for token in tokenize.generate_tokens(io.StringIO(source, newline=None).readline):
+        kind = token.type
+        if kind == tokenize.INDENT:
+            level += 1
+        elif kind == tokenize.DEDENT:
+            level -= 1
+        elif kind == tokenize.NEWLINE:
+            start = True
+        elif kind in (tokenize.NL, tokenize.COMMENT, tokenize.ENCODING, tokenize.ENDMARKER):
+            continue
+        elif start:
+            start = False
+            if level == 0:
+                if statements and statements[-1][1][-1][0] == "@":
+                    statements[-1][1].append([token.string])
+                else:
+                    statements.append([token.start[0], [[token.string]]])
+        elif level == 0 and len(statements[-1][1][-1]) < 3:
+            statements[-1][1][-1].append(token.string)
+    for index, (line, logical) in enumerate(statements):
+        end = statements[index + 1][0] if index + 1 < len(statements) else len(lines) + 1
+        text = "".join(lines[line - 1:end - 1])
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                compile(text, "<local source>", "exec", dont_inherit=True)
+        except (RecursionError, MemoryError):
+            pass
+        except Exception:
+            continue
+        else:
+            continue
+        task = any(words[:2] == ["@", "task"] for words in logical)
+        head = next(words for words in logical if words[0] != "@")
+        if head[:1] == ["async"]:
+            head = head[1:]
+        if head[:1] in (["def"], ["class"]) and len(head) > 1:
+            kind = "task" if task and head[0] == "def" else (
+                "function" if head[0] == "def" else "class"
+            )
+            return line, f"{kind} {head[1]}"
+        return line, "the statement"
+    return None
+
+
+def _constant_names(source, names):
+    """``source`` with each ``ast.Name`` node of ``names`` written as the
+    string literal of its identifier, as planning canonicalizes a task
+    reference in ``inputs`` or ``after``.
+
+    Callers compile the text rather than a rewritten tree: a tree's
+    conversion and recursive walks fail far earlier than Python's compiler
+    does on text."""
+    if not names:
+        return source
+    lines = io.StringIO(source, newline="").readlines()
+    edits = {}
+    for node in names:
+        edits.setdefault(node.lineno - 1, []).append(
+            (node.col_offset, node.end_col_offset, repr(node.id))
+        )
+    for index, spans in edits.items():
+        # AST columns count UTF-8 bytes.
+        data = lines[index].encode("utf-8")
+        for start, end, text in sorted(spans, reverse=True):
+            data = data[:start] + text.encode("utf-8") + data[end:]
+        lines[index] = data.decode("utf-8")
+    return "".join(lines)
+
+
+def _ast_shape(tree):
+    """A text of ``tree``'s node types and fields without positions, like
+    ``ast.dump``, built with an explicit stack: equal for equal structures,
+    and independent of how deeply the tree nests."""
+    parts, pending = [], [(False, tree)]
+    while pending:
+        literal, item = pending.pop()
+        if literal:
+            parts.append(item)
+        elif isinstance(item, ast.AST):
+            pieces = [(True, type(item).__name__ + "(")]
+            for field in item._fields:
+                pieces += [(True, field + "="), (False, getattr(item, field, None)), (True, ",")]
+            pieces.append((True, ")"))
+            pending.extend(reversed(pieces))
+        elif isinstance(item, list):
+            pieces = [(True, "[")]
+            for element in item:
+                pieces += [(False, element), (True, ",")]
+            pieces.append((True, "]"))
+            pending.extend(reversed(pieces))
+        else:
+            parts.append(repr(item))
+    return "".join(parts)
 
 
 def _without_bind(tasks):
@@ -3734,7 +3880,8 @@ def _plan(
     if direct_references:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            code = compile(tree, "<local source>", "exec", dont_inherit=True)
+            code = compile(_constant_names(source, direct_references), "<local source>",
+                           "exec", dont_inherit=True)
     return code, tasks
 
 
