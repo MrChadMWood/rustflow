@@ -11,7 +11,11 @@ from a ``polars.DataFrame``: the flow's own stand-in class writes an Arrow
 IPC stream that Polars 2.2.0 recorded (``order_id`` int64, ``region``
 string_view, ``amount`` int64 in the first run and double in the second;
 three rows; every string cell starts with ``cell-``), so the gate needs no
-Polars. ``notes`` returns a JSON value. The journey checks that:
+Polars. ``notes`` returns a JSON value. A second flow ``sales.matrix``
+returns a ``numpy.ndarray`` the same way: its stand-in class and stand-in
+``numpy.lib.format.write_array`` write an npy file NumPy 2.5.2 recorded
+(``<i8``, shape ``(2, 3)``), so the gate needs no NumPy either. The journey
+checks that:
 
 1. (R32-G05-1) the default ``observed-schema`` is true with origin
    ``default``; each accepted ``load`` links its output to one stored
@@ -32,9 +36,17 @@ Polars. ``notes`` returns a JSON value. The journey checks that:
    ``schemas: observed_only``;
 5. (R32-G05-5) no cell value is in the lineage events or in any file of the
    read-model export;
-6. (R32-G05-6) with the override ``"sales.*": {observed-schema: false}``
-   (no ``GENERATION_NOT_APPLIED`` warning) a third run links no schema and
-   the earlier schemas stay.
+6. (R32-G05-2) a fourth run of the first stream links the first digest
+   and stores no schema again;
+7. (R32-G05-1) the accepted ``sales.matrix`` output (``npy/1``) links one
+   stored schema ``{format: npy/1, dtype: <i8}`` with shape ``[2,3]`` and
+   no row count;
+8. (R32-G05-6) with the override ``"sales.*": {observed-schema: false}``
+   (no ``GENERATION_NOT_APPLIED`` warning) a further run links no schema and
+   the earlier schemas stay; then with the deployment value
+   ``generate.observed-schema: false`` and no override (project show:
+   false, origin ``explicit``, no ``GENERATION_NOT_APPLIED``), a run of each
+   flow links no schema and every earlier schema and link stays.
 """
 
 import argparse
@@ -77,6 +89,10 @@ generate:
   overrides:
     "sales.*": {observed-schema: false}
 """
+DEPLOYMENT_OFF = """\
+generate:
+  observed-schema: false
+"""
 FLOW = """\
 from pathlib import Path
 
@@ -104,6 +120,37 @@ def load():
 def notes():
     return {{"note": "-".join(("cell", "json", "Z4q"))}}
 """
+# R32-G05-1: the default codec writes a numpy.ndarray with
+# numpy.lib.format.write_array; the stand-ins write the file NumPy recorded.
+MATRIX = """\
+import sys
+import types
+from pathlib import Path
+
+from rflow.local import task
+
+
+class ndarray:
+    \"\"\"Stands in for numpy.ndarray of a plain (non-object) dtype.\"\"\"
+
+    __module__ = "numpy"
+
+    class dtype:
+        hasobject = False
+
+
+def write_array(sink, array, allow_pickle):
+    sink.write(Path({npy!r}).read_bytes())
+
+
+@task
+def matrix():
+    numpy = types.ModuleType("numpy")
+    numpy.lib = types.SimpleNamespace(format=types.SimpleNamespace(write_array=write_array))
+    sys.modules["numpy"] = numpy
+    return ndarray()
+"""
+NPY = ("npy/1", {"format": "npy/1", "dtype": "<i8"}, "", "[2,3]")
 
 
 def fields(amount):
@@ -120,6 +167,8 @@ class Case:
         self.empty = self.root / "empty"
         self.empty.mkdir(parents=True)
         self.table = self.root / "table.arrows"
+        self.npy = self.root / "matrix.npy"
+        self.npy.write_bytes((FIXTURES / "matrix.npy").read_bytes())
         self.profile = self.root / "profile.json"
         self.runs, self.plans, self.exports = 0, 0, 0
         if postgres:
@@ -157,6 +206,7 @@ class Case:
         path = self.project / "flows" / "sales" / "orders.py"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(FLOW.format(table=str(self.table)))
+        path.with_name("matrix.py").write_text(MATRIX.format(npy=str(self.npy)))
         (self.project / "rflow_project.yml").write_text(self.base + extra)
         self.plans += 1
         out = self.root / f"plan-{self.plans}.json"
@@ -165,16 +215,17 @@ class Case:
         return json.loads(self.command("project show", "project", "show", "--json",
                                        cwd=self.project))
 
-    def run(self, fixture):
-        self.table.write_bytes((FIXTURES / fixture).read_bytes())
+    def run(self, fixture=None, flow="sales.orders", tasks=2):
+        if fixture is not None:
+            self.table.write_bytes((FIXTURES / fixture).read_bytes())
         self.runs += 1
         run_id = f"observed-{self.runs}"
-        self.command(f"submit {run_id}", "deploy", "submit", "--flow", "sales.orders",
+        self.command(f"submit {run_id}", "deploy", "submit", "--flow", flow,
                      "--run-id", run_id, "--profile", self.profile)
         stdout = self.command("worker", "worker", "--profile", self.profile, "--idle-exit", "1")
         events = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
         exited = next(e for e in events if e.get("event") == "exited")
-        require(exited["succeeded"] == 2 and exited["failed"] == 0, f"{run_id}: {exited}")
+        require(exited["succeeded"] == tasks and exited["failed"] == 0, f"{run_id}: {exited}")
         return run_id
 
     def linked(self, run_id):
@@ -285,14 +336,40 @@ def steps(case, schemas):
     require(CELL not in lineage, "a cell value is in the lineage events")
     require(CELL not in written(directory), "a cell value is in the read-model export")
 
-    # 6: the override records none and keeps the earlier schemas.
-    shown = case.apply(OFF)
-    require(not [w for w in shown["warnings"] if w["code"] == "GENERATION_NOT_APPLIED"],
-            f"warnings: {shown['warnings']}")
+    # 6 (R32-G05-2): an equal schema is stored once; its link names the
+    # first digest.
+    repeat = case.run("orders_v1.arrows")
+    require(case.rows(f"SELECT schema_digest FROM @output_schema WHERE run = '{repeat}'")
+            == [(digests[first],)], f"{repeat}: {case.linked(repeat)}")
+    require(case.rows("SELECT digest, body FROM @observed_schema ORDER BY digest") == stored,
+            "an equal schema was stored again")
+
+    # 7 (R32-G05-1): an npy/1 value links its dtype and shape.
+    matrix = case.run(flow="sales.matrix", tasks=1)
+    require(case.linked(matrix) == {"matrix": NPY}, f"{matrix}: {case.linked(matrix)}")
+    require(len(case.rows("SELECT digest FROM @observed_schema")) == 3, "the npy schema")
+
+    # 8 (R32-G05-6): the override records none and keeps the earlier schemas.
+    def unchanged(what):
+        require(len(case.rows("SELECT digest FROM @observed_schema")) == 3,
+                f"the stored schemas {what}")
+        require(len(case.rows("SELECT slot FROM @output_schema")) == 4, f"the earlier links {what}")
+
+    def applied(shown, value, origin):
+        require(not [w for w in shown["warnings"] if w["code"] == "GENERATION_NOT_APPLIED"],
+                f"warnings: {shown['warnings']}")
+        leaf = shown["settings"]["generate"]["observed-schema"]
+        require((leaf["value"], leaf["origin"]) == (value, origin), f"observed-schema: {leaf}")
+
+    applied(case.apply(OFF), True, "default")
     third = case.run("orders_v1.arrows")
     require(case.linked(third) == {}, f"{third}: {case.linked(third)}")
-    require(len(case.rows("SELECT digest FROM @observed_schema")) == 2, "the stored schemas")
-    require(len(case.rows("SELECT slot FROM @output_schema")) == 2, "the earlier links")
+    unchanged("after the override")
+    # The deployment value alone, without the override.
+    applied(case.apply(DEPLOYMENT_OFF), False, "explicit")
+    for run_id in (case.run("orders_v2.arrows"), case.run(flow="sales.matrix", tasks=1)):
+        require(case.linked(run_id) == {}, f"{run_id}: {case.linked(run_id)}")
+    unchanged("after the deployment value")
 
 
 def main():

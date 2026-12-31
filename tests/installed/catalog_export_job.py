@@ -53,13 +53,24 @@ checks that:
    and digest the store holds; each run of a registered flow names it as
    its ``job``. Two exports of the store name one generation with the same
    packs, a re-export of the unchanged store is ``unchanged``, and no value,
-   source text or local path appears in any exported body.
+   source text or local path appears in any exported body. Each value's
+   ``version`` and each invocation's ``outcome_digest`` are the deployment's
+   keyed IDs (HMAC-SHA256 of the stored ``version_key`` over
+   ``rustflow/value-version/v1`` or ``rustflow/outcome-version/v1``, NUL and
+   the stored digest), never the stored digest (R32-G06-5).
 10. (R32-G07) an asset declared with ``description=``, ``owners=`` and
-    ``tags=`` in Python, and the same asset in a YAML manifest, plan the same
-    assets; after ``rflow run`` the catalog shows its owners, tags and
-    description as ``declared``, an asset declared without them has none of
-    them, and an owner of the wrong shape is refused by ``rflow run`` before
-    any store exists, naming the asset and the key.
+    ``tags=`` in Python, in a YAML manifest, and in an assets file
+    (``--assets``) beside a manifest without them, plans the same assets;
+    after ``rflow run`` the catalog shows its owners, tags and description
+    as ``declared``, an asset declared without them has none of them, and a
+    description, owner or tag that is empty or of the wrong shape is
+    refused by ``rflow run`` before any store exists, with
+    ``INVALID_ASSET_METADATA`` naming the asset and the key, at the
+    declaring Python line (``line 3:``) or YAML asset location (``YAML line
+    4, column 3:``).
+11. (R32-G01-4) a run of the project deployment submitted with ``rflow
+    deploy submit --param``: the parameter is stored as the run's context,
+    and its value appears in no body of the deployment's export.
 
 PostgreSQL shares the publication path (only the source reader differs; its
 reader is exercised by ``backend_parity``), so this journey runs on SQLite;
@@ -182,6 +193,35 @@ producers:
     callable: tasks.load
     bind: {orders: "dw:orders", plain: "dw:plain"}
 """
+DESCRIBED_ASSETS = """\
+assets:
+  "dw:orders":
+    roles: {key: order_id}
+    description: One row per order.
+    owners: [team:sales, {name: user:jdoe, type: MAINTAINER}]
+    tags: [pii, {tier: gold}]
+  "dw:plain":
+    roles: {key: id}
+"""
+# R32-G07-2 and 3: (replaced, replacement, the key the refusal names), in
+# the Python module and in the YAML manifest.
+REFUSED_PYTHON = (
+    ('"team:sales", ', "42, ", "owners entry 1"),
+    ('description="One row per order."', 'description=""', "description"),
+    ('description="One row per order."', "description=3", "description"),
+    ('owners=["team:sales", {"name": "user:jdoe", "type": "MAINTAINER"}]', "owners=[]", "owners"),
+    ('tags=["pii", {"tier": "gold"}]', "tags=[]", "tags"),
+    ('{"tier": "gold"}', '{"tier": 1}', "tags entry 2"),
+    ('tags=["pii", {"tier": "gold"}]', 'tags={"pii": "yes"}', "tags"),
+)
+REFUSED_YAML = (
+    ("[team:sales, ", "[42, ", "owners entry 1"),
+    ("description: One row per order.", 'description: ""', "description"),
+    ("owners: [team:sales, {name: user:jdoe, type: MAINTAINER}]", "owners: []", "owners"),
+    ("tags: [pii, {tier: gold}]", "tags: []", "tags"),
+    ("[pii, {tier: gold}]", "[{a: b, c: d}]", "tags entry 1"),
+)
+PARAMETER = "g01-parameter-marker-7Qx"
 DECLARED = {
     "description": "One row per order.",
     "owners": [{"name": "team:sales"}, {"name": "user:jdoe", "type": "MAINTAINER"}],
@@ -523,10 +563,15 @@ def bodies(directory, generation):
     return b"\n".join(out)
 
 
-# The documented keyed version ID of a value with content `digest`.
-def version_id(key, digest):
-    message = b"rustflow/value-version/v1\0" + bytes.fromhex(digest.removeprefix("sha256:"))
+# The documented keyed version ID of a value with content `digest`, and of an
+# acceptance with outcome digest `digest`.
+def version_id(key, digest, tag=b"rustflow/value-version/v1"):
+    message = tag + b"\0" + bytes.fromhex(digest.removeprefix("sha256:"))
     return hmac.new(bytes.fromhex(key), message, hashlib.sha256).hexdigest()[:32]
+
+
+def outcome_id(key, digest):
+    return version_id(key, digest, b"rustflow/outcome-version/v1")
 
 
 def facts(case):
@@ -546,7 +591,8 @@ def facts(case):
                 "SELECT commit_id, slot, size, digest FROM output ORDER BY commit_id, slot"):
             stored[commit] = (slot, size, digest)
         [(key,)] = conn.execute("SELECT key FROM version_key")
-        outcomes = [o for (o,) in conn.execute("SELECT outcome FROM acceptance")]
+        accepted = dict(conn.execute("SELECT commit_id, outcome FROM acceptance"))
+    outcomes = list(accepted.values())
     catalog, twin = case.root / "facts-site", case.root / "facts-twin"
     catalog.mkdir(mode=0o700)
     twin.mkdir(mode=0o700)
@@ -592,6 +638,9 @@ def facts(case):
                                            "codec": "default/1", "representation": "inline",
                                            "format": "value/1", "schema": None}],
                 f"{invocation['task']} values: {invocation['outputs']}")
+        # R32-G06-5: the outcome is published as its keyed ID.
+        require(invocation["outcome_digest"] == outcome_id(key, accepted[invocation["commit"]]),
+                f"{invocation['task']} outcome: {invocation['outcome_digest']}")
     [run] = export.collection("runs")
     require(run["job"] == "tasks", f"job of a plain run: {run['job']}")
     exported = bodies(catalog, first["generation"])
@@ -612,14 +661,33 @@ def described(case):
     python = json.loads(case.command("plan described", "plan", "dag.py", cwd=work))
     yaml = json.loads(case.command("plan described yaml", "plan", "tasks.py", "--yaml", "dag.yaml",
                                    "--json", cwd=work))
-    require(python["assets"] == yaml["assets"]
+    # R32-G07-4: the assets file form, beside a manifest without them.
+    require(DESCRIBED_ASSETS in DESCRIBED_YAML, "the manifest's assets section")
+    (work / "assets.yaml").write_text("schema_version: 1\n" + DESCRIBED_ASSETS, encoding="utf-8")
+    (work / "producers.yaml").write_text(DESCRIBED_YAML.replace(DESCRIBED_ASSETS, ""),
+                                         encoding="utf-8")
+    assets_file = json.loads(case.command(
+        "plan described assets file", "plan", "tasks.py", "--yaml", "producers.yaml",
+        "--assets", "assets.yaml", "--json", cwd=work))
+    require(python["assets"] == yaml["assets"] == assets_file["assets"]
             and python["assets"]["dw:orders"] == {"roles": {"key": ["order_id"]}, **DECLARED}
             and python["assets"]["dw:plain"] == {"roles": {"key": ["id"]}},
-            f"plans: {python['assets']} {yaml['assets']}")
-    (work / "bad.py").write_text(DESCRIBED.replace('"team:sales", ', "42, "), encoding="utf-8")
-    case.command("run refused owner", "run", "bad.py", "--db", "bad.sqlite", cwd=work, code=2,
-                 error="INVALID_ASSET_METADATA: asset dw:orders: owners entry 1")
-    require(not (work / "bad.sqlite").exists(), "a refused plan opened a store")
+            f"plans: {python['assets']} {yaml['assets']} {assets_file['assets']}")
+    # R32-G07-2 and 3: an empty or wrong-shaped field is refused before any
+    # store exists, at the declaring Python line or YAML asset location.
+    for n, (old, new, words) in enumerate(REFUSED_PYTHON):
+        require(old in DESCRIBED, f"refusal case {n}: {old}")
+        (work / "bad.py").write_text(DESCRIBED.replace(old, new), encoding="utf-8")
+        case.command(f"run refused {words}", "run", "bad.py", "--db", "bad.sqlite", cwd=work,
+                     code=2, error=f"line 3: INVALID_ASSET_METADATA: asset dw:orders: {words}")
+        require(not (work / "bad.sqlite").exists(), f"a refused plan opened a store: {new}")
+    for n, (old, new, words) in enumerate(REFUSED_YAML):
+        require(old in DESCRIBED_YAML, f"YAML refusal case {n}: {old}")
+        (work / "bad.yaml").write_text(DESCRIBED_YAML.replace(old, new), encoding="utf-8")
+        case.command(f"run refused YAML {words}", "run", "tasks.py", "--yaml", "bad.yaml",
+                     "--db", "bad.sqlite", cwd=work, code=2,
+                     error=f"YAML line 4, column 3: INVALID_ASSET_METADATA: asset dw:orders: {words}")
+        require(not (work / "bad.sqlite").exists(), f"a refused manifest opened a store: {new}")
     db = work / "described.sqlite"
     report = json.loads(case.command("rflow run described", "run", "dag.py", "--db", db, cwd=work))
     require(report["route"] == "engine" and report["state"] == "succeeded", f"rflow run: {report}")
@@ -639,6 +707,27 @@ def described(case):
             and plain["description"] is None, f"undescribed asset: {plain}")
 
 
+def parameters(case):
+    # 11. R32-G01-4: a run parameter is stored with the run, never exported.
+    run_id = f"orders-{len(case.runs) + 1}"
+    case.runs.append(run_id)
+    case.command(f"submit {run_id}", "deploy", "submit", "--flow", "etl.orders", "--run-id",
+                 run_id, "--param", f"secret={PARAMETER}", "--profile", case.profile)
+    exited = case.worker()
+    require(exited["succeeded"] == 2, f"worker for {run_id}: {exited}")
+    inspected = json.loads(case.command("deploy inspect", "deploy", "inspect", "--run-id", run_id,
+                                        "--profile", case.profile))
+    require(inspected["context"] == {"params": {"secret": PARAMETER}},
+            f"the stored context: {inspected.get('context')}")
+    catalog = case.root / "parameters"
+    reply = case.export(catalog)
+    export = served(catalog)
+    require(run_id in {run["id"] for run in export.collection("runs")}, f"{run_id} is not exported")
+    exported = bodies(catalog, reply["generation"])
+    for needle in (PARAMETER.encode(), json.dumps(PARAMETER).encode()):
+        require(needle not in exported, f"exported the parameter value {needle!r}")
+
+
 def run(journey):
     case = Case(journey)
     case.setup()
@@ -652,6 +741,7 @@ def run(journey):
     interrupted(case, generation)
     facts(case)
     described(case)
+    parameters(case)
 
 
 def main():

@@ -3,14 +3,19 @@ directory, or a key prefix of a MinIO bucket (``minio_fixture.Minio``).
 
 Both offer the same view, every file or object by its relative name with
 its bytes, and the edits a journey makes behind the product's back: remove
-one, or write other bytes under a name. S3 reads and writes go through the
-fixture's signed requests, never through the product.
+one, or write other bytes under a name. ``stamps`` names each file's write
+(inode and modification time, or the object's ETag and LastModified), so a
+journey can tell an object left in place from one written again. S3 reads
+and writes go through the fixture's signed requests, never through the
+product.
 """
 
 import re
 from pathlib import Path
 
 _KEY = re.compile(rb"<Key>([^<]*)</Key>")
+_CONTENTS = re.compile(rb"<Contents>(.*?)</Contents>", re.S)
+_FIELD = re.compile(rb"<(Key|LastModified|ETag)>([^<]*)</")
 
 
 class Directory:
@@ -26,6 +31,13 @@ class Directory:
         if not self.path.exists():
             return {}
         return {str(p.relative_to(self.path)): p.read_bytes()
+                for p in sorted(self.path.rglob("*")) if p.is_file()}
+
+    def stamps(self):
+        """Every file's (inode, modification time in ns), by relative path."""
+        if not self.path.exists():
+            return {}
+        return {str(p.relative_to(self.path)): (p.stat().st_ino, p.stat().st_mtime_ns)
                 for p in sorted(self.path.rglob("*")) if p.is_file()}
 
     def remove(self, name):
@@ -64,6 +76,19 @@ class Prefix:
         for key in sorted(k.decode() for k in _KEY.findall(body)):
             _, _, data = self.minio.request("GET", f"/{self.bucket}/{key}")
             out[key.removeprefix(self.prefix + "/")] = data
+        return out
+
+    def stamps(self):
+        """Every object's (ETag, LastModified), by name below the prefix."""
+        _, _, body = self.minio.request(
+            "GET", f"/{self.bucket}?list-type=2&max-keys=1000&prefix={self.prefix}/")
+        if b"<IsTruncated>true</IsTruncated>" in body:
+            raise AssertionError("more objects than one listing page")
+        out = {}
+        for entry in _CONTENTS.findall(body):
+            fields = {k.decode(): v.decode() for k, v in _FIELD.findall(entry)}
+            out[fields["Key"].removeprefix(self.prefix + "/")] = (fields["ETag"],
+                                                                 fields["LastModified"])
         return out
 
     def remove(self, name):
