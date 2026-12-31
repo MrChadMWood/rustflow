@@ -880,75 +880,37 @@ def resume(root, env):
                         "--run-id", "nightly").stdout)
     require(again["tasks"] == report(original)["tasks"], "a settled resume starts nothing")
 
-    # A task that waits on purpose. The run and the early resume return
-    # before the wake unless a slowed machine keeps one open past it; that
-    # command then runs the continuation itself, which its recorded claim
-    # shows, and the later commands find the run settled.
+    # A task that waits on purpose: the run waits for the wake and calls the
+    # body again with the checkpoint.
     work = new_dir(root, "resume-poll")
     copy("resume", work, "poll.py")
-    line = "rflow run poll.py --db poll.sqlite"
-    page._check(line)
-    ran = shell(work, env, line)
-    value = report(ran.stdout)
-    if continued(work, env, ran.returncode, value):
-        verified_late("resume-poll", "the run was still open at the wake")
-        settled = value["tasks"]
-    else:
-        require(ran.returncode == 1, f"rflow run: expected exit 1: {ran.stdout} {ran.stderr}")
-        eligible = value["tasks"]["poll"].get("eligible_at_ms")
-        require(states(value)["poll"] == "deferred" and eligible is not None, f"{value}")
-        [deferred] = attempts(work, env, "poll", "poll.sqlite")
-        # The body asks for the delay while its attempt is open: the wake is
-        # POLL_DELAY_MS after an instant inside the attempt, not after its end.
-        require(deferred["claimed_at_ms"] + POLL_DELAY_MS <= eligible
-                <= deferred["ended_at_ms"] + POLL_DELAY_MS, f"{value} {deferred}")
-        shown = report(page.run(work, "rflow inspect --db poll.sqlite"))["tasks"]["poll"]
-        require(shown["eligible_at_ms"] == eligible, f"inspect: {shown}")
-        resumed = flow(work, env, "resume", "poll.py", "--db", "poll.sqlite", code=None)
-        value = report(resumed.stdout)
-        if continued(work, env, resumed.returncode, value):
-            verified_late("resume-poll", "the early resume was still open at the wake")
-            settled = value["tasks"]
-        else:
-            require(resumed.returncode == 1 and states(value)["poll"] == "deferred",
-                    f"early resume: {value}")
-            wait_for("eligibility", lambda: time.time() * 1000 > eligible + 300)
-            settled = None
-    if settled is not None:
-        value = report(page.run(work, "rflow inspect --db poll.sqlite"))
-        require(value["tasks"] == settled, f"inspect: {value}")
+    value = report(page.run(work, "rflow run poll.py --db poll.sqlite"))
+    require(continued(work, env, 0, value), f"the run did not continue: {value}")
+
+    # Stopped while the task waits: inspect shows the wake; resume goes on
+    # at that time.
+    work = new_dir(root, "resume-poll-stopped")
+    copy("resume", work, "poll.py")
+    run = subprocess.Popen(["rflow", "run", "poll.py", "--db", "poll.sqlite"], cwd=work, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                           start_new_session=True)
+    try:
+        wait_for("the deferral", lambda: task_state(work, env, "poll", "poll.sqlite")
+                 == "deferred", run)
+    finally:
+        os.killpg(run.pid, signal.SIGKILL)
+        run.communicate()
+    value = report(page.run(work, "rflow inspect --db poll.sqlite"))
+    eligible = value["tasks"]["poll"].get("eligible_at_ms")
+    [deferred] = attempts(work, env, "poll", "poll.sqlite")
+    # The body asks for the delay while its attempt is open: the wake is
+    # POLL_DELAY_MS after an instant inside the attempt, not after its end.
+    require(states(value)["poll"] == "deferred" and eligible is not None
+            and deferred["claimed_at_ms"] + POLL_DELAY_MS <= eligible
+            <= deferred["ended_at_ms"] + POLL_DELAY_MS, f"{value} {deferred}")
     value = report(page.run(work, "rflow resume poll.py --db poll.sqlite"))
     require(value["tasks"]["downstream"]["value"] == 43, f"{value}")
     require(continued(work, env, 0, value), f"the resume did not run the continuation: {value}")
-
-    # The late order above, forced: a held task keeps the run open past the
-    # wake, so the run itself claims the continuation once it is due.
-    work = new_dir(root, "resume-poll-open")
-    copy("resume", work, "poll.py")
-    with (work / "poll.py").open("a") as source:
-        source.write(textwrap.dedent("""\
-
-
-            @task
-            def z_hold():
-                from pathlib import Path
-                from time import sleep
-
-                while not Path("go").exists():
-                    sleep(0.01)
-        """))
-    run = subprocess.Popen(["rflow", "run", "poll.py", "--db", "poll.sqlite"], cwd=work, env=env,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        rows = []
-        wait_for("the deferral", lambda: rows.append(task_row(work, env, "poll", "poll.sqlite"))
-                 or "eligible_at_ms" in rows[-1], run)
-        wait_for("the wake", lambda: now_ms() > rows[-1]["eligible_at_ms"])
-    finally:
-        (work / "go").touch()
-    value = report(finished(run, 0))
-    require(continued(work, env, run.returncode, value), f"the open run left the wake: {value}")
-    require(value["tasks"]["z_hold"]["status"] == "succeeded", f"{value}")
     page.finish()
 
 

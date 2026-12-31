@@ -2364,8 +2364,9 @@ fn lower_submission(raw: Vec<u8>, postgres: bool, run: Option<&str>) -> Result<e
     let routed = Plan::read_ordinary_routed(&raw[..], postgres, |plan| {
         facets = engine::legacy_facets(plan, postgres)
             .into_iter()
-            // An authored `retry_safe` loss policy is an engine facet for a
-            // task that is not a deferral root (deferral is its own facet).
+            // An authored `retry_safe` loss policy is an engine facet on a
+            // shared deployment for every task; a checkpoint task's lowers
+            // with its deferral.
             .filter(|facet| facet.name != "loss_policy")
             .collect();
         facets.is_empty()

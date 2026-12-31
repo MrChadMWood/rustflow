@@ -10,7 +10,7 @@ tools-tests/test_source_cli.py	253.230
 postgres-ordinary_subset_materialization	250.012
 daily_backfill_large_resume	237.000
 tools-tests/test_prepared_projects.py	234.617
-ordinary_deferral	211.719
+engine_deferral	120.000
 native-postgres/local_preview_ten_thousand_task_plan_pages_and_records_budgets	202.595
 tools-tests/test_publication_journey.py	200.093
 ordinary_environment_lifecycle	199.400
@@ -27,7 +27,6 @@ ui_core_only	20.000
 ui_sizes	10.000
 ordinary_sensor_atomic	119.340
 ordinary_daily_schedule	119.000
-ordinary_deferral_reentry	116.000
 worked_case_sqlite	109.667
 yaml-postgres-ready-sweep	100.340
 tools-tests/test_credential_driver_workflow.py	100.167
@@ -48,7 +47,7 @@ ordinary_materialization_staging_retry	81.000
 local-hij/postgres-history	80.913
 tools-tests/test_selected_provider_dependencies.py	171.645
 postgres-fault-paused-worker	77.621
-ordinary_postgres_deferral	76.187
+postgres-engine_deferral	120.000
 fault-paused-worker	75.287
 protected_once_inbox	71.187
 daily_backfill_stage_restart	66.502
@@ -71,7 +70,6 @@ tools-tests/test_terminal_handlers.py	49.650
 postgres-ordinary_retry	49.003
 ordinary_postgres_approved_runs	49.000
 tools-tests/test_native_checks.py	48.914
-postgres-deferral-reentry	48.000
 ordinary_retry	47.592
 postgres-ordinary_materialization	47.179
 tools-tests/test_blueprint_composition.py	46.518
@@ -142,7 +140,6 @@ ordinary_postgres_json	25.976
 postgres-ordered-hold-restart	25.849
 ordinary_yaml_retry	25.700
 ordinary_materialization_artifact_restore	25.512
-yaml-postgres-checkpoint	24.355
 incremental_capture	24.305
 ordinary_linked_json	24.197
 tools-tests/test_controls.py	24.136
@@ -165,7 +162,6 @@ native-postgres/a_lost_session_reconnects_and_the_same_engine_decides_its_unknow
 grouped_postgres_inbox	20.274
 tools-tests/test_graph_diagnostics.py	20.195
 tools-tests/test_predecessor_groups_execution.py	20.167
-postgres-ordinary_checkpoint_restore	20.000
 tools-tests/test_authoring_diagnostics.py	19.776
 ordinary_postgres_deadline	19.253
 postgres-ordered-inbox-reconcile	19.193
@@ -205,7 +201,6 @@ tools-tests/test_task_groups.py	15.344
 native-postgres/postgres_exclusion_release_preserves_once_and_operation_admission	15.291
 ordinary_named_upstream	15.207
 tools-tests/test_time_invocation.py	15.197
-ordinary_checkpoint_restore	15.000
 ordinary_postgres_named_json	14.845
 tools-tests/test_graph_assets.py	14.828
 local-hij/independent-destinations	14.783

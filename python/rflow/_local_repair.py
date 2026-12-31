@@ -180,7 +180,9 @@ def _verify(raw):
         )
         _, tasks = _plan(
             message["original"], subset_parameter=subset_parameter,
-            allow_deferral=parameter == "codec_origins",
+            # A checkpoint declaration runs on the execution engine (and,
+            # for an object consumer, on the codec-origins route).
+            allow_deferral=parameter in (None, "codec_origins"),
             allow_semantic_yield=semantic_yield,
             open_scope_out=[] if open_scope else None,
         )

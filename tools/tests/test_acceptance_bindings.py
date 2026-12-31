@@ -203,11 +203,6 @@ COVERED_VARIANTS = {
         frozenset(), 'the default run includes the retry-safe runner-loss case'),
     ('manual_policy_bypass', frozenset({'--once-only'})): (
         frozenset(), 'the default run is the once-only checks plus the held-bypass campaign'),
-    ('ordinary_checkpoint_restore', frozenset({'--stale-fence-probe'})): (
-        frozenset(), 'the probe needs a native test executable; the lane runs every other check'),
-    ('ordinary_checkpoint_restore', frozenset({'--postgres', '--stale-fence-probe'})): (
-        frozenset({'--postgres'}),
-        'the probe needs a native test executable; the lane runs every other check'),
     ('standard_observation_journey', frozenset({'--case'})): (
         frozenset(), 'the default run is every --case (g, s20, s21 and s23)'),
 }
@@ -252,6 +247,10 @@ UNBOUND_LANES = {
     # R32-G binds the installed s3_observation journey; the native
     # exact-version tests remain a supporting proof in the gate.
     'focused-native/sealed-s3-observation': _FOCUSED,
+    # Checkpoint deferral runs on the execution engine (engine_deferral binds
+    # R32-A, C, I and P06); the frozen route's deferral store tests remain a
+    # supporting proof while a plan with another legacy facet can reach it.
+    'focused-native/ordinary-deferral-native': _FOCUSED,
     'native-postgres/a_killed_worker_process_is_resumed_without_rerunning_successes_on_postgres': _POSTGRES,
     'native-postgres/worker_loop_passes_every_case_on_postgres': _POSTGRES,
     'native-postgres/a_read_member_reads_and_every_write_is_a_named_denial': _POSTGRES,

@@ -21,7 +21,7 @@ Workflows import from `rflow.local`, for example `from rflow.local import task`.
 | --- | --- |
 | [`task`](#task) | Mark a task with optional inputs, retry, control and asset declarations. |
 | [`resource`](#resource) | Declare a worker-local factory that returns a synchronous context manager. |
-| [`defer`](#defer) | Return a cooperative end from the first dispatch of a checkpoint_v1 task. |
+| [`defer`](#defer) | Return a cooperative end from a dispatch of a checkpoint_v1 task. |
 | [`run_context`](#run_context) | Return why the current run started, or `None`. |
 | [`RetryTask`](#retrytask) | Explicitly classify a task failure as safe to retry if it opted in. |
 | [`Throttled`](#throttled) | The service this task calls asked it to slow down (an HTTP 429). |
@@ -134,15 +134,14 @@ expires before admission reports `deadline_expired`; an interrupted
 deadline-bound claim stays held.
 
 For explicit cooperative deferral, use literal `deferral="checkpoint_v1"`
-on one scalar root with signature `(*, checkpoint)`, or one configured
-SQLite or dedicated PostgreSQL custom-object consumer (local artifact root)
-with a required keyword-only `checkpoint` alongside its bound inputs. The
-initial dispatch receives `None` and may return `defer(...)`. The
-continuation receives the exact checkpoint bytes; object inputs are decoded
-separately from their original receipts. On such a checkpoint root,
-`loss_policy="retry_safe"` permits only re-entry from the committed
-checkpoint after a lost continuation (up to the fourth epoch); a lost first
-segment and the default Hold stay held.
+on one scalar root with signature `(*, checkpoint)`. The execution
+engine runs it on SQLite, PostgreSQL and a shared deployment. The first
+dispatch receives `None` and may return `defer(...)`, which ends the
+attempt and frees its worker slot; each later dispatch receives the exact
+bytes of the latest committed checkpoint and may defer again or return
+the task's value. On the root, `loss_policy="retry_safe"` permits only
+re-entry from the committed checkpoint after a lost continuation; a lost
+first segment, and any loss under the default Hold, stays held.
 
 By default, all upstream tasks must succeed. In an unconfigured scalar
 SQLite or dedicated-socket PostgreSQL run or resume, use
@@ -284,11 +283,13 @@ Declare a worker-local factory that returns a synchronous context manager.
 def defer(*, delay_ms, checkpoint)
 ```
 
-Return a cooperative end from the first dispatch of a checkpoint_v1 task.
+Return a cooperative end from a dispatch of a checkpoint_v1 task.
 
-Use with a supported local task declaring `deferral="checkpoint_v1"`. Pass a delay of
-1–60,000 ms and a canonical JSON object as bytes (up to 2,048 bytes).
-The engine validates the request after the task returns.
+Use in a task declaring `deferral="checkpoint_v1"`. Pass a delay of
+1 ms to 30 days and the checkpoint as bytes: at most 16 KiB, stored with
+the run, or up to 1 MiB where an artifact store holds it. The next dispatch starts no earlier than the delay and receives
+exactly those bytes as its `checkpoint`. The engine validates the
+request after the task returns; an invalid request fails the attempt.
 
 ### run_context
 
@@ -699,8 +700,8 @@ attempt on an object graph or a stock named JSON graph. This
 bound is per command and does not make an uncertain attempt retryable.
 Object resume requires the original accepted bytes in the same artifact
 root.
-In a scalar Python SQLite DAG, one root can declare
-`deferral="checkpoint_v1"`. A future deferral wake returns incomplete.
+One scalar root can declare `deferral="checkpoint_v1"`; the run waits
+for each deferral's wake and goes on.
 With postgres=True, pass `object_store=PATH` instead of artifact_root to
 keep managed objects in a versioned S3-compatible bucket. PATH is an
 owner-private (mode 0600) JSON file with `endpoint`, `bucket`,
@@ -802,8 +803,9 @@ If run read asset roles with `assets=PATH`, pass a file with the same roles.
 For YAML managed objects, pass the original artifact root as well.
 For YAML checkpoint deferral, pass the exact original manifest and source.
 
-A due deferral receives its retained checkpoint; any original absolute
-cutoff still applies. A future wake returns incomplete.
+A deferred task's continuation receives its retained checkpoint, no
+earlier than its wake, which resume waits for; any original absolute
+cutoff still applies.
 Like run, return a report on success or raise LocalRunIncomplete with
 .report on incomplete work. This command does not wait for retry delays.
 

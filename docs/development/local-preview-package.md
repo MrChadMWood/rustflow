@@ -212,10 +212,10 @@ source archive, copied subdirectory, uncommitted source, or via an editable or
 separate metadata build. This is local-only, not a publication path or added
 platform qualification.
 
-Authored [SQLite checkpoint deferral](ordinary-sqlite-deferral.md) is in the
-stock payload with one native binary. Use the
-[exact stock wheel scenario](ordinary-sqlite-deferral.md#exact-stock-wheel-scenario)
-to verify it in a fresh ordinary install.
+Authored [checkpoint deferral](ordinary-sqlite-deferral.md) is in the
+stock payload with one native binary; its
+[verification](ordinary-sqlite-deferral.md#verification) installs the wheel in
+a fresh venv.
 
 ## Alpha Preview artifacts
 

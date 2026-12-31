@@ -1,9 +1,10 @@
 //! Lowering of `deferral="checkpoint_v1"` to the engine's checkpoint facet.
 //!
-//! This is the whole translation and nothing calls it yet: `engine::lower`
-//! keeps `deferral` and `loss_policy` among the legacy facets until the
-//! dispatcher moves them. Wiring it is one call per task after the
-//! `TaskSpec` is built, and removing `facet("deferral", 5)`.
+//! This is the whole translation: `engine::lower` calls it once per task
+//! after the `TaskSpec` is built, so a local `rflow run`/`resume`/`rerun`
+//! and a shared deployment's `deploy submit` lower the declaration alike.
+//! A `loss_policy` on a checkpoint task lowers here too; on any other task
+//! it is still the `loss_policy` legacy facet of a local run.
 //!
 //! What the declaration means on the engine:
 //!
@@ -66,14 +67,11 @@ mod tests {
         wire::Plan::parse(raw.as_bytes()).unwrap()
     }
 
-    /// The scalar lowering of the task without its stage 5 facets, then the
-    /// deferral declaration on top: what the wired path does.
+    /// The engine lowering of the plan, which applies the declaration.
     fn lowered(declaration: &str) -> PlanSpec {
-        let mut spec = engine::lower(&frame(""), Some("run")).unwrap().plan;
-        for (task, spec) in frame(declaration).tasks.iter().zip(&mut spec.tasks) {
-            lower_deferral(task, spec);
-        }
-        spec
+        let plan = frame(declaration);
+        assert!(engine::legacy_facets(&plan, false).is_empty());
+        engine::lower(&plan, Some("run")).unwrap().plan
     }
 
     #[test]

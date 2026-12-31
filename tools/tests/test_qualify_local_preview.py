@@ -107,7 +107,7 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("ordinary_named_slot_repair"), journeys)
         self.assertIn(qualify.journey("ordinary_named_upstream"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_linked_json_recovery"), journeys)
-        self.assertIn(qualify.journey("ordinary_postgres_deferral"), journeys)
+        self.assertIn(qualify.postgres("engine_deferral"), journeys)
         loss_policy = next(
             spec for spec in dict(qualify.NATIVE)["native-postgres"]
             if spec.name == "preview-retained-loss-policy"
@@ -125,7 +125,7 @@ class QualificationTests(unittest.TestCase):
             qualify.journey("ordinary_postgres_retry_safe_loss", "--yaml", name="yaml-postgres-retry-safe-loss"),
             journeys,
         )
-        self.assertIn(qualify.journey("ordinary_deferral"), journeys)
+        self.assertIn(qualify.journey("engine_deferral"), journeys)
         self.assertIn(qualify.journey("ordinary_daily_schedule"), journeys)
         self.assertIn(qualify.journey("worked_case_sqlite"), journeys)
         self.assertIn(qualify.journey("ordinary_yaml"), journeys)
@@ -1290,9 +1290,6 @@ class QualificationTests(unittest.TestCase):
                             "test_pinned_snapshot_excludes_late_ingestion_and_poison "
                             "(fixture) ... skipped 'requires the staged native snapshot fixture'\n"
                         )
-                    elif log.name == "deferral-lifecycle.log":
-                        self.assertEqual(kwargs["extra"]["RF_DEFERRAL_WHEEL"], str(wheel))
-                        self.assertEqual(kwargs["cwd"], Path(kwargs["extra"]["TMPDIR"]))
                     elif log.name == "paired-exact-resume.log":
                         self.assertEqual(argv[0], "/mock/cpython314")
                         self.assertEqual(argv[argv.index("--wheel-sha256") + 1], digest)
@@ -1321,15 +1318,13 @@ class QualificationTests(unittest.TestCase):
                 elif failure == "install":
                     self.assertEqual(list(failed), [f"{prefix}/install"])
                     self.assertEqual(blocked, dict.fromkeys(
-                        (f"{prefix}/observation", f"{prefix}/observation-skips",
-                         f"{prefix}/deferral-lifecycle"), f"{prefix}/install"))
+                        (f"{prefix}/observation", f"{prefix}/observation-skips"), f"{prefix}/install"))
                 elif failure == "fixture":
                     self.assertEqual(failed, {})
                     self.assertEqual(blocked, {
                         f"{prefix}/observation": "installed-supplements/observation-fixture",
                         f"{prefix}/observation-skips": "installed-supplements/observation-fixture",
                     })
-                    self.assertIn("deferral-lifecycle.log", ran)
                 else:
                     self.assertFalse(self.gate.outcomes)
                     self.assertEqual((lane / "paired-exact-resume.json").read_text(), "{}\n")
@@ -1604,7 +1599,7 @@ class QualificationTests(unittest.TestCase):
         consumers = [spec.name for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_HISTORY)]
         self.assertEqual(sorted(consumers), sorted(decisions.CONSUMERS))
         self.assertEqual(set(decisions.SUPPLEMENTS),
-                         {"observation", "deferral-lifecycle", "paired-exact-resume"})
+                         {"observation", "paired-exact-resume"})
         # Every H/I/J chain a lane defines has a decision, and every decision names a chain.
         lane, command = self.hij_lane_fixture("3.14")
         units = []
@@ -1676,8 +1671,7 @@ class QualificationTests(unittest.TestCase):
             (lane / "SHA256SUMS").write_text("".join(f"{digest}  {path.name}\n" for path, digest in expected))
             return wheel, expected
 
-        supplements = {"observation.log": "observation", "deferral-lifecycle.log": "deferral-lifecycle",
-                       "paired-exact-resume.log": "paired-exact-resume"}
+        supplements = {"observation.log": "observation", "paired-exact-resume.log": "paired-exact-resume"}
 
         def command(gate, argv, log, *, capture=False, **kwargs):
             log = log() if callable(log) else log

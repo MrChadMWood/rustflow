@@ -148,12 +148,14 @@ pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
 /// no facet; it is a parameter because later stages add backend facets.
 pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
-    let checks: [(bool, Facet); 14] = [
+    let checks: [(bool, Facet); 13] = [
         (plan.budgets.is_some(), facet("budgets", 5)),
-        (plan.has_deferral(), facet("deferral", 5)),
         (plan.has_once(), facet("once", 5)),
+        // A checkpoint task's `retry_safe` lowers with its deferral
+        // (`engine_checkpoint::lower_deferral`); on any other task it
+        // keeps the old route.
         (
-            any(|task| task.loss_policy.is_some()),
+            any(|task| task.loss_policy.is_some() && task.deferral.is_none()),
             facet("loss_policy", 5),
         ),
         (plan.repair_source.is_some(), facet("repair_source", 5)),
@@ -379,6 +381,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             once: false,
             checkpoint: None,
         });
+        super::engine_checkpoint::lower_deferral(task, tasks.last_mut().expect("just pushed"));
     }
     tasks.sort_unstable_by(|a, b| a.task.cmp(&b.task));
     let assets = plan
@@ -2849,8 +2852,12 @@ fn task_json<S: Store>(
     if invocation.cancel_requested {
         task["cancel_requested"] = true.into();
     }
-    // The persisted time a scheduled retry becomes claimable.
-    if invocation.state == InvocationState::RetryWait {
+    // The persisted time a scheduled retry, or a deferral's continuation
+    // (its wake), becomes claimable. Never the checkpoint bytes.
+    if matches!(
+        invocation.state,
+        InvocationState::RetryWait | InvocationState::Deferred
+    ) {
         task["eligible_at_ms"] = invocation.not_before_ms.into();
     }
     // A linked run's bound success has no attempt of its own.

@@ -2555,9 +2555,12 @@ def _sdk_plan(root, flow):
         elif flow["kind"] == "yaml":
             plan = local._execution_plan(
                 str(root / flow["implementation"]), yaml=str(root / flow["file"]), code=True,
+                allow_deferral=True,
             )
         else:
-            plan = local._execution_plan(str(root / flow["file"]), eligibility=True, code=True)
+            # A checkpoint task runs on the execution engine, as `rflow run`.
+            plan = local._execution_plan(str(root / flow["file"]), eligibility=True, code=True,
+                                         allow_deferral=True)
         # The project file's order values (requires, otherwise, start) are
         # explicit leaves; the code's own explicit values are the same.
         for entry in plan["tasks"]:
