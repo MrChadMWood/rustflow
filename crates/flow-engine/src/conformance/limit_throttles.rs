@@ -50,6 +50,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "a_throttle_never_shortens_a_pause_and_a_runs_waits_name_the_time_or_the_paused_limit",
             pauses_and_waits,
         ),
+        (
+            "a_run_page_carries_the_throttle_waits_of_its_own_tasks_from_its_snapshot",
+            page_throttles,
+        ),
     ]
 }
 
@@ -645,4 +649,56 @@ fn pauses_and_waits<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(view.paused_until_ms(), None);
     assert!(view.pause().expect("recorded").throttled.is_none());
     e.complete(&succeed(&second, "b")).unwrap();
+}
+
+fn page_throttles<B: Backend>(h: &mut Harness<B>) {
+    // `rflow inspect` reads each page with its tasks' throttle waits in one
+    // snapshot, so a task in `retry_wait` after a `Throttled` has its wait.
+    let (mut e, worker, t0) = start(
+        h,
+        vec![task("a"), task("b"), task("c")],
+        vec![throttling("api", 3, &["a", "b"], fixed(20, 2 * SECOND))],
+    );
+    let r = run(&mut e, ORDERS, "r1");
+    let (a, b) = (id(&r, "a"), id(&r, "b"));
+    // Both hold a slot before the first throttle pauses the limit.
+    let first = admit(&mut e, &worker, &a);
+    let second = admit(&mut e, &worker, &b);
+    e.complete(&throttled(&first, "a-1", None)).unwrap();
+    e.complete(&throttled(&second, "b-1", Some(3 * SECOND as u64)))
+        .unwrap();
+    let whole = e.run_throttles(&r.run).unwrap();
+    assert_eq!(whole.len(), 2);
+    // One task a page: each page has its own task's wait, and only that.
+    let mut after: Option<String> = None;
+    let mut seen = Vec::new();
+    loop {
+        let (page, throttles) = e.run_page_throttles(&r.run, after.as_deref(), 1).unwrap();
+        let Some((invocation, _)) = page.tasks.first() else {
+            assert!(throttles.is_empty());
+            break;
+        };
+        let task = invocation.id.task.clone();
+        let expected: Vec<_> = whole
+            .iter()
+            .filter(|found| found.last.task == task)
+            .cloned()
+            .collect();
+        assert_eq!(throttles, expected, "page of {task}");
+        if task != "c" {
+            assert_eq!(invocation.state, InvocationState::RetryWait);
+            assert_eq!(throttles[0].used, 1);
+            assert_eq!(throttles[0].last.wake_at_ms, invocation.not_before_ms);
+        }
+        seen.push(task.clone());
+        after = Some(task);
+    }
+    assert_eq!(seen, ["a", "b", "c"]);
+    assert_eq!(whole[0].last.wake_at_ms, t0 + 2 * SECOND);
+    assert_eq!(whole[1].last.wake_at_ms, t0 + 3 * SECOND);
+    // A page of every task has both waits, in task order.
+    let (_, throttles) = e
+        .run_page_throttles(&r.run, None, MAX_DISCOVERY_PAGE)
+        .unwrap();
+    assert_eq!(throttles, whole);
 }

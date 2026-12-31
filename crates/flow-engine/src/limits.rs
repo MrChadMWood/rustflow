@@ -1146,6 +1146,37 @@ impl<S: Store> Engine<S> {
         }
         Ok(tx.load_run_throttles(run)?)
     }
+
+    /// One page of `run` as [`Engine::run_page`] reads it, with the
+    /// throttle waits of the page's tasks as [`Engine::run_throttles`]
+    /// reads them, both from one read snapshot: a task the page shows in
+    /// `retry_wait` after a `Throttled` has that wait beside it, since the
+    /// completion writes both in one transaction.
+    pub fn run_page_throttles(
+        &mut self,
+        run: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<(RunPage, Vec<flow_store_api::limits::TaskThrottles>)> {
+        require(
+            valid_key(run)
+                && after.is_none_or(valid_key)
+                && (1..=MAX_DISCOVERY_PAGE).contains(&limit),
+        )?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let page = tx.load_run_page(run, after, limit)?;
+        if !page.deployment.limits || page.tasks.is_empty() {
+            return Ok((page, Vec::new()));
+        }
+        let tasks: BTreeSet<&str> = page
+            .tasks
+            .iter()
+            .map(|(invocation, _)| invocation.id.task.as_str())
+            .collect();
+        let mut throttles = tx.load_run_throttles(run)?;
+        throttles.retain(|found| tasks.contains(found.last.task.as_str()));
+        Ok((page, throttles))
+    }
 }
 
 /// The record of a pause, as the limit row stores it.
