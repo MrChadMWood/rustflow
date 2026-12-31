@@ -84,7 +84,7 @@ pub(super) fn batch(admission: &Admission, commit: &str, cursor: &str) -> Envelo
 }
 
 /// An empty poll: no value at all.
-fn empty(admission: &Admission, commit: &str, cursor: &str) -> Envelope {
+pub(super) fn empty(admission: &Admission, commit: &str, cursor: &str) -> Envelope {
     Envelope {
         outputs: Vec::new(),
         capture: Some(capture(PollCoverage::Empty, cursor)),

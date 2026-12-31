@@ -459,6 +459,10 @@ fn unchanged_slot<B: Backend>(h: &mut Harness<B>) {
         states(&mut e, NAME),
         vec![("v1".into(), ApplicationState::Confirmed)]
     );
+    // A restored copy keeps the unchanged acceptance as it is: no output.
+    e.deactivate().unwrap();
+    let report = h.restore_copy().engine().validate_restore().unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
 }
 
 /// A version a consumer has not consumed keeps its run (`unconsumed`)
@@ -668,6 +672,13 @@ fn restored_capture<B: Backend>(h: &mut Harness<B>) {
     let a = admit(&mut e, &worker, &id(&polled, "extract"));
     e.complete(&super::sources::batch(&a, "poll-1", "c1"))
         .unwrap();
+    // An empty poll's acceptance has no output: validation accepts it.
+    let quiet = e
+        .submit(&super::sources::plan(None), &request("poll-2"))
+        .unwrap();
+    let a = admit(&mut e, &worker, &id(&quiet, "extract"));
+    e.complete(&super::sources::empty(&a, "poll-2", "c1"))
+        .unwrap();
     produce(&mut e, &worker, "load-1", "v1");
     produce(&mut e, &worker, "load-2", "v2");
     let plan = consumer(task("apply"), port(|_| {}));
@@ -687,6 +698,6 @@ fn restored_capture<B: Backend>(h: &mut Harness<B>) {
     let source = restored.show_source("orders", 10).unwrap().unwrap();
     assert_eq!(
         (source.row.revision, source.row.cursor.as_deref()),
-        (1, Some("c1"))
+        (2, Some("c1"))
     );
 }

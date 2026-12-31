@@ -31,9 +31,10 @@ the repository's `web/catalog/README.md` (section `export-a-multi-run-workspace-
 Each file is read in its own format: an execution-engine database through
 the shared engine reader, any other through its old route's reader. Engine runs
 show their status, every task's attempts and accepted outcome, named DATA
-inputs as execution lineage, workers, and declared asset roles; the engine
-records no materializations, partitions, checks, recovery holds or automations
-yet, so its runs add none.
+inputs as execution lineage, workers and declared asset roles, and the
+engine deployment adds its materializations, partitions, check results,
+recovery holds, automations and streams, and its sources, consumers and
+imported lineage ([below](#see-sources-consumers-and-imported-lineage)).
 PostgreSQL deployments use
 `rflow catalog export-workspace-postgres "$SNAPSHOT" PROFILE [PROFILE ...]`, one
 reader profile per deployment; a database where both engine and old-route runs
@@ -85,6 +86,37 @@ again. Each RustFlow facet says whether what it carries is declared,
 supplied, accepted or observed. The identities and the facet table are in
 the repository's `docs/formats/local-preview-native.md` (OpenLineage
 identities and facets).
+
+### See sources, consumers and imported lineage
+
+An engine export has a **Capture** page with three tabs, read from the rows
+the deployment already holds (nothing more is declared):
+
+- **Sources**: each source a capturing task polls (`source("orders")`), its
+  revision and cursor, and its polls newest first (batch, empty or reset;
+  the run, the reported range and gap, the rows landed, and whether the
+  reported schema changed). The schema history lists each reported schema
+  with the poll that first reported it and its fields.
+- **Consumers**: each consumer port (`ASSET.unconsumed()`), its generation
+  and counts, and every version it was given: admitted, confirmed (with the
+  operation and changed rows), skipped (by the operator) or void (the
+  attempt failed). An asset page lists, for each materialization, the
+  consumers given it.
+- **Imported lineage**: each `lineage.imports` entry, its events with their
+  exact text (up to 64 KiB each; a longer event shows its size, and
+  `rflow lineage imports show --raw` returns it), and its claims: runs,
+  jobs, datasets, edges and facets as the producer reported them. Imported
+  events are observations: they never stand for a RustFlow run, attempt or
+  materialization, and the import's location is not exported.
+
+`rflow history export-engine` writes a capturing run's polls and a
+consuming run's confirmed and skipped versions into its run manifest, and
+`rflow catalog openlineage-engine` gives a consuming attempt's input
+dataset the `rflow_consumed` facet listing the versions it was given. The
+rows belong to the source and the consumer: a run removed by retention
+leaves its polls and the versions it consumed in the catalog.
+`rflow restore validate` reports a poll or a version whose materialization
+or run is missing from the copy (a run retention removed is not a problem).
 
 ### See where each task's code is and what it produced
 
@@ -241,7 +273,18 @@ is bound from. `rflow catalog export-sqlite` reads old-route stores only and
 refuses an execution-engine database with `CATALOG_ENGINE_SOURCE`, writing
 nothing.
 
-## Browse native metadata and observed lineage with the engine stopped
+## Browse old-route stores with the engine stopped
+
+The commands in this section read only old-route stores: a database made by
+the frozen old-route commands (`rflow materialize`, `rflow runs approve` and
+`work`, the `local-materialization-v1` and `local-preview-v1` runs) and the
+separate [local OpenLineage journal](local-openlineage.md#replay-local-openlineage-segments).
+They do not read an execution-engine deployment. For runs, assets and
+materializations made by `rflow run`, `rflow worker` or a project target,
+use `rflow catalog export-engine` or `export-workspace` (above); for
+OpenLineage events an outside producer writes, declare `lineage.imports`
+and read them on the Capture page
+([See sources, consumers and imported lineage](#see-sources-consumers-and-imported-lineage)).
 
 Use an owner-private native SQLite database and a dedicated, existing
 catalog directory outside the database, artifact, and task source trees.
