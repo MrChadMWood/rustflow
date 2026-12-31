@@ -329,8 +329,9 @@ Retired with their last bound case: every `rflow capture` and
 
 ## 4. Port plan
 
-One worker per item. Items 1, 2 and 6 can start now; 3 depends on 2; 4 on 3
-and on once scopes and loss policy being lowered; 5 on 1 and 3; 7 is last.
+One worker per item. Items 1, 2 and 5 can start now; 3 depends on 1 and 2;
+4 on 2 and on once scopes, loss policy and asset write scopes being lowered;
+6 on 1, 2 and 5; 7 is last.
 Each item moves `current_binding.route` of its cases to `engine` and leaves
 `verification_status` to the gate.
 
