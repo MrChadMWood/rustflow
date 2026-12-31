@@ -55,6 +55,7 @@ OBSERVATION_MODULES = (
     "tools.tests.test_standard_observation_journey",
     "tools.tests.test_indexed_observation_producer",
 )
+ENGINE_STORE = Path("tools/tests/installed_engine_store.py")
 PAIRED_RESUME = Path("tools/ordinary_scalar_measurement.py")
 
 
@@ -963,6 +964,11 @@ SOURCE = (
 # longest-first scheduling. A check missing from the table is scheduled first.
 JOURNEY_DURATIONS = Path(__file__).with_name("qualify_journey_durations.tsv")
 MAX_INSTALLED_JOBS = 8
+# Fixtures that are not PostgreSQL servers or their relays (those use short
+# private socket directories) put Unix sockets under the scratch directory,
+# and a socket path is at most 107 bytes. Every lane passes with scratch this
+# long; a longer one is refused before any work instead of failing lanes.
+MAX_TMP_DIR_BYTES = 40
 # Developer-module shards. Measured on 16 pinned CPUs beside the native
 # track: 8 shards finish in about 750-800 s; 12 finish sooner but trip the
 # load-sensitive product deadlines of the candidate profiles more often.
@@ -2258,6 +2264,13 @@ class Gate:
                         f"expected only the staged native snapshot skip; see {log}",
                     )
 
+                def engine_store():
+                    self.command(
+                        (installed["python"], "-IB", ROOT / ENGINE_STORE, "-v"),
+                        lane / "engine-store.log",
+                        extra=env | {"RF_ENGINE_STORE_WHEEL": str(wheel)}, cwd=scratch,
+                    )
+
                 report = {}
 
                 def paired():
@@ -2284,6 +2297,8 @@ class Gate:
                     self.chain(prefix, [("observation", observation), ("observation-skips", observation_skips)],
                                needs or (None if observation_fixture else
                                          "installed-supplements/observation-fixture"))
+                if wanted("engine-store"):
+                    self.chain(prefix, [("engine-store", engine_store)], needs)
                 if wanted("paired-exact-resume"):
                     self.chain(prefix, [("paired-exact-resume", paired),
                                         ("paired-exact-resume-evidence", paired_evidence)], cause)
@@ -2796,6 +2811,7 @@ def inventory(installed_supplements=False, tier=None):
             return full if decision.gate == decision.full else f"{full}; release gate {', '.join(decision.gate)}"
 
         print(f"installed-supplements/observation ({lanes('observation')}):", *OBSERVATION_MODULES)
+        print(f"installed-supplements/engine-store ({lanes('engine-store')}):", ENGINE_STORE)
         print(f"installed-supplements/paired-exact-resume ({lanes('paired-exact-resume')}):",
               PAIRED_RESUME, *PAIRED_RESUME_ARGS)
     for spec in REHEARSAL_NATIVE:
@@ -3192,7 +3208,7 @@ def preflight(args, env):
     if args.installed_supplements:
         for path in (
             *(Path(module.replace(".", "/") + ".py") for module in OBSERVATION_MODULES),
-            PAIRED_RESUME,
+            ENGINE_STORE, PAIRED_RESUME,
         ):
             require((ROOT / path).is_file(), f"cut lacks installed supplement: {path}")
     interpreters = tuple((minor, getattr(args, key)) for minor, key in python_lanes(args))
@@ -3327,7 +3343,8 @@ def main(argv=None):
     parser.add_argument(
         "--tmp-dir",
         type=Path,
-        help="short, existing external fixture scratch path (default: system temp directory)",
+        help=f"existing external fixture scratch path of at most {MAX_TMP_DIR_BYTES} bytes "
+             "(default: system temp directory)",
     )
     parser.add_argument("--python311", default=os.environ.get("RUSTFLOW_QUALIFY_PY311"),
                         help="CPython 3.11: the oldest lane (release gate and full matrix)")
@@ -3344,7 +3361,7 @@ def main(argv=None):
     )
     parser.add_argument(
         "--installed-supplements", action="store_true",
-        help="also run same-wheel OpenLineage on both lanes and paired exact resume on 3.14",
+        help="also run same-wheel OpenLineage and the engine store check on both lanes and paired exact resume on 3.14",
     )
     parser.add_argument("--release", action="store_true",
                         help="build and qualify the versioned alpha release artifacts")
@@ -3517,6 +3534,13 @@ def main(argv=None):
             if builds_native:
                 args.cargo_target_dir = outside(args.cargo_target_dir)
             require(args.tmp_dir.is_dir(), "fixture scratch directory does not exist")
+            length = len(os.fsencode(args.tmp_dir))
+            require(
+                length <= MAX_TMP_DIR_BYTES,
+                f"fixture scratch directory {args.tmp_dir} is {length} bytes; fixtures put Unix "
+                f"sockets (at most 107 bytes a path) under it, so give --tmp-dir a path of at "
+                f"most {MAX_TMP_DIR_BYTES} bytes",
+            )
             env = {
                 key: value
                 for key, value in os.environ.items()

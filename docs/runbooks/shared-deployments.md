@@ -63,7 +63,7 @@ read.
 
 | URL | Transport |
 | --- | --- |
-| host is a socket directory (`postgresql://user@%2Frun%2Fpostgresql/db`) | Unix socket; TLS settings are refused |
+| host is a socket directory (`postgresql://user@%2Frun%2Fpostgresql/db`) | Unix socket; TLS settings are refused, and so is a directory whose socket path (`DIR/.s.PGSQL.PORT`) exceeds the 107-byte Unix limit |
 | TCP, no `sslmode` or `sslmode=verify-full` | TLS; certificate chain to `sslrootcert` **and** host name verified |
 | `sslmode=verify-ca`, or `require` with `sslrootcert` | TLS; chain verified, host name not |
 | `sslmode=require` without `sslrootcert`, `prefer`, `allow` | refused: these would not verify, or would fall back to plaintext |

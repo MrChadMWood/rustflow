@@ -914,8 +914,8 @@ fn a_plain_run_goes_to_the_old_route_only_for_a_store_the_old_route_opens() {
     }
     // An engine deployment restamped with the old route's or an unknown
     // format belongs to neither route: it stays with the engine, which
-    // refuses it by name (the installed deferral lifecycle checks the
-    // message; this build has no worker loop), and it is unchanged.
+    // refuses it by name (tools/tests/installed_engine_store.py checks the
+    // installed commands; this build has no worker loop), and it is unchanged.
     let engine = scratch.0.join("restamped.sqlite");
     let store = flow_store::v2::SqliteStore::initialize(&engine, "other").unwrap();
     for version in [70, 106, flow_store_api::schema::FORMAT + 1] {

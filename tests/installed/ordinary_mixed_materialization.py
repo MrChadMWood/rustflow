@@ -17,6 +17,7 @@ from ordinary_materialization import check_postgres_restart
 from ordinary_multi_materialization import content_id, slots
 from ordinary_rerun import check_effects
 from ordinary_scalar_materialization import run_installed
+from postgres_preview import socket_directory
 
 A, B = KEYS = ("ns:a", "ns:b")
 DECLARATION = f"@task(assets={list(KEYS)!r})"
@@ -760,10 +761,11 @@ def check_journey(root, flow, python, env, pg=None):
 
     # Invalid options/plans must fail before even opening the private socket.
     if pg:
+        trap_dir = socket_directory(pg, "trap-")
         with socket.socket(socket.AF_UNIX) as trap:
-            trap.bind(str(root / ".s.PGSQL.5432"))
+            trap.bind(str(trap_dir / ".s.PGSQL.5432"))
             trap.listen()
-            address = str(root).replace("\\", "\\\\").replace("'", "\\'")
+            address = str(trap_dir).replace("\\", "\\\\").replace("'", "\\'")
             settings = pg.flow_env(db, address=f"host='{address}'")
             for argv in (
                 [*base, "--asset", A],

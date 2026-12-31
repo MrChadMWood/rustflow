@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -34,6 +35,19 @@ MIN_INT = -(2**63)
 MAX_INT = 2**63 - 1
 # Native renewal exchange budget of the local runner: LEASE_MS (35 s) / 7.
 RENEWAL_EXCHANGE_BUDGET_S = 5
+# A Unix socket path is at most 107 bytes. Fixture socket directories live
+# in private directories under this short parent, not under the journey's
+# root, whose length the caller (TMPDIR or --tmp-dir) chooses.
+SOCKET_PARENT = Path("/tmp")
+
+
+def socket_directory(owner, prefix):
+    """A fresh private (0700) directory for Unix sockets whose path does
+    not depend on the caller's temporary directory. It is removed with
+    ``owner`` (or at interpreter exit)."""
+    directory = Path(tempfile.mkdtemp(prefix=prefix, dir=SOCKET_PARENT))
+    weakref.finalize(owner, shutil.rmtree, str(directory), ignore_errors=True)
+    return directory
 
 
 def untrapped(label, args, *, cwd, env, trap):
@@ -75,7 +89,8 @@ class Journey:
         self.docker = [docker, "--host=unix:///var/run/docker.sock"]
         self.secret = "G2_DSN_" + secrets.token_hex(16)
         self.sentinels = (*SENTINELS, self.secret)
-        self.socket = root / "sock"
+        # The server's socket directory, inside a private short directory.
+        self.socket = socket_directory(self, "rfpg-") / "sock"
         self.name = root.name
         self.flow = root / "venv/bin/rflow"
 
@@ -739,7 +754,7 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
     ready = Event()
     retired = _Retirement()
     done = Event()
-    directory = Path(tempfile.mkdtemp(prefix=f"proxy-{role}-", dir=journey.root))
+    directory = socket_directory(journey, f"proxy-{role}-")
     address = directory / journey.socket_file.name
 
     def exchange(client):

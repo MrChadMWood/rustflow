@@ -254,6 +254,7 @@ class QualificationTests(unittest.TestCase):
         ]
         for extra, expected in (([], self.root), (["--tmp-dir", str(explicit)], explicit)):
             with self.subTest(extra=extra), \
+                    patch.object(qualify, "MAX_TMP_DIR_BYTES", len(qualify.os.fsencode(explicit))), \
                     patch.object(qualify.tempfile, "gettempdir", return_value=str(self.root)), \
                     patch.object(qualify, "preflight") as preflight, \
                     patch.object(qualify, "Gate") as gate, \
@@ -266,6 +267,24 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(env["CARGO_TARGET_DIR"], str(cache))
                 self.assertEqual(env["CARGO_BUILD_BUILD_DIR"], str(cache / "build"))
                 gate.return_value.run.assert_called_once()
+
+    def test_fixture_scratch_longer_than_unix_sockets_allow_is_refused_first(self):
+        explicit = self.root / "scratch"
+        explicit.mkdir()
+        args = [
+            self.cut, "--out-dir", str(self.root / "evidence"),
+            "--cargo-target-dir", str(self.root / "target"), "--tmp-dir", str(explicit),
+        ]
+        length = len(qualify.os.fsencode(explicit))
+        with patch.object(qualify, "MAX_TMP_DIR_BYTES", length - 1), \
+                patch.object(qualify, "preflight") as preflight, \
+                patch.object(qualify, "Gate") as gate, \
+                patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            self.assertNotEqual(qualify.main(args), 0)
+        preflight.assert_not_called()
+        gate.assert_not_called()
+        self.assertIn(f"is {length} bytes; fixtures put Unix sockets", stderr.getvalue())
+        self.assertIn(f"at most {length - 1} bytes", stderr.getvalue())
 
     def test_gdb_journeys_load_the_debug_file_next_to_the_wheel(self):
         lane = self.root / "python3.14"
@@ -1290,6 +1309,10 @@ class QualificationTests(unittest.TestCase):
                             "test_pinned_snapshot_excludes_late_ingestion_and_poison "
                             "(fixture) ... skipped 'requires the staged native snapshot fixture'\n"
                         )
+                    elif log.name == "engine-store.log":
+                        self.assertEqual(argv[-2:], (qualify.ROOT / qualify.ENGINE_STORE, "-v"))
+                        self.assertEqual(kwargs["extra"]["RF_ENGINE_STORE_WHEEL"], str(wheel))
+                        self.assertEqual(kwargs["cwd"], Path(kwargs["extra"]["TMPDIR"]))
                     elif log.name == "paired-exact-resume.log":
                         self.assertEqual(argv[0], "/mock/cpython314")
                         self.assertEqual(argv[argv.index("--wheel-sha256") + 1], digest)
@@ -1318,7 +1341,8 @@ class QualificationTests(unittest.TestCase):
                 elif failure == "install":
                     self.assertEqual(list(failed), [f"{prefix}/install"])
                     self.assertEqual(blocked, dict.fromkeys(
-                        (f"{prefix}/observation", f"{prefix}/observation-skips"), f"{prefix}/install"))
+                        (f"{prefix}/observation", f"{prefix}/observation-skips",
+                         f"{prefix}/engine-store"), f"{prefix}/install"))
                 elif failure == "fixture":
                     self.assertEqual(failed, {})
                     self.assertEqual(blocked, {
@@ -1327,6 +1351,7 @@ class QualificationTests(unittest.TestCase):
                     })
                 else:
                     self.assertFalse(self.gate.outcomes)
+                    self.assertIn("engine-store.log", ran)
                     self.assertEqual((lane / "paired-exact-resume.json").read_text(), "{}\n")
                 self.assertIn("supplements/hash-after passed", stdout.getvalue())
 
@@ -1599,7 +1624,7 @@ class QualificationTests(unittest.TestCase):
         consumers = [spec.name for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_HISTORY)]
         self.assertEqual(sorted(consumers), sorted(decisions.CONSUMERS))
         self.assertEqual(set(decisions.SUPPLEMENTS),
-                         {"observation", "paired-exact-resume"})
+                         {"observation", "engine-store", "paired-exact-resume"})
         # Every H/I/J chain a lane defines has a decision, and every decision names a chain.
         lane, command = self.hij_lane_fixture("3.14")
         units = []
@@ -1671,7 +1696,8 @@ class QualificationTests(unittest.TestCase):
             (lane / "SHA256SUMS").write_text("".join(f"{digest}  {path.name}\n" for path, digest in expected))
             return wheel, expected
 
-        supplements = {"observation.log": "observation", "paired-exact-resume.log": "paired-exact-resume"}
+        supplements = {"observation.log": "observation", "engine-store.log": "engine-store",
+                       "paired-exact-resume.log": "paired-exact-resume"}
 
         def command(gate, argv, log, *, capture=False, **kwargs):
             log = log() if callable(log) else log

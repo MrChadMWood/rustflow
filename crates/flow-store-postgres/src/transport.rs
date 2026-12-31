@@ -54,6 +54,8 @@ const DEFAULT_KEEPALIVES_RETRIES: u32 = 3;
 /// libpq's (and tokio-postgres') keepalive idle default: two hours.
 const LIBPQ_KEEPALIVES_IDLE: Duration = Duration::from_secs(2 * 60 * 60);
 const MAX_URL: usize = 4096;
+/// Bytes of a Unix socket pathname: `sun_path` holds 108 with the NUL.
+const MAX_SOCKET_PATH: usize = 107;
 const MAX_PEM: u64 = 256 * 1024;
 
 /// How the server is authenticated.
@@ -292,6 +294,19 @@ impl Endpoint {
             return refuse("the PostgreSQL URL must name exactly one host or socket directory");
         }
         let unix = matches!(hosts[0], Host::Unix(_));
+        if let Host::Unix(directory) = &hosts[0] {
+            // The kernel cannot address a longer socket; say so before any
+            // connection attempt rather than report a failed connect.
+            let port = config.get_ports().first().copied().unwrap_or(5432);
+            let length = directory.as_os_str().len() + format!("/.s.PGSQL.{port}").len();
+            if length > MAX_SOCKET_PATH {
+                return refuse(format!(
+                    "the PostgreSQL socket path (directory/.s.PGSQL.{port}) is {length} bytes; \
+                     a Unix socket path is at most {MAX_SOCKET_PATH} bytes, so use a shorter \
+                     socket directory"
+                ));
+            }
+        }
         let mode = match (sslmode.as_deref(), unix) {
             (None | Some("disable"), true) => TlsMode::Disable,
             (Some("disable"), false) => TlsMode::Disable,
@@ -434,6 +449,9 @@ mod tests {
     fn modes_follow_the_table_and_never_downgrade() {
         let unix = Endpoint::parse("postgresql://flow@%2Frun%2Fpostgresql/flow").unwrap();
         assert!(unix.is_unix());
+        // The longest addressable socket: `/` + 92 bytes + `/.s.PGSQL.5432`.
+        let longest = format!("postgresql://flow@%2F{}/flow", "d".repeat(92));
+        assert!(Endpoint::parse(&longest).unwrap().is_unix());
         assert_eq!(unix.mode(), TlsMode::Disable);
         let plain = Endpoint::parse("postgresql://flow@db:5432/flow?sslmode=disable").unwrap();
         assert_eq!((plain.is_unix(), plain.mode()), (false, TlsMode::Disable));
@@ -459,6 +477,10 @@ mod tests {
                 "TLS is disabled",
             ),
             ("mysql://flow@db/flow", "must start"),
+            (
+                &format!("postgresql://flow@%2F{}/flow", "d".repeat(93)),
+                "is 108 bytes; a Unix socket path is at most 107 bytes",
+            ),
             ("postgresql://a@h1,h2/flow?sslmode=disable", "exactly one"),
             (
                 "postgresql://flow@db/flow?sslmode=disable&sslmode=disable",

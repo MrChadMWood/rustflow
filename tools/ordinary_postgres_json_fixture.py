@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "tests" / "installed"))
 try:
     from ordinary_resume import lose_runner
     from local_preview import without_hold_guidance
-    from postgres_preview import DSN, Journey, require
+    from postgres_preview import DSN, Journey, require, socket_directory
 finally:
     sys.path.pop(0)
 
@@ -118,8 +118,7 @@ def check_output(output, data, cas=None):
 
 def pre_endpoint_controls(journey, source, cas):
     """Requests the SDK refuses before any endpoint or store is touched."""
-    probe = journey.root / "probe"
-    probe.mkdir()
+    probe = socket_directory(journey, "probe-")
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(probe / ".s.PGSQL.5432"))
         listener.listen()

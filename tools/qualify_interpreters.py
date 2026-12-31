@@ -236,6 +236,7 @@ HIJ_LATEST = (
 SUPPLEMENTS = {
     # Unit modules run under the lane's installed Python and SDK.
     "observation": Decision(RELEASE_LANES, SUPPORTED, "SDK"),
+    "engine-store": Decision(RELEASE_LANES, SUPPORTED, "SDK"),
     "paired-exact-resume": Decision(LATEST_ONLY, LATEST_ONLY, "3.14"),
 }
 

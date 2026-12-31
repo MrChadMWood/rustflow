@@ -550,8 +550,10 @@ that is enabled:
 - On both Python lanes, run the installed OpenLineage observation and indexed
   producer modules with the source-matched native test executable for the
   producer-offline recovery check. Only the staged-native snapshot test is
-  skipped. Each lane also runs the full deferral lifecycle in a
-  fresh offline venv.
+  skipped. Each lane also runs `tools/tests/installed_engine_store.py` in a
+  fresh offline venv: the installed package must be the exact retained wheel,
+  and an engine store restamped with another format is refused with
+  `ENGINE_STORE_FORMAT` and left unchanged.
 - On CPython 3.14, run the paired `--json-objects --json-width 4 --smoke
   --exact-resume` check on SQLite (expected native format 94) and dedicated
   PostgreSQL. This fixture requires the pinned cached `postgres:16.4` image
@@ -664,7 +666,7 @@ with the lane's SDK and run on both release-gate lanes. These native chains run 
 release gate and on every lane in the full matrix: `installed-archive-roots`, `sealed-json-capture`, `stopped-transitive-browser`, `workspace-sqlite-browser`, `observed-transform-browser`, `ordered-sparse-associated`, `two-ordered-consumers`, `two-ordered-pass-sensors`, `ordered-pass-correction`, `ordered-fail-correction`, `independent-destinations`, `ordinary-capture-consumers`, `independent-destinations-restored`, `ordered-hold-audit`, `ordered-detached`, `capture-recency`, `checked-ordered`, `checked-ordered-archive`, `postgres-history`, `postgres-operator-fixture`. These install the wheel into the 3.14
 Playwright interpreter or read 3.14-only fixtures and never run on another lane: `asset-edges`, `postgres-pack-pages-browser`, `postgres-ordered-browser`, `postgres-ordered-browser-worked-case`, `workspace-postgres-browser`, `capture-ancestry-browser`, `retained-ancestry-browser`, `named-ancestry-browser`, `named-ancestry-browser--linked`, `named-ancestry-browser--inactive-linked`, `named-ancestry-browser--postgres`, `named-ancestry-browser--postgres--linked`, `named-ancestry-browser--postgres--inactive-linked`, `named-ancestry-browser--postgres--passive-copy`.
 
-Supplements: `observation` runs unit modules under the lane's Python on
+Supplements: `observation` and `engine-store` run unit modules under the lane's Python on
 both release-gate lanes and every lane of the full matrix; `paired-exact-resume` is a 3.14 fixture only.
 
 ### Native PostgreSQL phases
