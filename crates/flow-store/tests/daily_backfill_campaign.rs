@@ -23,7 +23,13 @@ use flow_store::{
     },
 };
 use std::{
-    fs, num::NonZeroU64, os::unix::fs::DirBuilderExt, path::PathBuf, sync::Barrier, thread,
+    fs,
+    num::NonZeroU64,
+    os::unix::fs::DirBuilderExt,
+    panic::{self, AssertUnwindSafe},
+    path::PathBuf,
+    sync::Barrier,
+    thread,
     time::Duration,
 };
 
@@ -462,24 +468,29 @@ fn native_campaign_fences_concurrent_stages_and_reopens_original_ordered_apply()
                 let db = &db;
                 let simultaneous = &simultaneous;
                 move || {
-                    let mut writer = SqliteTaskStore::open(db).unwrap();
-                    let worker = writer.register_worker(&format!("fetch-{index}")).unwrap();
-                    let invocation = writer
-                        .issue_daily_campaign_stage(key, index)
-                        .unwrap()
-                        .unwrap();
-                    assert!(
-                        writer
-                            .claim(&invocation.id, &worker, 60_000)
+                    // A failure before the barrier must still release it, or
+                    // the other two threads wait forever and the failure is
+                    // never reported; it is re-raised once all three meet.
+                    let admitted = panic::catch_unwind(AssertUnwindSafe(|| {
+                        let mut writer = SqliteTaskStore::open(db).unwrap();
+                        let worker = writer.register_worker(&format!("fetch-{index}")).unwrap();
+                        let invocation = writer
+                            .issue_daily_campaign_stage(key, index)
                             .unwrap()
-                            .is_none()
-                    );
-                    let admitted = writer
-                        .claim_daily_campaign_stage(&invocation.id, &worker, 60_000)
-                        .unwrap()
-                        .unwrap();
+                            .unwrap();
+                        assert!(
+                            writer
+                                .claim(&invocation.id, &worker, 60_000)
+                                .unwrap()
+                                .is_none()
+                        );
+                        writer
+                            .claim_daily_campaign_stage(&invocation.id, &worker, 60_000)
+                            .unwrap()
+                            .unwrap()
+                    }));
                     simultaneous.wait();
-                    admitted
+                    admitted.unwrap_or_else(|failure| panic::resume_unwind(failure))
                 }
             })
         });
