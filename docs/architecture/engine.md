@@ -18,7 +18,7 @@ boundaries. “One authority” does not mean one process or a lock held for a r
 
 ## Completion and effects
 
-Claim commits before dispatch. A claim scans candidates in bounded transactions
+Claim commits before dispatch. A claim looks at ready tasks in bounded transactions
 and continues from where each one stopped, so waiting runs, parked waits and
 tasks a worker may not run never end the scan early: a worker's idle exit proves
 that no task it may run is claimable now. User code, I/O handlers, network calls and artifact
