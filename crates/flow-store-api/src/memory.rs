@@ -3374,7 +3374,9 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 224"
+            format!(
+                "unsupported store format: found execution format 106, this build reads only execution format {FORMAT}"
+            )
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());
