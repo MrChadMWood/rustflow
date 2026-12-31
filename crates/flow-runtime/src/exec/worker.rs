@@ -2491,6 +2491,7 @@ impl<S: Store> Worker<'_, S> {
                 empty: Vec::new(),
                 paced: envelope.paced.clone(),
                 capture: None,
+                consumption: None,
             };
             result = self.engine.complete(&failure);
         }

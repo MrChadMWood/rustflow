@@ -610,8 +610,20 @@ pub(crate) fn render(
                     &input.node,
                     if ordinary {
                         &[
-                            "task", "output", "asset", "mapping", "missing", "from", "source", "unconsumed",
-                            "limit", "versions", "order", "start", "name", "allow_empty",
+                            "task",
+                            "output",
+                            "asset",
+                            "mapping",
+                            "missing",
+                            "from",
+                            "source",
+                            "unconsumed",
+                            "limit",
+                            "versions",
+                            "order",
+                            "start",
+                            "name",
+                            "allow_empty",
                         ]
                     } else {
                         &[
