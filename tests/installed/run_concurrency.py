@@ -28,7 +28,28 @@ installed ``rflow``:
    runs its task, a second process creates its run, reports it waiting
    (``run_limit.waiting``; ``tasks explain`` gives the wait ``RunLimit``)
    and starts none of its tasks; once the first finishes the second run
-   runs to completion, never overlapping the first.
+   runs to completion, never overlapping the first;
+6. (R32-PC04-9) on the applied target, a changed ``max-active-runs`` of
+   ``queue`` refuses ``rflow run --target T queue`` with
+   ``PROJECT_NOT_APPLIED`` naming ``update flow queue``, writing nothing;
+   with the limit restored the plan has no change;
+7. (R32-PC04-11) ``queue`` (``max-active-runs: 2``, ``wait``, one task held
+   on a gate per run): of four runs submitted in order the first two are
+   admitted and the others wait (``ahead`` 2 and 3); a worker starts q1 and
+   q2 and none of the others; the limit lowered to one and applied stops
+   neither started task; with q2 finished, q1 alone still holds the limit.
+   The worker is SIGKILLed inside q1's body (as a lost host); a later
+   worker holds the lost attempt (``rflow recovery list``), and the held
+   run still counts: q3 waits and starts nothing. Raised to two, q3 (first
+   by creation), never q4, is admitted beside the held q1; q4 starts only
+   after q3 ended. Resolving the hold lets q1 finish;
+8. (R32-PC04-11) ``wide`` (``max-active-runs: 1``, forty roots and ``z``
+   after the first): with w1 admitted and w2 waiting, one worker with a
+   one-second idle exit finds w1's ``z`` behind w2's forty ready roots and
+   runs w1 to the end, then w2; the runs never overlap.
+
+On the PostgreSQL lane every worker and invocation is a separate process of
+one deployment.
 
 Every wait polls a condition, bounded by the processes that can make it
 true.
@@ -38,6 +59,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -66,6 +88,63 @@ flows:
       on-limit: skip
     serial:
       max-active-runs: 1
+{queue}    wide:
+      max-active-runs: 1
+"""
+QUEUE = """\
+    queue:
+      max-active-runs: {limit}
+"""
+# Each run's task marks its start and end, and holds until its run's gate
+# file exists; the run is named by its `n` parameter.
+QUEUED = """\
+import time
+from pathlib import Path
+
+from rflow.local import run_context, task
+
+MARKS = Path({marks!r})
+GATES = Path({gates!r})
+
+
+@task
+def step():
+    n = run_context().params["n"]
+    with MARKS.open("a") as marks:
+        marks.write(f"start {{n}}\\n")
+    while not (GATES / n).exists():
+        time.sleep(0.05)
+    with MARKS.open("a") as marks:
+        marks.write(f"end {{n}}\\n")
+    return 1
+"""
+# Forty roots and `z` after the first: once the first run's roots finished,
+# a second run's forty roots are ready before its `z`.
+WIDE_HEAD = """\
+from pathlib import Path
+
+from rflow.local import run_context, task
+
+MARKS = Path({marks!r})
+
+
+def mark(name):
+    with MARKS.open("a") as marks:
+        marks.write(f"{{run_context().params['n']}} {{name}}\\n")
+"""
+WIDE_ROOT = """
+
+@task
+def r{n:02}():
+    mark("r{n:02}")
+    return {n}
+"""
+WIDE_Z = """
+
+@task(after=["r00"])
+def z():
+    mark("z")
+    return 0
 """
 # Each run's task waits until the other run's task has started.
 FREE = """\
@@ -173,7 +252,8 @@ class Case:
             backend = f"{{sqlite: {json.dumps(str(self.database))}}}"
         self.profile.write_text(json.dumps({"version": 1, "namespace": "many", **fields}))
         self.profile.chmod(0o600)
-        (self.project / "rflow_project.yml").write_text(PROJECT.format(backend=backend))
+        self.backend = backend
+        self.write()
         self.free_marks = self.root / "free.marks"
         self.serial_marks = self.root / "serial.marks"
         self.gate = self.root / "serial.gate"
@@ -181,6 +261,15 @@ class Case:
         (self.project / "flows" / "guarded.py").write_text(GUARDED)
         (self.project / "flows" / "serial.py").write_text(
             SERIAL.format(marks=str(self.serial_marks), gate=str(self.gate)))
+        self.queue_marks = self.root / "queue.marks"
+        self.gates = self.root / "gates"
+        self.gates.mkdir()
+        (self.project / "flows" / "queue.py").write_text(
+            QUEUED.format(marks=str(self.queue_marks), gates=str(self.gates)))
+        self.wide_marks = self.root / "wide.marks"
+        (self.project / "flows" / "wide.py").write_text(
+            WIDE_HEAD.format(marks=str(self.wide_marks))
+            + "".join(WIDE_ROOT.format(n=n) for n in range(40)) + WIDE_Z)
         # Initialized once, so the concurrent first invocations find it.
         journey.command("deploy init", [journey.flow, "deploy", "init", "--profile",
                                         self.profile], cwd=self.empty)
@@ -212,6 +301,16 @@ class Case:
         finally:
             connection.close()
 
+    def write(self, queue_limit=2):
+        queue = QUEUE.format(limit=queue_limit) if queue_limit else ""
+        (self.project / "rflow_project.yml").write_text(
+            PROJECT.format(backend=self.backend, queue=queue))
+
+    def apply(self, label):
+        out = self.root / f"{label}.json"
+        self.command(f"{label}: plan", "project", "plan", "--out", out, "--json")
+        self.command(f"{label}: apply", "project", "apply", out, "--json")
+
     def wait(self, what, predicate, *processes):
         """Poll `predicate`; fail once every named process has exited."""
         while True:
@@ -233,6 +332,8 @@ def show(case):
         "free": {"max-active-runs": (None, "default"), "on-limit": ("wait", "default")},
         "guarded": {"max-active-runs": (1, "explicit"), "on-limit": ("skip", "explicit")},
         "serial": {"max-active-runs": (1, "explicit"), "on-limit": ("wait", "default")},
+        "queue": {"max-active-runs": (2, "explicit"), "on-limit": ("wait", "default")},
+        "wide": {"max-active-runs": (1, "explicit"), "on-limit": ("wait", "default")},
     }, f"project show: {found}")
     out = case.root / "plan.json"
     case.command("project plan", "project", "plan", "--out", out, "--json")
@@ -323,6 +424,172 @@ def wait(case):
             f"the serial runs overlapped: {case.serial_marks.read_text()!r}")
 
 
+def changed_limit(case):
+    # 4b. A changed limit the applied target has not applied is refused,
+    # naming the flow's update, and writes nothing.
+    case.write(queue_limit=3)
+    before = case.dump()
+    for expected in ("PROJECT_NOT_APPLIED", "update flow queue"):
+        case.command(f"run --target with an unapplied limit ({expected})", "run", "--target",
+                     "shared", "queue", code=2, error=expected)
+    require(case.dump() == before, "a refused run --target wrote rows")
+    case.write()
+    out = case.root / "unchanged.json"
+    case.command("plan the applied limit", "project", "plan", "--out", out, "--json")
+    require(json.loads(out.read_text())["changes"] == 0, "the restored limit is a change")
+
+
+class Worker:
+    """One background ``rflow worker`` on the profile."""
+
+    def __init__(self, case, name, *options):
+        directory = case.root / "workers" / name
+        directory.mkdir(parents=True)
+        self.name = name
+        self.output = (directory / "stdout").open("w+b")
+        self.errors = (directory / "stderr").open("w+b")
+        self.process = subprocess.Popen(
+            [case.journey.flow, "worker", "--profile", case.profile, "--logical-id", name,
+             "--no-maintenance", *options],
+            cwd=case.empty, env=case.journey.env, stdin=subprocess.DEVNULL,
+            stdout=self.output, stderr=self.errors, start_new_session=True)
+        case.started.append(self)
+
+    def finish(self, code=0):
+        returned = self.process.wait()
+        self.output.seek(0)
+        self.errors.seek(0)
+        require(returned == code, f"{self.name}: exit {returned}: "
+                f"{self.errors.read().decode('utf-8', errors='replace')}")
+
+    def kill(self):
+        """SIGKILL the command and every process under it, as a lost host.
+        The native worker runs in its own session and task bodies in their
+        own process groups, so the tree is followed by parent; each process
+        found is stopped first, so none forks or is reparented away."""
+        tree = {self.process.pid}
+        while True:
+            for pid in tree:
+                try:
+                    os.kill(pid, signal.SIGSTOP)
+                except ProcessLookupError:
+                    pass
+            found = set(tree)
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    stat = (entry / "stat").read_text()
+                except OSError:
+                    continue
+                if int(stat.rpartition(")")[2].split()[1]) in tree:
+                    found.add(int(entry.name))
+            if found == tree:
+                break
+            tree = found
+        for pid in tree:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.process.wait()
+
+
+def admission(case):
+    # 6. (PC04-11) First come by creation, a lowered limit stops no started
+    # run, and a held run counts as active.
+    def submit(n):
+        return case.flow("deploy", "submit", "--flow", "queue", "--run-id", n, "--param",
+                         f"n={n}")
+
+    def marks():
+        return case.queue_marks.read_text().splitlines() if case.queue_marks.exists() else []
+
+    replies = [submit(n) for n in ("q1", "q2", "q3", "q4")]
+    require([(r["run_limit"]["ahead"], r["run_limit"]["waiting"]) for r in replies]
+            == [(0, False), (1, False), (2, True), (3, True)], f"admission: {replies}")
+    first = Worker(case, "first", "--slots", "4", "--idle-exit", "600", "--lease-ms", "3000")
+    case.wait("q1 and q2 to start", lambda: {"start q1", "start q2"} <= set(marks()), first)
+    require(sorted(marks()) == ["start q1", "start q2"], f"a waiting run started: {marks()}")
+    # Lowering the limit to one stops neither started run.
+    case.write(queue_limit=1)
+    case.apply("lower the limit")
+    states = [case.flow("deploy", "inspect", "--run-id", n)["tasks"]["step"]["state"]
+              for n in ("q1", "q2")]
+    require(first.process.poll() is None and states == ["running", "running"],
+            f"a lowered limit stopped a started run: {states}")
+    (case.gates / "q2").write_text("")
+    case.wait("q2 to finish", lambda: case.state("q2") == "succeeded", first)
+    require(case.flow("deploy", "submit", "--flow", "queue", "--run-id", "q3", "--param",
+                      "n=q3")["run_limit"]["waiting"], "q3 was admitted beside q1")
+    # q1's worker is lost inside its body: its attempt is held, and still
+    # counts.
+    first.kill()
+
+    def holds():
+        return [h for h in case.flow("recovery", "list")["holds"] if h["run"] == "q1"]
+
+    recovered = []
+
+    def recover():
+        found = holds()
+        if found:
+            return found
+        recovered.append(Worker(case, f"recover{len(recovered)}", "--idle-exit", "1"))
+        recovered[-1].finish()
+        return None
+
+    (hold,) = case.wait("q1's hold", recover)
+    held = case.flow("deploy", "inspect", "--run-id", "q1")["tasks"]["step"]["state"]
+    require(held.startswith("held") and "start q3" not in marks(),
+            f"q3 started beside a held run ({held}): {marks()}")
+    replay = case.flow("deploy", "submit", "--flow", "queue", "--run-id", "q3", "--param",
+                       "n=q3")["run_limit"]
+    require(replay["waiting"] and replay["ahead"] >= 1, f"the held run did not count: {replay}")
+    # At two, the earlier waiting run (q3), never q4, is admitted beside q1.
+    case.write(queue_limit=2)
+    case.apply("raise the limit")
+    second = Worker(case, "second", "--slots", "4", "--idle-exit", "600")
+    case.wait("q3 to start", lambda: "start q3" in marks(), second)
+    q4 = case.flow("deploy", "submit", "--flow", "queue", "--run-id", "q4", "--param",
+                   "n=q4")["run_limit"]
+    require("start q4" not in marks() and q4["waiting"], f"q4 overtook q3: {marks()} {q4}")
+    (case.gates / "q3").write_text("")
+    (case.gates / "q4").write_text("")
+    case.wait("q4 to finish", lambda: case.state("q4") == "succeeded", second)
+    order = marks()
+    require(order.index("end q3") < order.index("start q4"), f"q3 and q4 overlapped: {order}")
+    second.process.send_signal(signal.SIGTERM)
+    second.finish()
+    # Release the held attempt so the run can finish.
+    (case.gates / "q1").write_text("")
+    case.flow("recovery", "resolve", "--run", "q1", "--task", "step", "--epoch",
+              str(hold["epoch"]), "--action", "authorise-repeat", "--risk",
+              "possible_overlap_and_duplicate_effects", "--actor", "operator",
+              "--explanation", "the lost body wrote nothing outside the run")
+    Worker(case, "after", "--idle-exit", "1").finish()
+    require(case.state("q1") == "succeeded", f"q1: {case.state('q1')}")
+
+
+def wide(case):
+    # 7. (PC04-11) A waiting run's ready work never hides an admitted run's.
+    first = case.flow("deploy", "submit", "--flow", "wide", "--run-id", "w1", "--param",
+                      "n=w1")
+    second = case.flow("deploy", "submit", "--flow", "wide", "--run-id", "w2", "--param",
+                       "n=w2")
+    require(not first["run_limit"]["waiting"] and second["run_limit"]["waiting"],
+            f"wide admission: {first} {second}")
+    # One worker with a one-second idle exit: if the waiting run's forty
+    # ready roots hid w1's `z`, it would exit with w1 unfinished.
+    Worker(case, "wide", "--slots", "4", "--idle-exit", "1").finish()
+    require(case.state("w1") == "succeeded" and case.state("w2") == "succeeded",
+            f"wide: {case.state('w1')} {case.state('w2')}")
+    lines = case.wide_marks.read_text().splitlines()
+    runs = [line.split()[0] for line in lines]
+    require(runs == ["w1"] * 41 + ["w2"] * 41 and "w1 z" in lines,
+            f"the runs overlapped: {lines}")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres)
     try:
@@ -330,12 +597,18 @@ def run(journey, postgres):
         not_applied(case, plan)
         unlimited(case)
         skip(case)
+        changed_limit(case)
         wait(case)
+        admission(case)
+        wide(case)
     finally:
         for invocation in case.started:
             if invocation.process.poll() is None:
-                os.killpg(invocation.process.pid, 9)
-                invocation.process.wait()
+                if isinstance(invocation, Worker):
+                    invocation.kill()
+                else:
+                    os.killpg(invocation.process.pid, 9)
+                    invocation.process.wait()
 
 
 def main():
