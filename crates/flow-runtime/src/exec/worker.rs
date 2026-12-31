@@ -371,6 +371,12 @@ fn run_job(mut job: Job) -> Done {
     }
 }
 
+/// Whether the lease of `running` ended at `now` although the worker still
+/// held and renewed it: see [`Worker::note_oversleep`].
+fn overslept(running: &Running, now: Instant) -> bool {
+    !running.lost && !running.capped && running.lease_until <= now
+}
+
 struct Running {
     fence: Fence,
     outputs: Vec<SlotContract>,
@@ -477,6 +483,12 @@ struct Worker<'a, S: Store> {
     reconcile_after: Option<InvocationId>,
     /// Claim nothing new; return once nothing runs.
     draining: bool,
+    /// A lease of this worker ended before the worker renewed it: the
+    /// process was stopped or starved past its lease, and another one may
+    /// already act on what it held. It then writes no liveness again (no
+    /// heartbeat, no exit record) and its registration expires by the
+    /// heartbeat window ([`Self::note_oversleep`]).
+    overslept: bool,
     /// The worker's roles hold `tasks`: it claims workflow tasks.
     claims_tasks: bool,
     /// The worker's roles hold `automation` and it follows no run: it
@@ -729,6 +741,7 @@ pub(super) fn run<S: Store>(
         values: HashMap::new(),
         reconcile_after: None,
         draining: false,
+        overslept: false,
         claims_tasks: profile.roles.tasks(),
         evaluates: follow.is_none() && profile.roles.automation(),
         automation_at: None,
@@ -776,8 +789,12 @@ pub(super) fn run<S: Store>(
     // However the loop ended, this incarnation admits nothing again: record
     // it, so `tasks explain` stops counting it and its named slot is free.
     // Attempts it still holds keep their fences. Best effort: a store that
-    // cannot take the write leaves the heartbeat to expire instead.
+    // cannot take the write leaves the heartbeat to expire instead, and so
+    // does a worker that overslept a lease (it writes no liveness).
     for _ in 0..EXIT_TRIES {
+        if worker.overslept {
+            break;
+        }
         match worker.engine.exit_worker(&worker.report.incarnation) {
             Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
                 thread::sleep(Duration::from_millis(50));
@@ -821,6 +838,7 @@ impl<S: Store> Worker<'_, S> {
         let mut settled: Option<RunStatus> = None;
         loop {
             self.beat();
+            self.note_oversleep();
             if last_heartbeat.elapsed() >= HEARTBEAT {
                 last_heartbeat = Instant::now();
                 self.heartbeat()?;
@@ -1455,9 +1473,24 @@ impl<S: Store> Worker<'_, S> {
     /// the worker live ([`flow_engine::worker_live`]). A busy or unknown
     /// outcome is simply repeated at the next beat.
     fn heartbeat(&mut self) -> Result<(), ExecError> {
+        if self.overslept {
+            return Ok(());
+        }
         match self.engine.heartbeat_worker(&self.report.incarnation) {
             Ok(_) | Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => Ok(()),
             Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Whether a lease this worker still holds, renews itself and has not
+    /// given up ended on the lease clock: the process overslept it (it was
+    /// stopped or starved), so it stops writing liveness for good. A lease
+    /// capped at the task deadline ends there by design, and one already
+    /// lost (refused or given up on a store fault) proves no oversleep.
+    fn note_oversleep(&mut self) {
+        let now = self.options.lease_clock.now();
+        if self.running.values().any(|running| overslept(running, now)) {
+            self.overslept = true;
         }
     }
 
@@ -1676,6 +1709,7 @@ impl<S: Store> Worker<'_, S> {
         for attempt in due {
             let fence = self.running[&attempt].fence.clone();
             let before = clock.now();
+            self.overslept |= overslept(&self.running[&attempt], before);
             let renewed = self.engine.renew(&fence, self.options.lease_ms);
             let running = self.running.get_mut(&attempt).expect("still running");
             match renewed {
@@ -2021,6 +2055,7 @@ impl<S: Store> Worker<'_, S> {
         let Some(running) = self.running.remove(&done.attempt) else {
             return Ok(());
         };
+        self.overslept |= overslept(&running, self.options.lease_clock.now());
         // Recorded against the outputs, the attempt ended and the
         // invocation ready again behind guard 8. The command is idempotent
         // per fence, so an unknown commit is simply repeated.
@@ -2057,6 +2092,7 @@ impl<S: Store> Worker<'_, S> {
         let Some(running) = self.running.remove(attempt) else {
             return Ok(());
         };
+        self.overslept |= overslept(&running, self.options.lease_clock.now());
         let failed = |class: &str, body_started, report: AttemptReport| {
             (
                 Status::Failed {

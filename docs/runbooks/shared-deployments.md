@@ -217,7 +217,10 @@ the last 30 seconds. A worker that exits records the exit, however it ends
 worker that dies without exiting (SIGKILL, a lost host) holds its slot only
 until 30 seconds after its last heartbeat; the next start of the slot
 records the dead incarnation as exited (`retired` in the `registered`
-event) and it admits nothing if it ever returns. To take a slot over from
+event) and it admits nothing if it ever returns. A worker that was stopped
+or starved until one of its leases ended (for example a suspended process)
+is treated like a dead one: when it resumes it records neither heartbeat nor
+exit, and its registration expires 30 seconds after its last heartbeat. To take a slot over from
 a live incarnation, start the new one with `--replace OLD` (below).
 
 An exited incarnation admits nothing (guard 1 refuses it with

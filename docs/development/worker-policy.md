@@ -134,7 +134,13 @@ The runtime worker loop calls `Engine::heartbeat_worker` every
 raising `last_seen_at_ms` on the database clock; `WORKER_LIVE_MS` is six
 heartbeats. However the loop ends (drained, idle exit, bound, attempt
 limit, settled, interrupted or failed) it calls `Engine::exit_worker`
-(best effort; the heartbeat expires otherwise). Guard 1 refuses an exited
+(best effort; the heartbeat expires otherwise). A loop that finds one of its
+own leases ended before it renewed it (not capped at the task deadline, not
+already refused or given up) overslept it: it was stopped or starved, and
+another process may already act on what it held. From then on it writes no
+liveness, neither heartbeat nor exit record, so a returned stale owner
+changes no stored state (the paused-worker fault lane) and its registration
+expires by the heartbeat window. Guard 1 refuses an exited
 worker (`worker_exited`), `claim_maintenance` gives it nothing and `domains
 assign` refuses it (`WORKER_NOT_ADMITTING`); its attempts keep their fences.
 The loop treats a registration recorded exited by another as drained. An
