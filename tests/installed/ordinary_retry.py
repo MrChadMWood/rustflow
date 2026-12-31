@@ -458,7 +458,134 @@ def check_exponential(cwd, source, flow, storage, invoke, snapshot):
     effects(EXPONENTIAL_RETRIES + 1)
 
 
+CHAIN = """\
+from pathlib import Path
+
+from rflow.local import RetryTask
+from rflow.local import task
+
+
+def record(name):
+    with Path(name + ".effect").open("a", encoding="utf-8") as effect:
+        effect.write(name + "\\n")
+
+
+@task
+def a():
+    record("a")
+    return {"orders": [{"id": 1, "amount": int(Path("a.seed").read_text(encoding="utf-8"))},
+                       {"id": 2, "amount": 5}], "label": "A"}
+
+
+@task(inputs={"source": "a"}, retry=%r)
+def b(source):
+    first = not Path("b.effect").exists()
+    record("b")
+    if first:
+        raise RetryTask()
+    return {"total": sum(order["amount"] for order in source["orders"]),
+            "label": source["label"] + "B"}
+
+
+@task(inputs={"summary": "b"})
+def c(summary):
+    if Path("b.effect").read_text(encoding="utf-8") != "b\\nb\\n":
+        raise AssertionError("C ran before B's retry")
+    record("c")
+    return {"report": summary["label"] + ":" + str(summary["total"])}
+
+
+@task
+def d():
+    record("d")
+    return {"independent": [True, None, 7]}
+""" % ({"delay_ms": EARLY_DELAY_MS},)
+
+
+def check_chain(cwd, source, flow, storage, invoke, snapshot, rows):
+    """A -> B -> C plus independent D (S01): B fails with a classified retry
+    and the run stops. Resume retries B on A's original receipt, admits C
+    only after B accepts, and keeps A's and D's receipts."""
+    a_value = {"orders": [{"id": 1, "amount": 30}, {"id": 2, "amount": 5}], "label": "A"}
+    d_value = {"independent": [True, None, 7]}
+    accepted = {"a": ("succeeded", a_value), "d": ("succeeded", d_value)}
+    seed = cwd / "a.seed"
+    seed.write_text("30", encoding="utf-8")
+
+    def effects():
+        return {path.stem: path.read_text().count("\n") for path in cwd.glob("*.effect")}
+
+    def receipts():
+        return {task: (attempt, epoch, commit, outcome) for task, attempt, epoch, commit, outcome
+                in rows("SELECT task, attempt, epoch, commit_id, outcome FROM acceptance")}
+
+    def attempts(task):
+        return [tuple(row) for row in rows(
+            f"SELECT epoch, state FROM attempt WHERE task = '{task}' ORDER BY epoch"
+        )]
+
+    run = [flow, "run", source, *storage, "--workers", "2"]
+    resume = [flow, "resume", source, *storage, "--workers", "2"]
+    inspect = [flow, "inspect", *storage]
+    started_at = now_ms()
+    # A and D, then B's first attempt: the run stops with B waiting.
+    first = invoke("initial chain failure", [*run, "--max-attempts", "3"], code=1)
+    deadline = pending(first, "b", {**accepted, "c": ("pending", NO_VALUE)}, started_at,
+                       EARLY_DELAY_MS)
+    require(effects() == {"a": 1, "d": 1, "b": 1}, f"first run effects: {effects()}")
+    original = receipts()
+    require(set(original) == {"a", "d"}, f"accepted before resume: {original}")
+    require(json.loads(first)["tasks"]["c"]["state"] == "waiting", f"C before B: {first}")
+    require(attempts("b") == [(1, "failed")] and attempts("c") == [],
+            f"B/C attempts before resume: {attempts('b')} {attempts('c')}")
+    # A fresh execution of A would now return 1000: B's retry must use A's receipt.
+    seed.write_text("1000", encoding="utf-8")
+    retained = snapshot()
+    require(json.loads(invoke("pending chain inspect", inspect)) == json.loads(first),
+            "pending inspect changed the report")
+    require(snapshot() == retained, "pending inspect wrote to the store")
+    wait_until_eligible(deadline)
+
+    b_value = {"total": 35, "label": "AB"}
+    expected = {**accepted, "b": ("succeeded", b_value), "c": ("succeeded", {"report": "AB:35"})}
+    finished = check_report(invoke("resume the chain", resume), expected)
+    require(effects() == {"a": 1, "d": 1, "b": 2, "c": 1}, f"resume effects: {effects()}")
+    after = receipts()
+    require({task: after[task] for task in ("a", "d")} == original,
+            f"A/D receipts changed across resume: {original} -> {after}")
+    require(attempts("b") == [(1, "failed"), (2, "succeeded")]
+            and attempts("c") == [(1, "succeeded")],
+            f"B/C attempts after resume: {attempts('b')} {attempts('c')}")
+
+    # C was admitted only after B's retry was accepted.
+    [(b_accepted,)] = rows("SELECT accepted_at_ms FROM acceptance WHERE task = 'b'")
+    [(c_started,)] = rows("SELECT started_at_ms FROM attempt WHERE task = 'c'")
+    require(c_started >= b_accepted, f"C started at {c_started}, before B accepted at {b_accepted}")
+
+    # Exact input lineage, read back through the public ancestry reader: C's
+    # accepted attempt read B's accepted retry, which read A's original receipt.
+    selector = ["--postgres"] if storage == ["--postgres"] else [storage[1]]
+    edges = [{"consumer": "b", "input": "source", "upstream": "a", "upstream_slot": "return"},
+             {"consumer": "c", "input": "summary", "upstream": "b", "upstream_slot": "return"}]
+    for consumer, chain in (("b", ("a", "b")), ("c", ("a", "b", "c"))):
+        reply = json.loads(invoke(
+            f"{consumer} supplied ancestry",
+            [flow, "catalog", "upstream", *selector, consumer, after[consumer][0]],
+        ))
+        ancestry = reply["ancestry"]
+        nodes = [{"task": task, "attempt": after[task][0], "commit": after[task][2],
+                  "outcome": after[task][3], "control_only": []} for task in chain]
+        require(reply["route"] == "engine" and ancestry["root"]["task"] == consumer
+                and ancestry["edges"] == edges[:len(chain) - 1] and ancestry["nodes"] == nodes,
+                f"{consumer} ancestry: {reply}")
+    require(check_report(invoke("resume the finished chain", resume), expected) == finished,
+            "resuming the finished chain changed its report")
+    require(effects() == {"a": 1, "d": 1, "b": 2, "c": 1}, "resume of a finished chain ran a body")
+    require(receipts() == after, "resume of a finished chain changed receipts")
+
+
 DEFAULT_CASES = (
+    ("chain", CHAIN, check_chain),
     ("recover", RECOVER, check_recovery),
     ("exhaust", EXHAUST, check_exhaustion),
     ("lost", LOST, check_loss),
@@ -482,8 +609,11 @@ def check_cases(root, flow, configure, cases=DEFAULT_CASES):
         cwd.mkdir()
         source = cwd / "dag.py"
         source.write_text(dag, encoding="utf-8")
-        storage, invoke, snapshot = configure(cwd)
-        check(cwd, source, flow, storage, invoke, snapshot)
+        storage, invoke, snapshot, rows = configure(cwd)
+        if check is check_chain:
+            check(cwd, source, flow, storage, invoke, snapshot, rows)
+        else:
+            check(cwd, source, flow, storage, invoke, snapshot)
 
 
 def install_sqlite_venv(root, wheel):
@@ -584,7 +714,11 @@ def check_sqlite(root, wheel, *, extended=False):
         def invoke(label, argv, *, code=0):
             return command(label, argv, cwd, env, code=code)
 
-        return ["--db", db], invoke, lambda: db_snapshot(db, ignore_empty_wal=True)
+        def rows(query):
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+                return conn.execute(query).fetchall()
+
+        return ["--db", db], invoke, lambda: db_snapshot(db, ignore_empty_wal=True), rows
 
     check_cases(root, flow, configure, EXTENDED_CASES if extended else DEFAULT_CASES)
 
@@ -607,7 +741,13 @@ def check_postgres(root, wheel, image):
         def invoke(label, argv, *, code=0):
             return journey.command(label, argv, cwd=cwd, env=env, code=code)
 
-        return ["--postgres"], invoke, lambda: journey.snapshot(db)
+        def rows(query):
+            # The same read-only query; each row as JSON, in column order.
+            return [tuple(json.loads(line).values()) for line in journey.sql(
+                db, f"SET search_path TO flow_native_v2; SELECT row_to_json(q) FROM ({query}) AS q"
+            ).splitlines() if line.startswith("{")]
+
+        return ["--postgres"], invoke, lambda: journey.snapshot(db), rows
 
     with journey.server(image):
         check_cases(root, journey.flow, configure)

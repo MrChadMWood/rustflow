@@ -486,6 +486,9 @@ _JOURNEY_GROUPS = (
             journey("ordinary_environment"),
             journey("engine_values"),
             postgres("engine_values"),
+            # S07: a retry keeps its object and codec after a newer run moves both.
+            journey("engine_values", "--retry-pins", name="engine_values_retry_pins"),
+            journey("engine_values", "--retry-pins", "--postgres", name="postgres-engine_values_retry_pins"),
             journey("ordinary_objects"),
             journey("ordinary_linked_json", "--yaml", name="yaml-sqlite-linked-json"),
             journey("ordinary_renewal"),
