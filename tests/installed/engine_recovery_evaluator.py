@@ -396,6 +396,10 @@ class Journey:
         found = case.wait(f"the {label} holds", recover)
         return {run: found[run] for run in runs}
 
+    def state(self, run):
+        return json.loads(self.target(f"inspect {run}", "deploy", "inspect", "--run-id", run,
+                                      "--target", "shared"))["state"]
+
     def held_at(self, run):
         return run in self.holds()
 
@@ -505,7 +509,8 @@ def decided(journey, holds):
         done = all(journey.decisions(run) for run in ("r1", "r2", "r3", "r5"))
         return (done and (journey.files / "evaluating" / "r4").exists()
                 and (journey.files / "evaluating" / "r6").exists()
-                and sorted(journey.lines("loads.log")) == ["r1", "r5"])
+                and sorted(journey.lines("loads.log")) == ["r1", "r5"]
+                and all(journey.state(run) == "succeeded" for run in ("r1", "r5")))
 
     case.wait("the ungated evaluations and their loads", settled, worker)
     first = journey.inspect("r1", holds["r1"]["epoch"])
@@ -544,7 +549,8 @@ def killed(journey, holds, automation, worker):
 
     def finished():
         return (journey.decisions("r4") and journey.decisions("r6")
-                and sorted(journey.lines("loads.log")) == ["r1", "r5", "r6"])
+                and sorted(journey.lines("loads.log")) == ["r1", "r5", "r6"]
+                and journey.state("r6") == "succeeded")
 
     case.wait("the evaluations after the kill", finished, again, automation)
     require(journey.decisions("r4") == [("resolution_refused", "superseded")],
@@ -760,9 +766,12 @@ def resolved(journey):
                     f"{run}: after the lost {how}: {record}")
             before = journey.lines("wide.log").count(run)
             worker = Worker(case, f"{run}-after", "--role", "tasks")
+        # The load's log line is written inside its body: the run is
+        # finished only once its completion committed. Stopping the worker
+        # before then would lose that attempt and hold the run again.
         case.wait(f"{run} resolved and its load run",
-                  lambda: journey.wide_decisions(run) and run in journey.lines("audits.log"),
-                  worker, automation)
+                  lambda: journey.wide_decisions(run) and run in journey.lines("audits.log")
+                  and journey.state(run) == "succeeded", worker, automation)
         if gate is not None:
             again = journey.lines("wide.log").count(run) - before
             require(again == (1 if how == "commit" else 0),
