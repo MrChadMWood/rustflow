@@ -23,6 +23,11 @@ journey checks that:
   task attempt's `parent` has a `root`, every job a `jobType`, and the
   RustFlow facets state their evidence levels (R32-G02-1);
 - exporting the same store again gives byte-identical output (R32-G02-3);
+  after `rflow restore deactivate`, `copy`, `validate` and `activate` (a
+  restored copy activated under a new incarnation), the copy's export has
+  the same namespace and byte-identical declared and run events, and its
+  catalog export the same value `version` and invocation `outcome_digest`
+  keyed IDs (R32-G02-3, R32-G06-5);
 - the second deployment has another namespace for the same job names, and
   no event names the deployment's incarnation, host name, a local path, a
   value or (by default) the failure text (R32-G02-4);
@@ -50,8 +55,9 @@ journey checks that:
   `ColumnLineageDatasetFacet` 1-2-0 schemas and the RustFlow
   `rflow_structure` and `rflow_asset` 1-0-0 schemas (R32-G03-*): a
   workflow with `Uses(match=, order=, write=)` yields only `INDIRECT`
-  entries described as declared, the fan-in workflow (no `Uses`) yields
-  none, no `fields` entry is ever emitted and a second export is
+  entries described as declared, on the written asset only, the fan-in
+  workflow (no `Uses`) yields none and still carries its module and task
+  docstrings, no `fields` entry is ever emitted and a second export is
   byte-identical.
 
 The schema check is a small draft 2020-12 evaluator for the keywords those
@@ -105,6 +111,7 @@ PRODUCER = re.compile(r"urn:rustflow:flow-engine:[0-9]+\.[0-9]+\.[0-9]+\S*")
 SSN = "{'ssn': '123-45-6789'}"
 LONG = "load_quarterly_customer_revenue_into_finance_warehouse"
 FAN_IN = """\
+\"\"\"Daily sales fan-in.\"\"\"
 from rflow.local import task
 
 
@@ -126,6 +133,7 @@ def extract_products():
 @task(inputs={"customers": "extract_customers", "orders": "extract_orders",
               "products": "extract_products"})
 def build_sales_summary(customers, orders, products):
+    \"\"\"Sum the three extracts.\"\"\"
     return customers + orders + products
 """
 # R32-G03: a workflow whose load states Uses(match=, order=, write=).
@@ -487,6 +495,15 @@ def journey(work, env):
     [summary_job] = [e for e in declared if e["job"]["name"] == "fan_in.build_sales_summary"]
     require(len(summary_job["inputs"]) == 3 and len(summary_job["outputs"]) == 1,
             f"declared fan-in: {summary_job}")
+    # R32-G03-2: the declared docstrings, without Uses.
+    require(summary_job["job"]["facets"]["documentation"]["description"]
+            == "Sum the three extracts.", summary_job)
+    [fan_in_root] = [e for e in declared if e.get("job", {}).get("name") == "fan_in"]
+    require(fan_in_root["job"]["facets"]["documentation"]["description"]
+            == "Daily sales fan-in.", fan_in_root)
+    require(all("documentation" not in e["job"]["facets"] for e in declared
+                if e.get("job", {}).get("name", "").startswith("fan_in.extract_")),
+            "an extract without a docstring has documentation")
     (work / "customers.py").write_text(CUSTOMERS, encoding="utf-8")
     flow(env, work, "run", "customers.py", "--db", "customers.sqlite", "--run-id", "customers")
     structured = exported(env, work, db="customers.sqlite")
@@ -505,6 +522,10 @@ def journey(work, env):
             == {"key": ["customer_id"], "valid_from": ["valid_from"]}, asset)
     require([d["name"] for d in load["outputs"]] == ["customers/load/return", "dw:dim_customer"],
             f"load outputs: {load['outputs']}")
+    # R32-G03-1: the column lineage is on the written asset only.
+    require({name for name, _ in column_lineage(declared)} == {"dw:dim_customer"}
+            and [name for name, _ in column_lineage([load])] == ["dw:dim_customer"],
+            f"column lineage on {[name for name, _ in column_lineage(declared)]}")
     require("dim_customer" not in json.dumps(structured["events"]), "a binding is not a run output")
     again_structured = flow(env, work, "catalog", "openlineage-engine", "--db", "customers.sqlite")
     require(json.loads(again_structured) == structured
@@ -626,6 +647,48 @@ def journey(work, env):
     # The deployment itself still shows the message to its operator.
     inspected = flow(env, work, "inspect", "--run-id", "descriptive", "--attempts", "--db", "runs.sqlite")
     require(SSN in inspected, "rflow inspect shows the failure message")
+
+    restored(env, work, first)
+
+
+def keyed(directory):
+    """Each invocation's (task, run) -> (outcome_digest, output versions) of a catalog."""
+    return {(i["task"], i["run"]["id"]): (i["outcome_digest"], [o["version"] for o in i["outputs"]])
+            for i in Export(directory).invocations()}
+
+
+def restored(env, work, first):
+    """R32-G02-3 and R32-G06-5: a restored copy, activated under a new
+    incarnation, exports the same events and keyed IDs."""
+    (work / "before").mkdir(mode=0o700)
+    flow(env, work, "catalog", "export-engine", work / "before", "--db", "runs.sqlite")
+    status = json.loads(flow(env, work, "restore", "status", "--db", "runs.sqlite"))
+    source = status["incarnation"]
+    require(status["active"], f"restore status: {status}")
+    flow(env, work, "restore", "deactivate", "--db", "runs.sqlite", "--expect-incarnation", source)
+    copied = json.loads(flow(env, work, "restore", "copy", "--db", "runs.sqlite", "--target-db",
+                             "restored.sqlite", "--expect-incarnation", source))
+    require((copied["incarnation"], copied["active"]) == (source, False), f"copy: {copied}")
+    report = json.loads(flow(env, work, "restore", "validate", "--db", "restored.sqlite",
+                             "--expect-incarnation", source))
+    require(report["problems"] == [] and report["active"] is False, f"validate: {report}")
+    activated = json.loads(flow(env, work, "restore", "activate", "--db", "restored.sqlite",
+                                "--expect-incarnation", source))
+    require(activated["active"] and activated["incarnation"] != source, f"activate: {activated}")
+    again = flow(env, work, "catalog", "openlineage-engine", "--db", "restored.sqlite")
+    before, after = json.loads(first), json.loads(again)
+    require(after["deployment"] == activated["incarnation"] and before["deployment"] == source,
+            f"incarnations: {before['deployment']} {after['deployment']}")
+    require(after["namespace"] == before["namespace"], "the namespace changed on activation")
+    for part in ("declared", "events"):
+        require(json.dumps(after[part]).encode() == json.dumps(before[part]).encode(),
+                f"the {part} events differ after the restore and activation")
+    require(versions(after["events"]) == versions(before["events"]), "datasetVersion changed")
+    (work / "after").mkdir(mode=0o700)
+    flow(env, work, "catalog", "export-engine", work / "after", "--db", "restored.sqlite")
+    ids = keyed(work / "before")
+    require(ids and all(outcome for outcome, _ in ids.values()), f"keyed IDs: {ids}")
+    require(keyed(work / "after") == ids, "a version or outcome ID changed on the restore")
 
 
 def main():

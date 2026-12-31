@@ -54,7 +54,18 @@ The journey checks that:
    (``expired``, no retry spent) and dispatch it again, which succeeds. The
    task records exactly once: one ``materialization`` and one
    ``check_result`` per region, all of the succeeded second attempt with
-   its data, none of the lost one; more jobs record nothing more.
+   its data, none of the lost one; more jobs record nothing more;
+6. a verdict contradicting the declaration is refused and writes nothing
+   (R32-G04-2). In a fourth store, ``load`` declares the check
+   ``positive`` on ``sales:orders`` and ``fetch`` the check ``fetched`` on
+   the partitioned ``history:raw``; a run whose body reports an undeclared
+   check, one reporting ``"not_run"`` itself (not run is what the engine
+   records for a check the task does not report) and one reporting a
+   verdict for a partition it returned no value for each fail the task
+   with ``rflow run`` exit 1 (the attempt ``failed`` with
+   ``output_codec``): the run's only acceptance is the failure, with no
+   ``output``, ``materialization`` or ``check_result`` row.
+   A run reporting the declared verdicts then records them.
 """
 
 import argparse
@@ -168,6 +179,37 @@ def fetch():
         time.sleep(0.02)
     records = {{key: f"{{key}}-attempt-{{attempt}}".encode() for key in partition_keys(history)}}
     return AssetResult({{"history:raw": records}}, checks={{"fetched": True}})
+"""
+# R32-G04-2: verdicts that contradict the declaration, chosen by a mode file.
+CONTRADICTED = """\
+from pathlib import Path
+
+from rflow.local import AssetResult, task
+
+MODE = Path({mode!r})
+
+
+@task(assets=["sales:orders"], record_assets=True, checks={{"positive": "sales:orders"}})
+def load():
+    mode = MODE.read_text()
+    checks = {{"undeclared": {{"positive": True, "invented": True}},
+              "not_run": {{"positive": "not_run"}}}}.get(mode, {{"positive": True}})
+    return AssetResult({{"sales:orders": b"rows"}}, checks=checks)
+"""
+CONTRADICTED_PARTITIONS = """\
+from pathlib import Path
+
+from rflow.local import AssetResult, asset, static, task
+
+history = asset("history:raw", partitions=static(["eu", "us"], name="region"))
+MODE = Path({mode!r})
+
+
+@task(assets=["history:raw"], record_assets=True, checks={{"fetched": "history:raw"}})
+def fetch():
+    verdict = {{"eu": True, "fr": True}} if MODE.read_text() == "partition" else True
+    return AssetResult({{"history:raw": {{"eu": b"eu", "us": b"us"}}}},
+                       checks={{"fetched": verdict}})
 """
 # Bounded re-runs of a job that waits for stored state (lease expiry).
 JOBS = 300
@@ -537,6 +579,70 @@ def lost(journey, postgres):
     require(records() == (materialized, checks), f"a repeated job recorded: {records()}")
 
 
+def contradicted(journey, postgres):
+    """Step 6: a verdict contradicting the declaration is refused and writes nothing."""
+    root = journey.root / "contradicted"
+    root.mkdir()
+    mode = root / "mode"
+    sources = {"load": root / "verdicts.py", "fetch": root / "partitioned.py"}
+    sources["load"].write_text(CONTRADICTED.format(mode=str(mode)))
+    sources["fetch"].write_text(CONTRADICTED_PARTITIONS.format(mode=str(mode)))
+    if postgres:
+        database = f"{DATABASE}_contradicted"
+        journey.sql("postgres", f"CREATE DATABASE {database}")
+        env, store = journey.flow_env(database), ["--postgres"]
+    else:
+        db = root / "store.sqlite"
+        env, store = dict(journey.env), ["--db", str(db)]
+
+    def rows(statement):
+        if postgres:
+            out = journey.sql(database, statement.replace("@", f"{SCHEMA}."))
+            return [tuple(line.split("|")) for line in out.strip().splitlines() if line]
+        with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+            return [tuple("" if v is None else str(v) for v in row)
+                    for row in conn.execute(statement.replace("@", ""))]
+
+    def written(run_id):
+        """What the run's attempts left: acceptance statuses and record counts."""
+        return (rows(f"SELECT status FROM @acceptance WHERE run = '{run_id}'"),
+                *(rows(f"SELECT COUNT(*) FROM @{table} WHERE run = '{run_id}'")[0][0]
+                  for table in ("materialization", "check_result")),
+                rows("SELECT COUNT(*) FROM @output o JOIN @acceptance a"
+                     f" ON a.commit_id = o.commit_id WHERE a.run = '{run_id}'")[0][0])
+
+    def run(run_id, task, code):
+        mode.write_text(run_id)
+        report = json.loads(journey.command(
+            f"rflow run {run_id}",
+            [journey.flow, "run", sources[task], *store, "--run-id", run_id,
+             *(["--partitions", "region=all"] if task == "fetch" else [])],
+            cwd=root, env=env, code=code))
+        require(report["route"] == "engine", f"{run_id}: {report}")
+        return report
+
+    for run_id, task in (("undeclared", "load"), ("not_run", "load"), ("partition", "fetch")):
+        report = run(run_id, task, 1)
+        require(report["state"] == "failed" and report["tasks"][task]["state"] == "failed",
+                f"{run_id}: {report}")
+        attempts = rows(f"SELECT status, failure_class FROM @attempt WHERE run = '{run_id}'")
+        require(attempts == [("failed", "output_codec")], f"{run_id} attempts: {attempts}")
+        # The failure is the attempt's only accepted fact: no value, no
+        # materialization and no verdict.
+        require(written(run_id) == ([("failed",)], "0", "0", "0"),
+                f"{run_id}: a refused verdict wrote {written(run_id)}")
+    # The declared verdicts are recorded.
+    for run_id, task, check in (("declared-load", "load", ("positive", ORDERS, "error", "pass")),
+                                ("declared-fetch", "fetch", None)):
+        report = run(run_id, task, 0)
+        require(report["state"] == "succeeded", f"{run_id}: {report}")
+        verdicts = rows("SELECT check_name, asset, severity, verdict, partition_key"
+                        f" FROM @check_result WHERE run = '{run_id}' ORDER BY partition_key")
+        want = ([(*check, "")] if check else
+                [("fetched", "history:raw", "error", "pass", key) for key in ("eu", "us")])
+        require(verdicts == want, f"{run_id} verdicts: {verdicts}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -567,6 +673,7 @@ def main():
                 steps(Case(journey, args.postgres), schemas)
                 retried(journey, args.postgres)
                 lost(journey, args.postgres)
+                contradicted(journey, args.postgres)
     except (AssertionError, KeyError, OSError, ValueError, StopIteration,
             subprocess.SubprocessError) as error:
         print(f"FAIL installed engine assets ({backend}): {error!r}", file=sys.stderr)

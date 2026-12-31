@@ -29,17 +29,25 @@ project with one two-task flow (``etl.orders``) is planned and applied with
    a later idle worker finds nothing to emit and writes nothing;
 4. (R32-G06-1) ``rflow lineage emit`` stopped between writing a batch and
    acknowledging it (``RUSTFLOW_LINEAGE_CRASH=after-write``) leaves the
-   batch open; a second stopped emission writes the same files again, and
-   other bytes under the segment's name are never replaced, and the emission
-   fails with ``LINEAGE_SEGMENT_DIVERGED``, acknowledging nothing; with the
-   files removed the next emission writes byte-identical files and
-   acknowledges the batch; nothing more is emitted after that (R32-G06-6
-   with ``--s3``, with the write scope of 2);
-5. (R32-G06-2) with ``generate.lineage.emit: false`` and the destination
+   batch open; a second stopped emission finds the same files in place; the
+   next unstopped emission finds the identical files or objects in place
+   and acknowledges the batch, writing none of them again (same inode and
+   modification time, or ETag and LastModified). For the next run's batch,
+   stopped the same way, other bytes under the segment's name are never
+   replaced, and the emission fails with ``LINEAGE_SEGMENT_DIVERGED``,
+   acknowledging nothing; with the files removed the next emission writes
+   byte-identical files and acknowledges the batch; nothing more is
+   emitted after that (R32-G06-6 with ``--s3``, with the write scope of 2);
+5. (R32-G06-4) with ``retention.runs: {keep-last: 1}`` applied and
+   ``auto-maintenance: false``, two runs finished by a tasks-only worker
+   and not yet emitted: ``rflow retention explain`` keeps the older one
+   with ``unemitted_lineage`` alone and ``rflow maintenance run --job
+   retention.runs`` removes every emitted older run but not it; once
+   ``rflow lineage emit`` has acknowledged its terminal event the next
+   ``maintenance run`` removes it, and no ``lineage_event`` row of a removed
+   run remains (read-only SQL), while every lineage batch does;
+6. (R32-G06-2) with ``generate.lineage.emit: false`` and the destination
    still declared, the job is not due and a worker emits nothing.
-
-Run retention's ``unemitted_lineage`` guard is covered on every store by
-the engine conformance cases.
 """
 
 import argparse
@@ -99,6 +107,12 @@ workers:
     emitter:
       roles: [lineage]
       destinations: [ol]
+"""
+# R32-G06-4: run retention on demand only; the deployment otherwise as before.
+RETAIN = """\
+    auto-maintenance: false
+retention:
+  runs: {keep-last: 1}
 """
 OFF = """\
 generate:
@@ -214,6 +228,26 @@ class Case:
                 rows = [row for (row,) in conn.execute(query.format(""))]
         require(len(rows) > 1, f"no values to check: {rows}")
         return [row.removeprefix("sha256:") for row in rows]
+
+    def query(self, statement):
+        """Every row of one read-only query; `@` is the schema prefix."""
+        if self.postgres:
+            out = self.journey.sql(DATABASE, statement.replace("@", f"{SCHEMA}."))
+            return [tuple(line.split("|")) for line in out.strip().splitlines() if line]
+        with sqlite3.connect(Path(self.store[1]).as_uri() + "?mode=ro", uri=True) as conn:
+            return [tuple("" if v is None else str(v) for v in row)
+                    for row in conn.execute(statement.replace("@", ""))]
+
+    def explain(self):
+        report = json.loads(self.command("retention explain", "retention", "explain",
+                                         "--profile", self.profile, "--json"))
+        return {row["run"]: (row["state"], row["reasons"]) for row in report["runs"]}
+
+    def maintain(self):
+        """`rflow maintenance run --job retention.runs`: the runs it removed."""
+        reply = json.loads(self.command("maintenance run", "maintenance", "run", "--profile",
+                                        self.profile, "--job", "retention.runs", "--json"))
+        return reply
 
     def exported(self):
         stdout = self.command("openlineage export", "catalog", "openlineage-engine", *self.store)
@@ -356,9 +390,27 @@ def crash(case):
     new = {path: data for path, data in files(case.destination).items() if path not in before}
     require(len(new) == 2 and all(path.startswith(("segments/", "manifests/")) for path in new),
             f"files of the stopped batch: {sorted(new)}")
+    stamps = case.destination.stamps()
     case.emit(env=stopped, code=86)
     require(files(case.destination) == {**before, **new}, "a second stopped emission differs")
-    # Other bytes under the segment's name are never replaced.
+    # The next emission finds the identical objects in place and
+    # acknowledges the batch, writing none of them again.
+    resumed = case.emit()
+    [batch] = resumed["batches"]
+    require(resumed["open_batch"] is None and batch["manifest"] in new and batch["segment"] in new,
+            f"resumed: {resumed}")
+    require(files(case.destination) == {**before, **new}
+            and case.destination.stamps() == stamps, "an object in place was written again")
+    require(case.emit()["batches"] == [], "the resumed batch was emitted again")
+    # The next run's batch, stopped the same way: other bytes under the
+    # segment's name are never replaced.
+    case.submit()
+    tasks = case.worker("--role", "tasks")
+    require(tasks["succeeded"] == 2, f"tasks-only worker: {tasks}")
+    before = files(case.destination)
+    case.emit(env=stopped, code=86)
+    new = {path: data for path, data in files(case.destination).items() if path not in before}
+    require(len(new) == 2, f"files of the second stopped batch: {sorted(new)}")
     [segment] = [path for path in new if path.startswith("segments/")]
     other = b'{"eventType":"OTHER"}\n'
     for path in new:
@@ -386,8 +438,47 @@ def crash(case):
         require(secret not in written, f"emitted a content digest or the version key: {secret}")
 
 
+def retained(case):
+    # 5. Run retention keeps a finished run until its terminal event is
+    # acknowledged, then removes it with its lineage rows.
+    case.apply(RETAIN + case.destinations)
+    emitted_runs = list(case.runs)
+    older, newer = case.submit(), case.submit()
+    tasks = case.worker("--role", "tasks")
+    require(tasks["succeeded"] == 4 and not steps(tasks), f"tasks-only worker: {tasks}")
+    explained = case.explain()
+    require(explained[older] == ("kept", ["unemitted_lineage"])
+            and explained[newer][0] == "kept"
+            and all(explained[run] == ("due", ["keep_last"]) for run in emitted_runs),
+            f"explain before emission: {explained}")
+    lineage_rows = lambda run: case.query(f"SELECT COUNT(*) FROM @lineage_event WHERE run = '{run}'")
+    require(all(lineage_rows(run) != [("0",)] for run in emitted_runs),
+            "an emitted run has no lineage rows")
+    batches = lambda: int(case.query("SELECT COUNT(*) FROM @lineage_batch")[0][0])
+    before = batches()
+    first = case.maintain()
+    explained = case.explain()
+    require(older in explained and newer in explained
+            and all(explained.get(run, ("removed",))[0] == "removed" for run in emitted_runs),
+            f"after the first maintenance run: {first} {explained}")
+    require(all(lineage_rows(run) == [("0",)] for run in emitted_runs),
+            "a removed run kept its lineage rows")
+    require(lineage_rows(older) == [("0",)], "an unemitted run has lineage rows")
+    emitted = case.emit()
+    require(emitted["batches"] and emitted["open_batch"] is None, f"emit: {emitted}")
+    require(lineage_rows(older) != [("0",)], f"{older}'s events were not acknowledged")
+    second = case.maintain()
+    explained = case.explain()
+    require(explained.get(older, ("removed",))[0] == "removed"
+            and explained[newer] == ("kept", ["keep_last"]),
+            f"after the emission: {second} {explained}")
+    require(lineage_rows(older) == [("0",)], f"{older} kept its lineage rows")
+    require(lineage_rows(newer) != [("0",)], f"{newer} lost its lineage rows")
+    require(batches() == before + len(emitted["batches"]), "a lineage batch was removed")
+
+
 def switched_off(case):
-    # 5. Emission off with the destination kept: no job, nothing written.
+    # 6. Emission off with the destination kept: no job, nothing written.
     case.apply(case.destinations + OFF)
     emit, _ = case.show()
     require(emit["value"] is False and emit["origin"] == "explicit", f"emit: {emit}")
@@ -407,6 +498,7 @@ def run(journey, postgres, minio=None):
     destination(case)
     exits_after_tasks(case)
     crash(case)
+    retained(case)
     switched_off(case)
 
 
