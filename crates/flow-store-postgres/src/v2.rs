@@ -613,19 +613,171 @@ pub fn schema_exists(client: &mut impl GenericClient, schema: &str) -> StoreResu
         .get(0))
 }
 
+/// Why [`PostgresStore::create`] leaves an existing schema alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Existing {
+    /// The schema holds objects: `count` of them, the first few named in
+    /// `objects` (as `pg_describe_object` names them, such as `table s.t`);
+    /// `deployment`: one of them is a deployment's own table.
+    NotEmpty {
+        deployment: bool,
+        count: i64,
+        objects: Vec<String>,
+    },
+    /// The schema is empty but owned by the role `owner`, not by `login`,
+    /// the role the session runs as. Membership in `owner` does not count.
+    Foreign { owner: String, login: String },
+}
+
+impl std::fmt::Display for Existing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotEmpty {
+                deployment: true, ..
+            } => f.write_str("it already holds a deployment"),
+            Self::NotEmpty { count, objects, .. } => {
+                write!(
+                    f,
+                    "it is not empty ({count} object(s): {}",
+                    objects.join(", ")
+                )?;
+                if *count > objects.len() as i64 {
+                    f.write_str(", ...")?;
+                }
+                f.write_str(")")
+            }
+            Self::Foreign { owner, login } => {
+                write!(f, "it is owned by {owner}, not by the login {login}")
+            }
+        }
+    }
+}
+
+/// Every object in the schema `$1` (which exists), as `pg_describe_object`
+/// names it, with their number, first five by name. Everything that depends
+/// on the schema counts (what `DROP SCHEMA ... RESTRICT` refuses to drop
+/// past), and the catalogs with a namespace column are read as well; default
+/// privileges (`ALTER DEFAULT PRIVILEGES IN SCHEMA`) are settings, not
+/// objects, and do not count.
+const SCHEMA_OBJECTS: &str = "
+    WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1),
+    objects AS (
+        SELECT d.classid, d.objid FROM pg_depend d, ns
+        WHERE d.refclassid = 'pg_namespace'::regclass AND d.refobjid = ns.oid
+          AND d.classid <> 'pg_default_acl'::regclass
+        UNION SELECT 'pg_class'::regclass, o.oid FROM pg_class o, ns WHERE o.relnamespace = ns.oid
+        UNION SELECT 'pg_proc'::regclass, o.oid FROM pg_proc o, ns WHERE o.pronamespace = ns.oid
+        UNION SELECT 'pg_type'::regclass, o.oid FROM pg_type o, ns WHERE o.typnamespace = ns.oid
+        UNION SELECT 'pg_constraint'::regclass, o.oid FROM pg_constraint o, ns WHERE o.connamespace = ns.oid
+        UNION SELECT 'pg_operator'::regclass, o.oid FROM pg_operator o, ns WHERE o.oprnamespace = ns.oid
+        UNION SELECT 'pg_opclass'::regclass, o.oid FROM pg_opclass o, ns WHERE o.opcnamespace = ns.oid
+        UNION SELECT 'pg_opfamily'::regclass, o.oid FROM pg_opfamily o, ns WHERE o.opfnamespace = ns.oid
+        UNION SELECT 'pg_collation'::regclass, o.oid FROM pg_collation o, ns WHERE o.collnamespace = ns.oid
+        UNION SELECT 'pg_conversion'::regclass, o.oid FROM pg_conversion o, ns WHERE o.connamespace = ns.oid
+        UNION SELECT 'pg_statistic_ext'::regclass, o.oid FROM pg_statistic_ext o, ns WHERE o.stxnamespace = ns.oid
+        UNION SELECT 'pg_ts_config'::regclass, o.oid FROM pg_ts_config o, ns WHERE o.cfgnamespace = ns.oid
+        UNION SELECT 'pg_ts_dict'::regclass, o.oid FROM pg_ts_dict o, ns WHERE o.dictnamespace = ns.oid
+        UNION SELECT 'pg_ts_parser'::regclass, o.oid FROM pg_ts_parser o, ns WHERE o.prsnamespace = ns.oid
+        UNION SELECT 'pg_ts_template'::regclass, o.oid FROM pg_ts_template o, ns WHERE o.tmplnamespace = ns.oid
+        UNION SELECT 'pg_extension'::regclass, o.oid FROM pg_extension o, ns WHERE o.extnamespace = ns.oid
+    ),
+    named AS (SELECT pg_describe_object(classid, objid, 0) AS name FROM objects)
+    SELECT name, count(*) OVER () FROM named ORDER BY name LIMIT 5";
+
+/// An existing schema: its owner, the role the session runs as
+/// (`current_user`), and what it holds ([`SCHEMA_OBJECTS`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaState {
+    pub owner: String,
+    pub login: String,
+    /// It holds a deployment's own table.
+    pub deployment: bool,
+    /// How many objects it holds, the first few named in `objects`.
+    pub count: i64,
+    pub objects: Vec<String>,
+}
+
+impl SchemaState {
+    /// Why [`PostgresStore::create`] leaves this schema alone; `None` when
+    /// it is completely empty and owned by the login (exactly: membership
+    /// in the owning role does not count).
+    pub fn refusal(self) -> Option<Existing> {
+        if self.count > 0 {
+            Some(Existing::NotEmpty {
+                deployment: self.deployment,
+                count: self.count,
+                objects: self.objects,
+            })
+        } else if self.owner != self.login {
+            Some(Existing::Foreign {
+                owner: self.owner,
+                login: self.login,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+/// The schema `schema`, `None` when it does not exist. Reads only.
+pub fn schema_state(
+    client: &mut impl GenericClient,
+    schema: &str,
+) -> StoreResult<Option<SchemaState>> {
+    valid_schema(schema)?;
+    let Some(row) = client
+        .query_opt(
+            "SELECT pg_get_userbyid(n.nspowner)::text, current_user::text,
+                 to_regclass(quote_ident($1) || '.deployment') IS NOT NULL
+             FROM pg_namespace n WHERE n.nspname = $1",
+            &[&schema],
+        )
+        .map_err(db)?
+    else {
+        return Ok(None);
+    };
+    let rows = client.query(SCHEMA_OBJECTS, &[&schema]).map_err(db)?;
+    Ok(Some(SchemaState {
+        owner: row.get(0),
+        login: row.get(1),
+        deployment: row.get(2),
+        count: rows.first().map_or(0, |row| row.get(1)),
+        objects: rows.iter().map(|row| row.get(0)).collect(),
+    }))
+}
+
 impl PostgresStore {
-    /// Create a fresh, active deployment in a new schema `schema`. An existing
-    /// schema is never adopted.
-    pub fn initialize(mut client: Client, schema: &str, namespace: &str) -> StoreResult<Self> {
+    /// Create a fresh, active deployment in a new schema `schema`, or in an
+    /// existing schema that is completely empty and owned by the role the
+    /// session runs as (`current_user`); any other existing schema is
+    /// [`Existing`] and nothing is written. With the store, whether the
+    /// schema existed (was adopted). Concurrent calls for the same schema are
+    /// serialized: one initialises it, the others then find it holds a
+    /// deployment.
+    pub fn create(
+        mut client: Client,
+        schema: &str,
+        namespace: &str,
+    ) -> StoreResult<Result<(Self, bool), Existing>> {
         if !valid_key(namespace) {
             return Err(corrupt("deployment namespace is not a valid key"));
         }
-        let statements = valid_schema(schema)?;
+        let mut statements = valid_schema(schema)?;
         let mut tx = client.transaction().map_err(db)?;
-        if schema_exists(&mut tx, schema)? {
-            return Err(StoreError::Conflict(format!(
-                "schema {schema} already exists; an existing schema is never adopted"
-            )));
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('rflow deploy init/' || $1, 0))",
+            &[&schema],
+        )
+        .map_err(db)?;
+        let state = schema_state(&mut tx, schema)?;
+        let adopted = state.is_some();
+        if let Some(state) = state {
+            if let Some(existing) = state.refusal() {
+                return Ok(Err(existing));
+            }
+            // Adopted: everything but the schema itself is created.
+            debug_assert!(statements[0].starts_with("CREATE SCHEMA "));
+            statements.remove(0);
         }
         for statement in statements {
             tx.batch_execute(&statement).map_err(db)?;
@@ -675,7 +827,19 @@ impl PostgresStore {
             .map_err(db)?;
         }
         tx.commit().map_err(db)?;
-        Self::open(client, schema)
+        Self::open(client, schema).map(|store| Ok((store, adopted)))
+    }
+
+    /// [`Self::create`], with an existing schema it leaves alone as
+    /// `StoreError::Conflict`.
+    pub fn initialize(client: Client, schema: &str, namespace: &str) -> StoreResult<Self> {
+        let created = Self::create(client, schema, namespace)?;
+        created.map(|(store, _)| store).map_err(|existing| {
+            StoreError::Conflict(format!(
+                "schema {schema} is not initialised: {existing}; only a new schema, or an \
+                 empty one the login owns, is"
+            ))
+        })
     }
 
     /// Copy this inactive deployment, as a restore source, into the new

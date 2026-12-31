@@ -167,7 +167,9 @@ _USAGE = """usage:
   rflow lineage imports step (--backend NAME | --profile FILE | --target T)
 
 commands:
-  deploy init           create the deployment; an existing one is refused
+  deploy init           create the deployment, in a new PostgreSQL schema or
+                        an existing one that is empty and owned by the
+                        login; an existing deployment is refused
   deploy status         show the deployment, its workers, its runs and pending work
   deploy grants         print the SQL that creates the deployment's group
                         roles <prefix>_read and <prefix>_runtime (when
@@ -575,8 +577,8 @@ The password is optional (a Unix socket with peer or trust authentication
 needs none). "roles": true (optional "role_prefix", default the schema)
 makes deploy init and restore activate keep the group roles; a SQLite
 profile ignores it with a warning. "create_schema": true (PostgreSQL) lets
-rflow run --apply create the deployment when its schema does not exist,
-as deploy init would. --target T [--project DIR] uses target T
+rflow run --apply create the deployment when its schema does not exist
+or is empty and owned by the login, as deploy init would. --target T [--project DIR] uses target T
 of the project instead of a profile.
 """
 
@@ -863,15 +865,20 @@ def _may_create_schema(target):
 
 def _ensure(name, backend):
     """``deploy ensure``: create the deployment of target ``name`` when its
-    profile sets ``create_schema`` and the schema does not exist; said on
-    stderr, as `rflow run --apply` says what it applies."""
+    profile sets ``create_schema`` and the schema does not exist, or is
+    empty and owned by the login; said on stderr, as `rflow run --apply`
+    says what it applies."""
     done = local._native((["deploy", "ensure", *backend], None), capture=True, diagnostic=True)
     sys.stderr.write(done.stderr.decode(errors="replace"))
     code = _status(done.returncode)
     if code != 0:
         sys.stderr.write(done.stdout.decode(errors="replace"))
         return code
-    if json.loads(done.stdout)["created"]:
+    reply = json.loads(done.stdout)
+    if reply["created"] and reply.get("adopted"):
+        print(f"rflow: created the deployment of target {name} in its existing empty "
+              "PostgreSQL schema (create-schema)", file=sys.stderr)
+    elif reply["created"]:
         print(f"rflow: created PostgreSQL schema and the deployment of target {name} "
               "(create-schema)", file=sys.stderr)
     return 0

@@ -248,6 +248,8 @@ SOCKET = (
         for test in (
             "postgres_store_passes_every_conformance_case",
             "only_the_v2_marker_opens_and_the_rendered_schema_guards_itself",
+            "an_empty_schema_the_login_owns_is_initialised_and_no_other_is",
+            "concurrent_initialisations_of_one_schema_initialise_it_once",
             "every_table_refuses_deletes_but_propagation_and_unreferenced_workers",
             "claims_race_on_the_invocation_lock_and_discovery_skips_locked_rows",
             "claim_and_cancellation_have_one_winner",
@@ -281,6 +283,7 @@ SOCKET = (
             "every_conformance_case_passes_as_a_runtime_member",
             "neither_role_can_remove_a_guard_and_the_guard_binds_runtime",
             "a_read_member_reads_and_every_write_is_a_named_denial",
+            "group_roles_work_on_an_adopted_empty_schema",
             "apply_is_idempotent_and_an_owner_without_createrole_grants_what_exists",
         )
     ),

@@ -33,12 +33,22 @@ PostgreSQL (decision D5, ``create-schema``):
    run --target shared orders --apply`` prints the page's line, creates the
    schema and deployment, applies and runs to success;
 4. ``create-schema: true`` on that existing deployment: the next ``run
-   --apply`` creates nothing (no line, same incarnation) and runs; on an
-   existing empty schema it is refused with ``DEPLOY_NOT_FOUND`` (never
-   adopted) and the schema stays empty;
+   --apply`` creates nothing (no line, same incarnation) and runs;
 5. ``create-schema: true`` for the login ``rf_plain``, which lacks
    ``CREATE`` on the database: refused with ``DEPLOY_PERMISSION`` naming
-   ``CREATE`` and PostgreSQL's ``permission denied``, and no schema exists.
+   ``CREATE``, PostgreSQL's ``permission denied`` and the pre-created
+   schema's ``AUTHORIZATION``, and no schema exists;
+6. an empty schema an administrator created for ``rf_plain`` (``CREATE
+   SCHEMA ... AUTHORIZATION rf_plain``), in a database where it has no
+   ``CREATE``: the page's PostgreSQL tab runs as on step 2 (``deploy init``
+   reports ``"adopted": true``), and ``create-schema: true`` with ``run
+   --apply`` prints the page's line for an existing empty schema,
+   initialises another such schema, applies and runs;
+7. refusals that change nothing: a schema that holds a table (``deploy
+   init``: ``DEPLOY_EXISTS`` naming it; ``run --apply`` with create-schema:
+   ``DEPLOY_NOT_FOUND``) and an empty schema owned by another role, of
+   which ``rf_plain`` is a member (``DEPLOY_NOT_OWNER`` naming the owner and
+   ``ALTER SCHEMA ... OWNER TO rf_plain``, from both commands).
 """
 
 import argparse
@@ -61,6 +71,9 @@ PAGE = ROOT / "docs/runbooks/first-target.md"
 DATABASE, AUTO_DATABASE = "rflow", "rflow_auto"
 DOCUMENTED_URL = "postgresql://rf_sales@db.internal:5432/rflow?sslrootcert=/etc/rustflow/ca.pem"
 CREATED = "rflow: created PostgreSQL schema and the deployment of target shared (create-schema)"
+ADOPTED = ("rflow: created the deployment of target shared in its existing empty PostgreSQL "
+           "schema (create-schema)")
+OWNED_DATABASE = "rflow_owned"
 
 
 def blocks(kind):
@@ -147,7 +160,12 @@ class Case:
         return self.journey.sql(database, f"SELECT count(*) FROM pg_namespace "
                                           f"WHERE nspname = '{name}'").strip()
 
-    def page_tab(self, name, target, cwd):
+    def tables(self, database, schema):
+        return self.journey.sql(database, "SELECT count(*) FROM pg_class c JOIN pg_namespace n "
+                                          f"ON n.oid = c.relnamespace WHERE n.nspname = '{schema}'"
+                                ).strip()
+
+    def page_tab(self, name, target, cwd, adopted=False):
         """Every command of the tab, in order, with what the page says of each."""
         commands = tab(name)
         expected = [
@@ -161,6 +179,8 @@ class Case:
         init, apply, submit, drain, inspect = commands
         created = json.loads(self.shell(name, init, cwd)[0])
         require(created["created"] is True, f"{name}: deploy init: {created}")
+        if self.postgres:
+            require(created["adopted"] is adopted, f"{name}: deploy init: {created}")
         stdout, stderr = self.shell(name, apply, cwd)
         require("rflow: applied create flow orders" in stderr, f"{name}: applied: {stderr}")
         run = self.ran(stdout, apply)
@@ -224,21 +244,12 @@ def postgres(case):
     require(case.schemas(AUTO_DATABASE, "sales") == "1", "the schema was not created")
     status = json.loads(case.flow("status", "deploy", "status", "--target", "shared", cwd=auto))
 
-    # 4. An existing deployment is used as it is; an existing empty schema
-    #    is never adopted.
+    # 4. An existing deployment is used as it is.
     stdout, stderr = case.shell("existing", apply, auto)
     require("created" not in stderr, f"existing: created again: {stderr}")
     case.ran(stdout, "existing run --apply")
     again = json.loads(case.flow("status", "deploy", "status", "--target", "shared", cwd=auto))
     require(again["incarnation"] == status["incarnation"], "the deployment was replaced")
-    journey.sql(AUTO_DATABASE, "CREATE SCHEMA premade AUTHORIZATION rf_sales")
-    empty = case.project("postgres-empty", case.socket_text(
-        page_yaml + case.snippet, database=AUTO_DATABASE, schema="premade"))
-    _, stderr = case.shell("empty schema", apply, empty, code=2, error="DEPLOY_NOT_FOUND")
-    require("never adopted" in stderr, f"empty schema: {stderr}")
-    require(journey.sql(AUTO_DATABASE, "SELECT count(*) FROM pg_tables "
-                                       "WHERE schemaname = 'premade'").strip() == "0",
-            "the empty schema was written")
 
     # 5. A login without CREATE on the database.
     denied = case.project("postgres-denied", case.socket_text(
@@ -246,9 +257,65 @@ def postgres(case):
         schema="sales_denied"))
     _, stderr = case.shell("no CREATE", apply, denied, code=2, error="DEPLOY_PERMISSION")
     for text in ("cannot create PostgreSQL schema sales_denied", "permission denied",
-                 "CREATE on the database", "nothing was written"):
+                 "CREATE on the database", "CREATE SCHEMA sales_denied AUTHORIZATION",
+                 "nothing was written"):
         require(text in stderr, f"the permission refusal does not say {text!r}: {stderr}")
     require(case.schemas(AUTO_DATABASE, "sales_denied") == "0", "a denied login made a schema")
+
+    # 6. An empty schema an administrator created for a login without CREATE.
+    journey.sql("postgres", f"CREATE DATABASE {OWNED_DATABASE}")
+    journey.sql(OWNED_DATABASE,
+                "CREATE ROLE rf_other NOLOGIN; GRANT rf_other TO rf_plain; "
+                "CREATE SCHEMA sales AUTHORIZATION rf_plain; "
+                "CREATE SCHEMA premade AUTHORIZATION rf_plain; "
+                "CREATE SCHEMA full_init AUTHORIZATION rf_plain; "
+                "CREATE TABLE full_init.kept (x int); ALTER TABLE full_init.kept OWNER TO rf_plain; "
+                "CREATE SCHEMA full_run AUTHORIZATION rf_plain; "
+                "CREATE TABLE full_run.kept (x int); ALTER TABLE full_run.kept OWNER TO rf_plain; "
+                "CREATE SCHEMA foreign_owned AUTHORIZATION rf_other")
+    may_create = journey.sql(OWNED_DATABASE, "SELECT has_database_privilege('rf_plain', "
+                                             f"'{OWNED_DATABASE}', 'CREATE')").strip()
+    require(may_create == "f", f"rf_plain has CREATE on {OWNED_DATABASE}: {may_create}")
+
+    def owned(name, schema, text):
+        return case.project(name, case.socket_text(text, login="rf_plain",
+                                                   database=OWNED_DATABASE, schema=schema))
+
+    case.page_tab("PostgreSQL", "shared", owned("postgres-owned", "sales", case.project_text),
+                  adopted=True)
+    adopting = owned("postgres-premade", "premade", page_yaml + case.snippet)
+    stdout, stderr = case.shell("create-schema premade", apply, adopting)
+    require(ADOPTED in stderr and ADOPTED in PAGE.read_text(), f"premade: {stderr}")
+    require(CREATED not in stderr, f"premade: said it created the schema: {stderr}")
+    case.ran(stdout, "create-schema run --apply on the empty schema")
+    owner = journey.sql(OWNED_DATABASE, "SELECT pg_get_userbyid(relowner) FROM pg_class "
+                                        "WHERE oid = 'premade.deployment'::regclass").strip()
+    require(owner == "rf_plain", f"the login does not own its deployment: {owner}")
+
+    # 7. A schema that holds anything, or that another role owns, is refused
+    #    and stays as it was.
+    full = owned("postgres-full-init", "full_init", case.project_text)
+    init = "rflow deploy init --target shared"
+    _, stderr = case.shell("full init", init, full, code=2, error="DEPLOY_EXISTS")
+    for text in ("PostgreSQL schema full_init", "not empty", "table full_init.kept",
+                 "never adopted", "nothing was written"):
+        require(text in stderr, f"non-empty init does not say {text!r}: {stderr}")
+    full_run = owned("postgres-full-run", "full_run", page_yaml + case.snippet)
+    _, stderr = case.shell("full run", apply, full_run, code=2, error="DEPLOY_NOT_FOUND")
+    for text in ("PostgreSQL schema full_run", "not empty", "table full_run.kept",
+                 "never adopted"):
+        require(text in stderr, f"non-empty run --apply does not say {text!r}: {stderr}")
+    for schema in ("full_init", "full_run"):
+        require(case.tables(OWNED_DATABASE, schema) == "1", f"{schema} was written")
+    foreign_init = owned("postgres-foreign-init", "foreign_owned", case.project_text)
+    foreign_run = owned("postgres-foreign-run", "foreign_owned", page_yaml + case.snippet)
+    for label, line, cwd in (("foreign init", init, foreign_init),
+                             ("foreign run", apply, foreign_run)):
+        _, stderr = case.shell(label, line, cwd, code=2, error="DEPLOY_NOT_OWNER")
+        for text in ("PostgreSQL schema foreign_owned", "owned by rf_other",
+                     "ALTER SCHEMA foreign_owned OWNER TO rf_plain", "nothing was written"):
+            require(text in stderr, f"{label} does not say {text!r}: {stderr}")
+    require(case.tables(OWNED_DATABASE, "foreign_owned") == "0", "foreign_owned was written")
 
 
 def main():

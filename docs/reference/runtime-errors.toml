@@ -466,18 +466,18 @@ next = "Make the file private (`chmod 0600`, owned by the user that runs `rflow`
 
 [codes.DEPLOY_EXISTS]
 section = "deployments"
-when = "`rflow deploy init` found a file at the profile's path, or the PostgreSQL schema already exists. A deployment is never adopted."
+when = "`rflow deploy init` found a file at the profile's path, or the PostgreSQL schema already exists and is not empty: it holds a deployment, which is never adopted, or other objects, which the message names. Only a new schema, or an existing one that is completely empty and owned by the login, is initialised."
 next = "Use the existing deployment (`rflow deploy status` reads it), or choose another path or schema. Nothing was written."
 
 [codes.DEPLOY_NOT_FOUND]
 section = "deployments"
-when = "No usable deployment exists at the profile's path or schema. A PostgreSQL schema that exists but is empty holds no deployment, and an existing schema is never adopted."
-next = "Create it with `rflow deploy init` and the same `--target`, `--backend` or `--profile`; for an empty schema, drop it first or name another schema."
+when = "No usable deployment exists at the profile's path or schema. A PostgreSQL schema that exists but is empty holds no deployment yet; one that holds other objects is never adopted."
+next = "Create it with `rflow deploy init` and the same `--target`, `--backend` or `--profile`; an empty schema is initialised that way when the login owns it (the message names the owner). For a schema that holds other objects, name another schema."
 
 [codes.DEPLOY_SCHEMA_MISSING]
 section = "deployments"
 when = "The profile's or target's PostgreSQL schema does not exist, so there is no deployment to open. The message names the schema."
-next = "Create the deployment with `rflow deploy init` and the same `--target`, `--backend` or `--profile`, as a login with `CREATE` on the database, or set `create-schema: true` on the target's PostgreSQL backend (`\"create_schema\": true` in a backend profile) so that `rflow run --target T FLOW --apply` creates it. Nothing was written."
+next = "Create the deployment with `rflow deploy init` and the same `--target`, `--backend` or `--profile`, as a login with `CREATE` on the database or after an administrator creates the schema empty and owned by the login (`CREATE SCHEMA s AUTHORIZATION login`), or set `create-schema: true` on the target's PostgreSQL backend (`\"create_schema\": true` in a backend profile) so that `rflow run --target T FLOW --apply` creates it. Nothing was written."
 
 [codes.DEPLOY_UNREACHABLE]
 section = "deployments"
@@ -550,12 +550,12 @@ next = "Remove the flag, or change the profile itself. Nothing was written."
 [codes.DEPLOY_PERMISSION]
 section = "logins"
 when = "PostgreSQL refused this login the statement. A login that runs work needs the deployment's runtime role, and one that reads needs its read role. Creating a deployment (`rflow deploy init`, or `rflow run --apply` with `create-schema`) needs `CREATE` on the database; the message names the schema and PostgreSQL's reason."
-next = "Have the schema owner run `rflow deploy grants --apply` and an administrator grant the role to the login, or, to create a deployment, run it as a login with `CREATE` on the database. Nothing was written."
+next = "Have the schema owner run `rflow deploy grants --apply` and an administrator grant the role to the login, or, to create a deployment, run it as a login with `CREATE` on the database, or have an administrator create the schema empty and owned by the login (`CREATE SCHEMA s AUTHORIZATION login`), which `rflow deploy init` then initialises. Nothing was written."
 
 [codes.DEPLOY_NOT_OWNER]
 section = "logins"
-when = "`rflow deploy grants --apply` ran with a login that does not own the deployment's schema."
-next = "Apply the grants with the schema owner's credential, or print them with `rflow deploy grants` for the owner. Nothing was written."
+when = "`rflow deploy grants --apply` ran with a login that does not own the deployment's schema, or `rflow deploy init` (or `rflow run --apply` with `create-schema`) found an existing empty PostgreSQL schema owned by another role, which the message names. Membership in the owning role does not count."
+next = "Apply the grants with the schema owner's credential, or print them with `rflow deploy grants` for the owner. For an empty schema, an administrator can run `ALTER SCHEMA s OWNER TO login`, or run `rflow deploy init` as the owner. Nothing was written."
 
 [codes.DEPLOY_ROLES]
 section = "logins"

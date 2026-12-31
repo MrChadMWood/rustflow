@@ -362,6 +362,55 @@ fn a_read_member_reads_and_every_write_is_a_named_denial() {
     );
 }
 
+/// An administrator creates the schema empty for an owner without CREATE on
+/// the database; the owner initialises it and its group roles work as on a
+/// schema the owner created.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn group_roles_work_on_an_adopted_empty_schema() {
+    let owner = unique("adopter");
+    let schema = unique("adopted");
+    let mut admin = admin();
+    admin
+        .batch_execute(&format!(
+            "CREATE ROLE \"{owner}\" LOGIN CREATEROLE;
+             CREATE SCHEMA \"{schema}\" AUTHORIZATION \"{owner}\";"
+        ))
+        .unwrap();
+    let may_create: bool = admin
+        .query_one(
+            "SELECT has_database_privilege($1, current_database(), 'CREATE')",
+            &[&owner],
+        )
+        .unwrap()
+        .get(0);
+    assert!(!may_create);
+    let names = Names::new(&schema).unwrap();
+    initialize(&owner, &schema, &names);
+    let runtime = member(&names.runtime);
+    let mut writer = Engine::open(PostgresStore::open(login(&runtime), &schema).unwrap()).unwrap();
+    writer
+        .submit(&PlanSpec::new(vec![task("a")]), &request("first"))
+        .unwrap();
+    drop(writer);
+    let reader = member(&names.read);
+    let mut engine = Engine::open(PostgresStore::open(login(&reader), &schema).unwrap()).unwrap();
+    assert_eq!(engine.runs(None, 10).unwrap().len(), 1);
+    let refused = engine
+        .submit(&PlanSpec::new(vec![task("b")]), &request("second"))
+        .unwrap_err();
+    assert!(
+        matches!(&refused, Error::Store(StoreError::Denied(_))),
+        "{refused:?}"
+    );
+    // The owner is never locked out of what it adopted.
+    let mut session = login(&owner);
+    let [read, runtime] = roles::inspect(&mut session, &schema, &names).unwrap();
+    assert!(read.current() && runtime.current());
+    let mut engine = Engine::open(PostgresStore::open(session, &schema).unwrap()).unwrap();
+    assert_eq!(engine.runs(None, 10).unwrap().len(), 1);
+}
+
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn apply_is_idempotent_and_an_owner_without_createrole_grants_what_exists() {

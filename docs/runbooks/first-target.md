@@ -47,7 +47,7 @@ password; `RFLOW_PG_PASSWORD` does.
 
 | Step | SQLite target `local` | PostgreSQL target `shared` |
 | --- | --- | --- |
-| Create the deployment | `rflow deploy init`; optional, because `rflow run --apply` creates a missing file | `rflow deploy init`, as a login with `CREATE` on the database; or set `create-schema: true` (below) |
+| Create the deployment | `rflow deploy init`; optional, because `rflow run --apply` creates a missing file | `rflow deploy init`, as a login with `CREATE` on the database or the owner of an empty schema an administrator created; or set `create-schema: true` (below) |
 | Apply the project and run `orders` | `rflow run --target local orders --apply` | `rflow run --target shared orders --apply` |
 | Submit a run for later | `rflow deploy submit --flow orders ...` | the same, with `--target shared` |
 | Run what is waiting | `rflow run --target local` | `rflow run --target shared`, or a `rflow worker` on any host |
@@ -94,7 +94,15 @@ rflow: DEPLOY_SCHEMA_MISSING: PostgreSQL schema sales does not exist, so there i
 
 The message names the ways forward: run `rflow deploy init --target shared`
 as a login with `CREATE` on the database (an administrator may run it, or
-grant that privilege), or opt in on the target:
+grant that privilege), or have an administrator create the schema empty and
+owned by the login, without any privilege on the database:
+
+```sql
+CREATE SCHEMA sales AUTHORIZATION rf_sales;
+```
+
+`rflow deploy init --target shared` then initialises that schema. Or opt in
+on the target:
 
 ```yaml
   shared:
@@ -115,11 +123,20 @@ then applies and runs:
 rflow: created PostgreSQL schema and the deployment of target shared (create-schema)
 ```
 
-The setting never touches a schema that exists: a deployment there is used
-as it is, and a schema without one, even an empty one, is refused with
-`DEPLOY_NOT_FOUND` rather than adopted. The login still needs `CREATE` on the database; without it the
-command is refused with `DEPLOY_PERMISSION` and PostgreSQL's reason, and
-nothing is created. A `{profile: NAME}` target reads the same setting from
+An existing schema that is completely empty and owned by the login is
+initialised the same way, without `CREATE` on the database, and stderr says
+so:
+
+```text
+rflow: created the deployment of target shared in its existing empty PostgreSQL schema (create-schema)
+```
+
+No other existing schema is changed: a deployment there is used as it is,
+a schema that holds anything else is refused with `DEPLOY_NOT_FOUND`, and an
+empty schema owned by another role is refused with `DEPLOY_NOT_OWNER`, which
+names the owner. To create a missing schema the login needs `CREATE` on the
+database; without it the command is refused with `DEPLOY_PERMISSION` and
+PostgreSQL's reason, and nothing is created. A `{profile: NAME}` target reads the same setting from
 its backend profile, `"create_schema": true`. `rflow project plan` never
 creates anything; plan and apply in two steps after `rflow deploy init`, as
 in [Lay out a project](projects.md#plan-and-apply).

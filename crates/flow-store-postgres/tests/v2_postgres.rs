@@ -21,7 +21,7 @@ use flow_store_api::testkit::{Controlled, Controls};
 use flow_store_api::{
     EventKind, InvocationState, RunOrder, RunQuery, StoreError, TriggerRule, run_list, schema,
 };
-use flow_store_postgres::v2::PostgresStore;
+use flow_store_postgres::v2::{Existing, PostgresStore};
 use postgres::config::{Host, SslMode};
 use postgres::{Client, Config, NoTls};
 use std::io::{self, Read, Write};
@@ -646,6 +646,302 @@ fn every_table_refuses_deletes_but_propagation_and_unreferenced_workers() {
     assert_eq!(deleted, 1);
 }
 
+/// A role that owns no database privilege but what a test grants, and the
+/// session that runs as it (`SET ROLE`: `current_user` is the role).
+struct Role {
+    name: String,
+}
+
+impl Role {
+    fn new(label: &str) -> Self {
+        let name = fresh_schema(&format!("role_{label}"));
+        session()
+            .batch_execute(&format!("CREATE ROLE {name} NOLOGIN"))
+            .unwrap();
+        Self { name }
+    }
+
+    fn session(&self) -> Client {
+        let mut client = session();
+        client
+            .batch_execute(&format!("SET ROLE {}", self.name))
+            .unwrap();
+        client
+    }
+}
+
+impl Drop for Role {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            session()
+                .batch_execute(&format!(
+                    "DROP OWNED BY {name} CASCADE; DROP ROLE {name}",
+                    name = self.name
+                ))
+                .unwrap();
+        }
+    }
+}
+
+fn objects(raw: &mut Client, schema: &str) -> i64 {
+    raw.query_one(
+        "SELECT (SELECT count(*) FROM pg_class c WHERE c.relnamespace = n.oid)
+              + (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = n.oid)
+              + (SELECT count(*) FROM pg_type t WHERE t.typnamespace = n.oid)
+         FROM pg_namespace n WHERE n.nspname = $1",
+        &[&schema],
+    )
+    .unwrap()
+    .get(0)
+}
+
+/// An administrator creates an empty schema owned by a role without CREATE
+/// on the database; that role initialises it, and nothing else is adopted.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn an_empty_schema_the_login_owns_is_initialised_and_no_other_is() {
+    let mut raw = session();
+    let app = Role::new("app");
+    let has_create: bool = raw
+        .query_one(
+            "SELECT has_database_privilege($1, current_database(), 'CREATE')",
+            &[&app.name],
+        )
+        .unwrap()
+        .get(0);
+    assert!(!has_create, "the role has no CREATE on the database");
+    // Default privileges are settings of the schema, not objects in it.
+    let schema = fresh_schema("adopted");
+    raw.batch_execute(&format!(
+        "CREATE SCHEMA {schema} AUTHORIZATION {app};
+         ALTER DEFAULT PRIVILEGES FOR ROLE {app} IN SCHEMA {schema} GRANT SELECT ON TABLES TO PUBLIC",
+        app = app.name
+    ))
+    .unwrap();
+    let store = PostgresStore::create(app.session(), &schema, "deployment")
+        .unwrap()
+        .expect("an empty schema the login owns is initialised");
+    drop(store);
+    let _pg = Pg {
+        schema: schema.clone(),
+    };
+    let (format, owner): (i64, String) = {
+        let row = raw
+            .query_one(
+                &format!(
+                    "SELECT d.format, pg_get_userbyid(c.relowner)::text FROM {schema}.deployment d, pg_class c
+                     WHERE c.oid = '{schema}.deployment'::regclass"
+                ),
+                &[],
+            )
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(format, schema::FORMAT);
+    assert_eq!(owner, app.name, "the login owns what it initialised");
+    drop(open(&schema));
+    // Initialised once: a second time it holds a deployment.
+    match PostgresStore::create(app.session(), &schema, "deployment") {
+        Ok(Err(Existing::NotEmpty {
+            deployment: true, ..
+        })) => {}
+        other => panic!("expected a deployment, got {:?}", other.map(|r| r.err())),
+    }
+
+    // A schema that holds anything is never adopted, whoever owns it; it
+    // is left exactly as it was.
+    for (label, ddl, named) in [
+        ("table", "CREATE TABLE {s}.t (x int)", "table {s}.t"),
+        ("view", "CREATE VIEW {s}.v AS SELECT 1 AS x", "view {s}.v"),
+        ("sequence", "CREATE SEQUENCE {s}.q", "sequence {s}.q"),
+        (
+            "function",
+            "CREATE FUNCTION {s}.f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+            "function {s}.f()",
+        ),
+        (
+            "procedure",
+            "CREATE PROCEDURE {s}.p() LANGUAGE sql AS 'SELECT 1'",
+            "function {s}.p()",
+        ),
+        (
+            "type",
+            "CREATE TYPE {s}.mood AS ENUM ('ok')",
+            "type {s}.mood",
+        ),
+        ("domain", "CREATE DOMAIN {s}.d AS int", "type {s}.d"),
+        (
+            "collation",
+            "CREATE COLLATION {s}.c (locale = 'C')",
+            "collation {s}.c",
+        ),
+        (
+            "text_search",
+            "CREATE TEXT SEARCH CONFIGURATION {s}.ts (COPY = pg_catalog.simple)",
+            "text search configuration {s}.ts",
+        ),
+        (
+            "operator",
+            "CREATE FUNCTION {s}.eq(int, int) RETURNS bool LANGUAGE sql AS 'SELECT $1 = $2';
+             CREATE OPERATOR {s}.=== (LEFTARG = int, RIGHTARG = int, FUNCTION = {s}.eq)",
+            "operator {s}.===(integer,integer)",
+        ),
+    ] {
+        let full = fresh_schema(&format!("full_{label}"));
+        raw.batch_execute(&format!(
+            "CREATE SCHEMA {full} AUTHORIZATION {app}; SET ROLE {app}; {ddl}; RESET ROLE",
+            app = app.name,
+            ddl = ddl.replace("{s}", &full)
+        ))
+        .unwrap();
+        let before = objects(&mut raw, &full);
+        match PostgresStore::create(app.session(), &full, "deployment") {
+            Ok(Err(Existing::NotEmpty {
+                deployment: false,
+                count,
+                objects,
+            })) => {
+                assert!(count >= 1, "{label}");
+                let named = named.replace("{s}", &full);
+                assert!(objects.contains(&named), "{label}: {objects:?}");
+                let text = Existing::NotEmpty {
+                    deployment: false,
+                    count,
+                    objects,
+                }
+                .to_string();
+                assert!(
+                    text.contains("not empty") && text.contains(&named),
+                    "{text}"
+                );
+            }
+            other => panic!(
+                "{label}: expected not empty, got {:?}",
+                other.map(|r| r.err())
+            ),
+        }
+        assert_eq!(objects(&mut raw, &full), before, "{label}: nothing changed");
+        drop_schema(&mut raw, &full);
+    }
+
+    // An empty schema another role owns is never adopted: not by a member
+    // of the owning role, nor by a superuser that does not own it.
+    let other = Role::new("other");
+    raw.batch_execute(&format!("GRANT {} TO {}", other.name, app.name))
+        .unwrap();
+    let foreign = fresh_schema("foreign_owner");
+    raw.batch_execute(&format!(
+        "CREATE SCHEMA {foreign} AUTHORIZATION {}",
+        other.name
+    ))
+    .unwrap();
+    let superuser: String = raw
+        .query_one("SELECT current_user::text", &[])
+        .unwrap()
+        .get(0);
+    for (client, login) in [(app.session(), &app.name), (session(), &superuser)] {
+        match PostgresStore::create(client, &foreign, "deployment") {
+            Ok(Err(existing @ Existing::Foreign { .. })) => {
+                assert_eq!(
+                    existing,
+                    Existing::Foreign {
+                        owner: other.name.clone(),
+                        login: login.clone(),
+                    }
+                );
+                assert!(existing.to_string().contains(&other.name), "{existing}");
+            }
+            other => panic!("expected another owner, got {:?}", other.map(|r| r.err())),
+        }
+        assert_eq!(objects(&mut raw, &foreign), 0, "nothing was written");
+    }
+    // `initialize` refuses every existing schema it leaves alone as a conflict.
+    assert!(matches!(
+        PostgresStore::initialize(app.session(), &foreign, "deployment"),
+        Err(StoreError::Conflict(_))
+    ));
+    drop_schema(&mut raw, &foreign);
+}
+
+/// Two initialisations of the same schema, new or empty, both waiting on the
+/// initialisation lock: exactly one initialises it, and the other finds the
+/// deployment and writes nothing.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn concurrent_initialisations_of_one_schema_initialise_it_once() {
+    let mut raw = session();
+    let created = fresh_schema("race_new");
+    let adopted = fresh_schema("race_empty");
+    raw.batch_execute(&format!("CREATE SCHEMA {adopted}"))
+        .unwrap();
+    for schema in [&created, &adopted] {
+        let mut holder = session();
+        let holder_pid: i32 = holder
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        holder
+            .execute(
+                "SELECT pg_advisory_lock(hashtextextended('rflow deploy init/' || $1, 0))",
+                &[schema],
+            )
+            .unwrap();
+        let mut clients: Vec<(i32, Client)> = (0..2)
+            .map(|_| {
+                let mut client = session();
+                let pid = client
+                    .query_one("SELECT pg_backend_pid()", &[])
+                    .unwrap()
+                    .get(0);
+                (pid, client)
+            })
+            .collect();
+        let outcomes = std::thread::scope(|scope| {
+            let running: Vec<_> = clients
+                .drain(..)
+                .map(|(pid, client)| {
+                    let handle = scope.spawn(move || {
+                        PostgresStore::create(client, schema, "deployment")
+                            .unwrap()
+                            .map(drop)
+                    });
+                    (pid, handle)
+                })
+                .collect();
+            for (pid, _) in &running {
+                wait_blocked(&mut raw, *pid, holder_pid);
+            }
+            holder
+                .execute(
+                    "SELECT pg_advisory_unlock(hashtextextended('rflow deploy init/' || $1, 0))",
+                    &[schema],
+                )
+                .unwrap();
+            running
+                .into_iter()
+                .map(|(_, handle)| handle.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(outcomes.iter().filter(|o| o.is_ok()).count(), 1, "{schema}");
+        assert!(
+            outcomes.iter().any(|o| matches!(
+                o,
+                Err(Existing::NotEmpty {
+                    deployment: true,
+                    ..
+                })
+            )),
+            "{schema}: {outcomes:?}"
+        );
+        let deployments: i64 = raw
+            .query_one(&format!("SELECT count(*) FROM {schema}.deployment"), &[])
+            .unwrap()
+            .get(0);
+        assert_eq!(deployments, 1);
+        drop_schema(&mut raw, schema);
+    }
+}
+
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
@@ -696,7 +992,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
             PostgresStore::initialize(session(), &schema, "deployment"),
             Err(StoreError::Conflict(_))
         ),
-        "an existing schema is never adopted"
+        "a deployment is never adopted"
     );
     let format: i64 = raw
         .query_one(&format!("SELECT format FROM {schema}.deployment"), &[])

@@ -262,13 +262,17 @@ shared-deployments runbook, "Group roles: owner and runtime logins".
 
 `create-schema` (in `backend.postgres`, default `false`) lets `rflow run
 --target T FLOW --apply` create the deployment when the PostgreSQL schema
-does not exist, as `rflow deploy init` would (the group roles included when
-`roles` is on), and then apply and run. Unset, a schema that does not exist
-is refused with `DEPLOY_SCHEMA_MISSING`, which names it, and nothing is
-created. Creating it needs `CREATE` on the database; a login without it is
-refused with `DEPLOY_PERMISSION` and PostgreSQL's message. A schema that
-exists is never changed by the setting: one that holds the deployment is
-used, and any other is refused as before. A `{profile: NAME}` target takes
+does not exist, or exists completely empty and owned by the login, as
+`rflow deploy init` would (the group roles included when `roles` is on), and
+then apply and run. Unset, a schema that does not exist is refused with
+`DEPLOY_SCHEMA_MISSING`, which names it, and nothing is created. Creating a
+missing schema needs `CREATE` on the database; a login without it is refused
+with `DEPLOY_PERMISSION` and PostgreSQL's message. An empty schema an
+administrator created for the login (`CREATE SCHEMA s AUTHORIZATION login`)
+needs no privilege on the database. No other existing schema is changed by
+the setting: one that holds the deployment is used, one that holds anything
+else is refused with `DEPLOY_NOT_FOUND`, and an empty one owned by another
+role with `DEPLOY_NOT_OWNER`. A `{profile: NAME}` target takes
 it from its backend profile (`"create_schema": true`). See
 [Set up a first project target](../runbooks/first-target.md).
 
