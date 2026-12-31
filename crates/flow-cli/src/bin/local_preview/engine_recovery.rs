@@ -55,6 +55,9 @@ struct Options {
     evidence: Option<String>,
     risk: Option<String>,
     result: Option<PathBuf>,
+    /// `reconcile-completion --value JSON`: the operator-confirmed value of
+    /// the held dispatch's one `return` slot.
+    value: Option<String>,
     // AU-11: `context|evaluators --evaluator NAME [--evaluation N]`.
     evaluator: Option<String>,
     evaluation: Option<i64>,
@@ -150,6 +153,7 @@ fn parse(args: impl Iterator<Item = OsString>, allowed: &[&str]) -> Result<Optio
                 "--actor" => &mut options.actor,
                 "--explanation" => &mut options.explanation,
                 "--evidence" => &mut options.evidence,
+                "--value" => &mut options.value,
                 "--evaluator" => &mut options.evaluator,
                 _ => return Err(Error::Usage),
             };
@@ -405,6 +409,75 @@ fn retained(path: &std::path::Path) -> Result<Envelope> {
     })
 }
 
+/// What `reconcile-completion --value` reads of the held dispatch.
+struct Held {
+    fence: Fence,
+    /// The invocation's output slot contracts, as stored.
+    slots: String,
+}
+
+/// The result `reconcile-completion --value JSON` records: the held
+/// dispatch's one `return` slot, with the default codec, holding the
+/// confirmed value as the worker would have encoded it (plain JSON is its
+/// own `value/1` encoding). Its commit is derived from the fence and the
+/// bytes, so the identical confirmation replays and another conflicts.
+fn confirmed(value: &str, held: Held) -> Result<Envelope> {
+    let slots: Vec<flow_engine::SlotContract> = serde_json::from_str(&held.slots)
+        .map_err(|_| Error::Engine("ENGINE_STORE_CORRUPT: stored output slots".to_owned()))?;
+    let contract = super::default_codec_contract();
+    let [slot] = &slots[..] else {
+        return Err(invalid(
+            "--value confirms a task's one return value; this task declares named outputs, so \
+             give --result PATH",
+        ));
+    };
+    if slot.slot != super::RETURN_SLOT || slot.codec_contract != contract {
+        return Err(invalid(
+            "--value confirms a value of the default codec; this task declares its own codec, \
+             so give --result PATH",
+        ));
+    }
+    let parsed: Value = serde_json::from_str(value).map_err(|error| {
+        invalid(format!(
+            "--value must be one JSON value, such as 42, \"done\" or {{\"rows\": 3}}: {error}"
+        ))
+    })?;
+    if !plain(&parsed) {
+        return Err(invalid(
+            "--value must be plain JSON: integers within signed 64 bits, finite numbers and \
+             objects without a \"$\" key",
+        ));
+    }
+    let bytes = parsed.to_string().into_bytes();
+    let fence_text = serde_json::to_string(&held.fence).map_err(|_| Error::Contract)?;
+    let mut digest_input = format!("rustflow/confirmed-value/v1\0{fence_text}\0").into_bytes();
+    digest_input.extend_from_slice(&bytes);
+    Ok(Envelope {
+        commit: flow_model::identity::blob_digest(&digest_input),
+        fence: held.fence,
+        status: Status::Succeeded,
+        outputs: vec![Output::inline(super::RETURN_SLOT, &contract, bytes)],
+        report: Vec::new(),
+        checks: Vec::new(),
+        evaluation: None,
+        empty: Vec::new(),
+        paced: Vec::new(),
+    })
+}
+
+/// Whether a JSON value is its own default-codec encoding: the registry
+/// tags any other value with a `"$"` object.
+fn plain(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => {
+            number.is_i64() || (number.is_f64() && number.as_f64().is_some_and(f64::is_finite))
+        }
+        Value::Array(items) => items.iter().all(plain),
+        Value::Object(map) => !map.contains_key("$") && map.values().all(plain),
+        _ => true,
+    }
+}
+
 /// A refusal of `recovery resolve` that says what is wrong and how to fix it.
 fn invalid(message: impl std::fmt::Display) -> Error {
     Error::Engine(format!(
@@ -415,7 +488,9 @@ fn invalid(message: impl std::fmt::Display) -> Error {
 const ACTIONS: &str = "reconcile-completion, established-non-start, release-exclusion, \
                        authorise-repeat or abandon";
 
-fn action(options: &Options) -> Result<Resolve> {
+/// The resolution action of `options`. `held` reads the held dispatch's
+/// fence and output slots, which `--value` needs.
+fn action(options: &Options, held: impl FnOnce() -> Result<Held>) -> Result<Resolve> {
     let name = options
         .action
         .as_deref()
@@ -427,9 +502,9 @@ fn action(options: &Options) -> Result<Resolve> {
                 "--risk applies only to authorise-repeat, not {name}"
             )));
         }
-        if options.result.is_some() && !result {
+        if (options.result.is_some() || options.value.is_some()) && !result {
             return Err(invalid(format!(
-                "--result applies only to reconcile-completion, not {name}"
+                "--result and --value apply only to reconcile-completion, not {name}"
             )));
         }
         Ok(())
@@ -445,10 +520,18 @@ fn action(options: &Options) -> Result<Resolve> {
         "reconcile-completion" => {
             extra(false, true)?;
             evidence(true)?;
-            let path = options.result.as_deref().ok_or_else(|| {
-                invalid("reconcile-completion needs --result PATH, the retained result document")
-            })?;
-            Resolve::ReconcileCompletion(Box::new(retained(path)?))
+            match (options.result.as_deref(), options.value.as_deref()) {
+                (Some(path), None) => Resolve::ReconcileCompletion(Box::new(retained(path)?)),
+                (None, Some(value)) => {
+                    Resolve::ReconcileCompletion(Box::new(confirmed(value, held()?)?))
+                }
+                _ => {
+                    return Err(invalid(
+                        "reconcile-completion needs one of --value JSON, the value the held \
+                         dispatch returned, or --result PATH, its retained result document",
+                    ));
+                }
+            }
         }
         "established-non-start" => {
             extra(false, false)?;
@@ -532,9 +615,24 @@ fn resolve<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<Value>
             "--evidence must be a digest written sha256:<64 lowercase hex>",
         ));
     }
-    let action = action(options)?;
+    let id = invocation(engine, run, task)?;
+    let namespace = engine.deployment().namespace.clone();
+    let action = action(options, || {
+        let view = engine.hold(&id, Some(epoch)).map_err(engine_error)?;
+        let (Some(attempt), Some(view)) = (view.as_ref().and_then(|v| v.attempt.as_ref()), &view)
+        else {
+            return Err(invalid(format!(
+                "no held dispatch of {run}/{task} at epoch {epoch} to reconcile; run `rflow \
+                 recovery inspect` for the hold"
+            )));
+        };
+        Ok(Held {
+            fence: attempt.fence(&namespace),
+            slots: view.invocation.output_slots.clone(),
+        })
+    })?;
     let request = ResolveRequest {
-        id: invocation(engine, run, task)?,
+        id,
         epoch,
         actor,
         explanation,
@@ -602,6 +700,7 @@ fn verb_flags(verb: Option<&str>) -> Result<&'static [&'static str]> {
             "--evidence",
             "--risk",
             "--result",
+            "--value",
         ],
         _ => return Err(Error::Usage),
     })

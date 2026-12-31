@@ -23,6 +23,7 @@ use super::wire::{self, Plan};
 use super::{Error, Result, store::SocketEndpoint, write_response};
 use flow_engine::{
     Backoff, EdgeSpec, Engine, PlanSpec, RetryOn, RetryPolicy, RunRequest, SlotContract, TaskSpec,
+    WriteScope,
 };
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{
@@ -148,10 +149,8 @@ pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
 /// no facet; it is a parameter because later stages add backend facets.
 pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
-    let checks: [(bool, Facet); 11] = [
+    let checks: [(bool, Facet); 9] = [
         (plan.budgets.is_some(), facet("budgets", 5)),
-        (plan.has_once(), facet("once", 5)),
-        (plan.repair_source.is_some(), facet("repair_source", 5)),
         (plan.keyed_child.is_some(), facet("keyed_child", 6)),
         (plan.monthly_window.is_some(), facet("monthly_window", 6)),
         // A `record_assets` task records its assets on the engine (G-04);
@@ -264,9 +263,31 @@ pub fn retry_policy(retry: wire::TaskRetry) -> Result<RetryPolicy> {
     }
 }
 
+/// The write scopes of a task's `once=` declaration, each a once-only
+/// target (`TaskSpec.once`): an asset, or one partition of it. The wire
+/// declaration is already sorted and unique, and so are these.
+fn once_writes(task: &wire::Task) -> Vec<WriteScope> {
+    task.once
+        .iter()
+        .flatten()
+        .map(|scope| WriteScope::asset(&scope.asset, scope.partition.as_deref()))
+        .collect()
+}
+
+/// The refusal of a plan frame that carries a repair source. On the engine
+/// a repaired body is an edited source: `rerun --parent` with the edited
+/// file re-executes each task whose function changed, and its dependants.
+const REPAIR_SOURCE_REFUSED: &str = "ENGINE_REPAIR_SOURCE: the execution engine takes no repair \
+     source; rerun the run with the edited file as its source (`rflow rerun FILE --parent RUN \
+     --from TASK`), which re-executes every task whose function changed and its dependants; \
+     nothing was written";
+
 /// Lower a plan with no legacy facets. The wire rows already admitted it on
 /// the engine route, so D6 holds here: a tolerant rule's inputs are optional.
 pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
+    if plan.repair_source.is_some() {
+        return Err(Error::Engine(REPAIR_SOURCE_REFUSED.to_owned()));
+    }
     let code = code_ref(plan);
     let identity = code.identity();
     let mut tasks = Vec::with_capacity(plan.tasks.len());
@@ -374,8 +395,8 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             deadline_at_ms: task.deadline_at_ms,
             attempt_timeout_ms: None,
             after: edges.into_values().collect(),
-            writes: Vec::new(),
-            once: false,
+            writes: once_writes(task),
+            once: task.once.is_some(),
             checkpoint: None,
         });
         super::engine_checkpoint::lower_deferral(task, tasks.last_mut().expect("just pushed"));

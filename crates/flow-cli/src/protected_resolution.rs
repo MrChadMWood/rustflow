@@ -617,7 +617,7 @@ pub(crate) fn details(hold: &HoldDetails) -> Value {
 pub(crate) const RECOVERY_HELP: &str = concat!(
     "rflow recovery list --target T|--db PATH|--postgres|--backend NAME|--profile FILE [--limit N] [--after RUN/TASK/EPOCH]\n",
     "rflow recovery inspect --target T|--db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK [--epoch N]\n",
-    "rflow recovery resolve --target T|--db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK --epoch N --action reconcile-completion|established-non-start|release-exclusion|authorise-repeat|abandon --actor NAME --explanation TEXT [--evidence sha256:HEX] [--risk possible_overlap_and_duplicate_effects] [--result PATH]\n",
+    "rflow recovery resolve --target T|--db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK --epoch N --action reconcile-completion|established-non-start|release-exclusion|authorise-repeat|abandon --actor NAME --explanation TEXT [--evidence sha256:HEX] [--risk possible_overlap_and_duplicate_effects] [--value JSON|--result PATH]\n",
     "rflow recovery context --target T|--db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK --epoch N --evaluator NAME\n",
     "rflow recovery evaluators --target T|--db PATH|--postgres|--backend NAME|--profile FILE [--evaluator NAME [--evaluation N]] [--after X] [--limit N]\n",
     "rflow recovery evaluate NAME --dry-run (--target T --run RUN --task TASK --epoch N | --context FILE) [--project DIR]\n",

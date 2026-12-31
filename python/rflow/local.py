@@ -1370,12 +1370,19 @@ def task(
     Set ``once={"asset": "warehouse:orders", "partition": "2026-11-29"}`` (or a
     list of up to eight such scopes; omit ``partition`` for the whole asset) to
     declare the write scope this task's effect covers and require manual
-    recovery for it. RustFlow admits that scope at most once: the admission is
-    retained after success or failure, a lost attempt is held until an operator
-    resolves it with ``rflow recovery``, and resume, ``retry``, rerun or a
-    changed definition never start the task again. Independent scopes and tasks
-    continue. This option requires an unconfigured scalar SQLite run, resume or
-    rerun. A ``retry`` declared on the same task never repeats it.
+    recovery for it. RustFlow admits that scope at most once, on the
+    execution engine (SQLite, PostgreSQL and shared deployments): the
+    admission is recorded before the body can start and retained after
+    success, so a task of any later run that declares the same scope waits
+    and never runs; a lost attempt, or a body that started and failed, is
+    held until an operator resolves it with ``rflow recovery resolve``; and
+    resume, ``retry``, rerun and backfills never start it again. Independent
+    scopes and tasks continue. The operator can reconcile the completion
+    (``--action reconcile-completion --value JSON``), establish that the body
+    never started, release the exclusion, abandon the task, or authorise one
+    repeat that accepts possible duplicate effects. Partition keys are
+    literal; the task cannot also declare ``loss_policy``, a checkpoint
+    deferral or an ordered ``unit: group``.
 
     Set ``deadline_at_ms`` to a literal positive signed 64-bit Unix millisecond
     timestamp to prevent new claims and acceptance at or after that cutoff.
@@ -1539,8 +1546,8 @@ def task(
             _eligibility_names(declared)
     if once is not None:
         _once_scopes(once)
-        if loss_policy is not None or deadline_at_ms is not _DEADLINE_OMITTED:
-            raise ValueError("once cannot be combined with loss_policy or deadline_at_ms")
+        if loss_policy is not None:
+            raise ValueError("once cannot be combined with loss_policy")
     if order is not None:
         if _order.fields(order).get("unit") == "group" and once is not None:
             raise ValueError(_ORDER_WITH_ONCE_GROUP)
@@ -1849,13 +1856,11 @@ def _task_options(
             options["retry"] = _task_retry(value)
     if function is not None:
         _merge_dependency_defaults(options, function, defined, seen)
-    if "once" in seen and not seen.isdisjoint(
-        ("loss_policy", "deadline_at_ms", "trigger_rule", "assets", "subsettable", "output_codec", "outputs")
-    ):
-        raise _declaration_error(node, (
-            "once requires an unconfigured scalar SQLite or PostgreSQL run, resume or "
-            "rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs"
-        ))
+    # A once-only task is never repeated without an operator's decision; a
+    # loss policy would repeat it. What else a once plan may declare is the
+    # native admission table's (the execution engine's plan rows).
+    if {"once", "loss_policy"} <= seen:
+        raise _declaration_error(node, "once cannot be combined with loss_policy")
     if {"loss_policy", "deadline_at_ms"} <= seen:
         raise _declaration_error(
             node, "loss_policy and deadline_at_ms cannot be declared on the same task"
@@ -3144,7 +3149,7 @@ def _plan(
     # A loss policy is each task's own on the execution engine; the plan
     # rules (LOSS_POLICY_ROUTE) bound a plan another option keeps off it.
     if any("once" in options for options in tasks.values()):
-        _check_once_plan(tasks.values(), has_asset_declaration)
+        _check_once_plan(tasks.values(), has_asset_declaration, engine=open_scope_out is not None)
     deferring = [options for options in tasks.values() if "deferral" in options]
     if deferring:
         root = deferring[0]
@@ -4079,14 +4084,17 @@ def _reject_extended_retry(tasks):
         )
 
 
-def _check_once_plan(tasks, has_asset_declaration=False):
-    """One plan cannot admit overlapping once scopes, or mix routes without once support."""
+def _check_once_plan(tasks, has_asset_declaration=False, *, engine=False):
+    """One plan cannot admit overlapping once scopes. Off the execution engine
+    (``engine``: a command it can take) a once plan is also plain."""
     tasks = list(tasks)
     declared = [scope for options in tasks for scope in options.get("once", ())]
     try:
         _once_scopes(declared)
     except ValueError:
         raise ValueError("once scopes of different tasks in one plan must not overlap") from None
+    if engine:
+        return
     if has_asset_declaration or any(
         not options.keys().isdisjoint((
             "deferral", "semantic_yield", "trigger_rule", "output_codec", "named_outputs",
