@@ -17,7 +17,7 @@ from python_workflow_fixture import PythonWorkflowFixture
 from jsonschema import Draft202012Validator
 from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
-from wall_clock_profile import WALL_CLOCK_POLICY, wall_clock_incidental
+from wall_clock_profile import WALL_CLOCK_POLICY, wall_clock_incidental, wall_clock_policy
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -123,10 +123,14 @@ with DAG('file_data') as workflow:
         self.assertEqual(receipt['tasks']['consume']['outputs']['result']['result']['payload']['value'],{'tag':'int','decimal':'0'})
 
     def declare_invocation_policy(self, recovery=False):
-        self.command['arguments']['invocation_policy'] = {
+        # A marked (wall-clock incidental) case raises the policy's segment and
+        # overall deadlines too: its real boottime segment otherwise passes
+        # between process steps on a loaded host (INVOCATION_SEGMENT_EXPIRED).
+        # A case that sets its own deadlines afterwards keeps them.
+        self.command['arguments']['invocation_policy'] = wall_clock_policy(self, {
             'version': 1, 'clock_kind': 'LINUX_BOOTTIME_TIME_NAMESPACE_CS:2',
             'maximum_segments': '3', 'overall_deadline_ms': '30000', 'segment_deadline_ms': '10000',
-        }
+        })
         if recovery:
             self.command['arguments']['invocation_policy'].update(version=2, recovery='QUIESCENT_NEVER_ADMITTED:1')
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': sys.executable}))
@@ -1895,21 +1899,21 @@ with DAG('failed_closed_evidence') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertEqual(self.task_marker.read_text(), 'produce\n')
 
-    # Its subject is the invocation policy overall deadline (15 s, slept past);
+    # Its subject is the invocation policy overall deadline (clock advanced past);
     # the profile owner/task/reader lifetimes of the later recovery and cleanup
     # commands are incidental and are raised (wall_clock_profile.py).
     @wall_clock_incidental
     def test_closed_finalization_after_expired_mapped_successor_preserves_failure_and_owned_cleanup(self):
         self.check_closed_mapped_successor_cleanup(proposal_retention=False)
 
-    # Its subject is the invocation policy overall deadline (15 s, slept past);
+    # Its subject is the invocation policy overall deadline (clock advanced past);
     # the profile owner/task/reader lifetimes of the later recovery and cleanup
     # commands are incidental and are raised (wall_clock_profile.py).
     @wall_clock_incidental
     def test_unused_proposal_retention_capability_preserves_closed_mapped_successor_cleanup(self):
         self.check_closed_mapped_successor_cleanup(proposal_retention=True)
 
-    # Its subject is the invocation policy overall deadline (15 s, slept past);
+    # Its subject is the invocation policy overall deadline (clock advanced past);
     # the profile owner/task/reader lifetimes of the later recovery and cleanup
     # commands are incidental and are raised (wall_clock_profile.py).
     @wall_clock_incidental
@@ -1919,8 +1923,15 @@ with DAG('failed_closed_evidence') as workflow:
     def check_closed_mapped_successor_cleanup(self, proposal_retention, retained_publication=False):
         self.construct_owned_cleanup()
         original_input = json.loads(self.workflow_input.read_text())
+        # The overall expiry after the family's children commit is this
+        # proof's event, so no budget may lapse while a loaded host prepares
+        # it: the marked policy's raised budgets hold, and the recovering
+        # driver's bound clock is moved past the persisted overall deadline
+        # (the `invocation-clock-fixture` advance) instead of sleeping past a
+        # short real budget.
         self.declare_invocation_policy(recovery=True)
-        self.command['arguments']['invocation_policy'].update(overall_deadline_ms='15000', segment_deadline_ms='10000')
+        overall_ms = int(self.command['arguments']['invocation_policy']['overall_deadline_ms'])
+        self.assertEqual(overall_ms, int(WALL_CLOCK_POLICY['overall_deadline_ms']))
         original_input['command'] = self.command
         self.workflow_input.write_text(json.dumps(original_input))
         self.enable_keyed_capabilities(family=True, recovery=True, resource_scope=True,
@@ -1938,9 +1949,12 @@ with DAG('failed_closed_evidence') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_EXPANSION_FAMILY_COMPLETED'").fetchone()[0], 0)
         blob_path = self.workspace / ('blob-' + producer['outputs']['result']['result']['payload']['blob_digest'][7:])
         blob = blob_path.read_bytes()
-        time.sleep(15.1)
         process.kill()
         process.wait()
+        # The real clock is past the anchor, so any later observation moved by
+        # the whole overall budget is past the persisted overall deadline.
+        self.clock_advance = self.root / 'invocation-clock-advance'
+        self.clock_advance.write_text(str(overall_ms))
         result = self.run_workflow('recover-finalization', interpreter='/nonexistent')
         self.assertEqual(result.returncode, 0, result.stderr)
         outcome = json.loads(result.stdout)

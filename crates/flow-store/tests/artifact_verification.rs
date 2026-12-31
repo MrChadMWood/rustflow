@@ -3,6 +3,7 @@ use flow_store::artifact_verification::{
     S3ReadIdentity, S3VersionRead, S3VersionReadError, S3VersionReader, read_configured_s3_version,
     read_configured_s3_version_into, verify_configured_s3_version, verify_content, verify_s3_read,
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use std::{
     cell::Cell,
     io::{self, Read, Write},
@@ -12,7 +13,7 @@ use std::{
 const WORKSPACE: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(10)
+    unbounded_deadline()
 }
 
 struct MustNotRead;

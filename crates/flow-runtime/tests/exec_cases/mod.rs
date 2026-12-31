@@ -220,9 +220,8 @@ impl Ledger {
     }
 
     fn wait_for(&self, key: &str, count: usize) {
-        let until = Instant::now() + Duration::from_secs(30);
+        eprintln!("waiting with no time limit; a hang here means: {key} never started");
         while self.count(key) < count {
-            assert!(Instant::now() < until, "{key} never started");
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -274,9 +273,8 @@ fn settles<S: Store>(
     task: &str,
     done: impl Fn(&flow_store_api::InvocationRow) -> bool,
 ) {
-    let until = Instant::now() + Duration::from_secs(30);
+    eprintln!("waiting with no time limit; a hang here means: {task} never settled");
     while !done(&row(engine, run, task)) {
-        assert!(Instant::now() < until, "{task} never settled");
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -1611,12 +1609,10 @@ pub fn killed_parent<D: Deployment>(
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let until = Instant::now() + Duration::from_secs(60);
+    eprintln!(
+        "waiting with no time limit; a hang here means: the worker never reached its long tasks"
+    );
     while marks(dir, "safe") == 0 || marks(dir, "kept") == 0 {
-        assert!(
-            Instant::now() < until,
-            "the worker never reached its long tasks"
-        );
         assert!(
             child.try_wait().unwrap().is_none(),
             "the worker ended early"

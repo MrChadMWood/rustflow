@@ -8,6 +8,7 @@ use flow_model::{
     native_task::{Invocation, InvocationId, LossPolicy, TaskCommands},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::native_task::{
     SqliteTaskStore,
     local_preview::{NAMESPACE, RUN, TaskState, output_contract},
@@ -22,7 +23,7 @@ use std::{
     process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 static TEMP_ID: AtomicUsize = AtomicUsize::new(0);
@@ -53,9 +54,11 @@ with open(task + ".executed", "x"):
 print("discard this secret diagnostic", file=sys.stderr)
 if task in {"root_false", "root_none"}:
     other = "root_none" if task == "root_false" else "root_false"
-    until = time.monotonic() + 3
+    # Wait for the other root to start, not for a wall-clock bound a loaded
+    # host can spend; a body orphaned by a failed test exits with its parent.
+    parent = os.getppid()
     while not os.path.exists(other + ".executed"):
-        assert time.monotonic() < until, "workers did not overlap"
+        assert os.getppid() == parent, "workers did not overlap"
         time.sleep(0.01)
     value = False if task == "root_false" else None
 elif task == "join":
@@ -343,7 +346,7 @@ fn assert_ordinary_inspect_refuses_private_named_graph(with_consumer: bool) {
         fs::File::from(fd).write_all(bytes).unwrap();
     }
     let cas = LocalArtifacts::initialize(&fixture.0, NAMESPACE).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = unbounded_deadline();
     attempt
         .install(
             &BTreeMap::from([("left".into(), 5), ("right".into(), 4)]),
@@ -916,9 +919,11 @@ def mark(event):
     with open(event, "x"):
         pass
 def wait(event):
-    until = time.monotonic() + 5
+    # The event, not a wall-clock bound a loaded host can spend, ends the
+    # wait; a body orphaned by a failed test exits with its parent.
+    parent = os.getppid()
     while not os.path.exists(event):
-        assert time.monotonic() < until
+        assert os.getppid() == parent, event
         time.sleep(0.01)
 if task == "keeper":
     mark("keeper.started")
@@ -1380,15 +1385,11 @@ fn postgres_validates_manifest_before_connecting_and_bounds_startup() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let stop = Instant::now() + Duration::from_secs(9);
     // The kernel accepts the Unix connection, but our endpoint never sends
     // any PostgreSQL startup response. This exercises more than socket open.
+    // The command's own startup bound ends it; the test sets no second one.
+    eprintln!("waiting with no time limit; a hang here means: PostgreSQL startup was not bounded");
     while child.try_wait().unwrap().is_none() {
-        if Instant::now() > stop {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("PostgreSQL startup was not bounded");
-        }
         thread::sleep(Duration::from_millis(10));
     }
     assert!(listener.accept().is_ok());

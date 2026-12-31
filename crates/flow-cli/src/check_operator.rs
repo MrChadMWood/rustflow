@@ -8,19 +8,14 @@ use flow_model::{
     protected_admission::StableKey,
     result_bundle::EmptyOutputSlot,
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{CommandError, LocalTextCheck, SqliteTaskStore, local_preview::NAMESPACE},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    ffi::OsString,
-    fs,
-    os::unix::fs::MetadataExt,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::{ffi::OsString, fs, os::unix::fs::MetadataExt, path::PathBuf};
 
 const REFUSED: Error = Error("CHECK_OPERATOR_REFERENCE_REFUSED");
 const UNCONFIRMED: Error = Error("CHECK_OPERATOR_UNCONFIRMED");
@@ -115,7 +110,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
                 LocalArtifacts::open(&reference.artifact_root, namespace)
                     .map_err(CommandError::Artifact)
             },
-            Instant::now() + Duration::from_secs(30),
+            unbounded_deadline(),
         )
         .map_err(|_| UNCONFIRMED)?
         .ok_or(UNCONFIRMED)?;

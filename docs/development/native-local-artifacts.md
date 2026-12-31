@@ -63,7 +63,16 @@ I/O that holds no lease or fence: the capture workspace `fetch` and
 `freshness-event-time` reads, the hold copies of an attested event-time
 `poll`, and the retained-input reads of linked rerun and
 resume preflight. Each is bounded by its byte limit only; dispatch stages and
-verifies again under its own budget. A refusal keeps the stable message and appends the
+verifies again under its own budget. The single-shot local commands that hold
+a native claim use the same unbounded local deadline
+(`native_artifacts::unbounded_deadline`) for their CAS steps: inbox capture
+and delivery (plain, grouped and ordered), the ordinary orders capture and its
+landing report, linked capture rerun, catalog sensor acceptance, scheduled
+orders batches, the local text check and the daily backfill stage and apply.
+Their claim's native fence, not a local instant, decides whether a late
+completion is accepted; a fixed five- or thirty-second local deadline only
+refused verified inputs and installs that a loaded host had already finished,
+or reported a deliverable input as not admitted. A refusal keeps the stable message and appends the
 failed check's code: a missing backup is `ARTIFACT_BACKUP_UNAVAILABLE`, a
 special or wrong-length one `ARTIFACT_BACKUP_MISMATCH`, wrong bytes
 `ARTIFACT_DIGEST_MISMATCH` and a corrupt occupied entry

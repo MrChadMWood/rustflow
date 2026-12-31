@@ -6,6 +6,7 @@ use crate::runner::{
     run_workers, store, wire::Plan,
 };
 use flow_model::native_task::STOCK_ORDERS_SNAPSHOT_LIMIT;
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
@@ -13,12 +14,7 @@ use flow_store::{
         local_preview::{PreviewRerun, PreviewRerunTask, PreviewRetained},
     },
 };
-use std::{
-    collections::BTreeMap,
-    io::Read,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, io::Read, path::Path};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(
@@ -114,7 +110,7 @@ pub(super) fn run(
     graph.stop_after_attempt = stop_after_attempt;
     let source =
         LocalArtifacts::open(source_root, &link.parent.namespace).map_err(|_| Error::Artifact)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = unbounded_deadline();
     let bytes = source
         .read_verified(&landing.artifact, STOCK_ORDERS_SNAPSHOT_LIMIT, deadline)
         .map_err(|_| Error::Artifact)?;

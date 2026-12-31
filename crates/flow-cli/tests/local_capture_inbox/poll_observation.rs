@@ -16,6 +16,7 @@ use flow_model::{
 use flow_runtime::orders_snapshot::{
     Completed, LIMIT, Refusal, STREAM, V1, V2, cursor, observe, schema, window,
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{SqliteTaskStore, local_preview::NAMESPACE},
@@ -27,7 +28,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 // These exports are source snapshots, not poll results: even the snapshot
@@ -268,11 +269,7 @@ fn journey(engine: &Path, inspect_schema_with: Option<&Path>) {
         };
         assert_eq!(
             artifacts
-                .read_verified(
-                    &materialization.artifact,
-                    LIMIT,
-                    Instant::now() + Duration::from_secs(5)
-                )
+                .read_verified(&materialization.artifact, LIMIT, unbounded_deadline())
                 .unwrap(),
             bytes
         );

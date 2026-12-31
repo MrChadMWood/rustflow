@@ -20,6 +20,7 @@ use flow_runtime::{
     orders_snapshot::{self, STREAM, V1, V2, cursor, schema, window},
     protected_consumption::{DestinationLookup, Dispatch, DispatchResult, ProtectedDestination},
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::native_task::{OrderedCapturePass, ordered_sensor_run_id};
 use std::{collections::BTreeSet, os::unix::fs::MetadataExt};
 
@@ -1207,11 +1208,7 @@ fn check_pair_with_policy(
             assert_eq!(item.binding, slots[index].binding);
             assert_eq!(
                 artifacts
-                    .read_verified(
-                        &item.artifact,
-                        1024,
-                        Instant::now() + Duration::from_secs(5)
-                    )
+                    .read_verified(&item.artifact, 1024, unbounded_deadline())
                     .unwrap(),
                 body.as_bytes()
             );

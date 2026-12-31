@@ -14,6 +14,7 @@ use flow_model::{
     native_task::{Cancellation, LossPolicy, Recovery, TaskCommands},
     protected_admission::StableKey,
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
@@ -25,10 +26,11 @@ use std::{
     fs,
     num::NonZeroU64,
     os::unix::fs::DirBuilderExt,
+    panic::{self, AssertUnwindSafe},
     path::PathBuf,
     sync::Barrier,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 struct Scratch(PathBuf);
@@ -232,7 +234,7 @@ fn check_passive_campaign_copy(name: &str, days: [i64; 3], registered: bool) {
         .unwrap()
         .unwrap();
     let worker = store.register_worker("fetch-and-apply").unwrap();
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     let mut apply_commits = Vec::new();
     for index in 0..3 {
         let stage = store
@@ -466,24 +468,29 @@ fn native_campaign_fences_concurrent_stages_and_reopens_original_ordered_apply()
                 let db = &db;
                 let simultaneous = &simultaneous;
                 move || {
-                    let mut writer = SqliteTaskStore::open(db).unwrap();
-                    let worker = writer.register_worker(&format!("fetch-{index}")).unwrap();
-                    let invocation = writer
-                        .issue_daily_campaign_stage(key, index)
-                        .unwrap()
-                        .unwrap();
-                    assert!(
-                        writer
-                            .claim(&invocation.id, &worker, 60_000)
+                    // A failure before the barrier must still release it, or
+                    // the other two threads wait forever and the failure is
+                    // never reported; it is re-raised once all three meet.
+                    let admitted = panic::catch_unwind(AssertUnwindSafe(|| {
+                        let mut writer = SqliteTaskStore::open(db).unwrap();
+                        let worker = writer.register_worker(&format!("fetch-{index}")).unwrap();
+                        let invocation = writer
+                            .issue_daily_campaign_stage(key, index)
                             .unwrap()
-                            .is_none()
-                    );
-                    let admitted = writer
-                        .claim_daily_campaign_stage(&invocation.id, &worker, 60_000)
-                        .unwrap()
-                        .unwrap();
+                            .unwrap();
+                        assert!(
+                            writer
+                                .claim(&invocation.id, &worker, 60_000)
+                                .unwrap()
+                                .is_none()
+                        );
+                        writer
+                            .claim_daily_campaign_stage(&invocation.id, &worker, 60_000)
+                            .unwrap()
+                            .unwrap()
+                    }));
                     simultaneous.wait();
-                    admitted
+                    admitted.unwrap_or_else(|failure| panic::resume_unwind(failure))
                 }
             })
         });
@@ -499,7 +506,7 @@ fn native_campaign_fences_concurrent_stages_and_reopens_original_ordered_apply()
         );
         workers.map(|worker| worker.join().unwrap())
     });
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     let stage = |bytes: &'static [u8]| StagedDay::Artifact {
         reference: cas.install(bytes, 8192, deadline()).unwrap(),
     };
@@ -762,7 +769,7 @@ fn retry_safe_fetch_reopens_one_reservation_and_rejects_stale_acceptance() {
         .unwrap()
         .unwrap();
     assert_eq!(current.fence.epoch, lost.fence.epoch + 1);
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     let value = StagedDay::Artifact {
         reference: cas
             .install(

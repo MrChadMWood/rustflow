@@ -575,7 +575,7 @@ pub(super) fn execute(
             writes: &writes,
         },
         &cas,
-        Instant::now() + Duration::from_secs(5),
+        unbounded_deadline(),
         orders,
         |store, d, admission, intent| {
             if grouped {
@@ -704,7 +704,7 @@ fn deliver_remote<'a, B: Fn() -> OrderedCaptureBoundary<'a>>(
             writes,
         },
         &cas,
-        Instant::now() + Duration::from_secs(5),
+        unbounded_deadline(),
         |store, d, admission, intent| {
             store.submit_ordered_gated_consumption(
                 pins.id.clone(),

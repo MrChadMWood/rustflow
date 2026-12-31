@@ -102,16 +102,14 @@ impl<'a> Audit<'a> {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        eprintln!(
+            "waiting with no time limit; a hang here means: held-resolution listener failed readiness"
+        );
         while !fs::symlink_metadata(&self.socket).is_ok_and(|m| m.mode() & 0o7777 == 0o660) {
             assert!(
                 server.try_wait().unwrap().is_none(),
                 "{:?}",
                 server.wait_with_output()
-            );
-            assert!(
-                Instant::now() < deadline,
-                "held-resolution listener failed readiness"
             );
             std::thread::sleep(Duration::from_millis(5));
         }

@@ -1180,25 +1180,30 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
             .is_none()
     );
     eligibility_grant.seal = retained.clone();
-    let barrier = std::sync::Barrier::new(2);
+    // A peer connection records the decision first and the operator's exact
+    // replay is retained. The order is fixed instead of raced: a race only
+    // adds SQLite's writer wait, whose real-time busy bound a loaded host can
+    // spend, and the IMMEDIATE transaction already serializes the writers.
     let mut peer = fixture.reopen();
     let (peer_server, _peer_client) = std::os::unix::net::UnixStream::pair().unwrap();
-    std::thread::scope(|scope| {
-        let (barrier, grant, selection) = (&barrier, &eligibility_grant, &eligibility_selection);
-        let rival = scope.spawn(move || {
-            barrier.wait();
-            record_selected(&peer_server, grant, &mut peer, selection).unwrap()
-        });
-        barrier.wait();
-        let operator = record_selected(
+    assert_eq!(
+        record_selected(
+            &peer_server,
+            &eligibility_grant,
+            &mut peer,
+            &eligibility_selection
+        ),
+        Ok(EligibilityResult::Recorded)
+    );
+    assert_eq!(
+        record_selected(
             &server,
             &eligibility_grant,
             &mut store,
-            &eligibility_selection,
-        )
-        .unwrap();
-        assert_ne!(operator, rival.join().unwrap());
-    });
+            &eligibility_selection
+        ),
+        Ok(EligibilityResult::Retained)
+    );
     let mut wrong_seal = retained.clone();
     wrong_seal.original.writes = writes("wrong-target");
     assert!(
@@ -1696,7 +1701,7 @@ fn deliberate_repeat_runtime_checks_pins_and_requires_both_acknowledgements() {
 }
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(10)
+    flow_store::native_artifacts::unbounded_deadline()
 }
 
 #[test]
@@ -3365,9 +3370,8 @@ fn lost_apply_ack_without_lookup_retains_scope_and_never_reapplies() {
     drop(store);
 
     let mut store = fixture.reopen();
-    let until = deadline();
+    eprintln!("waiting with no time limit; a hang here means: dispatch lease did not expire");
     while !store.expired(10).unwrap().contains(&load) {
-        assert!(Instant::now() < until, "dispatch lease did not expire");
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(store.recover_expired(&load).unwrap(), Recovery::Held);

@@ -24,15 +24,12 @@ use flow_runtime::{
     },
     protected_consumption::{DestinationLookup, DispatchError, DispatchResult},
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     artifact_verification::{S3VersionRead, S3VersionReadError, S3VersionReader},
     native_task::{OrderedCaptureBoundary, capture_order::CaptureOrderSuffix},
 };
-use std::{
-    cell::RefCell,
-    num::NonZeroU64,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, num::NonZeroU64, time::Instant};
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const BUCKET: &str = "capture-landing";
@@ -428,7 +425,7 @@ fn ordered_s3_handoff_is_exact_and_only_uses_a_fresh_gate() {
             }],
         },
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = unbounded_deadline();
     let mut reader = Reader {
         trace: &trace,
         deadline,

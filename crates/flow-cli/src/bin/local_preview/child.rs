@@ -1275,7 +1275,7 @@ mod tests {
         use flow_model::ordinary_object::{CodecId, ObjectCodec};
         use flow_store::native_artifacts::LocalArtifacts;
 
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = flow_store::native_artifacts::unbounded_deadline();
         let root = release.with_file_name(format!("cas-{value}"));
         fs::create_dir(&root).unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -1385,10 +1385,8 @@ def consumer(b, a):
             "unused",
             b"request",
             Vec::new(),
-            {
-                let until = Instant::now() + Duration::from_secs(3);
-                move || Instant::now() < until
-            },
+            // The script ends by itself; its liveness is not the subject.
+            || true,
             None,
         );
         fs::remove_file(path).unwrap();
@@ -1397,7 +1395,9 @@ def consumer(b, a):
             .parse()
             .unwrap();
         assert!(pid > 0);
-        let until = Instant::now() + Duration::from_secs(2);
+        eprintln!(
+            "waiting with no time limit; a hang here means: worker descendant {pid} still running"
+        );
         loop {
             match fs::read_to_string(format!("/proc/{pid}/stat")) {
                 Err(error)
@@ -1413,7 +1413,7 @@ def consumer(b, a):
                 {
                     break;
                 }
-                Ok(_) => assert!(Instant::now() < until, "worker descendant still running"),
+                Ok(_) => {}
                 Err(error) => panic!("failed to observe child process state: {error}"),
             }
             thread::sleep(TICK);

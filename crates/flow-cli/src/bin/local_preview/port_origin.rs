@@ -598,7 +598,7 @@ mod tests {
                     .create(&cas_root)
                     .unwrap();
                 let cas = LocalArtifacts::initialize(&cas_root, super::super::NAMESPACE).unwrap();
-                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                let deadline = flow_store::native_artifacts::unbounded_deadline();
                 let receipt = store
                     .complete_local_named_origin_staged(&mut attempt, &reply, &cas, deadline)
                     .unwrap();

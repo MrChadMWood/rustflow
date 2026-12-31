@@ -16,6 +16,7 @@ use flow_model::{
     },
 };
 use flow_runtime::native_worker::run_ordinary;
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{CommandError, SqliteTaskStore},
@@ -24,7 +25,7 @@ use std::{
     fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
@@ -113,7 +114,7 @@ fn slot(asset: &str, marker: &str) -> EmptyOutputSlot {
 }
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(10)
+    unbounded_deadline()
 }
 
 fn materialized(cas: &LocalArtifacts, slot: &EmptyOutputSlot, bytes: &[u8]) -> OutputEvidence {

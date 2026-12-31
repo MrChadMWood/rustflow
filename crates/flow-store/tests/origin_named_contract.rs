@@ -15,6 +15,7 @@ use flow_model::{
     },
     workflow::partitions::ports::{AssetSlice, PortCut, TaskOwner, TaskPort},
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
@@ -29,7 +30,6 @@ use std::{
     io::Write,
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
-    time::{Duration, Instant},
 };
 
 const LIMITS: Limits = Limits {
@@ -79,7 +79,7 @@ fn planned_named_input_uses_exact_accepted_attempt_and_slot() {
     let cas_root = root.0.join("cas");
     fs::DirBuilder::new().mode(0o700).create(&cas_root).unwrap();
     let cas = LocalArtifacts::initialize(&cas_root, NAMESPACE).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = unbounded_deadline();
 
     // Existing private native basis only. The fixture feeds encoded JSON at
     // the attempt-owned writer seam; it does not construct an admitted origin.

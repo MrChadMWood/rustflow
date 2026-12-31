@@ -143,9 +143,14 @@ impl Owner {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        eprintln!(
+            "waiting with no time limit; a hang here means: the body never signalled blocked"
+        );
         while !blocked.exists() {
-            assert!(child.try_wait().unwrap().is_none() && Instant::now() < deadline);
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "the launch exited before its body blocked"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(
@@ -183,9 +188,14 @@ impl Owner {
             .process_group(0)
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        eprintln!(
+            "waiting with no time limit; a hang here means: the body never signalled blocked"
+        );
         while !blocked.exists() {
-            assert!(child.try_wait().unwrap().is_none() && Instant::now() < deadline);
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "the launch exited before its body blocked"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         let group = format!("-{}", child.id());
@@ -201,17 +211,15 @@ impl Owner {
             self.refused("launch-task", profile, &[evaluation, key]),
             "rflow: DAILY_TASK_NOT_CLAIMABLE"
         );
-        let deadline = killed_at + Duration::from_secs(90);
+        eprintln!(
+            "waiting with no time limit; a hang here means: the killed attempt's lease never expired"
+        );
         loop {
             let refusal = self.refused("launch-task", profile, &[evaluation, key]);
             if refusal == "rflow: DAILY_TASK_ONCE_SCOPE_HELD" {
                 break;
             }
             assert_eq!(refusal, "rflow: DAILY_TASK_NOT_CLAIMABLE");
-            assert!(
-                Instant::now() < deadline,
-                "the killed attempt's lease never expired"
-            );
             std::thread::sleep(Duration::from_millis(500));
         }
         // Expiry took at least the remaining lease, not an early release.

@@ -18,6 +18,7 @@ use flow_model::{
 use flow_runtime::protected_consumption::{
     DestinationLookup, Dispatch, DispatchResult, ProtectedDestination, dispatch_gated,
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
@@ -26,7 +27,6 @@ use std::{
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::Path,
     process::Output,
-    time::{Duration, Instant},
 };
 
 const B2_BODY: &str = r#"{"order":1,"note":"later schema"}"#;
@@ -123,7 +123,7 @@ pub(super) fn capture_later(
     let [b2]: [NativeMaterialization; 1] =
         store.materializations(commit).unwrap().try_into().unwrap();
     let verified = artifacts
-        .read_verified(&b2.artifact, 1024, Instant::now() + Duration::from_secs(5))
+        .read_verified(&b2.artifact, 1024, unbounded_deadline())
         .unwrap();
     assert_eq!(verified, B2_BODY.as_bytes());
     b2

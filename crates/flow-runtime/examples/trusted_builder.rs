@@ -72,6 +72,14 @@ fn pause(state: &str, process: &Value, launcher: u32) -> Result<(), Error> {
     Ok(())
 }
 fn run(args: &[String]) -> Result<Value, Error> {
+    // A fixture step whose oracle is not elapsed time (a test's setup build)
+    // holds this process's owner and reader clock, so its compile approval
+    // cannot expire because the host was slow. Deadline-subject steps do
+    // not set it.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("TRUSTED_BUILDER_HOLD_OWNER_CLOCK").is_some() {
+        flow_store::invocation_clock_fixture::hold_owner_clock();
+    }
     #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
     if let [
         _,

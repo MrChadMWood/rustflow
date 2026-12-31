@@ -1,5 +1,6 @@
 // One privately staged Definition, ordinary plan and native attempt.
 
+use flow_store::native_artifacts::unbounded_deadline;
 use super::*;
 use flow_model::native_task::{Fence, Receipt, valid_digest};
 use flow_store::native_task::SqliteTaskStore;
@@ -274,7 +275,7 @@ fn exact_definition_worker_and_original_receipt() {
         .read_verified(
             object_reference(&bundle).unwrap(),
             limit,
-            Instant::now() + Duration::from_secs(5),
+            unbounded_deadline(),
         )
         .unwrap();
     let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();

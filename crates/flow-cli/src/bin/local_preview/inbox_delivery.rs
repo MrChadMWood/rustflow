@@ -15,6 +15,7 @@ use flow_runtime::{
     operator_recovery::unix_inbox::trusted_parents,
     protected_consumption::{DispatchResult, HeldLookup},
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
@@ -32,7 +33,6 @@ use std::{
     io::Read,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 
 #[path = "inbox_capture.rs"]
@@ -385,7 +385,7 @@ pub(super) fn execute(args: impl Iterator<Item = OsString>) -> Result<u8> {
         60_000,
         &artifacts,
         config.byte_limit,
-        Instant::now() + Duration::from_secs(5),
+        unbounded_deadline(),
     ) {
         Ok(DispatchResult::Accepted(receipt)) => accepted(&receipt.completion.commit),
         Ok(DispatchResult::NotAdmitted) => unconfirmed("not_admitted"),

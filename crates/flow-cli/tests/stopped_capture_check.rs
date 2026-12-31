@@ -16,6 +16,7 @@ use flow_model::{
         NativeMaterialization, OutputEvidence, ProposedCheck, ProposedOutcome, ResultBundle,
     },
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
@@ -31,7 +32,6 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
-    time::{Duration, Instant},
 };
 
 const SOURCE: &str = "sample-stopped-orders";
@@ -131,7 +131,7 @@ fn evaluate_original(
 
     // The verdict is evaluated from the exact selected, verified landing, not
     // assigned by the exporter, the test oracle, or a latest-version lookup.
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     let bytes = cas
         .read_verified(&original.artifact, LIMIT, deadline())
         .unwrap();

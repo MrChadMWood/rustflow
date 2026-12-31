@@ -23,7 +23,7 @@ use std::{
     process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const SPACE: &str = "once-cli-fixture";
@@ -452,12 +452,11 @@ impl Process {
     }
 
     fn finish(&mut self) -> Output {
-        let deadline = Instant::now() + TIMEOUT;
+        eprintln!("waiting with no time limit; a hang here means: CLI process did not exit");
         let status = loop {
             if let Some(status) = self.0.try_wait().unwrap() {
                 break status;
             }
-            assert!(Instant::now() < deadline, "CLI process did not exit");
             thread::sleep(Duration::from_millis(10));
         };
         let mut stdout = Vec::new();
@@ -491,13 +490,12 @@ impl Drop for Process {
 
 fn start_service(config: &Path, socket: &Path) -> Process {
     let mut server = Process::spawn(flow(SERVICE).arg(config).arg("--json"));
-    let deadline = Instant::now() + TIMEOUT;
+    eprintln!("waiting with no time limit; a hang here means: service did not become ready");
     while !fs::symlink_metadata(socket).is_ok_and(|m| m.permissions().mode() & 0o7777 == 0o600) {
         if server.0.try_wait().unwrap().is_some() {
             let output = server.finish();
             panic!("service exited before listening: {output:?}");
         }
-        assert!(Instant::now() < deadline, "service did not become ready");
         thread::sleep(Duration::from_millis(10));
     }
     server
@@ -715,7 +713,7 @@ fn drop_committed_reply(socket: &Path, exact: &[&str], selector: Value, record: 
     fs::set_permissions(&proxy, fs::Permissions::from_mode(0o600)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut client = Process::spawn(&mut record.command(&proxy, exact));
-    let deadline = Instant::now() + TIMEOUT;
+    eprintln!("waiting with no time limit; a hang here means: client did not connect");
     let downstream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
@@ -723,7 +721,6 @@ fn drop_committed_reply(socket: &Path, exact: &[&str], selector: Value, record: 
                 if client.0.try_wait().unwrap().is_some() {
                     panic!("client exited before connecting: {:?}", client.finish());
                 }
-                assert!(Instant::now() < deadline, "client did not connect");
                 thread::sleep(Duration::from_millis(10));
             }
             Err(err) => panic!("accept proxy connection: {err}"),

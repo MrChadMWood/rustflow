@@ -14,6 +14,7 @@ use flow_model::{
         ResultBundle,
     },
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{CommandError, SqliteTaskStore},
@@ -27,7 +28,6 @@ use std::{
     process::{Command, Output},
     sync::Barrier,
     thread,
-    time::{Duration, Instant},
 };
 
 #[test]
@@ -125,7 +125,7 @@ fn race(engine: &Path) {
     // There is no supported pause after an installed claim at this key, nor
     // can two different proposals claim it. Hold a distinct, already-fenced
     // native attempt for the exact long observation at its completion boundary.
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     let (held, bundle) = prepare_native(&mut store, &artifacts, &long);
     assert_eq!(store.checkpoint(STREAM).unwrap(), head);
     assert!(store.pending_outcomes(4).unwrap().is_empty());
@@ -273,7 +273,7 @@ fn prepare_native(
 ) -> (Completion, ResultBundle) {
     let bytes = observation.rows.as_ref().unwrap().as_bytes();
     let artifact = artifacts
-        .install(bytes, LIMIT, Instant::now() + Duration::from_secs(5))
+        .install(bytes, LIMIT, unbounded_deadline())
         .unwrap();
     let slot = EmptyOutputSlot {
         coordinate: format!("asset_coordinate:{}", blob_digest(b"race-native-landing")),

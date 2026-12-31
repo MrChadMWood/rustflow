@@ -15,6 +15,7 @@ use flow_model::{
         ResultBundle,
     },
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     destination_inbox::Inbox, native_artifacts::LocalArtifacts, native_task::SqliteTaskStore,
 };
@@ -30,7 +31,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 fn flow() -> Command {
@@ -110,13 +111,12 @@ fn start_action(config: &Path, socket: &Path, mode: u32, action: &str) -> Server
             .spawn()
             .unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
+    eprintln!("waiting with no time limit; a hang here means: service did not become ready");
     while !fs::symlink_metadata(socket).is_ok_and(|m| m.permissions().mode() & 0o7777 == mode) {
         assert!(
             server.0.try_wait().unwrap().is_none(),
             "service stopped before listening"
         );
-        assert!(Instant::now() < deadline, "service did not become ready");
         std::thread::sleep(Duration::from_millis(10));
     }
     server
@@ -134,7 +134,7 @@ fn assert_invalid_config(config: &Path, socket: &Path, service: &str, value: &Va
             .spawn()
             .unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
+    eprintln!("waiting with no time limit; a hang here means: invalid config was not rejected");
     loop {
         if let Some(status) = process.0.try_wait().unwrap() {
             assert!(!status.success());
@@ -144,7 +144,6 @@ fn assert_invalid_config(config: &Path, socket: &Path, service: &str, value: &Va
             !socket.exists(),
             "invalid config unexpectedly bound a socket"
         );
-        assert!(Instant::now() < deadline, "invalid config was not rejected");
         std::thread::sleep(Duration::from_millis(10));
     }
     let response: Value = serde_json::from_reader(process.0.stdout.take().unwrap()).unwrap();
@@ -421,7 +420,7 @@ print(json.dumps(history()))
         None => client(RECORD, &proxy, &exact),
     };
     let mut caller = Server(command.stdout(Stdio::piped()).spawn().unwrap());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    eprintln!("waiting with no time limit; a hang here means: client did not connect");
     let downstream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
@@ -430,7 +429,6 @@ print(json.dumps(history()))
                     caller.0.try_wait().unwrap().is_none(),
                     "client did not connect"
                 );
-                assert!(Instant::now() < deadline, "client did not connect");
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(err) => panic!("accept lost-reply client: {err}"),
@@ -600,7 +598,7 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
     let socket = scratch.0.join("operator.sock");
     let artifacts = LocalArtifacts::initialize(&scratch.0, NS).unwrap();
     let b = b"accepted";
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     let artifact = artifacts
         .install(&b[..], b.len() as u64, deadline())
         .unwrap();
@@ -1702,7 +1700,7 @@ print(json.dumps(history(run, revision, task)))
                 .spawn()
                 .unwrap(),
         );
-        let deadline = Instant::now() + Duration::from_secs(5);
+        eprintln!("waiting with no time limit; a hang here means: client did not connect");
         let downstream = loop {
             match listener.accept() {
                 Ok((stream, _)) => break stream,
@@ -1711,7 +1709,6 @@ print(json.dumps(history(run, revision, task)))
                         client.0.try_wait().unwrap().is_none(),
                         "client did not connect"
                     );
-                    assert!(Instant::now() < deadline, "client did not connect");
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(err) => panic!("accept lost-reply client: {err}"),

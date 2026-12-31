@@ -11,6 +11,7 @@ use flow_model::{
     },
     workflow::partitions::ports::TaskOwner,
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     artifact_verification::{
         S3VersionRead, S3VersionReadError, S3VersionReader, named_returns::NamedReturnStorage,
@@ -18,16 +19,11 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{CommandError, SqliteTaskStore},
 };
-use std::{
-    cell::Cell,
-    os::unix::fs::DirBuilderExt,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, os::unix::fs::DirBuilderExt, path::Path, time::Instant};
 
 const WS: &str = "workspace:r128:aa23456789abcdef0123456789abcdef";
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(15)
+    unbounded_deadline()
 }
 fn contract(task: &str, max_bytes: u64) -> NamedReturnContract {
     NamedReturnContract::new(

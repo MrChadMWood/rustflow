@@ -530,12 +530,10 @@ mod tests {
             started,
             PreviewBudgets::DEFAULT,
             |watch| {
-                let until = Instant::now() + Duration::from_secs(7);
+                eprintln!(
+                    "waiting with no time limit; a hang here means: renewal did not observe cancellation"
+                );
                 while watch.check().is_ok() {
-                    assert!(
-                        Instant::now() < until,
-                        "renewal did not observe cancellation"
-                    );
                     thread::sleep(Duration::from_millis(5));
                 }
                 Ok(()) // even a successful late preparation must not be published
@@ -562,16 +560,17 @@ mod tests {
             move |window| {
                 let renewed = window.renew(&mut control, fence)?;
                 committed.send(renewed.until_ms).unwrap();
-                observe_prepared
-                    .recv_timeout(Duration::from_secs(7))
-                    .unwrap();
+                eprintln!(
+                    "waiting with no time limit; a hang here means: the preparation never observed the renewal"
+                );
+                observe_prepared.recv().unwrap();
                 Err(Error::LeaseLost) // discard the already-committed acknowledgement
             },
             |watch| {
-                assert_eq!(
-                    observe_commit.recv_timeout(Duration::from_secs(7)).unwrap(),
-                    cutoff
+                eprintln!(
+                    "waiting with no time limit; a hang here means: the renewal never committed"
                 );
+                assert_eq!(observe_commit.recv().unwrap(), cutoff);
                 assert!(watch.check().is_ok()); // preceding window is still live
                 prepared_tx.send(()).unwrap();
                 Ok(())

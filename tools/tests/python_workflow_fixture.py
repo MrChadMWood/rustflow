@@ -43,7 +43,7 @@ with DAG('native') as workflow:
         if control:
             text=self.source.read_text().replace('def consume(value):','def consume():').replace("'consume:'+str(value)+'\\n'","'consume:control\\n'").replace('return value+1','return 8').replace('consume(produce())','first=produce()\n    second=consume()\n    first >> second')
             self.source.write_text(text)
-        result=self.call();self.assertEqual(result.returncode,0,result.stderr);receipt=json.loads(result.stdout)['receipt']
+        result=self.call(hold_owner_clock=True);self.assertEqual(result.returncode,0,result.stderr);receipt=json.loads(result.stdout)['receipt']
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             workspace,incarnation=connection.execute('SELECT workspace_id,incarnation FROM workspace_header').fetchone()
         self.command={'schema_version':1,'command_id':'command:r128:'+'9'*32,'workspace':workspace,'operation':'run_workflow',

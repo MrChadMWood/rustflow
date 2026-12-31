@@ -15,6 +15,7 @@ use flow_model::{
         ResultBundle,
     },
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{CommandError, SqliteTaskStore},
@@ -24,7 +25,7 @@ use std::{
     num::NonZeroU64,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const SPACE: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
@@ -108,7 +109,7 @@ fn assert_page(
 // isolation is checked with a positive control in each discovery stream.
 fn submit_capture_recipe(store: &mut SqliteTaskStore, root: &Path, worker: &str) -> InvocationId {
     let cas = LocalArtifacts::initialize(root, SPACE).unwrap();
-    let deadline = || Instant::now() + Duration::from_secs(10);
+    let deadline = || unbounded_deadline();
     let reference = cas.install(&b"input"[..], 5, deadline()).unwrap();
     let slot = EmptyOutputSlot {
         coordinate: format!("asset_coordinate:sha256:{}", "a".repeat(64)),

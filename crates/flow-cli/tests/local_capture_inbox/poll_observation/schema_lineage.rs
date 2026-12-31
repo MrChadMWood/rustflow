@@ -25,6 +25,7 @@ use flow_model::{
     profile,
     result_bundle::ProposedOutcome,
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{CommandError, SqliteTaskStore},
@@ -37,7 +38,6 @@ use std::{
     num::NonZeroU64,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 
 const TARGET: &str = "sample-warehouse";
@@ -348,11 +348,7 @@ impl Original {
             return Err(Refusal::WrongObservation);
         }
         let bytes = artifacts
-            .read_verified(
-                &landing.artifact,
-                LIMIT,
-                Instant::now() + Duration::from_secs(10),
-            )
+            .read_verified(&landing.artifact, LIMIT, unbounded_deadline())
             .map_err(|_| Refusal::UnavailableLanding)?;
         if source.rows.as_deref().map(str::as_bytes) != Some(bytes.as_slice()) {
             return Err(Refusal::WrongObservation);
@@ -574,11 +570,7 @@ impl Original {
         // A second valid declaration even with identical lineage is not the
         // original policy's exact bytes.
         let newer = custody
-            .read_verified(
-                &self.later_declaration,
-                LIMIT,
-                Instant::now() + Duration::from_secs(10),
-            )
+            .read_verified(&self.later_declaration, LIMIT, unbounded_deadline())
             .unwrap();
         assert_ne!(self.later_declaration.blob_digest(), transform.digest);
         assert_eq!(read_declaration(&newer).unwrap(), transform.lineage);

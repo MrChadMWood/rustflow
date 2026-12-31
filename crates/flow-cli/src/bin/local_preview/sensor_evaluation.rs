@@ -14,6 +14,7 @@ use flow_model::{
     native_trigger::TriggerCursor,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
@@ -28,7 +29,7 @@ use std::{
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const CONFIG: Error = Error("INVALID_SENSOR_CONFIG");
@@ -272,7 +273,7 @@ fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
             &mut store,
             &completion,
             &bundle,
-            Some((&cas, Instant::now() + Duration::from_secs(5))),
+            Some((&cas, unbounded_deadline())),
         ),
         None => {
             let receipt = store.complete(&completion).map_err(native_error)?;

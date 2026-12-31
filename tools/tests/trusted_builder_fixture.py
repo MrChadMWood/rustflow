@@ -82,8 +82,13 @@ def build_definition(c):
         args = [str(self.driver),mode,str(self.workspace),str(self.profile),str(self.input)]
         return args+(['--trust-project'] if trust else [])
 
-    def call(self, mode='build', trust=True):
-        result = subprocess.run(self.argv(mode,trust),capture_output=True,text=True)
+    def call(self, mode='build', trust=True, hold_owner_clock=False):
+        # A setup build (hold_owner_clock) is not an elapsed-time oracle: its
+        # driver holds the owner and reader clock, so its compile approval
+        # cannot pass the candidate's owner lifetime on a loaded host
+        # (APPROVAL_EXPIRED). A build that is itself the subject never holds it.
+        env = dict(os.environ, TRUSTED_BUILDER_HOLD_OWNER_CLOCK='1') if hold_owner_clock else None
+        result = subprocess.run(self.argv(mode,trust),capture_output=True,text=True,env=env)
         self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -113,7 +118,7 @@ def build_definition(c):
     def runtime_task_setup(self, source=None):
         if source is not None:
             self.source.write_text(source)
-        built = self.call()
+        built = self.call(hold_owner_clock=True)
         self.assertEqual(built.returncode, 0, built.stderr)
         receipt = json.loads(built.stdout)['receipt']
         self.import_marker.unlink(missing_ok=True)
