@@ -130,7 +130,10 @@ class Minio:
                 args += ["--unix-socket", str(self.unix_socket)]
             if data is not None:
                 body.write_bytes(data)
-                args += ["--data-binary", f"@{body}", "-H", "Content-Type: application/octet-stream"]
+                # No `Expect: 100-continue` (curl sends it above 1 MiB): the
+                # interim response would be parsed as the answer.
+                args += ["--data-binary", f"@{body}", "-H", "Content-Type: application/octet-stream",
+                         "-H", "Expect:"]
             result = subprocess.run(
                 [*args, f"{endpoint or self.endpoint}{path}"], input=config.encode(),
                 capture_output=True, check=False,

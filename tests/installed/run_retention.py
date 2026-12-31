@@ -9,12 +9,15 @@ project apply`` to a SQLite deployment or (``--postgres``) a disposable
 socket-only PostgreSQL 16.4 deployment. Through the installed ``rflow``:
 
 1. with ``keep-last: 2``, five finished runs of one flow leave two runs and
-   three ``removed`` tombstones; the plan revision the removed runs used
-   survives;
+   three ``removed`` tombstones; the flow changes after the third run, and
+   without a ``retention.plans`` rule the plan revision only the removed
+   runs used survives;
 2. ``rflow retention explain`` names why each run stays: ``keep_last``,
    ``pinned`` (``rflow retention pin``), ``unfinished_task``, and
-   ``held_task`` with ``open_hold`` for a run whose worker was killed; a
-   pinned run stays until ``rflow retention unpin``;
+   ``held_task`` with ``open_hold`` for a run whose worker was killed, with
+   ``active_reservation`` for the reserved write scope of its partitioned
+   task (also while it is dispatched); a pinned run stays until
+   ``rflow retention unpin``;
 3. (SQLite, last) a parent run bound by a retained linked rerun (``flow
    rerun --parent``) is kept with ``linked_rerun`` while an older run goes;
 4. a worker killed during a removal leaves ``expiring`` tombstones; while
@@ -26,7 +29,14 @@ socket-only PostgreSQL 16.4 deployment. Through the installed ``rflow``:
 6. a policy loosened (``keep-last: 10`` applied) between a worker's claim
    of ``retention.runs`` and its step keeps every run;
 7. a direct ``DELETE`` on ``attempt`` of a run without an ``expiring``
-   tombstone is refused by the schema.
+   tombstone is refused by the schema;
+8. (PC-06) with ``retention.plans: {keep-last: 1}`` applied, the next
+   ``retention.runs`` pass removes the revision only removed runs used and
+   keeps the one the retained runs use.
+
+A deferred task (``deferred_task``) is not reachable here: a shared
+deployment refuses a plan with an authored deferral
+(``DEPLOY_ROUTE_UNAVAILABLE``).
 
 Pauses use the test-only ordering hooks ``--maintenance-hold-file`` and
 ``--maintenance-hold-step`` and the test-only ``--retention-interval-ms``;
@@ -65,7 +75,7 @@ maintenance:
   max-items: 4
 retention:
   runs: {{keep-last: {keep_last}}}
-"""
+{plans}"""
 DAILY = """\
 from rflow.local import task
 
@@ -75,29 +85,32 @@ def first():
     return 1
 
 
-@task(inputs={"x": "first"})
+@task(inputs={{"x": "first"}})
 def second(x):
-    return x + 1
+    return x + {step}
 """
 # Only an attempt that starts while STALL exists stalls; the journey removes
 # it once the holder is killed.
+# Its one daily partition is a write scope the attempt reserves while it is
+# dispatched and keeps while it is held.
 STUCK = """\
 import time
 from pathlib import Path
 
-from rflow.local import task
+from rflow.local import asset, daily, partition_keys, task
 
 STALL = Path({stall!r})
 STARTED = Path({started!r})
+DAYS = asset("keep:days", partitions=daily(), start="2026-01-01")
 
 
-@task
+@task(assets=["keep:days"], record_assets=True)
 def body():
     if STALL.exists():
         STARTED.write_text("started")
         while STALL.exists():
             time.sleep(1)
-    return 1
+    return {{key: 1 for key in partition_keys(DAYS)}}
 """
 # Retention steps only: these workers claim no task and no other job.
 RETAIN = ("--role", "maintenance:retention.runs", "--retention-interval-ms", "1")
@@ -175,14 +188,19 @@ class Case:
         self.profile.chmod(0o600)
         self.started_marker = self.root / "stuck.started"
         self.stall = self.root / "stuck.stall"
-        (self.project / "flows" / "daily.py").write_text(DAILY)
+        self.daily(1)
         (self.project / "flows" / "stuck.py").write_text(
             STUCK.format(stall=str(self.stall), started=str(self.started_marker)))
         self.plans = 0
 
-    def apply(self, keep_last):
-        (self.project / "rflow_project.yml").write_text(
-            PROJECT.format(backend=self.backend, keep_last=keep_last))
+    def daily(self, step):
+        """Write the `daily` flow; another `step` is another plan revision."""
+        (self.project / "flows" / "daily.py").write_text(DAILY.format(step=step))
+
+    def apply(self, keep_last, plans=None):
+        (self.project / "rflow_project.yml").write_text(PROJECT.format(
+            backend=self.backend, keep_last=keep_last,
+            plans=f"  plans: {plans}\n" if plans else ""))
         self.plans += 1
         out = self.root / f"plan-{self.plans}.json"
         self.journey.command("project plan", [self.journey.flow, "project", "plan", "--out", out,
@@ -274,14 +292,26 @@ def steps(case, journey, postgres):
     applied = case.apply(2)
     require(applied["generation"] == 1, f"apply: {applied}")
 
-    # Five finished runs of `daily`, then one that cannot finish.
+    # Five finished runs of `daily`, then one that cannot finish. r1 to r3
+    # run the first revision of `daily`, r4 and r5 a changed one, so only
+    # removed runs will use the first.
     for n in range(1, 6):
+        if n == 4:
+            case.daily(2)
+            require(case.apply(2)["generation"] == 2, "the changed flow is applied")
         case.flow("deploy", "submit", "--flow", "daily", "--run-id", f"r{n}")
+    old, new = (case.query(f"SELECT revision FROM run WHERE run = '{run_id}'")[0]
+                for run_id in ("r1", "r4"))
+    require(old != new and case.query("SELECT revision FROM run WHERE run = 'r3'") == (old,)
+            and case.query("SELECT revision FROM run WHERE run = 'r5'") == (new,),
+            f"the runs' revisions: {old} {new}")
     worker = Worker(case, "tasks", "--no-maintenance")
     require(worker.exited()["succeeded"] == 10, "five runs of two tasks")
 
-    # 2. A killed worker's task is held with an open hold.
-    case.flow("deploy", "submit", "--flow", "stuck", "--run-id", "held")
+    # 2. A killed worker's task is held with an open hold; its partition's
+    # write scope stays reserved.
+    case.flow("deploy", "submit", "--flow", "stuck", "--run-id", "held", "--partition",
+              "2026-01-02")
     case.stall.write_text("")
     holder = Worker(case, "holder", "--no-maintenance", "--lease-ms", "1000")
 
@@ -291,6 +321,13 @@ def steps(case, journey, postgres):
     # Under load the short lease may lapse before the body starts; the
     # attempt is then held just as if it had been killed inside its body.
     case.wait("the stuck body", lambda: case.started_marker.exists() or holds(), holder)
+    # Dispatched (or, under load, already held): the reservation keeps it.
+    view = case.explain("held")
+    require(view["state"] == "kept" and "active_reservation" in view["reasons"]
+            and ("unfinished_task" in view["reasons"] or "held_task" in view["reasons"]),
+            f"explain held while dispatched: {view}")
+    require(case.query("SELECT count(*) FROM reservation WHERE run = 'held'"
+                       " AND state IN ('reserved', 'held')") == ("1",), "no reservation")
     holder.kill()
     case.stall.unlink()
     recovered = []
@@ -317,7 +354,7 @@ def steps(case, journey, postgres):
         "r4": ("kept", ["keep_last"]),
         "r5": ("kept", ["keep_last"]),
         "open": ("kept", ["unfinished_task"]),
-        "held": ("kept", ["held_task", "open_hold"]),
+        "held": ("kept", ["held_task", "open_hold", "active_reservation"]),
     }
     for run_id, want in expected.items():
         require(states.get(run_id) == want, f"explain {run_id}: {states.get(run_id)} != {want}: {states}")
@@ -394,6 +431,9 @@ def steps(case, journey, postgres):
     for run_id in ("r4", "r5"):
         require(case.inspect(run_id)["state"] == "succeeded", f"{run_id} is retained")
     require(case.query("SELECT count(*) FROM plan") == revisions, "a plan revision was removed")
+    require(case.query(f"SELECT count(*) FROM plan WHERE revision = '{old}'") == ("1",)
+            and case.query(f"SELECT count(*) FROM run WHERE revision = '{old}'") == ("0",),
+            "the revision only removed runs used is gone without retention.plans")
 
     # 5. A removed run id is never reused.
     runs = case.query("SELECT count(*) FROM run")
@@ -414,6 +454,7 @@ def steps(case, journey, postgres):
         "SELECT avg(pg_column_size(t.*)) FROM run_tombstone t")
     if not postgres:
         linked_parent(case, journey)
+    plan_retention(case, old, new, revisions)
     print(f"tombstone size ({'PostgreSQL row' if postgres else 'SQLite record, at most'}): "
           f"{float(size[0]):.0f} bytes")
 
@@ -434,6 +475,23 @@ def linked_parent(case, journey):
                for item in step["items"]]
     require(removed == ["r4"], f"with a linked child: {removed}")
     require(case.inspect("r5")["state"] == "succeeded", "the linked parent was removed")
+
+
+def plan_retention(case, old, new, revisions):
+    """PC-06: under `retention.plans` the revision only removed runs used
+    goes; the one retained runs use stays."""
+    case.apply(2, plans="{keep-last: 1}")
+    removed = [item for step in Worker(case, "plans", *RETAIN).exited()["maintenance"]
+               for item in step["items"]]
+    require(removed == [old], f"plan retention removed {removed}, not {old}")
+    require(case.query(f"SELECT count(*) FROM plan WHERE revision = '{old}'") == ("0",),
+            f"{old} is still stored")
+    require(case.query(f"SELECT count(*) FROM plan WHERE revision = '{new}'") == ("1",)
+            and case.inspect("r5")["state"] == "succeeded", f"{new} was removed")
+    require(int(case.query("SELECT count(*) FROM plan")[0]) == int(revisions[0]) - 1,
+            "plan retention removed another revision")
+    for run_id in ("r1", "r2", "r3"):
+        require(case.explain(run_id)["state"] == "removed", f"the tombstone of {run_id}")
 
 
 def main():

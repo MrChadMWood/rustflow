@@ -18,8 +18,10 @@ socket-only PostgreSQL 16.4 deployment. Through the installed ``rflow``:
    its output heads stay, an inline value's bytes are gone and each output
    reports ``expired`` with the policy generation;
 3. (SQLite) a rerun that needs the expired value is refused with
-   ``RERUN_INPUT_EXPIRED`` and the generation, and with ``--upstream`` it
-   runs the producer; ``rflow artifact-restore`` with other bytes is
+   ``RERUN_INPUT_EXPIRED`` and the generation (as a dry run and executed,
+   writing no run), and with ``--upstream`` it runs the producer: the
+   executed linked run re-executes ``small`` and ``consume`` reads its new
+   value; ``rflow artifact-restore`` with other bytes is
    refused, with the exact bytes it puts the value back and clears the
    record, after which the rerun binds it;
 4. the object both runs' ``big`` outputs name survives the sweep while the
@@ -368,10 +370,11 @@ def big_commit(case, run):
 def rerun_and_restore(case, journey, value, generation):
     source = case.project / "flows" / "daily.py"
 
-    def rerun(*extra, code=0, error=None):
+    def rerun(*extra, code=0, error=None, dry=True):
         stdout = journey.command("rflow rerun", [
             journey.flow, "rerun", source, "--parent", "r1",
-            "--from", "consume", "--db", case.database, "--dry-run", *extra],
+            "--from", "consume", "--db", case.database,
+            *(["--dry-run"] if dry else []), *extra],
             cwd=case.empty, env=case.env, code=code, error=error)
         return json.loads(stdout) if code == 0 else None
 
@@ -380,6 +383,25 @@ def rerun_and_restore(case, journey, value, generation):
     decision = rerun("--upstream")["decision"]
     actions = {task["task"]: task["action"] for task in decision["tasks"]}
     require(actions.get("small") == "run", f"--upstream runs the producer: {decision}")
+    # Executed: refused without --upstream and writing no run; with it the
+    # producer runs again in the linked run and consume binds its new value.
+    runs = case.rows("SELECT count(*) FROM @run")
+    rerun("--run-id", "upstream", code=2, error="RERUN_INPUT_EXPIRED", dry=False)
+    require(case.rows("SELECT count(*) FROM @run") == runs, "a refused rerun wrote a run")
+    executed = rerun("--upstream", "--run-id", "upstream", dry=False)
+    actions = {task["task"]: task["action"] for task in executed["decision"]["tasks"]}
+    states = {task: row["state"] for task, row in executed["report"]["tasks"].items()}
+    require(executed["dry_run"] is False and actions.get("small") == "run"
+            and actions.get("consume") == "run" and states.get("small") == "succeeded"
+            and states.get("consume") == "succeeded", f"the --upstream rerun: {executed}")
+    produced = {row[0]: row for row in case.outputs("upstream")}
+    require(produced["small"][4] == "no" and produced["small"][5] == str(len(value))
+            and produced["consume"][4] == "no", f"the rerun's own values: {produced}")
+    require(case.rows("SELECT count(*) FROM @binding WHERE run = 'upstream'"
+                      " AND task IN ('small', 'consume')") == [("0",)],
+            "the rerun bound a value instead of running small and consume")
+    require(("small", "expired", "open", str(generation)) in case.faults("r1"),
+            "the rerun changed the parent's expired value")
 
     wrong = case.root / "wrong.bin"
     wrong.write_bytes(value + b" ")

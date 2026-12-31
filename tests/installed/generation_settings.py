@@ -9,9 +9,14 @@ succeeds and one that fails with a marker its source never spells out) is
 planned and applied with ``rflow project plan/apply``; runs are submitted by
 flow name and run by ``rflow worker``. The journey checks that:
 
-1. (R32-PC09-3) with the defaults ``rflow project show`` lists
+1. (R32-PC09-3) with the defaults ``rflow project show`` and the plan's
+   ``generation`` resource list every documented ``generate`` setting, each
+   with its value, its origin (``default``, or ``derived`` for an ``auto``
+   setting without a destination) and source ``builtin``, among them
    ``generate.failure-text.store`` ``message`` and
-   ``generate.attempt-report.resources`` true with origin ``default``; the
+   ``generate.attempt-report.resources`` true; with two settings changed
+   both still list every setting and those two are ``explicit`` with their
+   file and line; the
    failing attempt keeps ``Class: message`` (the marker is in the database
    files: the control for every later grep), the succeeding one its times,
    CPU and peak memory, and ``rflow inspect --attempts`` names the settings
@@ -103,6 +108,26 @@ generate:
   overrides:
     "etl.*": {failure-text: {store: message}}
 """,
+}
+# Every documented `generate` setting (docs/formats/project-file.md) with
+# its value and origin in a project that sets none and declares no
+# destination: an `auto` setting resolves to false, origin derived.
+DOCUMENTED = {
+    "failure-text.store": ("message", "default"),
+    "failure-text.export": ("class", "default"),
+    "attempt-report.resources": (True, "default"),
+    "observed-schema": (True, "default"),
+    "source-in-exports": (False, "default"),
+    "history.export": (False, "derived"),
+    "lineage.emit": (False, "derived"),
+    "lineage.events": (["run", "job", "dataset"], "default"),
+    "lineage.include-maintenance": (False, "default"),
+    "lineage.include-evaluations": (False, "default"),
+    "catalog.export": (False, "derived"),
+    "catalog.window.runs-per-flow": (200, "default"),
+    "catalog.window.days": (30, "default"),
+    "catalog.contracts": (True, "default"),
+    "overrides": ({}, "default"),
 }
 MEASURES = ("started_at_ms", "finished_at_ms", "cpu_ms", "peak_rss_bytes")
 
@@ -215,6 +240,39 @@ class Case:
         return written.decode(errors="replace") + lineage
 
 
+def leaves(tree, prefix=""):
+    """`{path: setting}` of every leaf of `project show`'s generate tree."""
+    out = {}
+    for key, node in tree.items():
+        path = f"{prefix}{key}"
+        if isinstance(node, dict) and "origin" in node:
+            out[path] = node
+        else:
+            require(isinstance(node, dict) and node, f"generate.{path}: {node}")
+            out.update(leaves(node, path + "."))
+    return out
+
+
+def every_setting(shown, plan, changed=()):
+    """Show and the plan list every documented setting with its origin;
+    `changed` paths are explicit in the project file."""
+    shown = leaves(shown["settings"]["generate"])
+    [resource] = [a for a in plan["actions"] if a["kind"] == "generation"]
+    planned = {value["path"]: value for value in resource["values"]}
+    require(sorted(shown) == sorted(DOCUMENTED) == sorted(planned),
+            f"generate settings: show {sorted(shown)}, plan {sorted(planned)}")
+    for path, (value, origin) in DOCUMENTED.items():
+        for where, setting in (("show", shown[path]), ("plan", planned[path])):
+            if path in changed:
+                require(setting["origin"] == "explicit"
+                        and setting["source"].startswith("rflow_project.yml:"),
+                        f"{where} generate.{path}: {setting}")
+            else:
+                require(setting["value"] == value and setting["origin"] == origin
+                        and setting["source"] == "builtin", f"{where} generate.{path}: {setting}")
+    return resource
+
+
 def settings_of(attempt):
     return attempt["generate"]
 
@@ -231,7 +289,8 @@ def defaults(case):
                 and leaf["source"] == "builtin", f"generate.{path}: {leaf}")
     require(not [w for w in shown["warnings"] if w["code"] == "GENERATION_NOT_APPLIED"],
             f"warnings of the defaults: {shown['warnings']}")
-    case.apply("p0")
+    plan = case.apply("p0")
+    every_setting(shown, plan)
     run_id = case.run("etl.orders")
     attempts = case.attempts(run_id)
     failed, succeeded = attempts["load"], attempts["extract"]
@@ -252,7 +311,7 @@ def defaults(case):
 def class_only(case):
     # 2. failure-text.store: class keeps no part of the message anywhere.
     plan = case.apply("p1", CLASS_ONLY)
-    resource = next(a for a in plan["actions"] if a["kind"] == "generation")
+    resource = every_setting(case.show(), plan, ("failure-text.store", "failure-text.export"))
     value = next(v for v in resource["values"] if v["path"] == "failure-text.store")
     require(resource["action"] == "update" and value["origin"] == "explicit"
             and value.get("before") == "message" and value.get("after") == "class",
