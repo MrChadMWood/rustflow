@@ -461,7 +461,7 @@ pub fn imports(session: &mut dyn Session) -> StoreResult<Vec<ImportCounts>> {
     deployment(session)?;
     let objects = statement(
         session,
-        "SELECT \"import\", min(\"location\"), count(*), coalesce(sum(\"consumed\"), 0)
+        "SELECT \"import\", min(\"location\"), count(*), CAST(coalesce(sum(\"consumed\"), 0) AS BIGINT)
          FROM @lineage_import GROUP BY \"import\" ORDER BY \"import\"",
         vec![Type::Text, Type::Text, Type::Int, Type::Int],
     );
@@ -479,8 +479,8 @@ pub fn imports(session: &mut dyn Session) -> StoreResult<Vec<ImportCounts>> {
     let counts = statement(
         session,
         "SELECT \"import\", count(*),
-            coalesce(sum(CASE WHEN \"kind\" = 'invalid' THEN 1 ELSE 0 END), 0),
-            coalesce(sum(CASE WHEN \"state\" = 'raw' THEN 1 ELSE 0 END), 0)
+            CAST(coalesce(sum(CASE WHEN \"kind\" = 'invalid' THEN 1 ELSE 0 END), 0) AS BIGINT),
+            CAST(coalesce(sum(CASE WHEN \"state\" = 'raw' THEN 1 ELSE 0 END), 0) AS BIGINT)
          FROM @lineage_occurrence GROUP BY \"import\"",
         vec![Type::Text, Type::Int, Type::Int, Type::Int],
     );

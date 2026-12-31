@@ -221,7 +221,6 @@ ordinary_linked_resume	12.635
 tools-tests/test_contract_reporting.py	12.598
 tools-tests/test_frontend_plan_parity.py	12.585
 ordinary_postgres_lifecycle	12.527
-s3-observation-route	12.496
 local-hij/named-ancestry-browser--postgres--passive-copy	12.359
 ordinary_named_custom	12.283
 tools-tests/test_store_cli.py	12.270

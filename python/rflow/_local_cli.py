@@ -1464,8 +1464,14 @@ def build_parser():
     # Parsed by `_local_deployment` (`_delegated_owner`); listed here for help.
     lineage_commands.add_parser(
         "imports",
-        help="list, show or step the OpenLineage imports a project applied "
-             "(rflow lineage imports --help)",
+        help="list, show or step the OpenLineage imports a project applied",
+        usage="\n  rflow lineage imports list (--backend NAME | --profile FILE | --target T)"
+              "\n  rflow lineage imports show NAME [--after ORDINAL] [--limit N] [--raw]"
+              " (--backend NAME | --profile FILE | --target T)"
+              "\n  rflow lineage imports step (--backend NAME | --profile FILE | --target T)",
+        description="The native engine parses these commands; `rflow lineage imports "
+                    "--help` describes each.",
+        add_help=False,
         allow_abbrev=False,
     )
     lineage_emit = lineage_commands.add_parser(

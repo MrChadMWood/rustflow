@@ -314,13 +314,51 @@ destinations:
     credentials: {file: /etc/rflow/history-s3.json}
 ```
 
+### Lineage imports
+
+`lineage.imports.NAME`: a location whose OpenLineage records the deployment
+reads as observations, with the `lineage.import` maintenance job or `rflow
+lineage imports step`.
+
+| Field | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `location` | text | `null` | a local directory or an `s3://bucket/prefix` location; required |
+| `credentials` | secret reference | `null` | an `s3://` location's `{env: [ID_VAR, SECRET_VAR]}` or `{file: PATH}` |
+| `endpoint` | text | `null` | an `s3://` location's `http(s)://host[:port]`; derived from region |
+| `region` | text | `null` | an `s3://` location's region; derived: `us-east-1` |
+
+A relative directory is resolved against the project root; an `s3://`
+location takes `endpoint`, `region` and `credentials` as an `s3://`
+destination does, and a directory refuses them. `rflow project apply`
+stores each import's `location` and its absolute `directory` or its `s3`
+value, never a key. Each object of the location (a directory's regular
+files whose names do not start with `.`, or the keys under the prefix) holds
+OpenLineage 2-0-2 records, one per line; a directory file may still be
+appended to, so its unterminated last line waits for its newline, while an
+S3 object is whole. An imported event is evidence only: it never triggers a
+run, satisfies a condition or changes a run's state, whatever its
+`eventType`. An import reads one location; to read another, name a new
+import. See
+[Import OpenLineage events](../runbooks/shared-deployments.md#import-openlineage-events).
+
+```yaml
+lineage:
+  imports:
+    vendor:
+      location: ../vendor-lineage
+    archive:
+      location: s3://acme-lineage-in/airflow
+      endpoint: https://minio.internal:9000
+      credentials: {env: [OL_IMPORT_KEY_ID, OL_IMPORT_SECRET]}
+```
+
 ### Worker profiles
 
 `workers.profiles.NAME`. Roles are `tasks`, `automation`, `retention`,
 `history`, `lineage`, `catalog`, `maintenance` (the last four together),
 `all`, and `maintenance:KIND` for one job (`artifacts.sweep`,
-`catalog.export`, `history.export`, `lineage.emit`, `retention.runs`,
-`retention.values` or `workers.reap`). A profile that lists `destinations`
+`catalog.export`, `history.export`, `lineage.emit`, `lineage.import`,
+`retention.runs`, `retention.values` or `workers.reap`). A profile that lists `destinations`
 lets its workers write only those; without the field they may write every
 destination. `workers.groups.NAME.tasks` lists tasks as `FLOW.TASK`, and
 `workers.routes.groups.NAME` gives a group's `pools` and `queues`. Every task,

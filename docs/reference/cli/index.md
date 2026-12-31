@@ -83,7 +83,7 @@ Workers on a project target evaluate what these commands list: the `schedules:` 
 | Command | Summary |
 | --- | --- |
 | [`rflow history`](history.md) | enroll, export, or inspect local outcome history |
-| [`rflow lineage`](lineage.md) | emit OpenLineage events durably to a directory or S3 prefix |
+| [`rflow lineage`](lineage.md) | emit OpenLineage events durably to a directory or S3 prefix, or list, show and step the applied lineage imports |
 | [`rflow catalog`](catalog.md) | inspect or publish exact retained catalog evidence |
 
 ## Owner-provisioned routes

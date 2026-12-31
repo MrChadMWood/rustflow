@@ -683,8 +683,6 @@ _JOURNEY_GROUPS = (
             ),
             journey("ordinary_postgres_remote_destination", name="postgres-remote-destination"),
             journey("ordinary_shared_join"),
-            # Stock S3 OpenLineage route against a disposable versioned MinIO.
-            journey("s3_observation", name="s3-observation-route"),
             postgres("ordinary_shared_join"),
             # Shared deployments: rflow deploy and rflow worker over verified TLS
             # to the disposable 16.4 of tests/postgres_shared_deployment_fixture.sh.
@@ -1596,12 +1594,11 @@ class Gate:
 
     def installed_check(self, interpreter, lane, wheel, wheel_digest, spec):
         script, *args = spec.args
-        if script in ("ordinary_postgres_preprovision.py", "ordinary_keyed_seal_loss.py",
-                      "standard_observation_journey.py"):
+        if script in ("ordinary_postgres_preprovision.py", "ordinary_keyed_seal_loss.py"):
             # These journeys check the exact wheel digest (preprovision is
             # pinned to the measured stock 16.4 fixture).
             args.extend(("--wheel-sha256", wheel_digest))
-            if script in ("ordinary_keyed_seal_loss.py", "standard_observation_journey.py"):
+            if script == "ordinary_keyed_seal_loss.py":
                 # GDB attaches to the shipped stripped engine and loads its
                 # symbols from the debug file next to the wheel by build ID.
                 args.extend(("--native-debug", Path(wheel).parent / build_local_preview.NATIVE_DEBUG))

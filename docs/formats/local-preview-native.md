@@ -893,6 +893,38 @@ lists the destination, as for a directory.
   acknowledged; and no worker whose role or profile omits the destination
   claims the job.
 
+### OpenLineage import
+
+`rflow lineage imports list | show NAME [--after ORDINAL] [--limit N]
+[--raw] | step` and the maintenance job `lineage.import` read the
+OpenLineage records of the applied `lineage.imports` (design in
+[capture-consumption.md](../architecture/capture-consumption.md), CAP-05;
+operation in the
+[runbook](../runbooks/shared-deployments.md#import-openlineage-events)).
+Each prints one JSON document:
+
+- `list`: per import `{name, applied, location, read_location, objects,
+  consumed_bytes, occurrences, invalid, raw}`.
+- `show`: `{import, applied, location, objects:[{object, consumed_bytes,
+  prefix_sha256, records}], occurrences:[{id, ordinal, object, position,
+  length, sha256, kind, error, event_type, event_time, producer, run_id,
+  state, raw?}], next_after, claims}`, where `id` is
+  `IMPORT/OBJECT@POSITION`, `raw` (with `--raw`) the record's exact text and
+  `claims` `{runs, jobs, datasets, edges, facets, native_authority:false}`
+  computed from the import's projected occurrences, each naming the
+  occurrence IDs it rests on.
+- `step`: `{recovered_projections, projected, imports:[{import, location,
+  status, objects:[{object, status, records, invalid, waiting_bytes}]}],
+  native_authority:false}`, an import's `status` `read`, `attention`,
+  `unavailable` or `relocated` and an object's `advanced`, `current`,
+  `waiting`, `moved` (another importer advanced it first), `diverged`,
+  `truncated` or `unavailable`. It exits 1 when any
+  import is not `read`.
+
+A record is one line of at most 1 MiB; an object is read whole up to 64 MiB.
+Nothing an import reads writes a run, an attempt, a materialization or a
+trigger request.
+
 ## Limits
 
 The Python body, interpreter, and local environment are trusted: this is not a

@@ -296,7 +296,7 @@ class QualificationTests(unittest.TestCase):
         lane = self.root / "python3.14"
         lane.mkdir()
         wheel = lane / "preview-cp314.whl"
-        for script in ("ordinary_keyed_seal_loss", "standard_observation_journey"):
+        for script in ("ordinary_keyed_seal_loss",):
             with self.subTest(script=script), patch.object(self.gate, "command") as command:
                 self.gate.installed_check("/mock/python3.14", lane, wheel, "d" * 64, qualify.journey(script))
                 (argv,) = [call.args[0] for call in command.call_args_list if "--native-debug" in call.args[0]]

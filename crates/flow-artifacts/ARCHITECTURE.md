@@ -54,7 +54,8 @@ destinations (`put_once`, `get_named`, `located`): a conditional `PUT` with
 `If-None-Match: *` that never replaces an object (on `412` the object there
 is read and compared; on `501` the name was read absent first), every
 written object read back, and a read bounded by its expected size where
-only `NoSuchKey` is absent. `S3Keys` reads an access key pair from an
+only `NoSuchKey` is absent. `list_named` lists the objects under the
+prefix (`ListObjectsV2`, with their sizes) for the lineage imports. `S3Keys` reads an access key pair from an
 owner-private JSON file.
 
 `Stores` is the set one process can read; it publishes to the first.

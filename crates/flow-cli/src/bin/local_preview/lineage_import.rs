@@ -58,18 +58,18 @@ const LIST_PAGE: u32 = 1000;
 /// Occurrences `show` prints by default.
 const SHOW_PAGE: u32 = 100;
 
-const FAILED: &str = "LINEAGE_IMPORT_FAILED";
-const UNKNOWN: &str = "LINEAGE_IMPORT_UNKNOWN";
-const NONE_APPLIED: &str = "LINEAGE_IMPORT_NONE";
-const UNAVAILABLE: &str = "LINEAGE_IMPORT_UNAVAILABLE";
-const DIVERGED: &str = "LINEAGE_IMPORT_DIVERGED";
-const RELOCATED: &str = "LINEAGE_IMPORT_RELOCATED";
+const LINEAGE_IMPORT_FAILED: &str = "LINEAGE_IMPORT_FAILED";
+const LINEAGE_IMPORT_UNKNOWN: &str = "LINEAGE_IMPORT_UNKNOWN";
+const LINEAGE_IMPORT_NONE: &str = "LINEAGE_IMPORT_NONE";
+const LINEAGE_IMPORT_UNAVAILABLE: &str = "LINEAGE_IMPORT_UNAVAILABLE";
+const LINEAGE_IMPORT_DIVERGED: &str = "LINEAGE_IMPORT_DIVERGED";
+const LINEAGE_IMPORT_RELOCATED: &str = "LINEAGE_IMPORT_RELOCATED";
 
 fn store_failed(error: StoreError) -> &'static str {
     match error {
         StoreError::Format { .. } => "ENGINE_STORE_FORMAT",
         StoreError::Denied(_) => "DEPLOY_PERMISSION",
-        _ => FAILED,
+        _ => LINEAGE_IMPORT_FAILED,
     }
 }
 
@@ -318,7 +318,7 @@ fn read_one(
         report["status"] = json!("truncated");
         return Ok(());
     }
-    let start = usize::try_from(start).map_err(|_| FAILED)?;
+    let start = usize::try_from(start).map_err(|_| LINEAGE_IMPORT_FAILED)?;
     if blob_digest(&bytes[..start]) != start_digest {
         report["status"] = json!("diverged");
         return Ok(());
@@ -498,14 +498,14 @@ pub(crate) fn job_step(
 fn attention(report: &Json) -> Option<&'static str> {
     for entry in report["imports"].as_array().into_iter().flatten() {
         match entry["status"].as_str() {
-            Some("unavailable") => return Some(UNAVAILABLE),
-            Some("relocated") => return Some(RELOCATED),
+            Some("unavailable") => return Some(LINEAGE_IMPORT_UNAVAILABLE),
+            Some("relocated") => return Some(LINEAGE_IMPORT_RELOCATED),
             Some("attention") => {
                 let objects = entry["objects"].as_array().into_iter().flatten();
                 return Some(if objects.clone().any(|o| o["status"] == "unavailable") {
-                    UNAVAILABLE
+                    LINEAGE_IMPORT_UNAVAILABLE
                 } else {
-                    DIVERGED
+                    LINEAGE_IMPORT_DIVERGED
                 });
             }
             _ => {}
@@ -710,7 +710,7 @@ pub(super) fn command(args: Vec<OsString>) -> Result<u8> {
             .map_err(failed)?;
             if source.is_none() && progress.is_empty() {
                 return Err(refused(
-                    UNKNOWN,
+                    LINEAGE_IMPORT_UNKNOWN,
                     format!(
                         "no lineage import {name} in this deployment; see `rflow lineage imports list`"
                     ),
@@ -753,7 +753,7 @@ pub(super) fn command(args: Vec<OsString>) -> Result<u8> {
             let profile = profile(chosen)?;
             let Some(imports) = applied(&profile)? else {
                 return Err(refused(
-                    NONE_APPLIED,
+                    LINEAGE_IMPORT_NONE,
                     "the applied project declares no lineage.imports",
                 ));
             };
