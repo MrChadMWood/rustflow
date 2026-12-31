@@ -95,7 +95,7 @@ fn wheel_installed_schedule_backfill_capture_cancel_and_restore() {
     );
     assert_eq!(
         selected.cancel(&engine, &original, "Different reason", false),
-        "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+        "rflow: DAILY_BACKFILL_CANCEL_REFUSED"
     );
     let cancelled = json!({"status":"cancelled","invocation":null,"reason":reason});
     assert_eq!(selected.launch(&engine, &original), cancelled);
@@ -152,7 +152,7 @@ fn wheel_installed_schedule_backfill_capture_cancel_and_restore() {
     );
     assert_eq!(
         recovery_selection.cancel(&engine, &replacement, reason, false),
-        "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+        "rflow: DAILY_BACKFILL_CANCEL_REFUSED"
     );
 
     let target = scratch.0.join("copied.sqlite");
@@ -395,7 +395,7 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
     if let Some(selection) = &batch_selection {
         assert_eq!(
             selection.cancel(engine, &path, "Already admitted", false),
-            "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+            "rflow: DAILY_BACKFILL_CANCEL_REFUSED"
         );
     }
     let commit = &original.completion.commit;

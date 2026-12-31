@@ -152,7 +152,7 @@ waits on you: waiting, ready, running, deferred, retrying or
 settled, are finished. When the command continues a run, or a continued run
 has nothing a runner can move (for example only a held task), it says so in
 one line on standard error, such as
-`flow-local: continued unfinished run run-9afdd3a9cfe0504b-1 (now succeeded)`.
+`rflow: continued unfinished run run-9afdd3a9cfe0504b-1 (now succeeded)`.
 The report on standard output is the run report that `rflow inspect` prints.
 
 - **A held task keeps the run unfinished.** Every scheduled job then continues

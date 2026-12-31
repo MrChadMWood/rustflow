@@ -53,13 +53,12 @@ fn wheel_installed_observed_source_checkpoint_race() {
     race(&engine);
 }
 
-const STALE: &str = "flow-local: local worker completion refused by the native fence\n";
-const CONFLICT: &str = "flow-local: native task coordination or inspection failed\n";
+const STALE: &str = "rflow: local worker completion refused by the native fence\n";
+const CONFLICT: &str = "rflow: native task coordination or inspection failed\n";
 // A loser that waited out its SQLite busy limit behind the winner's
 // transaction is the same refused contender, now named.
-const BUSY: &str = "flow-local: STORE_BUSY: another connection held the SQLite store's lock for this command's whole busy limit (5000 ms, or the plan's exchange_ms budget on a renewal connection); the command did not complete and can be repeated once the other writer finishes\n";
-const REPLAY_MISMATCH: &str =
-    "flow-local: invalid or mismatched private inbox delivery configuration\n";
+const BUSY: &str = "rflow: STORE_BUSY: another connection held the SQLite store's lock for this command's whole busy limit (5000 ms, or the plan's exchange_ms budget on a renewal connection); the command did not complete and can be repeated once the other writer finishes\n";
+const REPLAY_MISMATCH: &str = "rflow: invalid or mismatched private inbox delivery configuration\n";
 const SHORT_ROWS: &str = r#"[{"seq":1,"order":"A-17","quantity":2}]"#;
 const LONG_ROWS: &str = r#"[{"seq":1,"order":"A-17","quantity":2},{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]"#;
 const SUFFIX_ROWS: &str = r#"[{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]"#;

@@ -100,7 +100,7 @@ class CancellationCLI(unittest.TestCase):
             # For the normal native error code its redacted stderr is inherited.
             self.assertEqual(
                 stderr.getvalue(),
-                "" if status == 2 else "flow: no usable cancellation acknowledgement\n",
+                "" if status == 2 else "rflow: no usable cancellation acknowledgement\n",
             )
 
     def test_database_path_resolution_failure_is_redacted_and_not_a_source_error(self):
@@ -117,7 +117,7 @@ class CancellationCLI(unittest.TestCase):
         ):
             self.assertEqual(_local_cli.main(["cancel", "exact_task", "--db", "db"]), 2)
         self.assertEqual(stdout.getvalue(), "")
-        self.assertEqual(stderr.getvalue(), "flow: cannot resolve database path\n")
+        self.assertEqual(stderr.getvalue(), "rflow: cannot resolve database path\n")
         native.assert_not_called()
 
 

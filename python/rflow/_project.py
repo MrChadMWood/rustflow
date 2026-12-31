@@ -428,7 +428,7 @@ def _read_yaml(root, path):
     result = local._native((["project-yaml"], raw), capture=True, diagnostic=True)
     if result.returncode == 2:
         match = re.fullmatch(
-            rb"flow-local: ([A-Z][A-Z_0-9]{0,63})(?: at line ([0-9]{1,6}), column [0-9]{1,6})?"
+            rb"rflow: ([A-Z][A-Z_0-9]{0,63})(?: at line ([0-9]{1,6}), column [0-9]{1,6})?"
             rb"(?: \(first at line ([0-9]{1,6}), column [0-9]{1,6}\))?\n",
             result.stderr,
         )
@@ -3073,7 +3073,7 @@ def _call(args, frame=None):
         raise ProjectError(str(exc)) from None
     if done.returncode != 0:
         message = done.stderr.decode("utf-8", "replace").strip()
-        message = message.removeprefix("flow-local: ") or "the local engine failed"
+        message = message.removeprefix("rflow: ") or "the local engine failed"
         raise ProjectError(message)
     return done.stdout
 
@@ -3202,12 +3202,12 @@ def run(options):
         try:
             return commands[options.operation](options)
         except (ProjectError, local.LocalCommandError) as exc:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 1 if getattr(options, "detailed_exitcode", False) else 2
     try:
         document = load(options.project, target=getattr(options, "target", None))
     except (ProjectError, local.LocalCommandError) as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     if options.operation == "flows":
         report = _flows_document(document)
@@ -3220,7 +3220,7 @@ def run(options):
     try:
         ticks = _next_ticks(document, options.next)
     except local.LocalCommandError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     if options.json:
         print(json.dumps({**document, "next_ticks": ticks}, sort_keys=True,

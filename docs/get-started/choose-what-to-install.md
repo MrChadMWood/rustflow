@@ -17,7 +17,7 @@ anything: after a partial upgrade it stops and names both versions, for
 example
 
 ```text
-flow: rflow-ui 0.2.0 does not match rflow 0.3.0; install the same version of both, for example: pip install "rflow[ui]==0.3.0" (or pip uninstall rflow-ui)
+rflow: rflow-ui 0.2.0 does not match rflow 0.3.0; install the same version of both, for example: pip install "rflow[ui]==0.3.0" (or pip uninstall rflow-ui)
 ```
 
 Other commands, including workers, never read the browser files and run as
@@ -34,7 +34,7 @@ With `rflow` alone, every command works the same. A catalog export
 writes its data, but no browser files, and prints on stderr:
 
 ```text
-flow: the web UI is not installed, so only the catalog data was written; to add the browser files run: pip install "rflow[ui]"
+rflow: the web UI is not installed, so only the catalog data was written; to add the browser files run: pip install "rflow[ui]"
 ```
 
 Install `rflow[ui]` and export again to get a catalog you can open in a

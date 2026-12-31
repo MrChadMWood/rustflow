@@ -330,7 +330,7 @@ def work():
             &[evaluation, key],
             false
         ),
-        "flow-local: DAILY_WAKE_BINDING_MISMATCH"
+        "rflow: DAILY_WAKE_BINDING_MISMATCH"
     );
     assert!(!root.join("scheduled-root.entered").exists());
 }
@@ -544,7 +544,7 @@ def work(value):
     let keys = [page.evaluation.id.as_str(), KEY];
     assert_eq!(
         run(&flow, "schedule", "launch-task", &early, &keys, false),
-        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+        "rflow: DAILY_TASK_NOT_CLAIMABLE"
     );
     assert!(fixture.store.ready(None, 8).unwrap().ready.is_empty());
     let mut wrong_input = config.clone();
@@ -607,7 +607,7 @@ def work(value):
     ] {
         assert_eq!(
             run(&flow, "schedule", "launch-task", path, &keys, false),
-            format!("flow-local: {error}")
+            format!("rflow: {error}")
         );
     }
     assert_eq!(
@@ -619,7 +619,7 @@ def work(value):
             &["other-evaluation", KEY],
             false
         ),
-        "flow-local: DAILY_TASK_BINDING_MISMATCH"
+        "rflow: DAILY_TASK_BINDING_MISMATCH"
     );
     assert_eq!(
         run(&flow, "schedule", "resolve-task", &profile, &keys, true),
@@ -654,14 +654,14 @@ def work(value):
     );
     assert_eq!(
         run(&flow, "schedule", "launch-task", &profile, &keys, false),
-        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+        "rflow: DAILY_TASK_NOT_CLAIMABLE"
     );
     timer_refused(&owner, DAY, "wake", "designation spent or interrupted");
     timer_refused(
         &stale_owner,
         DAY,
         "wake",
-        "flow-local: DAILY_OPERATOR_STALE_CURSOR",
+        "rflow: DAILY_OPERATOR_STALE_CURSOR",
     );
     assert!(!stale_handoff.join("occurrence.command").exists());
     assert_eq!(
@@ -732,7 +732,7 @@ fn private_timer_wakes_sqlite_once_and_refuses_stale_designations() {
             &stale,
             2 * DAY,
             "wake",
-            "flow-local: DAILY_OPERATOR_STALE_CURSOR",
+            "rflow: DAILY_OPERATOR_STALE_CURSOR",
         ),
     ] {
         timer_refused(owner, cut, mode, error);
@@ -1021,7 +1021,7 @@ fn timer_restart_journey(installed: Option<&Path>) {
         &stale,
         FOLD_LABEL,
         "wake",
-        "flow-local: DAILY_OPERATOR_STALE_CURSOR",
+        "rflow: DAILY_OPERATOR_STALE_CURSOR",
     );
     let no_page = notify_timer(&pinned, FOLD_LABEL, "wake");
     assert!(no_page.status.success(), "{no_page:?}");
@@ -1114,7 +1114,7 @@ fn timer_restart_journey(installed: Option<&Path>) {
     // No hint or owner loop to drain the later request after settlement.
     assert_eq!(
         operator("wake-once", &resumed_profile, &[], false),
-        "flow-local: DAILY_CALLER_COMMAND_ALREADY_RETAINED"
+        "rflow: DAILY_CALLER_COMMAND_ALREADY_RETAINED"
     );
     let mut reopened = SqliteTaskStore::open(&db).unwrap();
     assert_eq!(reopened.lookup(&completion.commit).unwrap(), Some(receipt));
@@ -1168,7 +1168,7 @@ fn timer_restart_journey(installed: Option<&Path>) {
         &inactive,
         6 * DAY + LABEL,
         "wake",
-        "flow-local: DAILY_OPERATOR_ACCEPTANCE_UNCONFIRMED",
+        "rflow: DAILY_OPERATOR_ACCEPTANCE_UNCONFIRMED",
     );
     assert!(inactive_handoff.join("wake.command").exists());
     assert!(!inactive_handoff.join("occurrence.command").exists());
@@ -1226,7 +1226,7 @@ fn operator_journey(binary: &Path, group: &str) {
     fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(
         invoke("wake-once", &config, false),
-        "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
+        "rflow: INVALID_DAILY_OPERATOR_CONFIG"
     );
     assert_eq!(store.trigger_cursor("daily").unwrap().revision, 0);
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1304,7 +1304,7 @@ fn operator_journey(binary: &Path, group: &str) {
     let command_bytes = commands();
     assert_eq!(
         invoke("wake-once", &config, false),
-        "flow-local: DAILY_CALLER_COMMAND_ALREADY_RETAINED"
+        "rflow: DAILY_CALLER_COMMAND_ALREADY_RETAINED"
     );
     assert_eq!(
         invoke("wake-once", &duplicate, true),
@@ -1336,7 +1336,7 @@ fn operator_journey(binary: &Path, group: &str) {
     fs::write(&invalid, serde_json::to_vec(&rejected).unwrap()).unwrap();
     assert_eq!(
         invoke("wake-once", &invalid, false),
-        "flow-local: DAILY_OPERATOR_ACCEPTANCE_UNCONFIRMED"
+        "rflow: DAILY_OPERATOR_ACCEPTANCE_UNCONFIRMED"
     );
     assert_eq!(
         store.trigger_cursor("daily-typo").unwrap(),
@@ -1347,20 +1347,20 @@ fn operator_journey(binary: &Path, group: &str) {
     fs::write(&invalid, serde_json::to_vec(&rejected).unwrap()).unwrap();
     assert_eq!(
         invoke("wake-once", &invalid, false),
-        "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
+        "rflow: INVALID_DAILY_OPERATOR_CONFIG"
     );
     rejected["wake"]["observed_utc"] = json!(DAY - 1);
     fs::write(&invalid, serde_json::to_vec(&rejected).unwrap()).unwrap();
     assert_eq!(
         invoke("wake-once", &invalid, false),
-        "flow-local: SCHEDULE_WAKE_REGRESSED"
+        "rflow: SCHEDULE_WAKE_REGRESSED"
     );
     let mut mismatched: Value = serde_json::from_slice(&fs::read(&wrong).unwrap()).unwrap();
     mismatched["incarnation"] = json!("different-incarnation");
     fs::write(&wrong, serde_json::to_vec(&mismatched).unwrap()).unwrap();
     assert_eq!(
         invoke("wake-once", &wrong, false),
-        "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
+        "rflow: INVALID_DAILY_OPERATOR_CONFIG"
     );
     assert_eq!(fs::read_dir(wrong_dir).unwrap().count(), 0);
     assert_eq!(store.trigger_cursor("daily").unwrap().revision, 1);
@@ -1369,7 +1369,7 @@ fn operator_journey(binary: &Path, group: &str) {
     fs::write(&wrong, serde_json::to_vec(&mismatched).unwrap()).unwrap();
     assert_eq!(
         invoke("wake-once", &wrong, false),
-        "flow-local: SCHEDULE_PIN_MISMATCH"
+        "rflow: SCHEDULE_PIN_MISMATCH"
     );
     assert_eq!(store.trigger_cursor("daily").unwrap().revision, 1);
     assert_eq!(store.ready(None, 8).unwrap().ready, before);
@@ -1387,7 +1387,7 @@ fn operator_journey(binary: &Path, group: &str) {
     assert!(waiting["selected"]["invocation"].is_null());
     assert_eq!(
         inspect(&config, &evaluation.id, "schedule-tick-v1:172800", false),
-        "flow-local: DAILY_OPERATOR_INSPECTION_FAILED"
+        "rflow: DAILY_OPERATOR_INSPECTION_FAILED"
     );
     let next_commands = || {
         ["wake.command", "occurrence.command"].map(|name| fs::read(next_dir.join(name)).unwrap())
@@ -1578,13 +1578,13 @@ fn inspect_occurrence_journey(binary: &Path) {
         expected(&first_evaluation.id, first_key, DAY)
     );
     let absent = format!("{SCHEDULE_EVALUATION_ID_PREFIX}{}", blob_digest(b"missing"));
-    let failed = "flow-local: DAILY_OPERATOR_INSPECTION_FAILED";
+    let failed = "rflow: DAILY_OPERATOR_INSPECTION_FAILED";
     assert_eq!(inspect(&absent, key, false), failed);
     assert_eq!(inspect(&first_evaluation.id, key, false), failed);
     assert_eq!(inspect(&second_evaluation.id, first_key, false), failed);
     assert_eq!(
         run("inspect", &profile, &[&second_evaluation.id], false),
-        "flow-local: INVALID_ARGUMENTS"
+        "rflow: INVALID_ARGUMENTS"
     );
 
     let mut unapproved = config.clone();
@@ -1592,7 +1592,7 @@ fn inspect_occurrence_journey(binary: &Path) {
     fs::write(&profile, serde_json::to_vec(&unapproved).unwrap()).unwrap();
     assert_eq!(
         inspect(&second_evaluation.id, key, false),
-        "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
+        "rflow: INVALID_DAILY_OPERATOR_CONFIG"
     );
     config["output_contract"] = json!(other_cut.output_contract);
     fs::write(&profile, serde_json::to_vec(&config).unwrap()).unwrap();

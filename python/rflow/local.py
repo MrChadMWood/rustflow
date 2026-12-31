@@ -3795,7 +3795,7 @@ def _yaml_diagnostic(stderr):
     # The native route emits only a static code and optional coordinates. Do
     # not forward arbitrary subprocess diagnostics, paths, or source text.
     match = re.fullmatch(
-        rb"flow-local: ([A-Z][A-Z_0-9]{0,63})"
+        rb"rflow: ([A-Z][A-Z_0-9]{0,63})"
         rb"(?: at line ([0-9]{1,5}), column ([0-9]{1,5}))?"
         rb"( \(first at line [0-9]{1,5}, column [0-9]{1,5}\))?\n",
         stderr,
@@ -4792,7 +4792,7 @@ def _engine_failure(result, what):
     """The execution engine's coded refusal (``ENGINE_*``) or a generic error."""
     line = (result.stderr or b"").decode("ascii", errors="replace").strip()
     match = re.fullmatch(
-        r"flow-local: ((?:ENGINE_[A-Z_]{1,40}|TRUST_POLICY_FORBIDS_CODEC|ARTIFACTS_UNREACHABLE)"
+        r"rflow: ((?:ENGINE_[A-Z_]{1,40}|TRUST_POLICY_FORBIDS_CODEC|ARTIFACTS_UNREACHABLE)"
         r": [ -~]{1,960})",
         line,
     )
@@ -4806,8 +4806,8 @@ def _engine_reply(result):
     execution engine: its JSON reply names ``"route": "engine"``, or it
     refused with an ``ENGINE_*`` code."""
     if (getattr(result, "stderr", None) or b"").startswith((
-        b"flow-local: ENGINE_", b"flow-local: TRUST_POLICY_FORBIDS_CODEC",
-        b"flow-local: ARTIFACTS_UNREACHABLE",
+        b"rflow: ENGINE_", b"rflow: TRUST_POLICY_FORBIDS_CODEC",
+        b"rflow: ARTIFACTS_UNREACHABLE",
     )):
         return True
     try:
@@ -5119,7 +5119,7 @@ def _streams_command(args, target, project, what):
         result = _engine_read([*args, *backend])
     if result.returncode != 0:
         line = (result.stderr or b"").decode("utf-8", errors="replace").strip()
-        match = re.fullmatch(r"flow-local: ([A-Z][A-Z0-9_]{0,63}: .{1,2048})", line)
+        match = re.fullmatch(r"rflow: ([A-Z][A-Z0-9_]{0,63}: .{1,2048})", line)
         if match:
             raise LocalCommandError(match.group(1))
         raise LocalCommandError(f"rflow {' '.join(args[:2])} exited with status "
@@ -7056,7 +7056,7 @@ def materialize(
     if (
         result.returncode == 2
         and not result.stdout
-        and result.stderr == f"flow-local: {_MATERIALIZATION_STAGING_DIAGNOSTIC}\n".encode("ascii")
+        and result.stderr == f"rflow: {_MATERIALIZATION_STAGING_DIAGNOSTIC}\n".encode("ascii")
     ):
         raise LocalCommandError(
             f"{_MATERIALIZATION_STAGING_DIAGNOSTIC}; no batch was accepted; "

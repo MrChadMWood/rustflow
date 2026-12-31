@@ -89,7 +89,7 @@ class RuntimeErrors(unittest.TestCase):
         "python/rflow/thing.py": (
             'def f(path):\n'
             '    raise ValueError(f"AUTO_CRON: {path} has five fields")\n'
-            '    print(f"flow: SENSOR_GONE: no sensor", file=None)\n'
+            '    print(f"rflow: SENSOR_GONE: no sensor", file=None)\n'
             '    raise ValueError(f"{path}: AFTER_PREFIX: kept")\n'
             '    raise ValueError("PLAN_RULE: in the ledger")\n'
             '    raise ValueError("usage:\\n  1  NOT_A_CODE: indented, not a prefix")\n'

@@ -242,7 +242,7 @@ fn main() -> std::process::ExitCode {
             })
         }
         Err(error) => {
-            eprintln!("flow-local: {error}");
+            eprintln!("rflow: {error}");
             std::process::ExitCode::from(flow_model::command::exit_code(&[error]))
         }
     }
@@ -272,6 +272,6 @@ fn engine_read(args: &[std::ffi::OsString]) -> Result<serde_json::Value, flow_mo
 
 #[cfg(not(target_os = "linux"))]
 fn main() -> std::process::ExitCode {
-    eprintln!("flow-local: this preview requires Linux");
+    eprintln!("rflow: this preview requires Linux");
     std::process::ExitCode::from(2)
 }

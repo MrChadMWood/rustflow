@@ -1124,7 +1124,7 @@ fn export_catalog(
         let stderr = String::from_utf8(result.stderr).unwrap();
         Err(stderr
             .trim_end()
-            .strip_prefix("flow-local: ")
+            .strip_prefix("rflow: ")
             .unwrap()
             .to_owned())
     }

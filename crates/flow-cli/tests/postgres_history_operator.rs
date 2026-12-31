@@ -215,7 +215,7 @@ fn installed_history_restarts_the_original_bound_batch() {
     );
     assert!(native.reserve_history(2).is_err());
     let refused_ack = |output: std::process::Output| {
-        assert_eq!(output.stderr, b"flow-local: HISTORY_ACK_UNCONFIRMED\n");
+        assert_eq!(output.stderr, b"rflow: HISTORY_ACK_UNCONFIRMED\n");
         refused(output);
     };
     refused_ack(read_member(member).output().unwrap());
@@ -373,7 +373,7 @@ fn installed_history_restarts_the_original_bound_batch() {
             committed.unwrap()
         });
         let lost = export("1").output().unwrap();
-        assert_eq!(lost.stderr, b"flow-local: HISTORY_EXPORT_UNCONFIRMED\n");
+        assert_eq!(lost.stderr, b"rflow: HISTORY_EXPORT_UNCONFIRMED\n");
         refused(lost);
         relayer.join().unwrap()
     });

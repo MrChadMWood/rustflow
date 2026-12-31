@@ -22,7 +22,7 @@ DISTRIBUTION = "rflow-ui"
 ENVIRONMENT = "RFLOW_UI_DIR"
 INSTALL = 'pip install "rflow[ui]"'
 DATA_ONLY = (
-    "flow: the web UI is not installed, so only the catalog data was written; "
+    "rflow: the web UI is not installed, so only the catalog data was written; "
     f"to add the browser files run: {INSTALL}"
 )
 _MANIFEST_LIMIT = 64 * 1024

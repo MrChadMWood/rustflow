@@ -179,6 +179,14 @@ keep a term, each with its reason (a format marker matched by stored data, or
 a message another owner will reword). When you reword a message, change any
 test or format marker that matches it in the same commit.
 
+`check-literals` also refuses the retired message prefixes. Every message
+a user reads starts with `rflow:`, from the Python command line and from the
+bundled native engine alike. The check scans the sources, tests, fixtures and
+docs. It refuses `flow:` at the start of a literal, a line or an escaped
+newline, unless it is a one-word YAML mapping such as `flow: orders`. It also
+refuses the engine executable's name followed by a colon anywhere
+(`OLD_PREFIX` in `tools/public_docs.py`).
+
 The site build and `python3 tools/project.py test-tools`
 (`tools/tests/test_docs_terms.py`) run both checks.
 

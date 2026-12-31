@@ -111,7 +111,7 @@ impl<'a> ObjectStore<'a> {
 
 /// Report a precise object-store diagnosis without bytes, keys or credentials.
 pub(super) fn report_store_refusal(operation: &str, code: &str) {
-    eprintln!("flow-local: object store {operation} refused: {code}");
+    eprintln!("rflow: object store {operation} refused: {code}");
 }
 
 #[derive(Clone, Copy)]

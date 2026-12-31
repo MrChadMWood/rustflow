@@ -547,15 +547,15 @@ class LocalYamlSDK(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as error:
             self.assertEqual(_local_cli.main(args + ["--json"]), 2)
         self.assertEqual(output.getvalue(), "")
-        self.assertEqual(error.getvalue(), f"flow: {original.exception}\n")
+        self.assertEqual(error.getvalue(), f"rflow: {original.exception}\n")
         self.assertFalse(self.db.exists())
 
     def test_native_error_keeps_only_safe_code_and_coordinates(self):
         self.native.side_effect = None
         for status, stderr, message in (
-            (2, b"flow-local: YAML_DUPLICATE_KEY at line 9, column 3 (first at line 4, column 3)\n",
+            (2, b"rflow: YAML_DUPLICATE_KEY at line 9, column 3 (first at line 4, column 3)\n",
              "YAML line 9, column 3: YAML_DUPLICATE_KEY (first at line 4, column 3)"),
-            (2, b"flow-local: SQL_SECRET\nprivate path\n", "YAML: local authoring refused the document"),
+            (2, b"rflow: SQL_SECRET\nprivate path\n", "YAML: local authoring refused the document"),
         ):
             self.native.return_value = subprocess.CompletedProcess([], status, stdout=b"", stderr=stderr)
             with self.assertRaises(ValueError) as error:

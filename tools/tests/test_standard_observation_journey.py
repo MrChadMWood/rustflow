@@ -114,8 +114,8 @@ class StandardObservationJourney(unittest.TestCase):
                 return result, None
             if result.returncode:
                 self.assertEqual(result.stdout, b"")
-                self.assertRegex(result.stderr, rb"\Aflow-local: [A-Z_0-9]+\n\Z")
-                code = result.stderr.decode().strip().removeprefix("flow-local: ")
+                self.assertRegex(result.stderr, rb"\Arflow: [A-Z_0-9]+\n\Z")
+                code = result.stderr.decode().strip().removeprefix("rflow: ")
                 return result, {"data": None, "error": {"code": code}}
             self.assertEqual(result.stderr, b"")
             return result, {"data": json.loads(result.stdout)}

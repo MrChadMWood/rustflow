@@ -257,7 +257,7 @@ fn exercise_batch(stock: &Path, installed_flow: Option<&Path>, followup: Followu
         &owner,
         DAY,
         "wake",
-        "flow-local: DAILY_OPERATOR_ADMISSION_CONFLICT",
+        "rflow: DAILY_OPERATOR_ADMISSION_CONFLICT",
     );
     let durable = || {
         scheduled_capture::durable_bytes(&fixture.scratch.0).map(|f| f.filter(|b| !b.is_empty()))
@@ -389,7 +389,7 @@ fn exercise_batch(stock: &Path, installed_flow: Option<&Path>, followup: Followu
             write_binding(&binding);
             assert_eq!(
                 stock_resolve(false),
-                "flow-local: DAILY_OPERATOR_RESOLUTION_FAILED"
+                "rflow: DAILY_OPERATOR_RESOLUTION_FAILED"
             );
             timer_refused(&owner, DAY, "wake", "designation spent or interrupted");
             pins.check(state);
@@ -432,7 +432,7 @@ fn exercise_batch(stock: &Path, installed_flow: Option<&Path>, followup: Followu
     assert_refused(run_private("accept"), "SCHEDULED_BATCH_RESOLVE_ONLY");
     assert_eq!(
         stock_resolve(false),
-        "flow-local: DAILY_OPERATOR_RESOLUTION_FAILED"
+        "rflow: DAILY_OPERATOR_RESOLUTION_FAILED"
     );
     timer_refused(&owner, DAY, "wake", "designation spent or interrupted");
 
@@ -911,7 +911,7 @@ fn wheel_retains_exact_reserved_batch_occurrence_without_admitting_it() {
         &owner,
         DAY,
         "wake",
-        "flow-local: DAILY_OPERATOR_ADMISSION_CONFLICT",
+        "rflow: DAILY_OPERATOR_ADMISSION_CONFLICT",
     );
 
     let commands =

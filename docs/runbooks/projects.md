@@ -252,7 +252,7 @@ with exit 2:
 
 ```text
 $ rflow run --target dev etl.orders
-flow: PROJECT_NOT_APPLIED: target dev applied project generation 3, and the project changed since (update flow etl.orders); apply it first (`rflow project plan --target dev --out plan.json`, then `rflow project apply plan.json`), or apply it as part of this run with `rflow run --target dev etl.orders --apply`; nothing was written
+rflow: PROJECT_NOT_APPLIED: target dev applied project generation 3, and the project changed since (update flow etl.orders); apply it first (`rflow project plan --target dev --out plan.json`, then `rflow project apply plan.json`), or apply it as part of this run with `rflow run --target dev etl.orders --apply`; nothing was written
 ```
 
 A target that never applied the project, including a SQLite file that does
@@ -269,8 +269,8 @@ rflow run --target dev etl.orders --apply
 ```
 
 ```text
-flow: applied update flow etl.orders
-flow: applied project generation 4 to target dev (1 changes)
+rflow: applied update flow etl.orders
+rflow: applied project generation 4 to target dev (1 changes)
 {"action":"started",...}
 ```
 

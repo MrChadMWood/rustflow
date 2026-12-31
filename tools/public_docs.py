@@ -936,7 +936,7 @@ RUNTIME_ERRORS = "docs/reference/runtime-errors.toml"
 # under their own code.
 ENGINE_SOURCES = "crates/flow-engine/src"
 # A code at the start of a message, or after a `prefix: `: `STORE_BUSY: ...`,
-# `flow: SENSOR_NOT_FOUND: ...` or `orders.py:3: INVALID_ASSET_BINDING: ...`.
+# `rflow: SENSOR_NOT_FOUND: ...` or `orders.py:3: INVALID_ASSET_BINDING: ...`.
 # A `{...}` part is a template that the file's `refused` helper fills in
 # (`ENGINE_ARTIFACT_RESTORE_{code}`).
 CODED_MESSAGE = re.compile(
@@ -1443,12 +1443,68 @@ def literal_problems(root):
     return problems
 
 
+# Every message the user reads is prefixed `rflow:`, including the ones the
+# bundled native engine prints. The retired prefixes are `flow:` and the
+# engine's executable name followed by a colon. A retired prefix is found at the
+# start of a string literal, a line or an escaped `\n`, or after a backtick;
+# the engine's name with a colon is refused anywhere. A YAML mapping such as
+# `"flow: orders\n"` in a test document is not a message.
+OLD_PREFIX = re.compile(
+    r"(?<![\w.-])flow[-]local:(?!:)"
+    r"|(?:(?<=[\"'`])|(?<=^)|(?<=\\n)|(?<=stderr: ))flow: "
+    r"(?![\w./-]+(?:$|\\n|[,}\"'`]|\s+#))",
+    re.MULTILINE,
+)
+# Where an old prefix could reach a user or a test that matches one.
+OLD_PREFIX_SOURCES = (
+    "python", "crates", "tests", "tools", "web", "docs", "benchmarks", "examples",
+    "packaging", "README.md",
+)
+OLD_PREFIX_SUFFIXES = {".py", ".rs", ".md", ".toml", ".json", ".txt", ".yml", ".yaml"}
+OLD_PREFIX_SKIPPED = {".git", "target", "node_modules", "__pycache__", "history"}
+
+
+def old_prefix_files(root):
+    for base in OLD_PREFIX_SOURCES:
+        start = root / base
+        if start.is_file():
+            yield base, start
+            continue
+        for directory, names, files in os.walk(start):
+            names[:] = sorted(name for name in names if name not in OLD_PREFIX_SKIPPED)
+            for name in sorted(files):
+                path = Path(directory, name)
+                if path.suffix in OLD_PREFIX_SUFFIXES:
+                    yield str(path.relative_to(root)), path
+
+
+def old_prefix_problems(texts):
+    """Retired message prefixes in `{file: text}`, as `file:line: prefix`."""
+    problems = []
+    for relative, text in sorted(texts.items()):
+        for match in OLD_PREFIX.finditer(text):
+            line = text.count("\n", 0, match.start()) + 1
+            problems.append(f"{relative}:{line}: {match[0].strip()!r}")
+    return problems
+
+
 def check_literals(root):
-    """Refuse internal vocabulary in the messages of the SDK and `rflow`."""
+    """Refuse internal vocabulary and retired prefixes in user-facing messages."""
     if problems := literal_problems(root):
         raise ValueError(
             f"internal terms in user-facing messages ({TERM_ADVICE}):\n"
             + "\n".join(problems)
+        )
+    texts = {}
+    for relative, path in old_prefix_files(root):
+        try:
+            texts[relative] = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+    if problems := old_prefix_problems(texts):
+        raise ValueError(
+            "retired message prefixes (a message the user reads starts with "
+            "'rflow: '):\n" + "\n".join(problems)
         )
 
 

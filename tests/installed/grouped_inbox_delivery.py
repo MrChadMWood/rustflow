@@ -80,7 +80,7 @@ class Target:
                 [self.capture.flow, "capture", "append-inbox-record", self.capture.workspace,
                  *self.operands(members, True)],
                 self.capture.root, self.capture.env, code=7,
-                error=f"flow-local: {code}: {kind} delivery refused before any write")
+                error=f"rflow: {code}: {kind} delivery refused before any write")
 
     def rows(self):
         with closing(sqlite3.connect(f"{self.destination.as_uri()}?mode=ro", uri=True)) as db:

@@ -100,8 +100,8 @@ class Journey:
             return json.loads(result.stdout)
         require(result.returncode != 0 and result.stdout == b"", f"{args[:2]} should fail")
         text = result.stderr.decode()
-        require(text.startswith("flow-local: ") and text.endswith("\n"), f"error shape {text!r}")
-        return text.removeprefix("flow-local: ").strip()
+        require(text.startswith("rflow: ") and text.endswith("\n"), f"error shape {text!r}")
+        return text.removeprefix("rflow: ").strip()
 
     def step(self, n, catalog, directory=None, *, config=True, code=0):
         args = ["step", self.store, intent(n), catalog]

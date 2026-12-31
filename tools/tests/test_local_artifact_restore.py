@@ -105,7 +105,7 @@ class LocalArtifactRestore(unittest.TestCase):
 
     def test_engine_refusal_code_is_reported_and_other_stderr_is_not(self):
         for stderr, expected in (
-            (b"flow-local: ENGINE_ARTIFACT_RESTORE_MISMATCH: the copy differs\n",
+            (b"rflow: ENGINE_ARTIFACT_RESTORE_MISMATCH: the copy differs\n",
              "ENGINE_ARTIFACT_RESTORE_MISMATCH: the copy differs"),
             (_PRIVATE.encode(), "no usable artifact restoration report"),
         ):

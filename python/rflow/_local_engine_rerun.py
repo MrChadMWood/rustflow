@@ -247,7 +247,7 @@ def _restore(argv):
     try:
         rest, target, project = _local_deployment._split_target(argv[1:])
     except ValueError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     if target is not None:
         return _local_deployment._on_target(["restore", *rest], target, project)
@@ -255,7 +255,7 @@ def _restore(argv):
         status = local._native((["restore", *_local_deployment._profile_args(argv[1:])], None),
                                capture=False).returncode
     except local.LocalCommandError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     return status if status >= 0 else 128 - status
 
@@ -368,7 +368,7 @@ def main(argv):
     except local.LocalRunIncomplete as exc:
         report, status = exc.report, 1
     except (local.LocalCommandError, ValueError, OSError) as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(report, sort_keys=True))
     return status

@@ -952,7 +952,7 @@ class NamedPlanConstruction(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "")
-        self.assertEqual(result.stderr, f"flow-local: {error}\n")
+        self.assertEqual(result.stderr, f"rflow: {error}\n")
 
     def test_sdk_native_permission_resolves_only_the_exact_producer(self):
         with tempfile.TemporaryDirectory(prefix="named-native-resolve-") as tmp:

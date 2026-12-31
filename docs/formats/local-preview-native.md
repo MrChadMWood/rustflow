@@ -284,7 +284,7 @@ unfinished run of that revision, reports the newest run of that revision when
 none is unfinished, and refuses with `ENGINE_RUNS_UNFINISHED` when several
 are; it never admits a run. When `run` continued an existing run, or found
 nothing it could move, it writes one advisory line to stderr after the report
-(`flow-local: continued unfinished run RUN (now STATE)` or `flow-local:
+(`rflow: continued unfinished run RUN (now STATE)` or `rflow:
 nothing to do: run RUN is STATE`); the report itself is the `inspect` report.
 `inspect`, `cancel TASK` and `cancel-run` (the old command forms) address the
 deployment's only run. When several runs could match, they refuse with

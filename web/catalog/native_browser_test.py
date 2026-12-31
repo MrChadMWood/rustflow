@@ -139,7 +139,7 @@ def main():
         def assert_refusal(result, error):
             assert result.returncode, result
             if installed:
-                assert not result.stdout and result.stderr == f"flow-local: {error}\n".encode(), result
+                assert not result.stdout and result.stderr == f"rflow: {error}\n".encode(), result
             else:
                 assert error.encode() in result.stdout, result
 

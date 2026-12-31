@@ -43,7 +43,7 @@ def journey(root, wheel, pg):
 
     def run(operation, *operands, code=0, error=None):
         if error is not None:
-            error = f"flow-local: {error}: ordered delivery refused before any"
+            error = f"rflow: {error}: ordered delivery refused before any"
         output = pg.command(operation, args(operation, *operands), env=env, code=code, error=error)
         require(code == 0 or not output, "refused operation reported accepted output")
         return json.loads(output) if code == 0 else None

@@ -697,7 +697,7 @@ def check_native_policy_preflight(root, flow, env):
             continue
         require(
             result.returncode == 2 and not result.stdout
-            and result.stderr == f"flow-local: {error}\n",
+            and result.stderr == f"rflow: {error}\n",
             f"{name}: expected native refusal {error!r}: {result!r}",
         )
         require(not list(cwd.iterdir()), f"{name}: refusal left effects")

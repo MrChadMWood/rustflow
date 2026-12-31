@@ -69,6 +69,32 @@ mod tests {
             ["resume the ordinary DAG"],
         )
 
+    def test_retired_message_prefixes_are_refused(self):
+        engine = "flow" + "-local"
+        old = "flow" + ": "
+        texts = {
+            "a.rs": f'eprintln!("{engine}: {{error}}");\n',
+            "b.py": f'print(f"{old}{{exc}}", file=sys.stderr)\n',
+            "c.py": f'assert err == b"{engine}: STORE_BUSY\\n"\n',
+            "d.md": f"```text\n{old}PROJECT_NOT_APPLIED: apply it first\n```\nprints `{engine}:`\n",
+            "e.py": f'expected = "stderr: {old}local engine exited"\n',
+        }
+        self.assertEqual(
+            [problem.split(":", 2)[:2] for problem in public_docs.old_prefix_problems(texts)],
+            [["a.rs", "1"], ["b.py", "1"], ["c.py", "1"], ["d.md", "2"], ["d.md", "4"],
+             ["e.py", "1"]],
+        )
+
+    def test_yaml_documents_and_current_prefix_are_not_refused(self):
+        old = "flow" + ": "
+        texts = {
+            "a.py": f'"schedules:\\n  nightly:\\n    {old}orders\\n    every: 1d\\n"\n',
+            "b.py": f'"{old}load"\n"  late: {{{old}orders, every: 1d}}"\n',
+            "c.md": f"{old}orders  # the flow\n",
+            "d.rs": 'eprintln!("rflow: {error}"); let s = S { flow: text(x) };\n',
+        }
+        self.assertEqual(public_docs.old_prefix_problems(texts), [])
+
     def test_python_docstrings_are_messages(self):
         source = '"""Run an ordinary task."""\nPHASE = "ordinary"\n'
         self.assertEqual(
