@@ -148,6 +148,9 @@ fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
         ],
         &db,
     );
+    // The store clock is held: the deferral's wake passes only where the
+    // test moves the clock, not because a loaded host was slow in between.
+    let clock = StoreClock::freeze(&first_store);
     let raw = Connection::open(&db).unwrap();
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -158,6 +161,7 @@ fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
         .unwrap()
         .unwrap();
     let mut peer = SqliteTaskStore::open(&db).unwrap();
+    clock.hold(&peer);
     let second_worker = peer.register_worker("peer").unwrap();
     assert!(
         peer.claim_deferred_ordinary_preview(&source.id, &second_worker, MAX_LEASE_MS)
@@ -218,6 +222,7 @@ fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
     drop((first_store, peer, raw));
 
     let mut peer = SqliteTaskStore::open(&db).unwrap();
+    clock.hold(&peer);
     let peer_worker = peer.register_worker("fresh-peer").unwrap();
     let raw = Connection::open(&db).unwrap();
     assert_eq!(
@@ -258,7 +263,7 @@ fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
                 eligible_at_ms
             } if eligible_at_ms == ack.eligible_at_ms)
     }));
-    assert!(sql_clock(&raw) < ack.eligible_at_ms);
+    assert!(clock.now() < ack.eligible_at_ms);
     assert!(
         peer.claim_deferred_ordinary_preview(&source.id, &peer_worker, MAX_LEASE_MS)
             .unwrap()
@@ -266,7 +271,7 @@ fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
     );
     assert_eq!(counts(&raw, "source"), (1, 0, 0, 0));
 
-    wait_until(&raw, ack.eligible_at_ms);
+    clock.advance_to(ack.eligible_at_ms);
     assert!(!peer.ready(None, 16).unwrap().ready.contains(&source.id));
     assert!(
         peer.claim(&source.id, &peer_worker, MAX_LEASE_MS)
@@ -274,6 +279,7 @@ fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
             .is_none()
     );
     let mut competitor = SqliteTaskStore::open(&db).unwrap();
+    clock.hold(&competitor);
     let competitor_worker = competitor.register_worker("fresh-competitor").unwrap();
     let gate = Barrier::new(2);
     let (left, right) = thread::scope(|scope| {
@@ -355,6 +361,9 @@ fn classified_retry_keeps_its_ordinal_delay_and_original_checkpoint() {
         }],
         &db,
     );
+    // The store clock is held, so each retry delay passes only where the
+    // test moves the clock past it.
+    let clock = StoreClock::freeze(&store);
     let raw = Connection::open(&db).unwrap();
     let first = store
         .claim(&target.id, &worker, MAX_LEASE_MS)
@@ -363,7 +372,7 @@ fn classified_retry_keeps_its_ordinal_delay_and_original_checkpoint() {
     let deferral = store
         .defer_ordinary_preview(&first.fence, 1, CHECKPOINT)
         .unwrap();
-    wait_until(&raw, deferral.eligible_at_ms);
+    clock.advance_to(deferral.eligible_at_ms);
     let (second, bytes) = store
         .claim_deferred_ordinary_preview(&target.id, &worker, MAX_LEASE_MS)
         .unwrap()
@@ -384,6 +393,7 @@ fn classified_retry_keeps_its_ordinal_delay_and_original_checkpoint() {
     drop((store, raw));
 
     let mut store = SqliteTaskStore::open(&db).unwrap();
+    clock.hold(&store);
     let raw = Connection::open(&db).unwrap();
     let worker = store.register_worker("reopened").unwrap();
     assert!(store.record_preview_retry(&second.fence).unwrap());
@@ -398,7 +408,7 @@ fn classified_retry_keeps_its_ordinal_delay_and_original_checkpoint() {
             .unwrap(),
         Some(eligible)
     );
-    assert!(sql_clock(&raw) < eligible);
+    assert!(clock.now() < eligible);
     assert!(
         store
             .claim_deferred_ordinary_preview(&target.id, &worker, MAX_LEASE_MS)
@@ -412,7 +422,7 @@ fn classified_retry_keeps_its_ordinal_delay_and_original_checkpoint() {
             .is_none()
     );
     assert_eq!(counts(&raw, "retry"), (2, 0, 1, 0));
-    wait_until(&raw, eligible);
+    clock.advance_to(eligible);
     assert!(
         store
             .claim(&target.id, &worker, MAX_LEASE_MS)
@@ -428,7 +438,7 @@ fn classified_retry_keeps_its_ordinal_delay_and_original_checkpoint() {
     assert!(store.record_preview_retry(&third.fence).unwrap());
     let (failed, eligible) = times(&raw, 3);
     assert_eq!(eligible, policy.eligible_for_retry(failed, 2).unwrap());
-    wait_until(&raw, eligible);
+    clock.advance_to(eligible);
     let (fourth, bytes) = store
         .claim_deferred_ordinary_preview(&target.id, &worker, MAX_LEASE_MS)
         .unwrap()
