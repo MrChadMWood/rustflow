@@ -6,6 +6,7 @@
 //! backend must meet, including the canonical lock order.
 
 pub mod automation;
+pub mod consumers;
 pub mod history;
 pub mod limits;
 pub mod lineage;

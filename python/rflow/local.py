@@ -24,7 +24,7 @@ import sys
 import tokenize
 from types import CodeType, FunctionType, MappingProxyType
 import warnings
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, overload
 
 from ._dependency import attach as _attach_markers
@@ -47,6 +47,9 @@ __all__ = [
     "AssetYamlError",
     "COMPLETED_EMPTY",
     "EMPTY",
+    "UNCHANGED",
+    "Batch",
+    "Batches",
     "Partitions",
     "PortMapping",
     "Slices",
@@ -626,6 +629,143 @@ EMPTY = _Empty()
 being materialized. A task that reads the asset then receives the slice as
 absent (``Slices.empty``; ``None`` for an unpartitioned asset), not missing.
 """
+
+
+class _Unchanged:
+    """``UNCHANGED``: see the module constant."""
+
+    __slots__ = ()
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self):
+        return "UNCHANGED"
+
+    def __reduce__(self):
+        return (_Unchanged, ())
+
+
+UNCHANGED = _Unchanged()
+"""Return it as an unpartitioned asset's value (or a plain output's) from a
+task whose success changed nothing there, typically a load that found
+every row already applied: the success is accepted with no value and no
+new materialization of that output, and the versions its consumer ports
+read are still confirmed.
+"""
+
+
+class Batch:
+    """One version a consumer port delivers: its partition ``key`` (``""``
+    for an unpartitioned asset), the ``commit`` that materialized it, when
+    it was accepted (``accepted_at``, a UTC datetime) and its ``value``,
+    decoded when first read."""
+
+    __slots__ = ("_key", "_commit", "_accepted_at_ms", "_load", "_value", "_loaded")
+
+    def __init__(self, value=None, *, key="", commit=None, accepted_at_ms=None):
+        self._key, self._commit, self._accepted_at_ms = key, commit, accepted_at_ms
+        self._load, self._value, self._loaded = None, value, True
+
+    @classmethod
+    def _of(cls, key, commit, accepted_at_ms, load):
+        batch = cls(key=key, commit=commit, accepted_at_ms=accepted_at_ms)
+        batch._load, batch._loaded = load, False
+        return batch
+
+    @property
+    def key(self):
+        return self._key
+
+    @property
+    def commit(self):
+        return self._commit
+
+    @property
+    def accepted_at(self):
+        if self._accepted_at_ms is None:
+            return None
+        return _utc(self._accepted_at_ms / 1000)
+
+    @property
+    def value(self):
+        if not self._loaded:
+            self._value, self._loaded = self._load(), True
+        return self._value
+
+    def __repr__(self):
+        return f"Batch(key={self._key!r}, commit={self._commit!r})"
+
+
+class Batches(Sequence):
+    """What a consumer port (``ASSET.unconsumed()``) delivers: the oldest
+    versions of the asset its consumer has not consumed yet, in arrival
+    order, as ``Batch`` items. ``operation_id`` is the same on every
+    attempt of the invocation: write it to the destination in the same
+    transaction as the data so a repeated attempt can find it there.
+
+    A success confirms every batch; ``confirm(count)`` confirms only the
+    first ``count`` (the rest are pending again), with an optional
+    ``changed_rows`` and ``receipt`` (the destination's own transaction id,
+    at most 512 bytes). A failure confirms none.
+
+    Build one by hand to call a task function directly:
+    ``Batches([rows_1, rows_2])``.
+    """
+
+    __slots__ = ("_items", "_consumer", "_operation", "_sequence", "_confirmed")
+
+    def __init__(self, values=(), *, consumer=None, operation_id=None, sequence=None):
+        self._items = tuple(
+            value if type(value) is Batch else Batch(value) for value in values
+        )
+        self._consumer, self._operation, self._sequence = consumer, operation_id, sequence
+        self._confirmed = None
+
+    @property
+    def consumer(self):
+        return self._consumer
+
+    @property
+    def operation_id(self):
+        return self._operation
+
+    @property
+    def sequence(self):
+        return self._sequence
+
+    def __getitem__(self, index):
+        return self._items[index]
+
+    def __len__(self):
+        return len(self._items)
+
+    def values(self):
+        """Every batch's value, in delivery order."""
+        return [batch.value for batch in self._items]
+
+    def confirm(self, count=None, *, changed_rows=None, receipt=None):
+        """Confirm the first ``count`` batches (all by default) when the
+        task succeeds."""
+        if count is not None and (type(count) is not int or not 0 <= count <= len(self._items)):
+            raise ValueError(f"confirm count is 0 to {len(self._items)}")
+        if changed_rows is not None and (type(changed_rows) is not int or changed_rows < 0):
+            raise ValueError("changed_rows is a count of 0 or more")
+        if receipt is not None and (
+            type(receipt) is not str or not receipt or len(receipt.encode()) > 512
+        ):
+            raise ValueError("receipt is a nonempty text of at most 512 bytes")
+        self._confirmed = {
+            field: value for field, value in (
+                ("count", count), ("changed_rows", changed_rows), ("receipt", receipt),
+            ) if value is not None
+        }
+
+    def __repr__(self):
+        return f"Batches({len(self._items)} of {self._consumer or 'a consumer'})"
 
 
 def _utc(seconds):
@@ -2465,7 +2605,8 @@ def _parameters(node, *, typed_defaults=(), structural=(), as_task=None):
             continue
         if _data_call(default):
             raise _declaration_error(default, (
-                f"{default.func.value.id}.data() names no asset(...) declaration of this module"
+                f"{default.func.value.id}.{default.func.attr}() names no asset(...) declaration "
+                "of this module"
             ))
         if _source_call(default):
             # ``source(...)``: the task's source (read by the planner).
@@ -2562,6 +2703,8 @@ _DECLARATION_IMPORTS = frozenset((
     # R32-M4-01: partition domains, input ports and slices.
     "Partitions", "hourly", "daily", "weekly", "monthly", "static", "dynamic", "multi",
     "AssetData", "PortMapping", "window", "latest", "dimensions", "EMPTY", "Slices",
+    # CAP-02 consumers.
+    "Batch", "Batches", "UNCHANGED",
     "partition_keys", "partition_window",
     # CAP-01: sources.
     "source", "Source",
@@ -2821,10 +2964,11 @@ def _structure_assignment(node, names, aliases):
 
 
 def _data_call(node):
-    """Whether a default has the shape ``NAME.data(...)``."""
+    """Whether a default has the shape ``NAME.data(...)`` or
+    ``NAME.unconsumed(...)``."""
     return (
         isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "data" and isinstance(node.func.value, ast.Name)
+        and node.func.attr in ("data", "unconsumed") and isinstance(node.func.value, ast.Name)
     )
 
 
@@ -3682,7 +3826,11 @@ def _yaml_projection(report, raw, digest):
                 or not ports.keys().isdisjoint(inputs)
                 or any(
                     not _yaml_name(parameter) or type(port) is not dict
-                    or not {"asset"} <= port.keys() <= {"asset", "mapping", "missing", "from"}
+                    or not {"asset"} <= port.keys() <= (
+                        {"asset", "unconsumed", "limit", "versions", "order", "start", "name",
+                         "allow_empty"} if "unconsumed" in port
+                        else {"asset", "mapping", "missing", "from"}
+                    )
                     or not _structure.valid_key(port["asset"])
                     for parameter, port in ports.items()
                 )
@@ -3812,7 +3960,10 @@ def _yaml_projection(report, raw, digest):
                     f"parameter {parameter} reads an asset (inputs) and is also bound (bind)"
                 )
             try:
-                lowered[parameter] = _partitions.port_from_plain(port)
+                lowered[parameter] = (
+                    _partitions.consumer_from_plain(port) if "unconsumed" in port
+                    else _partitions.port_from_plain(port)
+                )
             except ValueError as exc:
                 code, _, message = str(exc).partition(": ")
                 raise ValueError(

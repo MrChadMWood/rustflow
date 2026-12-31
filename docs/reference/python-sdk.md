@@ -537,6 +537,37 @@ body when a slice has no record; `"wait"` waits for it; `"allow"`
 runs without it and lists it in `Slices.missing`) and `from_=`
 (the one output asset whose partitions the mapping starts from).
 
+#### AssetView.unconsumed
+
+```python
+def unconsumed(
+    self,
+    limit=None,
+    *,
+    versions=None,
+    order=None,
+    start=None,
+    name=None,
+    allow_empty=False,
+) -> 'AssetData'
+```
+
+Read the versions of this asset the task has not consumed yet: as a
+task parameter's default, a consumer port. The parameter receives
+`Batches`, the oldest pending versions (at most `limit`, 32 by
+default), each with its partition key, commit and value; its
+success confirms them, and a failure leaves them pending.
+
+Everything has a default: `versions="latest"` (only the newest
+version of each partition; `"all"` every version in arrival
+order), `order="arrival"` (one invocation at a time, oldest
+first; `"independent"` lets runs take disjoint versions at once),
+`start=` (a UTC date or instant before which versions are never
+pending; by default every retained version is), `name=` (the
+consumer, `FLOW.TASK.PARAMETER` by default; give one to keep its
+progress across a rename) and `allow_empty=` (run with no
+versions instead of skipping the task).
+
 ### Uses
 
 ```python
@@ -1633,6 +1664,9 @@ the stable `code`, which is also the exception message.
 | --- | --- |
 | [`AssetData`](#assetdata) | The default of a task parameter that reads an asset (`ASSET.data(...)`): the task's input port. The parameter receives the asset's value or its `Slices` when the task runs. |
 | [`EMPTY`](#empty) | Return it as an asset's value, or as one partition's, from a `record_assets=True` task: the slice is recorded as intentionally empty (`coverage` `empty`), accepted evidence that it has no value, instead of being materialized. A task that reads the asset then receives the slice as absent (`Slices.empty`; `None` for an unpartitioned asset), not missing. |
+| [`UNCHANGED`](#unchanged) | Return it as an unpartitioned asset's value (or a plain output's) from a task whose success changed nothing there, typically a load that found every row already applied: the success is accepted with no value and no new materialization of that output, and the versions its consumer ports read are still confirmed. |
+| [`Batch`](#batch) | One version a consumer port delivers: its partition `key` (`""` for an unpartitioned asset), the `commit` that materialized it, when it was accepted (`accepted_at`, a UTC datetime) and its `value`, decoded when first read. |
+| [`Batches`](#batches) | What a consumer port (`ASSET.unconsumed()`) delivers: the oldest versions of the asset its consumer has not consumed yet, in arrival order, as `Batch` items. `operation_id` is the same on every attempt of the invocation: write it to the destination in the same transaction as the data so a repeated attempt can find it there. |
 | [`Partitions`](#partitions) | A partition domain: what `hourly()`, `daily()`, `weekly()`, `monthly()`, `static()`, `dynamic()` and `multi()` return, for `asset(partitions=...)`. |
 | [`PortMapping`](#portmapping) | How an input port's slices follow from the task's output slices, when inference would not give it: `window(offset=, span=)`, `latest(n)`, `dimensions(...)`, or (as `mapping=`) `"all"`, `"identity"` or a static relation `{downstream: [upstream, ...]}`. Frozen; `document` is the plan's mapping document. |
 | [`Slices`](#slices) | The slices of a partitioned asset a task parameter reads (`ASSET.data()`): an ordered, read-only mapping of partition key to value, in partition order, each value decoded when first read. |
@@ -1697,6 +1731,110 @@ Return it as an asset's value, or as one partition's, from a
 (`coverage` `empty`), accepted evidence that it has no value, instead of
 being materialized. A task that reads the asset then receives the slice as
 absent (`Slices.empty`; `None` for an unpartitioned asset), not missing.
+
+### UNCHANGED
+
+```python
+UNCHANGED = _Unchanged()
+```
+
+Return it as an unpartitioned asset's value (or a plain output's) from a
+task whose success changed nothing there, typically a load that found
+every row already applied: the success is accepted with no value and no
+new materialization of that output, and the versions its consumer ports
+read are still confirmed.
+
+### Batch
+
+```python
+class Batch
+Batch(value=None, *, key='', commit=None, accepted_at_ms=None)
+```
+
+One version a consumer port delivers: its partition `key` (`""`
+for an unpartitioned asset), the `commit` that materialized it, when
+it was accepted (`accepted_at`, a UTC datetime) and its `value`,
+decoded when first read.
+
+#### Batch.key
+
+```python
+def key(self)
+```
+
+#### Batch.commit
+
+```python
+def commit(self)
+```
+
+#### Batch.accepted_at
+
+```python
+def accepted_at(self)
+```
+
+#### Batch.value
+
+```python
+def value(self)
+```
+
+### Batches
+
+```python
+class Batches(Sequence)
+Batches(values=(), *, consumer=None, operation_id=None, sequence=None)
+```
+
+What a consumer port (`ASSET.unconsumed()`) delivers: the oldest
+versions of the asset its consumer has not consumed yet, in arrival
+order, as `Batch` items. `operation_id` is the same on every
+attempt of the invocation: write it to the destination in the same
+transaction as the data so a repeated attempt can find it there.
+
+A success confirms every batch; `confirm(count)` confirms only the
+first `count` (the rest are pending again), with an optional
+`changed_rows` and `receipt` (the destination's own transaction id,
+at most 512 bytes). A failure confirms none.
+
+Build one by hand to call a task function directly:
+`Batches([rows_1, rows_2])`.
+
+#### Batches.consumer
+
+```python
+def consumer(self)
+```
+
+#### Batches.operation_id
+
+```python
+def operation_id(self)
+```
+
+#### Batches.sequence
+
+```python
+def sequence(self)
+```
+
+#### Batches.values
+
+```python
+def values(self)
+```
+
+Every batch's value, in delivery order.
+
+#### Batches.confirm
+
+```python
+def confirm(self, count=None, *, changed_rows=None, receipt=None)
+```
+
+Confirm the first `count` batches (all by default) when the
+task succeeds.
 
 ### Partitions
 

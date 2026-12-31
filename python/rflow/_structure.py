@@ -270,6 +270,29 @@ class AssetView:
 
         return AssetData(self._key, _partitions.port_document(self._key, mapping, missing, from_))
 
+    def unconsumed(self, limit=None, *, versions=None, order=None, start=None, name=None,
+                   allow_empty=False) -> "AssetData":
+        """Read the versions of this asset the task has not consumed yet: as a
+        task parameter's default, a consumer port. The parameter receives
+        ``Batches``, the oldest pending versions (at most ``limit``, 32 by
+        default), each with its partition key, commit and value; its
+        success confirms them, and a failure leaves them pending.
+
+        Everything has a default: ``versions="latest"`` (only the newest
+        version of each partition; ``"all"`` every version in arrival
+        order), ``order="arrival"`` (one invocation at a time, oldest
+        first; ``"independent"`` lets runs take disjoint versions at once),
+        ``start=`` (a UTC date or instant before which versions are never
+        pending; by default every retained version is), ``name=`` (the
+        consumer, ``FLOW.TASK.PARAMETER`` by default; give one to keep its
+        progress across a rename) and ``allow_empty=`` (run with no
+        versions instead of skipping the task)."""
+        from . import _partitions
+
+        return AssetData(self._key, _partitions.consumer_document(
+            self._key, limit, versions, order, start, name, allow_empty,
+        ))
+
     def __setattr__(self, name, value):
         raise AttributeError("AssetView is frozen")
 
@@ -315,6 +338,8 @@ class AssetData:
     __delattr__ = __setattr__
 
     def __repr__(self):
+        if "unconsumed" in self._port:
+            return f"{self._key}.unconsumed()"
         return f"{self._key}.data()"
 
 
@@ -325,13 +350,15 @@ def data_default(node, names):
     call with arguments that are not literal."""
     if not (
         isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "data" and isinstance(node.func.value, ast.Name)
+        and node.func.attr in ("data", "unconsumed") and isinstance(node.func.value, ast.Name)
         and node.func.value.id in names
     ):
         return None
     from . import _partitions
 
     key = names[node.func.value.id]
+    if node.func.attr == "unconsumed":
+        return key, _unconsumed_default(node, key)
     message = ('ASSET.data() takes literal mapping=, missing= and from_= (an asset key or '
                'asset(...) name)')
     keywords = [keyword.arg for keyword in node.keywords]
@@ -351,6 +378,28 @@ def data_default(node, names):
             given[keyword.arg] = _literal(keyword.value, message)
     try:
         return key, _partitions.port_document(key, **given)
+    except ValueError as exc:
+        raise _error(node, str(exc)) from None
+
+
+def _unconsumed_default(node, key):
+    """The consumer port of a literal ``NAME.unconsumed(...)`` default."""
+    from . import _partitions
+
+    message = ("ASSET.unconsumed() takes a literal limit (or limit=) and literal versions=, "
+               "order=, start=, name= and allow_empty=")
+    allowed = {"limit", "versions", "order", "start", "name", "allow_empty"}
+    keywords = [keyword.arg for keyword in node.keywords]
+    if (
+        len(node.args) > 1 or None in keywords or len(set(keywords)) != len(keywords)
+        or not set(keywords) <= allowed or (node.args and "limit" in keywords)
+    ):
+        raise _error(node, message)
+    given = {keyword.arg: _literal(keyword.value, message) for keyword in node.keywords}
+    if node.args:
+        given["limit"] = _literal(node.args[0], message)
+    try:
+        return _partitions.consumer_document(key, **given)
     except ValueError as exc:
         raise _error(node, str(exc)) from None
 

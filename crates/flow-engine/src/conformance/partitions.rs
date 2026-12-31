@@ -89,6 +89,7 @@ fn plan(domain: DomainSpec) -> PlanSpec {
                 from: None,
             }],
             outputs: BTreeMap::new(),
+            consumes: Vec::new(),
         },
     );
     plan

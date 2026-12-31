@@ -86,6 +86,7 @@ fn report(failure: Option<&str>) -> AttemptReport {
         peak_rss_bytes: Some(32 << 20),
         failure_message: failure.map(|text| redact_failure("ValueError", text)),
         limits: Vec::new(),
+        consumption: None,
     }
 }
 

@@ -4,7 +4,7 @@
 
 Initialize, inspect or submit runs to a shared deployment.
 
-This page also covers `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`, `rflow domains`, `rflow maintenance`, `rflow retention`, `rflow schedules`, `rflow triggers`, `rflow backfills`, `rflow sensors`, `rflow partitions`, `rflow streams`, `rflow sources` and `rflow limits`, which print the same help.
+This page also covers `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`, `rflow domains`, `rflow maintenance`, `rflow retention`, `rflow schedules`, `rflow triggers`, `rflow backfills`, `rflow sensors`, `rflow partitions`, `rflow streams`, `rflow sources`, `rflow consumers` and `rflow limits`, which print the same help.
 
 ```text
 usage:

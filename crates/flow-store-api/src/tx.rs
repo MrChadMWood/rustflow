@@ -157,6 +157,10 @@ pub struct ClaimContext {
     /// What guard 7 reads of named limits. A backend returns it empty; the
     /// engine fills it ([`crate::limits::LimitEvidence`]).
     pub limits: crate::limits::LimitEvidence,
+    /// What guard 8 reads of consumer ports. A backend returns it empty;
+    /// the engine fills it ([`crate::consumers::ConsumerContext`]) for an
+    /// invocation whose partition document declares consumer ports.
+    pub consumers: crate::consumers::ConsumerContext,
 }
 
 /// The active-run limit of a run's flow and the run's place under it.
@@ -692,6 +696,8 @@ pub enum Mutation {
     Limits(crate::limits::LimitMutation),
     /// A source write ([`crate::sources::CaptureMutation`]).
     Capture(crate::sources::CaptureMutation),
+    /// A consumer or application write ([`crate::consumers`]).
+    Consumers(crate::consumers::ConsumerMutation),
 }
 
 /// One transaction. Loads observe this transaction's own applied mutations.
@@ -1496,6 +1502,67 @@ pub trait Tx {
         run: &str,
         task: &str,
     ) -> StoreResult<Vec<crate::limits::LimitWaiterRow>>;
+
+    // Consumers ([`crate::consumers`]). The consumer lock is a scope
+    // anchor of kind `consumer` (lock 8): a selection tries it and never
+    // waits; an operator command waits for it.
+
+    /// Take the consumer lock of `name` until this transaction ends.
+    /// With `wait` false returns `false`, taking nothing, when a backend
+    /// would block. Under `Intent::Read` takes nothing and returns `true`.
+    fn lock_consumer(&mut self, name: &str, wait: bool) -> StoreResult<bool>;
+
+    fn load_consumer(&mut self, name: &str) -> StoreResult<Option<crate::consumers::ConsumerRow>>;
+
+    /// Up to `limit` consumers named after `after`, ascending.
+    fn load_consumers(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::consumers::ConsumerRow>>;
+
+    /// The oldest `limit` versions pending for `consumer` in its current
+    /// generation, by `(accepted_at_ms, commit_id, partition_key)`.
+    fn load_pending(
+        &mut self,
+        consumer: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::consumers::Pending>>;
+
+    /// The applications of `consumer` at `generation`, newest admission
+    /// first; with `owner`, only the `admitted` ones of that invocation.
+    fn load_applications(
+        &mut self,
+        consumer: &str,
+        generation: i64,
+        owner: Option<(&str, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::consumers::ApplicationRow>>;
+
+    /// Every `admitted` application of one invocation, or of every
+    /// invocation of `run` when `task` is `None`.
+    fn load_owned_applications(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<crate::consumers::ApplicationRow>>;
+
+    /// Up to `most` `admitted` applications of `consumer` at `generation`
+    /// another invocation than `(run, task)` owns, oldest first.
+    fn load_consumer_holders(
+        &mut self,
+        consumer: &str,
+        generation: i64,
+        run: &str,
+        task: &str,
+        most: u32,
+    ) -> StoreResult<Vec<crate::consumers::ApplicationRow>>;
+
+    /// The counts of the consumer's current generation. A report.
+    fn load_consumer_counts(
+        &mut self,
+        consumer: &str,
+    ) -> StoreResult<crate::consumers::ConsumerCounts>;
 
     /// Applies in order. Any failure poisons the transaction: drop it.
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()>;

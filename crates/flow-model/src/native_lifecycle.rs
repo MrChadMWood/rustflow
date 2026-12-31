@@ -116,6 +116,97 @@ pub struct AttemptReport {
     /// limit; empty for a body that paced itself by none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<LimitUnits>,
+    /// What a success's body confirmed of the versions its consumer ports
+    /// received, and the output slots it returned unchanged; `None` for a
+    /// body that reported neither. The worker copies it into the
+    /// envelope, as it does `limits`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumption: Option<Consumption>,
+}
+
+/// What a success reports of its consumer ports (`batches.confirm`) and
+/// of the output slots it left as they were (`rflow.UNCHANGED`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Consumption {
+    /// Ascending by parameter; a consumer port it does not name is
+    /// confirmed whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<PortConsumption>,
+    /// Plain output slots the body returned `UNCHANGED`: no value, no
+    /// materialization. Ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchanged: Vec<String>,
+}
+
+/// One consumer port's confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortConsumption {
+    pub parameter: String,
+    /// The first `count` versions, in delivery order, are confirmed and
+    /// the rest are pending again; `None` confirms every one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_rows: Option<i64>,
+    /// The body's own receipt of the operation (a target transaction id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
+}
+
+/// Longest consumption receipt, in bytes.
+pub const MAX_RECEIPT_BYTES: usize = 512;
+/// Most consumer ports one task declares.
+pub const MAX_CONSUMER_PORTS: usize = 16;
+
+impl Consumption {
+    pub fn is_empty(&self) -> bool {
+        self.ports.is_empty() && self.unchanged.is_empty()
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.ports.len() <= MAX_CONSUMER_PORTS
+            && self
+                .ports
+                .windows(2)
+                .all(|pair| pair[0].parameter < pair[1].parameter)
+            && self.ports.iter().all(|port| {
+                crate::native_task::valid_key(&port.parameter)
+                    && port
+                        .count
+                        .is_none_or(|count| (0..=1 << 20).contains(&count))
+                    && port.changed_rows.is_none_or(|rows| rows >= 0)
+                    && port
+                        .receipt
+                        .as_deref()
+                        .is_none_or(|text| !text.is_empty() && text.len() <= MAX_RECEIPT_BYTES)
+            })
+            && self.unchanged.len() <= 256
+            && self.unchanged.windows(2).all(|pair| pair[0] < pair[1])
+            && self
+                .unchanged
+                .iter()
+                .all(|slot| crate::native_task::valid_key(slot))
+    }
+
+    /// The canonical text the outcome digest appends.
+    pub fn digest_text(&self, text: &mut String) {
+        text.push_str("\0consumption");
+        for port in &self.ports {
+            text.push_str(&format!(
+                "\0{}\0{}\0{}\0{}",
+                port.parameter,
+                port.count
+                    .map_or_else(String::new, |count| count.to_string()),
+                port.changed_rows
+                    .map_or_else(String::new, |rows| rows.to_string()),
+                port.receipt.as_deref().unwrap_or_default()
+            ));
+        }
+        text.push_str("\0unchanged");
+        for slot in &self.unchanged {
+            text.push_str(&format!("\0{slot}"));
+        }
+    }
 }
 
 /// What one attempt's body spent of one named limit it paced itself by.
@@ -156,6 +247,7 @@ impl AttemptReport {
                 .failure_message
                 .as_deref()
                 .is_none_or(valid_failure_message)
+            && self.consumption.as_ref().is_none_or(Consumption::is_valid)
             && self.limits.len() <= MAX_REPORT_LIMITS
             && self.limits.iter().all(|spent| {
                 !spent.limit.is_empty()

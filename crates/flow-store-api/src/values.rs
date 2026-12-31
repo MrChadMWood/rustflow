@@ -23,6 +23,7 @@ fn statement(session: &dyn Session, sql: &str, columns: Vec<Type>) -> Statement 
 /// `Tx::load_run_values`.
 pub fn run_values(session: &mut dyn Session, run: &str) -> StoreResult<Vec<RunValue>> {
     let terminal = crate::partitions::terminal_states();
+    let unconsumed = crate::consumers::UNCONSUMED;
     let query = statement(
         session,
         &format!(
@@ -50,6 +51,9 @@ pub fn run_values(session: &mut dyn Session, run: &str) -> StoreResult<Vec<RunVa
                                 OR EXISTS (SELECT 1 FROM @invocation u
                                            WHERE u.\"run\" = c.\"run\"
                                              AND u.\"state\" NOT IN ({terminal}))))
+                     THEN 1 ELSE 0 END AS BIGINT),
+                CAST(CASE WHEN m.\"commit_id\" IS NOT NULL AND EXISTS (
+                         SELECT 1 FROM @consumer k WHERE {unconsumed})
                      THEN 1 ELSE 0 END AS BIGINT)
          FROM @acceptance a
          JOIN @output o ON o.\"commit_id\" = a.\"commit_id\"
@@ -71,6 +75,7 @@ pub fn run_values(session: &mut dyn Session, run: &str) -> StoreResult<Vec<RunVa
             Type::Text,
             Type::Int,
             Type::Text,
+            Type::Int,
             Type::Int,
             Type::Int,
             Type::Int,
@@ -98,6 +103,7 @@ pub fn run_values(session: &mut dyn Session, run: &str) -> StoreResult<Vec<RunVa
                 },
                 materialization: c.opt_int()?.map(|current| current != 0),
                 consumed: c.int()? != 0,
+                unconsumed: c.int()? != 0,
             })
         })
         .collect()

@@ -713,6 +713,7 @@ fn drive<S: Store>(engine: &mut Engine<S>, job: &Job<'_>) -> Result<()> {
                 empty: Vec::new(),
                 paced: Vec::new(),
                 capture: None,
+                consumption: None,
             })
             .map_err(engine_error)?;
     }

@@ -230,6 +230,10 @@ pub enum ValueReason {
     /// (`RunValue::consumed`): only the pinned values, not the rest of
     /// their run's.
     PendingConsumer,
+    /// A consumer has not consumed this materialization yet
+    /// (`RunValue::unconsumed`): only those values, not the rest of their
+    /// run's.
+    Unconsumed,
     Asset,
     KeepFor,
     KeepLast,
@@ -243,6 +247,7 @@ impl ValueReason {
             Self::Pinned => "pinned",
             Self::LinkedRerun => "linked_rerun",
             Self::PendingConsumer => "pending_consumer",
+            Self::Unconsumed => "unconsumed",
             Self::Asset => "asset",
             Self::KeepFor => "keep_for",
             Self::KeepLast => "keep_last",
@@ -266,7 +271,8 @@ fn run_guards(facts: &RetentionFacts, runs: &RunPolicy) -> Vec<ValueReason> {
             Reason::UnexportedHistory
             | Reason::AutomationEvaluator
             | Reason::CurrentRecord
-            | Reason::PendingConsumer => {
+            | Reason::PendingConsumer
+            | Reason::Unconsumed => {
                 continue;
             }
             _ => ValueReason::UnfinishedRun,
@@ -297,9 +303,14 @@ fn decide_value(
     {
         return Ok(());
     }
-    if value.consumed {
+    if value.consumed || value.unconsumed {
         let mut kept = guards.to_vec();
-        kept.push(ValueReason::PendingConsumer);
+        if value.consumed {
+            kept.push(ValueReason::PendingConsumer);
+        }
+        if value.unconsumed {
+            kept.push(ValueReason::Unconsumed);
+        }
         kept.sort();
         kept.dedup();
         return Err(kept);

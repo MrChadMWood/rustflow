@@ -87,6 +87,7 @@ fn plan() -> PlanSpec {
                 from: None,
             }],
             outputs: BTreeMap::new(),
+            consumes: Vec::new(),
         },
     );
     plan

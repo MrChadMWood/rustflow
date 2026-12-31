@@ -1322,6 +1322,7 @@ fn admission_plan(retry_safe: bool) -> PlanSpec {
                 from: None,
             }],
             outputs: Default::default(),
+            consumes: Vec::new(),
         },
     );
     plan

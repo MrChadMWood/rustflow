@@ -63,6 +63,37 @@ pub struct InputPort {
     pub from: Option<String>,
 }
 
+/// A consumer port ([`crate::consumers`]): the task parameter that
+/// receives the versions of `asset` its consumer has not consumed yet,
+/// oldest first, at most `limit` per dispatch. Everything but the
+/// parameter and the asset has a default, so a port states only what
+/// differs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumerPort {
+    pub parameter: String,
+    pub asset: String,
+    /// The consumer's name; `FLOW.TASK.PARAMETER` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    /// `latest` (the default) or `all`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub versions: Option<String>,
+    /// `arrival` (the default) or `independent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<String>,
+    /// A UTC date `YYYY-MM-DD` or instant `YYYY-MM-DDTHH:MM:SSZ`: versions
+    /// accepted before it are never pending. Absent: from the beginning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+    /// An empty selection runs the task with no versions instead of
+    /// skipping it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_empty: bool,
+}
+
 /// What an output port declares beyond its asset: a mapping from the
 /// run's selection when inference would not give it, or `reported`
 /// (sparse landing: the body names its slices).
@@ -86,11 +117,14 @@ pub struct TaskPorts {
     pub inputs: Vec<InputPort>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, OutputPort>,
+    /// Consumer ports, ascending by parameter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumes: Vec<ConsumerPort>,
 }
 
 impl TaskPorts {
     pub fn is_empty(&self) -> bool {
-        self.inputs.is_empty() && self.outputs.is_empty()
+        self.inputs.is_empty() && self.outputs.is_empty() && self.consumes.is_empty()
     }
 }
 

@@ -1462,6 +1462,7 @@ impl Tx for PostgresTx<'_> {
             gate: Default::default(),
             asset_inputs: Default::default(),
             limits: Default::default(),
+            consumers: Default::default(),
         }))
     }
 
@@ -2744,6 +2745,88 @@ impl Tx for PostgresTx<'_> {
         self.retention(|session| flow_store_api::sources::observed_schema(session, digest))
     }
 
+    fn lock_consumer(&mut self, name: &str, wait: bool) -> StoreResult<bool> {
+        if self.intent != Intent::Write {
+            return Ok(true);
+        }
+        // The consumer's anchor: a transaction-level advisory lock on the
+        // deployment's ("consumer", name), like a scope anchor.
+        let lock = if wait {
+            Q::SCOPE_LOCK
+        } else {
+            Q::SCOPE_TRY_LOCK
+        };
+        let taken = self
+            .query_opt(lock, &[&"consumer", &name])?
+            .map(|row| get::<Option<bool>>(&row, 0))
+            .transpose()?
+            .flatten();
+        Ok(wait || taken == Some(true))
+    }
+
+    fn load_consumer(
+        &mut self,
+        name: &str,
+    ) -> StoreResult<Option<flow_store_api::consumers::ConsumerRow>> {
+        self.retention(|session| flow_store_api::consumers::consumer(session, name))
+    }
+
+    fn load_consumers(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::consumers::ConsumerRow>> {
+        self.retention(|session| flow_store_api::consumers::consumers(session, after, limit))
+    }
+
+    fn load_pending(
+        &mut self,
+        consumer: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::consumers::Pending>> {
+        self.retention(|session| flow_store_api::consumers::pending(session, consumer, limit))
+    }
+
+    fn load_applications(
+        &mut self,
+        consumer: &str,
+        generation: i64,
+        owner: Option<(&str, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::consumers::ApplicationRow>> {
+        self.retention(|session| {
+            flow_store_api::consumers::applications(session, consumer, generation, owner, limit)
+        })
+    }
+
+    fn load_owned_applications(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<flow_store_api::consumers::ApplicationRow>> {
+        self.retention(|session| flow_store_api::consumers::owned(session, run, task))
+    }
+
+    fn load_consumer_holders(
+        &mut self,
+        consumer: &str,
+        generation: i64,
+        run: &str,
+        task: &str,
+        most: u32,
+    ) -> StoreResult<Vec<flow_store_api::consumers::ApplicationRow>> {
+        self.retention(|session| {
+            flow_store_api::consumers::holders(session, consumer, generation, run, task, most)
+        })
+    }
+
+    fn load_consumer_counts(
+        &mut self,
+        consumer: &str,
+    ) -> StoreResult<flow_store_api::consumers::ConsumerCounts> {
+        self.retention(|session| flow_store_api::consumers::counts(session, consumer))
+    }
+
     fn load_limits(&mut self) -> StoreResult<Vec<flow_store_api::limits::LimitRow>> {
         self.query(Q::LIMITS, &[])?
             .iter()
@@ -3651,6 +3734,10 @@ impl PostgresTx<'_> {
             }
             Mutation::Capture(mutation) => {
                 self.retention(|session| flow_store_api::sources::apply(session, &mutation))
+            }
+
+            Mutation::Consumers(mutation) => {
+                self.retention(|session| flow_store_api::consumers::apply(session, &mutation))
             }
         }
     }

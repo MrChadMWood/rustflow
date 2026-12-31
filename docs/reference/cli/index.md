@@ -47,6 +47,7 @@ Workers on a project target evaluate what these commands list: the `schedules:` 
 | [`rflow partitions`](deploy.md) | list or show partition domains, add and retire dynamic keys, or show an asset's status |
 | [`rflow streams`](deploy.md) | list or show ordered streams, or start a stream and pass a unit |
 | [`rflow sources`](deploy.md) | list or show the sources capturing tasks poll, page their polls, or reset one |
+| [`rflow consumers`](deploy.md) | list or show consumers and their pending versions, reprocess one or skip versions |
 
 ## Materialize assets
 

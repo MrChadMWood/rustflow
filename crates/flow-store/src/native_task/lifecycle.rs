@@ -159,6 +159,7 @@ fn read_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawAttempt> {
                         peak_rss_bytes: row.get(20)?,
                         failure_message: row.get(21)?,
                         limits: Vec::new(),
+                        consumption: None,
                     })
                 })
                 .transpose()?,

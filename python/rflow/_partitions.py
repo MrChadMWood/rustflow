@@ -22,6 +22,7 @@ here imports or runs task code.
 """
 
 import ast
+import datetime
 import hashlib
 import json
 import re
@@ -512,10 +513,23 @@ def facet(tasks, declared, where, ports=None):
                 domains[name] = definition
                 named.setdefault(name, key)
             assets[key] = entry["binding"]
-    declared_ports = {
-        task: {"inputs": [{"parameter": parameter, **port} for parameter, port in sorted(found.items())]}
-        for task, found in sorted(ports.items()) if found
-    }
+    declared_ports = {}
+    for task, found in sorted(ports.items()):
+        entry = {}
+        inputs = [
+            {"parameter": parameter, **port} for parameter, port in sorted(found.items())
+            if "unconsumed" not in port
+        ]
+        consumes = [
+            {"parameter": parameter, "asset": port["asset"], **port["unconsumed"]}
+            for parameter, port in sorted(found.items()) if "unconsumed" in port
+        ]
+        if inputs:
+            entry["inputs"] = inputs
+        if consumes:
+            entry["consumes"] = consumes
+        if entry:
+            declared_ports[task] = entry
     if not assets and not declared_ports:
         return {}
     out = {}
@@ -666,6 +680,74 @@ def port_document(key, mapping=None, missing="fail", from_=None):
             raise ValueError(f"PARTITION_MAPPING_INVALID: asset {key}: from_= names an output asset")
         port["from"] = from_
     return port
+
+
+CONSUMER_VERSIONS = ("latest", "all")
+CONSUMER_ORDERS = ("arrival", "independent")
+DEFAULT_CONSUMER_LIMIT = 32
+MAX_CONSUMER_LIMIT = 256
+_START = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?")
+
+
+def consumer_document(key, limit=None, versions=None, order=None, start=None, name=None,
+                      allow_empty=False):
+    """One consumer port of asset ``key`` (``ASSET.unconsumed(...)``), as the
+    plan's ``ports.TASK.consumes`` names it without its parameter: only what
+    differs from the defaults. Raises ``ValueError``."""
+    def invalid(message):
+        return ValueError(f"INVALID_CONSUMER: asset {key}: {message}")
+
+    policy = {}
+    if limit is not None:
+        if type(limit) is not int or not 1 <= limit <= MAX_CONSUMER_LIMIT:
+            raise invalid(f"limit= is 1 to {MAX_CONSUMER_LIMIT}")
+        if limit != DEFAULT_CONSUMER_LIMIT:
+            policy["limit"] = limit
+    if versions is not None:
+        if versions not in CONSUMER_VERSIONS:
+            raise invalid("versions= is latest (the default) or all")
+        if versions != "latest":
+            policy["versions"] = versions
+    if order is not None:
+        if order not in CONSUMER_ORDERS:
+            raise invalid("order= is arrival (the default) or independent")
+        if order != "arrival":
+            policy["order"] = order
+    if start is not None:
+        if isinstance(start, datetime.datetime):
+            if start.tzinfo is None:
+                raise invalid("start= is a UTC date, instant or aware datetime")
+            start = start.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        elif isinstance(start, datetime.date):
+            start = start.isoformat()
+        if type(start) is not str or not _START.fullmatch(start):
+            raise invalid("start= is a UTC date YYYY-MM-DD or instant YYYY-MM-DDTHH:MM:SSZ")
+        policy["start"] = start
+    if name is not None:
+        if type(name) is not str or not _KEY.fullmatch(name):
+            raise invalid("name= is a consumer name of letters, digits, '.', '_' and '-'")
+        policy["consumer"] = name
+    if type(allow_empty) is not bool:
+        raise invalid("allow_empty= is True or False")
+    if allow_empty:
+        policy["allow_empty"] = True
+    return {"asset": key, "unconsumed": policy}
+
+
+_CONSUMER_FIELDS = ("limit", "versions", "order", "start", "name", "allow_empty")
+
+
+def consumer_from_plain(entry):
+    """The consumer port of a YAML ``inputs`` entry ``{asset: KEY,
+    unconsumed: true, limit?, versions?, order?, start?, name?,
+    allow_empty?}``: the document ``KEY.unconsumed(...)`` gives. Raises
+    ``ValueError``."""
+    if entry.get("unconsumed") is not True:
+        raise ValueError(f"INVALID_CONSUMER: asset {entry['asset']}: unconsumed is true")
+    given = {field: entry[field] for field in _CONSUMER_FIELDS if field in entry}
+    if "start" in given and isinstance(given["start"], datetime.date):
+        given["start"] = given["start"].isoformat()
+    return consumer_document(entry["asset"], **given)
 
 
 _PLAIN_MAPPING = ("mapping is all, identity, window, or one of {window: {offset: N, span: N}}, "

@@ -273,6 +273,7 @@ pub fn validate(plan: &PlanSpec) -> Vec<Diagnostic> {
                 ));
             }
         }
+        out.extend(crate::consumers::validate(spec, ports, &produced));
         for asset in ports.outputs.keys() {
             if !produced.contains(&asset.as_str()) || !facet.assets.contains_key(asset) {
                 out.push(found(
@@ -1178,6 +1179,19 @@ fn asset_edges(
             continue;
         };
         let mut producers = BTreeSet::new();
+        // A consumer port orders after every producer of its asset in the
+        // plan: the versions it lands this run are pending when it runs.
+        for port in &consumer.partitions.ports.consumes {
+            for (producer, assets) in &plan.assets {
+                if producer != task
+                    && !skipped.contains(producer)
+                    && assets.outputs.contains_key(&port.asset)
+                    && !spec.after.iter().any(|edge| &edge.predecessor == producer)
+                {
+                    producers.insert(producer.clone());
+                }
+            }
+        }
         for input in &consumer.partitions.ports.inputs {
             let Some(port) = consumer.slices.inputs.get(&input.parameter) else {
                 continue;

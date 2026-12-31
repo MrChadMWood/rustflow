@@ -458,6 +458,7 @@ macro_rules! with_profile {
 
 // After `with_profile!`, which it uses.
 mod backfills;
+mod consumers;
 pub(super) mod eligibility;
 mod grants;
 pub(super) mod limits;
@@ -550,6 +551,7 @@ pub fn owns(args: &[OsString]) -> bool {
                 | "partitions"
                 | "streams"
                 | "sources"
+                | "consumers"
         )
     )
 }
@@ -1307,6 +1309,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
         Some("partitions") => partitions::command(args.collect()),
         Some("streams") => streams::command(args.collect()),
         Some("sources") => sources::command(args.collect()),
+        Some("consumers") => consumers::command(args.collect()),
         Some("limits") => limits::command(args.collect()),
         Some("schedules") => {
             let operation = args.next().and_then(|verb| verb.into_string().ok());

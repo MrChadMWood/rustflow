@@ -11,6 +11,7 @@ pub mod automation;
 pub mod catalog;
 #[cfg(feature = "conformance")]
 pub mod conformance;
+pub mod consumers;
 pub mod decide;
 pub mod destination;
 pub mod eligibility;
@@ -220,7 +221,7 @@ fn unknown_parent(rerun: &Rerun) -> Error {
     }])
 }
 
-fn committed<T: Tx>(tx: T) -> Result<()> {
+pub(crate) fn committed<T: Tx>(tx: T) -> Result<()> {
     match tx.commit()? {
         CommitOutcome::Committed => Ok(()),
         CommitOutcome::Unknown => Err(Error::CommitUnknown),
@@ -1467,6 +1468,14 @@ impl<S: Store> Engine<S> {
                     return Ok(Some(*admission));
                 }
                 ClaimDecision::Settle(mut mutations) => {
+                    let ended = consumers::follow(
+                        &mut tx,
+                        &mutations,
+                        Some(&ctx.invocation),
+                        None,
+                        ctx.now_ms,
+                    )?;
+                    mutations.extend(ended);
                     limits::last(&mut mutations);
                     tx.apply(mutations)?;
                     wrote = true;
@@ -1540,6 +1549,7 @@ impl<S: Store> Engine<S> {
     /// and every bound asset input.
     fn load_inputs(tx: &mut S::Tx<'_>, ctx: &mut ClaimContext, limit: usize) -> Result<()> {
         partition::admit::fill(tx, ctx, limit)?;
+        consumers::fill(tx, ctx)?;
         let mut commits: Vec<String> = ctx
             .predecessors
             .iter()
@@ -1552,6 +1562,7 @@ impl<S: Store> Engine<S> {
                     .filter(|row| row.state == flow_store_api::partitions::AssetInputState::Bound)
                     .filter_map(|row| row.commit.clone()),
             )
+            .chain(consumers::commits(ctx))
             .collect();
         commits.sort();
         commits.dedup();
@@ -1781,6 +1792,19 @@ impl<S: Store> Engine<S> {
                     )?);
                     // AU-11 recovery evaluators: end
                 }
+                // What a consumer port was given ends with the outcome.
+                let consumption = envelope
+                    .consumption
+                    .as_ref()
+                    .filter(|_| envelope.status == Status::Succeeded);
+                let ended = consumers::follow(
+                    &mut tx,
+                    &mutations,
+                    ctx.invocation.as_ref(),
+                    consumption,
+                    ctx.now_ms,
+                )?;
+                mutations.extend(ended);
                 // Unit facts of each accepted success: the completion's, and
                 // a reconciliation an evaluator's action applied.
                 let facts =
@@ -2064,8 +2088,16 @@ impl<S: Store> Engine<S> {
         let ctx = tx.load_settle_context(id)?;
         Self::active(&self.deployment, &ctx.deployment)?;
         let checkpointed = Self::checkpointed(&mut tx, &ctx)?;
-        let (recovery, mutations) = decide::decide_recover(&ctx, checkpointed)?;
+        let (recovery, mut mutations) = decide::decide_recover(&ctx, checkpointed)?;
         if !mutations.is_empty() {
+            let ended = consumers::follow(
+                &mut tx,
+                &mutations,
+                ctx.invocation.as_ref(),
+                None,
+                ctx.now_ms,
+            )?;
+            mutations.extend(ended);
             tx.apply(mutations)?;
             committed(tx)?;
         }
@@ -2190,6 +2222,14 @@ impl<S: Store> Engine<S> {
                 replayed: true,
             }),
             protect::ResolveDecision::Record(record, mut mutations) => {
+                let ended = consumers::follow(
+                    &mut tx,
+                    &mutations,
+                    settle.invocation.as_ref(),
+                    None,
+                    settle.now_ms,
+                )?;
+                mutations.extend(ended);
                 // A reconciled completion writes its unit facts as a
                 // completion does.
                 let facts = order::accept(
@@ -2227,8 +2267,11 @@ impl<S: Store> Engine<S> {
         let Some(row) = &ctx.invocation else {
             return Ok(Cancellation::NotFound);
         };
-        let (outcome, mutations) = decide::decide_cancel(row, ctx.attempt.as_ref(), ctx.now_ms)?;
+        let (outcome, mut mutations) =
+            decide::decide_cancel(row, ctx.attempt.as_ref(), ctx.now_ms)?;
         if !mutations.is_empty() {
+            let ended = consumers::follow(&mut tx, &mutations, Some(row), None, ctx.now_ms)?;
+            mutations.extend(ended);
             tx.apply(mutations)?;
             committed(tx)?;
         }
@@ -2268,6 +2311,8 @@ impl<S: Store> Engine<S> {
                     .insert(invocation.id.task.clone(), outcome);
             }
             if !mutations.is_empty() {
+                let ended = consumers::follow(&mut tx, &mutations, None, None, page.now_ms)?;
+                mutations.extend(ended);
                 limits::last(&mut mutations);
                 tx.apply(mutations)?;
                 committed(tx)?;

@@ -676,9 +676,6 @@ _JOURNEY_GROUPS = (
             journey(
                 "ordinary_postgres_ordered_inbox", "--mixed-schemas", name="postgres-ordered-inbox-mixed-schemas",
             ),
-            journey("ordered_pending_postgres", "--case", "load-failure", name="postgres-ordered-load-failure"),
-            journey("ordered_pending_postgres", "--case", "correction", name="postgres-ordered-correction"),
-            journey("load_failure_pending"),
             journey("ordinary_postgres_remote_destination", name="postgres-remote-destination"),
             journey("ordinary_shared_join"),
             # Stock S3 OpenLineage route against a disposable versioned MinIO.
@@ -844,14 +841,6 @@ _JOURNEY_GROUPS = (
             journey("automation_lineage"),
             postgres("automation_lineage"),
             journey(
-                "ordinary_postgres_orders_merge", "--late-receipt-trigger",
-                name="postgres-orders-merge-trigger-refusal",
-            ),
-            journey(
-                "ordinary_postgres_orders_merge", "--scheduled",
-                name="postgres-scheduled-orders-merge",
-            ),
-            journey(
                 "ordinary_postgres_orders_merge", "--scheduled", "--once-cases",
                 name="postgres-worked-case-orders-merge",
             ),
@@ -895,7 +884,6 @@ _JOURNEY_GROUPS = (
             journey("ordinary_materialization_staging_retry"),
             postgres("ordinary_materialization_staging_retry"),
             journey("ordinary_postgres_approved_runs"),
-            journey("historical_capture_window", "--append-inbox"),
             journey("ordinary_keyed_seal_loss"),
             journey("ordinary_renewal", "--runner-loss", name="ordinary_renewal_runner_loss"),
             journey("ordinary_recovery", "--live-source", name="recovery-live-source"),

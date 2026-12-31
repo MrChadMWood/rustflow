@@ -5,6 +5,7 @@
 //! (types, schema qualification, trigger syntax), which is what the two
 //! renderers here are. Constraints state invariants; none encodes a route.
 
+use crate::consumers::{ApplicationState, ConsumerOrder, ConsumerVersions};
 use crate::limits::LimitState;
 use crate::orders::{OrderDecisionKind, OrderMarkAction};
 use crate::partitions::{AssetInputState, Coverage, DomainKind, DomainState};
@@ -13,7 +14,7 @@ use crate::sources::PollCoverage;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 224;
+pub const FORMAT: i64 = 225;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -1732,6 +1733,96 @@ pub const TABLES: &[Table] = &[
             "range_doc IS NULL OR length(range_doc) BETWEEN 2 AND 4096",
             "gap IS NULL OR length(gap) BETWEEN 2 AND 4096",
             "landed >= 0",
+        ],
+        deletable: Deletion::Never,
+    },
+    // Consumers (`crate::consumers`): one row per consumer port, written
+    // by a project apply or its first selection. Never deleted.
+    Table {
+        name: "consumer",
+        columns: &[
+            col("name", Text),
+            col("asset", Text),
+            col("task", Text),
+            col("parameter", Text),
+            col("generation", Int).mutable(),
+            col("versions", Text)
+                .mutable()
+                .one_of(ConsumerVersions::NAMES),
+            col("order", Text).mutable().one_of(ConsumerOrder::NAMES),
+            col("start_ms", Int).null().mutable(),
+            col("limit", Int).mutable(),
+            col("allow_empty", Bool).mutable(),
+            col("sequence", Int).mutable(),
+            col("revision", Int).mutable(),
+            col("created_at_ms", Int),
+            col("changed_at_ms", Int).mutable(),
+        ],
+        primary_key: &["name"],
+        indexes: &[],
+        checks: &[
+            "length(name) >= 1",
+            "generation >= 1",
+            "\"limit\" BETWEEN 1 AND 256",
+            "sequence >= 0",
+            "revision >= 1",
+        ],
+        deletable: Deletion::Never,
+    },
+    // One version of a consumer's asset given to one consumer generation:
+    // the confirmed history of the consumer and what its pending set is
+    // derived against. Never deleted, so an expired consumer run never
+    // makes a consumed version pending again.
+    Table {
+        name: "application",
+        columns: &[
+            col("consumer", Text),
+            col("generation", Int),
+            col("asset", Text),
+            col("partition_key", Text),
+            col("commit_id", Text),
+            col("slot", Text),
+            col("version_at_ms", Int),
+            col("state", Text).mutable().one_of(ApplicationState::NAMES),
+            col("reason", Text).null().mutable(),
+            col("run", Text).null().mutable(),
+            col("task", Text).null().mutable(),
+            col("epoch", Int).null().mutable(),
+            col("operation", Text).null().mutable(),
+            col("sequence", Int).null().mutable(),
+            col("admitted_at_ms", Int).mutable(),
+            col("decided_at_ms", Int).null().mutable(),
+            col("confirmed_commit", Text).null().mutable(),
+            col("changed_rows", Int).null().mutable(),
+            col("receipt", Text).null().mutable(),
+        ],
+        primary_key: &[
+            "consumer",
+            "generation",
+            "asset",
+            "partition_key",
+            "commit_id",
+        ],
+        indexes: &[
+            // A completion's, a cancellation's and a recovery's read of
+            // what an invocation holds.
+            index("application_owner", &["run", "task"]).where_in("state", &["admitted"]),
+            // An arrival-order selection's read of other holders.
+            index(
+                "application_held",
+                &["consumer", "generation", "admitted_at_ms"],
+            )
+            .where_in("state", &["admitted"]),
+        ],
+        checks: &[
+            "generation >= 1",
+            "(run IS NULL) = (operation IS NULL)",
+            "(run IS NULL) = (task IS NULL)",
+            "(run IS NULL) = (epoch IS NULL)",
+            "(run IS NULL) = (sequence IS NULL)",
+            "(state = 'confirmed') = (confirmed_commit IS NOT NULL)",
+            "(state = 'admitted') = (decided_at_ms IS NULL)",
+            "run IS NOT NULL OR state = 'skipped'",
         ],
         deletable: Deletion::Never,
     },

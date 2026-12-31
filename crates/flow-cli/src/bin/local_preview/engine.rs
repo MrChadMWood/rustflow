@@ -3163,6 +3163,7 @@ pub(super) fn settlement_name(settlement: flow_engine::Settlement) -> &'static s
         Settlement::GateSkipped => "gate_skipped",
         Settlement::GateFailed => "gate_failed",
         Settlement::InputMissing => "input_missing",
+        Settlement::NothingPending => "nothing_pending",
     }
 }
 
@@ -3189,6 +3190,11 @@ pub(super) fn wait_json(wait: &flow_engine::Wait) -> Value {
         Wait::RunLimitBusy => json!({"reason": "run_limit_busy"}),
         Wait::LimitBusy => json!({"reason": "limit_busy"}),
         Wait::ScopeBusy => json!({"reason": "scope_busy"}),
+        Wait::ConsumerHeld {
+            consumer,
+            run,
+            task,
+        } => json!({"reason": "consumer_held", "consumer": consumer, "run": run, "task": task}),
         Wait::ScopeReserved {
             scope: key,
             run,

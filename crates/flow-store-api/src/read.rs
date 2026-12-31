@@ -1152,7 +1152,7 @@ pub fn snapshot(
     }))
 }
 
-fn partition(key: String) -> Option<String> {
+pub(crate) fn partition(key: String) -> Option<String> {
     (!key.is_empty()).then_some(key)
 }
 

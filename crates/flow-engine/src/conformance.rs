@@ -22,6 +22,7 @@ mod catalog;
 mod checkpoints;
 mod condition_slices;
 mod conditions;
+mod consumers;
 mod context;
 mod eligibility;
 pub mod faults;
@@ -260,6 +261,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(limit_rates::cases::<B>());
     cases.extend(limit_throttles::cases::<B>());
     cases.extend(limit_pacing::cases::<B>());
+    cases.extend(consumers::cases::<B>());
     cases
 }
 
@@ -426,6 +428,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         empty: Vec::new(),
         paced: Vec::new(),
         capture: None,
+        consumption: None,
     }
 }
 
@@ -445,6 +448,7 @@ fn fail(admission: &Admission, commit: &str, class: &str) -> Envelope {
         empty: Vec::new(),
         paced: Vec::new(),
         capture: None,
+        consumption: None,
     }
 }
 

@@ -161,6 +161,7 @@ fn envelope(
         empty: Vec::new(),
         paced: Vec::new(),
         capture: None,
+        consumption: None,
     })
 }
 

@@ -759,6 +759,7 @@ fn reported_slices<B: Backend>(h: &mut Harness<B>) {
         TaskPorts {
             inputs: Vec::new(),
             outputs: BTreeMap::from([(ORDERS.into(), reported.clone()), (GRID.into(), reported)]),
+            consumes: Vec::new(),
         },
     );
 
