@@ -65,7 +65,7 @@ from engine_lineage_export import Schemas, validate  # noqa: E402
 
 # This journey's release-gate lanes (tools/qualify_interpreters.py reads them).
 GATE_LANES = {
-    "family": "capture_readers",
+    "family": "capture-readers",
     "interpreters": "3.14",
     "summary": (
         "sources with their polls and reported schemas, consumers with their applications, "

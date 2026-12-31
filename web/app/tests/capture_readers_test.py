@@ -97,8 +97,11 @@ def browse(catalog, evidence, label):
             expect(claims).to_contain_text(readers.QUERY)
             expect(claims).to_contain_text('"DIRECT"')
             expect(claims).to_contain_text('"INDIRECT"')
-            expect(claims).to_contain_text('"retain"')
-            expect(claims).to_contain_text("UNKNOWN")
+            # The opaque branch facet: a claim kept raw (UNKNOWN), its bytes
+            # in the event's exact text above.
+            expect(claims).to_contain_text('"name":"acme_branch"')
+            expect(claims).to_contain_text('"support":"UNKNOWN"')
+            expect(events.nth(1).locator("pre")).to_contain_text('"order":["write","retain"]')
             s.shot("imports")
 
             [asset] = [a for a in ex.collection("assets") if a["key"] == "raw:orders"]

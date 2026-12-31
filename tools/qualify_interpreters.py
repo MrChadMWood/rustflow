@@ -215,7 +215,8 @@ HIJ_NATIVE = (
 )
 HIJ_LATEST = (
     "asset-edges", "postgres-pack-pages-browser", "postgres-ordered-browser",
-    "postgres-ordered-browser-worked-case", "workspace-postgres-browser", "capture-ancestry-browser",
+    "postgres-ordered-browser-worked-case", "workspace-postgres-browser",
+    "capture-readers-browser", "capture-readers-browser--postgres", "capture-ancestry-browser",
     "retained-ancestry-browser", "named-ancestry-browser", "named-ancestry-browser--linked",
     "named-ancestry-browser--inactive-linked", "named-ancestry-browser--postgres",
     "named-ancestry-browser--postgres--linked", "named-ancestry-browser--postgres--inactive-linked",
