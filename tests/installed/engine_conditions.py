@@ -113,7 +113,9 @@ from pathlib import Path
 from rflow.local import task
 
 
-@task
+# retry_safe: step 2's job runs A with a 1 s lease, which a loaded host can
+# let lapse; the lost attempt then runs again instead of holding the run.
+@task(loss_policy="retry_safe")
 def pull():
     if Path({fail!r}).exists():
         raise RuntimeError("extract failed on purpose")
