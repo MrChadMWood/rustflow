@@ -181,7 +181,8 @@ A schedule's timezone offsets are pinned when the project is planned, from
 1 January of the current five-year period through fifteen years after it.
 An older tick is outside that calendar: a campaign of `rflow backfills
 create --schedule S` over it cannot compute its ticks (`rflow backfills
-show` reports the failed evaluation), and `rflow run FLOW --schedule S
+show` reports the failed evaluation, "a backfill tick cannot be computed:"
+followed by the same range and remedy), and `rflow run FLOW --schedule S
 --tick` and `rflow schedules skip` refuse it with `SCHEDULE_NOT_A_TICK`,
 which gives the range:
 

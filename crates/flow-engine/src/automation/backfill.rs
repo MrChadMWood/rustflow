@@ -941,8 +941,17 @@ impl<T: Tx> Iterator for Source<'_, T> {
     }
 }
 
-fn tick_error(error: TickError) -> String {
-    format!("a backfill tick cannot be computed: {error}")
+/// Why a member tick cannot be computed, for people: for a schedule
+/// membership outside the pinned calendar, the horizon's range and how to
+/// move it ([`super::schedule::tick_error`]).
+fn tick_error(definition: &Definition, error: TickError) -> String {
+    let why = match (&definition.pinned, &definition.schedule) {
+        (Pinned::Ticks { schedule, .. }, Some(name)) => {
+            super::schedule::tick_error(name, schedule, error)
+        }
+        _ => error.to_string(),
+    };
+    format!("a backfill tick cannot be computed: {why}")
 }
 
 /// Evaluate the locked, due, active backfill `row` at `now_ms`, admitting
@@ -1090,8 +1099,8 @@ pub(crate) fn evaluate<T: Tx>(
                     Err(Pulled::Tick(error)) => {
                         next.due_at_ms = Some(now_ms + FAILURE_RETRY_MS);
                         let result = EvaluationResult::Failed;
-                        let explanation =
-                            changed(result).then(|| (json!({"failed": tick_error(error)}), 0));
+                        let explanation = changed(result)
+                            .then(|| (json!({"failed": tick_error(&definition, error)}), 0));
                         return Ok(finish(mutations, next, Some(result), explanation, 0));
                     }
                     Err(Pulled::Engine(error)) => return Err(error),
@@ -2272,6 +2281,52 @@ mod tests {
             kept: BTreeMap::new(),
         };
         assert_eq!(Cursor::parse(&cursor.text()), Some(cursor));
+    }
+
+    #[test]
+    fn a_member_tick_outside_the_horizon_names_the_schedules_range_and_its_remedy() {
+        let at = |text: &str| tick::parse_rfc3339(text).unwrap();
+        let schedule = Schedule {
+            spec: Spec::Cron(flow_core::tick::Cron::parse("0 8 * * *").unwrap()),
+            offsets: Offsets::table(vec![(
+                at("2025-01-01T00:00:00Z"),
+                at("2040-01-01T00:00:00Z"),
+                0,
+            )])
+            .unwrap(),
+        };
+        let mut definition = Definition {
+            flow: "f".into(),
+            pinned: Pinned::Ticks {
+                schedule,
+                from_s: at("2024-03-01T00:00:00Z"),
+                to_s: at("2024-04-01T00:00:00Z"),
+            },
+            reprocess: Reprocess::Missing,
+            order: Order::Any,
+            on_failure: OnFailure::Wait,
+            max_active: 4,
+            batch: 4,
+            schedule: Some("nightly".into()),
+            prior: Vec::new(),
+            started_by: "operator".into(),
+            spec_digest: String::new(),
+            exclude: Vec::new(),
+            interval_keys: false,
+        };
+        assert_eq!(
+            tick_error(&definition, TickError::Horizon),
+            "a backfill tick cannot be computed: outside the pinned calendar horizon of \
+             schedule nightly (2025-01-01T00:00:00Z to 2040-01-01T00:00:00Z); set the \
+             schedule's start earlier in the project file to reach further back (it is also \
+             the first tick), and apply the project again to move the end forward"
+        );
+        // An `--every` range has no schedule to name.
+        definition.schedule = None;
+        assert_eq!(
+            tick_error(&definition, TickError::Horizon),
+            "a backfill tick cannot be computed: outside the pinned calendar horizon"
+        );
     }
 
     #[test]

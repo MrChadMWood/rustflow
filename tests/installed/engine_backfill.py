@@ -527,7 +527,12 @@ def resumed(case):
     case.wait("the stalled body", stalled.exists, doomed)
     doomed.kill()
     before = case.show("big")["requests"]
-    require(len(before) == 4, f"admitted before the kill: {before}")
+    # Each finished member woke the campaign at once, so more than the
+    # first four may be admitted, but never more than four open.
+    open_before = [r for r in before if r["outcome"] is None]
+    require(len(before) >= 4 and 1 <= len(open_before) <= 4
+            and [r["key"] for r in before] == [key(DAY_S + n * 60) for n in range(len(before))],
+            f"admitted before the kill: {before}")
     survivor = Worker(case, "survivor", "--idle-exit", "15")
     case.wait("eight more members",
               lambda: case.show("big")["backfill"]["consumed"] >= 12, survivor)
