@@ -5,7 +5,7 @@
 
 From a fresh venv with the wheel installed, through the installed ``rflow``,
 on a SQLite profile, or (``--postgres``) a disposable socket-only PostgreSQL
-16.4 profile for the role guard and ``run --target``:
+16.4 profile:
 
 1. a worker with only the ``tasks`` role claims no maintenance job, though
    one is due, and ``workers inspect`` gives ``role_not_held`` for it;
@@ -17,9 +17,9 @@ on a SQLite profile, or (``--postgres``) a disposable socket-only PostgreSQL
    why;
 4. ``--max-items`` and ``--max-wall`` stop a worker claiming while tasks
    remain ready: it finishes what it holds and exits 0 with exit
-   ``bounded`` (SQLite);
+   ``bounded``;
 5. command-line flags narrow a worker profile and never widen it: a wider
-   role or bound is refused and nothing is written (SQLite);
+   role or bound is refused and nothing is written;
 6. ``rflow run --target T FLOW --run-id R --apply`` initializes the target,
    applies the project, runs the flow and does due maintenance; run again
    (without ``--apply``), and ``rflow run --target T`` with no flow, it
@@ -292,8 +292,7 @@ def run_target(case):
 def run(journey, postgres):
     case = Case(journey, postgres)
     role_guard(case)
-    if not postgres:
-        bounds(case)
+    bounds(case)
     run_target(case)
 
 

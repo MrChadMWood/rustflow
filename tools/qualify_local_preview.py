@@ -747,6 +747,13 @@ _JOURNEY_GROUPS = (
             # schedules pause`, `resume`, `skip` and `show --next`.
             journey("engine_schedules"),
             postgres("engine_schedules"),
+            # Schedule evaluation and dispatch across processes on SQLite
+            # and socket-only PostgreSQL: one request and run per tick from
+            # two workers, SIGKILLs at each point of a pass, roles, pause
+            # and resume, refusals at the run limit, conflicts, retired
+            # targets, deadlines, the calendar's end and backlog paging.
+            journey("engine_schedule_dispatch"),
+            postgres("engine_schedule_dispatch"),
             # Run retention applied by a project on SQLite and socket-only
             # PostgreSQL: keep-last, guards, interrupted removal, tombstones,
             # RUN_EXPIRED and the schema's guarded deletes.

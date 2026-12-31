@@ -58,6 +58,12 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    then fails in a campaign of its own and is written by ``rflow run
    --partition`` outside any campaign (``rflow partitions status``: current):
    a last ``failed`` campaign runs nothing (``not_run: {succeeded: 5}``).
+   (R32-PT09-6, every judged asset) ``pair`` writes the daily ``left`` and
+   ``right`` in two tasks; ``right`` fails for one day. After a campaign
+   failed that day, an ordinary ``rflow run --partition --asset
+   sales:left`` writes ``left`` only: a ``failed`` campaign runs the day
+   again (``right`` is not written since); once ordinary runs wrote both,
+   a last ``failed`` campaign passes it (``not_run: {succeeded: 2}``).
 7. (a multi domain) ``captions:raw`` is partitioned by
    ``multi(source=dynamic("sources"), month=monthly())``. A campaign
    accepts the selection a plain run takes: a range varying two
@@ -72,6 +78,12 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    ``beta`` reruns only the failed multi key; a ``--partition`` list
    runs first dimension, then time, in chunks; ``rflow partitions
    status`` reads each multi key current.
+8. (R32-PT09-4) ``rflow backfills create`` refuses, writing no campaign:
+   two domains without ``DOMAIN=``, an unknown domain, ``--chunk 0``,
+   ``--reprocess stale`` without partitions and an ``--asset`` not
+   recorded on the domain with ``BACKFILL_INVALID``; a key that is no day
+   of the daily domain and a multi key whose month is no month with
+   ``PARTITION_KEY_INVALID``.
 """
 
 import argparse
@@ -278,6 +290,39 @@ def captions():
         seen.write(",".join(keys) + "\\n")
     if set(keys) & set(BROKEN.read_text().split()):
         raise ValueError("a broken source month")
+    return {{key: 1 for key in keys}}
+"""
+# Two daily assets written by two tasks; ``right`` fails for the days
+# listed in BROKEN.
+PAIR = """\
+from pathlib import Path
+
+from rflow.local import asset, daily, partition_keys, task
+
+BROKEN = Path({broken!r})
+SEEN = Path({seen!r})
+left = asset("sales:left", partitions=daily(), start="2026-11-01")
+right = asset("sales:right", partitions=daily(), start="2026-11-01")
+
+
+def saw(task, keys):
+    with SEEN.open("a", encoding="utf-8") as seen:
+        seen.write(task + ":" + ",".join(keys) + "\\n")
+
+
+@task(assets=["sales:left"], record_assets=True)
+def load_left():
+    keys = partition_keys(left)
+    saw("left", keys)
+    return {{key: 1 for key in keys}}
+
+
+@task(assets=["sales:right"], record_assets=True)
+def load_right():
+    keys = partition_keys(right)
+    saw("right", keys)
+    if set(keys) & set(BROKEN.read_text().split()):
+        raise ValueError("a broken day")
     return {{key: 1 for key in keys}}
 """
 DAY = "2026-12-01"
@@ -715,6 +760,84 @@ def refailed(case):
           "written since outside any campaign")
 
 
+def judged(case):
+    # 6b. (R32-PT09-6) every judged asset: a failed day of ``pair`` (two
+    # assets) is passed over only once both were written since.
+    broken, seen = case.root / "pair.broken", case.root / "pair.seen"
+    days = ["2026-11-01", "2026-11-02"]
+    span = f"{days[0]}..{days[1]}"
+    broken.write_text(f"{days[0]}\n")
+    case.flow_file("pair", PAIR.format(broken=str(broken), seen=str(seen)))
+    case.apply()
+    case.backfills("create", "pair", "--partitions", span, "--name", "pair-first")
+    Worker(case, "pair-first", "--idle-exit", "15").exited()
+    shown = case.show("pair-first")
+    require([(r["key"], r["outcome"]) for r in shown["requests"]]
+            == [(days[0], "failed"), (days[1], "succeeded")], f"pair-first: {shown}")
+    # An ordinary run writes `left` of the failed day: `right` is not
+    # written since, so the day runs again (and fails again).
+    target(case, "run", "pair", "--run-id", "left-only", "--partition", days[0], "--asset",
+           "sales:left")
+    status = json.loads(target(case, "partitions", "status", "sales:left", "--partitions",
+                               span))
+    require({s["key"]: s["status"] for s in status["slices"]}
+            == {day: "current" for day in days}, f"left status: {status}")
+    case.backfills("create", "pair", "--partitions", span, "--reprocess", "failed",
+                   "--name", "pair-one")
+    before = len(lines(seen))
+    Worker(case, "pair-one", "--idle-exit", "15").exited()
+    shown = case.show("pair-one")
+    require([(r["key"], r["outcome"]) for r in shown["requests"]] == [(days[0], "failed")]
+            and shown["slices"]["not_run"] == {"succeeded": 1}, f"pair-one: {shown}")
+    require(sorted(lines(seen)[before:]) == [f"left:{days[0]}", f"right:{days[0]}"],
+            f"pair-one ran: {lines(seen)[before:]}")
+    # Both assets written since, by two ordinary runs: passed over.
+    broken.write_text("")
+    target(case, "run", "pair", "--run-id", "left-since", "--partition", days[0], "--asset",
+           "sales:left")
+    target(case, "run", "pair", "--run-id", "right-since", "--partition", days[0], "--asset",
+           "sales:right")
+    before = len(lines(seen))
+    case.backfills("create", "pair", "--partitions", span, "--reprocess", "failed",
+                   "--name", "pair-both")
+    Worker(case, "pair-both", "--idle-exit", "15").exited()
+    shown = case.show("pair-both")
+    require(shown["backfill"]["state"] == "completed" and not shown["requests"]
+            and shown["slices"]["not_run"] == {"succeeded": 2}, f"pair-both: {shown}")
+    require(lines(seen)[before:] == [], f"pair-both ran: {lines(seen)[before:]}")
+    print("judged: a failed day of two assets ran again while only one was written since, "
+          "and was passed over once both were")
+
+
+def invalid(case):
+    # 8. (R32-PT09-4) refused campaigns write nothing.
+    before = case.count("automation", "kind = 'backfill'")
+    for label, args, code in (
+        ("two domains without DOMAIN=",
+         ("totals", "--partitions", "2026-11-01..2026-11-02"), "BACKFILL_INVALID"),
+        ("an unknown domain", ("days", "--partitions", "nope=2026-11-01..2026-11-02"),
+         "BACKFILL_INVALID"),
+        ("--chunk 0", ("days", "--partitions", "2026-11-01..2026-11-02", "--chunk", "0"),
+         "BACKFILL_INVALID"),
+        ("--reprocess stale without partitions",
+         ("orders", "--every", "1h", "--from", "2026-12-01T00:00:00Z", "--to",
+          "2026-12-01T03:00:00Z", "--reprocess", "stale"), "BACKFILL_INVALID"),
+        ("an asset not recorded on the domain",
+         ("days", "--partitions", "2026-11-01..2026-11-02", "--asset", "geo:stores"),
+         "BACKFILL_INVALID"),
+        ("a key that is no day", ("days", "--partitions", "2026-13-01..2026-13-02"),
+         "PARTITION_KEY_INVALID"),
+        ("a multi key whose month is no month",
+         ("captions", "--partition", "source.month=alpha|2026-13"), "PARTITION_KEY_INVALID"),
+    ):
+        case.backfills("create", *args, "--name", "refused", code=2, error=code)
+    require(case.count("automation", "kind = 'backfill'") == before,
+            "a refused campaign wrote a row")
+    print("invalid: two domains without DOMAIN=, an unknown domain, --chunk 0, stale without "
+          "partitions and an unrecorded asset were BACKFILL_INVALID; keys outside the domain "
+          "PARTITION_KEY_INVALID; nothing written")
+
+
 def selected(request):
     return request["context"]["partitions"]["source.month"]["keys"]
 
@@ -829,7 +952,9 @@ def run(journey, postgres):
         partitioned(case)
         mapped(case)
         refailed(case)
+        judged(case)
         multied(case)
+        invalid(case)
     finally:
         case.stop_all()
 

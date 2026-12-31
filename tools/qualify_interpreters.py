@@ -189,6 +189,9 @@ LATEST_JOURNEYS = {
     ),
     "sensors": ("engine_sensor", "postgres-engine_sensor"),
     "missed schedule ticks": ("engine_schedules", "postgres-engine_schedules"),
+    "schedule dispatch across processes": (
+        "engine_schedule_dispatch", "postgres-engine_schedule_dispatch",
+    ),
     "run retention": ("run_retention", "postgres-run_retention"),
     "value retention and orphan sweep": ("value_expiry", "postgres-value_expiry"),
     "local cleanup": ("local_cleanup", "postgres-local_cleanup"),

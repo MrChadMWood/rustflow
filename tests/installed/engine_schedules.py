@@ -3,7 +3,7 @@
     python3 -B tests/installed/engine_schedules.py WHEEL [--postgres]
 
 A fresh venv installs only the wheel. The journey writes a project with the
-flow ``orders`` and six schedules, five of whose ``start`` lies in the past, so the
+flow ``orders`` and seven schedules, five of whose ``start`` lies in the past, so the
 deployment's first worker finds the ticks it missed while nothing ran (the
 downtime). Its target ``shared`` is a SQLite deployment or (``--postgres``)
 a disposable socket-only PostgreSQL 16.4 deployment. No step waits for a
@@ -17,7 +17,12 @@ adds are left out of the expectations.
 
 1. ``rflow project show`` lists each schedule's next ticks in UTC and its
    timezone; ``ahead`` (daily 02:30 in Europe/Berlin from the day before the
-   next spring change) shows the gap mark, and the project is planned and
+   next spring change) shows the gap mark and ``fall`` (the same from the
+   day before the next autumn change) lists the change's 02:30 once, at its
+   first occurrence (``civil_fold``, +02:00), between its neighbours, in
+   ``project show --next`` and ``rflow schedules show --next``; after an
+   operator skips ``fall``'s first tick ahead, ``show --next`` marks it
+   ``skipped`` and lists it in ``skipped_ahead``; the project is planned and
    applied;
 2. before any worker, ``rflow schedules skip spring --at INSTANT`` records
    the first of its missed ticks as skipped by an operator;
@@ -103,6 +108,11 @@ schedules:
     cron: '30 2 * * *'
     timezone: Europe/Berlin
     start: '{ahead}'
+  fall:
+    flow: orders
+    cron: '30 2 * * *'
+    timezone: Europe/Berlin
+    start: '{fall}'
   latest:
     flow: orders
     every: 1h
@@ -181,6 +191,13 @@ def seconds(text):
                .replace(tzinfo=timezone.utc).timestamp())
 
 
+def fold_tick(day):
+    """The autumn change's 02:30 in Europe/Berlin at its first occurrence
+    (summer time, +02:00): 00:30Z."""
+    return {"at": f"{day.isoformat()}T00:30:00Z", "key": f"{day:%Y%m%d}T003000Z",
+            "local": f"{day.isoformat()}T02:30:00+02:00", "offset_s": 7200}
+
+
 def last_sunday(year, month):
     """The day of the last Sunday of ``month``: Europe/Berlin's clock change."""
     return max(day for day in range(25, 32) if date(year, month, day).weekday() == 6)
@@ -217,6 +234,8 @@ class Case:
         self.year = today.year if today > date(today.year, 10, 31) else today.year - 1
         upcoming = today.year if today < date(today.year, 3, 24) else today.year + 1
         self.ahead = date(upcoming, 3, last_sunday(upcoming, 3)) - timedelta(days=1)
+        upcoming = today.year if today < date(today.year, 10, 24) else today.year + 1
+        self.fall = date(upcoming, 10, last_sunday(upcoming, 10)) - timedelta(days=1)
         # Three days around each change, the change among them.
         self.spring = self.civil(3, last_sunday(self.year, 3))
         self.autumn = self.civil(10, last_sunday(self.year, 10))
@@ -224,6 +243,7 @@ class Case:
         self.text = lambda rule, grid=GRID_RULE: PROJECT.format(  # noqa: E731
             backend=backend, year=self.year, spring_days=days(self.spring),
             autumn_days=days(self.autumn), ahead=f"{self.ahead.isoformat()}T00:00:00Z",
+            fall=f"{self.fall.isoformat()}T00:00:00Z",
             rule=rule, grid_rule=grid,
             **{name: rfc3339(at) for name, at in self.starts.items()})
         (self.project / "rflow_project.yml").write_text(self.text(RULE))
@@ -298,6 +318,13 @@ def project(case):
     require(gap["named"] == f"{day.isoformat()}T02:30:00"
             and gap["local"] == f"{day.isoformat()}T03:00:00+02:00"
             and gap["at"] == f"{day.isoformat()}T01:00:00Z", f"ahead gap: {gap}")
+    # `fall` (daily 02:30 from the day before the next autumn change): the
+    # change's 02:30 occurs twice and is listed once, at its first occurrence.
+    ticks = listed["fall"]["ticks"]
+    require([t["rule"] for t in ticks] == ["exact", "civil_fold", "exact"], f"fall: {ticks}")
+    require(ticks[1] == fold_tick(case.fall + timedelta(days=1)) | {"rule": "civil_fold"},
+            f"fall fold: {ticks[1]}")
+    require("  fall (Europe/Berlin)" in shown and "(fold" in shown, f"fold mark: {shown}")
     case.command("deploy init", "deploy", "init", "--target", "shared")
     # A schedule of a partitioned flow names the partitions its ticks select.
     (case.project / "rflow_project.yml").write_text(case.text(""))
@@ -481,6 +508,21 @@ def finished(case, runs):
     day = case.ahead + timedelta(days=1)
     require(rules == ["exact", "civil_gap", "exact"]
             and shown["next_ticks"][1]["at"] == f"{day.isoformat()}T01:00:00Z", f"next: {shown}")
+    # The fold among `fall`'s next ticks, and a tick an operator skipped
+    # ahead is marked.
+    first = f"{case.fall.isoformat()}T00:30:00Z"
+    case.schedules("skip", "fall", "--at", first, "--reason", "planned outage")
+    shown = case.schedules("show", "fall", "--next", "3")
+    ticks = shown["next_ticks"]
+    require([t["rule"] for t in ticks] == ["exact", "civil_fold", "exact"], f"fall: {shown}")
+    fold = case.fall + timedelta(days=1)
+    require({k: ticks[1][k] for k in ("at", "key", "local", "offset_s")} == fold_tick(fold),
+            f"fall fold: {ticks[1]}")
+    require(ticks[0]["at"] == first and ticks[0].get("skipped")
+            and not ticks[1].get("skipped") and not ticks[2].get("skipped"),
+            f"skipped mark: {ticks}")
+    require([r["key"] for r in shown["skipped_ahead"]] == [ticks[0]["key"]],
+            f"skipped ahead: {shown['skipped_ahead']}")
 
 
 def run(journey, postgres):
