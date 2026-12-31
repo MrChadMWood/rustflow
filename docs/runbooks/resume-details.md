@@ -43,10 +43,9 @@ rflow inspect --db run.sqlite
 - Held or terminally failed tasks do not rerun; tasks requiring their success
   stay blocked. A hold fences native acceptance, not physical execution or
   external effects. See [named cancellation](cancel-details.md).
-- In an unconfigured scalar Python SQLite DAG, an authored
-  [checkpoint deferral](#resume-an-authored-checkpoint) returns
-  the exact checkpoint to a due continuation. An early resume returns
-  incomplete while independent tasks can still proceed.
+- An authored [checkpoint deferral](#resume-an-authored-checkpoint) returns
+  the exact checkpoint to its continuation; resume runs independent ready
+  tasks and waits for the wake.
 - `resume` returns `0` if all tasks succeeded, `1` with a usable report if the
   run is incomplete, or `2` on refusal. An incomplete report can still include
   new successes. Changed source is refused before worker registration or task
@@ -118,9 +117,9 @@ and cross-host continuation are out of scope.
 
 ## Resume an authored checkpoint
 
-With stock Linux SQLite or a dedicated PostgreSQL Unix-socket database, one
-scalar root can return a durable checkpoint and release
-its worker slot. Save this trusted example as `poll.py`:
+On SQLite, PostgreSQL or a [shared deployment](shared-deployments.md), one
+scalar root can return a durable checkpoint and release its worker slot. Save
+this trusted example as `poll.py`:
 
 ```python
 from rflow.local import defer, task
@@ -141,8 +140,8 @@ def downstream(value):
 
 ```sh
 rflow run poll.py --db poll.sqlite
+# If the run command was stopped while poll waited:
 rflow inspect --db poll.sqlite
-# At or after the reported eligible_at_ms:
 rflow resume poll.py --db poll.sqlite
 ```
 
@@ -154,38 +153,31 @@ For PostgreSQL, use `--postgres` in place of `--db poll.sqlite` for all
 three commands, with the same [dedicated socket configuration](postgres-preview.md)
 and database. In the SDK, use `postgres=True`.
 
-The waiting report includes `status: deferred` and the absolute
-`eligible_at_ms`; it never includes checkpoint bytes. Resume uses the original
-source and, for YAML, the original manifest. A successful continuation in the
-Python example releases the dependent with value `43`.
-The corresponding SDK calls are `rflow.local.run`, `inspect`, and `resume`.
+The first segment's attempt ends `deferred`: the execution engine stores the
+checkpoint bytes and the wake (the delay after the body asked) with the run,
+and the worker slot is free. `rflow run` runs other ready work and waits for
+the wake; then a worker calls the body again with exactly those bytes, and
+the successful continuation releases the dependent with value `43`. Stopped
+while the root waits, the run stays active: `rflow inspect` reports
+`state: deferred` with the wake as `eligible_at_ms`, never the checkpoint
+bytes, and `rflow resume`, with the original source and, for YAML, the
+original manifest, goes on and waits for the wake. The corresponding SDK
+calls are `rflow.local.run`, `inspect`, and `resume`.
 
-Use one canonical JSON object in at most 2,048 bytes and a delay of 1–60,000 ms.
-Only the first dispatch may defer. A lost continuation is held by default;
-to [re-enter the committed checkpoint](#re-enter-a-checkpoint-after-losing-its-continuation)
-instead, declare `loss_policy="retry_safe"` on the checkpoint root. SQLite classified retries after deferral
-keep the same checkpoint and use their own eligibility times. The dedicated
-PostgreSQL checkpoint route requires a scalar DAG without classified retry
-or RetrySafe, typed configuration, or an artifact store. Cancellation can
-end a waiting continuation. Scalar runs support one or
-two local workers, and any original absolute cutoff still applies.
-A run whose continuation is accepted or still waiting, with all other work
-settled or queued, can be
-[copied and, without an absolute cutoff, activated](recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
-Live, held, cancelled and incomplete checkpoint histories do not qualify.
-
-If the SQLite run report was lost, use `rflow inspect --db ...` to check
-the retained status before choosing what to do next. A `deferred` result
-retains the original checkpoint and wake time. Use `resume`, with the
-original source and verified inputs, to continue from that checkpoint.
-
-On dedicated socket PostgreSQL, configured checkpoint tasks use separate
-command, renewal, acceptance and readback connections. If the first
-checkpoint's acknowledgement is lost, the runner retires that worker and
-can report the original checkpoint only after exact readback. A miss is
-inconclusive and cannot authorize replay: an unresolved attempt holds on
-expiry, while a confirmed checkpoint grants no dispatch without a new due
-claim by a currently eligible worker.
+The checkpoint is bytes, at most 16 KiB, and the delay is 1 ms to 30 days.
+Each later dispatch may defer again and receives the latest committed
+checkpoint; on SQLite a classified retry after a deferral receives it too
+(PostgreSQL refuses classified retry in a checkpoint DAG). A lost
+continuation is held by default; to
+[re-enter the committed checkpoint](#re-enter-a-checkpoint-after-losing-its-continuation)
+instead, declare `loss_policy="retry_safe"` on the checkpoint root.
+Cancellation can end a waiting continuation, and any absolute cutoff still
+applies: a wake at or after the task's `deadline_at_ms` is refused and the
+attempt fails. A run whose root waits is kept by retention
+(`deferred_task` in `rflow retention explain`). A SQLite deployment whose
+root waits can be copied, validated and activated under a new incarnation
+with [`rflow restore`](recovery.md); the activated copy's resume re-enters
+the retained checkpoint.
 
 ### Re-enter a checkpoint after losing its continuation
 
@@ -199,21 +191,15 @@ def poll(*, checkpoint):
     ...
 ```
 
-After a continuation's lease expires, the next resume fences the lost attempt
-as `expired` and re-enters the same committed checkpoint bytes, and any
-decoded object inputs from their original receipts, on a new epoch and fence.
-This route is for Python-authored tasks. The lost
-attempt can no longer renew, defer or publish, and the task is accepted at most
-once. Expiry does not stop the old process or undo its effects.
+After a continuation's lease expires, the next resume (or any live worker of
+the deployment) fences the lost attempt as `expired` and re-enters the same
+committed checkpoint bytes on a new epoch and fence. The lost attempt can no
+longer renew, defer or publish, and the task is accepted at most once.
+Expiry does not stop the old process or undo its effects.
 
 This contract covers only the continuation. A first segment lost before it
-committed a checkpoint stays held. At most two re-entries follow the first
-continuation (epoch 4); a later loss is held. The declaration cannot be
-combined with `retry` or `deadline_at_ms`, and no other task in the plan may
-declare `loss_policy`. It is supported on SQLite and on dedicated PostgreSQL for a
-scalar root. Object checkpoints refuse the declaration. A first segment is held rather
-than restarted because it has committed nothing to re-enter; put work that
-is safe to restart in a separate `retry_safe` task before the checkpoint
-task. A scalar history with re-entered continuations can be
-[copied, validated and activated](recovery.md#copy-and-activate-a-scalar-checkpoint-cut)
-like any other checkpoint cut, on both stores.
+committed a checkpoint stays held, because it has committed nothing to
+re-enter; put work that is safe to restart in a separate `retry_safe` task
+before the checkpoint task. The declaration cannot be combined with `retry`
+or `deadline_at_ms`, and no other task in the plan may declare
+`loss_policy`.

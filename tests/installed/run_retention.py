@@ -16,8 +16,9 @@ socket-only PostgreSQL 16.4 deployment. Through the installed ``rflow``:
    ``pinned`` (``rflow retention pin``), ``unfinished_task``, and
    ``held_task`` with ``open_hold`` for a run whose worker was killed, with
    ``active_reservation`` for the reserved write scope of its partitioned
-   task (also while it is dispatched); a pinned run stays until
-   ``rflow retention unpin``;
+   task (also while it is dispatched), and ``deferred_task`` for a run whose
+   checkpoint task deferred (``deferral="checkpoint_v1"``) and waits for its
+   wake; a pinned run stays until ``rflow retention unpin``;
 3. (SQLite, last) a parent run bound by a retained linked rerun (``flow
    rerun --parent``) is kept with ``linked_rerun`` while an older run goes;
 4. a worker killed during a removal leaves ``expiring`` tombstones; while
@@ -33,10 +34,6 @@ socket-only PostgreSQL 16.4 deployment. Through the installed ``rflow``:
 8. (PC-06) with ``retention.plans: {keep-last: 1}`` applied, the next
    ``retention.runs`` pass removes the revision only removed runs used and
    keeps the one the retained runs use.
-
-A deferred task (``deferred_task``) is not reachable here: a shared
-deployment refuses a plan with an authored deferral
-(``DEPLOY_ROUTE_UNAVAILABLE``).
 
 Pauses use the test-only ordering hooks ``--maintenance-hold-file`` and
 ``--maintenance-hold-step`` and the test-only ``--retention-interval-ms``;
@@ -111,6 +108,18 @@ def body():
         while STALL.exists():
             time.sleep(1)
     return {{key: 1 for key in partition_keys(DAYS)}}
+"""
+# A checkpoint task that defers for an hour: its run stays deferred while
+# the journey runs.
+WAITS = """\
+from rflow.local import defer, task
+
+
+@task(deferral="checkpoint_v1")
+def later(*, checkpoint):
+    if checkpoint is None:
+        return defer(delay_ms=3_600_000, checkpoint=b"later")
+    return 1
 """
 # Retention steps only: these workers claim no task and no other job.
 RETAIN = ("--role", "maintenance:retention.runs", "--retention-interval-ms", "1")
@@ -191,6 +200,7 @@ class Case:
         self.daily(1)
         (self.project / "flows" / "stuck.py").write_text(
             STUCK.format(stall=str(self.stall), started=str(self.started_marker)))
+        (self.project / "flows" / "waits.py").write_text(WAITS)
         self.plans = 0
 
     def daily(self, step):
@@ -341,6 +351,14 @@ def steps(case, journey, postgres):
         return False
 
     case.wait("the hold", held)
+    # A deferred task keeps its run (`waiting` sorts after the daily runs, so
+    # each mark page below examines the same runs). The worker runs the first
+    # segment, which defers for an hour, and exits idle; `open` is submitted
+    # after it, so no worker runs it.
+    case.flow("deploy", "submit", "--flow", "waits", "--run-id", "waiting")
+    Worker(case, "deferrer", "--no-maintenance").exited()
+    require(case.inspect("waiting")["tasks"]["later"]["state"] == "deferred",
+            f"the deferral: {case.inspect('waiting')}")
     case.flow("deploy", "submit", "--flow", "daily", "--run-id", "open")
     revisions = case.query("SELECT count(*) FROM plan")
 
@@ -355,6 +373,7 @@ def steps(case, journey, postgres):
         "r5": ("kept", ["keep_last"]),
         "open": ("kept", ["unfinished_task"]),
         "held": ("kept", ["held_task", "open_hold", "active_reservation"]),
+        "waiting": ("kept", ["deferred_task"]),
     }
     for run_id, want in expected.items():
         require(states.get(run_id) == want, f"explain {run_id}: {states.get(run_id)} != {want}: {states}")

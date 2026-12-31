@@ -61,7 +61,7 @@ SDK_JOURNEYS = {
     "worker protocol under retry, kill and resume": (
         "ordinary_retry", "ordinary_retry_budget", "ordinary_cancel", "ordinary_resume",
         "ordinary_renewal", "ordinary_renewal_runner_loss", "ordinary_hold", "ordinary_deadline",
-        "fault-paused-worker", "ordinary_durable_progress", "ordinary_deferral",
+        "fault-paused-worker", "ordinary_durable_progress", "engine_deferral",
         "ordinary_provisional_yields",
     ),
     # The repeated plain `rflow run` goes through the lane's console entry
@@ -85,13 +85,13 @@ LATEST_JOURNEYS = {
         "postgres-control_dag", "postgres-structural_columns", "postgres-ordinary_cancel",
         "postgres-ordinary_resume", "postgres-ordinary_asset_run", "postgres-ordinary_durable_progress",
         "postgres-ordinary_linked_json", "postgres-scalar-renewal", "postgres-renewable-lifetimes",
-        "postgres-named-acceptance-ack", "yaml-postgres-checkpoint", "yaml-postgres-retry-safe-loss",
+        "postgres-named-acceptance-ack", "postgres-engine_deferral", "yaml-postgres-retry-safe-loss",
         "postgres-ready-sweep", "yaml-postgres-ready-sweep", "postgres-fault-paused-worker",
         "postgres-fault-cancel-race", "postgres-fault-run-cancel-race", "postgres-fault-backend-loss",
-        "postgres-deferral-reentry", "postgres-ordinary_claim_race", "postgres-ordinary_shared_join",
+        "postgres-ordinary_claim_race", "postgres-ordinary_shared_join",
         "postgres-many_runs", "ordinary_postgres_artifact", "ordinary_postgres_json",
         "ordinary_postgres_named_json", "ordinary_postgres_named_recovery",
-        "ordinary_postgres_linked_json_recovery", "ordinary_postgres_deferral",
+        "ordinary_postgres_linked_json_recovery",
         "ordinary_postgres_retry_safe_loss", "ordinary_postgres_deadline", "ordinary_postgres_lifecycle",
         "ordinary_postgres_rerun", "ordinary_postgres_preprovision", "ordinary_postgres_approved_runs",
     ),
@@ -135,11 +135,11 @@ LATEST_JOURNEYS = {
         "ordinary_recovery", "ordinary_restore_activation", "ordinary_linked_json",
         "ordinary_linked_resume", "ordinary_repair", "ordinary_rerun", "ordinary_named_recovery",
         "ordinary_named_slot_repair", "ordinary_named_upstream", "ordinary_multi_repair",
-        "ordinary_checkpoint_restore", "ordinary_keyed_children", "recovery-live-source",
-        "yaml-sqlite-linked-json", "yaml-sqlite-retry-safe-loss", "ordinary_deferral_reentry",
+        "ordinary_keyed_children", "recovery-live-source",
+        "yaml-sqlite-linked-json", "yaml-sqlite-retry-safe-loss",
         "ordinary_failure_reexecution", "ordinary_named_fanout", "postgres-ordinary_recovery",
         "postgres-ordinary_restore_activation", "postgres-ordinary_multi_repair",
-        "postgres-ordinary_checkpoint_restore", "postgres-recovery-live-source",
+        "postgres-recovery-live-source",
         "postgres-recovery-live-backup", "postgres-s3-restore-activation",
         "ordinary_upstream", "linked_ancestry",
     ),
@@ -236,7 +236,6 @@ HIJ_LATEST = (
 SUPPLEMENTS = {
     # Unit modules run under the lane's installed Python and SDK.
     "observation": Decision(RELEASE_LANES, SUPPORTED, "SDK"),
-    "deferral-lifecycle": Decision(RELEASE_LANES, SUPPORTED, "SDK"),
     "paired-exact-resume": Decision(LATEST_ONLY, LATEST_ONLY, "3.14"),
 }
 

@@ -203,16 +203,17 @@ def poll(*, checkpoint):
 ```
 
 `rflow plan` and `rflow list` validate this declaration without executing the
-function. `rflow run tasks.py --yaml dag.yaml --db run.sqlite` can stop with
-`status: deferred` and an `eligible_at_ms`. Inspect without the source files;
-at or after eligibility, resume with both exact original files as above.
+function. `rflow run tasks.py --yaml dag.yaml --db run.sqlite` waits for the
+wake and calls `poll` again with the checkpoint. Stopped meanwhile, the run
+reports `state: deferred` and an `eligible_at_ms` (inspect needs no source
+files), and resume with both exact original files goes on.
 For dedicated Unix-socket PostgreSQL, use `--postgres` instead of `--db`.
 
 This uses the [checkpoint contract](resume-details.md#resume-an-authored-checkpoint).
-It is a scalar run/resume route: the DAG cannot use `all_done`, `RetrySafe`,
-object codecs, or an artifact store. PostgreSQL also refuses classified retry.
-Checkpoint DAGs cannot use repair or linked rerun; restore follows the
-[checkpoint recovery route](recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
+The checkpoint root has no inputs or `after` dependencies, and the DAG
+cannot use `all_done`, object codecs or an artifact store. PostgreSQL also
+refuses classified retry. A linked rerun that selects the root starts it again
+without a checkpoint.
 
 ### Pass a JSON result by name
 

@@ -294,6 +294,16 @@ fn guards_keep<B: Backend>(h: &mut Harness<B>) {
         .unwrap();
     h.controls.advance(1_000 + SLACK);
     assert_eq!(e.recover_expired(&id(&held, "h")).unwrap(), Recovery::Held);
+    // Deferred: a checkpoint task waits for its wake, a day after the
+    // policy would remove the run.
+    let deferred_plan = plan_of(vec![super::checkpoints::resumable("d")]);
+    let deferred = e.submit(&deferred_plan, &request("deferred")).unwrap();
+    let admission = admit(&mut e, &worker, &id(&deferred, "d"));
+    e.defer(&Deferral {
+        delay_ms: u32::try_from(2 * DAY).unwrap(),
+        ..super::checkpoints::deferral(&admission, "deferred-d", 1, b"later")
+    })
+    .unwrap();
     // Pinned and linked: finished runs only a guard keeps.
     let pinned = e.submit(&plan, &request("pinned")).unwrap();
     finish(&mut e, &worker, &pinned, &[]);
@@ -327,6 +337,7 @@ fn guards_keep<B: Backend>(h: &mut Harness<B>) {
             Reason::ActiveReservation
         ]
     );
+    assert_eq!(kept(&mut e, "deferred"), vec![Reason::DeferredTask]);
     assert_eq!(kept(&mut e, "pinned"), vec![Reason::Pinned]);
     assert_eq!(kept(&mut e, "parent"), vec![Reason::LinkedRerun]);
     assert_eq!(
@@ -345,7 +356,9 @@ fn guards_keep<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(retain_all(&mut e, &h.controls, &worker), ["pinned"]);
     expired_or_unknown(e.pin_run("parent", None), "RUN_EXPIRED");
     assert_eq!(kept(&mut e, "running"), vec![Reason::UnfinishedTask]);
+    assert_eq!(kept(&mut e, "deferred"), vec![Reason::DeferredTask]);
     assert!(e.run_summary("held").unwrap().is_some());
+    assert!(e.run_summary("deferred").unwrap().is_some());
 }
 
 fn expired_or_unknown<T: std::fmt::Debug>(result: Result<T>, code: &str) {

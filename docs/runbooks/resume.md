@@ -127,23 +127,25 @@ to poll an external system without keeping a worker busy:
 
 ```sh
 rflow run poll.py --db poll.sqlite
+# If that command was stopped while poll waited:
 rflow inspect --db poll.sqlite
-# At or after the reported eligible_at_ms:
 rflow resume poll.py --db poll.sqlite
 ```
 
-The first run reports `poll` as `deferred`, with the time it becomes eligible
-in `eligible_at_ms` (milliseconds since the Unix epoch). A resume after that
-time calls `poll` again with the saved checkpoint, and `downstream` receives
-`43`. A resume before that time runs any other ready work and leaves `poll`
-waiting.
+The first call of `poll` returns `defer(...)`: its attempt ends, its worker
+slot is free, and `rflow run` waits until the delay has passed. Then it calls
+`poll` again with the saved checkpoint, and `downstream` receives `43`. If
+the command is stopped while `poll` waits, `rflow inspect` reports `poll` as
+`deferred`, with the time it becomes eligible in `eligible_at_ms`
+(milliseconds since the Unix epoch), and `rflow resume` goes on: it runs any
+other ready work and calls `poll` again at that time.
 
-The checkpoint is one JSON object of at most 2,048 bytes, and the delay is
-1 to 60,000 ms. Only the first call of a task may defer. If the runner is lost
-while the continuation runs, the task is held, unless you also declare
-`loss_policy="retry_safe"` on it. Then the next resume calls it again from the
-same saved checkpoint. In YAML, write `deferral: checkpoint_v1` under the
-task.
+The checkpoint is bytes, at most 16 KiB, and the delay is 1 ms to 30 days.
+A later call may defer again; each call receives the latest checkpoint. If
+the runner is lost while the continuation runs, the task is held, unless you
+also declare `loss_policy="retry_safe"` on it. Then the next resume calls it
+again from the same saved checkpoint. In YAML, write
+`deferral: checkpoint_v1` under the task.
 
 ## What resume does not do
 

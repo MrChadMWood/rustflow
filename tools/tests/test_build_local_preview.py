@@ -683,10 +683,6 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                        "target": {"name": "flow-local", "kind": ["bin"]}}]
             return subprocess.CompletedProcess(args, 0, stdout="\n".join(map(json.dumps, output)))
 
-        try:
-            install_tag, _, _ = preview.platform_policy()
-        except (OSError, ValueError):
-            install_tag = None
         for mode in ("dev", "release"):
             with self.subTest(mode=mode):
                 calls.clear()
@@ -757,26 +753,6 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                         data = archive.read(name)
                         expected = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
                         self.assertEqual((checksum, size), (f"sha256={expected}", str(len(data))))
-                if tag == install_tag:
-                    # Install controlled bytes only. Exercise the exact same
-                    # verification as the later installed lifecycle, not the ELF.
-                    venv = out / "venv"
-                    subprocess.run([sys.executable, "-IB", "-m", "venv", venv], cwd=out, check=True)
-                    python = venv / "bin/python"
-                    subprocess.run([python, "-IB", "-m", "pip", "--isolated", "install", "--no-index",
-                                    "--no-deps", "--no-compile", wheel], cwd=out, check=True)
-                    lifecycle = Path(__file__).with_name("ordinary_deferral_lifecycle.py").resolve()
-                    verify = [python, "-IB", "-c",
-                              f"import runpy; runpy.run_path({str(lifecycle)!r})['verify_package']()"]
-                    env = dict(os.environ, RF_DEFERRAL_WHEEL=str(wheel))
-                    subprocess.run(verify, cwd=out, env=env, check=True)
-                    # The wheel cannot be accepted as an installed exact
-                    # artifact if the retained wheel is replaced after pip.
-                    with wheel.open("ab") as stream:
-                        stream.write(b"fixture tamper")
-                    refused = subprocess.run(verify, cwd=out, env=env, capture_output=True)
-                    self.assertNotEqual(refused.returncode, 0)
-                    self.assertIn(b"expected an exact pip-installed stock wheel", refused.stderr)
 
     def test_one_native_build_is_packaged_into_one_platform_wheel(self):
         repo = self.root / "source"

@@ -55,7 +55,6 @@ OBSERVATION_MODULES = (
     "tools.tests.test_standard_observation_journey",
     "tools.tests.test_indexed_observation_producer",
 )
-DEFERRAL_LIFECYCLE = Path("tools/tests/ordinary_deferral_lifecycle.py")
 PAIRED_RESUME = Path("tools/ordinary_scalar_measurement.py")
 
 
@@ -451,7 +450,10 @@ _JOURNEY_GROUPS = (
             journey("ordinary_yaml"),
             postgres("ordinary_yaml"),
             journey("ordinary_retry", "--extended", name="ordinary_retry_budget"),
-            journey("ordinary_deferral"),
+            # A checkpoint_v1 root on the execution engine: wait, defer again,
+            # stop and resume, re-entry, hold, restore and YAML.
+            journey("engine_deferral"),
+            postgres("engine_deferral"),
             journey("ordinary_daily_schedule"),
             journey("ordinary_typed_config_cli"),
             journey("ordinary_typed_config_sdk"),
@@ -616,7 +618,6 @@ _JOURNEY_GROUPS = (
                     "ordinary_postgres_named_recovery",
                     "ordinary_postgres_s3_objects",
                     "ordinary_postgres_linked_json_recovery",
-                    "ordinary_postgres_deferral",
                     "ordinary_postgres_retry_safe_loss",
                     "ordinary_postgres_deadline",
                     "ordinary_postgres_lifecycle",
@@ -850,7 +851,6 @@ _JOURNEY_GROUPS = (
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
             journey("ordinary_postgres_lifecycle", "--lifetime", name="postgres-renewable-lifetimes"),
             journey("ordinary_postgres_named_json", "--acceptance-ack", name="postgres-named-acceptance-ack"),
-            journey("ordinary_postgres_deferral", "--yaml", name="yaml-postgres-checkpoint"),
             postgres("ordinary_linked_json"),
             journey("ordinary_postgres_retry_safe_loss", "--yaml", name="yaml-postgres-retry-safe-loss"),
             journey("ordinary_postgres_retry_safe_loss", "--ready-sweep", name="postgres-ready-sweep"),
@@ -886,13 +886,7 @@ _JOURNEY_GROUPS = (
             journey("ordinary_postgres_approved_runs"),
             journey("historical_capture_window", "--append-inbox"),
             journey("ordinary_keyed_seal_loss"),
-            # The acceptance commands add --stale-fence-probe with a native
-            # test executable; the probe stays with that command.
-            journey("ordinary_checkpoint_restore"),
-            postgres("ordinary_checkpoint_restore"),
             journey("ordinary_renewal", "--runner-loss", name="ordinary_renewal_runner_loss"),
-            journey("ordinary_deferral", "--reentry", name="ordinary_deferral_reentry"),
-            journey("ordinary_postgres_deferral", "--reentry", name="postgres-deferral-reentry"),
             journey("ordinary_recovery", "--live-source", name="recovery-live-source"),
             journey("ordinary_recovery", "--postgres", "--live-backup",
                     name="postgres-recovery-live-backup"),
@@ -2264,13 +2258,6 @@ class Gate:
                         f"expected only the staged native snapshot skip; see {log}",
                     )
 
-                def deferral():
-                    self.command(
-                        (installed["python"], "-IB", ROOT / DEFERRAL_LIFECYCLE, "-v"),
-                        lane / "deferral-lifecycle.log",
-                        extra=env | {"RF_DEFERRAL_WHEEL": str(wheel)}, cwd=scratch,
-                    )
-
                 report = {}
 
                 def paired():
@@ -2297,8 +2284,6 @@ class Gate:
                     self.chain(prefix, [("observation", observation), ("observation-skips", observation_skips)],
                                needs or (None if observation_fixture else
                                          "installed-supplements/observation-fixture"))
-                if wanted("deferral-lifecycle"):
-                    self.chain(prefix, [("deferral-lifecycle", deferral)], needs)
                 if wanted("paired-exact-resume"):
                     self.chain(prefix, [("paired-exact-resume", paired),
                                         ("paired-exact-resume-evidence", paired_evidence)], cause)
@@ -2811,8 +2796,6 @@ def inventory(installed_supplements=False, tier=None):
             return full if decision.gate == decision.full else f"{full}; release gate {', '.join(decision.gate)}"
 
         print(f"installed-supplements/observation ({lanes('observation')}):", *OBSERVATION_MODULES)
-        print(f"installed-supplements/deferral-lifecycle ({lanes('deferral-lifecycle')}):",
-              DEFERRAL_LIFECYCLE)
         print(f"installed-supplements/paired-exact-resume ({lanes('paired-exact-resume')}):",
               PAIRED_RESUME, *PAIRED_RESUME_ARGS)
     for spec in REHEARSAL_NATIVE:
@@ -3209,7 +3192,7 @@ def preflight(args, env):
     if args.installed_supplements:
         for path in (
             *(Path(module.replace(".", "/") + ".py") for module in OBSERVATION_MODULES),
-            DEFERRAL_LIFECYCLE, PAIRED_RESUME,
+            PAIRED_RESUME,
         ):
             require((ROOT / path).is_file(), f"cut lacks installed supplement: {path}")
     interpreters = tuple((minor, getattr(args, key)) for minor, key in python_lanes(args))
@@ -3361,7 +3344,7 @@ def main(argv=None):
     )
     parser.add_argument(
         "--installed-supplements", action="store_true",
-        help="also run same-wheel OpenLineage and deferral on both lanes and paired exact resume on 3.14",
+        help="also run same-wheel OpenLineage on both lanes and paired exact resume on 3.14",
     )
     parser.add_argument("--release", action="store_true",
                         help="build and qualify the versioned alpha release artifacts")

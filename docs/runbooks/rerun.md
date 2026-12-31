@@ -150,7 +150,7 @@ Add `--trust-codecs` when the workflow declares a pickle or custom codec, as
 for the original run. See [Task values and storage](values-and-storage.md).
 
 A run that the execution engine does not run yet (for example one with
-budgets, checkpoint deferral, once-only tasks, body repair, keyed children,
+budgets, once-only tasks, body repair, keyed children,
 partition mappings, assets or resources) uses an older form of the command:
 name the original database with `--from-db`, the tasks with `--task`, and a
 new database with `--db`, and continue it with `rflow resume-linked`. The

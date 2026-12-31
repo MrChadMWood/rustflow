@@ -11,9 +11,8 @@ On both stores such a cut can be restored inactive, verified and then
 [deliberately activated under a fresh incarnation](#activate-a-restored-cut)
 to run its queued work. An activated copy can itself be fenced and restored
 again. A scalar checkpoint graph, settled or with its continuation
-[still waiting](#copy-and-activate-a-scalar-checkpoint-cut), supports inactive
-copies under fresh incarnations on both stores, and activation when it has no
-absolute cutoff. Settled unconfigured linked JSON supports passive
+[still waiting](#copy-and-activate-a-scalar-checkpoint-cut), runs on the
+execution engine and is restored like any engine deployment. Settled unconfigured linked JSON supports passive
 PostgreSQL validation, a settled
 [selected named-slot consumer](#passive-copy-of-a-settled-sqlite-linked-named-consumer)
 supports passive SQLite copy and validation, and so does the bounded typed
@@ -828,71 +827,17 @@ are outside this route.
 
 ## Copy and activate a scalar checkpoint cut
 
-This route supports one scalar `checkpoint_v1` root authored in
-Python or YAML. Its first attempt must
-have ended in one retained checkpoint. The cut is either **settled**, with
-the second attempt accepted, or **waiting**: the continuation has not been
-dispatched yet, whether or not it is already due. A root that declared
-[`loss_policy="retry_safe"`](resume-details.md#re-enter-a-checkpoint-after-losing-its-continuation)
-may also have re-entered: each lost continuation stays in the cut as
-`expired`. Such a cut is settled once a re-entry was accepted, and waiting
-while the next re-entry, due after the lost lease, has not been dispatched.
-Every other task must have an accepted receipt, have been cancelled before its first dispatch, or be
-queued and never dispatched. Live, held or cancelled continuations, and
-incomplete or damaged checkpoint histories, refuse. Graphs that actually used
-a classified retry are outside this route.
-
-Stop the runner. On the source, get the incarnation with `recovery-status`
-and use it as `$old` for `recovery-deactivate`. A waiting cut can be fenced
-like a settled one. For SQLite, copy from the inactive source into a fresh
-target path:
-
-```sh
-rflow recovery-deactivate --db original.sqlite --expect-incarnation "$old"
-rflow recovery-copy --db original.sqlite --target-db retained.sqlite \
-  --expect-incarnation "$old"
-# Set fresh to the incarnation returned by recovery-copy.
-rflow recovery-validate --db retained.sqlite --expect-incarnation "$fresh"
-rflow inspect --db retained.sqlite
-```
-
-For dedicated Unix-socket PostgreSQL, deactivate the source with `--postgres`,
-then dump and load it into an empty, quarantined database as described above.
-Set `RUSTFLOW_POSTGRES_DSN` to the **loaded copy** before staging it. In this
-form, `recovery-copy` stages the existing load in place; it does not transfer
-data or take a `--target-db` argument.
-
-```sh
-rflow recovery-copy --postgres --expect-incarnation "$old"
-# Set fresh to the incarnation returned by recovery-copy.
-rflow recovery-validate --postgres --expect-incarnation "$fresh"
-rflow inspect --postgres
-```
-
-The copy report includes `source_incarnation` and the fresh inactive
-`incarnation`. Read-only validation and inspection need no source, YAML
-manifest or artifact store. Both attempts (or the ended
-writer alone), the checkpoint and any receipt remain attributed to the original deployment. `resume` refuses the inactive
-copy.
-
-To continue a cut without an absolute cutoff, activate the staged copy
-deliberately with `recovery-activate --expect-incarnation "$fresh"` (add
-`--postgres`, or `--db retained.sqlite`). Activation records another new
-incarnation. The ended writer keeps its original fence as history only: a
-replayed end or a claim by any earlier worker is refused as stale. Continue
-with `rflow resume` and the exact source and `--yaml` manifest when applicable. Once the continuation is due, a worker
-registered under the new incarnation claims it as a fresh attempt and
-re-enters the body once with the retained checkpoint; queued work then runs.
-After a lost continuation, the fresh attempt takes the next epoch; the lost
-fence stays expired and can never publish.
-A settled cut has nothing left to run. An activated copy can be fenced and
-[restored again](#restore-an-activated-copy-again) without staging.
-
-A cut with an absolute `deadline_at_ms` stays passive: restore never renews an
-absolute cutoff, so `recovery-activate` refuses it and changes nothing.
-Continue such a waiting cut on the original database instead. An accepted
-continuation establishes a native outcome; it does not attest that an
-external operation finished or that a prior process stopped.
+A `checkpoint_v1` root, authored in Python or YAML, runs on the execution
+engine, so its deployment is restored with the
+[engine restore](#restore-an-execution-engine-deployment) above, settled or
+while the root waits for its wake. The copy keeps the committed checkpoint,
+its wake and every attempt; validation checks them like any retained value.
+After activation, `rflow resume` with the exact source (and `--yaml`
+manifest) runs the waiting continuation on a worker of the new incarnation
+at or after the wake: it re-enters the body once with the retained
+checkpoint, and queued work then runs. The source stays inactive. An
+accepted continuation establishes a native outcome; it does not attest that
+an external operation finished or that a prior process stopped.
 
 ## Activate a restored cut
 
@@ -900,8 +845,8 @@ A restored cut can be activated deliberately to run its queued work. This
 covers unconfigured managed JSON, configured scalar graphs, configured JSON,
 trusted pickle v1 and packaged custom codec graphs, and stock named-output
 graphs, configured or not, on SQLite and dedicated Unix-socket PostgreSQL
-(including objects in a versioned S3 bucket). Scalar checkpoint cuts without
-an absolute cutoff follow [their own section](#copy-and-activate-a-scalar-checkpoint-cut). Every task must be accepted,
+(including objects in a versioned S3 bucket). Scalar checkpoint cuts follow
+[their own section](#copy-and-activate-a-scalar-checkpoint-cut). Every task must be accepted,
 cancelled before dispatch, or queued and never dispatched, as described in
 the passive sections above. First fence the source, copy or load it, and
 validate the inactive copy with the original object store:
@@ -984,9 +929,6 @@ These copies validate retained history but refuse `recovery-activate`:
   each task is accepted, cancelled before dispatch, or past its absolute
   cutoff. An absolute deadline is never renewed by a restart or restore, so
   expired work must not become runnable on another server's clock.
-- **Scalar checkpoints with an absolute cutoff.** Settled or waiting, these
-  copies validate but do not activate, for the same reason as scalar cutoff
-  graphs.
 - **Linked JSON targets.** This route accepts only fully settled cuts, so
   there is nothing left to run. A linked target with queued work has no
   restore route; continue it on the original database.
@@ -1030,10 +972,8 @@ python3 -B tests/installed/ordinary_postgres_named_recovery.py /absolute/path/to
 python3 -B tests/installed/ordinary_restore_activation.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_restore_activation.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
 python3 -B tests/installed/ordinary_restore_activation.py /absolute/path/to/preview.whl --postgres --s3 --image postgres:16.4
-python3 -B tests/installed/ordinary_deferral.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_checkpoint_restore.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_checkpoint_restore.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
-python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4
+python3 -B tests/installed/engine_deferral.py /absolute/path/to/preview.whl
+python3 -B tests/installed/engine_deferral.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
 python3 -B tests/installed/ordinary_renewal.py /absolute/path/to/preview.whl --retry-safe-loss
 python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --paused-worker
 python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --paused-worker --postgres

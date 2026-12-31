@@ -244,7 +244,7 @@ plan, wire and request limits and the effective `max_plan_tasks`.
 facet that a later migration stage moves. `flow-local plan route --json`
 reads a plan frame and writes `{"version":1,"route":"engine"|"legacy",
 "facets":[{"name","stage"}],"executor_linked":BOOL}`; each facet (artifact
-root, object store, managed objects, named outputs, budgets, deferral, once, loss policy, keyed children, assets, resources, follow-up
+root, object store, managed objects, named outputs, budgets, once, loss policy, keyed children, assets, resources, follow-up
 hooks, plan size above the engine's task limit, ...) names the PLAN.md stage
 that moves it. A plan with any facet behaves exactly as before on its old,
 frozen route, which still runs one or two workers with at most one attempt per
@@ -329,7 +329,7 @@ shared reader `__engine_read` (`export-workspace`, `history`, `openlineage`,
 
 | Command | Reply |
 | --- | --- |
-| `run|resume ... --slots N [--run NAME]` (or `--workers N`) | run report: `{version, route:"engine", run, revision, created_at_ms, task_count, sealed, cancel_requested, state, counts, tasks:{T:{state, attempts, retries_used, trigger_rule, failure?, failure_class?, failure_message?, cancel_requested?, eligible_at_ms?, value?}}}` (`eligible_at_ms` is the persisted time a `retry_wait` task becomes claimable; `failure_message` is the current attempt's bounded, redacted failure message, as in [attempt lifecycle](attempt-lifecycle.md)); exit 1 when executed and not all succeeded |
+| `run|resume ... --slots N [--run NAME]` (or `--workers N`) | run report: `{version, route:"engine", run, revision, created_at_ms, task_count, sealed, cancel_requested, state, counts, tasks:{T:{state, attempts, retries_used, trigger_rule, failure?, failure_class?, failure_message?, cancel_requested?, eligible_at_ms?, value?}}}` (`eligible_at_ms` is the persisted time a `retry_wait` task, or a `deferred` checkpoint task at its wake, becomes claimable; checkpoint bytes are never reported; `failure_message` is the current attempt's bounded, redacted failure message, as in [attempt lifecycle](attempt-lifecycle.md)); exit 1 when executed and not all succeeded |
 | `runs list [--flow NAME] [--state STATE] [--newest] [--after RUN] [--limit N]` | `{version, route, runs:[{run, revision, created_at_ms, task_count, sealed, cancel_requested, flow, context, state}], next}` in run-key order, or with `--newest` by `created_at_ms` then run key, both descending; at most 256 per page. `next` is the last run when the page is full; with `--newest`, an `--after` run that no longer exists (not even as a tombstone) is refused with `ENGINE_RUN_NOT_FOUND` |
 | `inspect [--run NAME]` | the run report; exit 0 |
 | `cancel-run [--run NAME]` | the run cancel reply below with `tasks:{T: outcome}`; exit 0 |

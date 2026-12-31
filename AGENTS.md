@@ -45,7 +45,7 @@ The older route is frozen and pending deletion: `PreviewStore`
 `wire::Plan`, the `flow-store`/`flow-store-postgres` modules outside `v2`, and the
 route-based half of `flow-runtime`. Do not extend it. A plan still takes it only
 when `engine::legacy_facets` names one of its facets; at this revision those are
-budgets, deferral, once, loss_policy, repair_source, keyed_child, monthly_window,
+budgets, once, loss_policy (except on a checkpoint task), repair_source, keyed_child, monthly_window,
 all_mapping, assets (without `record_assets`), asset_yield, asset_selection,
 empty_asset, resources, hook_trigger_rule and plan_size. Read that function for the
 live list. Moving a facet means lowering it onto the kernel and deleting its entry.

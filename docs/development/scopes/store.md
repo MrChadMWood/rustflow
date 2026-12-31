@@ -565,10 +565,9 @@ RF_EXACT_UPSTREAM_DEFAULT_FLOW="$CARGO_TARGET_DIR/flow-default" \
     native_equal_result_collector_asset_does_not_conflate_member_commands
 ```
 
-[SQLite ordinary cooperative deferral](../ordinary-sqlite-deferral.md) uses the
-stock SQLite with a fenced producer and continuation on the existing claim
-path. Explicit classified retry and RetrySafe replacement checkpoints retain
-their separate contracts.
+[Checkpoint deferral](../ordinary-sqlite-deferral.md) runs on the execution
+engine; its checkpoint and wake are stored by the engine store (v2) on SQLite
+and PostgreSQL.
 
 ### SQLite shared resource admission (R32-S24)
 
