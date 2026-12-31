@@ -80,3 +80,21 @@ class StaticPlanCLI(unittest.TestCase):
                 self.assertEqual(_local_cli.main(["plan", "dag.py"]), 2)
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(stderr.getvalue(), f"rflow: {diagnostic}\n")
+
+    def test_a_missing_positional_is_named(self):
+        for args, missing in (
+            (["plan"], "SOURCE"),
+            (["project", "apply"], "FILE"),
+            (["inspect"], "one of --db --postgres --target --retained"),
+        ):
+            with (
+                self.subTest(args=args),
+                redirect_stdout(StringIO()),
+                redirect_stderr(StringIO()) as stderr,
+                self.assertRaises(SystemExit) as failure,
+            ):
+                _local_cli.main(args)
+            self.assertEqual(failure.exception.code, 2)
+            self.assertTrue(stderr.getvalue().endswith(
+                f": error: invalid command arguments; see --help (missing {missing})\n",
+            ), stderr.getvalue())

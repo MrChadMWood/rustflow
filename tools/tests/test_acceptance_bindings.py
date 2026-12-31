@@ -531,6 +531,12 @@ UNBOUND_LANES = {
         'verify ambiguous ordinary body loss across installed CLI processes',
     'installed/postgres-control_dag':
         'verify static plans and required-success control edges in an installed wheel',
+    # W5 (user feedback): wide joins apply and run without barrier tasks, and
+    # `rflow plan` refuses the same tasks as apply; no r3.2 case states it.
+    'installed/engine_fan_in':
+        'run 65- and 1,000-wide joins and data-input fan-ins from an installed wheel',
+    'installed/postgres-engine_fan_in':
+        'run 65- and 1,000-wide joins and data-input fan-ins from an installed wheel',
 }
 
 

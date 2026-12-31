@@ -120,9 +120,19 @@ environment of `rflow` (the native runner inherits it) to change the limit.
 above the limit is refused before any state is written with
 `PLAN_TOO_LARGE: the plan has more than N tasks, the configured limit; ...`;
 it is never truncated. An invalid setting is refused with
-`PLAN_LIMIT_INVALID`. Each task keeps at most 64 predecessors and the source
-at most 8 MiB. Specialized routes (named returns,
-checkpoint deferral, once, keyed children, mapped windows, asset selection
+`PLAN_LIMIT_INVALID`. A task on the execution engine has at most 10,000
+predecessors: one per data input, and one per `after` entry that no input
+names. A plan that an older route keeps allows 64 data inputs and 64 distinct
+predecessor tasks. `rflow plan`, `rflow project plan`, apply and run
+refuse a task above either bound the same way, with
+`TASK_PREDECESSORS_LIMIT: task finish declares 10001 predecessors; at most 10000`.
+A join within the bound needs no intermediate barrier tasks. Each completion
+reads the states of every predecessor of the waiting join, so that work grows
+with the square of the join's width: a join of 1,000 reads about half a
+million predecessor states over its run, one at the full bound about fifty
+million. The source is at
+most 8 MiB. Specialized routes (named returns, checkpoint deferral, once,
+keyed children, mapped windows, asset selection
 and linked repair) keep 64 tasks and 64 KiB of source and refuse a larger
 plan with `PLAN_TOO_LARGE_FOR_ROUTE`.
 

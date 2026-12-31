@@ -522,6 +522,12 @@ fn context_diagnostic(request: &RunRequest) -> Option<Diagnostic> {
     })
 }
 
+/// Edges (data and control predecessors) of one task: the default
+/// [`Limits::max_edges_per_task`]. `rflow plan`, `rflow project plan`, apply
+/// and run refuse a task above it with `TASK_PREDECESSORS_LIMIT` before
+/// submission.
+pub const MAX_EDGES_PER_TASK: usize = 10_000;
+
 /// Finite limits. Named settings with placeholder defaults (D11), applied to
 /// every plan alike.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -576,7 +582,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_plan_tasks: 100_000,
-            max_edges_per_task: 10_000,
+            max_edges_per_task: MAX_EDGES_PER_TASK,
             max_output_slots: 64,
             inline_bytes: 16 * 1024,
             object_bytes: 64 * 1024 * 1024,

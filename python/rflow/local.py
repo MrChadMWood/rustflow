@@ -140,9 +140,11 @@ _LIMITS = {
     "plan_tasks_default": 100000,
     "recorded_assets": 16,
     "request_bytes": 67108864,
+    "route_task_inputs": 64,
     "route_tasks": 64,
     "source_bytes": 65536,
-    "task_inputs": 64,
+    "task_inputs": 10000,
+    "task_predecessors": 10000,
     "task_resources": 16,
     "wire_bytes": 524288,
 }
@@ -159,6 +161,9 @@ _TASK_LIMIT = _LIMITS["route_tasks"]
 _ASSETS_PER_TASK_LIMIT = _LIMITS["assets_per_task"]
 _ASSET_LIMIT = _LIMITS["plan_assets"]
 _INPUT_LIMIT = _LIMITS["task_inputs"]
+# Data inputs on the older routes (object staging, YAML DAGs, bound columns).
+_ROUTE_INPUT_LIMIT = _LIMITS["route_task_inputs"]
+_PREDECESSOR_LIMIT = _LIMITS["task_predecessors"]
 _RESOURCE_LIMIT = _LIMITS["task_resources"]
 _WIRE_LIMIT = _LIMITS["wire_bytes"]
 _ARTIFACT_LIMIT = _LIMITS["artifact_bytes"]
@@ -2442,10 +2447,6 @@ def _task_inputs(mapping, direct_references):
                 mapping.values, index, direct_references,
                 "inputs must map parameter names to task names or direct task references",
             )
-        if len(bindings) > _INPUT_LIMIT:
-            raise _declaration_error(
-                mapping, "at most 64 inputs per task are supported"
-            )
     return bindings, slots
 
 
@@ -2602,8 +2603,6 @@ def _merge_dependency_defaults(options, function, defined, seen):
         if output is not None and output != "result":
             options.setdefault("input_slots", {})[parameter] = output
     if dependencies:
-        if len(options["inputs"]) > _INPUT_LIMIT:
-            raise _declaration_error(function, "at most 64 inputs per task are supported")
         seen.add("inputs")
 
 
@@ -3303,8 +3302,6 @@ def _plan(
                 options["input_slots"] = slots
             else:
                 options.pop("input_slots", None)
-            if len(options["inputs"]) > _INPUT_LIMIT:
-                raise _declaration_error(where, "at most 64 inputs per task are supported")
         if name != node.name:
             options["function"] = node.name
         ports = {} if arguments is not None else _data_ports(node, asset_names)
@@ -3713,6 +3710,9 @@ def _plan(
             if optional:
                 options["optional_inputs"] = optional
         dependencies[name] = data | control
+        refusal = _predecessors_refusal(name, options)
+        if refusal is not None:
+            raise _declaration_error(where, refusal)
     # Kahn's algorithm: linear in tasks plus edges at the configured limit.
     waiting = {name: len(upstream) for name, upstream in dependencies.items()}
     successors = {}
@@ -3738,6 +3738,28 @@ def _plan(
             warnings.simplefilter("ignore")
             code = compile(tree, "<local source>", "exec", dont_inherit=True)
     return code, tasks
+
+
+def _predecessors_refusal(name, options):
+    """The native ``TASK_PREDECESSORS_LIMIT`` sentence for a task over a bound,
+    else ``None``: the same count and bounds that apply and run check, so a
+    plan ``rflow plan`` accepts is not refused for them later. The execution
+    engine counts one edge per data input and one per ``after`` entry that
+    no input already names."""
+    inputs = options["inputs"]
+    if len(inputs) > _INPUT_LIMIT:
+        return (
+            f"TASK_PREDECESSORS_LIMIT: task {name} declares {len(inputs)} data inputs; "
+            f"at most {_INPUT_LIMIT}"
+        )
+    producers = set(inputs.values())
+    count = len(inputs) + sum(parent not in producers for parent in options.get("after", ()))
+    if count > _PREDECESSOR_LIMIT:
+        return (
+            f"TASK_PREDECESSORS_LIMIT: task {name} declares {count} predecessors; "
+            f"at most {_PREDECESSOR_LIMIT}"
+        )
+    return None
 
 
 def _lower_order(tasks, task_nodes, ordered):
@@ -3892,7 +3914,7 @@ def _yaml_projection(report, raw, digest):
         name, inputs, after = entry["name"], entry["inputs"], entry.get("after", [])
         if (
             not _yaml_name(name) or name in tasks
-            or type(inputs) is not dict or len(inputs) > _INPUT_LIMIT
+            or type(inputs) is not dict or len(inputs) > _ROUTE_INPUT_LIMIT
             or any(not _yaml_name(key) or not _yaml_name(value) for key, value in inputs.items())
             or type(after) is not list or len(after) > _TASK_LIMIT
             or not all(_yaml_name(parent) for parent in after)
@@ -3909,7 +3931,7 @@ def _yaml_projection(report, raw, digest):
         if "ports" in entry:
             ports = entry["ports"]
             if (
-                type(ports) is not dict or not 1 <= len(ports) + len(inputs) <= _INPUT_LIMIT
+                type(ports) is not dict or not 1 <= len(ports) + len(inputs) <= _ROUTE_INPUT_LIMIT
                 or not ports.keys().isdisjoint(inputs)
                 or any(
                     not _yaml_name(parameter) or type(port) is not dict
@@ -4083,7 +4105,7 @@ def _yaml_projection(report, raw, digest):
 
 def _yaml_bind(bind, invalid):
     """A projected YAML ``bind``: parameter -> {"asset": key, "uses"?: {...}}."""
-    if type(bind) is not dict or not 1 <= len(bind) <= _INPUT_LIMIT:
+    if type(bind) is not dict or not 1 <= len(bind) <= _ROUTE_INPUT_LIMIT:
         raise invalid
     out = {}
     for parameter, entry in bind.items():

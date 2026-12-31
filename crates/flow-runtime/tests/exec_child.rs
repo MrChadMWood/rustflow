@@ -164,6 +164,32 @@ fn python(dir: &Path) -> PathBuf {
     dir.join("bin/python3")
 }
 
+/// A task interpreter that cannot import `rflow` says so in its reply
+/// instead of exiting with only a traceback on its discarded stderr: the
+/// worker reports a launch failure that names the interpreter.
+#[test]
+fn an_interpreter_without_rflow_replies_that_it_is_missing() {
+    let dir = std::env::temp_dir().join(format!("flow-exec-bare-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let status = std::process::Command::new("python3")
+        .args(["-m", "venv", "--without-pip"])
+        .arg(&dir)
+        .status()
+        .expect("python3 is required for the SDK child test");
+    assert!(status.success());
+    let bare = ChildCommand {
+        program: dir.join("bin/python3"),
+        args: flow_runtime::exec::python::worker_args("rflow._engine_worker"),
+        env: Vec::new(),
+    };
+    let reply = exchange(&bare, b"{}", 4096, &Stop::never());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        reply,
+        Exchange::Reply(br#"{"version":1,"status":"rflow_missing"}"#.to_vec())
+    );
+}
+
 /// A private interpreter environment with `rflow` itself in its
 /// site-packages, as an installed wheel puts it.
 fn installed_python(dir: &Path) -> PathBuf {
