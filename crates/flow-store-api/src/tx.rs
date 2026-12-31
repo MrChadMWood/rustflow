@@ -1376,6 +1376,9 @@ pub trait Tx {
     /// (see `load_project`).
     fn load_limits(&mut self) -> StoreResult<Vec<crate::limits::LimitRow>>;
 
+    /// The row of limit `name`, if any. Takes no lock of its own.
+    fn load_limit(&mut self, name: &str) -> StoreResult<Option<crate::limits::LimitRow>>;
+
     /// Guard 7's read of `names` (distinct, ascending, each a row this
     /// transaction read with `load_limits`) for the invocation `(run,
     /// task)`: the active reservations other invocations hold in each, and

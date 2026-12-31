@@ -187,7 +187,7 @@ next = "Read the cause in the message. If the store is busy, repeat the command;
 
 [codes.ENGINE_STORE_FORMAT]
 section = "stores"
-when = "The store is not an execution-engine deployment: it was written by a run that keeps its own storage, such as an `--artifact-root` run. Stores are never converted."
+when = "The store is not an execution-engine deployment: it was written by a run whose plan uses a feature the execution engine does not run yet. Stores are never converted."
 next = "Use that run's own commands on this store, or give the command a new `--db` path or a database without the execution schema."
 
 [codes.ENGINE_STORE_MISSING]

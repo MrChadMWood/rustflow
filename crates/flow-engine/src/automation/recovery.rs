@@ -809,16 +809,6 @@ impl<S: Store> Engine<S> {
     }
 }
 
-/// The refusal word of a `decide_resolve` rejection.
-fn rejection_word(rejection: Rejection) -> &'static str {
-    match rejection {
-        Rejection::Stale => "stale",
-        Rejection::Conflict => "conflict",
-        Rejection::Invalid => "invalid",
-        Rejection::Inactive => "inactive",
-    }
-}
-
 /// Apply the decision of an accepted recovery evaluator outcome, in the
 /// completion transaction: the mutations to add to the accepted outcome's.
 /// A run that is not a request of a recovery evaluator applies nothing.
@@ -1064,10 +1054,7 @@ pub(crate) fn accept<T: Tx>(
             finish(
                 &mut out,
                 EvaluationResult::ResolutionRefused,
-                refused(
-                    rejection_word(rejection),
-                    json!("refused as for an operator"),
-                ),
+                refused(rejection.as_str(), json!("refused as for an operator")),
             );
         }
         Err(error) => return Err(error),

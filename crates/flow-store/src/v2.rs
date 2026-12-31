@@ -2255,6 +2255,10 @@ impl Tx for SqliteTx<'_> {
         flow_store_api::limits::limits(&mut self.session())
     }
 
+    fn load_limit(&mut self, name: &str) -> StoreResult<Option<flow_store_api::limits::LimitRow>> {
+        flow_store_api::limits::limit(&mut self.session(), name)
+    }
+
     fn load_limit_slots(
         &mut self,
         names: &[String],

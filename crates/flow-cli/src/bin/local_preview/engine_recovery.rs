@@ -543,11 +543,12 @@ fn resolve<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<Value>
     };
     let resolved = engine.resolve(&request).map_err(|error| match error {
         flow_engine::Error::Rejected(reason) => Error::Engine(format!(
-            "ENGINE_RESOLUTION_REFUSED: {reason:?}; nothing was recorded. Stale: no open \
+            "ENGINE_RESOLUTION_REFUSED: {}; nothing was recorded. Stale: no open \
              hold at that epoch; run `rflow recovery list` for the current one. Conflict: the \
              hold's record contradicts the action (a cancelled task can only be abandoned or \
              established as not started), or a different request already recorded it. \
-             Invalid: the request does not match the hold"
+             Invalid: the request does not match the hold",
+            reason.as_str()
         )),
         other => engine_error(other),
     })?;

@@ -1010,7 +1010,7 @@ impl<S: Store> Engine<S> {
         require(valid_key(name))?;
         let mut tx = self.store.begin(Intent::Read)?;
         let (_, now_ms) = tx.load_deployment()?;
-        let Some(row) = tx.load_limits()?.into_iter().find(|row| row.name == name) else {
+        let Some(row) = tx.load_limit(name)? else {
             return Ok(None);
         };
         Ok(Some(LimitDetail {
@@ -1226,7 +1226,7 @@ impl<S: Store> Engine<S> {
         let mut tx = self.store.begin(Intent::Write)?;
         let (deployment, now_ms) = tx.load_deployment()?;
         Self::active(&self.deployment, &deployment)?;
-        let Some(row) = tx.load_limits()?.into_iter().find(|row| row.name == name) else {
+        let Some(row) = tx.load_limit(name)? else {
             return Ok(None);
         };
         let pause = pause(now_ms);
@@ -1250,9 +1250,7 @@ impl<S: Store> Engine<S> {
         }
         tx.apply(mutations)?;
         let row = tx
-            .load_limits()?
-            .into_iter()
-            .find(|row| row.name == name)
+            .load_limit(name)?
             .ok_or_else(|| StoreError::Corrupt(format!("limit {name} vanished")))?;
         let view = view(&mut tx, row, now_ms)?;
         committed(tx)?;

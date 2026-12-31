@@ -512,9 +512,8 @@ vocabulary! {
 }
 
 vocabulary! {
-    /// How an automation's evaluations are computed.
-    /// `Recovery` (a recovery evaluator over held tasks) is reserved for
-    /// AU-11: checked by the schema, not yet written.
+    /// How an automation's evaluations are computed. `Recovery` is a
+    /// recovery evaluator over open holds (`flow-engine` `automation::recovery`).
     AutomationKind {
         Backfill => "backfill",
         Condition => "condition",

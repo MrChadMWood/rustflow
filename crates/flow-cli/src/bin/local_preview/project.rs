@@ -398,7 +398,11 @@ pub fn waiting_json(waiting: &flow_engine::project::RequestWait) -> Json {
             entry["subject"] = json!(subject);
             entry["held"] = json!(held);
         }
-        other => entry["reason"] = json!(format!("{other:?}")),
+        other => {
+            let detail = super::engine::wait_json(other);
+            entry["reason"] = detail["reason"].clone();
+            entry["detail"] = detail;
+        }
     }
     entry["hazard"] = json!(waiting.wait.hazard);
     entry

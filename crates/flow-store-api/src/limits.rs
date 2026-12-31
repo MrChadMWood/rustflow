@@ -500,6 +500,11 @@ pub fn limits(session: &mut dyn Session) -> StoreResult<Vec<LimitRow>> {
     rows(session, &query, &[], limit_row)
 }
 
+/// `Tx::load_limit`: the row of limit `name`, without a lock.
+pub fn limit(session: &mut dyn Session, name: &str) -> StoreResult<Option<LimitRow>> {
+    locked(session, name, "")
+}
+
 /// One limit row, locked when `lock` names a mode (PostgreSQL only).
 fn locked(session: &mut dyn Session, name: &str, lock: &str) -> StoreResult<Option<LimitRow>> {
     let lock = match session.dialect() {

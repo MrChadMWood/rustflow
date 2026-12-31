@@ -1543,7 +1543,7 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
     );
     let refused = failure(resolve("abandon", &[]));
     assert!(
-        refused.starts_with("ENGINE_RESOLUTION_REFUSED: Stale"),
+        refused.starts_with("ENGINE_RESOLUTION_REFUSED: stale"),
         "{refused}"
     );
     assert!(
@@ -1608,7 +1608,7 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
     std::fs::write(&result, document("another")).unwrap();
     let refused = failure(reconcile());
     assert!(
-        refused.starts_with("ENGINE_RESOLUTION_REFUSED: Conflict"),
+        refused.starts_with("ENGINE_RESOLUTION_REFUSED: conflict"),
         "{refused}"
     );
     let (inspected, _) = reply(call(&["inspect", "--run", "second"]));

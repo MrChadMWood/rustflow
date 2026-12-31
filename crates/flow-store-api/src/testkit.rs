@@ -754,6 +754,11 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_limits()
     }
 
+    fn load_limit(&mut self, name: &str) -> StoreResult<Option<crate::limits::LimitRow>> {
+        self.controls.limit_reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.load_limit(name)
+    }
+
     fn load_limit_slots(
         &mut self,
         names: &[String],
