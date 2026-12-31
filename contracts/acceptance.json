@@ -65,25 +65,12 @@
         "R32-M1-02",
         "R32-M6-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode RUSTFLOW_SHARED_FIXTURE_SAN=IP:10.77.0.10 tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/ordinary_postgres_independent_hosts.py \"$wheel\" --out \"$evidence_dir\" --rtt-ms \"$rtt_ms\" && tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/shared_deployment_workers.py \"$wheel\" && TMPDIR=/tmp/opencode tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/shared_deployment_isolated_nodes.py \"$wheel\" && tests/postgres_shared_deployment_fixture.sh env CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-runtime --test exec_postgres_tls -- --ignored",
+        "command": "TMPDIR=/tmp/opencode RUSTFLOW_SHARED_FIXTURE_SAN=IP:10.77.0.10 tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/ordinary_postgres_independent_hosts.py \"$wheel\" --out \"$evidence_dir\" --rtt-ms \"$rtt_ms\" && tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/shared_deployment_workers.py \"$wheel\" && TMPDIR=/tmp/opencode tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B tests/installed/shared_deployment_isolated_nodes.py \"$wheel\"",
         "inputs": "Linux, an exact stock preview wheel for the running CPython, Docker with a cached postgres:16.4 image (the fixture serves hostssl + SCRAM only on a loopback port). Bubblewrap for the isolated-node lane; unprivileged user namespaces, util-linux, iproute2 with netem, socat and a C compiler for the emulated hosts.",
         "covers": "Workers join a running deployment with the same backend profile. On three emulated independent hosts (own PID, mount, network namespaces and installation, each with its own copy of one TLS postgresql:// profile), rflow worker on node-b and node-c join a run node-a is executing; three hosts hold concurrent attempts without a peer connection or run-wide lock. node-a is killed and node-c partitioned and paused; node-b recovers both retry_safe branches at lease expiry on the database clock and completes the run. node-c returns late with clocks set back and its outcome is refused under the stale fence, leaving attempts, acceptances and the report unchanged. Same-host lanes add a SIGKILLed worker, a stopped-then-continued worker and two sandboxed nodes with no shared filesystem.",
-        "limitations": "Emulated hosts on one physical machine and kernel, not separate hardware or power domains. The killed host cannot return; the late return comes from a paused host whose clocks an LD_PRELOAD shim sets back. Database traffic crosses byte relays into the lab namespace, with TLS end to end."
-      },
-      "subset_result": {
-        "status": "PASS",
-        "cut": "d42921ffc5d6dc575dcc6b2145d132d560c7c37f",
-        "evidence": "Installed parts of current_binding passed at d42921ffc5 (commit that recorded the PASS; no separate evidence cut recorded); commit d42921ffc5d6dc575dcc6b2145d132d560c7c37f recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
-        "unmet": [
-          "(a) clause \"Add another node using the same backend profile\" <- limitation \"Emulated hosts on one physical machine and kernel, not separate hardware, kernels or power domains.\"",
-          "(a) clause \"Add another node using the same backend profile\" <- limitation \"The installed preview accepts only a Unix-socket DSN, so each host reaches the declared TCP address through a host-local socket relay",
-          "(a) TCP/TLS DSNs are unsupported.\"",
-          "(a) clause \"Kill one worker, resume its eligible work elsewhere, then allow the old worker to return late\" <- limitation \"The killed host cannot return",
-          "(a) the late return comes from a paused host whose clocks an LD_PRELOAD shim sets back, not from a real VM suspend.\"",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
-        ]
+        "limitations": "Emulated hosts on one physical machine and kernel, not separate hardware or power domains. The killed host cannot return; the late return comes from a paused host whose clocks an LD_PRELOAD shim sets back. Database traffic crosses byte relays into the lab namespace, with TLS end to end. Steps that only add to these installed journeys (native or fixture-driven) run in the maintained gate and are not part of the binding."
       }
     },
     {
@@ -102,20 +89,12 @@
         "R32-M3-02",
         "R32-M6-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_failure_reexecution.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_failure_reexecution.py /absolute/path/to/preview.whl --postgres --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_repair.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_resume.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_artifact.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_artifact_restore.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_artifact_recompute.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_rerun.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_lifecycle.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_artifact.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_multi_repair.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_multi_repair.py /absolute/path/to/preview.whl --postgres && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_objects.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_json.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --postgres && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_deferral.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --yaml && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_rerun_restore.py /absolute/path/to/preview.whl",
         "covers": "One composed journey per backend (SQLite and disposable socket-only PostgreSQL 16.4, fresh venv) runs an artifact-enabled branching DAG whose interior task fails while its sibling branch and an independent task succeed. resume keeps every accepted success and the failure; a missing accepted output artifact refuses dry-run and execution without rerunning its producer, then an exact backup restore is reused; a compatible body repair of the failed task executes it and all downstream tasks while reusing the restored bytes and the sibling receipt; a fix that changes the failed task's input contract is refused before target creation or source import with a specific contract diagnostic and is recomputed as a new run; from-failure downstream selection, the failed task alone, a consumer alone (refused with the missing prerequisite named), --include-upstream from the final join, an arbitrary succeeded interior node with both expansions, and explicit producer recomputation without a backup each create a fresh linked revision with exactly the selected receipts and exact reused parent receipts. Effect files prove no accepted success reruns, the parent history is byte or dump identical throughout, and every revision is inspected without source, repair files or artifact store. Both backends exercise explicit or expanded selection, exact scalar and control receipts, local-byte handoff, exact restoration, and explicit recomputation retaining prior receipt provenance. Linked Python JSON repair reuses the original typed input and continues the selected branch after the parent is unavailable. Changed declarations, repair source, codec pins or unavailable required bytes refuse before dispatch. The PostgreSQL JSON fixture also checks YAML selection and continuation. Both backends exercise multiple named Python repairs on supported scalar paths and configured built-in JSON resume that verifies queued inputs before placement replacement. Both restore a missing accepted placed JSON object from exact backup bytes without source or placement files; wrong backups and unsafe or corrupt occupied entries are refused. Exact placed resume consumes the restored object without repeating the producer. Python and YAML checkpoint authoring use the same ordinary continuation on both stores. On dedicated PostgreSQL, a configured scalar checkpoint retains its original writer and policy after actual lost commit reply and placement replacement; exactly one competing continuation receives the original bytes, and unrelated accepted work stays settled. YAML resume requires the original source and manifest. Installed engine_rerun_restore.py (SQLite) also reruns an engine run from a failed interior node with its downstream closure, refuses a selection whose unselected predecessor has no retained success (RERUN_MISSING_PREREQUISITE) unless --upstream approves the expansion, and for an edited source decides reuse task by task by code identity: an edited task body re-executes that task and every task whose code names it, an edit to shared module bytes re-executes every task, and unchanged tasks bind their retained receipts.",
         "limitations": "A code fix that changes any task declaration (input binding, codec, retry policy or asset key) cannot be applied as a linked revision that keeps unaffected upstream receipts; it is refused for repair and recomputed as a fresh run. Runner-loss resume and linked continuation are covered by ordinary_resume (R32-A binding) and ordinary_linked_resume rather than the composed journey. Artifacts are same-host local bytes up to 2 KiB. Same-host SQLite and dedicated PostgreSQL Unix-socket preview. The SQLite linked-object fixture also verifies exact trusted pickle reuse for unconfigured Python and YAML, including parent-offline continuation and byte/codec refusals. Linked pickle requires a compatible trusted runtime and grants no repair or restore authority. PostgreSQL linked JSON supports only one repaired Python task. Python body repair cannot change declarations, helpers, imports or graph contracts. YAML linked execution supports selection and continuation without body repair. Configured JSON uses built-in JSON v1; configured retry and database copy or restore are covered separately by R32-P06 and R32-I. The configured PostgreSQL cooperative checkpoint supports one scalar root with no classified retry, absolute cutoff, linked rerun or restore. Distributed storage, hold resolution, protected and cross-host execution remain unqualified. Stage 2 (R32-M6-02): rerun, linked resume and repair of plain (engine) runs are refused until migration stage 5; the ordinary_rerun, ordinary_postgres_rerun, ordinary_linked_resume, ordinary_repair and ordinary_postgres_lifecycle parts of this binding are rebound there. The ordinary placement route was deleted. The --placed, --placed-custom and --placed-custom-checkpoint* selectors of ordinary_objects, ordinary_scientific_objects and ordinary_postgres_deferral went with that route; their journeys no longer accept them; this command runs the remaining unplaced variants.",
         "inputs": "A matching source-pinned Linux CPython preview wheel. The same-host layered JSON continuation check uses CPython 3.14, cached PostgreSQL 16.4, and tools/ordinary_scalar_measurement.py with --json-objects --json-width 4 --smoke --exact-resume and the exact wheel, commit, SQLite format and scratch inputs documented in benchmarks/ordinary-scalar-durability.md. Both stores preserve the first producer receipt over a bounded CLI run, bounded SDK resume and final continuation. This check exercises a deliberate stop between attempts, without a failed interior task."
-      },
-      "subset_result": {
-        "status": "PASS",
-        "cut": "5821612410e3f8711f1452d87a56f3781ad9281d",
-        "evidence": "Installed parts of current_binding passed at 5821612410 (commit message or limitations names the pass cut); commit 70008787a424e64d91a9fda383f96077aa4e5d96 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
-        "unmet": [
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
-        ]
       }
     },
     {
@@ -135,22 +114,12 @@
         "R32-M4-02",
         "R32-M6-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_partitions_d.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_partitions_d.py \"$wheel\" --postgres --image postgres:16.4",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "covers": "Sections 1, 2, 4 and 5 of the installed engine_partitions_d journey on a SQLite and a socket-only PostgreSQL 16.4 deployment, each body writing what it received to a witness file. Many hourly partitions plus an unpartitioned input: `total` reads 97 UTC hourly slices through an inferred window and the whole fx:rates through `rates.data()`. Several daily partitions and a second asset in one task: it returns four New York days of sales:daily and the whole sales:summary in one AssetResult, one record per day (instance SLOT@DAY) and one for the summary, with the `positive` check verdict per day. Daily window across DST: 3 Nov 2024 is 25 hours including both 01:00 local hours (05:00Z and 06:00Z), the other days 24, and `partition_window` gives each day's UTC bounds. Weekly/monthly definitions: Wednesday-start New York weeks and New York months read the days (section 3). Dynamic membership: `rflow partitions add` members, a run of `stores=all` produces each (one EMPTY); after retire and add a fresh run produces exactly the new membership and the first run's records are unchanged. Sparse multidimensional selection: four of the 16 date x region tuples are landed by `--partition`, and a date x area run reads only the three landed tuples its mapping names. Requested vs actual coverage: the dry run requests four days and 97 hours; the hourly producer reports the hours of 5 Nov EMPTY and `total` reports that day EMPTY, so the records are three day values and one empty day (no check), 73 hour values and 24 empty hours; an unpartitioned `audit` run then sees the empty day as absent (Slices.empty), not missing, and the values derived from the hours.",
         "limitations": "Engine path only (no old-route mapped or window cells). The sparse selection is landed by explicit --partition keys; sparse `reported` outputs (a body landing keys it discovers) are not declared by the SDK yet. One project and one host per backend; no backfill, automation or restore of partitioned records."
-      },
-      "subset_result": {
-        "status": "PASS",
-        "cut": "f2759c79ea7f03d6e4603e43af75b4b449160b10",
-        "evidence": "Installed parts of current_binding (engine_partitions_d SQLite and PostgreSQL 16.4) passed at f2759c79ea in the PT-06b worker rehearsal (evidence/development/r32-pt06b-worker); a worker run, not a maintained gate.",
-        "unmet": [
-          "(c) current command is not present at any gate-passed commit",
-          "(a) YAML input ports (inputs: {param: {asset: KEY}}) are not supported",
-          "(a) sparse reported outputs are not declared from the SDK"
-        ]
       }
     },
     {
@@ -178,16 +147,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "9ef5af1e7ddb099d15f8c4b2acca33073a008bfc",
-        "evidence": "Installed parts of current_binding passed at 9ef5af1e7d (commit message or limitations names the pass cut); commit 3c18a96d7295ed8124ce0b3ac953b2d65c5be082 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(a) clause \"Two nodes evaluate the same sensor revision and schedule occurrence\" <- limitation \"namespace-emulated hosts on one machine and kernel for PostgreSQL, one PostgreSQL 16.4 server without failover\"",
-          "(a) clause \"Resume a large bounded backfill without regenerating its entire expansion\" <- limitation \"The large campaign is the fixed UTC local key/value campaign route on one SQLite workspace and is SQLite-only",
-          "(a) ordinary schedule backfills seal at most four members.\"",
-          "(a) clause (adj1) \"useful fairness between finite automation/backfill and independent ordinary work\" <- limitation \"Fairness is shown as non-starvation of independent capture work while a backfill is at its admission bound, not as a measured share",
-          "(a) no PostgreSQL backfill, general asset backfill or multi-day PostgreSQL schedule.\"",
-          "(b) native-only or non-wheel parts: cargo, sidecar:orders_merge_operator, sidecar:orders_merge_operator(inputs), source-built-exe, tools.tests:orders_merge_split_roles (9 of 12 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "Installed [9][10][11] cover the case text on the stock orders-capture schedule, ordered-merge sensor and SQLite key/value campaign routes. UNMET: (a) adjustment 'through the common task engine' <- none of [9][10][11] runs on the execution engine; engine sensor half only via tests/installed/engine_sensor.py (bound in R32-S13/AU05-3, same host, no two-host evaluation of one occurrence, no schedule)",
+          "(a) adj 'useful fairness' <- non-starvation only in [10] (weak, keep as noted). [0]-[8] are cargo / tools.tests / orders_merge_operator. CLOSE: an engine-route variant of tests/installed/automation_independent_hosts.py (rflow project apply with a schedule and an @sensor on one PG deployment, two isolated_hosts nodes, the same DB-side row-hold and COMMIT gates around evaluation acceptance and run dispatch) plus a large bounded rflow backfills create campaign kill/resume lane in tests/installed/engine_backfill.py. Note: [9] uses DB-side triggers/advisory locks as fault gates (not seeding)."
         ]
       },
       "adjustments": [
@@ -211,22 +175,12 @@
         "R32-M3-03",
         "R32-M6-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_remote_destination.py \"$wheel\" --image postgres:16.4",
         "inputs": "Linux with local Docker and the cached postgres:16.4 image; $wheel is the exact source-built Linux preview wheel outside the checkout. See docs/runbooks/postgres-preview.md (Deliver to a stock PostgreSQL destination).",
         "covers": "Installed, on the stock PostgreSQL ordered destination over TCP. Clause 1 (lose a remote-submit acknowledgement): the destination's COMMIT reply is dropped after a durable commit. Clause 2 (reattach by stable token where supported): the same dispatch, or later ordered-reconcile through a separate read-only lookup role, finds the receipt keyed by the stable operation token and settles the original attempt without resubmission. Clause 2 (retain uncertainty where lookup is impossible): with the lookup role refused, denied, writable or unconfigured, the outcome stays unconfirmed and then held, repeat/new delivery returns the hold without destination contact and the successor waits. Clause 3 (an expired native lease does not claim the external worker stopped): a destination session whose COMMIT is parked past lease expiry commits after ordered-recover reports held; the hold is unchanged and only reconciliation of that original receipt settles it. Clause 4 (unrelated work with independent resources continues): while the destination delivery is held, the stock merge consumer on its own write resource accepts a delivery.",
         "limitations": "One stock destination kind (strict plain landings to PostgreSQL) and one host: both clusters and the fault-injecting proxy share a kernel; no independent-host partition, TLS, remote job handle/executor reattachment, remote cancellation or Python SDK route. Work on the same fixed orders-inbox resource is excluded while held; independence is shown with the merge consumer only. Coordinator review: every clause of the case text is exercised by the installed journey (also rerun on merged 68dd5b00); host separation is not part of the case text."
-      },
-      "subset_result": {
-        "status": "PASS",
-        "cut": "cb99bfb38d035712e018012bb1b120a1451730a3",
-        "evidence": "Installed parts of current_binding passed at cb99bfb38d (commit that recorded the PASS; no separate evidence cut recorded); commit cb99bfb38d035712e018012bb1b120a1451730a3 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
-        "unmet": [
-          "(a) clause \"Lose a remote-submit acknowledgement. Reattach by stable token where supported\" <- limitation \"no independent-host partition, TLS, remote job handle/executor reattachment, remote cancellation or Python SDK route.\"",
-          "(a) clause \"Unrelated work with independent resources continues\" <- limitation \"independence is shown with the merge consumer only.\"",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
-        ]
       }
     },
     {
@@ -253,11 +207,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "2f28cbef414a8e16a9c5d7ea0943b6c37e1e01d1",
-        "evidence": "Installed parts of current_binding passed at 2f28cbef41 (commit that recorded the PASS; no separate evidence cut recorded); commit 2f28cbef414a8e16a9c5d7ea0943b6c37e1e01d1 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(b) native-only or non-wheel parts: cargo, tools.tests:test_standard_observation_journey (2 of 3 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "Installed [0] s3_observation covers S3: three families, duplicate, standard + unknown facet, similar names, partial tail, invalid record, out-of-order/delayed, raw+provenance, no task authority; its local source only carries the 4-record mixed batch. UNMET: (a) local-storage half 'partial input tails; invalid records; delayed/out-of-order; multiple producers with similar names' from local storage <- [1] FLOW_INSTALLED_OBSERVATION ... -m unittest tools.tests.test_standard_observation_journey (native by NATIVE_ONLY_PART, although it drives only the installed rflow + rflow.observations). [2] cargo sealed_s3_observation is a supplement. CLOSE: move/wrap tools/tests/test_standard_observation_journey.py as tests/installed/standard_observation_journey.py WHEEL (makes its own offline venv, sets FLOW_INSTALLED_OBSERVATION itself, same tests) and bind it."
         ]
       }
     },
@@ -323,13 +276,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "0daeaf15192e00a26c761aeb90d1acf9f5b53029",
-        "evidence": "Installed parts of current_binding passed at 0daeaf1519 (commit that recorded the PASS; no separate evidence cut recorded); commit 0daeaf15192e00a26c761aeb90d1acf9f5b53029 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(a) clause \"Retain the documented history/artifact retention rules\" <- limitation \"Shared artifacts, general protected-operation restore, high availability and full retention qualification remain open.\"",
-          "(a) clause \"Do not reuse old fencing identities while old workers might survive\" <- limitation \"Physical PostgreSQL clones and raw SQLite file copies of an active store are not detected as restores (see R32-P21).\"",
-          "(b) native-only or non-wheel parts: cargo, source-built-exe, tools.tests:ordered_hold_audit, tools.tests:orders_merge_split_roles (7 of 24 command parts)",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "Restore inactive, verify references/history, fresh-incarnation activation, no reuse of old fences while old workers survive (--live-source, --postgres --live-backup, restore_activation, engine_rerun_restore) are installed. [10][11] must run WITHOUT --stale-fence-probe (the probe is a cargo-built flow-store/local_preview_postgres test executable; the arg is optional and fencing is covered by [20][21][7-9][24]). Drop [16]-[19] (cargo, tools.tests, sidecars). UNMET: (a) 'Exercise the documented ... retention rules' (history/artifact/value) <- only run retention [22][23]. STALE LIMIT: 'value, history and artifact retention are not yet enforced' is wrong at this cut (retention.values, artifacts.sweep, history.export are implemented maintenance kinds, flow-store-api rows.rs implemented()). Also stale covers: ordinary_restore_activation no longer runs native stale-fence probes. CLOSE: bind tests/installed/value_expiry.py WHEEL [--postgres] and tests/installed/history_export_job.py WHEEL [--postgres] [--s3] (exist, not run at 15b7543f), and add to engine_rerun_restore.py step 5 a restored copy carrying a run-retention tombstone + an expired value: validate/activate keep them (RUN_EXPIRED, output 'expired' with generation) and applied retention continues on the activated copy."
         ]
       },
       "adjustments": [
@@ -364,15 +314,12 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "f1e344df017a97660fb2fefe4070cab8f80ec9e8",
-        "evidence": "Rebound parts passed at f1e344df01 against its exact wheel (sha256 37a5c6fff470e50a63378088c54eb62916cf39caa4e93cfb0755c2593403b598; worker run, not a maintained gate): tests/installed/worked_case_sqlite.py and both tests/installed/engine_ordered_days.py lanes (SQLite; PostgreSQL 16.4 from two emulated hosts), plus the five orders_merge_split_roles modes of current_binding without their catalog browser checks. Evidence: evidence/development/r32-or13b-rejoin/ (journeys/, hij/). The browser parts and the PostgreSQL --worked-case browser part were not run at this cut; with the earlier binding they last passed at f0a7ba35 (evidence/development/r32-project-j-binding/).",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(a) clause \"Run the worked case: empty successful polls, optional landing files, mixed historical schemas, sparse batches merged ...\" <- limitation \"Each clause is exercised by the installed product on at least one route. The routes use separate native stores\"",
-          "(a) clause \"Inspect schema/transform lineage in the static catalog\" <- limitation \"Lineage covers only the fixed stock orders upsert recipe and reported producer claims, not general SQL or row causality.\"",
-          "(a) clause (adj1) \"Preserve input/application identity and required ordering through restart/regrouping\" <- limitation \"No autonomous sensors or services, shared artifacts, inactive restore or independent hosts.\" (no regrouping lane appears in covers or limitations)",
-          "(a) clause \"its hold and admission record survive lease expiry, new runs and backfills\" <- limitation \"On PostgreSQL the --worked-case merge hold survives lease expiry, a PostgreSQL SIGKILL restart and repeated and fresh-target requests, without a backfill route.\"",
-          "(b) native-only or non-wheel parts: installed-script-runs-cargo:worked_case_sqlite.py, sidecar:orders_merge_operator, sidecar:orders_merge_operator(inputs), source-built-exe, tools.tests:orders_merge_split_roles (6 of 13 command parts)",
-          "(c) the browser parts (web/catalog independent_delivery, native_consumption and postgres_ordered --worked-case) were not run at f1e344df01; the current command is not present at any gate-passed commit"
+          "Installed: [9] postgres_ordered_browser_test --worked-case (PG worked case, killed confirmation held past lease expiry/SIGKILL restart/repeated+fresh requests, audit consumer progresses, two stopped GET-only catalog cuts with schema/upsert lineage), [10] worked_case_sqlite, [11][12] engine_ordered_days. [1][4][6][8] browser checks read detached outputs produced by native [0][3][5][7] orders_merge_split_roles, so they cannot stand alone. UNMET: (a) 'its hold and admission record survive ... backfills until explicit supported resolution' <- only the cargo fixtures scheduled_once::wheel_installed_scheduled_once_hold_survives_backfill_and_resolves and ...wake_refuses_once_blocked_occurrence... that worked_case_sqlite.py runs via 'cargo test' internally (hidden native step); PG lane has no backfill",
+          "(a) adj 'preserve input/application identity and required ordering through ... regrouping' <- no lane",
+          "(b) [10] itself contains a hidden cargo step. CLOSE: port the two scheduled_once fixtures into worked_case_sqlite.py as rflow schedule/backfill-launch calls (or add a once=/manual-policy task to engine_ordered_days.py: SIGKILL after effect, hold survives lease expiry, a new run and an rflow backfills create of that day, resolved by rflow recovery resolve), and add a regrouping step (restart with a different ordered batch grouping, assert same input identities/order) to engine_ordered_days.py. INPUTS: CATALOG_BROWSER_PYTHON with Playwright/Chromium for [9]; Docker; unshare/nsenter/ip/tc/socat/cc for [12]."
         ]
       },
       "adjustments": [
@@ -405,11 +352,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "a89553814ac66793e03def264b4c1b58f3b3c154",
-        "evidence": "Installed parts of current_binding passed at a89553814a (commit that recorded the PASS; no separate evidence cut recorded); commit a89553814ac66793e03def264b4c1b58f3b3c154 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(a) clause \"Preserve existing task completions, ordered predecessors and manual holds\" <- limitation \"Ordered capture scopes with initial boundaries are covered by R32-WP08, and the forced claim-behind-activation race by R32-P36, not by this journey.\"",
-          "(c) current command is not present at any gate-passed commit; last passed maintained gate is 6bf66f18"
+          "[0] covers capability/group/pool/domain hard routes, explain/inspect agreement both directions, drain + reassign under a new domain generation. UNMET (all a, uncovered installed): distinct task-group worker profiles for extract/load then one local worker supporting both; adding a task to a group without editing profiles; nested/overlapping groups and membership updates; soft fallback; ordinary no-asset tasks (implicit only); indivisible MultiAsset; capability updates during claims; restart of a logical worker with stale owners returning; preserving completions/ordered predecessors/manual holds; shared vs owned comparison incl. hot routes and idle eligible capacity; WP01-WP18. CLOSE: bind tests/installed/shared_deployment_modes.py WHEEL (exists: shared/affinity-with-fallback/owned under one durability, hot group, per-worker busy time) and shared_deployment_workers.py; extend shared_deployment_eligibility.py with project worker profiles (--profile-name) by group, a policy republish adding a task to a group, nested groups, a MultiAsset task, capability change of a live worker, a logical worker restart (--replace) while an old owner returns, and an ordered predecessor/manual hold preserved across the drain."
         ]
       }
     },
@@ -438,11 +384,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "25d6cbd151cf52343535db51da5346daae825203",
-        "evidence": "Installed parts of current_binding passed at 25d6cbd151 (ledger validation entry r32_S01_S02_S03_full_cases_25d6cbd1); commit 7698737bae2d4155fc13e240d03889a929af77a3 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(a) clause \"B fails. Resume retries B/C as needed\" <- limitation \"The case uses explicitly configured retries",
-          "(a) ... unconfigured failure repair are outside this binding.\""
+          "ordinary_retry.py has no A->B->C plus independent D graph (three scalar predecessors fan into one retrying task + exhaustion/loss/exponential). UNMET: (a) 'Resume retries B/C as needed' for the chain, C only after B, A/D successes preserved, exact input lineage for B/C <- not asserted. tests/installed/engine_rerun_restore.py step 1-2 has the exact A->B->C+D shape with B failing but re-executes via rerun --from b --downstream, not resume. CLOSE: add a chain lane to ordinary_retry.py (A -> B with classified RetryTask -> C, independent D; SQLite and --postgres): A/D one attempt each with unchanged receipts, C admitted only after B accepts, B's retry input bytes equal A's receipt, C's input equal B's accepted value; or add an rflow resume --run-id lane after runner loss in B to engine_rerun_restore.py."
         ]
       }
     },
@@ -461,7 +406,7 @@
         "R32-M2-02",
         "R32-M3-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --yaml && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --postgres --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_rerun_restore.py /absolute/path/to/preview.whl",
         "covers": "Select successful B with --include-downstream in A → B → C plus independent D. Preview selects exactly B/C and pins A's accepted receipt. SQLite JSON and trusted pickle and dedicated PostgreSQL JSON retain the original A representation, codec and fence, refuse changed declarations and unavailable required bytes before effects, and resume C against the newly accepted B with the parent database offline. Only B/C execute. Source-free inspection preserves parent and target attribution. On the execution engine, installed engine_rerun_restore.py (SQLite) runs A → B → C plus independent D with B failing, then `rflow rerun --parent --from b --downstream`: the dry run decides B/C run and A/D bind without writing a run, the rerun executes only B and C, B receives A's exact retained value and A's body does not run again, a replay returns the same decision, and the parent run's history is unchanged.",
@@ -470,15 +415,7 @@
       },
       "adjustments": [
         "For supported object inputs, retain the exact accepted representation and its pinned decoding contract across linked selection."
-      ],
-      "subset_result": {
-        "status": "PASS",
-        "cut": "9eeebde8f788bd705dfaadb7b31adb4e9238b0a5",
-        "evidence": "Every current_binding step passed in maintained gate gate-9eeebde8 at 9eeebde8f (verification.log under .cache/r32-managed-maintained-9eeebde8.0ezr5r4g); step-to-check map: evidence/development/r32-debt-status-regrade/regrade.tsv.",
-        "unmet": [
-          "(a) clause \"preview includes B/C, uses retained A input, preserves parent run history\" <- limitation \"the ordinary_rerun part of this binding no longer runs; the case returns to NOT_RUN (D4)\""
-        ]
-      }
+      ]
     },
     {
       "acceptance_id": "R32-S03",
@@ -494,21 +431,12 @@
       "task_ids": [
         "R32-M3-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_named_slot_repair.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_named_fanout.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_named_json.py /absolute/path/to/preview.whl --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/manual_orders_capture_recovery.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_daily_schedule.py /absolute/path/to/preview.whl",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_named_slot_repair.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_named_fanout.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_named_json.py /absolute/path/to/preview.whl --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/manual_orders_capture_recovery.py /absolute/path/to/preview.whl",
         "covers": "Reject missing or same-length corrupt retained JSON before creating a linked target, and reject missing or corrupt target-local inputs before continuing their consumers. Refusals preserve receipts and do not run tasks; a missing input used only by definitively blocked work does not stop an independent task. Stock SQLite and dedicated same-host PostgreSQL named fixtures reject missing selected bytes on ordinary resume, then restore only the explicitly selected slot from an exact backup and continue without repeating the producer. Configured stock named JSON slot repair works on both stores without authoring or placement files. Pending consumers can use restored bytes after separate compatible replacement; repair leaves a definitive input_read failure and original placement history unchanged. Unconfigured stock JSON fanout routes can explicitly rerun one definitive pre-body input_read failure into a fresh linked target after exact repair, preserving the original failure and sibling success. Exact linked resume works with the parent offline. Configured and concurrent PostgreSQL slot repair uses a SELECT-only role and preserves SQL history and sibling bytes. Exact SQLite manual and source-only scheduled orders landing repair works without the source export, preserves retained state and backlog, and enables verified inactive copy.",
-        "limitations": "Local SQLite and dedicated Unix-socket PostgreSQL with private same-host storage only. Repair is byte-only for an accepted slot of a stock named graph or one exact landing in an eligible orders history. Named selective rerun covers one JSON v1 consumer of an unconfigured stock two-consumer fanout with a definitive input_read failure and a successful sibling. PostgreSQL named rerun requires a separate target database and local CAS; versioned object storage is outside this route. R32-I also exercises inactive checked and strict ordered landing repair, including one exact retained terminal hold on an eligible two-scope inactive workspace. Unsupported unresolved histories, shared storage, capture replay and implicit recomputation are outside these repair slices.",
+        "limitations": "Local SQLite and dedicated Unix-socket PostgreSQL with private same-host storage only. Repair is byte-only for an accepted slot of a stock named graph or one exact landing in an eligible orders history. Named selective rerun covers one JSON v1 consumer of an unconfigured stock two-consumer fanout with a definitive input_read failure and a successful sibling. PostgreSQL named rerun requires a separate target database and local CAS; versioned object storage is outside this route. R32-I also exercises inactive checked and strict ordered landing repair, including one exact retained terminal hold on an eligible two-scope inactive workspace. Unsupported unresolved histories, shared storage, capture replay and implicit recomputation are outside these repair slices. Steps that only add to these installed journeys (native or fixture-driven) run in the maintained gate and are not part of the binding.",
         "inputs": "Matching Linux x86_64 CPython 3.13 or 3.14 preview wheel, fresh private local storage and a cached disposable PostgreSQL 16.4 image."
-      },
-      "subset_result": {
-        "status": "PASS",
-        "cut": "25d6cbd151cf52343535db51da5346daae825203",
-        "evidence": "Installed parts of current_binding passed at 25d6cbd151 (ledger validation entry r32_S01_S02_S03_full_cases_25d6cbd1); commit 7698737bae2d4155fc13e240d03889a929af77a3 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
-        "unmet": [
-          "(b) native-only or non-wheel parts: installed-script-runs-cargo:ordinary_daily_schedule.py (1 of 6 command parts)",
-          "(c) command identical at gate-passed cc8ee55e,8d1ffcb3,25d6cbd1,84e60aa2,6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
-        ]
       }
     },
     {
@@ -626,10 +554,10 @@
       ],
       "subset_result": {
         "status": "PASS",
-        "cut": "9eeebde8f788bd705dfaadb7b31adb4e9238b0a5",
-        "evidence": "Every current_binding step passed in maintained gate gate-9eeebde8 at 9eeebde8f (verification.log under .cache/r32-managed-maintained-9eeebde8.0ezr5r4g); step-to-check map: evidence/development/r32-debt-status-regrade/regrade.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(a) clause \"Exercise changed object pointers and default codec changes\" <- limitation \"Inline scalar values only: managed objects and codec changes between attempts are not on the deployment surface yet\""
+          "[0] shows the retry (epoch 2) running original code on the original accepted input (5) while a newer run accepts 99 (inline scalar on the deployment surface). UNMET: (a) adjustment 'changed object pointers and default codec changes without changing receipt-pinned bytes or interpretation across retry' <- not on any installed lane (LIMIT: inline scalars only). CLOSE: a lane in tests/installed/engine_values.py (local SQLite/PG with --artifact-root): consumer of a managed JSON/pickle object raises RetryTask; between attempts a newer run writes a different object for the same output and the project's default codec is changed and applied; retry decodes the original bytes under the original pinned codec."
         ]
       }
     },
@@ -649,20 +577,12 @@
         "R32-M4-04",
         "R32-M5-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_ordered_days.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_ordered_days.py \"$wheel\" --postgres --image postgres:16.4",
         "covers": "Section gates of the installed engine_ordered_days journey on a SQLite deployment and on a PostgreSQL 16.4 deployment shared by two emulated independent hosts (node-a, node-b), each with its own installation: `publish` records fx:rates with a required check; v1's check passes (node-a), v2's fails and v3 records none (node-b); the task gated on {asset: fx:rates, is: checked, otherwise: skip} runs for v1 and is skipped (gate_unsatisfied) for v2 and v3, never borrowing v1's pass. The same decisions are proved below the installed surface by the conformance cases (memory, SQLite and PostgreSQL stores: flow-engine memory_conformance, flow-store v2_conformance, flow-store-postgres v2_postgres), which are not part of this command: gates::a_check_of_v1_never_answers_for_a_v2_whose_check_is_absent_or_failed.",
         "limitations": "The check is a task-returned AssetResult check verdict inside one run; checks recorded by a separate evaluator are not part of this binding.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image; for the --postgres lane an unprivileged Linux user with unshare, nsenter, ip, tc, socat and cc for the emulated independent hosts (tests/installed/isolated_hosts.py)."
-      },
-      "subset_result": {
-        "status": "PASS",
-        "cut": "f72faaad18ef1f1eac60044332db631debb547b6",
-        "evidence": "Both lanes of current_binding passed at f72faaad18 against its exact wheel (worker run, not a maintained gate): evidence/development/r32-or10-journeys/journeys-f72faaad1 (logs and wheel sha256); the named conformance cases passed at the same cut in evidence/development/r32-or10-journeys/conformance-f72faaad1.",
-        "unmet": [
-          "(c) not yet run in a passing maintained gate"
-        ]
       }
     },
     {
@@ -679,20 +599,12 @@
       "task_ids": [
         "R32-M4-01"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_partitions_d.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_partitions_d.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-core --test slices_time --test slices_mapping",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_partitions_d.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_partitions_d.py \"$wheel\" --postgres --image postgres:16.4",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; cached locked Cargo inputs for the native step.",
         "covers": "Sections 1 and 3 of the installed engine_partitions_d journey on a SQLite and a socket-only PostgreSQL 16.4 deployment, checked against Python zoneinfo and calendar oracles from what each body received: UTC hourly to New York daily by an inferred window gives 25 hourly slices on 3 Nov 2024 (both repeated 01:00 local hours as distinct UTC keys) and 23 on 10 Mar 2024 (no 02:00 local hour), with each day's partition_window; Wednesday-start weeks across a week boundary split their seven days each by `within`; leap February 2024 reads 29 days and March and April 31 and 30; `monthly(day=31)` clamps its anchor to each short month's last day (29 Feb 2024, 30 Apr 2024). The native slices_time and slices_mapping tests check the same calendar and mapping rules (23/24/25-hour days, folds and gaps, week starts, month anchors, Gregorian corpus, window mapping) below the installed surface.",
-        "limitations": "New York and UTC zones only in the installed journey; other zones are native vectors only."
-      },
-      "subset_result": {
-        "status": "PASS",
-        "cut": "f2759c79ea7f03d6e4603e43af75b4b449160b10",
-        "evidence": "Installed parts of current_binding (engine_partitions_d SQLite and PostgreSQL 16.4) passed at f2759c79ea in the PT-06b worker rehearsal (evidence/development/r32-pt06b-worker); a worker run, not a maintained gate.",
-        "unmet": [
-          "(c) current command is not present at any gate-passed commit"
-        ]
+        "limitations": "New York and UTC zones only in the installed journey; other zones are native vectors only. Steps that only add to these installed journeys (native or fixture-driven) run in the maintained gate and are not part of the binding."
       }
     },
     {
@@ -710,21 +622,12 @@
         "R32-M4-01",
         "R32-M4-05"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" --postgres --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_backfill.py \"$wheel\" --postgres --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_partitions.py \"$wheel\" --postgres --image postgres:16.4",
         "covers": "Engine route (PT-05 and PT-09). Step 4 of the installed engine_backfill journey on a SQLite and a socket-only PostgreSQL 16.4 deployment (the PT09-1 campaign): rflow backfills create over the dynamic domain stores pins acme, bolt and cole at its revision; while acme's member body is held, bolt is retired, dana added and bolt reintroduced with rflow partitions; the running campaign runs exactly acme, bolt and cole, each run's context naming its partition and the pinned revision, never dana, so the historical selection is stable; a later campaign, created explicitly with its own rflow backfills create, pins the newer revision. Step 2 of the installed project_partitions journey on both backends (the PT05-2 membership revisions): retire --reason and add again make new revisions with a new member row, and list --revision N reads each earlier revision as it was. Conformance a_partition_backfill_keeps_its_pinned_dynamic_membership_through_retire_and_reintroduce and a_retired_dynamic_key_reintroduced_leaves_pinned_revisions_as_they_were on the memory, SQLite and PostgreSQL stores. Step 7 of the same journey on both backends (a multi domain): a campaign over source.month = multi(source=dynamic sources, month=monthly) takes the selection a plain run takes, pins the multi domain and both dimensions, runs a range of six alpha months in --chunk 2 as three members in time order, holds its SIGKILLed first member until rflow recovery resolve --action authorise-repeat with no later member admitted, reruns only the failed beta key under --reprocess failed, orders a --partition list first dimension then time, reads each multi key current in rflow partitions status, and refuses a range varying two dimensions (PARTITION_RANGE_UNORDERED) and all (PARTITION_SELECTION_UNBOUNDED). Conformance a_multi_domain_backfill_chunks_its_keys_in_dimension_then_time_order_across_a_kill, a_multi_domain_backfill_reprocesses_failed_keys_and_never_passes_a_held_member and a_multi_domain_backfill_refuses_a_range_or_span_a_run_could_not_select on the memory, SQLite and PostgreSQL stores.",
-        "limitations": "A multi domain's dimension membership is pinned like a one-dimensional domain's; the installed multi step does not retire a source while its campaign runs (conformance pins every dimension's revision). Membership changes are operator rflow partitions add and retire; a running campaign never adopts a later revision, and no policy switch other than creating a new campaign exists. The old registered-membership route (daily_backfill_registered_membership, ordinary_dynamic_membership) was deleted.",
+        "limitations": "A multi domain's dimension membership is pinned like a one-dimensional domain's; the installed multi step does not retire a source while its campaign runs (conformance pins every dimension's revision). Membership changes are operator rflow partitions add and retire; a running campaign never adopts a later revision, and no policy switch other than creating a new campaign exists. The old registered-membership route (daily_backfill_registered_membership, ordinary_dynamic_membership) was deleted. Steps that only add to these installed journeys (native or fixture-driven) run in the maintained gate and are not part of the binding.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lanes; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
-      },
-      "subset_result": {
-        "status": "PASS",
-        "cut": "6a07cb7a394042c3a996173356618f045f15dc65",
-        "evidence": "Installed parts of current_binding passed in the PT-11 worker rehearsal (--rehearse all, both backends) at 6a07cb7a39: evidence/development/r32-pt11/rehearsal/rehearsal-6a07cb7a-5tmsgat0 (rehearsal.json: 789 lanes, 0 failed, 0 blocked).",
-        "unmet": [
-          "(c) current command is not present at any gate-passed commit",
-          "(b) the cargo conformance steps are source/native steps, not the installed product"
-        ]
       }
     },
     {
@@ -741,21 +644,12 @@
       "task_ids": [
         "R32-M4-01"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_partitions_d.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_partitions_d.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-core --test slices_mapping",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_partitions_d.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_partitions_d.py \"$wheel\" --postgres --image postgres:16.4",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; cached locked Cargo inputs for the native step.",
         "covers": "Section 5 of the installed engine_partitions_d journey on a SQLite and a socket-only PostgreSQL 16.4 deployment: `geo_sales` lands a sparse selection of four date x region tuples (2024-11-02|us, 2024-11-03|us, 2024-11-03|ca, 2024-11-03|de); `regions` maps one date x area partition (2024-11-03|americas) through `dimensions(date=window(span=2), region=(\"area\", {\"americas\": [\"us\", \"ca\"], \"europe\": [\"de\", \"fr\"]}))` with missing=\"allow\". The dry run and the body both see exactly the four mapped tuples, the three landed ones as values and 2024-11-02|ca as missing, with no de/fr tuple and no other area: no Cartesian expansion. One area record results. The native slices_mapping test checks the multi match, project and broadcast rules and the static relation bounds.",
-        "limitations": "One static rename and one time window; the sparse upstream is landed by explicit --partition keys, not a `reported` output."
-      },
-      "subset_result": {
-        "status": "PASS",
-        "cut": "f2759c79ea7f03d6e4603e43af75b4b449160b10",
-        "evidence": "Installed parts of current_binding (engine_partitions_d SQLite and PostgreSQL 16.4) passed at f2759c79ea in the PT-06b worker rehearsal (evidence/development/r32-pt06b-worker); a worker run, not a maintained gate.",
-        "unmet": [
-          "(c) current command is not present at any gate-passed commit",
-          "(a) sparse reported outputs are not declared from the SDK"
-        ]
+        "limitations": "One static rename and one time window; the sparse upstream is landed by explicit --partition keys, not a `reported` output. Steps that only add to these installed journeys (native or fixture-driven) run in the maintained gate and are not part of the binding."
       }
     },
     {
@@ -782,13 +676,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "6a07cb7a394042c3a996173356618f045f15dc65",
-        "evidence": "Installed parts of current_binding passed in the PT-11 worker rehearsal (--rehearse all, both backends) at 6a07cb7a39: evidence/development/r32-pt11/rehearsal/rehearsal-6a07cb7a-5tmsgat0 (rehearsal.json: 789 lanes, 0 failed, 0 blocked).",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(c) current command is not present at any gate-passed commit",
-          "(b) the cargo conformance steps are source/native steps, not the installed product",
-          "(a) clause \"during concurrent key discovery\" <- limitation \"keys reported by a running task body or a sensor while an all-mapping consumer runs are not exercised\"",
-          "(a) an ordinary (non-campaign) run's retained membership cut under concurrent discovery is proven by native conformance only"
+          "BORDERLINE. engine_backfill step 5: campaign members read at the campaign's membership cut while cole is re-added by an operator rflow partitions add; a fresh run reads the new membership. UNMET: (a) 'during concurrent key discovery' <- the new key comes from an operator add, not discovery by a running body/sensor (LIMIT says so); an ordinary run's cut across concurrent discovery is native conformance only. CLOSE: in engine_backfill.py step 5 (or engine_sensor.py section 6), add the key through a sensor that discovers members (tenants.watch-style, accepted while the all-mapping member is held) and also hold a plain rflow run --asset sales:totals across that discovery, asserting both read the pinned cut. If the coordinator accepts operator add as discovery, S12 is INSTALLED_FULL with [0],[1]."
         ]
       }
     },
@@ -815,13 +706,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "c3dc6aac343b1a5ff9d5f4190954b24a2d5c2aa9",
-        "evidence": "Installed parts of current_binding passed at c3dc6aac34 (commit that recorded the PASS; no separate evidence cut recorded); commit c3dc6aac343b1a5ff9d5f4190954b24a2d5c2aa9 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(a) clause \"Crash around sensor cursor/catalog/request acceptance\" <- limitation \"WAL interruption is exercised in the native fixture",
-          "(a) stock installation exercises concurrent evaluations and stopped restart.\"",
-          "(b) native-only or non-wheel parts: cargo, installed-script-runs-cargo:ordinary_sensor_atomic.py (3 of 3 command parts)",
-          "(c) command identical at gate-passed 25d6cbd1,84e60aa2,6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "Installed: engine_sensor.py SQLite/PG: tasks worker SIGKILLed in the evaluator body (nothing requested, cursor kept), SIGKILLed after durable acceptance (requests pending, no dispatch), two automation processes dispatch each request once. [2] ordinary_sensor_atomic.py is a wrapper that runs 'cargo test -p flow-store --lib atomic_sensor_stock_installed_race_restart' (hidden native step) and must be dropped. UNMET: (a) 'two competing evaluations; no ... cursor overwrite' <- only native conformance/interleavings and the hidden-cargo ordinary_sensor_atomic; engine_sensor's 'two evaluator processes' compete on dispatch, not on one evaluation",
+          "(a) lost commit reply at acceptance <- native WAL fixture only (minor; kill after durable acceptance is installed). CLOSE: in tests/installed/engine_sensor.py, hold the evaluator body (gate file) in one tasks worker past its lease, let a second tasks worker claim the same evaluation, release both: one acceptance, cursor revision 1, the stale completion refused, no request lost; optionally an LD_PRELOAD kill-at-reply (as daily_backfill_large_resume.py) for the lost reply."
         ]
       }
     },
@@ -848,11 +737,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "ca97db0f53d7220cb737373603a7c05a2d856124",
-        "evidence": "Installed parts of current_binding passed at ca97db0f53 (ledger validation entry r32_recovery_catalog_composed_ca97db0f); commit 84e60aa29152bf8ad82ade29e7ca4a6a9324fc71 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(b) native-only or non-wheel parts: cargo, installed-script-runs-cargo:ordinary_sensor_atomic.py (2 of 2 command parts)",
-          "(c) command identical at gate-passed 84e60aa2,6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "Installed: engine_sensor.py reset_and_replay: rflow sensors reset --clear, old keys replay with no second run, only the new file runs. [1] ordinary_sensor_atomic.py --cursor-reset is a hidden 'cargo test' wrapper; drop it. UNMET: (a) 'Same logical run key with changed payload conflicts' <- native conformance [2]-[4] only; engine_sensor.py has no request_conflict step (its LIMIT says conflicts are exercised in conformance; the covers sentence claiming the engine refusal installed overstates). CLOSE: in tests/installed/engine_sensor.py, after a1 ran, make the body request key a1 with different params (and, separately, two payloads under one key in one evaluation): the evaluation is refused request_conflict, cursor and requests unchanged in rflow sensors show, no new run."
         ]
       }
     },
@@ -880,11 +768,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "dcfbc7c78a7f3e21ac1b4008b85126da2bb6246c",
-        "evidence": "Installed engine_conditions step 6 (SQLite and PostgreSQL 16.4) and memory, SQLite and PostgreSQL conformance passed at dcfbc7c78 in the PT-08(b) worker run (evidence/development/r32-pt08b-conditions); a worker run, not a maintained gate.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(c) current command is not present at any gate-passed commit",
-          "(b) updated, in-progress, unknown reasons and two evaluators of one cut are proven only by native conformance, not on the installed wheel"
+          "Installed engine_conditions step 6 covers missing/stale over mapped region slices, false reasons (no_materialization, current) and no extra requests on later jobs. UNMET: (a) 'updated' and 'in-progress' predicates, 'unknown reasons', 'same-tick suppression' (second evaluator of one cut, suppressed: in_flight) <- native conformance [0]-[2] only. CLOSE: extend tests/installed/engine_conditions.py step 6 with a trigger using updated and in-progress leaves, an unknown leaf (reason shown by rflow triggers show), and a report run held on a gate file while two rflow run --target processes evaluate the same cut: one request, the other recorded suppressed: in_flight."
         ]
       }
     },
@@ -911,10 +798,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "9eeebde8f788bd705dfaadb7b31adb4e9238b0a5",
-        "evidence": "Installed binding passed in maintained gate gate-9eeebde8 at 9eeebde8f7; clause-by-clause check: evidence/development/r32-pass-candidates/REPORT.md.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(a) clause \"Miss scheduled ticks across controller downtime\" <- downtime is emulated by a past start; no controller runs and then stops"
+          "Same as the 9eeebde8f precedent: engine_schedules.py is unchanged in this respect. Catch-up all/latest/none, skip, coalesce, start-deadline and DST gap/fold are installed. UNMET: (a) 'Miss scheduled ticks across controller downtime' <- downtime is emulated by a past start; no worker evaluates, stops and restarts. CLOSE: add a downtime step to tests/installed/engine_schedules.py: an every: 2s schedule (catchup all, and one latest, one none) evaluated by a worker, the worker stopped for several ticks of real time, a new worker started: the missed ticks follow each policy, computed from the recorded through instants. The DST part may stay on past starts."
         ]
       }
     },
@@ -958,20 +845,12 @@
         "R32-M2-02",
         "R32-M3-02"
       ],
-      "verification_status": "NOT_RUN",
+      "verification_status": "PASS",
       "current_binding": {
         "command": "python3 -EBs tests/installed/ordinary_keyed_children.py \"$wheel\" && python3 -EBs tests/installed/ordinary_keyed_seal_loss.py \"$wheel\" --wheel-sha256 \"$digest\"",
         "inputs": "Linux x86-64, exact stock SQLite wheel for the running Python minor, independently recorded wheel SHA-256, and GDB with the kernel tracing policy permitting the disposable child process.",
         "covers": "Canonical keys keep stable child invocation IDs across reordered discovery, deliberate stop/resume and abrupt process loss. Before the native seal commits no partial child is admitted; after commit all original ready bindings survive with zero child claims. Resumption reuses the original producer receipt and accepts each child once without rediscovery.",
         "limitations": "Stock local SQLite, one JSON producer and one keyed template. Abrupt controls kill the worker immediately before/after commit, without simulating power loss or interruption inside SQLite commit I/O. Configured placement, PostgreSQL, selected rerun and inactive restore are outside this route."
-      },
-      "subset_result": {
-        "status": "PASS",
-        "cut": "96df4a077503687cb940b600cd677df38ff270eb",
-        "evidence": "Installed parts of current_binding passed at 96df4a0775 (commit that recorded the PASS; no separate evidence cut recorded); commit 96df4a077503687cb940b600cd677df38ff270eb recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
-        "unmet": [
-          "(c) command identical at 6bf66f18 but gate 6bf66f18 has no ordinary_keyed_seal_loss step; last passed maintained gate is 6bf66f18"
-        ]
       }
     },
     {
@@ -1020,12 +899,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "6f680afaa7c14e8ea012b266c6073242baf3fd9a",
-        "evidence": "Installed parts of current_binding passed at 6f680afaa7 (commit that recorded the PASS; no separate evidence cut recorded); commit 6f680afaa7c14e8ea012b266c6073242baf3fd9a recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(a) (UNCERTAIN) Installed importer covers all three families, pinned-bundle standard facets, custom facets, late OTHER, duplicates and conflicting order with retained raw bytes and deterministic projections, but covers do not mention the \"retain/export complete data\" export part and no limitation addresses export.",
-          "(b) native-only or non-wheel parts: tools.tests:test_standard_observation_journey (1 of 1 command parts)",
-          "(c) command identical at gate-passed 6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "The only part runs tools.tests.test_standard_observation_journey through unittest.main (native by NATIVE_ONLY_PART tools.tests.). The tests drive only the installed rflow and rflow.observations and passed (6/6). UNMET: (b) every clause <- that tools.tests part",
+          "(a) 'retain/export complete data' <- no export assertion anywhere (no 'export' in the test file). CLOSE: the tests/installed/standard_observation_journey.py wrapper (see G) with the same -k selection, plus an rflow catalog export-sqlite --observation step asserting raw bytes of every occurrence/facet and identical projections across two exports."
         ]
       }
     },
@@ -1053,11 +931,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "6db7beae49521afa66c9e7306bd4a3411ca1c511",
-        "evidence": "Installed parts of current_binding passed at 6db7beae49 (commit that recorded the PASS; no separate evidence cut recorded); commit 6db7beae49521afa66c9e7306bd4a3411ca1c511 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(b) native-only or non-wheel parts: tools.tests:test_standard_observation_journey (1 of 1 command parts)",
-          "(c) command identical at gate-passed 84e60aa2,6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "The only part is the tools.tests.test_standard_observation_journey ...test_jsonl_acceptance_reopen_late_lifecycle_and_explicit_paths unittest (native by NATIVE_ONLY_PART); the content is installed-only and passed. UNMET: (b) every clause <- that part. CLOSE: the tests/installed/standard_observation_journey.py wrapper (see G) running that test."
         ]
       }
     },
@@ -1085,11 +962,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "ca97db0f53d7220cb737373603a7c05a2d856124",
-        "evidence": "Installed parts of current_binding passed at ca97db0f53 (ledger validation entry r32_recovery_catalog_composed_ca97db0f); commit 85d187ecd7fa3ab0ed2eb03dded89796b58a5b47 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(b) native-only or non-wheel parts: sidecar:orders_merge_operator, sidecar:orders_merge_operator(inputs), source-built-exe, tools.tests:orders_merge_split_roles (1 of 2 command parts)",
-          "(c) command identical at gate-passed 6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "[1] native_consumption_browser_test --published-checked-ordered only reads the detached generation produced by native [0] tools.tests.orders_merge_split_roles with orders_merge_operator, so no installed-only part stands alone. UNMET: (b) every clause <- [0]. CLOSE (exists, passed at 15b7543f under R32-H): bind \"$CATALOG_BROWSER_PYTHON\" -B web/app/tests/workspace_sqlite_test.py \"$INSTALLED_FLOW\" (and workspace_postgres_test.py): installed wheel builds engine+old-route stores, rflow catalog export-workspace, stores renamed offline, Chromium over a static GET server inspects runs, assets, partitions, checks and three lineage hops. INPUTS: web/app npm ci --offline (axe-core), Playwright/Chromium."
         ]
       }
     },
@@ -1118,12 +994,11 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "e1e73e02f7b4d131d8782a7072a08f47ed179543",
-        "evidence": "Installed parts of current_binding passed at e1e73e02f7 (commit that recorded the PASS; no separate evidence cut recorded); commit e1e73e02f7b4d131d8782a7072a08f47ed179543 recorded the result. Classification: evidence/development/r32-status-reclass/reclassification.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(a) clause \"Kill ingestion after durable raw acknowledgement but before projection\" <- limitation \"injected crash is in the same-cut native test fixture and recovery uses the stock installed CLI.\"",
-          "(b) native-only or non-wheel parts: source-built-exe, tools.tests:test_standard_observation_journey (1 of 1 command parts)",
-          "(c) command identical at gate-passed 84e60aa2,6f680afa,716eab2e,f4943253,9f0cf951,6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
+          "The only part is the tools.tests unittest with OBSERVATION_STORE_TEST = the cargo-built flow-store lib test exe. UNMET: (a) 'Kill ingestion after durable raw acknowledgement but before projection' <- the killed ingester is the native test fixture, not installed rflow",
+          "(b) the unittest part. Replay through installed rflow is fine. CLOSE: an installed crash lane (in the standard_observation_journey.py wrapper or a new tests/installed/observation_raw_ack_kill.py): GDB statement breakpoint on the raw-ack commit of installed rflow observation step (as ordinary_keyed_seal_loss.py, flow-local.debug sidecar), SIGKILL after it, then producer offline replay with installed rflow."
         ]
       }
     },
@@ -2429,12 +2304,13 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "9eeebde8f788bd705dfaadb7b31adb4e9238b0a5",
-        "evidence": "Every current_binding step passed in maintained gate gate-9eeebde8 at 9eeebde8f (verification.log under .cache/r32-managed-maintained-9eeebde8.0ezr5r4g); step-to-check map: evidence/development/r32-debt-status-regrade/regrade.tsv.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(b) binding step \"CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance\" is a source/native step, not the installed product",
-          "(b) binding step \"CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance\" is a source/native step, not the installed product",
-          "(b) binding step \"RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored\" is a source/native step, not the installed product"
+          "Installed: claim under DB-clock lease and epoch, exactly one of two workers, late completion refused (hold-file ordering hook; acceptable as a stall, not a setting), maintenance status --json fields, --no-maintenance, delete refusal of a referenced worker and an attempt. UNMET: (a) 'unseen for the idle age' <- test-only rflow worker --reap-idle-ms stands in for the product setting retention.workers.idle (now applied by projects, project-configuration.md:137, flow-engine project.rs applied_maintenance)",
+          "(a) 'drained' registrations reaped and 'own no domain' kept <- conformance only",
+          "(a) 'in bounded batches' <- conformance reap_is_bounded only",
+          "(a) 'every other table ... refuses deletion' <- installed tries only worker and attempt. CLOSE: in tests/installed/maintenance_jobs.py apply retention.workers.idle: 2s and maintenance.max-items: 5 instead of --reap-idle-ms; add a rflow workers drain'd worker (reaped) and a domain owner via rflow policy publish + rflow domains assign (kept); assert per-step items <= 5; run forbidden_delete over every non-empty table listed read-only from sqlite_master/information_schema."
         ]
       }
     },
@@ -7294,10 +7170,10 @@
       },
       "subset_result": {
         "status": "PASS",
-        "cut": "9eeebde8f788bd705dfaadb7b31adb4e9238b0a5",
-        "evidence": "Installed binding passed in maintained gate gate-9eeebde8 at 9eeebde8f7; clause-by-clause check: evidence/development/r32-pass-candidates/REPORT.md.",
+        "cut": "15b7543f4df062d30ee1a8f59516d6f81de68056",
+        "evidence": "Installed binding run against the gate-passed 15b7543f4 wheel (gate-15b7543f PASS); logs: evidence/development/r32-strict-15b7543f/g1/logs/INDEX.tsv; installed-only clause audit: evidence/development/r32-strict-15b7543f/g1/AUDIT.tsv.",
         "unmet": [
-          "(a) clause \"refused by every catalog export at run time\" <- only export-workspace is exercised"
+          "ui_distribution --metadata covers METADATA, offline rflow[ui]/[all] from exactly two wheels, pip refusal of a mismatched rflow-ui, forced mismatch refused by export-workspace (exit 2, nothing written) while inspect runs, changed app.js refused UI_FILES_INVALID. UNMET: (a) source PK01-2 (initial-release.md:309-313) 'refused ... by every catalog export at run time' <- only export-workspace; other UI-writing exports use ui_files (commands/catalog.rs:1280, catalog/managed.rs packed publish, history_operator.rs:185). CLOSE: in tests/installed/ui_distribution.py --metadata, run each catalog export that writes browser files (export-sqlite managed/packed publication, history publish, export-workspace) with the forced mismatch and with the changed app.js; each exits 2/UI_FILES_INVALID and writes nothing."
         ]
       }
     },

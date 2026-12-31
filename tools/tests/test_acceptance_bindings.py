@@ -244,6 +244,11 @@ UNBOUND_LANES = {
         'docs-check-literals', 'docs-site', 'web-typecheck', 'web-check-dist',
     )},
     # roles_postgres: R32-AZ01-2/3/6 now bind only their installed steps.
+    # R32-S03, S09, S10 and S11 now bind only their installed journeys; these
+    # lanes remain supporting proofs in the gate.
+    'installed/ordinary_daily_schedule': _FOCUSED,
+    'native-postgres/a_killed_worker_process_is_resumed_without_rerunning_successes_on_postgres': _POSTGRES,
+    'native-postgres/worker_loop_passes_every_case_on_postgres': _POSTGRES,
     'native-postgres/a_read_member_reads_and_every_write_is_a_named_denial': _POSTGRES,
     'native-postgres/apply_is_idempotent_and_an_owner_without_createrole_grants_what_exists': _POSTGRES,
     'native-postgres/every_conformance_case_passes_as_a_runtime_member': _POSTGRES,
