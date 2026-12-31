@@ -289,8 +289,8 @@ class Case:
         one = rfc3339(self.last - 30 * MINUTE)
 
         def entry(name, flow, *lines, cron=hourly, start=one):
-            body = "".join(f"    {line}\n" for line in (f"flow: {flow}", cron, *lines,
-                                                       f"start: '{start}'", "paused: true"))
+            body = f"    flow: {flow}\n" + "".join(
+                f"    {line}\n" for line in (cron, *lines, f"start: '{start}'", "paused: true"))
             return f"  {name}:\n{body}"
 
         return {
