@@ -16,6 +16,19 @@ boundaries. “One authority” does not mean one process or a lock held for a r
 | `flow-runtime` `exec` | The worker loop: execute claimed work, renew leases, obtain outcomes |
 | `flow-cli` (`local_preview`), `flow-inspect`, `web` | Commands over the engine, and live/passive/static inspection |
 
+## Static checks and limits
+
+A plan's static checks are one set of bounds, read from the native limits table
+(`rflow limits native`): `rflow plan` and `rflow project plan` apply the same
+bounds as apply and run, so a plan that passes the static check is not refused
+at apply or run for a static reason. A task's predecessors, for example, are
+bounded by the engine's `max_edges_per_task` (`task_predecessors`), data inputs
+included (`task_inputs`); both refuse with `TASK_PREDECESSORS_LIMIT`, naming the
+task, its count and the bound. The exception is a run an older route takes
+for a reason chosen at run time (keyed children): it keeps `route_task_inputs`,
+which a static check of the file cannot apply. A plan request that does not decode is refused
+with `PLAN_MALFORMED` and the decoder's reason, never with a bare refusal.
+
 ## Completion and effects
 
 Claim commits before dispatch. A claim looks at ready tasks in bounded transactions

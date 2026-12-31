@@ -43,6 +43,7 @@ RECORDED_ASSETS_TASK	wire	stage 6	a recording task returns no value, declares bo
 SEMANTIC_YIELD_OUTSIDE_MATERIALIZATION	wire	stage 6	semantic_yield applies only to materialization	materialize the asset, or remove semantic_yield
 PLAN_VERSION	wire	semantic: Plans of another version are not understood by this release.	the plan version must be 1	rebuild the plan with this SDK
 PLAN_EMPTY	wire	semantic: A plan without tasks has nothing to run.	the plan declares no tasks	declare at least one task
+TASK_PREDECESSORS_LIMIT	wire	semantic: A task's predecessors and data inputs stay within the bounds of `rflow limits native`.	a task declares more predecessors or data inputs than `task_predecessors` and `task_inputs` allow	split the predecessors or inputs over intermediate tasks; `rflow limits native` lists the bounds
 REQUESTED_ASSET_AND_ASSETS	wire	stage 6	select one of requested_asset and requested_assets	select one asset selection
 LOSS_POLICY_ROUTE	wire	stage 5	loss_policy requires unconfigured scalar run or resume, without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task	remove the option that keeps this plan off the execution engine, or remove loss_policy
 OBJECTS_IN_MATERIALIZATION	wire	stage 6	materialization does not take managed objects	remove output_codec from the materialized plan

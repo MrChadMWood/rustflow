@@ -12,6 +12,7 @@ use super::*;
 mod legacy {
     use super::super::super::Error;
     use super::super::*;
+    use flow_model::native_task::MAX_PREDECESSORS;
     use flow_store::native_task::keyed_children::MAX_KEYED_CHILD_BYTES;
 
     type Result<T> = std::result::Result<T, Error>;
@@ -736,7 +737,8 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
     // invalid configured limit (the configured-limit tests). It reads only
     // old-route frames, so the rows added with the stage 2 dispatcher and
     // the stage 3 code references are covered by `engine::tests` instead.
-    // Ordered tasks are covered by `order_and_gate_are_admitted_only_on_the_engine`.
+    // Ordered tasks are covered by `order_and_gate_are_admitted_only_on_the_engine`,
+    // and predecessors past 64 by `predecessor_bounds_follow_the_route`.
     assert_eq!(
         unexercised,
         [
@@ -744,6 +746,7 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
             "PLAN_TOO_LARGE_FOR_ROUTE",
             "MAPPING_REQUIRES_SQLITE_RUN",
             "ORDER_NOT_ADMITTED",
+            "TASK_PREDECESSORS_LIMIT",
             "OPTIONAL_INPUT_UNBOUND",
             "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
             "STRUCTURE_ROUTE_SCOPE",
@@ -976,6 +979,11 @@ fn every_code_is_unique_and_every_row_names_its_exit() {
 /// checks of `Plan::read_inner` and its validators, the run/resume matrix,
 /// and the SDK request matrix of `_execution_request` and `_run_request`.
 const OLD_SITES: &[(&str, &[&str])] = &[
+    // The decoder's bound of `after` and `inputs`, now a named row.
+    (
+        "wire.rs unique_after unique_inputs MAX_PREDECESSORS",
+        &["TASK_PREDECESSORS_LIMIT"],
+    ),
     ("wire.rs check_size_with PlanTooLarge", &["PLAN_TOO_LARGE"]),
     (
         "wire.rs configured_task_limit PlanLimitConfig",
@@ -1379,6 +1387,148 @@ fn order_and_gate_are_admitted_only_on_the_engine() {
     assert!(codes(ordered, true).is_empty());
     assert!(codes(gated, true).is_empty());
     assert!(codes(r#"{"name":"b","inputs":{}}"#, false).is_empty());
+}
+
+/// `after` and data inputs reach the engine's edge bound on an engine plan
+/// and keep the old bound on an old route. Each refusal names
+/// the task, its count and the bound, and the decoder no longer refuses a
+/// long list first.
+#[test]
+fn predecessor_bounds_follow_the_route() {
+    let frame_with = |after: usize, inputs: &[(&str, usize)]| {
+        let producers = inputs.iter().map(|(_, at)| at + 1).max().unwrap_or(0);
+        let mut tasks: Vec<Value> = (0..after.max(producers))
+            .map(|at| json!({"name": format!("p{at}"), "inputs": {}}))
+            .collect();
+        let input_map: serde_json::Map<String, Value> = inputs
+            .iter()
+            .map(|(parameter, at)| ((*parameter).to_owned(), json!(format!("p{at}"))))
+            .collect();
+        let after: Vec<String> = (0..after).map(|at| format!("p{at}")).collect();
+        tasks.push(json!({"name": "finish", "inputs": input_map, "after": after}));
+        serde_json::to_vec(&json!({"version": 1, "source": "...", "tasks": tasks})).unwrap()
+    };
+    let frame = |after: usize, inputs: usize| {
+        let names: Vec<String> = (0..inputs).map(|at| format!("x{at}")).collect();
+        let bound: Vec<(&str, usize)> = names
+            .iter()
+            .enumerate()
+            .map(|(at, name)| (name.as_str(), at))
+            .collect();
+        frame_with(after, &bound)
+    };
+    let refused = |frame: &[u8], engine: bool| -> Vec<String> {
+        Plan::check_request(frame, &requests()[0], |_| None, |_| engine)
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "TASK_PREDECESSORS_LIMIT")
+            .map(|diagnostic| {
+                assert_eq!(diagnostic.task.as_deref(), Some("finish"));
+                diagnostic.message.to_string()
+            })
+            .collect()
+    };
+    let edges = rules::TASK_PREDECESSORS;
+    assert_eq!(edges, flow_engine::Limits::default().max_edges_per_task);
+    for (after, inputs) in [(64, 0), (65, 0), (636, 0), (edges, 0), (edges, 64)] {
+        assert!(
+            refused(&frame(after, inputs), true).is_empty(),
+            "{after} {inputs}"
+        );
+    }
+    assert_eq!(
+        refused(&frame(edges + 1, 0), true),
+        [format!(
+            "task finish declares {} predecessors; at most {edges}",
+            edges + 1
+        )]
+    );
+    // An input names its producer's `after` entry: one edge, not two.
+    let extra = frame_with(edges, &[("x", 0), ("y", 0)]);
+    assert_eq!(
+        refused(&extra, true),
+        [format!(
+            "task finish declares {} predecessors; at most {edges}",
+            edges + 1
+        )]
+    );
+    assert!(refused(&frame(64, 0), false).is_empty());
+    assert_eq!(
+        refused(&frame(65, 0), false),
+        ["task finish declares 65 predecessors; at most 64 on the older route"]
+    );
+    // Data inputs: the engine's edge bound (W5 D2), 64 on an older route.
+    for inputs in [64, 65, 1000, edges] {
+        assert!(refused(&frame(0, inputs), true).is_empty(), "{inputs}");
+    }
+    assert_eq!(
+        refused(&frame(0, edges + 1), true),
+        [format!(
+            "task finish declares {} data inputs; at most {edges}",
+            edges + 1
+        )]
+    );
+    assert!(refused(&frame(0, 64), false).is_empty());
+    assert_eq!(
+        refused(&frame(0, 65), false),
+        ["task finish declares 65 data inputs; at most 64 on the older route"]
+    );
+    // The command refuses with the same line.
+    let error = Plan::read_ordinary_sqlite(&frame(edges + 1, 0)[..])
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.message(),
+        format!(
+            "TASK_PREDECESSORS_LIMIT: task finish declares {} predecessors; at most 64 on the older route (task finish)",
+            edges + 1
+        )
+    );
+}
+
+/// A frame the decoder refuses names the task declaration and the reason.
+#[test]
+fn malformed_frames_say_what_and_where() {
+    let check = |frame: &str| {
+        let diagnostics = Plan::check_request(frame.as_bytes(), &requests()[0], |_| None, |_| true);
+        assert_eq!(diagnostics.len(), 1, "{frame}");
+        let diagnostic = &diagnostics[0];
+        assert_eq!(diagnostic.code, "PLAN_MALFORMED");
+        (
+            diagnostic.task.clone(),
+            diagnostic.path.clone(),
+            diagnostic.message.to_string(),
+        )
+    };
+    let (task, path, message) = check(
+        r#"{"version":1,"source":"...","tasks":[{"name":"a","inputs":{}},
+            {"name":"b","inputs":{},"after":["a","a"]}]}"#,
+    );
+    assert_eq!((task.as_deref(), path.as_str()), (Some("b"), "/tasks/1"));
+    assert_eq!(
+        message,
+        "task declaration 1 is not valid: after: a name is repeated"
+    );
+    let (task, _, message) =
+        check(r#"{"version":1,"source":"...","tasks":[{"name":"a","inputs":{},"colour":1}]}"#);
+    assert_eq!(task.as_deref(), Some("a"));
+    assert!(
+        message.starts_with("task declaration 0 is not valid: unknown field `colour`"),
+        "{message}"
+    );
+    let (task, path, message) = check("{");
+    assert_eq!((task, path.as_str()), (None, ""));
+    assert!(
+        message.starts_with("the request is not one bounded version-1 plan object: EOF"),
+        "{message}"
+    );
+    let error = Plan::read_ordinary_sqlite(&b"{"[..]).err().unwrap();
+    assert!(
+        error
+            .message()
+            .starts_with("PLAN_MALFORMED: the request is not one bounded"),
+        "{}",
+        error.message()
+    );
 }
 
 /// The SDK request corpus (`tools/tests/fixtures/plan_request_corpus.json`,

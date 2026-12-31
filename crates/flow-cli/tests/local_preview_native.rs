@@ -1380,7 +1380,11 @@ fn postgres_validates_manifest_before_connecting_and_bounds_startup() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert_eq!(output.stderr, b"rflow: invalid version-1 DAG request\n");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "rflow: PLAN_MALFORMED: the request is not one bounded version-1 plan object: \
+         EOF while parsing a value at line 1 column 0\n"
+    );
     assert!(matches!(listener.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
 
     let mut child = postgres_inspect()

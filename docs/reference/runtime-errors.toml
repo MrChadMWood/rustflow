@@ -190,6 +190,12 @@ section = "runs"
 when = "`RUSTFLOW_STATIC_CHECK_MS` is not a decimal number of milliseconds from 1,000 to 86,400,000."
 next = "Unset the variable or set it within that range. Nothing was written."
 
+[codes.PLAN_MALFORMED]
+section = "runs"
+source = "crates/flow-cli/src/bin/local_preview/wire/rules.rs"
+when = "The plan request that `rflow` built does not decode: the message names the task declaration (its index and name) and the decoder's reason, such as an unknown field, a repeated `after` entry or a value of the wrong type."
+next = "Rebuild the plan with the installed SDK; a request written by hand must follow the plan format. Nothing was written."
+
 # Stores
 
 [codes.STORE_BUSY]

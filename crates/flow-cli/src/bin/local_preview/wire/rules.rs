@@ -171,6 +171,8 @@ impl Diagnostic {
 pub struct Site {
     task: Option<usize>,
     path: String,
+    /// A message that names the counts, in place of the row's sentence.
+    message: Option<String>,
 }
 
 pub struct Rule {
@@ -196,7 +198,7 @@ pub fn check(phase: Phase, input: &Input) -> Vec<Diagnostic> {
                     .and_then(|index| input.plan.tasks.get(index))
                     .map(|task| task.name.clone()),
                 path: site.path,
-                message: rule.message.into(),
+                message: site.message.map_or(rule.message.into(), Into::into),
                 hint: rule.hint,
                 kind: rule.kind,
             })
@@ -255,6 +257,7 @@ fn at(condition: bool, path: &str) -> Option<Site> {
     condition.then(|| Site {
         task: None,
         path: path.to_owned(),
+        message: None,
     })
 }
 
@@ -270,6 +273,7 @@ fn task_at<'a>(
         } else {
             format!("/tasks/{index}/{field}")
         },
+        message: None,
     })
 }
 
@@ -310,10 +314,92 @@ fn deferral<'a>(input: &Input<'a>) -> Option<Deferral<'a>> {
     })
 }
 
+/// Predecessors of one task as the execution engine counts them: one edge per
+/// `after` entry and one per data input, an input replacing the `after` entry
+/// of its producer. The older routes count distinct predecessor tasks, at most
+/// [`MAX_PREDECESSORS`].
+pub fn predecessor_count(task: &Task, engine: bool) -> usize {
+    if engine {
+        let producers: std::collections::BTreeSet<&str> =
+            task.inputs.values().map(String::as_str).collect();
+        task.after
+            .iter()
+            .filter(|name| !producers.contains(name.as_str()))
+            .count()
+            + task.inputs.len()
+    } else {
+        let mut predecessors: std::collections::BTreeSet<&str> =
+            task.inputs.values().map(String::as_str).collect();
+        predecessors.extend(task.after.iter().map(String::as_str));
+        predecessors.len()
+    }
+}
+
+/// The bound of [`predecessor_count`] on the route a plan takes.
+pub const fn predecessor_limit(engine: bool) -> usize {
+    if engine {
+        TASK_PREDECESSORS
+    } else {
+        ROUTE_TASK_INPUTS
+    }
+}
+
+/// The `TASK_PREDECESSORS_LIMIT` site of the first task over a bound, with a
+/// message naming the task's count and the bound (the SDK's static check
+/// prints the same sentence).
+fn predecessors_site(plan: &Plan, engine: bool) -> Option<Site> {
+    let limit = predecessor_limit(engine);
+    let inputs = input_limit(engine);
+    let route = if engine { "" } else { " on the older route" };
+    plan.tasks.iter().enumerate().find_map(|(index, task)| {
+        let count = predecessor_count(task, engine);
+        let (field, message) = if task.inputs.len() > inputs {
+            (
+                "inputs",
+                format!(
+                    "task {} declares {} data inputs; at most {inputs}{route}",
+                    task.name,
+                    task.inputs.len()
+                ),
+            )
+        } else if count > limit {
+            let field = if task.after.is_empty() {
+                "inputs"
+            } else {
+                "after"
+            };
+            (
+                field,
+                format!(
+                    "task {} declares {count} predecessors; at most {limit}{route}",
+                    task.name
+                ),
+            )
+        } else {
+            return None;
+        };
+        Some(Site {
+            task: Some(index),
+            path: format!("/tasks/{index}/{field}"),
+            message: Some(message),
+        })
+    })
+}
+
+/// The data-input bound of one task on the route a plan takes.
+pub const fn input_limit(engine: bool) -> usize {
+    if engine {
+        TASK_INPUTS
+    } else {
+        ROUTE_TASK_INPUTS
+    }
+}
+
 fn deferral_root_site(d: &Deferral, field: &str) -> Site {
     Site {
         task: Some(d.root_index),
         path: format!("/tasks/{}/{field}", d.root_index),
+        message: None,
     }
 }
 
@@ -1353,6 +1439,7 @@ pub static RULES: &[Rule] = &[
             .then(|| Site {
                 task: Some(0),
                 path: "/tasks/0/output_codec".to_owned(),
+                message: None,
             })
         },
     },
@@ -1622,6 +1709,17 @@ pub static RULES: &[Rule] = &[
         message: "the plan declares no tasks",
         hint: "declare at least one task",
         check: |i| at(i.plan.tasks.is_empty(), "/tasks"),
+    },
+    Rule {
+        code: "TASK_PREDECESSORS_LIMIT",
+        phase: Phase::Wire,
+        kind: Kind::Contract,
+        removal: Removal::Semantic(
+            "A task's predecessors and data inputs stay within the bounds of `rflow limits native`.",
+        ),
+        message: "a task declares more predecessors or data inputs than `task_predecessors` and `task_inputs` allow",
+        hint: "split the predecessors or inputs over intermediate tasks; `rflow limits native` lists the bounds",
+        check: |i| predecessors_site(i.plan, i.read.engine),
     },
     Rule {
         code: "REQUESTED_ASSET_AND_ASSETS",
@@ -2421,17 +2519,36 @@ pub fn structure(refusal: flow_engine::structure::Refusal, plan: &Plan) -> Diagn
     }
 }
 
-/// A frame that does not decode as one bounded plan object.
-pub fn malformed() -> Diagnostic {
+/// A frame that does not decode as one bounded plan object: `task` is the
+/// index and name of the first task declaration that does not decode on its
+/// own, and `reason` the decoder's message.
+pub fn malformed(task: Option<(usize, Option<String>)>, reason: String) -> Diagnostic {
+    // The reason may quote declared text; one line of it is enough.
+    let mut reason: String = reason.chars().take(MALFORMED_REASON_CHARS).collect();
+    reason.retain(|c| !c.is_control());
+    let (task, path, message) = match task {
+        Some((index, name)) => (
+            name,
+            format!("/tasks/{index}"),
+            format!("task declaration {index} is not valid: {reason}"),
+        ),
+        None => (
+            None,
+            String::new(),
+            format!("the request is not one bounded version-1 plan object: {reason}"),
+        ),
+    };
     Diagnostic {
         code: "PLAN_MALFORMED",
-        task: None,
-        path: String::new(),
-        message: "the request is not one bounded version-1 plan object".into(),
+        task,
+        path,
+        message: message.into(),
         hint: "rebuild the plan with the installed SDK",
         kind: Kind::Contract,
     }
 }
+
+const MALFORMED_REASON_CHARS: usize = 240;
 
 /// Per-task asset declarations (the plan bound of one task).
 pub const ASSETS_PER_TASK: usize =
@@ -2440,6 +2557,13 @@ pub const ASSETS_PER_TASK: usize =
 pub const PLAN_ASSETS: usize = 64;
 /// Resource bindings of one task.
 pub const TASK_RESOURCES: usize = 16;
+/// Data inputs of one task on the execution engine: each is also one of its
+/// [`TASK_PREDECESSORS`] edges (W5 D2). `TASK_PREDECESSORS_LIMIT` refuses more.
+pub const TASK_INPUTS: usize = TASK_PREDECESSORS;
+/// Data inputs, and distinct predecessor tasks, of one task on an older route.
+pub const ROUTE_TASK_INPUTS: usize = MAX_PREDECESSORS;
+/// Predecessors (control and data edges) of one task on the execution engine.
+pub const TASK_PREDECESSORS: usize = flow_engine::plan::MAX_EDGES_PER_TASK;
 /// Source files the SDK hashes for one pinned custom-codec package.
 pub const CODEC_SOURCE_FILES: usize = 4096;
 
@@ -2465,9 +2589,11 @@ pub fn static_limits() -> std::collections::BTreeMap<&'static str, usize> {
         ("plan_tasks_default", DEFAULT_PLAN_TASKS),
         ("recorded_assets", MAX_RECORDED_ASSETS),
         ("request_bytes", super::MAX_RUN_BYTES),
+        ("route_task_inputs", ROUTE_TASK_INPUTS),
         ("route_tasks", ROUTE_TASKS as usize),
         ("source_bytes", super::MAX_SOURCE_BYTES),
-        ("task_inputs", MAX_PREDECESSORS),
+        ("task_inputs", TASK_INPUTS),
+        ("task_predecessors", TASK_PREDECESSORS),
         ("task_resources", TASK_RESOURCES),
         ("wire_bytes", super::WIRE_BYTES),
     ]

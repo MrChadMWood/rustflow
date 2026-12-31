@@ -22,7 +22,7 @@ from .local import (
     COMPLETED_EMPTY,
     RetryTask,
     _ARTIFACT_LIMIT,
-    _INPUT_LIMIT,
+    _ROUTE_INPUT_LIMIT,
     _MATERIALIZATION_ASSET_LIMIT,
     _CODEC_ORIGIN_ERROR,
     _FRAME_LIMIT,
@@ -61,7 +61,7 @@ _DEFERRAL_FIXTURE_ARG = "--ordinary-deferral-fixture"
 _DEFERRAL_FIXTURE_BYTES = 2048
 CHECKPOINT_LIMIT = 2048  # Hex and the envelope fit the worker reply limit.
 _NO_CHECKPOINT = object()
-_MAX_STAGE_FDS = _INPUT_LIMIT + 1
+_MAX_STAGE_FDS = _ROUTE_INPUT_LIMIT + 1
 _INT_BYTES = array.array("i").itemsize
 
 
@@ -167,7 +167,7 @@ def _object_staging(message, inputs, name, tasks, stages):
     handles = message["inputs"]
     if (
         type(handles) is not dict or handles.keys() != expected_inputs.keys()
-        or len(handles) > _INPUT_LIMIT
+        or len(handles) > _ROUTE_INPUT_LIMIT
         or len(stages.fds) != len(handles) + (expected_output is not None) + len(named)
         or inputs.keys() & handles.keys()
         or (inputs.keys() | handles.keys()) != options["inputs"].keys()

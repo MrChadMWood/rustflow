@@ -2,7 +2,7 @@ use super::{Error, Result};
 use flow_model::check::Verdict;
 use flow_model::{
     identity::{blob_digest, hex},
-    native_task::{MAX_PREDECESSORS, valid_digest},
+    native_task::valid_digest,
     ordinary_retry::{RetryBackoff, RetryPolicy},
     partition::window::WeekStart,
     preview_submission::PreviewBudgets,
@@ -99,13 +99,13 @@ pub struct Task {
     pub inputs: BTreeMap<String, String>,
     #[serde(
         default,
-        deserialize_with = "unique_inputs",
+        deserialize_with = "unique_resources",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub resources: BTreeMap<String, String>,
     #[serde(
         default,
-        deserialize_with = "unique_inputs",
+        deserialize_with = "unique_slots",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub input_slots: BTreeMap<String, String>,
@@ -132,7 +132,7 @@ pub struct Task {
     /// receives `None` for them (D6); every other input must be required.
     #[serde(
         default,
-        deserialize_with = "unique_after",
+        deserialize_with = "unique_optional",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub optional_inputs: Vec<String>,
@@ -433,28 +433,48 @@ impl Task {
 }
 
 fn unique_after<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
-    struct After;
-    impl<'de> de::Visitor<'de> for After {
+    unique_names(d, "after")
+}
+
+fn unique_optional<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+    unique_names(d, "optional_inputs")
+}
+
+/// A list of distinct task or parameter identifiers. Its length is bounded
+/// by the request frame here and by `TASK_PREDECESSORS_LIMIT` in the wire
+/// rules, which names the task, the count and the bound.
+fn unique_names<'de, D: Deserializer<'de>>(
+    d: D,
+    field: &'static str,
+) -> std::result::Result<Vec<String>, D::Error> {
+    struct Names(&'static str);
+    impl<'de> de::Visitor<'de> for Names {
         type Value = Vec<String>;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a bounded array of unique predecessor identifiers")
+            write!(f, "{}: an array of distinct identifiers", self.0)
         }
 
         fn visit_seq<A: de::SeqAccess<'de>>(
             self,
             mut seq: A,
         ) -> std::result::Result<Self::Value, A::Error> {
-            let mut after = BTreeSet::new();
+            let mut names = BTreeSet::new();
             while let Some(name) = seq.next_element::<String>()? {
-                if after.len() == MAX_PREDECESSORS || !identifier(&name) || !after.insert(name) {
-                    return Err(de::Error::custom("invalid control predecessors"));
+                if !identifier(&name) {
+                    return Err(de::Error::custom(format!(
+                        "{}: {name:?} is not an identifier",
+                        self.0
+                    )));
+                }
+                if !names.insert(name) {
+                    return Err(de::Error::custom(format!("{}: a name is repeated", self.0)));
                 }
             }
-            Ok(after.into_iter().collect())
+            Ok(names.into_iter().collect())
         }
     }
-    d.deserialize_seq(After)
+    d.deserialize_seq(Names(field))
 }
 
 fn present_retry<'de, D: Deserializer<'de>>(
@@ -561,10 +581,24 @@ fn present_loss_policy<'de, D: Deserializer<'de>>(
     AuthoredLossPolicy::deserialize(d).map(Some)
 }
 
+/// Data inputs of one task. Their count is bounded by the request frame here
+/// and by `TASK_PREDECESSORS_LIMIT` in the wire rules.
 fn unique_inputs<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<BTreeMap<String, String>, D::Error> {
-    unique_map(d, MAX_PREDECESSORS)
+    unique_map(d, usize::MAX, "inputs")
+}
+
+fn unique_slots<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, String>, D::Error> {
+    unique_map(d, usize::MAX, "input_slots")
+}
+
+fn unique_resources<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, String>, D::Error> {
+    unique_map(d, usize::MAX, "resources")
 }
 
 /// Named output slots of one task: the execution engine's
@@ -575,7 +609,7 @@ const MAX_NAMED_OUTPUTS: usize = 64;
 fn named_codecs<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<BTreeMap<String, ObjectCodec>, D::Error> {
-    unique_map::<_, Object<ObjectCodec>>(d, MAX_NAMED_OUTPUTS).map(|map| {
+    unique_map::<_, Object<ObjectCodec>>(d, MAX_NAMED_OUTPUTS, "named_outputs").map(|map| {
         map.into_iter()
             .map(|(key, Object(codec))| (key, codec))
             .collect()
@@ -585,13 +619,14 @@ fn named_codecs<'de, D: Deserializer<'de>>(
 fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
     limit: usize,
+    field: &'static str,
 ) -> std::result::Result<BTreeMap<String, T>, D::Error> {
-    struct Inputs<T>(usize, PhantomData<T>);
+    struct Inputs<T>(usize, &'static str, PhantomData<T>);
     impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Inputs<T> {
         type Value = BTreeMap<String, T>;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a bounded input-binding map")
+            write!(f, "{}: an object of distinct names", self.1)
         }
 
         fn visit_map<A: de::MapAccess<'de>>(
@@ -599,15 +634,25 @@ fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
             mut map: A,
         ) -> std::result::Result<Self::Value, A::Error> {
             let mut inputs = BTreeMap::new();
-            while let Some((key, value)) = map.next_entry()? {
-                if inputs.len() == self.0 || inputs.insert(key, value).is_some() {
-                    return Err(de::Error::custom("invalid input bindings"));
+            while let Some((key, value)) = map.next_entry::<String, T>()? {
+                if inputs.len() == self.0 {
+                    return Err(de::Error::custom(format!(
+                        "{}: more than {} entries",
+                        self.1, self.0
+                    )));
                 }
+                if inputs.contains_key(&key) {
+                    return Err(de::Error::custom(format!(
+                        "{}: {key:?} is repeated",
+                        self.1
+                    )));
+                }
+                inputs.insert(key, value);
             }
             Ok(inputs)
         }
     }
-    d.deserialize_map(Inputs(limit, PhantomData))
+    d.deserialize_map(Inputs(limit, field, PhantomData))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1071,20 +1116,52 @@ impl Plan {
         Ok(plan)
     }
 
-    /// Decode one bounded plan frame without admitting it.
+    /// Decode one bounded plan frame without admitting it. A frame that does
+    /// not decode is refused with `PLAN_MALFORMED`, naming the task and the
+    /// decoder's reason.
     pub(super) fn parse(stdin: impl Read) -> Result<Self> {
+        Self::decode(stdin).map_err(|diagnostic| Error::Plan(vec![diagnostic]))
+    }
+
+    fn decode(stdin: impl Read) -> std::result::Result<Self, rules::Diagnostic> {
         let mut raw = Vec::new();
         stdin
             .take(MAX_RUN_BYTES as u64 + 1)
             .read_to_end(&mut raw)
-            .map_err(|_| Error::Contract)?;
+            .map_err(|_| rules::malformed(None, "the request could not be read".into()))?;
         if raw.len() > MAX_RUN_BYTES {
-            return Err(Error::Contract);
+            return Err(rules::malformed(
+                None,
+                format!("the request is larger than {MAX_RUN_BYTES} bytes"),
+            ));
         }
-        let Object(plan): Object<Self> =
-            serde_json::from_str(std::str::from_utf8(&raw).map_err(|_| Error::Contract)?)
-                .map_err(|_| Error::Contract)?;
-        Ok(plan)
+        let text = std::str::from_utf8(&raw)
+            .map_err(|_| rules::malformed(None, "the request is not UTF-8".into()))?;
+        match serde_json::from_str::<Object<Self>>(text) {
+            Ok(Object(plan)) => Ok(plan),
+            Err(error) => Err(Self::malformed_task(text)
+                .unwrap_or_else(|| rules::malformed(None, error.to_string()))),
+        }
+    }
+
+    /// The first task declaration that does not decode on its own, with its
+    /// index, name (when it has one) and the decoder's reason.
+    fn malformed_task(text: &str) -> Option<rules::Diagnostic> {
+        let serde_json::Value::Object(document) = serde_json::from_str(text).ok()? else {
+            return None;
+        };
+        let serde_json::Value::Array(tasks) = document.get("tasks")? else {
+            return None;
+        };
+        tasks.iter().enumerate().find_map(|(index, task)| {
+            let error = serde_json::from_value::<Object<Task>>(task.clone()).err()?;
+            let name = task
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .filter(|name| identifier(name))
+                .map(str::to_owned);
+            Some(rules::malformed(Some((index, name)), error.to_string()))
+        })
     }
 
     /// Evaluate one phase of the admission table against this plan.
@@ -1143,8 +1220,9 @@ impl Plan {
         window_sink: impl FnOnce(&Self) -> Option<bool>,
         engine: impl FnOnce(&Self) -> bool,
     ) -> Vec<rules::Diagnostic> {
-        let Ok(plan) = Self::parse(stdin) else {
-            return vec![rules::malformed()];
+        let plan = match Self::decode(stdin) {
+            Ok(plan) => plan,
+            Err(diagnostic) => return vec![diagnostic],
         };
         let mut read = match request.command {
             rules::Command::Run | rules::Command::Resume => Self::ordinary_read(request.postgres),
@@ -1771,7 +1849,7 @@ fn present_checks<'de, D: Deserializer<'de>>(
 fn present_sizes<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<BTreeMap<String, u64>>, D::Error> {
-    unique_map(d, 2).map(Some)
+    unique_map(d, 2, "sizes").map(Some)
 }
 fn present_failure<'de, D: Deserializer<'de>>(
     d: D,

@@ -183,13 +183,20 @@ LIMIT_MEANINGS = {
     "recorded_assets": "Assets one task records (its declared assets).",
     "request_bytes": "Bytes of one complete plan request: the source plus "
     "every task declaration.",
+    "route_task_inputs": "Data inputs, and distinct predecessor tasks, of one task "
+    "on an older route: keyed children, approved PostgreSQL runs and capture links.",
     "route_tasks": "Tasks of one plan on the specialized routes that read "
     "their whole graph per attempt: named returns, "
     "deferral, once-only scopes, keyed children, mapped windows and linked "
     "rerun selections.",
     "source_bytes": "Source bytes of the single-source routes: typed "
     "configuration, capture workspaces and YAML materialization.",
-    "task_inputs": "Direct inputs (predecessors) of one task.",
+    "task_inputs": "Data inputs (parameters bound to another task's output) of one "
+    "task on the execution engine; each is also one of its `task_predecessors`.",
+    "task_predecessors": "Predecessors of one task on the execution engine: one per "
+    "data input and one per `after` entry that no input names. More, or more data "
+    "inputs, is refused with `TASK_PREDECESSORS_LIMIT` by `rflow plan` and by apply "
+    "and run alike.",
     "task_resources": "Resource bindings of one task.",
     "wire_bytes": "Bytes of one message other than a whole plan: repair "
     "proposals and worker replies.",

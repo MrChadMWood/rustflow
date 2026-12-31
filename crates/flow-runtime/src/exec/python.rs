@@ -25,7 +25,8 @@
 //! request is `{"version":1,"code":...,"task":...,"inputs":{parameter:
 //! {"file","codec"} | null},"outputs":{slot: {"file","codec"}},"dir":...,
 //! "trusted":bool,"retry":bool}`; the reply's status is `"succeeded"`,
-//! `"failed"`, `"retryable"`, `"unavailable"`, `"input_codec"`,
+//! `"failed"`, `"retryable"`, `"unavailable"`, `"rflow_missing"` (the
+//! bootstrap found no `rflow` package; no task code ran), `"input_codec"`,
 //! `"output_codec"`, `"untrusted"`, or one of the resource lifecycle
 //! failures `"resource_setup"`, `"resource_cleanup"` and
 //! `"resource_setup_and_cleanup"` (failure classes of the same names),
@@ -128,6 +129,9 @@ if spec is not None:
     package = importlib.util.module_from_spec(spec)
     sys.modules['rflow'] = package
     spec.loader.exec_module(package)
+elif importlib.util.find_spec('rflow') is None:
+    sys.stdout.write('{\"version\":1,\"status\":\"rflow_missing\"}')
+    sys.exit(0)
 runpy.run_module(module, run_name='__main__', alter_sys=True)
 ";
 
@@ -1697,6 +1701,14 @@ impl Program for PythonTasks {
                 "unavailable" => Outcome::not_started(
                     class::PROGRAM_UNAVAILABLE,
                     "the installed module is missing or is not the code the plan was submitted with",
+                ),
+                // The bootstrap found no `rflow` to import: nothing ran.
+                "rflow_missing" => Outcome::not_started(
+                    class::LAUNCH,
+                    &format!(
+                        "the task interpreter {} cannot import rflow; install the rflow wheel into it, or start the worker from an environment that has it",
+                        self.command.program.display()
+                    ),
                 ),
                 "retryable" => failed(class::RETRYABLE),
                 "resource_setup" => failed(class::RESOURCE_SETUP),

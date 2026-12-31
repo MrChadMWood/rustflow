@@ -5,6 +5,7 @@ import contextlib
 import importlib
 import json
 import os
+import re
 import sys
 
 from . import _project, _ui, local
@@ -169,9 +170,22 @@ More: 'rflow deploy --help' (shared deployments, workers, schedules and run
 --target), 'rflow recovery --help' (held tasks), 'rflow --version'."""
 
 
+# argparse's messages for a missing argument name only declared arguments
+# (metavars and option strings), never a value from the command line.
+_MISSING = (
+    re.compile(r"the following arguments are required: ([A-Za-z0-9_, /.-]{1,256})"),
+    re.compile(r"one of the arguments ([A-Za-z0-9_ -]{1,256}) is required"),
+)
+
+
 class _ArgumentParser(argparse.ArgumentParser):
-    def error(self, _message):
-        # argparse can include rejected values (such as a misplaced DSN).
+    def error(self, message):
+        # argparse can include rejected values (such as a misplaced DSN), so
+        # only a missing argument's declared name is repeated.
+        for kind, pattern in zip(("", "one of "), _MISSING):
+            found = pattern.fullmatch(message)
+            if found:
+                super().error(f"invalid command arguments; see --help (missing {kind}{found[1]})")
         super().error("invalid command arguments; see --help")
 
 
