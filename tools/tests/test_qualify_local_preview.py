@@ -55,6 +55,9 @@ class QualificationTests(unittest.TestCase):
     def setUp(self):
         root = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(root)
+        # These tests run under scratch of any length; the socket-length
+        # refusal has its own test.
+        self.enterContext(patch.object(qualify, "MAX_TMP_DIR_BYTES", 4096))
         self.cut = "a" * 40
         self.gate = qualify.Gate(
             SimpleNamespace(installed_jobs=2, python_jobs=2, commit=self.cut,
