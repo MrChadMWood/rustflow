@@ -416,9 +416,9 @@ def nothing_due(case):
 def roles(case):
     # 2. Only a worker holding automation evaluates.
     case.resume("roles")
-    event = case.worker("tasks-only worker", "--role", "tasks")
-    # With no task to run it exits before registering; a pass would show.
-    require(event.get("automation", {"passes": 0})["passes"] == 0,
+    # Registered and idle for two seconds with the schedule due: no pass.
+    event = case.worker("tasks-only worker", "--role", "tasks", "--idle-exit", "2")
+    require(event["registered"] and event["automation"]["passes"] == 0,
             f"a tasks-only worker evaluated: {event}")
     row = case.row("roles")
     require(row["evaluation"] == 0 and case.requests("roles") == [], f"tasks-only: {row}")
