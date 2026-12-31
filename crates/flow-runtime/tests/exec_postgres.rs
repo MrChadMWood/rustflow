@@ -36,6 +36,21 @@ impl Pg {
     }
 }
 
+/// A case's schema is dropped once the case is done with it, unless the
+/// case failed: a whole-suite run keeps one case's tables at a time, as each
+/// relation left behind stays in the server's catalog and cumulative
+/// statistics (dynamic shared memory, which a container's default 64 MiB
+/// /dev/shm bounds).
+impl Drop for Pg {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            session()
+                .batch_execute(&format!("DROP SCHEMA \"{}\" CASCADE", self.0))
+                .unwrap();
+        }
+    }
+}
+
 impl Deployment for Pg {
     type Store = PostgresStore;
 

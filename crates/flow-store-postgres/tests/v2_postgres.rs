@@ -71,6 +71,27 @@ struct Pg {
     schema: String,
 }
 
+/// A case's schema is dropped once the case is done with it, unless the
+/// case failed (its rows stay to read). A whole-suite run then keeps one
+/// case's tables at a time: every relation it left would stay in the
+/// server's catalog and cumulative statistics, which live in dynamic shared
+/// memory, and a few hundred thousand of them exhaust the default 64 MiB
+/// /dev/shm of a container (the server then fails `could not resize
+/// shared memory segment` and restarts, closing every connection).
+impl Drop for Pg {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            drop_schema(&mut session(), &self.schema);
+        }
+    }
+}
+
+fn drop_schema(session: &mut Client, schema: &str) {
+    session
+        .batch_execute(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+        .unwrap();
+}
+
 impl Backend for Pg {
     type Store = PostgresStore;
 

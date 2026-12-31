@@ -672,7 +672,13 @@ socket directory, with `fsync`, `full_page_writes` and `synchronous_commit` on
 (the gate checks them; preview completion refuses a server without durable
 commits). Each test is one `--exact` Cargo invocation with its own fresh
 databases, passed as `RUSTFLOW_TEST_POSTGRES[_KEY]` DSNs together with
-`RUSTFLOW_TEST_POSTGRES_SOCKET`. `tools/native_postgres_cases.py` lists the cases:
+`RUSTFLOW_TEST_POSTGRES_SOCKET`. The whole-suite conformance and worker-loop
+tests drop each case's schema once the case passed (a failed case keeps its
+rows): the server's cumulative statistics live in dynamic shared memory, and the
+relations of a few whole-suite runs left on one server exhaust a container's
+default 64 MiB `/dev/shm` (`could not resize shared memory segment`, then a
+server restart that closes every connection). `tools/native_postgres_cases.py`
+lists the cases:
 
 - `native-postgres` (tmpfs data): the flow-store-postgres integration tests,
   including the restore cases. A restore case dumps its seeded source, disallows
