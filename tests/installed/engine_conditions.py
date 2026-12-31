@@ -34,10 +34,23 @@ disposable socket-only PostgreSQL 16.4 deployment. Through the installed
    reports are current). A rerun of ``orders`` at eu makes the report of
    eu stale: it alone is requested again. ``rflow triggers show`` reports
    the slice counts and reasons (us false: ``no_materialization``, eu and
-   fr false: ``current``, then eu true: ``stale``).
+   fr false: ``current``, then eu true: ``stale``);
+7. predicates (R32-S15): the project adds the triggers ``changed`` (orders
+   ``updated``), ``busy`` (orders ``in-progress`` at eu and us) and
+   ``mixed`` (orders materialized and the unpartitioned ``fx:rates``
+   stale). ``mixed`` leaves eu and fr unknown with the reason
+   ``not_partitioned`` and requests nothing; records older than the
+   triggers are no update. While a run of orders at eu (``o3``) is held in
+   its body, ``busy`` requests the report of eu alone (true:
+   ``in_progress``, us false); while that report is held too, pairs of
+   plain jobs started together evaluate the same cut and add no request,
+   the evaluation recording eu ``suppressed: in_flight``. Once ``o3`` is
+   accepted, ``changed`` requests eu once (later jobs record it), and a
+   newer run at eu and fr requests both again.
 
 No step sleeps for a time: each waits for a file the body writes or
-re-runs a bounded job until the stored state it needs is there.
+re-runs a bounded job until the stored state it needs is there; a held
+body waits on a hold file the journey removes.
 """
 
 import argparse
@@ -119,17 +132,29 @@ from rflow.local import asset, static
 orders = asset("sales:orders", partitions=static(["eu", "fr", "us"], name="regions"))
 reports = asset("sales:report", partitions=static(["eu", "fr", "us"], name="regions"))
 """
+# While the hold file exists a body waits on it (a barrier, not a time),
+# after its started mark.
 ORDERS = REGIONS + """
+import os
+import time
+from pathlib import Path
 from rflow.local import partition_keys, task
 
 
 @task(assets=["sales:orders"], record_assets=True)
 def land():
-    return {{key: 1 for key in partition_keys(orders)}}
+    keys = partition_keys(orders)
+    hold = Path({hold!r})
+    if hold.exists():
+        Path({marks!r}, f"orders-{{os.getpid()}}-{{'-'.join(keys)}}").write_text("started")
+        while hold.exists():
+            time.sleep(0.02)
+    return {{key: 1 for key in keys}}
 """
 REPORT = REGIONS + """
 import json
 import os
+import time
 from pathlib import Path
 from rflow.local import partition_keys, task
 
@@ -138,6 +163,8 @@ from rflow.local import partition_keys, task
 def report(rows=orders.data()):
     keys = partition_keys(reports)
     Path({marks!r}, f"report-{{os.getpid()}}-{{'-'.join(keys)}}").write_text(json.dumps(keys))
+    while Path({hold!r}).exists():
+        time.sleep(0.02)
     return {{key: rows[key] + 1 for key in keys}}
 """
 # Bounded re-runs of a job that waits for stored state (lease expiry).
@@ -153,6 +180,8 @@ class Case:
         self.marks.mkdir(parents=True)
         self.gate = self.root / "gate"
         self.fail = self.root / "fail-extract"
+        self.orders_hold = self.root / "hold-orders"
+        self.report_hold = self.root / "hold-report"
         flows = self.project / "flows"
         flows.mkdir(parents=True)
         (flows / "extract.py").write_text(EXTRACT.format(fail=str(self.fail)))
@@ -283,18 +312,25 @@ def steps(case):
             f"a run of A while paused was requested: {case.requests()}")
 
 
-def sliced(case):
-    """The slice explanations ``rflow triggers show refresh`` reports."""
-    shown = case.triggers("show", "refresh")
-    return [(e["explanation"] or {}).get("slices") for e in shown["evaluations"]
+def explained(case, trigger):
+    """The stored explanations with slices ``rflow triggers show`` reports."""
+    shown = case.triggers("show", trigger)
+    return [e["explanation"] for e in shown["evaluations"]
             if isinstance(e["explanation"], dict) and e["explanation"].get("slices")]
+
+
+def sliced(case, trigger="refresh"):
+    """The slice explanations of ``trigger``."""
+    return [e["slices"] for e in explained(case, trigger)]
 
 
 def slices(case):
     """Step 6: a trigger over partition slices."""
     flows = case.project / "flows"
-    (flows / "orders.py").write_text(ORDERS.format())
-    (flows / "report.py").write_text(REPORT.format(marks=str(case.marks)))
+    (flows / "orders.py").write_text(ORDERS.format(marks=str(case.marks),
+                                                   hold=str(case.orders_hold)))
+    (flows / "report.py").write_text(REPORT.format(marks=str(case.marks),
+                                                   hold=str(case.report_hold)))
     project = case.project / "rflow_project.yml"
     project.write_text(project.read_text() + SLICED)
     out = case.root / "plan-slices.json"
@@ -337,6 +373,142 @@ def slices(case):
             f"no evaluation explains the stale report: {explained}")
 
 
+PREDICATES = """\
+  changed:
+    flow: report
+    every: 1s
+    when: {asset: 'sales:orders', is: updated, partitions: all}
+  busy:
+    flow: report
+    every: 1s
+    when: {asset: 'sales:orders', is: in-progress, partitions: {keys: [eu, us]}}
+  mixed:
+    flow: report
+    every: 1s
+    when:
+      all:
+        - {asset: 'sales:orders', is: materialized, partitions: all}
+        - {asset: 'fx:rates', is: stale}
+"""
+
+
+def job(case):
+    """One plain scheduled job, in the background."""
+    return subprocess.Popen(
+        [case.journey.flow, "run", "--target", "shared"], cwd=case.project,
+        env=case.journey.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True)
+
+
+def ended(process, label):
+    code = process.wait()  # bounded: the job exits once nothing is left it may do
+    require(code == 0, f"{label}: exit {code}")
+
+
+def predicates(case):
+    """Step 7: updated, in-progress, unknown leaves and same-tick suppression."""
+    project = case.project / "rflow_project.yml"
+    project.write_text(project.read_text() + PREDICATES)
+    out = case.root / "plan-predicates.json"
+    plan = case.command("plan predicates", "project", "plan", "--out", out)
+    require(all(f"create condition {name}" in plan for name in ("changed", "busy", "mixed")),
+            f"plan: {plan}")
+    case.command("apply predicates", "project", "apply", out)
+
+    def finished(trigger, count):
+        rows = case.requests(trigger)
+        return len(rows) == count and all(row[3] == "succeeded" for row in rows)
+
+    def reports():
+        return len(list(case.marks.glob("report-*")))
+
+    # fx:rates is no partitioned asset: its leaf leaves eu and fr (whose
+    # orders are materialized) unknown, with the reason; us is false.
+    case.until("mixed evaluated", lambda: any(
+        e["counts"] == {"false": 1, "unknown": 2} for e in sliced(case, "mixed")))
+    mixed = next(e for e in sliced(case, "mixed") if e["counts"] == {"false": 1, "unknown": 2})
+    require(mixed["reasons"]["unknown"].get("not_partitioned") == 2
+            and sorted(u["partition"] for u in mixed["unknown"]) == ["eu", "fr"],
+            f"unknown reasons: {mixed}")
+    # Records older than the trigger are no update; nothing is in progress.
+    for name in ("changed", "busy"):
+        require(sliced(case, name) and case.requests(name) == [],
+                f"{name} before any change: {sliced(case, name)} {case.requests(name)}")
+    require(sliced(case, "changed")[0]["reasons"]["false"].get("not_updated") == 2,
+            f"changed: {sliced(case, 'changed')}")
+
+    # A run of orders at eu is unfinished while its body is held: eu is in
+    # progress, us is not, and busy requests the report of eu once.
+    case.orders_hold.write_text("hold")
+    case.report_hold.write_text("hold")
+    before = reports()
+    unfinished = subprocess.Popen(
+        [case.journey.flow, "run", "--target", "shared", "orders", "--run-id", "o3",
+         "--partition", "regions=eu"], cwd=case.project, env=case.journey.env,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    jobs = []
+    try:
+        # Any worker evaluates busy (o3 is in progress from its
+        # submission); the report run it requests, and o3's body, then wait
+        # on their holds in whichever workers claimed them. A plain job is
+        # started whenever none is running, in case one worker holds both.
+        while not (list(case.marks.glob("orders-*")) and reports() > before):
+            require(unfinished.poll() is None, f"o3 ended while held: {unfinished.returncode}")
+            if not jobs or jobs[-1].poll() is not None:
+                require(len(jobs) < ATTEMPTS, "no worker evaluated busy")
+                jobs.append(job(case))
+            time.sleep(0.05)
+        require(list(case.marks.glob("orders-*")) and reports() == before + 1,
+                f"o3 held and busy started {reports() - before} reports")
+        require(case.selected("busy") == [["eu"]]
+                and [row[1] for row in case.requests("busy")] == ["dispatched"],
+                f"busy: {case.requests('busy')} {case.selected('busy')}")
+        first = next(e for e in sliced(case, "busy") if e["counts"].get("true"))
+        require(first["candidates"] == 2 and first["reasons"]["true"].get("in_progress") == 1
+                and first["true"][0]["partition"] == "eu", f"busy explained: {first}")
+        # Two evaluators of one cut while the request is open: none adds a
+        # request; the evaluation records eu suppressed: in_flight.
+        for _ in range(ATTEMPTS):
+            if any(e.get("suppressed") == "in_flight" and e["slices"].get("suppressed") == ["eu"]
+                   for e in explained(case, "busy")):
+                break
+            pair = [job(case), job(case)]
+            for process in pair:
+                ended(process, "an evaluator")
+        suppressed = [e for e in explained(case, "busy") if e.get("suppressed") == "in_flight"]
+        require(suppressed and suppressed[0]["slices"]["suppressed"] == ["eu"],
+                f"no suppressed evaluation: {explained(case, 'busy')}")
+        require(len(case.requests("busy")) == 1, f"busy requested again: {case.requests('busy')}")
+        print(f"busy: one request {case.selected('busy')}, true {first['reasons']['true']}, "
+              f"then suppressed: in_flight {suppressed[0]['slices']['suppressed']}; "
+              f"mixed unknown {mixed['reasons']['unknown']}", flush=True)
+    finally:
+        case.report_hold.unlink(missing_ok=True)
+        case.orders_hold.unlink(missing_ok=True)
+        for process in [*jobs, unfinished]:
+            process.wait()  # bounded: the holds are gone
+    require(unfinished.returncode == 0, f"o3: exit {unfinished.returncode}")
+    case.until("busy's report", lambda: finished("busy", 1))
+
+    # o3's record of eu is newer than the trigger: changed requests eu once.
+    case.until("changed after o3", lambda: finished("changed", 1))
+    require(case.selected("changed") == [["eu"]], f"changed: {case.selected('changed')}")
+    for _ in range(2):
+        case.command("one more job", "run", "--target", "shared")
+    require(len(case.requests("changed")) == 1 and len(case.requests("busy")) == 1,
+            f"requested again: {case.requests('changed')} {case.requests('busy')}")
+    require(any(e.get("recorded") == ["eu"] for e in sliced(case, "changed")),
+            f"changed records eu: {sliced(case, 'changed')}")
+    # A newer record of eu is a new update; fr's first one too.
+    case.triggers("pause", "busy")
+    case.command("orders eu fr again", "run", "--target", "shared", "orders", "--run-id",
+                 "o4", "--partition", "regions=eu", "--partition", "regions=fr")
+    case.until("changed after o4", lambda: finished("changed", 3))
+    require(sorted(case.selected("changed")) == [["eu"], ["eu"], ["fr"]],
+            f"changed: {case.selected('changed')}")
+    require(case.requests("mixed") == [], f"mixed requested: {case.requests('mixed')}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -367,6 +539,7 @@ def main():
                 case.command("deploy init", "deploy", "init", "--target", "shared")
                 steps(case)
                 slices(case)
+                predicates(case)
     except (AssertionError, KeyError, OSError, ValueError, StopIteration,
             subprocess.SubprocessError) as error:
         print(f"FAIL installed conditions ({backend}): {error!r}", file=sys.stderr)

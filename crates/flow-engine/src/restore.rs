@@ -6,7 +6,8 @@
 //! Validation reads every run and checks its references: each succeeded
 //! invocation has an accepted success, its own or the bound one of a linked
 //! run, whose outputs are intact (an external value is verified in its
-//! artifact store through the engine's `ArtifactCheck`); each running invocation has its running
+//! artifact store through the engine's `ArtifactCheck`, and a value that
+//! value retention expired stays expired, with its record); each running invocation has its running
 //! attempt; each linked run's parent exists; each dispatched automation
 //! request names a run that exists or its tombstone, and each sensor's
 //! latest evaluator run exists. Activation revalidates in its
@@ -38,6 +39,9 @@ pub struct RestoreReport {
     /// Invocations of linked runs bound to an earlier acceptance.
     pub bindings: u64,
     pub open_holds: u64,
+    /// Outputs of accepted successes whose value retention let go: kept
+    /// expired, with their records, not counted as damaged.
+    pub expired: u64,
     /// Invocations waiting in `deferred` with their committed checkpoint.
     pub checkpoints: u64,
     /// Unsettled invocations with an absolute deadline. Activation refuses
@@ -476,13 +480,26 @@ fn check<T: Tx + ?Sized>(
         .all(|slot| outputs.iter().any(|output| output.slot == slot.slot));
     let intact = outputs
         .iter()
-        .all(|output| output_intact(output, artifacts));
+        .all(|output| output_intact(output, artifacts) || expired_as_recorded(output));
+    report.expired += outputs
+        .iter()
+        .filter(|output| expired_as_recorded(output))
+        .count() as u64;
     if !intact || !complete {
         report
             .problems
             .push(format!("{at}: outputs of {commit} missing or damaged"));
     }
     Ok(())
+}
+
+/// An output value retention let go (PC-06): its head and acceptance stay
+/// and its bytes are gone on purpose. The schema ties the expiry to the
+/// output's open `expired` input record, so the copy keeps it expired,
+/// never missing or damaged; consumers wait on that record as on the
+/// source, and `rflow artifact-restore` can still put the bytes back.
+fn expired_as_recorded(output: &OutputRow) -> bool {
+    output.expired_at_ms.is_some() && output.bytes.is_empty()
 }
 
 fn refused(report: &RestoreReport) -> Option<Error> {

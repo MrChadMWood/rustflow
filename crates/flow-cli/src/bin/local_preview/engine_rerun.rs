@@ -468,6 +468,7 @@ fn restore_json(namespace: &str, report: &RestoreReport) -> Value {
         "invocations": report.invocations,
         "bindings": report.bindings,
         "open_holds": report.open_holds,
+        "expired": report.expired,
         "cutoffs": report.cutoffs.iter().map(|id| json!({"run": id.run, "task": id.task})).collect::<Vec<_>>(),
         "problems": report.problems,
         "recovered": report.recovered.iter().map(|(id, recovery)| json!({

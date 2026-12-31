@@ -523,7 +523,9 @@ If you have an exact backup for a missing slot, use
 [`artifact-restore --slot`](rerun-details.md#restore-one-named-output-slot)
 before retrying an unconfigured copy. For an execution-engine deployment,
 `rflow restore copy` copies the metadata, `rflow restore validate` lists each
-output whose stored object is missing or damaged, and the same
+output whose stored object is missing or damaged (a value that value retention
+expired is not one: it stays expired on the copy, counted in `expired`, with
+its record and policy generation, and removed runs keep their tombstones), and the same
 `artifact-restore --slot` command, given the copy's `--db`, puts one back
 ([Task values and storage](values-and-storage.md#store-large-values)).
 
