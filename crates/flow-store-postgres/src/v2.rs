@@ -2704,6 +2704,46 @@ impl Tx for PostgresTx<'_> {
         self.retention(|session| flow_store_api::orders::decisions(session, run, task))
     }
 
+    fn load_source(
+        &mut self,
+        name: &str,
+        lock: bool,
+    ) -> StoreResult<Option<flow_store_api::sources::SourceRow>> {
+        let lock = lock && self.intent == Intent::Write;
+        self.retention(|session| flow_store_api::sources::source(session, name, lock))
+    }
+
+    fn load_sources(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::sources::SourceRow>> {
+        self.retention(|session| flow_store_api::sources::sources(session, after, limit))
+    }
+
+    fn load_source_polls(
+        &mut self,
+        source: &str,
+        before: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::sources::SourcePollRow>> {
+        self.retention(|session| flow_store_api::sources::polls(session, source, before, limit))
+    }
+
+    fn load_source_poll(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<Option<flow_store_api::sources::SourcePollRow>> {
+        self.retention(|session| flow_store_api::sources::poll_by_commit(session, commit))
+    }
+
+    fn load_observed_schema(
+        &mut self,
+        digest: &str,
+    ) -> StoreResult<Option<flow_store_api::ObservedSchemaRow>> {
+        self.retention(|session| flow_store_api::sources::observed_schema(session, digest))
+    }
+
     fn load_limits(&mut self) -> StoreResult<Vec<flow_store_api::limits::LimitRow>> {
         self.query(Q::LIMITS, &[])?
             .iter()
@@ -3608,6 +3648,9 @@ impl PostgresTx<'_> {
             }
             Mutation::Limits(mutation) => {
                 self.retention(|session| flow_store_api::limits::apply(session, &mutation))
+            }
+            Mutation::Capture(mutation) => {
+                self.retention(|session| flow_store_api::sources::apply(session, &mutation))
             }
         }
     }

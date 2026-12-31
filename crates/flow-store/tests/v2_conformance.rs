@@ -197,6 +197,7 @@ fn plan(tasks: &[&str]) -> PlanSpec {
         requires: Default::default(),
         order: Default::default(),
         partitions: Default::default(),
+        sources: Default::default(),
     }
 }
 
@@ -588,6 +589,7 @@ fn measure_submit_claim_and_complete_on_a_large_ready_queue() {
             evaluation: None,
             empty: Vec::new(),
             paced: Vec::new(),
+            capture: None,
         };
         let started = Instant::now();
         engine.complete(&envelope).unwrap();

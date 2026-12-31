@@ -1182,14 +1182,11 @@
       ],
       "verification_status": "PASS",
       "current_binding": {
-        "command": "python3.14 -B tests/installed/incremental_capture.py \"$wheel\"",
-        "inputs": "Linux, CPython 3.14, and the path to the matching preview wheel. The test installs it offline into a fresh isolated environment.",
-        "covers": "The installed typed orders reader polls a later sealed snapshot containing earlier history but no changes in the new window. It accepts completed-empty progress and a changed schema without creating a landing materialization. An exact original replay returns the retained receipt after the head advances.",
-        "limitations": "Local SQLite and the bounded sealed orders snapshot profile. No autonomous schedule, shared deployment or stopped-browser claim.",
-        "route": "old",
-        "old_route": [
-          "capture"
-        ]
+        "command": "python3.14 -B tests/installed/engine_sources.py \"$wheel\" && python3.14 -B tests/installed/engine_sources.py \"$wheel\" --postgres",
+        "inputs": "An exact source-built Linux preview wheel and CPython 3.14; Docker with a cached postgres:16.4 image for the --postgres lane. The journey installs the wheel offline into a fresh venv.",
+        "covers": "On a SQLite and a socket-only PostgreSQL 16.4 deployment, the project flow sales.orders captures with `extract(src=source(\"orders\"))` (nothing else declared). After a batch poll lands two rows (revision 1, cursor 2, its range, one raw:orders materialization), a run with nothing new returns `src.empty(range=...)`: the run succeeds, the empty poll is accepted at revision 2 with its own range and the `covered` fact, the source cursor, the batch's range and the schema stay as `rflow sources show` and `polls` print them, no materialization is added, and the gated `load` is skipped (gate_unsatisfied).",
+        "limitations": "One project and one host per backend; the inbox is a local JSON-lines file the task body reads. Source polls are not trimmed by retention, and no schedule, sensor, consumer or catalog page reads them yet.",
+        "route": "engine"
       }
     },
     {
@@ -1353,14 +1350,11 @@
       ],
       "verification_status": "PASS",
       "current_binding": {
-        "command": "python3.14 -B tests/installed/incremental_capture.py \"$wheel\"",
-        "inputs": "Linux, CPython 3.14, and the path to the matching preview wheel. The test installs it offline into a fresh isolated environment.",
-        "covers": "The installed reader derives the exact second source schema from a sealed empty interval and exposes the changed pin on its original receipt with no landing. The earlier batch still has its first schema and reader at both cuts. Exact capture materialization recency reuses the original native acceptance clock after a lost reply and the later empty interval; the empty receipt cannot acquire a landing clock.",
-        "limitations": "Local SQLite source schema and materialization recency at an explicit Unix-millisecond evaluation cut. No event-time freshness, target schema observation, catalog history, OpenLineage replay or shared deployment.",
-        "route": "old",
-        "old_route": [
-          "capture"
-        ]
+        "command": "python3.14 -B tests/installed/engine_sources.py \"$wheel\" && python3.14 -B tests/installed/engine_sources.py \"$wheel\" --postgres",
+        "inputs": "An exact source-built Linux preview wheel and CPython 3.14; Docker with a cached postgres:16.4 image for the --postgres lane. The journey installs the wheel offline into a fresh venv.",
+        "covers": "On SQLite and socket-only PostgreSQL 16.4, after a batch poll reported the first schema (stored once as `reported/1`), the inbox reports another schema and no new row: the empty poll records the new schema digest with `schema_changed` (the source `changed` fact), `rflow sources show orders` prints the new schema and the earlier poll keeps the first, and no landing materialization is added.",
+        "limitations": "One project and one host per backend; the inbox is a local JSON-lines file the task body reads. Source polls are not trimmed by retention, and no schedule, sensor, consumer or catalog page reads them yet. No target schema observation, event-time freshness or OpenLineage replay.",
+        "route": "engine"
       }
     },
     {
@@ -1410,14 +1404,11 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox poll_observation::checkpoint_race::wheel_installed_observed_source_checkpoint_race -- --ignored --exact",
-        "inputs": "Linux, cached locked Cargo inputs, a private build target and scratch directory, and RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE pointing to the independently verified flow-local from a matching wheel installed outside the checkout. See docs/development/scopes/runtime.md#private-capture-checkpoint-race-r32-j--w08--p24.",
-        "covers": "Two producer processes submit independently pinned source intervals from the same checkpoint. One original receipt, outbox entry and landing are accepted. A separately admitted native attempt at the old revision is refused as stale without advancing progress, and the winner's exact receipt survives reopen.",
-        "limitations": "Private Linux SQLite capture fixture. The process race does not grant two installed claims; the separately admitted native attempt tests the transactional guard. No scheduled admission, destination application or independent-host recovery.",
-        "route": "old",
-        "old_route": [
-          "capture"
-        ]
+        "command": "python3.14 -B tests/installed/engine_sources.py \"$wheel\" && python3.14 -B tests/installed/engine_sources.py \"$wheel\" --postgres",
+        "inputs": "An exact source-built Linux preview wheel and CPython 3.14; Docker with a cached postgres:16.4 image for the --postgres lane. The journey installs the wheel offline into a fresh venv.",
+        "covers": "On SQLite and socket-only PostgreSQL 16.4, two runs submitted together and two workers started together each poll orders: the derived `source` write scope admits one poll at a time, the second reads the cursor the first left, so the rows land once (one batch, one empty) at consecutive revisions. A reset races a running poll: while the body holds revision N, `rflow sources reset orders --cursor 0 --expect-revision N` is accepted (a reset expecting another revision is refused SOURCE_SUPERSEDED); the held poll's completion is refused SOURCE_SUPERSEDED and writes nothing (no poll row, no materialization of its commit), its attempt fails `source_superseded`, and its authored retry reads the reset cursor and lands every row again.",
+        "limitations": "One project and one host per backend; the inbox is a local JSON-lines file the task body reads. Source polls are not trimmed by retention, and no schedule, sensor, consumer or catalog page reads them yet. The stale completion is produced by an operator reset: the scope never grants two concurrent polls of one source, so two claims never race.",
+        "route": "engine"
       },
       "subset_result": {
         "status": "PASS",
@@ -3378,15 +3369,11 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "RF_M405_INSTALLED_FLOW=\"${RF_M405_INSTALLED_FLOW:?set the matching wheel-installed flow}\" cargo test --offline --locked -j1 -p flow-cli --test schedule_operator -- --ignored --exact installed_public_batch_capture::wheel_installed_public_schedule_batch_then_empty && python3 -B tests/installed/incremental_capture.py \"$wheel\"",
-        "inputs": "Linux, cached locked Cargo inputs, private absolute Cargo target and scratch, and the verified matching local preview wheel installed outside the checkout.",
-        "covers": "The installed schedule accepts a nonempty interval followed by an exact empty occurrence. Its original receipt resolves after the source and CAS are offline. Installed typed capture verifies the later window, advanced checkpoint and changed schema without a landing materialization or loss of earlier backlog.",
-        "limitations": "Linux SQLite with owner-prepared sealed orders snapshots and explicit wakes. No general timer service, independent-host or power-loss claim.",
-        "route": "old",
-        "old_route": [
-          "capture",
-          "schedule"
-        ]
+        "command": "python3.14 -B tests/installed/engine_sources.py \"$wheel\" && python3.14 -B tests/installed/engine_sources.py \"$wheel\" --postgres",
+        "inputs": "An exact source-built Linux preview wheel and CPython 3.14; Docker with a cached postgres:16.4 image for the --postgres lane. The journey installs the wheel offline into a fresh venv.",
+        "covers": "On SQLite and socket-only PostgreSQL 16.4, an extract that finds nothing new returns `src.empty(range=...)` after an accepted batch: the run succeeds, the empty poll is accepted with its interval and the `covered` fact, the cursor and the batch's interval and schema evidence remain (`rflow sources show/polls`), a schema-only change is recorded on the empty poll, and no landing materialization is created.",
+        "limitations": "One project and one host per backend; the inbox is a local JSON-lines file the task body reads. Source polls are not trimmed by retention, and no schedule, sensor, consumer or catalog page reads them yet. Runs are started by `rflow run --target`; no scheduled occurrence.",
+        "route": "engine"
       },
       "subset_result": {
         "status": "PASS",
@@ -3415,14 +3402,11 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox poll_observation::checkpoint_race::wheel_installed_observed_source_checkpoint_race -- --ignored --exact",
-        "inputs": "Linux, cached locked Cargo inputs, a private build target and scratch directory, and RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE pointing to the independently verified flow-local from a matching wheel installed outside the checkout. See docs/development/scopes/runtime.md#private-capture-checkpoint-race-r32-j--w08--p24.",
-        "covers": "The installed winner retains its full interval in one accepted checkpoint, receipt, outbox entry and landing. The stale native completion leaves these unchanged. When the shorter interval wins, the fixture re-observes the longer input from the actual accepted cursor and accepts only the remaining suffix.",
-        "limitations": "Private Linux SQLite capture fixture with a native stale-completion control. Winner order is not forced by the installed command. No scheduled admission, destination application or guarantee about unreferenced CAS bytes from the loser.",
-        "route": "old",
-        "old_route": [
-          "capture"
-        ]
+        "command": "python3.14 -B tests/installed/engine_sources.py \"$wheel\" && python3.14 -B tests/installed/engine_sources.py \"$wheel\" --postgres",
+        "inputs": "An exact source-built Linux preview wheel and CPython 3.14; Docker with a cached postgres:16.4 image for the --postgres lane. The journey installs the wheel offline into a fresh venv.",
+        "covers": "On SQLite and socket-only PostgreSQL 16.4, a capture's cursor, poll row and landing are accepted in one completion transaction under the source scope. Two concurrent runs serialize on the scope, the second starting at the first's accepted cursor (no row skipped or landed twice). A poll whose source was reset while it ran is refused SOURCE_SUPERSEDED at completion and writes nothing; its retry re-reads from the accepted (reset) cursor and lands every row.",
+        "limitations": "One project and one host per backend; the inbox is a local JSON-lines file the task body reads. Source polls are not trimmed by retention, and no schedule, sensor, consumer or catalog page reads them yet. Winner order between the two concurrent runs is not forced; the journey checks the outcome for either order.",
+        "route": "engine"
       },
       "subset_result": {
         "status": "PASS",

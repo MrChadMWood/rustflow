@@ -758,6 +758,42 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_order_decisions(run, task)
     }
 
+    fn load_source(
+        &mut self,
+        name: &str,
+        lock: bool,
+    ) -> StoreResult<Option<crate::sources::SourceRow>> {
+        self.inner.load_source(name, lock)
+    }
+
+    fn load_sources(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::sources::SourceRow>> {
+        self.inner.load_sources(after, limit)
+    }
+
+    fn load_source_polls(
+        &mut self,
+        source: &str,
+        before: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::sources::SourcePollRow>> {
+        self.inner.load_source_polls(source, before, limit)
+    }
+
+    fn load_source_poll(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<Option<crate::sources::SourcePollRow>> {
+        self.inner.load_source_poll(commit)
+    }
+
+    fn load_observed_schema(&mut self, digest: &str) -> StoreResult<Option<ObservedSchemaRow>> {
+        self.inner.load_observed_schema(digest)
+    }
+
     fn load_limits(&mut self) -> StoreResult<Vec<crate::limits::LimitRow>> {
         self.controls.limit_reads.fetch_add(1, Ordering::SeqCst);
         self.inner.load_limits()

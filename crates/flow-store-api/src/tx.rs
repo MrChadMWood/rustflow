@@ -690,6 +690,8 @@ pub enum Mutation {
     Orders(crate::orders::OrderMutation),
     /// A named-limit write ([`crate::limits::LimitMutation`]).
     Limits(crate::limits::LimitMutation),
+    /// A source write ([`crate::sources::CaptureMutation`]).
+    Capture(crate::sources::CaptureMutation),
 }
 
 /// One transaction. Loads observe this transaction's own applied mutations.
@@ -1382,6 +1384,42 @@ pub trait Tx {
         run: &str,
         task: Option<&str>,
     ) -> StoreResult<Vec<crate::orders::OrderDecisionRow>>;
+
+    // Sources (CAP-01). A source row is written only under its scope
+    // anchor (lock 8 of `(source, NAME)`, taken by `load_scopes`); on
+    // PostgreSQL `load_source` with `lock` also locks the row.
+
+    /// One source, or `None` before its first poll or reset.
+    fn load_source(
+        &mut self,
+        name: &str,
+        lock: bool,
+    ) -> StoreResult<Option<crate::sources::SourceRow>>;
+
+    /// Up to `limit` sources named after `after`, ascending.
+    fn load_sources(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::sources::SourceRow>>;
+
+    /// Up to `limit` polls of `source` below revision `before` (from the
+    /// newest when `None`), newest first.
+    fn load_source_polls(
+        &mut self,
+        source: &str,
+        before: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::sources::SourcePollRow>>;
+
+    /// The poll the acceptance of `commit` wrote, if any.
+    fn load_source_poll(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<Option<crate::sources::SourcePollRow>>;
+
+    /// One stored observed schema by digest. Immutable; takes no lock.
+    fn load_observed_schema(&mut self, digest: &str) -> StoreResult<Option<ObservedSchemaRow>>;
 
     // Named limits. Lock 11: the `named_limit` row. A claim tries it and
     // never waits; a wake (`LimitMutation::Wake`) waits for it, after every

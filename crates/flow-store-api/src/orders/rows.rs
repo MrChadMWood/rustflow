@@ -227,6 +227,9 @@ pub struct GateContext {
 pub struct GateEvidence {
     pub context: GateContext,
     pub records: std::collections::BTreeMap<String, (Vec<MaterializationRow>, Vec<CheckResultRow>)>,
+    /// The source poll each predecessor commit's acceptance wrote
+    /// ([`crate::Tx::load_source_poll`]): its `covered` and `changed`.
+    pub polls: std::collections::BTreeMap<String, crate::sources::SourcePollRow>,
 }
 
 /// The writes of ordering, one variant of

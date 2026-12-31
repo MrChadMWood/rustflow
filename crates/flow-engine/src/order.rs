@@ -990,6 +990,14 @@ fn task_standing(ctx: &ClaimContext, task: &str) -> Option<Standing> {
                 .filter(|row| row.coverage == flow_store_api::partitions::Coverage::Value)
                 .collect();
             judge_checks(&own, checks, &mut standing.facts, &mut standing.evidence);
+            if let Some(poll) = ctx.gate.polls.get(&accepted.commit) {
+                standing.facts.extend(crate::sources::facts(poll));
+                standing.evidence.insert(
+                    "source".into(),
+                    json!({"name": poll.source, "revision": poll.revision,
+                           "coverage": poll.coverage.as_str()}),
+                );
+            }
         }
         _ => {}
     }
@@ -1180,6 +1188,10 @@ pub fn accept<T: Tx + ?Sized>(
             .collect();
         let mut facts = BTreeSet::from([Fact::Succeeded]);
         judge_checks(&own, &checks, &mut facts, &mut serde_json::Map::new());
+        // A poll's `covered` and `changed` (CAP-01).
+        if let Some(poll) = crate::sources::written(mutations, &accepted.commit) {
+            facts.extend(crate::sources::facts(poll));
+        }
         // Every member of a group receives the one success's facts.
         let grouped = members.len() > 1;
         for member in members {

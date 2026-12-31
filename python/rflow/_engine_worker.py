@@ -81,6 +81,12 @@ dispatches may hold too. A reply of any status then carries ``"limits":
 {NAME: {"units", "age_ms", "waited_ms"}}`` for each limit the body called
 ``limit`` for: the units it spent (the one its dispatch counts included),
 how long before the reply it spent the last, and how long it waited.
+A capturing task (CAP-01) receives ``"source": {"parameter", "name",
+"revision", "cursor"}``: its parameter receives a ``Source``, and its body
+returns ``Source.batch(value, ...)`` (``value`` is then what the task
+returns) or ``Source.empty(...)`` (no output file is written). The
+succeeded reply carries ``"capture": {"coverage": "batch" | "empty",
+"cursor"?, "range"?, "gap"?, "schema"?}``.
 The reply's status is ``"succeeded"`` (every output file written),
 ``"failed"``, ``"retryable"``, ``"throttled"`` (the body raised ``Throttled``;
 ``"retry_after_ms"`` carries the delay it asked for, when it gave one),
@@ -104,8 +110,8 @@ import types
 from . import _structure, _values, local
 from ._local_worker import _HEX_DIGITS, _REPLY_HOOK, _REPORTED_FAILURE, main
 from .local import (
-    EMPTY, AssetResult, Evaluation, RetryTask, RunContext, Slices, Throttled, _Defer,
-    _KEEP_CURSOR, _decode, _identifier, _version_one,
+    EMPTY, AssetResult, Evaluation, RetryTask, RunContext, Slices, Source, Throttled, _Capture,
+    _Defer, _KEEP_CURSOR, _decode, _identifier, _version_one,
 )
 
 # Hex in both directions stays far inside the 64 MiB frame. The engine
@@ -622,6 +628,19 @@ def _limits(held):
     return out
 
 
+def _source(value):
+    """The task's source as its claim read it, and the parameter it binds."""
+    if (
+        type(value) is not dict or value.keys() != {"parameter", "name", "revision", "cursor"}
+        or not _identifier(value["parameter"])
+        or type(value["name"]) is not str or not value["name"]
+        or type(value["revision"]) is not int or value["revision"] < 0
+        or not (value["cursor"] is None or type(value["cursor"]) is str)
+    ):
+        raise ValueError("invalid engine worker source")
+    return value["parameter"], Source(value["name"], value["revision"], value["cursor"])
+
+
 def _with_limits(reply):
     """``reply`` with what the body spent of its limits, whatever it replies."""
     spent = local._limit_units()
@@ -635,7 +654,7 @@ def _decode_request(raw):
     keys = {"version", "code", "task", "inputs", "outputs", "dir", "trusted", "retry"}
     optional = {
         "checkpoint", "checkpoint_hex", "bound", "function", "assets", "checks", "run", "evaluator",
-        "asset_inputs", "slices", "check_assets", "selection", "limits",
+        "asset_inputs", "slices", "check_assets", "selection", "limits", "source",
     }
     if not _version_one(message) or not keys <= message.keys() <= keys | optional:
         raise ValueError("invalid engine worker request")
@@ -708,6 +727,12 @@ def _decode_request(raw):
             raise ValueError("a bound parameter is also an input")
     if resumable and "checkpoint" in files:
         raise ValueError("checkpoint is not an input")
+    captured = _source(message["source"]) if "source" in message else None
+    if captured is not None and (
+        evaluator is not None or resumable
+        or captured[0] in files or captured[0] in ports or captured[0] in views
+    ):
+        raise ValueError("a source parameter is also an input")
     checkpoint = _checkpoint(message["checkpoint_hex"]) if "checkpoint_hex" in message else None
     if "run" in message and type(message["run"]) is not dict:
         raise ValueError("invalid engine worker run context")
@@ -777,6 +802,8 @@ def _decode_request(raw):
             return {"version": 1, "status": "input_codec"}
         if resumable:
             inputs["checkpoint"] = checkpoint
+        if captured is not None:
+            inputs[captured[0]] = captured[1]
         # Module initialization and import errors are task failures.
         function = _task(_import(code), function_name)
         if evaluator == "recovery":  # AU-11.
@@ -813,6 +840,23 @@ def _decode_request(raw):
                 "version": 1, "status": "deferred", "delay_ms": value.delay_ms,
                 "checkpoint_hex": value.checkpoint.hex(),
             }
+        capture = None
+        if captured is not None:
+            if type(value) is not _Capture:
+                _REPORTED_FAILURE[0] = ValueError(
+                    f"a task that captures from source {captured[1].name} returns "
+                    f"{captured[0]}.batch(...) or {captured[0]}.empty(...)"
+                )
+                return {"version": 1, "status": "failed"}
+            capture, value = value.reply(), value.value
+            if capture["coverage"] == "empty":
+                # Nothing was read: no output is written.
+                return {"version": 1, "status": "succeeded", "capture": capture}
+        elif type(value) is _Capture:
+            _REPORTED_FAILURE[0] = ValueError(
+                "batch(...) and empty(...) are the result of a task that captures from a source"
+            )
+            return {"version": 1, "status": "failed"}
         reported, keyed, empty = {}, {}, []
         if assets is not None:
             values = _asset_values(value, assets, declared_checks, slices, check_assets)
@@ -854,6 +898,8 @@ def _decode_request(raw):
             reply["slices"] = written
         if empty:
             reply["empty"] = sorted(empty)
+        if capture is not None:
+            reply["capture"] = capture
         return reply
 
     return run

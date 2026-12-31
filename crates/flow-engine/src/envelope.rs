@@ -329,6 +329,10 @@ pub struct Envelope {
     /// dispatch held, ascending by limit; empty when it spent none. Part
     /// of the outcome digest.
     pub paced: Vec<Paced>,
+    /// What a capturing task's success reports of its poll
+    /// ([`crate::sources`]); `None` for every other task and for a
+    /// failure. Part of the outcome digest when present.
+    pub capture: Option<crate::sources::Capture>,
 }
 
 /// The separator of a keyed slot instance, `SLOT@KEY`.
@@ -599,6 +603,10 @@ impl Envelope {
         }
         // Likewise an envelope that reports no pacing.
         paced_digest_text(&self.paced, &mut text);
+        // Likewise an envelope without a capture.
+        if let Some(capture) = &self.capture {
+            capture.digest_text(&mut text);
+        }
         blob_digest(text.as_bytes())
     }
 
@@ -644,6 +652,11 @@ impl Envelope {
                     && self.empty.is_empty()
                     && evaluation.is_well_formed()
             })
+            && self.capture.as_ref().is_none_or(|capture| {
+                self.status == Status::Succeeded
+                    && self.evaluation.is_none()
+                    && capture.is_well_formed()
+            })
     }
 
     /// The contract check of the completion transaction: a failure publishes
@@ -652,6 +665,8 @@ impl Envelope {
     /// codec contract, and instances `SLOT@KEY` of keyed slots only. Which
     /// keys a keyed slot must and may carry is the asset records' check
     /// ([`crate::assets::records`]), which knows the requested slices.
+    /// An empty poll ([`crate::sources`]) lands nothing, so it need not
+    /// carry a required slot.
     pub fn satisfies(&self, declared: &[SlotContract]) -> bool {
         if matches!(self.status, Status::Failed { .. }) {
             return self.outputs.is_empty() && self.checks.is_empty() && self.empty.is_empty();
@@ -669,14 +684,18 @@ impl Envelope {
                 .chain(self.empty.iter().map(String::as_str))
                 .any(|name| name == slot)
         };
+        let empty_poll = self.capture.as_ref().is_some_and(|capture| {
+            capture.coverage == flow_store_api::sources::PollCoverage::Empty
+        });
         self.outputs.iter().all(|output| {
             contract(&output.slot)
                 .is_some_and(|contract| contract.codec_contract == output.codec_contract)
         }) && self.empty.iter().all(|name| contract(name).is_some())
-            && declared
-                .iter()
-                .filter(|contract| contract.required && !contract.keyed)
-                .all(|contract| present(&contract.slot))
+            && (empty_poll
+                || declared
+                    .iter()
+                    .filter(|contract| contract.required && !contract.keyed)
+                    .all(|contract| present(&contract.slot)))
     }
 }
 

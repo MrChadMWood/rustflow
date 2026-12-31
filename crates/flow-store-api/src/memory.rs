@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 mod limits;
 mod partitions_orders;
+mod sources;
 
 type Key2 = (String, String);
 
@@ -89,6 +90,8 @@ struct State {
     partitions_orders: partitions_orders::PartitionsOrders,
     /// Named limits.
     limits: limits::Limits,
+    /// Sources and their polls.
+    sources: sources::Sources,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -2399,6 +2402,42 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn load_source(
+        &mut self,
+        name: &str,
+        _lock: bool,
+    ) -> StoreResult<Option<crate::sources::SourceRow>> {
+        Ok(self.state.sources.rows.get(name).cloned())
+    }
+
+    fn load_sources(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::sources::SourceRow>> {
+        Ok(self.state.sources.page(after, limit))
+    }
+
+    fn load_source_polls(
+        &mut self,
+        source: &str,
+        before: Option<i64>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::sources::SourcePollRow>> {
+        Ok(self.state.sources.polls_of(source, before, limit))
+    }
+
+    fn load_source_poll(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<Option<crate::sources::SourcePollRow>> {
+        Ok(self.state.sources.by_commit(commit))
+    }
+
+    fn load_observed_schema(&mut self, digest: &str) -> StoreResult<Option<ObservedSchemaRow>> {
+        Ok(self.state.observed_schemas.get(digest).cloned())
+    }
+
     fn load_limits(&mut self) -> StoreResult<Vec<crate::limits::LimitRow>> {
         Ok(self.state.limits.rows.values().cloned().collect())
     }
@@ -2769,7 +2808,9 @@ impl Tx for MemoryTx<'_> {
                     match state.observed_schemas.get(&row.digest) {
                         Some(stored) if stored == &row => {}
                         Some(_) => return conflict("observed schema digest holds another schema"),
-                        None if !["arrow/1", "npy/1"].contains(&row.format.as_str()) => {
+                        None if !["arrow/1", "npy/1", "reported/1"]
+                            .contains(&row.format.as_str()) =>
+                        {
                             return conflict("observed schema format");
                         }
                         None => {
@@ -3100,6 +3141,7 @@ impl Tx for MemoryTx<'_> {
                 Mutation::Partitions(mutation) => state.apply_partition(mutation)?,
                 Mutation::Orders(mutation) => state.apply_order(mutation)?,
                 Mutation::Limits(mutation) => state.apply_limit(mutation)?,
+                Mutation::Capture(mutation) => state.sources.apply(mutation)?,
                 Mutation::DeleteMembers { automation, limit } => {
                     let doomed: Vec<_> = state
                         .members
@@ -3250,7 +3292,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 222"
+            "unsupported store format: found execution format 106, this build reads only execution format 224"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

@@ -94,13 +94,17 @@ cursor. A task that captures from it is an ordinary task.
 
 - Table `source`: `name` (at most 128 bytes), `revision` (starts at 0),
   `cursor` (opaque text, at most 3,072 bytes, the bound a sensor cursor
-  has), the flow and task of the last accepted poll, and times.
+  has), the flow and task of the last accepted poll, the digest of the
+  newest reported schema (`schema_digest`), and times.
 - Table `source_poll`, key `(source, revision)`, never updated: the commit
   identity of the accepting attempt, its run, task and epoch, the cursor
-  after the poll, a `range` document (bounded JSON the task chose, for
-  example a time window or offsets; at most 4 KiB), `coverage`
+  after the poll, a `range_doc` document (bounded JSON the task chose, for
+  example a time window or offsets; at most 4 KiB; the column is not named
+  `range`, a reserved word in PostgreSQL), `coverage`
   (`batch`, `empty` or `reset`), an optional `gap` document, the digest of
-  the reported schema, the number of landed versions and the acceptance
+  the reported schema, `schema_changed` (whether it differs from the
+  previous reported schema), the number of landed versions, the `actor`
+  and `reason` of a reset (a reset has no commit), and the acceptance
   time. Index `source_poll_commit (commit_id)`. The landed versions of a
   poll are the `materialization` rows of the same commit; they are not
   copied.
@@ -118,12 +122,19 @@ cursor. A task that captures from it is an ordinary task.
   materializations, observed schemas and events inserts the poll row and
   advances the source (`CaptureMutation`). On a mismatch nothing is written
   and the rejection is `SOURCE_SUPERSEDED`; the worker reports the failure
-  class `source_superseded` and the task's retry policy applies. With the
+  class `source_superseded` and the task's retry policy applies: an
+  authored `retry` retries that class (it wrote nothing) beside
+  `RetryTask` and throttling. With the
   scope held, a mismatch arises only from an operator reset or a stale
   fence.
 - **Empty poll.** `coverage: empty` advances the revision (the cursor may
   move), writes the reserved evidence fact `covered` and writes no
-  materialization and no `changed` fact (W01, P23). The task succeeds.
+  materialization and no `changed` fact unless its reported schema changed
+  (W01, P23, W06). The task succeeds.
+  Its plain return slot may be absent, so a successor that reads it fails
+  `input_unavailable` as after any empty result; successors of a capturing
+  task gate on it (`gate={"task": "extract", "is": "materialized",
+  "otherwise": "skip"}`) or read the landed asset.
 - **Gap.** When the source no longer holds data between the checkpoint and
   the oldest data it can give, the body returns a gap with the batch or the
   empty result. It is stored on the poll row and raised as a `source_gap`
@@ -134,9 +145,11 @@ cursor. A task that captures from it is an ordinary task.
   differs from the previous poll's, the fact `changed` is written with the
   subject "schema of source", distinct from the data-version `changed` of
   an asset. Nothing alters a destination's tables.
-- **Reset.** `rflow sources reset NAME --cursor C --expect-revision N`
-  writes a `reset` poll row attributed to the operator and advances the
-  revision.
+- **Reset.** `rflow sources reset NAME (--cursor C | --clear)
+  --expect-revision N [--actor A] [--reason R]` writes a `reset` poll row
+  attributed to the operator and advances the revision. A poll running
+  across the reset holds the older revision, so its completion is
+  `SOURCE_SUPERSEDED` and writes nothing.
 
 ### 3.2 Landed versions
 
@@ -239,8 +252,10 @@ Import becomes a maintenance job on the deployment, like `lineage.emit`.
 
 ### 3.5 Store
 
-All of this is one store format, **222** (`schema::FORMAT` is 221 today).
-The tables `source`, `source_poll`, `consumer`, `application`,
+Each port item adds its tables in its own store format: CAP-01 is format
+**224** (`source`, `source_poll`, the `reported/1` observed-schema format
+and the scope kind `source`), after 222 (worker identity) and 223
+(CAP-02); later items take the following numbers. The tables `source`, `source_poll`, `consumer`, `application`,
 `lineage_import` and `lineage_occurrence` are added to `schema::TABLES`,
 which renders SQLite and PostgreSQL, and to the memory store. Mutation
 families `CaptureMutation`, `ConsumptionMutation` and `ImportMutation`
@@ -257,7 +272,7 @@ Nothing is declared that the code already says.
 ```python
 LANDING = asset("raw:orders", partitions=dynamic("order_batches"))
 
-@task(assets=[LANDING], record_assets=True)
+@task(assets=["raw:orders"], record_assets=True)
 def extract(src=source("orders")):
     rows, cursor = read_after(src.cursor)
     if not rows:
@@ -275,8 +290,17 @@ YAML: `inputs: {src: {source: orders}}` and
 `inputs: {batches: {asset: "raw:orders", unconsumed: true, limit: 16}}`.
 The engine learns the scope, the consumer and the port from these; there is
 no reader template, no destination type and no per-destination
-implementation. The lowering adds `source` and `unconsumed` to `TaskPorts`
-(`partition/ports.rs`) and the derived scopes to `writes`.
+implementation. `@task(assets=...)` lists literal asset keys (the planner
+reads the module without running it), not the `LANDING` name.
+
+As implemented for CAP-01, the wire task carries `source: {parameter,
+name?}` and the lowering puts it in `PlanSpec.sources` (task name to
+`SourceSpec`), not in `TaskPorts`: a source is not an asset port. The
+engine derives the `source` write scope at submission and never accepts a
+declared one. The YAML input `{source: NAME}` lowers to the generated
+module's `@task(source={PARAMETER: NAME})`, an option the planner accepts
+only in a YAML-lowered module, so the module check that compares the wire
+declarations with the source sees the same source.
 
 ### 3.7 Commands
 
@@ -324,7 +348,8 @@ Retired with their last bound case: every `rflow capture` and
   `pending_consumer`. Expiring one by an explicit pin override writes a
   `skipped` application with the reason `expired` and a `consumer_gap`
   event. `source_poll` rows are trimmed by `retention.automation` except
-  the newest per source.
+  the newest per source (not implemented by CAP-01: format 224 keeps every
+  `source` and `source_poll` row).
 - **History, lineage, catalog.** Poll rows and applications are exported by
   `history.export`; `lineage.emit` adds the consumed input versions to a
   load's events; the catalog shows per asset version its consumers and
@@ -340,7 +365,7 @@ Each item moves `current_binding.route` of its cases to `engine` and leaves
 
 | Item | Boundary | Cases rebound | Deleted | Command forms retired |
 | --- | --- | --- | --- | --- |
-| CAP-01 Sources | Format 222 tables `source`, `source_poll`; `Envelope.capture`; scope kind `source`; completion; `reported/1` schema; facts `covered`, `changed`; SDK `source()`; YAML; `rflow sources`; three stores | W01, W06, W08, P23, P24 | `tests/installed/incremental_capture.py`, `ordinary_capture_declaration.py`, `ordinary_landing_schema.py`; `local_capture_inbox` poll tests; `python/rflow/capture.py`; `local_preview/ordinary_capture*`, `capture_workspace.rs` poll paths | `rflow capture init, record, poll, task-poll, task-receipt, checkpoint, freshness` |
+| CAP-01 Sources | Format 224 tables `source`, `source_poll`; `Envelope.capture`; scope kind `source`; completion; `reported/1` schema; facts `covered`, `changed`; SDK `source()`; YAML; `rflow sources`; three stores | W01, W06, W08, P23, P24 | `tests/installed/incremental_capture.py`, `ordinary_capture_declaration.py`, `ordinary_landing_schema.py`; `local_capture_inbox` poll tests; `python/rflow/capture.py`; `local_preview/ordinary_capture*`, `capture_workspace.rs` poll paths | `rflow capture init, record, poll, task-poll, task-receipt, checkpoint, freshness` |
 | CAP-02 Consumers | Tables `consumer`, `application`; guard 8 selection; confirm, void, skip; `UNCHANGED`; fact `consumed`; SDK `unconsumed()`; YAML; `rflow consumers`; retention reason `unconsumed` | W05, W07, W09, W11, W12, W26, P26, P34 | `historical_capture_window.py`, `load_failure_pending.py`, `ordered_pending_postgres.py`, `noop_merge_consumption.py`, `grouped_inbox_delivery.py`, `grouped_postgres_inbox.py`; `flow_store::native_task::{consumption, catalog_read::exact_consumption, catalog_read::capture_window}` | `rflow capture pending, fetch, append-inbox-*, repair-landing`; `operator-inbox-delivery` |
 | CAP-03 Automation | Condition leaf for pending versions; schedule and sensor journeys; backfill over a consumer; plan and apply output | W04, W23, P25, P09, R32-E, WP13 | `schedule_operator` capture tests; `trigger/catalog/scheduled_capture.rs`; `schedule_orders.rs`; `manual_orders_capture.rs` | `rflow capture scheduled-*, run-linked`; singular `schedule`, `backfill` once their other cases moved |
 | CAP-04 Protected consumption | Applications as once targets; holds; reconcile from a consumption result; recovery evaluator offer; regrouping; target write scope | R32-F, S03, W10, W13, W14, W19, W20, W25, WP11, P05, P16, P29 to P33, P39 | `ordinary_postgres_orders_merge.py`, `ordinary_postgres_remote_destination.py`, `protected_once_inbox.py`, `manual_orders_capture_recovery.py`, `ordinary_postgres_ordered_inbox.py`, `competing_target_writers.py`; `flow_store::destination_inbox`; `flow_runtime::{protected_consumption, combined_consumption, capture_inbox}`; `orders_merge_operator`; `flow_store_postgres::{consumption, ordered_consumption}`; `python/rflow/_inbox_resolution.py` | `rflow capture ordered-*`; inbox recovery subcommands |

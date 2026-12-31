@@ -117,6 +117,9 @@ vocabulary! {
         // A dispatch ended cooperatively with a committed checkpoint; the
         // invocation waits for its wake time.
         Deferred => "deferred",
+        // An accepted poll reported that its source no longer holds data
+        // between its cursor and the oldest data it gave ([`crate::sources`]).
+        SourceGap => "source_gap",
     }
 }
 
@@ -155,10 +158,12 @@ vocabulary! {
 
 vocabulary! {
     /// What a scope names. An asset scope may carry a slice (a partition);
-    /// a resource is always whole.
+    /// a resource is always whole, and so is a source: the one scope a
+    /// capturing task derives for the source it polls ([`crate::sources`]).
     ScopeKind {
         Asset => "asset",
         Resource => "resource",
+        Source => "source",
     }
 }
 

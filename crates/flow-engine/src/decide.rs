@@ -764,6 +764,9 @@ pub struct Admission {
     /// with how its body may pace itself by it ([`crate::limits`]). Empty
     /// in a deployment without limits and for a task no limit selects.
     pub limits: Vec<crate::limits::Held>,
+    /// The source a capturing task polls, with the revision and cursor
+    /// the claim read ([`crate::sources`]); `None` for any other task.
+    pub source: Option<crate::sources::Grant>,
 }
 
 /// The requested slices of one partitioned output port of an admission.
@@ -1200,6 +1203,8 @@ pub fn decide_claim(
                 // Filled by the claim from the run's pins.
                 output_slices: Vec::new(),
                 limits: crate::limits::held(ctx),
+                // Filled by the claim under the source's scope anchor.
+                source: None,
             };
             ClaimDecision::Admit(Box::new(admission), mutations)
         }

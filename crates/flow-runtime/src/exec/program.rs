@@ -180,6 +180,9 @@ pub struct Attempt {
     /// The named limits the dispatch holds a slot of, each with how the
     /// body may pace itself by it (`rflow.local.limit`).
     pub limits: Vec<Held>,
+    /// The source a capturing task polls, with the revision and cursor
+    /// its claim read (`flow_engine::sources::Grant`).
+    pub source: Option<flow_engine::sources::Grant>,
 }
 
 impl Attempt {
@@ -211,6 +214,9 @@ pub enum Outcome {
         /// intentionally empty (`rflow.local.EMPTY`): asset slices recorded
         /// with `coverage = empty` and no value.
         empty: Vec<String>,
+        /// What a capturing task's body reported of its poll
+        /// (`flow_engine::sources`); `None` for any other task.
+        capture: Option<flow_engine::sources::Capture>,
     },
     Failed {
         class: String,
@@ -257,6 +263,7 @@ impl Outcome {
             report: AttemptReport::default(),
             checks: Vec::new(),
             empty: Vec::new(),
+            capture: None,
         }
     }
 

@@ -58,6 +58,7 @@ mod runs;
 mod schedule_operations;
 mod schedules;
 mod sensors;
+mod sources;
 mod streams;
 mod values;
 
@@ -248,6 +249,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(order_automation::cases::<B>());
     cases.extend(grouped::cases::<B>());
     cases.extend(streams::cases::<B>());
+    cases.extend(sources::cases::<B>());
     cases.extend(partitions::cases::<B>());
     cases.extend(partition_completion::cases::<B>());
     cases.extend(run_selection::cases::<B>());
@@ -423,6 +425,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         evaluation: None,
         empty: Vec::new(),
         paced: Vec::new(),
+        capture: None,
     }
 }
 
@@ -441,6 +444,7 @@ fn fail(admission: &Admission, commit: &str, class: &str) -> Envelope {
         evaluation: None,
         empty: Vec::new(),
         paced: Vec::new(),
+        capture: None,
     }
 }
 

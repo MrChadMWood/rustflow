@@ -966,3 +966,39 @@ fn projects_input_ports_beside_data_inputs_with_options_as_written() {
     // The named-return form has no input ports.
     assert!(validate_named_yaml(&port("{asset: 'sales:daily'}")).is_err());
 }
+
+#[test]
+fn a_source_input_names_the_parameter_a_capturing_task_polls() {
+    let source = format!(
+        "{HEADER}  extract: {{callable: tasks.extract, inputs: {{src: {{source: orders}}}}}}\n"
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"][0],
+        json!({"name":"extract","inputs":{},"source":{"parameter":"src","name":"orders"}})
+    );
+    let entry = |inputs: &str| {
+        format!("{HEADER}{SEED}  extract: {{callable: tasks.extract, inputs: {inputs}}}\n")
+    };
+    for (inputs, pointer, token) in [
+        (
+            "{src: {source: orders, asset: 'sales:daily'}}",
+            "/producers/extract/inputs/src/source",
+            "source",
+        ),
+        (
+            "{a: {source: orders}, b: {source: refunds}}",
+            "/producers/extract/inputs/b/source",
+            "source",
+        ),
+        (
+            "{src: {source: 'not a name'}}",
+            "/producers/extract/inputs/src/source",
+            "'not a name'",
+        ),
+    ] {
+        assert_rejected(&entry(inputs), "YAML_INVALID_SOURCE", pointer, token);
+    }
+    // The named-return form has no sources.
+    assert!(validate_named_yaml(&entry("{src: {source: orders}}")).is_err());
+}

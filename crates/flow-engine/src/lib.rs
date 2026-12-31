@@ -33,6 +33,7 @@ mod restore;
 pub mod retention;
 pub mod retry;
 pub mod runs;
+pub mod sources;
 pub mod streams;
 pub mod structure;
 pub mod trigger;
@@ -94,6 +95,10 @@ pub enum Error {
     /// removing ([`values`]). Nothing was written: store each object again,
     /// record it with [`Engine::stored_again`], then repeat the command.
     StoreAgain(values::StoreAgain),
+    /// A capturing task's completion whose source moved since its claim
+    /// ([`sources::SOURCE_SUPERSEDED`]). Nothing was written: the worker
+    /// fails the attempt with [`sources::FAILURE_SOURCE_SUPERSEDED`].
+    SourceSuperseded(String),
     Store(StoreError),
 }
 
@@ -114,6 +119,7 @@ impl fmt::Display for Error {
                 rows.iter()
                     .try_for_each(|row| write!(f, " {} ({})", row.digest, row.state.as_str()))
             }
+            Self::SourceSuperseded(message) => f.write_str(message),
             Self::Store(error) => error.fmt(f),
         }
     }
@@ -993,6 +999,21 @@ impl<S: Store> Engine<S> {
             order::units(plan, named, request.context.as_deref(), &parents)
                 .map_err(Error::Invalid)?
         };
+        // The derived source scope of each capturing task; a linked run's
+        // derived source is named by its parent's flow.
+        let source_scopes = if plan.sources.is_empty() {
+            BTreeMap::new()
+        } else {
+            let parent_flow = match (flow, rerun) {
+                (None, Some(rerun)) => self
+                    .store
+                    .begin(Intent::Read)?
+                    .load_run_summary(&rerun.parent)?
+                    .and_then(|summary| summary.run.flow),
+                _ => None,
+            };
+            sources::scopes(plan, flow.or(parent_flow.as_deref()))?
+        };
         let mut wrote = false;
         loop {
             let mut tx = self.store.begin(Intent::Write)?;
@@ -1158,6 +1179,10 @@ impl<S: Store> Engine<S> {
                 let writes = match task_planned {
                     Some(found) => partition::merge_scopes(&task.writes, found.slices.scopes()),
                     None => task.writes.clone(),
+                };
+                let writes = match source_scopes.get(&task.task) {
+                    Some(scope) => partition::merge_scopes(&writes, vec![scope.clone()]),
+                    None => writes,
                 };
                 let assets = match task_planned {
                     Some(found) => {
@@ -1433,6 +1458,8 @@ impl<S: Store> Engine<S> {
                 ClaimDecision::Admit(mut admission, mut mutations) => {
                     admission.output_slices =
                         Self::output_slices(&mut tx, &ctx, self.limits.port_slices)?;
+                    admission.source =
+                        sources::grant(&mut tx, &ctx.invocation.writes, &mut mutations)?;
                     mutations.extend(seen.flatten());
                     limits::last(&mut mutations);
                     tx.apply(mutations)?;
@@ -1600,6 +1627,9 @@ impl<S: Store> Engine<S> {
         }
         for commit in order::commits(&spec, ctx) {
             let records = tx.load_asset_records(&commit)?;
+            if let Some(poll) = tx.load_source_poll(&commit)? {
+                ctx.gate.polls.insert(commit.clone(), poll);
+            }
             ctx.gate.records.insert(commit, records);
         }
         Ok(())
@@ -1724,6 +1754,9 @@ impl<S: Store> Engine<S> {
                 if !condemned.is_empty() {
                     return Err(Error::StoreAgain(condemned));
                 }
+                // A capturing success advances its source under the
+                // source's scope anchor (lock 8), or writes nothing.
+                sources::accept(&mut tx, &ctx, envelope.capture.as_ref(), &mut mutations)?;
                 // An evaluator's success applies its evaluation in the same
                 // transaction (AU-05); every other outcome adds nothing.
                 if envelope.status == Status::Succeeded

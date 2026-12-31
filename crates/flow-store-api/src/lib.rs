@@ -17,6 +17,7 @@ pub mod retention;
 pub mod rows;
 pub mod run_list;
 pub mod schema;
+pub mod sources;
 pub mod testkit;
 mod tx;
 pub mod values;

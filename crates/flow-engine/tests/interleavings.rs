@@ -165,6 +165,7 @@ impl World {
             evaluation: None,
             empty: Vec::new(),
             paced: Vec::new(),
+            capture: None,
         };
         let task = admission.invocation.id.task.clone();
         match engine.complete(&envelope) {
@@ -475,6 +476,7 @@ mod schedules {
                             evaluation: None,
                             empty: Vec::new(),
                             paced: Vec::new(),
+                            capture: None,
                         };
                         engine.complete(&envelope).unwrap();
                     }
@@ -754,6 +756,7 @@ mod sensors {
                 evaluation,
                 empty: Vec::new(),
                 paced: Vec::new(),
+                capture: None,
             };
             if let Some(fault) = fault {
                 engine.store_mut().controls.fail_next_commit(fault);
@@ -1123,6 +1126,7 @@ mod gates {
                 evaluation: None,
                 empty: Vec::new(),
                 paced: Vec::new(),
+                capture: None,
             };
             match engine.complete(&envelope) {
                 Ok(receipt) => {
@@ -1403,6 +1407,7 @@ mod ordered {
                 evaluation: None,
                 empty: Vec::new(),
                 paced: Vec::new(),
+                capture: None,
             };
             match engine.complete(&envelope) {
                 Ok(receipt) => {
@@ -1709,6 +1714,7 @@ mod grouped {
                 evaluation: None,
                 empty: Vec::new(),
                 paced: Vec::new(),
+                capture: None,
             };
             match engine.complete(&envelope) {
                 Ok(receipt) => {
@@ -2007,6 +2013,7 @@ mod admissions {
                     empty: Vec::new(),
                     evaluation: None,
                     paced: Vec::new(),
+                    capture: None,
                 })
                 .unwrap();
             let output = engine.outputs(&name).unwrap().remove(0);
@@ -2091,6 +2098,7 @@ mod admissions {
                 empty: Vec::new(),
                 evaluation: None,
                 paced: Vec::new(),
+                capture: None,
             };
             match engine.complete(&envelope) {
                 Ok(_) | Err(Error::Rejected(Rejection::Stale)) => {}

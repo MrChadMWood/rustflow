@@ -57,10 +57,15 @@ def task(
     bind=None,
     order=None,
     gate=None,
+    source=None,
 )
 ```
 
 Mark a task with optional inputs, retry, control and asset declarations.
+
+`source` is reserved for YAML-lowered modules (a manifest's
+`{source: NAME}` input); Python code captures from a source with a
+parameter default of `source("NAME")`.
 
 Return the function itself with two markers for consumers:
 `function.output` stands for its return value and
@@ -247,8 +252,9 @@ with its origin; the project file may set `requires`, `otherwise` and
 
 `gate=` makes the task wait for stored evidence before it runs:
 `{"task": "extract", "is": "materialized"}` (a task of this flow:
-`succeeded`, `materialized` or `checked`; the task need not also
-be in `after`), `{"asset": "sales:fx", "is": "checked"}` (the newest
+`succeeded`, `materialized` or `checked`, and for a task that
+captures from a source `covered` (its poll was empty) or `changed`
+(its reported schema changed); the task need not also be in `after`), `{"asset": "sales:fx", "is": "checked"}` (the newest
 whole-asset materialization: `materialized` or `checked`), combined
 with `{"all": [...]}`, `{"any": [...]}` and `{"not": ...}`. Each
 leaf's `otherwise` (default `"wait"`) says what a definitively false
@@ -1630,6 +1636,7 @@ the stable `code`, which is also the exception message.
 | [`Partitions`](#partitions) | A partition domain: what `hourly()`, `daily()`, `weekly()`, `monthly()`, `static()`, `dynamic()` and `multi()` return, for `asset(partitions=...)`. |
 | [`PortMapping`](#portmapping) | How an input port's slices follow from the task's output slices, when inference would not give it: `window(offset=, span=)`, `latest(n)`, `dimensions(...)`, or (as `mapping=`) `"all"`, `"identity"` or a static relation `{downstream: [upstream, ...]}`. Frozen; `document` is the plan's mapping document. |
 | [`Slices`](#slices) | The slices of a partitioned asset a task parameter reads (`ASSET.data()`): an ordered, read-only mapping of partition key to value, in partition order, each value decoded when first read. |
+| [`Source`](#source) | The source a capturing task polls, as its claim read it. |
 | [`Evaluation`](#evaluation) | What one sensor evaluation decided: the runs it requests and its new cursor. |
 | [`Hold`](#hold) | The held task a recovery evaluator reads: `run`, `task`, `epoch`, `reason`, `flow`, `opened_at_ms` and `commit` of the hold; `loss_policy`, `once`, `scopes`, `retries_used` and `cancel_requested` of the task; `attempt` and `worker` (dicts, or `None`) of the lost dispatch; `resolutions` already recorded on the hold, `automatic_actions` already taken on the task, and the held run's own `run_context` (a dict or `None`). `context` is the whole document. |
 | [`REPEAT_RISK`](#repeat_risk) | The exact acknowledgement `Recovery.authorise_repeat(..., risk=...)` must carry: running the held task again may overlap its lost attempt and repeat its effects. |
@@ -1649,6 +1656,7 @@ the stable `code`, which is also the exception message.
 | [`recovery`](#recovery) | Declare a recovery evaluator: a function that reads one held task and returns a `Recovery` (an action, or `Recovery.no_action`). |
 | [`sensor`](#sensor) | Declare a sensor: a function that looks for new work and returns an `Evaluation` of `RunRequest` objects and a new cursor. |
 | [`set_stream_start`](#set_stream_start) | Set stream `name`'s start boundary to position `at` (a unit key, or a date or UTC instant for an interval stream): the first unit that needs no predecessor. It creates the stream when nothing has yet. Repeating the start in effect replays it; repeating a superseded one is refused (`ORDER_MARK_SUPERSEDED`). Return the recorded `mark`, `replayed` and the `stream` row. Needs a login that may write. |
+| [`source`](#source) | Declare, as a task parameter's default, the source the task captures from. |
 | [`static`](#static) | A fixed, ordered key list (1 to 4096 keys): a key's order is its position. Changing the list changes the domain. |
 | [`stream`](#stream) | One ordered stream of target `target`'s deployment. |
 | [`streams`](#streams) | The ordered streams of target `target`'s deployment, by name. |
@@ -1808,6 +1816,41 @@ def within(self, key)
 
 The slices whose window lies inside the window of the task's own
 output partition `key`, as `Slices`.
+
+### Source
+
+```python
+class Source
+Source(name, revision, cursor)
+```
+
+The source a capturing task polls, as its claim read it.
+
+`name` is the source's name, `revision` the number of polls and
+resets accepted so far (0 before the first) and `cursor` the text the
+last one left (`None` before the first). The body returns
+`batch(...)` with what it read or `empty(...)` when nothing was new;
+either may advance the cursor.
+
+#### Source.batch
+
+```python
+def batch(self, value, *, cursor=None, range=None, schema=None, gap=None)
+```
+
+The task's result for a poll that read something: `value` is
+what the task returns (its output, or its assets), `cursor` where
+the next poll starts (unchanged when omitted), `range` a JSON
+dict naming what was read, `schema` the fields read (`{name: type}`) and `gap` a JSON dict naming what the source lost.
+
+#### Source.empty
+
+```python
+def empty(self, *, cursor=None, range=None, schema=None, gap=None)
+```
+
+The task's result for a poll that found nothing new: no output
+is written, the poll is recorded `covered`.
 
 ### Evaluation
 
@@ -2131,6 +2174,22 @@ predecessor. It creates the stream when nothing has yet. Repeating the
 start in effect replays it; repeating a superseded one is refused
 (`ORDER_MARK_SUPERSEDED`). Return the recorded `mark`, `replayed`
 and the `stream` row. Needs a login that may write.
+
+### source
+
+```python
+def source(name=None)
+```
+
+Declare, as a task parameter's default, the source the task captures from.
+
+`def extract(src=source("orders")): ...` makes `extract` a capturing
+task: its parameter receives a `Source` with the cursor of the source's
+last accepted poll, and its body returns `src.batch(value, ...)` or
+`src.empty(...)`. Without a name the source is `FLOW.TASK` of the
+run's registered flow. One poll of a source runs at a time: a second
+waits for the first to complete and then reads its cursor. YAML:
+`inputs: {src: {source: orders}}`.
 
 ### static
 

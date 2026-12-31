@@ -40,8 +40,8 @@ from datetime import datetime, timezone
 
 # Facts a requirement may name today; the reserved facts have no writer yet
 # (``flow_engine::evidence::Fact``), and a mark is never required.
-FACTS = ("succeeded", "materialized", "checked")
-RESERVED_FACTS = ("covered", "changed", "consumed")
+FACTS = ("succeeded", "materialized", "checked", "covered", "changed")
+RESERVED_FACTS = ("consumed",)
 RESPONSES = ("wait", "skip", "fail")
 RELATIONS = ("previous", "recorded")
 UNITS = ("strict", "group")
@@ -54,7 +54,7 @@ DEFAULTS = {
     "unit": "strict",
 }
 # Facts a gate leaf may ask of its subject.
-TASK_IS = ("succeeded", "materialized", "checked")
+TASK_IS = ("succeeded", "materialized", "checked", "covered", "changed")
 ASSET_IS = ("materialized", "checked")
 # The bounds of ``flow_engine::evidence::Expr``.
 MAX_NODES = 32

@@ -25,6 +25,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/envelope.rs` | The outcome envelope, its digest, keyed instances (`SLOT@KEY`), empty slices and the output contract check |
 | `src/assets.rs` | Recorded assets (G-04): a task's asset declaration (`TaskAssets`: asset to slot, declared checks), its validation, and the `materialization` and `check_result` rows an accepted success writes in its own transaction |
 | `src/order.rs` | Claim guard 9: the stored gate (`GateSpec`), plan validation of `requires`, the subjects' standings from one claim's context, evaluation, settlements and the `order_decision` row; `decide_mark`, the pure decision of an operator mark |
+| `src/sources.rs` | Sources (CAP-01): `SourceSpec` (`PlanSpec.sources`: the parameter and optional name of a task's `source()` default), the derived `source` write scope, the claim's `Grant` (revision and cursor), the completion check and `CaptureMutation` of an `Envelope.capture`, the poll facts `covered` and `changed`, and the operator commands `list_sources`, `show_source`, `source_polls`, `reset_source` |
 | `src/streams.rs` | The ordered streams' operator commands: `list_streams`, `show_stream` (units, live occupants with the order leaf a claim would evaluate, marks), `mark_stream` (`start`, `pass`) and `schedule_tick_context`, the run context of a manual run at one tick |
 | `src/evidence.rs` | The evidence kernel (R32-M4-04 OR-02), pure: facts (`succeeded`, `materialized`, `checked`, reserved `covered`, `changed`, `consumed`, marks `seeded`, `passed`), requirements over them, the expression grammar, Kleene truth and the explained `evaluate` over one cut's subjects (a whole asset or one partition slice with PT-07's status, and `deps` over a slice's inputs); triggers and claim guard 9's gates (`src/order.rs`) share it |
 | `src/destination.rs` | A lineage or history destination's applied location (`Location`): an absolute directory, or an S3 bucket, prefix, endpoint, region and credentials reference (`S3Location`) |
@@ -411,7 +412,8 @@ Nothing is accepted, `retries_used` does not change and no dependant moves.
 ## Scopes and once admission
 
 A task may declare `writes`: scopes `(kind, name, slice)` with kind `asset` or `resource`;
-an empty slice is the whole name. Two scopes overlap when kind and name are equal and
+an empty slice is the whole name. A capturing task (`PlanSpec.sources`, see "Sources")
+also holds a derived scope of kind `source` on its source name; it is never declared. Two scopes overlap when kind and name are equal and
 either slice is empty or both are equal. `once: true` makes every asset scope of the task
 a once target. Both are stored on the invocation row and are part of the plan revision
 only when present.
@@ -1499,3 +1501,28 @@ that `cargo clippy --workspace --all-targets -- -D warnings` refuses.
 the plan and covered by the revision digest. The kernel never interprets it; the worker's
 program loader does (`flow_runtime::exec`). `Admission.outputs` carries the invocation's
 declared output slots so a worker can build a well-formed envelope from the admission alone.
+
+## Sources
+
+A task captures from a source when `PlanSpec.sources` names it (`SourceSpec { parameter,
+name }`; a missing name derives `FLOW.TASK` at submission, `SOURCE_NAME_REQUIRED` without
+a flow). Submission adds the derived `(source, NAME, "")` scope, so guard 10 admits one
+poll of a source at a time across the deployment. The claim's admission carries the
+source's `Grant` (name, revision, cursor; revision 0 and no cursor before the first poll).
+
+A capturing success must carry `Envelope.capture` (coverage `batch` or `empty`, the next
+cursor, optional `range` and `gap` documents and the reported schema); the worker fails a
+success without one (`output_contract`). `complete` loads the source under its scope
+anchor (lock 8) and compares its revision with the granted one: a mismatch (an operator
+reset ran) is `SOURCE_SUPERSEDED` and writes nothing; the worker then completes the same
+commit as the failure class `source_superseded`, which an authored retry admits. Otherwise
+the same transaction inserts the `source_poll` row at revision + 1, advances the source,
+stores a reported schema once as `observed_schema` format `reported/1`, raises a
+`source_gap` event for a gap, and adds the evidence facts `covered` (an empty poll) and
+`changed` (a reported schema that differs from the previous one) to the success's facts
+that gates (`{task, is}`) and ordered units read. An empty
+poll excuses its required output slots and writes no materialization. A replayed
+completion finds its poll by commit. `reset_source` (`rflow sources reset`) writes a
+`reset` poll with the operator's actor and reason at the next revision, if the source is
+still at the expected revision.
+

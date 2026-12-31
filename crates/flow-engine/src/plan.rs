@@ -268,6 +268,12 @@ pub struct PlanSpec {
         skip_serializing_if = "crate::partition::PlanPartitions::is_empty"
     )]
     pub partitions: crate::partition::PlanPartitions,
+    /// Capturing tasks (CAP-01): the source each polls
+    /// ([`crate::sources`]). Submission derives the task's `source` write
+    /// scope from it. Absent when no task captures, so other plans keep
+    /// their revision.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, crate::sources::SourceSpec>,
 }
 
 /// The kinds of evaluator plan. A sensor's body reads its cursor and
@@ -314,6 +320,7 @@ impl PlanSpec {
             requires: BTreeMap::new(),
             order: BTreeMap::new(),
             partitions: crate::partition::PlanPartitions::default(),
+            sources: Default::default(),
         }
     }
 
@@ -619,6 +626,7 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
         ));
     }
     found.extend(context_diagnostic(request));
+    found.extend(crate::sources::problems(plan));
     if request.deadline_at_ms.is_some_and(|at| at <= 0) || request.max_running == Some(0) {
         found.push(diagnostic(
             "INVALID_RUN_REQUEST",
