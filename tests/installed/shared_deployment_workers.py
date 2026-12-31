@@ -363,9 +363,6 @@ def journey(root, wheel):
                   url=url.replace("rf_shared@", "rf_shared:secret@"), schema="rf_bad")
     flow_json(flow, env, cwd, "deploy", "init", "--backend", "inline", code=2,
               error="password_file")
-    (profiles / "team.json").chmod(0o644)
-    flow_json(flow, env, cwd, "deploy", "status", "--backend", "team", code=2, error="private")
-    (profiles / "team.json").chmod(0o600)
     # TLS that the server refuses: plaintext is rejected by the server.
     write_profile(profiles / "cleartext.json", backend="postgres",
                   url=url.split("?", 1)[0] + "?sslmode=disable", password_file=password,
@@ -377,6 +374,17 @@ def journey(root, wheel):
     team = flow_json(flow, env, cwd, "deploy", "init", "--backend", "team")
     other = flow_json(flow, env, cwd, "deploy", "init", "--backend", "other")
     require(team["created"] and team["deployment"]["tls"] == "verify-full", f"init: {team}")
+    # No host hardening: a profile other users can read is used after one warning.
+    (profiles / "team.json").chmod(0o644)
+    loose = subprocess.run([flow, "deploy", "status", "--backend", "team"], cwd=cwd, env=env,
+                           capture_output=True, check=False)
+    warnings = [line for line in loose.stderr.decode("utf-8", errors="replace").splitlines()
+                if "FILE_NOT_PRIVATE" in line]
+    require(loose.returncode == 0 and len(warnings) == 1
+            and str(profiles / "team.json") in warnings[0] and "mode 0644" in warnings[0]
+            and warnings[0].startswith("rflow: warning: "),
+            f"a readable profile warns and is used: {loose}")
+    (profiles / "team.json").chmod(0o600)
     require(team["incarnation"] != other["incarnation"], "two schemas, two deployments")
     flow_json(flow, env, cwd, "deploy", "init", "--backend", "team", code=2,
               error="DEPLOY_EXISTS")

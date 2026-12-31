@@ -549,6 +549,9 @@ def walk(parser, path, summary):
         if isinstance(action, argparse._SubParsersAction):
             summaries = {item.dest: item.help for item in action._choices_actions}
             for name, child in action.choices.items():
+                # Hidden old command forms run but are not documented.
+                if not path and name in _local_cli.HIDDEN:
+                    continue
                 walk(child, path + [name], summaries.get(name))
 
 def printed(main, argv):
@@ -621,26 +624,13 @@ CLI_GROUPS = (
             "domains",
             "maintenance",
             "retention",
-            "provision-postgres",
         ),
     ),
-    (
-        "Recover",
-        (
-            "recovery",
-            "restore",
-            "recovery-status",
-            "recovery-deactivate",
-            "recovery-copy",
-            "recovery-validate",
-            "recovery-activate",
-            "restore-postgres",
-        ),
-    ),
+    ("Recover", ("recovery", "restore")),
     ("History, lineage and catalog", ("history", "lineage", "catalog")),
     (
         "Owner-provisioned routes",
-        ("capture", "observation", "mapped", "check", "backfill", "schedule"),
+        ("capture", "observation", "mapped", "check"),
     ),
 )
 # A sentence under a group's heading in the index.
@@ -652,9 +642,8 @@ CLI_GROUP_NOTES = {
     ),
     "Owner-provisioned routes": (
         "Each of these commands operates one route that its own profile, "
-        "workspace or registry prepares, outside a project. They are not a "
-        "project's schedules, backfills or asset checks: use `rflow schedules`, "
-        "`rflow backfills` and a task's `checks=` for those."
+        "workspace or registry prepares, outside a project. `rflow check` is "
+        "not a project's asset check: use a task's `checks=` for those."
     ),
 }
 

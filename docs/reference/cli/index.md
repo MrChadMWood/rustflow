@@ -68,7 +68,6 @@ Workers on a project target evaluate what these commands list: the `schedules:` 
 | [`rflow domains`](deploy.md) | list, assign or release placement-domain owners |
 | [`rflow maintenance`](deploy.md) | show a deployment's maintenance jobs, or run the jobs that delete now |
 | [`rflow retention`](deploy.md) | explain, pin or unpin the retention of a shared deployment's runs |
-| [`rflow provision-postgres`](provision-postgres.md) | prepare one empty dedicated Unix-socket PostgreSQL deployment for its first JSON run |
 
 ## Recover
 
@@ -76,12 +75,6 @@ Workers on a project target evaluate what these commands list: the `schedules:` 
 | --- | --- |
 | [`rflow recovery`](recovery.md) | inspect and resolve protected recovery holds, or dry-run a recovery evaluator |
 | [`rflow restore`](restore.md) | check, deactivate, copy, validate or activate an execution-engine deployment |
-| [`rflow recovery-status`](recovery-status.md) | read the deployment namespace, incarnation and active state |
-| [`rflow recovery-deactivate`](recovery-deactivate.md) | deactivate the expected deployment |
-| [`rflow recovery-copy`](recovery-copy.md) | copy inactive SQLite metadata or stage a supported offline PostgreSQL copy |
-| [`rflow recovery-validate`](recovery-validate.md) | validate the expected inactive deployment |
-| [`rflow recovery-activate`](recovery-activate.md) | activate the expected inactive deployment under a fresh incarnation |
-| [`rflow restore-postgres`](restore-postgres.md) | stage, verify or activate a quarantined private PostgreSQL copy |
 
 ## History, lineage and catalog
 
@@ -93,7 +86,7 @@ Workers on a project target evaluate what these commands list: the `schedules:` 
 
 ## Owner-provisioned routes
 
-Each of these commands operates one route that its own profile, workspace or registry prepares, outside a project. They are not a project's schedules, backfills or asset checks: use `rflow schedules`, `rflow backfills` and a task's `checks=` for those.
+Each of these commands operates one route that its own profile, workspace or registry prepares, outside a project. `rflow check` is not a project's asset check: use a task's `checks=` for those.
 
 | Command | Summary |
 | --- | --- |
@@ -101,5 +94,3 @@ Each of these commands operates one route that its own profile, workspace or reg
 | [`rflow observation`](observation.md) | record or inspect immutable OpenLineage segments and sealed S3 objects |
 | [`rflow mapped`](mapped.md) | bind and run a SQLite DAG over a registered weekly or monthly window |
 | [`rflow check`](check.md) | run one owner-approved SQLite text check |
-| [`rflow backfill`](backfill.md) | operate one owner-provisioned daily campaign profile |
-| [`rflow schedule`](schedule.md) | provision or operate one owner-provisioned SQLite schedule profile |

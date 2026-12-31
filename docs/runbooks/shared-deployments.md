@@ -12,10 +12,14 @@ continue. This page also covers which worker runs which task
 
 ## Backend profiles
 
-A profile is an owner-private (mode `0600`) JSON file, version 1. Name it with
+A profile is a JSON file, version 1. Name it with
 `--profile FILE`, or put it in the profile directory and use
 `--backend NAME` (reads `NAME.json` from `$RUSTFLOW_PROFILE_DIR`, else
 `$XDG_CONFIG_HOME/rustflow/backends`, else `~/.config/rustflow/backends`).
+Keep the profile and its password file private to you (mode `0600`).
+RustFlow does not enforce that: a profile or password file that other users
+can read, or that another user owns, is used after one `FILE_NOT_PRIVATE`
+warning on standard error naming the file and its mode.
 
 PostgreSQL:
 
@@ -41,7 +45,7 @@ Rules:
 - The password is optional and how the login authenticates is up to you: a
   Unix socket with `peer` or `trust` authentication, or a client certificate,
   needs none. The URL never holds a password: a profile whose URL has one is
-  refused. Put it in `password_file` (owner-private, at most 1 KiB, one
+  refused. Put it in `password_file` (keep it mode `0600`; at most 1 KiB, one
   trailing newline is ignored) or name an environment variable in
   `password_env`.
 - `schema` is required for PostgreSQL: **one deployment per schema**, and
@@ -680,7 +684,8 @@ An `s3://` destination names the bucket and key prefix; `endpoint`,
 [project file](../formats/project-file.md#destinations)). The worker that
 claims the job reads the key pair from the named environment variables
 (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` unless set) or from the
-owner-private keys file, so give it to the workers that hold the role. Each
+keys file (keep it mode `0600`; one other users can read is used after a
+`FILE_NOT_PRIVATE` warning), so give it to the workers that hold the role. Each
 object is written once with a conditional `PUT` and never replaced; the
 bucket, its lifecycle and its access policy are yours to manage.
 
@@ -998,7 +1003,8 @@ authority over the whole deployment.
   lease.
 - **Connections:** each worker holds one session (plus one per `rflow`
   command while it runs); size `max_connections` for your workers.
-- **Secrets:** password files are owner-private; profiles never contain
+- **Secrets:** keep password files private (mode `0600`; RustFlow warns
+  but does not refuse otherwise); profiles never contain
   passwords; `rflow` never prints a password or the full URL (endpoints are
   described as `tls(verify-full) HOST:PORT database DB as ROLE`).
 

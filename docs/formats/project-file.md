@@ -278,8 +278,9 @@ An `s3://` destination takes `endpoint` (`http://HOST[:PORT]` or
 `https://s3.REGION.amazonaws.com`) and `region` (default `us-east-1`); a
 directory destination refuses both. Its `credentials` name the access key
 pair: `{env: [ACCESS_KEY_ID_VAR, SECRET_ACCESS_KEY_VAR]}`, or
-`{file: PATH}`, an owner-private JSON file with `access_key_id` and
-`secret_access_key` (an S3 object store configuration file serves); a
+`{file: PATH}`, a JSON file with `access_key_id` and `secret_access_key`
+(an S3 object store configuration file serves; keep it mode `0600`, since
+one that other users can read is used after a `FILE_NOT_PRIVATE` warning); a
 relative file is resolved against the project root. Without `credentials`
 they are `{env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]}`. The stored
 `s3` value is `{bucket, prefix, endpoint, region, credentials}` with the

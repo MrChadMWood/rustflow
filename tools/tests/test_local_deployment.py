@@ -286,11 +286,28 @@ class SqliteProfile(unittest.TestCase):
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err):
                     self.assertEqual(self.flow("deploy", "init", "--backend", name)[0], 2)
+        self.assertEqual(self.flow("deploy", "init", "--backend", "absent")[0], 2)
+
+    def test_a_profile_other_users_can_read_warns_and_is_used(self):
         loose = self.profile("loose", backend="sqlite", path=str(self.directory / "loose.db"))
         loose.chmod(0o644)
-        self.assertEqual(self.flow("deploy", "init", "--backend", "loose")[0], 2)
-        self.assertFalse((self.directory / "loose.db").exists())
-        self.assertEqual(self.flow("deploy", "init", "--backend", "absent")[0], 2)
+        err = self.directory / "stderr"
+        with err.open("w+") as stream, patch("sys.stderr", stream):
+            saved = os.dup(2)
+            os.dup2(stream.fileno(), 2)
+            try:
+                code, created = self.flow("deploy", "init", "--backend", "loose")
+            finally:
+                os.dup2(saved, 2)
+                os.close(saved)
+        self.assertEqual(code, 0)
+        self.assertTrue(created["created"])
+        self.assertTrue((self.directory / "loose.db").exists())
+        warnings = [line for line in err.read_text().splitlines() if "FILE_NOT_PRIVATE" in line]
+        self.assertEqual(len(warnings), 1, err.read_text())
+        self.assertTrue(warnings[0].startswith("rflow: warning: FILE_NOT_PRIVATE: "))
+        self.assertIn(str(loose), warnings[0])
+        self.assertIn("mode 0644", warnings[0])
 
     def test_roles_on_sqlite_warn_and_are_otherwise_ignored(self):
         self.profile("lite", backend="sqlite", path=str(self.directory / "lite.db"), roles=True)

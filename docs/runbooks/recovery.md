@@ -22,8 +22,11 @@ copies and owner-attested capture remain
 and protected-operation reconciliation are outside this runbook.
 
 Choose one authoritative destination. Keep the source fenced, stop its runner
-and isolate any old workers. Deactivation fences database writes; it does not
-prove that a task process stopped or that an external effect did not happen.
+and isolate any old workers. Deactivation fences database writes. On an
+execution-engine deployment a worker that is still running a task stops the
+body at its next lease renewal (or control step) and exits without a result;
+it does not prove that a process the deployment no longer reaches stopped, or
+that an external effect did not happen.
 Do not activate multiple copies or run two recovery operators concurrently.
 
 ## Restore an execution-engine deployment
@@ -681,7 +684,9 @@ This check does not establish physical stop or independent-host failover.
 The public CLI opens the deployment selected by its DSN; it cannot submit
 an old runner's worker identity or completion fence to the restored target.
 On an execution-engine deployment, deactivation itself fences the runner:
-its next write is refused and it stops with its body, without a result.
+its next write (a lease renewal or a control step) is refused, and it stops
+its body and exits without a result. What the body did before then stays
+done.
 
 ### Passive copy of settled PostgreSQL named JSON
 

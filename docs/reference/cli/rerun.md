@@ -95,8 +95,9 @@ options:
   --assets FILE         asset roles (an assets: mapping) used with SOURCE
   --artifact-root PATH  the parent run's private local artifact store, for
                         values above the inline limit
-  --object-store FILE   the parent run's owner-private (0600) S3-compatible
-                        bucket configuration
+  --object-store FILE   the parent run's S3-compatible bucket configuration
+                        (keep it mode 0600; one other users can read is used
+                        after a warning)
   --trust-codecs        allow pickle and custom codecs to encode and decode
                         this run's values
 ```

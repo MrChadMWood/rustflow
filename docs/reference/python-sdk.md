@@ -1421,7 +1421,7 @@ is refused at claim with no attempt and reported with `refused`.
 | --- | --- |
 | [`restore_artifact`](#restore_artifact) | Put back exact bytes of one task's accepted stored value. |
 | [`recovery_status`](#recovery_status) | Read the existing deployment's version-1 namespace, incarnation and active state. |
-| [`recovery_deactivate`](#recovery_deactivate) | Deactivate the expected deployment; this does not stop running task bodies. |
+| [`recovery_deactivate`](#recovery_deactivate) | Deactivate the expected deployment. |
 | [`recovery_copy`](#recovery_copy) | Copy inactive SQLite metadata or stage a supported offline PostgreSQL copy. |
 | [`recovery_validate`](#recovery_validate) | Validate the expected inactive deployment and its retained references. |
 | [`recovery_activate`](#recovery_activate) | Deliberately activate the expected inactive deployment under a fresh incarnation. |
@@ -1491,9 +1491,14 @@ value; a problem raises LocalCommandError naming it.
 def recovery_deactivate(expected_incarnation, db=None, *, postgres=False)
 ```
 
-Deactivate the expected deployment; this does not stop running task bodies.
+Deactivate the expected deployment.
 
-An unusable acknowledgement does not establish non-commit. Never retry blindly.
+On an execution-engine deployment every later write is refused: a worker
+still running a task stops the body at its next lease renewal or control
+step, completes nothing and exits. A body's effects up to then remain, and
+a process this deployment no longer reaches (an old-route runner, a body
+whose worker is gone) is not stopped. An unusable acknowledgement does not
+establish non-commit. Never retry blindly.
 
 ### recovery_copy
 

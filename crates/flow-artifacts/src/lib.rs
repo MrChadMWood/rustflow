@@ -22,6 +22,8 @@
 
 mod local;
 mod memory;
+#[cfg(unix)]
+pub mod private;
 #[cfg(target_os = "linux")]
 mod s3;
 
@@ -496,12 +498,15 @@ mod tests {
         )
         .unwrap();
         let root = scratch.join("objects");
-        // A configuration other users can read is refused.
+        // A configuration other users can read is used, after a warning.
         std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(
-            Stores::configured(Some(&root), Some(&config)),
-            Err(ArtifactError::Invalid(_))
-        ));
+        assert_eq!(
+            Stores::configured(Some(&root), Some(&config))
+                .unwrap()
+                .identities()
+                .len(),
+            2
+        );
         std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
         let both = Stores::configured(Some(&root), Some(&config)).unwrap();
         let identities = both.identities();

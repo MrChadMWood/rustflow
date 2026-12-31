@@ -28,6 +28,15 @@ _RECOVERY_HELP = {
 }
 
 
+# Old command forms whose execution-engine equivalent has qualified
+# (`rflow schedules`, `rflow backfills`, `rflow deploy init`, `rflow restore`).
+# They still run, but `rflow --help` and the command reference do not list
+# them; each is removed when its last bound acceptance case moves.
+HIDDEN = frozenset({
+    "schedule", "backfill", "provision-postgres", "restore-postgres", *_RECOVERY_HELP,
+})
+
+
 # Commands that the argparse tree does not parse: (command words, owner,
 # summary). The owner is a `rflow` module whose `main` parses the command
 # (and whose `owns`, when present, may decline it), or "native" for the
@@ -985,9 +994,9 @@ def build_parser():
         command.add_argument(
             "--object-store", metavar="FILE",
             help=(
-                "owner-private (0600) JSON configuration of an S3-compatible bucket for task "
-                "values above the inline limit (SQLite or PostgreSQL; with or without "
-                "--artifact-root)"
+                "JSON configuration of an S3-compatible bucket for task values above the "
+                "inline limit (SQLite or PostgreSQL; with or without --artifact-root); keep "
+                "it mode 0600: one other users can read is used after a warning"
             ),
         )
         command.add_argument(
@@ -1179,8 +1188,8 @@ def build_parser():
     restore.add_argument(
         "--object-store",
         metavar="CONFIG",
-        help="the run's owner-private (0600) S3-compatible bucket configuration "
-        "(execution-engine runs)",
+        help="the run's S3-compatible bucket configuration (execution-engine runs; "
+        "keep it mode 0600: one other users can read is used after a warning)",
     )
     restore.add_argument(
         "--run-id", metavar="RUN",
@@ -1588,6 +1597,10 @@ def build_parser():
                 operation.add_argument("period", metavar="EPOCH_DAY_OR_HOUR", type=int)
         if verb in ("skip-task", "backfill-skip", "backfill-cancel"):
             operation.add_argument("--reason", required=True)
+    # Hidden commands still parse and run; only the listing drops them.
+    commands._choices_actions[:] = [
+        action for action in commands._choices_actions if action.dest not in HIDDEN
+    ]
     return parser
 
 

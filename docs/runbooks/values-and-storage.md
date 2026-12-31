@@ -121,7 +121,9 @@ rflow run dag.py --db run.sqlite --artifact-root "$PWD/values"
 rflow run dag.py --postgres --object-store "$PWD/s3.json"
 ```
 
-The object store file is JSON, readable only by you:
+The object store file is JSON. Keep it readable only by you (`chmod 0600`):
+RustFlow does not lock it down, and reads a file that other users can read
+after one `FILE_NOT_PRIVATE` warning naming the file and its mode.
 
 ```json
 {"endpoint": "http://127.0.0.1:9000", "bucket": "flow-values",

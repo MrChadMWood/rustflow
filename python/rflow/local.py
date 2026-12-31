@@ -7496,9 +7496,14 @@ def recovery_status(db=None, *, postgres=False):
 
 
 def recovery_deactivate(expected_incarnation, db=None, *, postgres=False):
-    """Deactivate the expected deployment; this does not stop running task bodies.
+    """Deactivate the expected deployment.
 
-    An unusable acknowledgement does not establish non-commit. Never retry blindly.
+    On an execution-engine deployment every later write is refused: a worker
+    still running a task stops the body at its next lease renewal or control
+    step, completes nothing and exits. A body's effects up to then remain, and
+    a process this deployment no longer reaches (an old-route runner, a body
+    whose worker is gone) is not stopped. An unusable acknowledgement does not
+    establish non-commit. Never retry blindly.
     """
     return _recovery(
         "recovery-deactivate", db, postgres=postgres, expected_incarnation=expected_incarnation
