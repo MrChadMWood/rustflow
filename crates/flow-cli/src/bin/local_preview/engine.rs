@@ -243,8 +243,14 @@ fn task_assets(task: &wire::Task) -> flow_engine::TaskAssets {
 
 /// The engine policy of an authored retry, which the admission table
 /// already held to the engine's range; it retries only `RetryTask`,
-/// `Throttled` and a poll a source reset superseded (which wrote nothing).
-pub fn retry_policy(retry: wire::TaskRetry) -> Result<RetryPolicy> {
+/// `Throttled` and, on a task that `captures` from a source, a poll a
+/// source reset superseded (which wrote nothing). Only a capturing task
+/// can fail `source_superseded`, so no other stored policy names it.
+pub fn retry_policy(retry: wire::TaskRetry, captures: bool) -> Result<RetryPolicy> {
+    let mut classes = vec![RETRY_CLASS.to_owned(), THROTTLED_CLASS.to_owned()];
+    if captures {
+        classes.push(flow_engine::sources::FAILURE_SOURCE_SUPERSEDED.to_owned());
+    }
     let policy = RetryPolicy {
         max_retries: u32::try_from(retry.max_retries).map_err(|_| Error::Contract)?,
         delay_ms: retry.delay_ms,
@@ -254,11 +260,7 @@ pub fn retry_policy(retry: wire::TaskRetry) -> Result<RetryPolicy> {
         },
         max_delay_ms: retry.max_delay_ms,
         jitter_permille: retry.jitter_permille().ok_or(Error::Contract)?,
-        retry_on: RetryOn::Only(vec![
-            RETRY_CLASS.to_owned(),
-            THROTTLED_CLASS.to_owned(),
-            flow_engine::sources::FAILURE_SOURCE_SUPERSEDED.to_owned(),
-        ]),
+        retry_on: RetryOn::Only(classes),
     };
     if policy.is_valid() {
         Ok(policy)
@@ -395,7 +397,10 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             },
             queue: flow_engine::plan::DEFAULT_QUEUE.to_owned(),
             trigger_rule,
-            retry: task.retry.map(retry_policy).transpose()?,
+            retry: task
+                .retry
+                .map(|retry| retry_policy(retry, task.source.is_some()))
+                .transpose()?,
             deadline_at_ms: task.deadline_at_ms,
             attempt_timeout_ms: None,
             after: edges.into_values().collect(),

@@ -17,8 +17,8 @@ on their own). The workers that set the scene start with
    items, and leaves only the workers that have attempts, own a domain or
    are live; ``workers list`` shows the same;
 2. a worker with an attempt and a worker that owns a domain (``rflow policy
-   publish``, ``rflow domains assign``) are never reaped, past any idle
-   age, and the schema refuses to delete them directly; a ``DELETE`` on
+   publish``, ``rflow domains assign`` while it runs, then ``rflow workers
+   drain``) are never reaped, past any idle age, and the schema refuses to delete them directly; a ``DELETE`` on
    every other non-empty table (listed read-only from ``sqlite_master`` or
    ``information_schema``) is refused too, and every table but the
    rebuildable hint tables has a delete guard (read from the same catalog);
@@ -104,12 +104,13 @@ def only():
 class Worker:
     """One ``rflow worker`` process; its JSON events go to its own file."""
 
-    def __init__(self, case, name, *extra, maintenance=True, wait=True):
+    def __init__(self, case, name, *extra, maintenance=True, wait=True, idle_exit=True):
         self.case, self.name = case, name
         directory = case.root / "workers" / name
         directory.mkdir(parents=True)
         self.output = (directory / "worker.out").open("w+b")
-        options = ["--idle-exit", "1"]
+        # Without an idle exit the worker runs until it is drained.
+        options = ["--idle-exit", "1"] if idle_exit else []
         if not maintenance:
             options += ["--no-maintenance"]
         self.process = subprocess.Popen(
@@ -154,7 +155,7 @@ class Worker:
         raise AssertionError(f"{self.name}: no {kind} event: {self.output.read()[-2000:]!r}")
 
     def exited(self):
-        code = self.process.wait()  # bounded by --idle-exit
+        code = self.process.wait()  # bounded by --idle-exit or a drain
         event = self.event("exited")
         require(code == 0, f"{self.name}: exit code {code}: {event}")
         self.case.removed += sum(len(step["items"]) for step in event["maintenance"]
@@ -349,14 +350,20 @@ def run(journey, postgres):
     ran = Worker(case, "ran", maintenance=False)
     event = ran.exited()
     require(event["claimed"] == event["succeeded"] == 1, f"the attempt worker: {event}")
-    owner = Worker(case, "owner", maintenance=False)
-    owner.exited()
+    # A domain is assigned only to a live worker (an exited one is refused
+    # WORKER_NOT_ADMITTING), so the owner runs until it is assigned and
+    # then drained: a drained owner is still never reaped.
+    owner = Worker(case, "owner", maintenance=False, idle_exit=False)
     policy = case.root / "policy.json"
     policy.write_text(json.dumps(POLICY))
     published = case.flow("policy", "publish", str(policy), "--override-project")
     require(not published["replayed"], f"policy publish: {published}")
     assigned = case.flow("domains", "assign", "ledger", "--owner", owner.incarnation)
     require(assigned["owner"] == owner.incarnation, f"domains assign: {assigned}")
+    request = case.flow("workers", "drain", owner.incarnation)
+    require(request["found"] and request["drain_requested_at_ms"], f"owner drain: {request}")
+    event = owner.exited()
+    require(event["exit"] == "drained", f"the owner: {event}")
 
     # 1. Twenty idle starts, five at a time; none of them claims the job.
     idle = []

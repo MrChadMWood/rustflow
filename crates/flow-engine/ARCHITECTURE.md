@@ -249,7 +249,8 @@ ends. A policy with no wait left, or a wake at or after the deadline, makes the 
 final with `failure = throttled`; a once task whose body started is `held` as after any
 failure. Both pause the limits for `retry_after_ms` when the task gave one. A `throttled`
 failure of a dispatch that held no limit follows the task's own retry policy (the CLI
-lowers an authored `retry` to the classes `retryable` and `throttled`), with
+lowers an authored `retry` to the classes `retryable` and `throttled`, and also
+`source_superseded` on a task that captures from a source), with
 `retry_after_ms` as a floor on the wait, and spends a retry.
 
 An `Admission` names the limits its dispatch holds (`Admission.limits`, `limits::Held`):
