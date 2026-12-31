@@ -85,6 +85,10 @@ struct ProfileFile {
     /// The roles' name prefix; the schema by default.
     #[serde(default)]
     role_prefix: Option<String>,
+    /// `rflow run --apply` creates the deployment when its schema does not
+    /// exist (decision D5). PostgreSQL only; off by default.
+    #[serde(default)]
+    create_schema: bool,
 }
 
 #[derive(Clone)]
@@ -103,6 +107,8 @@ pub struct Profile {
     /// `roles`: the owner commands keep `<prefix>_read` and `<prefix>_runtime`.
     roles: bool,
     role_prefix: Option<String>,
+    /// `create_schema`: `deploy ensure` creates a missing schema.
+    create_schema: bool,
 }
 
 fn refused(code: &str, message: impl std::fmt::Display) -> Error {
@@ -272,7 +278,8 @@ impl Profile {
             ("sqlite", None, Some(path))
                 if file.schema.is_none()
                     && file.password_file.is_none()
-                    && file.password_env.is_none() =>
+                    && file.password_env.is_none()
+                    && !file.create_schema =>
             {
                 if !path.is_absolute() {
                     return Err(refused("DEPLOY_PROFILE", "path must be absolute"));
@@ -282,7 +289,8 @@ impl Profile {
             _ => {
                 return Err(refused(
                     "DEPLOY_PROFILE",
-                    "backend is \"postgres\" (url, schema, optional password_file or password_env) or \"sqlite\" (path)",
+                    "backend is \"postgres\" (url, schema, optional password_file or password_env, \
+                     create_schema) or \"sqlite\" (path)",
                 ));
             }
         };
@@ -296,6 +304,7 @@ impl Profile {
             // Kept on SQLite too, for `deploy check`; nothing else reads them there.
             roles: file.roles,
             role_prefix: file.role_prefix,
+            create_schema: file.create_schema,
         };
         // A bad prefix is refused when the profile loads, not when it is used.
         grants::names(&profile, None)?;
@@ -327,9 +336,8 @@ impl Profile {
         match &self.backend {
             Backend::Sqlite(path) => open_sqlite_deployment(path).map(ProfileStore::Sqlite),
             Backend::Postgres { endpoint, schema } => {
-                PostgresStore::open_with(Self::connector(endpoint), schema)
+                open_postgres(endpoint, schema, self.create_schema)
                     .map(|store| ProfileStore::Postgres(Box::new(store)))
-                    .map_err(store_error)
             }
         }
     }
@@ -423,6 +431,68 @@ pub(crate) fn open_sqlite_deployment(path: &Path) -> Result<flow_store::v2::Sqli
     flow_store::v2::SqliteStore::open(path).map_err(store_error)
 }
 
+/// Open the PostgreSQL deployment in `schema`. A schema that does not
+/// exist is refused by name (`DEPLOY_SCHEMA_MISSING`) with the ways to
+/// create it; `create_schema`: the profile already lets `rflow run --apply`
+/// create it.
+pub(crate) fn open_postgres(
+    endpoint: &Arc<Endpoint>,
+    schema: &str,
+    create_schema: bool,
+) -> Result<PostgresStore> {
+    match PostgresStore::open_with(Profile::connector(endpoint), schema) {
+        Ok(store) => Ok(store),
+        Err(error @ StoreError::Format { .. }) => {
+            // Only the refusal reads the catalog again.
+            let missing = endpoint.connect().ok().is_some_and(|mut client| {
+                flow_store_postgres::v2::schema_exists(&mut client, schema)
+                    .is_ok_and(|exists| !exists)
+            });
+            Err(if missing {
+                schema_missing(schema, create_schema)
+            } else {
+                store_error(error)
+            })
+        }
+        Err(error) => Err(store_error(error)),
+    }
+}
+
+/// `DEPLOY_SCHEMA_MISSING`: the profile's schema does not exist.
+fn schema_missing(schema: &str, create_schema: bool) -> Error {
+    let forward = if create_schema {
+        "the target sets create-schema, so `rflow run --target T FLOW --apply` creates it; \
+         or create it with `rflow deploy init` and the same --target, --backend or \
+         --profile, as a login with CREATE on the database"
+    } else {
+        "create it with `rflow deploy init` and the same --target, --backend or --profile, \
+         as a login with CREATE on the database (an administrator may run it, or grant \
+         CREATE ON DATABASE to the login), or set `create-schema: true` on the target's \
+         postgres backend (`\"create_schema\": true` in a backend profile) so that \
+         `rflow run --target T FLOW --apply` creates it"
+    };
+    refused(
+        "DEPLOY_SCHEMA_MISSING",
+        format!(
+            "PostgreSQL schema {schema} does not exist, so there is no deployment to open; \
+             nothing was written; {forward}"
+        ),
+    )
+}
+
+/// `DEPLOY_PERMISSION` for a login that may not create the deployment's
+/// schema, with PostgreSQL's own message.
+fn create_denied(schema: &str, message: &str) -> Error {
+    refused(
+        "DEPLOY_PERMISSION",
+        format!(
+            "cannot create PostgreSQL schema {schema}: {message}; creating a deployment needs \
+             CREATE on the database: run `rflow deploy init` as a login that has it, or have \
+             an administrator grant CREATE ON DATABASE to this login; nothing was written"
+        ),
+    )
+}
+
 fn engine_error(error: flow_engine::Error) -> Error {
     match error {
         flow_engine::Error::Store(error) => store_error(error),
@@ -446,8 +516,11 @@ macro_rules! with_profile {
                 $body
             })(),
             Backend::Postgres { endpoint, schema } => (|| -> Result<_> {
-                let store = PostgresStore::open_with(Profile::connector(endpoint), schema)
-                    .map_err(store_error)?;
+                let store = crate::runner::deployment::open_postgres(
+                    endpoint,
+                    schema,
+                    $profile.create_schema,
+                )?;
                 let mut opened = Engine::open(store).map_err(engine_error)?;
                 let $engine = &mut opened;
                 $body
@@ -1126,6 +1199,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
             let operation = args.next().and_then(|verb| verb.into_string().ok());
             match operation.as_deref() {
                 Some("init") => init(parse(args, &PROFILE_FLAGS, false)?.profile()?),
+                Some("ensure") => ensure(parse(args, &PROFILE_FLAGS, false)?.profile()?),
                 Some("status") => status(parse(args, &PROFILE_FLAGS, false)?.profile()?),
                 Some("grants") => {
                     let mut options = parse(
@@ -1752,24 +1826,43 @@ fn init(profile: Profile) -> Result<u8> {
             let client = endpoint
                 .connect()
                 .map_err(|error| refused("DEPLOY_UNREACHABLE", error))?;
-            match PostgresStore::initialize(client, schema, &profile.namespace) {
-                Ok(store) => Engine::open(store)
-                    .map_err(engine_error)?
-                    .deployment()
-                    .clone(),
-                Err(StoreError::Conflict(_)) => {
-                    return Err(refused(
-                        "DEPLOY_EXISTS",
-                        format!(
-                            "schema {schema} already exists; a deployment is never adopted \
-                             (`rflow deploy status` reads it); nothing was written"
-                        ),
-                    ));
-                }
-                Err(error) => return Err(store_error(error)),
-            }
+            create_postgres(client, schema, &profile.namespace)?.ok_or_else(|| {
+                refused(
+                    "DEPLOY_EXISTS",
+                    format!(
+                        "schema {schema} already exists; a deployment is never adopted \
+                         (`rflow deploy status` reads it); nothing was written"
+                    ),
+                )
+            })?
         }
     };
+    created(&profile, &deployment)
+}
+
+/// Create the deployment in the new schema `schema`; `None` when the
+/// schema already exists (it is never adopted, and nothing is written).
+fn create_postgres(
+    client: postgres::Client,
+    schema: &str,
+    namespace: &str,
+) -> Result<Option<flow_model::native_task::Deployment>> {
+    match PostgresStore::initialize(client, schema, namespace) {
+        Ok(store) => Ok(Some(
+            Engine::open(store)
+                .map_err(engine_error)?
+                .deployment()
+                .clone(),
+        )),
+        Err(StoreError::Conflict(_)) => Ok(None),
+        Err(StoreError::Denied(message)) => Err(create_denied(schema, &message)),
+        Err(error) => Err(store_error(error)),
+    }
+}
+
+/// The report of a deployment just created, after the group roles the
+/// profile keeps.
+fn created(profile: &Profile, deployment: &flow_model::native_task::Deployment) -> Result<u8> {
     let mut report = json!({
         "version": 1,
         "created": true,
@@ -1779,10 +1872,38 @@ fn init(profile: Profile) -> Result<u8> {
     });
     // The deployment exists whatever happens to the roles: an unfinished
     // step is reported, with the SQL for someone who may create roles.
-    if let Some(roles) = grants::maintain(&profile) {
+    if let Some(roles) = grants::maintain(profile) {
         report["roles"] = roles;
     }
     write_response(&report)?;
+    Ok(0)
+}
+
+/// `deploy ensure`, what `rflow run --target T --apply` runs first: with
+/// `create_schema` in a PostgreSQL profile, a schema that does not exist is
+/// created with its deployment, as `deploy init` creates it. Otherwise, and
+/// when the schema exists (whatever it holds), it writes nothing and
+/// reports `"created": false`; opening the deployment then says what is
+/// wrong with it. Not a documented command.
+fn ensure(profile: Profile) -> Result<u8> {
+    if let (true, Backend::Postgres { endpoint, schema }) =
+        (profile.create_schema, &profile.backend)
+    {
+        let mut client = endpoint
+            .connect()
+            .map_err(|error| refused("DEPLOY_UNREACHABLE", error))?;
+        if !flow_store_postgres::v2::schema_exists(&mut client, schema).map_err(store_error)? {
+            // Another `ensure` may create it first: then nothing is written here.
+            if let Some(deployment) = create_postgres(client, schema, &profile.namespace)? {
+                return created(&profile, &deployment);
+            }
+        }
+    }
+    write_response(&json!({
+        "version": 1,
+        "created": false,
+        "deployment": profile.describe(),
+    }))?;
     Ok(0)
 }
 

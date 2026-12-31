@@ -57,7 +57,9 @@ install it into the Python the worker runs (for example `pip install -e .`
 from a `pyproject.toml` at the project root), put its directory on
 `PYTHONPATH` for the worker, or keep the code in the flow file. An
 installed or `PYTHONPATH` module is read live, not from the stored copy:
-an edit to it reaches the next attempt without an apply.
+an edit to it reaches the next attempt without an apply. On shared
+workers, pin such packages in the worker image so that every worker runs
+the same version; see [Run workers](shared-deployments.md#run-workers).
 
 Write `flows/etl/orders.py`. `sales_helpers` is the project's own package,
 installed with `pip install -e .`; the planner reads the file without
@@ -175,6 +177,9 @@ rflow deploy init --profile dev.json       # once: create the deployment
 rflow project plan --target dev --out plan.json
 rflow project apply plan.json
 ```
+
+[Set up a first project target](first-target.md) shows the same steps on a
+SQLite and a PostgreSQL target side by side.
 
 ```text
 create flow etl.orders

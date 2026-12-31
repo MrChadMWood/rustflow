@@ -228,7 +228,7 @@ not settings that are applied to a backend.
 
 | Field | Accepts | Default | Meaning |
 | --- | --- | --- | --- |
-| `backend` | mapping | `null` | `{sqlite: PATH}`, `{postgres: {url, schema, password}}` or `{profile: NAME}`; required |
+| `backend` | mapping | `null` | `{sqlite: PATH}`, `{postgres: {url, schema, password, create-schema}}` or `{profile: NAME}`; required |
 | `artifacts` | mapping | `null` | `{local: PATH}` or `{s3: {bucket, prefix, region, endpoint, credentials}}` |
 | `namespace` | name | `derived` | the deployment namespace; derived from `name` |
 | `auto-maintenance` | true or false | `derived` | workers run the maintenance that deletes on their own; derived: off for SQLite, on for PostgreSQL |
@@ -259,6 +259,18 @@ to an existing deployment. A SQLite target warns (`ROLES_IGNORED`) and
 ignores the setting. A `{profile: NAME}` target takes `roles` and
 `role_prefix` from its backend profile and refuses them here. See the
 shared-deployments runbook, "Group roles: owner and runtime logins".
+
+`create-schema` (in `backend.postgres`, default `false`) lets `rflow run
+--target T FLOW --apply` create the deployment when the PostgreSQL schema
+does not exist, as `rflow deploy init` would (the group roles included when
+`roles` is on), and then apply and run. Unset, a schema that does not exist
+is refused with `DEPLOY_SCHEMA_MISSING`, which names it, and nothing is
+created. Creating it needs `CREATE` on the database; a login without it is
+refused with `DEPLOY_PERMISSION` and PostgreSQL's message. A schema that
+exists is never changed by the setting: one that holds the deployment is
+used, and any other is refused as before. A `{profile: NAME}` target takes
+it from its backend profile (`"create_schema": true`). See
+[Set up a first project target](../runbooks/first-target.md).
 
 ### Destinations
 

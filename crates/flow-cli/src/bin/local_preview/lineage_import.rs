@@ -30,8 +30,8 @@
 //! triggers a run.
 
 use super::super::destination::{self, Target};
+use super::engine_error;
 use super::{Backend, Error, PostgresStore, Profile, Result, refused, write_response};
-use super::{engine_error, store_error};
 use flow_engine::Engine;
 use flow_engine::lineage_import::{self as import, ImportSource, LineageImports, Projected};
 use flow_model::identity::blob_digest;

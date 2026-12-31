@@ -510,6 +510,8 @@ FILE_NOT_PRIVATE warning). For example:
 The password is optional (a Unix socket with peer or trust authentication
 needs none). "roles": true (optional "role_prefix", default the schema)
 makes deploy init and restore activate keep the group roles; a SQLite
-profile ignores it with a warning. --target T [--project DIR] uses target T
+profile ignores it with a warning. "create_schema": true (PostgreSQL) lets
+rflow run --apply create the deployment when its schema does not exist,
+as deploy init would. --target T [--project DIR] uses target T
 of the project instead of a profile.
 ```

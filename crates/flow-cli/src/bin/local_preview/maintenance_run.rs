@@ -27,8 +27,8 @@
 //! The report names what was (or would be) removed, by kind.
 
 use super::{
-    Backend, Error, Mode, Options, PostgresStore, Profile, Result, Served, automatic, engine_error,
-    refused, serve_worker, store_error, write_response,
+    Backend, Error, Mode, Options, Profile, Result, Served, automatic, engine_error, refused,
+    serve_worker, write_response,
 };
 use flow_engine::{Engine, MaintenanceSettings, MaintenanceStatus};
 use flow_model::native_task::MAX_DISCOVERY_PAGE;

@@ -15,7 +15,7 @@
 //! Reading needs the deployment's read role; a mark writes, so it needs a
 //! login that may write (the runtime role, or the schema owner).
 
-use super::{Backend, PostgresStore, store_error};
+use super::Backend;
 use super::{Error, Profile, Result, engine_error, project_error, refused, write_response};
 use flow_core::tick;
 use flow_engine::Engine;

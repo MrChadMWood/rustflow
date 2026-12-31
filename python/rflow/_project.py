@@ -129,7 +129,7 @@ SETTINGS = (
 # Fields of a named entry (a target, destination, worker profile, flow
 # setting): (field, kind, default, description). Shown for each entry.
 TARGET_FIELDS = (
-    ("backend", "sqlite|postgres|profile", None, "`{sqlite: PATH}`, `{postgres: {url, schema, password}}` or `{profile: NAME}`; required"),
+    ("backend", "sqlite|postgres|profile", None, "`{sqlite: PATH}`, `{postgres: {url, schema, password, create-schema}}` or `{profile: NAME}`; required"),
     ("artifacts", "local|s3", None, "`{local: PATH}` or `{s3: {bucket, prefix, region, endpoint, credentials}}`"),
     ("namespace", "name", "derived", "the deployment namespace; derived from `name`"),
     ("auto-maintenance", "bool", "derived", "workers run the maintenance that deletes on their own; derived: off for SQLite, on for PostgreSQL"),
@@ -846,7 +846,7 @@ def _backend(node, path):
         return "sqlite", {"sqlite": _text(child, f"{path}.sqlite")}
     if kind == "profile":
         return "profile", {"profile": _text(child, f"{path}.profile", _NAME)}
-    postgres = _map(child, f"{path}.postgres", ("url", "schema", "password"))
+    postgres = _map(child, f"{path}.postgres", ("url", "schema", "password", "create-schema"))
     if "url" not in postgres:
         _fail(child, f"{path}.postgres needs url")
     value = {"url": _text(postgres["url"][0], f"{path}.postgres.url")}
@@ -854,6 +854,10 @@ def _backend(node, path):
         value["schema"] = _text(postgres["schema"][0], f"{path}.postgres.schema", _NAME)
     if "password" in postgres:
         value["password"] = _secret(postgres["password"][0], f"{path}.postgres.password")
+    # Opt-in (D5): `rflow run --apply` creates a missing schema. Shown only when set.
+    if "create-schema" in postgres:
+        value["create-schema"] = _value(postgres["create-schema"][0],
+                                        f"{path}.postgres.create-schema", "bool")
     return "postgres", {"postgres": value}
 
 
@@ -3165,6 +3169,8 @@ def _backend_args(options, root=None, document=None, target=None):
             if "schema" not in postgres:
                 raise ProjectError(f"targets.{name}.backend.postgres needs schema to open a deployment")
             profile.update(backend="postgres", url=postgres["url"], schema=postgres["schema"])
+            if postgres.get("create-schema"):
+                profile["create_schema"] = True
             if entry["roles"]["value"]:
                 profile.update(roles=True, role_prefix=entry["role-prefix"]["value"])
             password = postgres.get("password")

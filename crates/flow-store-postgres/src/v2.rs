@@ -26,7 +26,7 @@ use flow_store_api::*;
 use flow_store_api::{automation, retention, values};
 use postgres::error::SqlState;
 use postgres::types::ToSql;
-use postgres::{Client, IsolationLevel, Row, Statement, Transaction};
+use postgres::{Client, GenericClient, IsolationLevel, Row, Statement, Transaction};
 
 mod read;
 pub mod roles;
@@ -595,6 +595,19 @@ fn valid_schema(schema: &str) -> StoreResult<Vec<String>> {
     render_postgres(schema).ok_or_else(|| corrupt("schema name is not a plain identifier"))
 }
 
+/// Whether the schema `schema` exists in the database `client` is connected
+/// to, whatever it holds. Reads only.
+pub fn schema_exists(client: &mut impl GenericClient, schema: &str) -> StoreResult<bool> {
+    valid_schema(schema)?;
+    Ok(client
+        .query_one(
+            "SELECT to_regnamespace(quote_ident($1)) IS NOT NULL",
+            &[&schema],
+        )
+        .map_err(db)?
+        .get(0))
+}
+
 impl PostgresStore {
     /// Create a fresh, active deployment in a new schema `schema`. An existing
     /// schema is never adopted.
@@ -604,14 +617,7 @@ impl PostgresStore {
         }
         let statements = valid_schema(schema)?;
         let mut tx = client.transaction().map_err(db)?;
-        let exists: bool = tx
-            .query_one(
-                "SELECT to_regnamespace(quote_ident($1)) IS NOT NULL",
-                &[&schema],
-            )
-            .map_err(db)?
-            .get(0);
-        if exists {
+        if schema_exists(&mut tx, schema)? {
             return Err(StoreError::Conflict(format!(
                 "schema {schema} already exists; an existing schema is never adopted"
             )));

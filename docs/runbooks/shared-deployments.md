@@ -56,6 +56,9 @@ Rules:
 - `roles` (default `false`) and `role_prefix` (default: the schema) keep the
   deployment's group roles; see [group roles](#group-roles-owner-and-runtime-logins).
   A SQLite profile ignores them with a warning.
+- `create_schema` (default `false`, PostgreSQL only) lets `rflow run --target
+  T FLOW --apply` create the deployment when the schema does not exist, as
+  `deploy init` does; see [Create and inspect a deployment](#create-and-inspect-a-deployment).
 - The profile and password files must be regular files owned by the user
   running `rflow`, with no group or other permissions.
 
@@ -90,6 +93,15 @@ $ rflow deploy status --backend team
 
 `deploy init` creates the schema and never adopts an existing one: a second
 `init` of the same schema exits with `DEPLOY_EXISTS` and writes nothing.
+Creating the schema needs `CREATE` on the database: a login without it is
+refused with `DEPLOY_PERMISSION`, PostgreSQL's message and that privilege
+named, and nothing is written. Any command on a schema that does not exist
+is refused with `DEPLOY_SCHEMA_MISSING`, which names the schema and both
+ways forward: `deploy init` as a login with `CREATE`, or `create_schema`
+(a project target's `create-schema: true`) so that `rflow run --target T
+FLOW --apply` creates it as `deploy init` would. The setting changes no
+schema that exists. A first target on either backend is walked through in
+[Set up a first project target](first-target.md).
 `deploy status` reports the deployment, its registered workers (with
 `draining`) and its run count.
 
@@ -203,6 +215,14 @@ does not apply the project; `rflow project apply` or `rflow run --target T
 Each process registers a fresh incarnation; a restarted logical worker is a
 new incarnation with the same `--logical-id`. Task bodies run in the worker's
 working directory with the worker's Python.
+
+Only the flow file is stored when a project is applied. Helper packages that
+tasks import from the worker's Python or its `PYTHONPATH` are read live by
+each attempt, so an edit or upgrade reaches the next attempt on that worker
+without an apply. Pin them in the worker image (an exact version, or a wheel
+built from a tagged revision) and roll the image out to every worker
+together, so all workers run the same helper code; see
+[Lay out a project](projects.md).
 
 ### Logical worker slots and liveness
 
