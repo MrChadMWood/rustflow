@@ -309,8 +309,10 @@ class Journey:
         self.submit(run)
         doomed = Worker(self.case, f"{label}-doomed", "--role", "tasks", "--lease-ms", "1000",
                         "--idle-exit", "2")
-        self.case.wait(f"{run}'s body", lambda: (self.files / "started" / run).exists()
-                       or run in self.holds(), doomed)
+        # Wait for the body itself: it has committed the operation once it
+        # writes the started marker. A hold alone is not enough, because on a
+        # loaded host the short lease can expire before the body commits.
+        self.case.wait(f"{run}'s body", lambda: (self.files / "started" / run).exists(), doomed)
         pids = freeze(doomed.process)
         if not stop:
             signal_tree(pids, signal.SIGKILL)
