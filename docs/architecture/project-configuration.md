@@ -819,7 +819,8 @@ unseen for `retention.workers.idle`, default `1d`, with no attempt),
 `retention.orphans.sweep`); `catalog.export` also prunes generations beyond
 `retention.catalog.keep-generations` (default 2). `lineage.emit` and
 `history.export` delete nothing; `contracts.generate` and `history.compact`
-have no step. `retention.automation` (AU-08) is a deleting kind like the
+have no step (compaction runs only as `rflow history compact-engine`, format
+221, and deletes nothing). `retention.automation` (AU-08) is a deleting kind like the
 other retention kinds: off on SQLite unless `auto-maintenance` is on, and
 taken by `rflow maintenance run`. Before the decision every `rflow worker` and `rflow run --target` worker
 on SQLite took all of them when due (`workers.reap` at once, the others only

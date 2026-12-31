@@ -8,6 +8,9 @@
 //! __engine_read export-workspace DEST  SOURCE...   static rustflow.read/2 catalog
 //! __engine_read history ARCHIVE [--limit N] [--object-store FILE] SOURCE
 //!                                                  outcome and run batches
+//! __engine_read history-compact ARCHIVE SOURCE      pack acknowledged outcome batches
+//! __engine_read history-read ARCHIVE [--generation G] [--after BATCH] [--limit N] SOURCE
+//!                                                  outcome batches as of one generation
 //! __engine_read openlineage [--run RUN] SOURCE      OpenLineage 2-0-2 declared and run events
 //! __engine_read lineage-emit --to DEST... [--object-store FILE] [OPTIONS] SOURCE
 //!                                                  durable segments
@@ -18,8 +21,9 @@
 //! failed attempt; `--failure-messages` adds its redacted message. `inspect`
 //! is local and always shows the redacted message.
 //!
-//! Every reader read is one snapshot; only `history` and `lineage-emit`
-//! write (their reservation and acknowledgement rows). Their destination
+//! Every reader read is one snapshot; only `history`, `history-compact`
+//! and `lineage-emit` write (their reservation, acknowledgement and pack
+//! rows). Their destination
 //! is a directory, or an `s3://bucket/prefix` URL with `--object-store
 //! FILE`, the S3 store configuration whose endpoint and keys reach it.
 use super::engine::SCHEMA;
@@ -189,6 +193,9 @@ struct Args {
     export: Vec<OsString>,
     /// `history`'s S3 store configuration for an `s3://` archive.
     object_store: Option<PathBuf>,
+    /// `history-read`: the pinned generation and the page cursor.
+    generation: Option<i64>,
+    after: Option<String>,
     sources: Vec<Source>,
 }
 
@@ -215,6 +222,16 @@ fn parse(args: &[OsString]) -> Result<Args, Error> {
                 out.sources.push(Source::Postgres);
             }
             Some("--run") if out.run.is_none() => out.run = Some(text(rest.next())?),
+            Some("--generation") if out.generation.is_none() => {
+                out.generation = Some(
+                    text(rest.next())?
+                        .parse()
+                        .ok()
+                        .filter(|n| *n >= 0)
+                        .ok_or(USAGE)?,
+                );
+            }
+            Some("--after") if out.after.is_none() => out.after = Some(text(rest.next())?),
             Some("--object-store") if out.object_store.is_none() => {
                 out.object_store = Some(PathBuf::from(text(rest.next())?));
             }
@@ -293,6 +310,48 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
                 args.object_store.as_deref(),
                 args.limit
                     .unwrap_or(flow_model::native_task::MAX_DISCOVERY_PAGE),
+            )
+        }
+        _ if (args.generation.is_some() || args.after.is_some()) && verb != "history-read" => {
+            Err(USAGE)
+        }
+        (Some("history-compact"), [archive]) => {
+            if args.run.is_some() || args.failure_messages || args.limit.is_some() {
+                return Err(USAGE);
+            }
+            let archive = target(
+                Path::new(archive),
+                args.object_store.as_deref(),
+                "HISTORY_ARCHIVE_FAILED",
+            )?;
+            let mut opened = open(single()?, true)?;
+            let backend = opened.backend();
+            super::history_compact::compact(opened.sessions(), backend, &archive)
+        }
+        (Some("history-read"), [archive]) => {
+            if args.run.is_some() || args.failure_messages {
+                return Err(USAGE);
+            }
+            let limit = args
+                .limit
+                .unwrap_or(super::history_compact::DEFAULT_READ_PAGE);
+            if limit > super::history_compact::MAX_READ_PAGE {
+                return Err(USAGE);
+            }
+            let archive = target(
+                Path::new(archive),
+                args.object_store.as_deref(),
+                "HISTORY_ARCHIVE_FAILED",
+            )?;
+            let mut opened = open(single()?, false)?;
+            let backend = opened.backend();
+            super::history_compact::read(
+                opened.sessions(),
+                backend,
+                &archive,
+                args.generation,
+                args.after.as_deref(),
+                limit,
             )
         }
         (Some("openlineage"), []) => {

@@ -40,7 +40,7 @@ use super::destination::{self, Batches, Failure, Target};
 use flow_model::Error;
 use flow_model::identity::blob_digest;
 use flow_store::native_history::{
-    EngineOutbox, ExportError, HistoryArchive, export_next_objects, is_diverged,
+    EngineOutbox, HistoryArchive, HistoryOutbox, is_diverged, publish_objects,
 };
 use flow_store_api::history::{
     self, HistoryRunsPin, MAX_EVALUATION_BATCH, MAX_RUNS_BATCH, RunManifest, RunsBatch, runs_counts,
@@ -57,7 +57,9 @@ use std::path::Path;
 const EVALUATIONS_SCHEMA: &str = "rustflow.history-automation-evaluations/1";
 
 /// Test hook: `after-write` exits with status 86 once a run batch's file is
-/// in place, before its acknowledgement.
+/// in place, before its acknowledgement; `after-outcomes-write` once an
+/// outcome batch's Parquet file and manifest are, before its
+/// acknowledgement.
 pub(crate) const CRASH_ENV: &str = "RUSTFLOW_HISTORY_CRASH";
 /// The schema of a run batch file.
 pub(crate) const RUNS_SCHEMA: &str = "rustflow.history-runs/1";
@@ -336,23 +338,26 @@ pub(crate) fn export(
             Target::S3(_) => None,
         };
         while batches.len() < MAX_BATCHES {
-            let next = match (&opened, archive) {
-                (Some(opened), _) => opened.export_next(&mut outbox, limit),
+            let Some(batch) = outbox.reserve_history(limit).map_err(store_error)? else {
+                break;
+            };
+            let durable = match (&opened, archive) {
+                (Some(opened), _) => opened.publish(&batch).map_err(|_| FAILED)?,
                 (None, Target::S3(bucket)) => {
-                    export_next_objects(&Batches(bucket), &mut outbox, limit)
+                    publish_objects(&Batches(bucket), &batch).map_err(|error| {
+                        if is_diverged(&error) {
+                            DIVERGED
+                        } else {
+                            ARCHIVE
+                        }
+                    })?
                 }
                 (None, Target::Directory(_)) => return Err(FAILED),
             };
-            match next {
-                Ok(Some(pin)) => batches.push(json!({"manifest":pin.path,"sha256":pin.sha256,
-                    "size":pin.size})),
-                Ok(None) => break,
-                Err(ExportError::Archive(error)) if opened.is_none() && is_diverged(&error) => {
-                    return Err(DIVERGED);
-                }
-                Err(ExportError::Archive(_)) if opened.is_none() => return Err(ARCHIVE),
-                Err(_) => return Err(FAILED),
-            }
+            crash_point("after-outcomes-write");
+            outbox.acknowledge_history(&durable).map_err(store_error)?;
+            let pin = durable.batch().manifest.as_ref().ok_or(FAILED)?;
+            batches.push(json!({"manifest":pin.path,"sha256":pin.sha256,"size":pin.size}));
         }
     }
     let mut runs = Vec::new();

@@ -66,6 +66,10 @@ pub(crate) mod destination;
 #[cfg_attr(test, allow(dead_code))]
 #[path = "history_export.rs"]
 pub(crate) mod history_export;
+// The installed binary's `history compact-engine` and `read-engine`.
+#[cfg(all(target_os = "linux", not(test)))]
+#[path = "history_compact.rs"]
+pub(crate) mod history_compact;
 #[path = "inbox_delivery.rs"]
 mod inbox_delivery;
 #[path = "keyed.rs"]

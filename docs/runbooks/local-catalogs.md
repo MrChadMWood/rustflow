@@ -66,7 +66,10 @@ rflow inspect --run-id etl --attempts --target prod
 ```
 
 `history export-engine` resumes a batch whose acknowledgement was lost and
-can run while engines commit; OpenLineage events replay byte-identically.
+can run while engines commit; `rflow history compact-engine "$HISTORY" --db
+runs.sqlite` packs acknowledged batches of a directory destination without
+removing any file, and `rflow history read-engine "$HISTORY" --db runs.sqlite
+[--generation G]` reads them at one pinned pack generation; OpenLineage events replay byte-identically.
 An event larger than the export's 256 KiB limit is listed under `skipped` in
 the reply instead of failing the export.
 

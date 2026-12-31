@@ -35,6 +35,11 @@ positional arguments:
     export-engine       export every accepted execution-engine outcome to
                         Parquet batches, every finished run's manifest and
                         automation evaluations
+    compact-engine      pack acknowledged execution-engine outcome batches, 2
+                        to 4 at a time, each pack a new generation; deletes
+                        nothing
+    read-engine         read acknowledged execution-engine outcome batches as
+                        of one pinned generation
     inspect-batch       verify and read one pinned Parquet batch offline
     inspect-pack        verify a detached pack and inspect one exact run
 
@@ -254,6 +259,55 @@ options:
                        from the current one)
   --limit N            most outcomes, or evaluations of one automation, per
                        batch (default and most 256)
+```
+
+## rflow history compact-engine
+
+Pack acknowledged execution-engine outcome batches, 2 to 4 at a time, each pack a new generation; deletes nothing.
+
+```text
+usage: rflow history compact-engine [-h] (--db PATH | --postgres | --target T)
+                                    [--project DIR]
+                                    ARCHIVE
+
+positional arguments:
+  ARCHIVE        the directory rflow history export-engine writes
+
+options:
+  -h, --help     show this help message and exit
+  --db PATH      existing execution-engine SQLite database
+  --postgres     PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --target T     target T of the project (rflow_project.yml) instead of --db
+                 or --postgres
+  --project DIR  with --target, the project directory (default: found from the
+                 current one)
+```
+
+## rflow history read-engine
+
+Read acknowledged execution-engine outcome batches as of one pinned generation.
+
+```text
+usage: rflow history read-engine [-h] (--db PATH | --postgres | --target T)
+                                 [--project DIR] [--generation G]
+                                 [--after BATCH] [--limit N]
+                                 ARCHIVE
+
+positional arguments:
+  ARCHIVE         the directory rflow history export-engine writes
+
+options:
+  -h, --help      show this help message and exit
+  --db PATH       existing execution-engine SQLite database
+  --postgres      PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --target T      target T of the project (rflow_project.yml) instead of --db
+                  or --postgres
+  --project DIR   with --target, the project directory (default: found from
+                  the current one)
+  --generation G  read as of generation G (default: the current one; 0 is
+                  before any pack)
+  --after BATCH   start after batch BATCH (the previous page's next)
+  --limit N       most batches per page (default 64, most 256)
 ```
 
 ## rflow history inspect-batch

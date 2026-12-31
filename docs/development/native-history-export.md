@@ -421,11 +421,8 @@ nonpublication. A capture-only interruption consumes its generation ID but
 does not block a new generation; it grants no switch authority. No recovery
 in this slice removes registered roots or orphan files.
 
-The installed detached fixture accepts the wheel's `bin/rflow`:
-
-```sh
-"$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_native_browser_test.py "$INSTALLED_FLOW"
-```
+This publication reads the retired v1 `accepted` table; its installed journey
+was deleted with the v1 route and it has none on the execution-engine route.
 
 #### Passive archive-root inventory
 
@@ -510,110 +507,59 @@ API. No report state permits deletion: production
 retention remains append-only, and restore/rebind and shared backends are
 outside this check.
 
-#### Installed bounded archive compaction (R32-H, R32-P19)
+#### Engine history compaction (R32-H, R32-P19)
 
-[`rflow history pack` and `inspect-pack`](../runbooks/local-history-packs.md#pack-and-inspect-acknowledged-history-batches)
-use the stock `rustflow.native-history-layout.v1` marker for 2–4 groups in
-batch-ID order. `pack-two` retains its two-pin limit and produces the same
-objects as `pack` for the same two ACKs. `ScopeGuard` resolves and verifies
-all exact SQL ACKs in the enrolled archive. It rechecks them under the active
-native fence at each no-replace link. The packed Parquet is synced before
-naming the layout.
-Both objects have deterministic content pins, so retry verifies the same
-files even when a response is lost after the layout link.
+On the execution-engine route (store format 221) `rflow history
+compact-engine ARCHIVE (--db | --postgres | --target)` packs acknowledged
+outcome batches of a directory history destination, and `rflow history
+read-engine ARCHIVE … [--generation G] [--after BATCH] [--limit N]` reads
+acknowledged batches pinned at one pack generation. The protocol follows
+[PROTOCOLS §5 Readers and compaction](../architecture/r3.2/PROTOCOLS.md):
 
-Detached inspection needs the pack's retained layout pin and all original
-ACK pins as independent inputs. It verifies the embedded manifest bytes,
-the packed Parquet pin, schema, groups, and typed ordered membership before
-filtering. The owner-retained layout pin comes from SQL-checked compaction;
-the original manifests only attest to their own original Parquet pins and
-membership. This is an additional archive representation. There is no
-sidecar schema change, new ACK, catalog switch, or reclamation.
+- Generation `G` is every `history_pack` row up to `G`
+  (`history_pack_member` names each packed batch once). A reader pins the
+  current generation (or a named one; a later one is
+  `HISTORY_GENERATION_UNKNOWN`) and reads each acknowledged batch from the
+  pack of a generation up to its pin, otherwise from its original manifest
+  and Parquet file, verified against the manifest pin `history_batch`
+  acknowledged. A missing pinned file is `HISTORY_BATCH_UNAVAILABLE`, a
+  changed one `HISTORY_BATCH_DIVERGED`.
+- Compaction, under the `rustflow/history-compact` lock, takes the oldest
+  2–4 acknowledged unpacked batches, reads them from their original files
+  against their acknowledged pins (so a batch whose run was removed by run
+  retention still packs), writes the stock `rustflow.native-history-layout.v1`
+  pack (one Parquet file, then a layout embedding each original manifest's
+  exact bytes; both content-addressed and linked without replacement), and
+  publishes the next generation only if the generation is still the one it
+  read and every member is still acknowledged with the same pin and
+  unpacked. An open (reserved, unacknowledged) batch is never packed, so an
+  export recovery acknowledges it with the very files it wrote. A lost reply
+  or a stop at either link reruns to the same files.
+- Nothing is deleted: original batch files stay, as a reader pinned at an
+  earlier generation reads them, and `history_batch` rows keep their pins.
 
-The reader opens only the content-addressed layout (up to 256 KiB) and
-packed Parquet (up to 1 MiB). Each original batch is limited to 256 events,
-64 KiB of manifest and 1 MiB of Parquet; a pack contains at most 1,024
-events total. Any group's failure refuses the entire read, including when
-the requested run has no matching rows.
-
-To exercise the stock wheel and crash recovery with the installed CLI:
-
-```sh
-python3.14 -B tools/tests/packed_history.py "$INSTALLED_FLOW"
-RF_M503_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --offline --locked \
-  -p flow-store --lib wheel_installed_stock_pack_resumes_after_link_loss -- --ignored
-```
-
-The installed SQLite journey pins a completed generation and verifies its
-two original ACK copies before packing. Under a non-root Linux owner, a
-temporary archive write refusal leaves a real two-event reservation without
-a manifest. Both stock pack sizes complete while that export is outstanding.
-A successor selects different batches; the previous root still reports the
-exact original pins, and a one-event export retry acknowledges the same
-two-event reservation. With the enrolled workspace moved out of its
-configured paths, `inspect-batch` returns both pinned original batches and
-refuses a missing original manifest or Parquet file even beside a newer pack
-containing the same rows. `inspect-pack` then reads the detached packs by
-their own exact pins and rejects crossed, missing and damaged input. The
-journey uses append-only retention and does not exercise reader retirement.
-
-To extend that journey, supply the newer reader console:
+S3 destinations are refused (`HISTORY_COMPACTION_UNSUPPORTED`). There is no
+`history.compact` maintenance step, reader lease or reclamation of original
+files. Test hooks: `RUSTFLOW_HISTORY_CRASH=after-pack-data|after-pack-layout|
+after-pack-publish` (and `after-outcomes-write` for the export) exit 86, and
+`RUSTFLOW_HISTORY_PAUSE=reader-pinned` with `RUSTFLOW_HISTORY_PAUSE_FIFO`
+holds a reader after it pins its generation until the FIFO's writer closes.
 
 ```sh
-python3.14 -B tools/tests/packed_history.py "$INSTALLED_FLOW" \
-  --inactive-reader "$FLOW_WITH_INACTIVE_ACK_INSPECTION"
+python3 -B tests/installed/history_compaction.py "$PREVIEW_WHEEL"
+python3 -B tests/installed/history_compaction.py "$PREVIEW_WHEEL" --postgres
 ```
 
-This leaves the original archive and successor catalog in place, takes a
-fresh inactive SQLite metadata copy, and then moves the original native
-database, control directory and task source offline. Both batches of the
-old reader agree with the copy's original ACKs and exact typed rows, from the
-original archive path and separately retained objects. The old sealed root,
-original archive bytes and successor head stay intact. An active database,
-a missing SQL ACK, a changed outcome digest and a missing original Parquet
-file beside a newer pack all refuse. This is same-host filesystem evidence;
-independently provisioned hosts and versioned-object archive access are
-unqualified.
+The journey holds a reader at generation 0 while compaction is stopped at
+each point and then publishes generation 1, recovers a stopped export after
+the pack, reads generation 1 from the pack with the packed batches'
+originals moved away while generation 0 refuses, answers a run removed by
+retention from its tombstone, run batch file and pack, and reads one old run
+from a detached copy of just the pack (`inspect-pack`) or just one batch's
+files (`inspect-batch`) and the caller's retained pins.
 
-The restart fixture kills a subprocess immediately before or after the layout
-link and retries two- and four-batch packs with the installed CLI. It checks
-original links, the prior catalog head, and a pending export across both
-boundaries. After removing the workspace it reads just the selected run
-from packs that also contain independently ACKed batches for other runs.
-
-#### Installed managed packed serving (R32-H, R32-P19)
-
-The [managed packed request](../runbooks/local-history-packs.md#serve-packed-history-in-the-managed-catalog)
-binds all 2–4 batches to one exact same-run SQLite read, bounded by the
-existing 64-outcome run limit. The enrolled publisher reads the stock pack
-and checks its typed rows against the selected ACKed SQL batches before taking
-the native writer. At the expected-head switch it compares the exact SQL
-batches and rechecks the open layout and data files against their bound archive
-names, device/inode, size, mtime and ctime. This final check runs after the
-pre-rename boundary and reads no pack contents. It relies on the existing
-owner-controlled local scope and does not add a lock or change the pins.
-Reopening a registered intent reuses its sealed projection and revalidates
-the referenced archive objects; a completed retry cannot move the head.
-The retention report verifies and exposes the layout pin alongside the
-original manifest/data references for the immediately previous and current
-completed roots.
-
-The same static v1 reader pins the generation, opens the run detail and its
-exact generation-local ACK copies, and checks batch order, membership and
-selection identity before displaying rows. The root's layout pin identifies
-the source of the sealed projection. The browser does not load Parquet or
-claim archive-wide coverage. Checked capture, observed lineage, and asset
-selections are separate requests.
-
-```sh
-"$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_packed_browser_test.py "$INSTALLED_FLOW"
-```
-
-The fixture publishes an ordinary root followed by two- and four-batch packed
-generations, rejects crossed, missing and damaged proofs without changing
-the served root, and browses all retained views from static files with the
-source workspace and archive removed. The browser rejects missing, crossed
-or corrupt sealed ACK copies before displaying packed rows.
+The v1 enrolled-operator journeys (`rflow history pack` over the `accepted`
+table and managed packed serving) were deleted with the v1 route.
 
 #### Private two-batch compaction and guarded generation switch (R32-H, R32-P19)
 
