@@ -1923,8 +1923,15 @@ with DAG('failed_closed_evidence') as workflow:
     def check_closed_mapped_successor_cleanup(self, proposal_retention, retained_publication=False):
         self.construct_owned_cleanup()
         original_input = json.loads(self.workflow_input.read_text())
+        # The overall expiry after the family's children commit is this
+        # proof's event, so no budget may lapse while a loaded host prepares
+        # it: the marked policy's raised budgets hold, and the recovering
+        # driver's bound clock is moved past the persisted overall deadline
+        # (the `invocation-clock-fixture` advance) instead of sleeping past a
+        # short real budget.
         self.declare_invocation_policy(recovery=True)
-        self.command['arguments']['invocation_policy'].update(overall_deadline_ms='15000', segment_deadline_ms='10000')
+        overall_ms = int(self.command['arguments']['invocation_policy']['overall_deadline_ms'])
+        self.assertEqual(overall_ms, int(WALL_CLOCK_POLICY['overall_deadline_ms']))
         original_input['command'] = self.command
         self.workflow_input.write_text(json.dumps(original_input))
         self.enable_keyed_capabilities(family=True, recovery=True, resource_scope=True,
@@ -1942,9 +1949,12 @@ with DAG('failed_closed_evidence') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_EXPANSION_FAMILY_COMPLETED'").fetchone()[0], 0)
         blob_path = self.workspace / ('blob-' + producer['outputs']['result']['result']['payload']['blob_digest'][7:])
         blob = blob_path.read_bytes()
-        time.sleep(15.1)
         process.kill()
         process.wait()
+        # The real clock is past the anchor, so any later observation moved by
+        # the whole overall budget is past the persisted overall deadline.
+        self.clock_advance = self.root / 'invocation-clock-advance'
+        self.clock_advance.write_text(str(overall_ms))
         result = self.run_workflow('recover-finalization', interpreter='/nonexistent')
         self.assertEqual(result.returncode, 0, result.stderr)
         outcome = json.loads(result.stdout)

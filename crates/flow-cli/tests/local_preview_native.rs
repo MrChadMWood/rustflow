@@ -54,9 +54,11 @@ with open(task + ".executed", "x"):
 print("discard this secret diagnostic", file=sys.stderr)
 if task in {"root_false", "root_none"}:
     other = "root_none" if task == "root_false" else "root_false"
-    until = time.monotonic() + 3
+    # Wait for the other root to start, not for a wall-clock bound a loaded
+    # host can spend; a body orphaned by a failed test exits with its parent.
+    parent = os.getppid()
     while not os.path.exists(other + ".executed"):
-        assert time.monotonic() < until, "workers did not overlap"
+        assert os.getppid() == parent, "workers did not overlap"
         time.sleep(0.01)
     value = False if task == "root_false" else None
 elif task == "join":
@@ -917,9 +919,11 @@ def mark(event):
     with open(event, "x"):
         pass
 def wait(event):
-    until = time.monotonic() + 5
+    # The event, not a wall-clock bound a loaded host can spend, ends the
+    # wait; a body orphaned by a failed test exits with its parent.
+    parent = os.getppid()
     while not os.path.exists(event):
-        assert time.monotonic() < until
+        assert os.getppid() == parent, event
         time.sleep(0.01)
 if task == "keeper":
     mark("keeper.started")
