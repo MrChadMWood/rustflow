@@ -739,7 +739,11 @@ def resolved(journey):
         gate = CommitGate(case.journey, DATABASE, SCHEMA, "resolution") if case.postgres else None
         try:
             automation = Worker(case, f"{run}-automation", "--role", "automation")
-            worker = Worker(case, f"{run}-tasks", "--role", "tasks", "--lease-ms", "1000")
+            # A short lease only for the worker that is killed, so its lost
+            # attempt lapses soon; a short lease on a surviving worker can
+            # lapse on a loaded host and re-run the evaluator legitimately.
+            lease = ("--lease-ms", "1000") if gate is not None else ()
+            worker = Worker(case, f"{run}-tasks", "--role", "tasks", *lease)
             if gate is not None:
                 pid = gate.waiting(f"{run} at COMMIT", worker.process)
                 freeze_kill(worker.process)
@@ -755,7 +759,7 @@ def resolved(journey):
             require(len(record) == (1 if how == "acknowledgement" else 0),
                     f"{run}: after the lost {how}: {record}")
             before = journey.lines("wide.log").count(run)
-            worker = Worker(case, f"{run}-after", "--role", "tasks", "--lease-ms", "1000")
+            worker = Worker(case, f"{run}-after", "--role", "tasks")
         case.wait(f"{run} resolved and its load run",
                   lambda: journey.wide_decisions(run) and run in journey.lines("audits.log"),
                   worker, automation)
