@@ -13,7 +13,7 @@ use crate::sources::PollCoverage;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 222;
+pub const FORMAT: i64 = 224;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";

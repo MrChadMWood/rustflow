@@ -253,9 +253,9 @@ Import becomes a maintenance job on the deployment, like `lineage.emit`.
 ### 3.5 Store
 
 Each port item adds its tables in its own store format: CAP-01 is format
-**222** (`source`, `source_poll`, the `reported/1` observed-schema format
-and the scope kind `source`); CAP-02 and CAP-03 take the following
-numbers. The tables `source`, `source_poll`, `consumer`, `application`,
+**224** (`source`, `source_poll`, the `reported/1` observed-schema format
+and the scope kind `source`), after 222 (worker identity) and 223
+(CAP-02); later items take the following numbers. The tables `source`, `source_poll`, `consumer`, `application`,
 `lineage_import` and `lineage_occurrence` are added to `schema::TABLES`,
 which renders SQLite and PostgreSQL, and to the memory store. Mutation
 families `CaptureMutation`, `ConsumptionMutation` and `ImportMutation`
@@ -348,7 +348,7 @@ Retired with their last bound case: every `rflow capture` and
   `pending_consumer`. Expiring one by an explicit pin override writes a
   `skipped` application with the reason `expired` and a `consumer_gap`
   event. `source_poll` rows are trimmed by `retention.automation` except
-  the newest per source (not implemented by CAP-01: format 222 keeps every
+  the newest per source (not implemented by CAP-01: format 224 keeps every
   `source` and `source_poll` row).
 - **History, lineage, catalog.** Poll rows and applications are exported by
   `history.export`; `lineage.emit` adds the consumed input versions to a
