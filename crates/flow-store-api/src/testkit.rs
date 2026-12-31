@@ -282,6 +282,15 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_workers(after, limit)
     }
 
+    fn load_open_workers(
+        &mut self,
+        logical_id: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkerRow>> {
+        self.inner.load_open_workers(logical_id, after, limit)
+    }
+
     fn load_unreferenced_workers(
         &mut self,
         after: Option<&str>,

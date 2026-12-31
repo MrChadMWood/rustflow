@@ -373,9 +373,12 @@ def journey(root, wheel):
         require(inspect("pin-waits")["tasks"]["p_audit"]["state"] == "ready", "p_audit waits")
         waiting = explain("pin-waits", "p_audit")
         workers = by_worker(waiting)
+        # The drained pin exited: it is no candidate, and is named.
         require(waiting["admitting_workers"] == 0
                 and codes(workers[free.incarnation]) == {"worker_not_routed"}
-                and workers[pin.incarnation]["verdict"]["refusal"]["code"] == "worker_draining",
+                and pin.incarnation not in workers
+                and {w["incarnation"]: w["reason"] for w in waiting["ignored_workers"]}
+                .get(pin.incarnation) == "exited",
                 f"pinned explanation: {waiting}")
         pin2 = start("node-pin")
         report = wait_for("the pinned run after the new incarnation",

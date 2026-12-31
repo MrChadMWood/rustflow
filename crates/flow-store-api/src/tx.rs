@@ -482,6 +482,12 @@ pub enum Mutation {
         incarnation: String,
         at_ms: i64,
     },
+    /// Sets `exited_at_ms`. No effect when the worker is absent or has
+    /// already exited.
+    ExitWorker {
+        incarnation: String,
+        at_ms: i64,
+    },
     /// Raises `last_seen_at_ms` to `at_ms`. No effect when the worker is
     /// absent or was already seen at or after `at_ms`.
     TouchWorker {
@@ -839,6 +845,16 @@ pub trait Tx {
     /// Up to `limit` worker incarnations with key greater than `after`,
     /// ascending by key. Locks nothing; for listing.
     fn load_workers(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<WorkerRow>>;
+
+    /// Up to `limit` incarnations of `logical_id` that have not exited,
+    /// with key greater than `after`, ascending by key: what a registration of that logical slot decides
+    /// from. Read under the deployment lock the registration holds.
+    fn load_open_workers(
+        &mut self,
+        logical_id: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkerRow>>;
 
     /// Up to `limit` worker incarnations with key greater than `after`,
     /// ascending by key, that no attempt names and that own no domain: the

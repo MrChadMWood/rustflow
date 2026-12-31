@@ -336,7 +336,7 @@ const INVOCATION: &str = "i.run, i.revision, i.task, i.state, i.epoch, i.retries
     i.loss_policy, i.queue, i.trigger_rule, i.retry, i.failure, i.cancel_requested, i.writes, i.once,
     i.placement, i.checkpoint, i.assets, i.gate";
 const WORKER: &str = "incarnation, deployment_incarnation, logical_id, host, registered_at_ms,
-    capability_revision, drain_requested_at_ms, last_seen_at_ms";
+    capability_revision, drain_requested_at_ms, last_seen_at_ms, named, exited_at_ms";
 
 fn worker_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerRow> {
     Ok(WorkerRow {
@@ -348,6 +348,8 @@ fn worker_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerRow> {
         capability_revision: r.get(5)?,
         drain_requested_at_ms: r.get(6)?,
         last_seen_at_ms: r.get(7)?,
+        named: r.get(8)?,
+        exited_at_ms: r.get(9)?,
     })
 }
 
@@ -1471,6 +1473,28 @@ impl Tx for SqliteTx<'_> {
             .map_err(db)
     }
 
+    fn load_open_workers(
+        &mut self,
+        logical_id: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkerRow>> {
+        self.deployment()?;
+        self.tx
+            .prepare(&format!(
+                "SELECT {WORKER} FROM worker
+                 WHERE logical_id = ?1 AND exited_at_ms IS NULL
+                   AND (?3 IS NULL OR incarnation > ?3)
+                 ORDER BY incarnation LIMIT ?2"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map(params![logical_id, limit, after], worker_row)
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)
+    }
+
     fn load_unreferenced_workers(
         &mut self,
         after: Option<&str>,
@@ -2470,8 +2494,9 @@ impl SqliteTx<'_> {
             Mutation::InsertWorker(row) => self.one(
                 "worker",
                 "INSERT INTO worker (incarnation, deployment_incarnation, logical_id, host,
-                    registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms,
+                    named, exited_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     row.incarnation,
                     row.deployment_incarnation,
@@ -2480,7 +2505,9 @@ impl SqliteTx<'_> {
                     row.registered_at_ms,
                     row.capability_revision,
                     row.drain_requested_at_ms,
-                    row.last_seen_at_ms
+                    row.last_seen_at_ms,
+                    row.named,
+                    row.exited_at_ms
                 ],
             ),
             Mutation::InsertCapability(row) => {
@@ -2555,6 +2582,15 @@ impl SqliteTx<'_> {
                  WHERE incarnation = ?1 AND drain_requested_at_ms IS NULL",
                 params![incarnation, at_ms],
             ),
+            Mutation::ExitWorker { incarnation, at_ms } => self
+                .tx
+                .execute(
+                    "UPDATE worker SET exited_at_ms = ?2
+                     WHERE incarnation = ?1 AND exited_at_ms IS NULL",
+                    params![incarnation, at_ms],
+                )
+                .map(drop)
+                .map_err(db),
             Mutation::TouchWorker { incarnation, at_ms } => self
                 .tx
                 .execute(

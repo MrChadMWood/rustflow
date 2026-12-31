@@ -12,7 +12,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 221;
+pub const FORMAT: i64 = 222;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -611,9 +611,12 @@ pub const TABLES: &[Table] = &[
             col("capability_revision", Text).mutable(),
             col("drain_requested_at_ms", Int).null().mutable(),
             col("last_seen_at_ms", Int).mutable(),
+            col("named", Bool),
+            col("exited_at_ms", Int).null().mutable(),
         ],
         primary_key: &["incarnation"],
-        indexes: &[],
+        // The open incarnations of a logical slot, read by a registration.
+        indexes: &[index("worker_open_slot", &["logical_id"]).where_absent("exited_at_ms")],
         checks: &[],
         // `workers.reap` removes idle registrations. A worker that an
         // attempt names or that owns a domain stays: fences, admission

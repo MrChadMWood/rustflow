@@ -779,6 +779,7 @@ fn refusal_text(refusal: &flow_engine::Refusal) -> String {
             "this worker registered with another deployment incarnation".to_owned()
         }
         Refusal::WorkerDraining => "this worker is draining and admits no new work".to_owned(),
+        Refusal::WorkerExited => "this worker exited and admits no new work".to_owned(),
         Refusal::Ineligible(reasons) => format!(
             "this worker is not eligible for the task: {}",
             reasons

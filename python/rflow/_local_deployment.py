@@ -362,10 +362,13 @@ commands:
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)
   --queue Q             serve only these queues (default: every queue)
-  --logical-id ID       stable name of this logical worker (default: host)
+  --logical-id ID       stable name of this logical worker slot; a second
+                        live incarnation is refused (WORKER_SLOT_LIVE)
+                        (default: host, no slot)
   --lease-ms MS         attempt lease (1000-600000 ms)
   --idle-exit SECONDS   exit after this long with nothing to do
-  --replace INCARNATION register, then drain the named incarnation
+  --replace INCARNATION register and drain the named incarnation in one
+                        commit (the takeover of a live slot)
   --pool P              join a worker pool that policy routes name
   --capability FACT     declare a capability fact, such as gpu
   --allow-task T, --allow-group G

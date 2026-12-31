@@ -485,6 +485,11 @@ section = "deployments"
 when = "The deployment has no worker with that incarnation, for example the worker that `--replace` names."
 next = "List the workers with `rflow workers` and use an existing incarnation."
 
+[codes.WORKER_SLOT_LIVE]
+section = "deployments"
+when = "`rflow worker --logical-id ID` was refused because another incarnation of the logical worker `ID` is live (seen in the last 30 seconds) and not draining; nothing was written."
+next = "Stop the running worker first, or start the new one with `--replace INCARNATION` (the incarnation the message names) to take the slot over; a worker that died stops holding the slot 30 seconds after its last heartbeat."
+
 [codes.WORKER_PROFILE]
 section = "deployments"
 when = "The worker profile document cannot be read, is too large, or is not a valid profile."

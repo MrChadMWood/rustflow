@@ -99,6 +99,7 @@ pub(crate) fn refusal_json(refusal: &Refusal) -> Value {
         Refusal::WorkerNotRegistered => json!({"code": "worker_not_registered"}),
         Refusal::WorkerOfOtherIncarnation => json!({"code": "worker_of_other_incarnation"}),
         Refusal::WorkerDraining => json!({"code": "worker_draining"}),
+        Refusal::WorkerExited => json!({"code": "worker_exited"}),
         Refusal::InputUnreachable => json!({"code": "input_unreachable"}),
         Refusal::NotPreferred { fallback_at_ms } => json!({
             "code": "not_preferred",
@@ -198,6 +199,16 @@ fn explanation_json(found: &TaskExplanation) -> Value {
         // Eligible and not draining: a task with none waits, explained here.
         "admitting_workers": claimable,
         "workers": workers,
+        // Registered on this page but not candidates: exited, or unseen
+        // past the liveness window.
+        "ignored_workers": found.ignored.iter().map(|(row, why)| json!({
+            "incarnation": row.incarnation,
+            "logical_id": row.logical_id,
+            "host": row.host,
+            "reason": why,
+            "exited_at_ms": row.exited_at_ms,
+            "last_seen_at_ms": row.last_seen_at_ms,
+        })).collect::<Vec<_>>(),
         "next": found.next,
     })
 }
@@ -211,6 +222,9 @@ fn inspection_json(found: &WorkerInspection, taken: &[MaintenanceKind]) -> Value
         "deployment_incarnation": found.worker.deployment_incarnation,
         "draining": found.worker.drain_requested_at_ms.is_some(),
         "last_seen_at_ms": found.worker.last_seen_at_ms,
+        "named": found.worker.named,
+        "exited_at_ms": found.worker.exited_at_ms,
+        "live": found.live,
         "capability_revision": found.worker.capability_revision,
         "capability": found
             .capability

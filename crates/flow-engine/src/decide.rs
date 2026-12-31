@@ -158,6 +158,10 @@ pub enum Refusal {
     /// A drain was requested for this worker incarnation: it admits nothing
     /// new. Attempts it already holds keep their fences.
     WorkerDraining,
+    /// This worker incarnation exited (its own clean exit, or a later
+    /// registration of its named logical slot after its heartbeat expired):
+    /// it admits nothing again. Attempts it holds keep their fences.
+    WorkerExited,
     /// Guard 5: the worker's capability, the task's requirements or the
     /// current route policy exclude this worker. Nothing is consumed.
     Ineligible(Vec<Ineligibility>),
@@ -247,6 +251,7 @@ fn guard_deployment(ctx: &ClaimContext) -> Verdict {
         Some(worker) if worker.deployment_incarnation != ctx.deployment.incarnation => {
             Verdict::Refuse(Refusal::WorkerOfOtherIncarnation)
         }
+        Some(worker) if worker.exited_at_ms.is_some() => Verdict::Refuse(Refusal::WorkerExited),
         Some(worker) if worker.drain_requested_at_ms.is_some() => {
             Verdict::Refuse(Refusal::WorkerDraining)
         }

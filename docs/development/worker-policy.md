@@ -108,7 +108,44 @@ guards without claiming and give stable codes: the hard reasons
 (`missing_capability`, `outside_allow_list`, `explicitly_excluded`,
 `pool_not_routed`, `worker_not_routed`, `queue_not_served`,
 `unsupported_definition`, `role_not_held`) and the refusals (`worker_draining`,
-`not_domain_owner`, `not_preferred`, ...).
+`worker_exited`, `not_domain_owner`, `not_preferred`, ...). `tasks explain`
+judges only live workers (`flow_engine::worker_live`: not exited and seen
+within `WORKER_LIVE_MS`); the others of its page are returned as
+`TaskExplanation::ignored` (`ignored_workers`, reason `exited` or
+`expired`).
+
+### Logical slots, heartbeat and exit
+
+Store format 222 adds `worker.named` and `worker.exited_at_ms` (with the
+partial index `worker_open_slot` on `logical_id` while it is absent).
+`Engine::register` takes a `Registration` whose incarnation comes from
+`Engine::new_incarnation`, so a registration whose commit is unknown is
+repeated as is and answered again. A `named` registration (`rflow worker
+--logical-id`) reads the open named incarnations of its slot under the
+deployment lock: a live one that is not draining refuses it with
+`WORKER_SLOT_LIVE` before anything is written (WORKER-PLACEMENT section 3,
+WP14); a draining live one does not block; one that is no longer live is
+recorded exited in the same commit (`Registered::retired`). `replace`
+drains the named incarnation in that commit, the explicit takeover.
+Automatically named workers (no `--logical-id`) hold no slot.
+
+The runtime worker loop calls `Engine::heartbeat_worker` every
+`WORKER_HEARTBEAT_MS` (5 s; also while an external maintenance step runs),
+raising `last_seen_at_ms` on the database clock; `WORKER_LIVE_MS` is six
+heartbeats. However the loop ends (drained, idle exit, bound, attempt
+limit, settled, interrupted or failed) it calls `Engine::exit_worker`
+(best effort; the heartbeat expires otherwise). A loop that finds one of its
+own leases ended before it renewed it (not capped at the task deadline, not
+already refused or given up) overslept it: it was stopped or starved, and
+another process may already act on what it held. From then on it writes no
+liveness, neither heartbeat nor exit record, so a returned stale owner
+changes no stored state (the paused-worker fault lane) and its registration
+expires by the heartbeat window. Guard 1 refuses an exited
+worker (`worker_exited`), `claim_maintenance` gives it nothing and `domains
+assign` refuses it (`WORKER_NOT_ADMITTING`); its attempts keep their fences.
+The loop treats a registration recorded exited by another as drained. An
+exit is not a drain: `workers.reap` still reads only the drain and
+`last_seen_at_ms`.
 
 Soft preference ranks only the hard-eligible workers. A hard-eligible worker
 that is not preferred is refused `not_preferred` until the task has been
@@ -164,7 +201,10 @@ admitted under an earlier generation completes under its own fence (WP08).
 
 ### Coverage
 
-- conformance: `crates/flow-engine/src/conformance/eligibility.rs` on the
+- conformance:
+  `a_named_slot_refuses_a_second_live_incarnation_until_exit_expiry_or_replace`
+  in `crates/flow-engine/src/conformance.rs`, and
+  `crates/flow-engine/src/conformance/eligibility.rs` on the
   memory, SQLite and PostgreSQL stores (including the soft-preference case
   and `claims_and_placement_writes_have_one_transactional_order`), the role
   cases `a_worker_without_the_tasks_role_never_claims_a_task_and_is_explained`
@@ -177,8 +217,11 @@ admitted under an earlier generation completes under its own fence (WP08).
   routes, explain and inspect, drain, nested and overlapping groups, a
   MultiAsset task, membership updates under running workers, a capability
   change by `--replace`, a logical restart with a returning stale domain
-  owner and a preserved hold, and project worker profiles with
-  `--profile-name` on PostgreSQL and SQLite),
+  owner and a preserved hold, project worker profiles with
+  `--profile-name` on PostgreSQL and SQLite, and named slots and liveness:
+  `WORKER_SLOT_LIVE`, exits on SIGTERM, `--idle-exit` and `--max-wall`
+  leaving `tasks explain`, and a killed incarnation expiring and retired by
+  the next start),
   `shared_deployment_workers.py`, `worker_roles.py` (roles, bounds,
   narrowing and `rflow run --target`), `shared_deployment_control.py` (group
   expansion, hard pin, preference, reassignment, publish-versus-claim race,

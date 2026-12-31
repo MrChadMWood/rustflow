@@ -149,6 +149,49 @@ pub struct RunListing<'a> {
 pub const EMPTY_CAPABILITY: &str = "{}";
 /// Bound on a stored capability document.
 pub const MAX_CAPABILITY_BYTES: usize = 16 * 1024;
+/// How often a serving worker's loop raises its `last_seen_at_ms`
+/// ([`Engine::heartbeat_worker`]).
+pub const WORKER_HEARTBEAT_MS: i64 = 5_000;
+/// A worker incarnation unseen this long is no longer live: it does not
+/// hold its named logical slot and `tasks explain` does not count it. Six
+/// heartbeats, so a busy loop is never mistaken for a dead one.
+pub const WORKER_LIVE_MS: i64 = 6 * WORKER_HEARTBEAT_MS;
+/// A named registration is refused: another incarnation of its logical slot
+/// is live and admitting.
+pub const WORKER_SLOT_LIVE: &str = "WORKER_SLOT_LIVE";
+
+/// Whether a worker incarnation is live at backend time `now_ms`: it has not
+/// exited and was seen within [`WORKER_LIVE_MS`].
+pub fn worker_live(row: &WorkerRow, now_ms: i64) -> bool {
+    row.exited_at_ms.is_none() && now_ms - row.last_seen_at_ms < WORKER_LIVE_MS
+}
+
+/// A worker registration ([`Engine::register`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Registration<'a> {
+    /// From [`Engine::new_incarnation`]; repeated as is after an unknown
+    /// commit.
+    pub incarnation: &'a str,
+    pub logical_id: &'a str,
+    pub host: &'a str,
+    /// Canonical JSON of at most [`MAX_CAPABILITY_BYTES`].
+    pub capability: &'a str,
+    /// The worker named its logical slot (`rflow worker --logical-id`).
+    pub named: bool,
+    /// An incarnation to drain in the same transaction (`--replace`).
+    pub replace: Option<&'a str>,
+}
+
+/// What [`Engine::register`] recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registered {
+    pub incarnation: String,
+    /// The drain time of the `replace` incarnation, when it is registered.
+    pub replaced_drain_requested_at_ms: Option<i64>,
+    /// Named incarnations of the slot that were no longer live and were
+    /// recorded as exited.
+    pub retired: Vec<String>,
+}
 
 /// The capability revision of a document: its digest.
 pub fn capability_revision(document: &str) -> String {
@@ -375,6 +418,201 @@ impl<S: Store> Engine<S> {
         self.register_worker_with(logical_id, host, EMPTY_CAPABILITY)
     }
 
+    /// A new worker incarnation identifier for [`Self::register`], unique in
+    /// the deployment. Writes no row. A commit whose outcome is unknown is
+    /// harmless: the identifier is only used once it is returned.
+    pub fn new_incarnation(&mut self) -> Result<String> {
+        let mut tx = self.store.begin(Intent::Write)?;
+        let fresh = tx.fresh_id()?;
+        let _ = tx.commit()?;
+        Ok(fresh)
+    }
+
+    /// Register `registration.incarnation` ([`Self::new_incarnation`]).
+    /// Idempotent: repeating a registration whose commit is unknown returns
+    /// the same answer.
+    ///
+    /// A `named` registration holds its logical slot (WORKER-PLACEMENT
+    /// section 3): it is refused with [`WORKER_SLOT_LIVE`] and nothing is
+    /// written while another named incarnation of the same `logical_id` is
+    /// live ([`worker_live`]) and not draining, unless that is the one
+    /// `replace` names. Named incarnations of the slot that are no longer
+    /// live are recorded as exited in the same transaction, so a dead
+    /// incarnation never blocks a restart and admits nothing if it returns.
+    ///
+    /// `replace` names an incarnation to drain in the same transaction (the
+    /// explicit takeover): it admits nothing new from this commit on and
+    /// settles what it holds through the ordinary drain and lease rules.
+    pub fn register(&mut self, registration: &Registration<'_>) -> Result<Registered> {
+        let Registration {
+            incarnation,
+            logical_id,
+            host,
+            capability,
+            named,
+            replace,
+        } = *registration;
+        require(
+            valid_key(incarnation)
+                && valid_key(logical_id)
+                && valid_key(host)
+                && replace.is_none_or(valid_key)
+                && !capability.is_empty()
+                && capability.len() <= MAX_CAPABILITY_BYTES,
+        )?;
+        let revision = capability_revision(capability);
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (row, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        if let Some(existing) = tx.load_worker(incarnation)? {
+            // A repeated registration whose first commit was unknown.
+            require(
+                existing.logical_id == logical_id
+                    && existing.host == host
+                    && existing.capability_revision == revision
+                    && existing.named == named,
+            )?;
+            let replaced = match replace {
+                Some(old) => tx.load_worker(old)?.and_then(|w| w.drain_requested_at_ms),
+                None => None,
+            };
+            return Ok(Registered {
+                incarnation: incarnation.to_owned(),
+                replaced_drain_requested_at_ms: replaced,
+                retired: Vec::new(),
+            });
+        }
+        let mut mutations = vec![
+            Mutation::InsertCapability(CapabilityRow {
+                revision: revision.clone(),
+                document: capability.to_owned(),
+            }),
+            Mutation::InsertWorker(WorkerRow {
+                incarnation: incarnation.to_owned(),
+                deployment_incarnation: row.incarnation.clone(),
+                logical_id: logical_id.to_owned(),
+                host: host.to_owned(),
+                registered_at_ms: now_ms,
+                capability_revision: revision,
+                drain_requested_at_ms: None,
+                last_seen_at_ms: now_ms,
+                named,
+                exited_at_ms: None,
+            }),
+        ];
+        let mut retired = Vec::new();
+        if named {
+            let mut after: Option<String> = None;
+            loop {
+                let page =
+                    tx.load_open_workers(logical_id, after.as_deref(), MAX_DISCOVERY_PAGE)?;
+                for open in page.iter().filter(|open| open.named) {
+                    if Some(open.incarnation.as_str()) == replace {
+                        continue;
+                    }
+                    let current = open.deployment_incarnation == row.incarnation;
+                    if current && worker_live(open, now_ms) {
+                        if open.drain_requested_at_ms.is_some() {
+                            // Finishing what it holds; it admits nothing.
+                            continue;
+                        }
+                        return Err(Error::Invalid(vec![Diagnostic {
+                            code: WORKER_SLOT_LIVE,
+                            task: None,
+                            message: format!(
+                                "logical worker {logical_id} already has the live incarnation {} \
+                                 on {}, seen {} ms ago; stop it, wait {} ms after it stops, or \
+                                 start this one with --replace {}",
+                                open.incarnation,
+                                open.host,
+                                now_ms - open.last_seen_at_ms,
+                                WORKER_LIVE_MS,
+                                open.incarnation,
+                            ),
+                        }]));
+                    }
+                    mutations.push(Mutation::ExitWorker {
+                        incarnation: open.incarnation.clone(),
+                        at_ms: now_ms,
+                    });
+                    retired.push(open.incarnation.clone());
+                }
+                match page.last() {
+                    Some(last) if page.len() == MAX_DISCOVERY_PAGE as usize => {
+                        after = Some(last.incarnation.clone());
+                    }
+                    _ => break,
+                }
+            }
+        }
+        let mut replaced = None;
+        if let Some(old) = replace
+            && let Some(worker) = tx.load_worker(old)?
+        {
+            replaced = Some(worker.drain_requested_at_ms.unwrap_or(now_ms));
+            if worker.drain_requested_at_ms.is_none() {
+                mutations.push(Mutation::DrainWorker {
+                    incarnation: old.to_owned(),
+                    at_ms: now_ms,
+                });
+            }
+        }
+        tx.apply(mutations)?;
+        committed(tx)?;
+        Ok(Registered {
+            incarnation: incarnation.to_owned(),
+            replaced_drain_requested_at_ms: replaced,
+            retired,
+        })
+    }
+
+    /// The serving worker loop's heartbeat: raises `last_seen_at_ms` to the
+    /// backend's time, so [`worker_live`] holds while the loop runs. Returns
+    /// the row as it was, or `None` when the worker is gone (reaped). An
+    /// exited worker is not raised.
+    pub fn heartbeat_worker(&mut self, incarnation: &str) -> Result<Option<WorkerRow>> {
+        require(valid_key(incarnation))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (_, now_ms) = tx.load_deployment()?;
+        let worker = tx.load_worker(incarnation)?;
+        if let Some(row) = &worker
+            && row.exited_at_ms.is_none()
+            && row.last_seen_at_ms < now_ms
+        {
+            tx.apply(vec![Mutation::TouchWorker {
+                incarnation: incarnation.to_owned(),
+                at_ms: now_ms,
+            }])?;
+            committed(tx)?;
+        }
+        Ok(worker)
+    }
+
+    /// Record that a worker incarnation stopped for good: from this commit
+    /// on it admits nothing (guard 1) and `tasks explain` no longer counts
+    /// it, while every attempt it holds keeps its fence and completes or
+    /// expires as usual. Not a drain: `workers.reap` reads only the drain
+    /// and `last_seen_at_ms`. Idempotent: returns the exit time already
+    /// recorded, or the one just recorded; `None` when no such worker is
+    /// registered.
+    pub fn exit_worker(&mut self, incarnation: &str) -> Result<Option<i64>> {
+        require(valid_key(incarnation))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (_, now_ms) = tx.load_deployment()?;
+        let Some(worker) = tx.load_worker(incarnation)? else {
+            return Ok(None);
+        };
+        if let Some(at_ms) = worker.exited_at_ms {
+            return Ok(Some(at_ms));
+        }
+        tx.apply(vec![Mutation::ExitWorker {
+            incarnation: incarnation.to_owned(),
+            at_ms: now_ms,
+        }])?;
+        committed(tx)?;
+        Ok(Some(now_ms))
+    }
+
     /// [`Self::register_worker`] with the capability document the worker
     /// measured: canonical JSON of at most [`MAX_CAPABILITY_BYTES`]. The
     /// engine stores it with its digest as the capability revision; it does
@@ -410,6 +648,8 @@ impl<S: Store> Engine<S> {
                 capability_revision: revision,
                 drain_requested_at_ms: None,
                 last_seen_at_ms: now_ms,
+                named: false,
+                exited_at_ms: None,
             }),
         ])?;
         committed(tx)?;
@@ -1170,7 +1410,9 @@ impl<S: Store> Engine<S> {
             }
             match decision {
                 // Nothing written: a draining worker simply finds no work.
-                ClaimDecision::Refuse(Refusal::WorkerDraining) => return Ok(None),
+                ClaimDecision::Refuse(Refusal::WorkerDraining | Refusal::WorkerExited) => {
+                    return Ok(None);
+                }
                 // Not for this worker; the task stays ready for an eligible one.
                 ClaimDecision::Refuse(refusal) if refusal.is_per_task() => {
                     if selector.only.is_some() {

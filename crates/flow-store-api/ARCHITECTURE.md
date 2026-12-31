@@ -65,7 +65,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (221). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (222). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -292,7 +292,7 @@ queries read a fresh READ COMMITTED snapshot.
 | `check_result` | `(commit_id, check_name, partition_key)` (one verdict per slice) | one verdict (`pass`, `fail`, `error`, `not_run`) of a declared check over a materialization of the same commit, with its asset, severity (`error` or `warn`) and time. Immutable; deleted with its run |
 | `input_unavailable` | `(commit_id, slot)` | an output whose bytes a worker found missing or corrupt, or that value retention expired: state `open` or `cleared`, fault (`missing`, `corrupt` or `expired`), the reporting run, task and epoch, report count and times, and for `expired` exactly the `policy_generation` |
 | `artifact_condemned` | `(store, digest)` | the orphan sweep's decision about one object: size, state `condemned`, `deleting` or `deleted`, condemned and changed times. A completion naming a row's object is refused until the row is removed (`DeleteCondemned`) |
-| `worker` | `incarnation` | registrations: logical id, host, capability revision, drain request, `last_seen_at_ms` (raised by claims and renewals). Deleted only by `workers.reap`, and only while unreferenced |
+| `worker` | `incarnation` | registrations: logical id, host, capability revision, drain request, `last_seen_at_ms` (raised by claims, renewals and the worker loop's heartbeat), `named` (the worker named its logical slot) and `exited_at_ms` (format 222: it stopped admitting for good; partial index `worker_open_slot` on `logical_id` while absent). Deleted only by `workers.reap`, and only while unreferenced |
 | `project_revision` | `generation`; unique `plan_digest` | one applied project plan: project, desired digest, the plan document without its bodies, actor, source ref, applied time. Append-only; the greatest generation is current |
 | `flow` | `name` | a registered flow: the plan revision new runs use, state `active` or `retired`, owner (`project:<name>` or `direct`), digest and document of its effective values, the project generation that changed it |
 | `resource` | `(kind, name)` | a desired-state resource of kind `route_policy`, `worker_profile`, `generation`, `retention_policy` or `maintenance`: digest and document of its values, owner, changing generation. The routing policy also keeps its own `route_policy` generations |

@@ -849,6 +849,8 @@ pub fn snapshot(
                 capability_revision: c.text()?,
                 drain_requested_at_ms: c.opt_int()?,
                 last_seen_at_ms: c.int()?,
+                named: c.bool()?,
+                exited_at_ms: c.opt_int()?,
             })
         })
         .collect::<StoreResult<Vec<_>>>()?;

@@ -130,6 +130,7 @@ Most messages also say what was written. *Nothing was written* means that repeat
 | <code id="FILE_NOT_PRIVATE">FILE_<wbr>NOT_<wbr>PRIVATE</code> | Warning: a backend profile, a password file or an S3 configuration or credentials file is open to other users or owned by another user. The message names the file and its mode; RustFlow reads it and continues. | Make the file private (`chmod 0600`, owned by the user that runs `rflow`), or ignore the warning. |
 | <code id="WORKER_PROFILE">WORKER_<wbr>PROFILE</code> | The worker profile document cannot be read, is too large, or is not a valid profile. | Fix the profile document that the message names. |
 | <code id="WORKER_PROFILE_WIDENED">WORKER_<wbr>PROFILE_<wbr>WIDENED</code> | A command-line flag would give the worker more than its named profile allows. Flags may only narrow a profile. | Remove the flag, or change the profile itself. Nothing was written. |
+| <code id="WORKER_SLOT_LIVE">WORKER_<wbr>SLOT_<wbr>LIVE</code> | `rflow worker --logical-id ID` was refused because another incarnation of the logical worker `ID` is live (seen in the last 30 seconds) and not draining; nothing was written. | Stop the running worker first, or start the new one with `--replace INCARNATION` (the incarnation the message names) to take the slot over; a worker that died stops holding the slot 30 seconds after its last heartbeat. |
 
 ## PostgreSQL logins and roles
 

@@ -425,7 +425,7 @@ impl<S: Store> Engine<S> {
     }
 
     /// Lease the most overdue due job of `kinds` to `worker`, or nothing.
-    /// A worker that is not registered or is draining claims nothing, as
+    /// A worker that is not registered, is draining or exited claims nothing, as
     /// guard 1 refuses it a task, and it claims only kinds its accepted
     /// capability's roles hold ([`refusal`]). The claim raises the job's
     /// epoch and commits before any work.
@@ -446,6 +446,7 @@ impl<S: Store> Engine<S> {
             return Ok(None);
         };
         if registered.drain_requested_at_ms.is_some()
+            || registered.exited_at_ms.is_some()
             || registered.deployment_incarnation != row.incarnation
         {
             return Ok(None);
