@@ -4725,11 +4725,14 @@ def _codec_wheel_pin(root, dist, records, snapshot):
 def _probe_codec_origins(modules):
     try:
         # The same environment and path as the task child, which honours it.
+        # The probe imports no codec module and reads at most the bounded
+        # wheel sources, so its exit bounds the wait; a wall-clock limit
+        # would refuse a valid package on a loaded host.
         result = subprocess.run(
             [_python_args()[1], "-P", "-c",
              "import json, sys; from rflow.local import _codec_origins; "
              "print(json.dumps(_codec_origins(sys.argv[1:])))", *modules],
-            stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=5,
+            stdin=subprocess.DEVNULL, capture_output=True, check=True,
         )
         return _decode(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
