@@ -770,6 +770,12 @@ _JOURNEY_GROUPS = (
             postgres("lineage_emit_job"),
             journey("history_export_job"),
             postgres("history_export_job"),
+            # History compaction racing a FIFO-held pinned reader and an
+            # export recovery on SQLite and socket-only PostgreSQL: crash
+            # points at both pack links and the commit, generation reads,
+            # originals kept, retention and detached pack/batch reads.
+            journey("history_compaction"),
+            postgres("history_compaction"),
             # The same jobs to an s3:// destination on a disposable unversioned
             # MinIO: conditional placement, divergence, crash replay, write
             # scope and inspect from one object. Blocking: cheap behaviour

@@ -894,12 +894,8 @@ inspection checks the observed pages as part of the same root proof without
 opening the observation journal. Browse the sealed pages by GET after both
 stores and the producer have stopped.
 
-Run the exact installed-wheel regression on a private Btrfs `TMPDIR`:
-
-```sh
-"$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_native_browser_test.py \
-  "$INSTALLED_FLOW" --observed
-```
+This managed publication reads the retired v1 `accepted` table, so it has no
+installed journey on the execution-engine route; its v1 journey was deleted.
 
 #### Publish a checked ordered delivery with its acknowledged history
 
@@ -2071,30 +2067,14 @@ M5 task.
   is read-only. This verifies reader pinning while the generation files remain
   available; it establishes no retention window or compaction authority.
 
-### Installed managed packed history
+### Installed managed packed history and observation pair
 
-Run `"$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_packed_browser_test.py "$INSTALLED_FLOW"`
-with the stock wheel and Chromium. The managed publisher joins one exact run
-and 2–4 ACKed batch IDs to the retained `packed_layout` pin from `rflow history
-pack`. The v1 browser reads the pinned run detail and generation-local ACK
-manifest copies over GET. It verifies the entire selected membership before
-displaying exact outcomes, with no Parquet or engine access. The fixture also
-reopens previous ordinary and packed generations and exercises refusals.
-
-### Installed managed observation pair
-
-On local Btrfs, run the managed browser fixture with `--observed-pair`:
-
-```sh
-"$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_native_browser_test.py \
-  "$INSTALLED_FLOW" --observed-pair
-```
-
-The fixture applies byte-identical observations under independent stock
-registrations, then advances just one source. It verifies shared observation
-cut identity and separate source attribution, refuses incomplete or poisoned
-pair selections, replays both retained managed roots with the observation
-workspace offline, and browses the exact sealed GET pages in Chromium.
+The managed packed and observation-pair publications read the retired v1
+`accepted` table and have no installed journey on the execution-engine route;
+their v1 journeys were deleted. Engine history compaction, its pinned readers
+and detached `inspect-pack` / `inspect-batch` reads are exercised by
+`tests/installed/history_compaction.py` (see
+[native history export](../../docs/development/native-history-export.md#engine-history-compaction-r32-h-r32-p19)).
 
 ### Private stopped schema and transform fixture
 
