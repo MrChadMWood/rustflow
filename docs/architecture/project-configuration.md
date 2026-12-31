@@ -55,8 +55,17 @@ expiring count as `active`), with the first 20 unsuccessful ones named. The
 command exits `1` (`RUN_FAILED`) when one of them failed, else `4`
 (`RUN_BLOCKED`) when one is blocked, else `5` (`RUN_CANCELLED`) when one was
 cancelled, and names each such run on stderr; otherwise `0`, also while a
-run is still active (a retry wait, a deferral, the run limit, a
-`--max-wall` bound). A worker exit that is not normal (`3` on a second
+run is still active (the run limit, a gate, a `--max-wall` bound, and
+without `FLOW` a retry wait, a deferral or a named limit). With `FLOW` the
+worker awaits the started run (`ExecOptions::await_run`): before an idle
+exit it reads `Engine::run_due`, the earliest stored `not_before_ms` of
+the run's `retry_wait` and `deferred` tasks and of its `ready` tasks
+parked for a named limit, sleeps until then and goes on (decision of 30
+December 2026). A task parked for a limit paused with no end, or whose
+slots recovery holds retain, has no such time: the worker exits idle, the
+`exited` event's `runs.waiting` names the run and the limits, and the
+command exits `4` (`RUN_BLOCKED`) with the resume command on stderr and
+the run still active. A worker exit that is not normal (`3` on a second
 signal, `128+N` on a signal) and the refusals (`2`, `3` with
 `RUN_LIMIT_REACHED`) keep their status. A partition key of a dynamic domain
 that is not a member at the run's pinned revision is refused at submission

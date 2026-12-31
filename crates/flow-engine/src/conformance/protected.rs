@@ -187,6 +187,7 @@ fn scopes_arbitrate<B: Backend>(h: &mut Harness<B>) {
     failed.status = Status::Failed {
         class: "boom".into(),
         body_started: BodyStarted::No,
+        retry_after_ms: None,
     };
     e.complete(&failed).unwrap();
     assert_eq!(
@@ -832,6 +833,7 @@ fn once_failure<B: Backend>(h: &mut Harness<B>) {
         envelope.status = Status::Failed {
             class: "boom".into(),
             body_started: started,
+            retry_after_ms: None,
         };
         envelope
     };

@@ -1420,6 +1420,19 @@ pub trait Tx {
     /// report, never an input to a decision.
     fn load_limit_usage(&mut self, limit: &str) -> StoreResult<crate::limits::LimitUsage>;
 
+    /// The throttle waits of one invocation: how many it has, and the one
+    /// its dispatch at `epoch` ended in. Locks nothing.
+    fn load_limit_throttles(
+        &mut self,
+        run: &str,
+        task: &str,
+        epoch: i64,
+    ) -> StoreResult<crate::limits::LimitThrottles>;
+
+    /// Each task of `run` that has throttle waits, ascending, with their
+    /// count and the latest. Locks nothing; a report.
+    fn load_run_throttles(&mut self, run: &str) -> StoreResult<Vec<crate::limits::TaskThrottles>>;
+
     /// The waiter rows of one invocation, ascending by limit. Locks nothing.
     fn load_limit_waits(
         &mut self,

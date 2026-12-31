@@ -33,11 +33,15 @@ Through the installed ``rflow``:
    limit ``hourly`` (``rate: 1/1h``). A ``rflow run --target T slow``
    process starts one of the two; the other stays ready, and ``rflow
    explain``, ``rflow inspect`` and ``rflow limits show`` report that it
-   waits for the rate, with the time its unit comes. The limit ``calls``
-   is paused with a reason before any of its members runs: a ``rflow run --target T north`` process starts no body
-   and exits, ``rflow limits list`` and ``show`` report the pause and the
-   waiting tasks, and ``rflow explain`` and ``rflow inspect`` report
-   ``waiting_on`` with the reason ``paused`` and the resume command;
+   waits for the rate, with the time its unit comes. The process is still
+   there, asleep until that time; the journey stops it (SIGTERM) and it
+   exits 0 with its run active. The limit ``calls``
+   is paused with a reason before any of its members runs: a ``rflow run
+   --target T north`` process starts no body and exits 4 with
+   ``RUN_BLOCKED`` and the resume command, ``rflow limits list`` and
+   ``show`` report the pause and the waiting tasks, and ``rflow explain``
+   and ``rflow inspect`` report ``waiting_on`` with the reason ``paused``
+   and the resume command;
 6. ``rflow limits resume calls`` ends the pause. Two processes then serve
    the two runs at once. All ten tasks succeed with one attempt each, and
    by the times the store recorded for their admissions any two starts
@@ -45,14 +49,16 @@ Through the installed ``rflow``:
    every window holds at most one start plus one for each whole interval.
 
 Every wait polls a condition, bounded by the processes that can make it
-true. A process that exits while tasks still wait for their unit leaves
-them to the next invocation, as a scheduled job does.
+true. A ``rflow run --target T FLOW`` process works until the run it
+started has no task left that waits for a time; one without FLOW does what
+is due and leaves the rest to the next invocation, as a scheduled job does.
 """
 
 import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -307,8 +313,9 @@ def release(case, first, second, holder, waiter):
     def state(run):
         return case.json("inspect", "--run-id", run, "--target", "shared")["state"]
 
-    # A worker that had exited while its run was parked left it to the
-    # next invocation, as a scheduled job does.
+    # Each process waited for its own run: the parked one was woken when
+    # the slot came free. (A run left unfinished would go to the next
+    # invocation, as with a scheduled job.)
     if state(waiter) != "succeeded":
         code, lines, stderr = Invocation(case, "drain").finish()
         require(code == 0, f"drain: exit {code}\n{lines}\n{stderr}")
@@ -352,17 +359,30 @@ def after(case):
     require("max_plan_tasks" in native, f"limits native: {native}")
 
 
-def started_run(invocation):
+def started_run(invocation, code=0, error=None):
     """The run a finished ``rflow run --target T FLOW`` process started."""
-    code, lines, stderr = invocation.finish()
-    require(code == 0, f"{invocation.name}: exit {code}\n{lines}\n{stderr}")
+    returned, lines, stderr = invocation.finish()
+    require(returned == code and (error is None or error in stderr),
+            f"{invocation.name}: exit {returned}\n{lines}\n{stderr}")
     (exited,) = [line for line in lines if line.get("event") == "exited"]
     return exited["runs"]["started"]
 
 
 def waits_for_its_unit(case):
     # One unit an hour: the first start spends it and the other task waits.
-    slow = started_run(Invocation(case, "slow", "slow"))
+    process = Invocation(case, "slow", "slow")
+
+    def parked():
+        shown = case.json("limits", "show", "hourly", "--target", "shared")
+        return shown if shown["waiters"] else None
+
+    case.wait("the second task waits for its unit", parked, process)
+    # The process sleeps until the unit comes, an hour from now: stopped,
+    # it leaves its run active.
+    require(process.process.poll() is None,
+            "the process exited while a task of its run waited for its unit")
+    process.process.send_signal(signal.SIGTERM)
+    slow = started_run(process)
     shown = case.json("limits", "show", "hourly", "--target", "shared")
     limit, (waiter,) = shown["limit"], shown["waiters"]
     hour = 3_600_000
@@ -411,8 +431,10 @@ def paused(case):
                       "--target", "shared")["limit"]
     require(shown["paused"] and shown["paused_until_ms"] is None
             and shown["pause"]["reason"] == "vendor maintenance", f"limits pause: {shown}")
-    # Another process finds the pause in the store: it starts no body.
-    north = started_run(Invocation(case, "north-paused", "north"))
+    # Another process finds the pause in the store: it starts no body, and
+    # says that its run waits for the paused limit (exit 4).
+    north = started_run(Invocation(case, "north-paused", "north"), code=4,
+                        error="rflow limits resume calls --target shared")
     require(not case.calls.exists(), "a paused limit started a task")
     shown = case.json("limits", "show", "calls", "--target", "shared")
     require(shown["limit"]["paused"] and shown["limit"]["waiting"] >= 1
@@ -449,8 +471,9 @@ def spaced(case, north):
     def state(run):
         return case.json("inspect", "--run-id", run, "--target", "shared")["state"]
 
-    # A process that exited before the last unit came left the rest to the
-    # next invocation.
+    # The process that started `south` worked until that run was finished;
+    # what is left of `north` goes to the next invocations.
+    require(state(south) == "succeeded", f"south: {state(south)}")
     while (state(north), state(south)) != ("succeeded", "succeeded"):
         require(all(state(run) in ("active", "succeeded") for run in (north, south)),
                 f"runs: {state(north)}, {state(south)}")

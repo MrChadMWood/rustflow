@@ -31,6 +31,7 @@ mod generation;
 mod grouped;
 mod history;
 mod limit_rates;
+mod limit_throttles;
 mod limits;
 mod lineage;
 mod linked;
@@ -254,6 +255,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(admission::cases::<B>());
     cases.extend(limits::cases::<B>());
     cases.extend(limit_rates::cases::<B>());
+    cases.extend(limit_throttles::cases::<B>());
     cases
 }
 
@@ -424,6 +426,7 @@ fn fail(admission: &Admission, commit: &str, class: &str) -> Envelope {
         status: Status::Failed {
             class: class.into(),
             body_started: BodyStarted::Yes,
+            retry_after_ms: None,
         },
         outputs: Vec::new(),
         report: Vec::new(),

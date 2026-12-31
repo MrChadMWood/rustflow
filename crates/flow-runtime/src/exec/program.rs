@@ -70,6 +70,9 @@ pub mod class {
     pub const TASK: &str = "task";
     /// The body asked to be retried.
     pub const RETRYABLE: &str = "retryable";
+    /// The body raised `rflow.Throttled`: the engine's
+    /// `flow_engine::limits::FAILURE_THROTTLED`.
+    pub const THROTTLED: &str = flow_engine::limits::FAILURE_THROTTLED;
     /// The per-attempt timeout elapsed and the body was stopped.
     pub const TIMEOUT: &str = "timeout";
     /// The absolute deadline was about to pass and the body was stopped.
@@ -207,6 +210,15 @@ pub enum Outcome {
     Failed {
         class: String,
         body_started: BodyStarted,
+        report: AttemptReport,
+    },
+    /// The body reports that the service it calls throttled it
+    /// (`rflow.Throttled`): a failure of class [`class::THROTTLED`] that
+    /// asks not to run again before `retry_after_ms`. A dispatch that
+    /// holds limits waits by their `on-throttle` policies and spends no
+    /// retry; any other needs the task's own `retry`.
+    Throttled {
+        retry_after_ms: Option<u64>,
         report: AttemptReport,
     },
     /// A cooperative end of a task that declares a checkpoint: commit the

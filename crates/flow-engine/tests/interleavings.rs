@@ -156,6 +156,7 @@ impl World {
                 Status::Failed {
                     class: "error".into(),
                     body_started: BodyStarted::Yes,
+                    retry_after_ms: None,
                 }
             },
             outputs: Vec::new(),
@@ -1104,6 +1105,7 @@ mod gates {
                     Status::Failed {
                         class: "error".into(),
                         body_started: BodyStarted::Yes,
+                        retry_after_ms: None,
                     }
                 } else {
                     Status::Succeeded
@@ -1388,6 +1390,7 @@ mod ordered {
                     Status::Failed {
                         class: "error".into(),
                         body_started: BodyStarted::Yes,
+                        retry_after_ms: None,
                     }
                 },
                 outputs: Vec::new(),
@@ -1692,6 +1695,7 @@ mod grouped {
                     Status::Failed {
                         class: "error".into(),
                         body_started: BodyStarted::Yes,
+                        retry_after_ms: None,
                     }
                 },
                 outputs: Vec::new(),
@@ -2071,6 +2075,7 @@ mod admissions {
                     Status::Failed {
                         class: "error".into(),
                         body_started: BodyStarted::Yes,
+                        retry_after_ms: None,
                     }
                 },
                 outputs: Vec::new(),

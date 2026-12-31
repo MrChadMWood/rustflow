@@ -797,6 +797,21 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_limit_usage(limit)
     }
 
+    fn load_limit_throttles(
+        &mut self,
+        run: &str,
+        task: &str,
+        epoch: i64,
+    ) -> StoreResult<crate::limits::LimitThrottles> {
+        self.controls.limit_reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.load_limit_throttles(run, task, epoch)
+    }
+
+    fn load_run_throttles(&mut self, run: &str) -> StoreResult<Vec<crate::limits::TaskThrottles>> {
+        self.controls.limit_reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.load_run_throttles(run)
+    }
+
     fn load_limit_waits(
         &mut self,
         run: &str,

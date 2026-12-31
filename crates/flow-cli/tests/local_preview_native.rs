@@ -1072,6 +1072,7 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         status: Status::Failed {
             class: "task".into(),
             body_started: BodyStarted::Yes,
+            retry_after_ms: None,
         },
         outputs: Vec::new(),
         report: Vec::new(),

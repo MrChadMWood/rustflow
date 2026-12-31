@@ -243,7 +243,7 @@ LONG_CLAUSE = (
 LONG_ENGINE_POLICY = {
     "max_retries": 10_000, "delay_ms": LONG_DELAY_MS, "backoff": "exponential",
     "max_delay_ms": 3 * 3_600_000, "jitter_permille": 250,
-    "retry_on": {"only": ["retryable"]},
+    "retry_on": {"only": ["retryable", "throttled"]},
 }
 LONG_PYTHON = SOURCE.replace(
     "from rflow.local import RetryTask\n", "from rflow.local import RetryTask, task\n",

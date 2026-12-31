@@ -16,6 +16,8 @@ pub(super) struct Limits {
     pub(super) reservations: BTreeMap<(String, String, String, i64), LimitReservationRow>,
     /// `(limit, run, task)`.
     pub(super) waiters: BTreeMap<(String, String, String), LimitWaiterRow>,
+    /// `(run, task, epoch)`.
+    pub(super) throttles: BTreeMap<(String, String, i64), LimitThrottleRow>,
 }
 
 fn checked(result: Result<(), &'static str>) -> StoreResult<()> {
@@ -132,6 +134,22 @@ impl State {
         rows
     }
 
+    pub(super) fn limit_throttles(&self, run: &str, task: &str, epoch: i64) -> LimitThrottles {
+        LimitThrottles {
+            used: self
+                .limits
+                .throttles
+                .keys()
+                .filter(|(r, t, _)| r == run && t == task)
+                .count() as i64,
+            at: self
+                .limits
+                .throttles
+                .get(&(run.to_owned(), task.to_owned(), epoch))
+                .cloned(),
+        }
+    }
+
     pub(super) fn limit_usage(&self, limit: &str) -> LimitUsage {
         let of = |state| {
             self.limits
@@ -228,6 +246,26 @@ impl State {
                     }
                     None => return conflict(format!("limit {limit} missing")),
                 }
+            }
+            LimitMutation::Throttle {
+                limit,
+                until_ms,
+                record,
+            } => {
+                if let Some(row) = self.limits.rows.get_mut(&limit)
+                    && row.paused_until_ms.is_none_or(|stored| stored < until_ms)
+                {
+                    row.paused_until_ms = Some(until_ms);
+                    row.pause = Some(record);
+                }
+            }
+            LimitMutation::InsertThrottle(row) => {
+                checked(check_throttle(&row))?;
+                let position = (row.run.clone(), row.task.clone(), row.epoch);
+                if self.limits.throttles.contains_key(&position) {
+                    return conflict("limit throttle exists");
+                }
+                self.limits.throttles.insert(position, row);
             }
             LimitMutation::Queue {
                 row,

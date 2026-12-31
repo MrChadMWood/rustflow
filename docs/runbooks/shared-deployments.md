@@ -311,19 +311,31 @@ the first unsuccessful ones under `unsuccessful`.
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | Each of them succeeded or is still active (waiting to retry, deferred, waiting for the run limit or another worker), or there was nothing to do |
+| `0` | Each of them succeeded or is still active (waiting for the run limit or another worker; without `FLOW` also waiting to retry, deferred or waiting for a named limit), or there was nothing to do |
 | `1` | `RUN_FAILED`: one of them failed |
 | `2` | A usage error or a refusal, such as `PROJECT_NOT_APPLIED` or `PARTITION_KEY_INVALID`; nothing was started |
 | `3` | `RUN_LIMIT_REACHED` (nothing was started), or the worker was stopped by a second signal |
-| `4` | `RUN_BLOCKED`: none failed, and one is blocked: held work, or an input whose bytes are gone, waits for an operator (`rflow recovery list --target T`) |
+| `4` | `RUN_BLOCKED`: none failed, and one is blocked: held work, or an input whose bytes are gone, waits for an operator (`rflow recovery list --target T`); or the run `FLOW` started is still active and waits for a named limit that is paused until `rflow limits resume NAME --target T` |
 | `5` | `RUN_CANCELLED`: none failed or is blocked, and one was cancelled |
 
 Each run behind exit `1`, `4` or `5` is named on standard error with its
 code. Read a run with `rflow deploy inspect --run-id RUN --target T`
 (`state`, task states, values and asset checks). A cron job therefore
-reports a failed run through cron's own failure mail or monitoring. A run
-that fails and has retries left is still active, so its job exits `0`; the
-job that runs its last attempt exits `1`.
+reports a failed run through cron's own failure mail or monitoring.
+
+With `FLOW` the command works until the run it started is finished. While
+a task of that run waits for a stored time (a retry, a wait after
+`Throttled`, a deferral's wake, or a named limit's slot, rate or timed
+pause) the command sleeps until the earliest such time and goes on,
+however long that is, so the job that started a run also runs its last
+attempt and exits `1` when that fails. Stopped during a wait (a signal, or
+`--max-wall`), it exits `0` and leaves the run active for the next
+invocation. It does not wait for what only an operator or another run
+moves: a recovery hold, a gate, the run limit, or a named limit paused
+with no end. In the last case it names the limit and the `rflow limits
+resume` command on standard error and exits `4` with the run still
+active. Without `FLOW` the command does what is due now and exits `0`: a
+run that still waits to retry is left active for the next invocation.
 
 The command keeps the target's backend profile in an owner-private
 temporary directory, `rflow-run-PID-*` (other `--target` commands use

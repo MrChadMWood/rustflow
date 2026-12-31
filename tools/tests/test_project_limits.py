@@ -4,7 +4,10 @@ Parsing (the native YAML reader, then the SDK): slots, rate and members,
 refusals with their line and the desired-state frame. A SQLite target is
 planned and applied, its limits listed and shown, a definition changed
 and retired, a flow run under a limit, a rate spent by a run, and a limit
-paused and resumed. Every case uses a built
+paused and resumed. A member that raises ``Throttled`` waits by the
+limit's ``on-throttle`` and keeps its own retry, and ``rflow run --target T
+FLOW`` works through those waits and exits 4 while the limit is paused
+with no end. Every case uses a built
 ``flow-local`` (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build). The
 installed journey of two concurrent runs is
 ``tests/installed/project_limits.py``.
@@ -44,12 +47,33 @@ class Parsing(unittest.TestCase):
         frame = _project._desired(document, project, "lite")
         found = {r["name"]: {v["path"]: v["value"] for v in r["values"]}
                  for r in frame["resources"] if r["kind"] == "limit"}
+        on_throttle = {"on-throttle.max_retries": 20, "on-throttle.delay_ms": 30000,
+                       "on-throttle.backoff": "exponential",
+                       "on-throttle.max_delay_ms": 3600000, "on-throttle.jitter": 0.25}
         self.assertEqual(found, {
             "api": {"slots": 1, "rate": None, "burst": 1, "jitter": "0%", "groups": [],
-                    "tasks": ["orders.a"]},
+                    "tasks": ["orders.a"], **on_throttle},
             "db": {"slots": 2, "rate": None, "burst": 1, "jitter": "0%",
-                   "groups": ["loaders"], "tasks": ["orders.a"]},
+                   "groups": ["loaders"], "tasks": ["orders.a"], **on_throttle},
         })
+
+    def test_on_throttle_resolves_field_by_field_over_its_defaults(self):
+        limits = self.load(
+            "limits:\n  api:\n    slots: 1\n    tasks: [orders.a]\n"
+            "    on-throttle: {max_retries: 3, delay_ms: 500, jitter: 0}\n"
+            "  db: {slots: 1, tasks: [orders.a], on-throttle: {backoff: fixed, "
+            "max_delay_ms: 1000, jitter: 0.125}}\n")["settings"]["limits"]
+        self.assertEqual({field: (leaf["value"], leaf["origin"])
+                          for field, leaf in limits["api"]["on-throttle"].items()},
+                         {"max_retries": (3, "explicit"), "delay_ms": (500, "explicit"),
+                          "backoff": ("exponential", "default"),
+                          "max_delay_ms": (3600000, "default"), "jitter": (0.0, "explicit")})
+        self.assertTrue(limits["api"]["on-throttle"]["delay_ms"]["source"]
+                        .endswith("rflow_project.yml:10"))
+        self.assertEqual({field: leaf["value"]
+                          for field, leaf in limits["db"]["on-throttle"].items()},
+                         {"max_retries": 20, "delay_ms": 30000, "backoff": "fixed",
+                          "max_delay_ms": 1000, "jitter": 0.125})
 
     def test_a_rate_with_burst_and_jitter_resolves_with_or_without_slots(self):
         limits = self.load(
@@ -99,9 +123,26 @@ class Parsing(unittest.TestCase):
                 "limits.d.burst applies only with limits.d.rate",
             "{slots: 1, jitter: 10%, tasks: [orders.a]}":
                 "limits.d.jitter applies only with limits.d.rate",
-            # What a throttled call does is not built yet: an unknown key.
             "{slots: 1, tasks: [orders.a], on-throttle: wait}":
-                "unknown key limits.d.on-throttle",
+                "limits.d.on-throttle must be a mapping",
+            "{slots: 1, tasks: [orders.a], on-throttle: {retries: 2}}":
+                "unknown key limits.d.on-throttle.retries",
+            "{slots: 1, tasks: [orders.a], on-throttle: {max_retries: 0}}":
+                "limits.d.on-throttle.max_retries must be a whole number from 1 to 10000",
+            "{slots: 1, tasks: [orders.a], on-throttle: {max_retries: 10001}}":
+                "limits.d.on-throttle.max_retries must be a whole number from 1 to 10000",
+            "{slots: 1, tasks: [orders.a], on-throttle: {delay_ms: 30s}}":
+                "limits.d.on-throttle.delay_ms must be a whole number from 1 to 2592000000",
+            "{slots: 1, tasks: [orders.a], on-throttle: {max_delay_ms: 2592000001}}":
+                "limits.d.on-throttle.max_delay_ms must be a whole number",
+            "{slots: 1, tasks: [orders.a], on-throttle: {backoff: linear}}":
+                "limits.d.on-throttle.backoff must be fixed or exponential",
+            "{slots: 1, tasks: [orders.a], on-throttle: {jitter: 25%}}":
+                "limits.d.on-throttle.jitter must be a number from 0 to 1",
+            "{slots: 1, tasks: [orders.a], on-throttle: {jitter: 1.5}}":
+                "limits.d.on-throttle.jitter must be a number from 0 to 1",
+            "{slots: 1, tasks: [orders.a], on-throttle: {jitter: 0.0005}}":
+                "limits.d.on-throttle.jitter must be a number from 0 to 1",
         }
         for body, message in cases.items():
             with self.subTest(body=body):
@@ -232,6 +273,97 @@ class SqliteLimits(unittest.TestCase):
         self.assertIn("LIMIT_UNKNOWN", limits("resume", "absent", code=2))
         self.assertEqual(self.cli("limits", "pause", "api", "--for", "soon", *where)[0], 2)
         self.assertEqual(self.cli("limits", "pause", *where)[0], 2)
+
+    def _throttling(self, on_throttle, throttles, retry=True):
+        """A project whose task ``orders.a`` raises ``Throttled`` on its
+        first ``throttles`` calls, then ``RetryTask`` once (``retry``), then
+        returns its call number; applied to a fresh SQLite target."""
+        project = _project_dir(
+            self, f"limits:\n  api:\n    slots: 1\n    tasks: [orders.a]\n"
+                  f"    on-throttle: {on_throttle}\n")
+        mark = project / "calls"
+        (project / "flows" / "orders.py").write_text(
+            "from pathlib import Path\n"
+            "from rflow.local import RetryTask, Throttled, task\n"
+            f"MARK = Path({str(mark)!r})\n"
+            '@task(retry={"delay_ms": 1, "max_retries": 1})\n'
+            "def a():\n"
+            "    call = int(MARK.read_text()) + 1 if MARK.exists() else 1\n"
+            "    MARK.write_text(str(call))\n"
+            f"    if call <= {throttles}:\n"
+            '        raise Throttled("429 Too Many Requests", retry_after="0")\n'
+            f"    if {retry!r} and call == {throttles} + 1:\n"
+            '        raise RetryTask("once more")\n'
+            "    return call\n", encoding="utf-8")
+        where = ("--target", "lite", "--project", str(project))
+        plan = project / "plan.json"
+        self.assertEqual(self.cli("deploy", "init", *where)[0], 0)
+        self.assertEqual(self.cli("project", "plan", *where, "--out", str(plan))[0], 0)
+        self.assertEqual(self.cli("project", "apply", str(plan), *where)[0], 0)
+        return where
+
+    def _task(self, where, text):
+        run = json.loads(text.splitlines()[0])["run"]
+        code, shown, err = self.cli("deploy", "inspect", "--run-id", run, *where)
+        self.assertEqual(code, 0, err)
+        report = json.loads(shown)
+        return report["state"], report["tasks"]["a"]
+
+    def test_five_throttles_leave_the_task_its_one_retry(self):
+        # The acceptance of `Throttled`: a task with one retry is throttled
+        # five times under its limit, and its one retry is still there.
+        where = self._throttling("{delay_ms: 1, backoff: fixed, jitter: 0}", 5)
+        code, text, err = self.cli("run", *where, "orders")
+        self.assertEqual(code, 0, err)
+        state, task = self._task(where, text)
+        self.assertEqual(
+            (state, task["state"], task["attempts"], task["retries_used"],
+             task["throttles_used"], task["value"]),
+            ("succeeded", "succeeded", 7, 1, 5, 7))
+        self.assertEqual(task["throttled"]["attempt"], 5)
+        self.assertEqual(task["throttled"]["retry_after_ms"], 0)
+        self.assertGreaterEqual(task["throttled"]["wake_at_ms"], task["throttled"]["at_ms"] + 1)
+        code, text, err = self.cli("limits", "show", "api", *where)
+        limit = json.loads(text)["limit"]
+        self.assertEqual(limit["on_throttle"]["max_retries"], 20)
+        self.assertEqual((limit["on_throttle"]["delay_ms"], limit["on_throttle"]["backoff"]),
+                         (1, "fixed"))
+        self.assertEqual((limit["running"], limit["waiting"]), (0, 0))
+
+    def test_exhausting_on_throttle_fails_the_task_as_throttled(self):
+        where = self._throttling("{max_retries: 2, delay_ms: 1, jitter: 0}", 9)
+        code, text, err = self.cli("run", *where, "orders")
+        self.assertEqual(code, 1, err)
+        self.assertIn("RUN_FAILED", err)
+        state, task = self._task(where, text)
+        self.assertEqual(
+            (state, task["state"], task["failure"], task["failure_class"], task["attempts"],
+             task["retries_used"], task["throttles_used"]),
+            ("failed", "failed", "throttled", "throttled", 3, 0, 2))
+        self.assertIn("429 Too Many Requests", task["failure_message"])
+
+    def test_a_run_whose_limit_is_paused_exits_blocked_and_is_finished_after_a_resume(self):
+        where = self._throttling("{delay_ms: 1, jitter: 0}", 0, retry=False)
+        self.assertEqual(self.cli("limits", "pause", "api", "--reason", "quota", *where)[0], 0)
+        code, text, err = self.cli("run", *where, "orders")
+        self.assertEqual(code, 4, err)
+        self.assertIn("RUN_BLOCKED", err)
+        self.assertIn("waits for limit api, which is paused", err)
+        self.assertIn("rflow limits resume api --target lite", err)
+        exited = json.loads(text.splitlines()[-1])
+        self.assertEqual((exited["event"], exited["exit"]), ("exited", "idle"))
+        run = json.loads(text.splitlines()[0])["run"]
+        self.assertEqual(exited["runs"]["waiting"], {"run": run, "paused": ["api"], "held": []})
+        state, task = self._task(where, text)
+        self.assertEqual((state, task["state"], task["waiting_on"]["reason"]),
+                         ("active", "ready", "paused"))
+        # The run is left active: after the resume the next invocation
+        # without FLOW finishes it.
+        self.assertEqual(self.cli("limits", "resume", "api", *where)[0], 0)
+        code, drained, err = self.cli("run", *where)
+        self.assertEqual(code, 0, err)
+        state, task = self._task(where, text)
+        self.assertEqual((state, task["state"], task["value"]), ("succeeded", "succeeded", 1))
 
     def test_the_size_limit_table_is_limits_native(self):
         code, text, _ = self.cli("limits", "native")

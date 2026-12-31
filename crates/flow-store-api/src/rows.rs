@@ -466,6 +466,7 @@ vocabulary! {
         // Named limits.
         LimitWaiter => "limit_waiter",
         LimitReservation => "limit_reservation",
+        LimitThrottle => "limit_throttle",
         EventOutbox => "event_outbox",
         Edge => "edge",
         Reservation => "reservation",

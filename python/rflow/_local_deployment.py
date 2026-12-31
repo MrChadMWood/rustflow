@@ -421,19 +421,29 @@ What --apply created and applied, warnings and refusals go to stderr. The
 the command started) by their state when it exited, and names the first
 unsuccessful ones. The exit status says how they ended, so a scheduler sees
 a failure:
-  0  each of them succeeded or is still active (waiting for a retry, a
-     deferral, the run limit or another worker), or there was nothing to do
+  0  each of them succeeded or is still active (waiting for the run limit
+     or another worker; without FLOW also for a retry, a deferral or a
+     named limit), or there was nothing to do
   1  RUN_FAILED: one of them failed
   2  a usage error or a refusal, such as PROJECT_NOT_APPLIED or a partition
      key outside its domain (PARTITION_KEY_INVALID); nothing was started
   3  RUN_LIMIT_REACHED (nothing was started), or the worker was stopped by
      a second signal
   4  RUN_BLOCKED: none failed and one is blocked: held work (or an input
-     whose bytes are gone) waits for an operator (`rflow recovery list`)
+     whose bytes are gone) waits for an operator (`rflow recovery list`);
+     or the run FLOW started is still active and waits for a named limit
+     that is paused until `rflow limits resume`, which stderr names
   5  RUN_CANCELLED: none failed or is blocked and one was cancelled
 Each run of exit 1, 4 or 5 is named on stderr with its code; read it with
 `rflow deploy inspect --run-id RUN --target T`. To keep it waiting for the
 next due tick, pass --idle-exit SECONDS.
+
+With FLOW the command works until the run it started is finished: while a
+task of that run waits for a stored time (a retry, a wait after `Throttled`,
+a deferral, or a named limit's slot, rate or timed pause) it sleeps until
+the earliest and goes on, however long that is. Stopped meanwhile, it leaves
+the run active and the next `rflow run --target T` goes on with it. Without
+FLOW it does the work that is due now and exits.
 
 A flow may limit its active runs in the project file
 (flows.settings.FLOW.max-active-runs: N, applied with `rflow project apply`).
@@ -1052,7 +1062,9 @@ def _runs_status(runs, target):
     """The exit status of ``rflow run --target`` from the worker's
     ``exited`` event ``runs``: 0 unless a run it started or worked on is
     failed (1), blocked (4) or cancelled (5); each such run is named on
-    stderr."""
+    stderr. A started run left active because its tasks wait for a limit
+    only an operator moves (``waiting``) is also 4, with the command that
+    moves it."""
     if not isinstance(runs, dict):
         return 0
     named = [entry for entry in runs.get("unsuccessful", []) if isinstance(entry, dict)]
@@ -1066,6 +1078,20 @@ def _runs_status(runs, target):
                   f"`rflow deploy inspect --run-id {entry['run']} --target {target}`",
                   file=sys.stderr)
         return code
+    waiting = runs.get("waiting")
+    if isinstance(waiting, dict):
+        run = waiting.get("run")
+        for limit in waiting.get("paused") or ():
+            print(f"flow: RUN_BLOCKED: run {run} is still active: it waits for limit {limit}, "
+                  f"which is paused; resume it with `rflow limits resume {limit} --target "
+                  f"{target}`, then `rflow run --target {target}` finishes the run",
+                  file=sys.stderr)
+        for limit in waiting.get("held") or ():
+            print(f"flow: RUN_BLOCKED: run {run} is still active: it waits for limit {limit}, "
+                  f"whose slots recovery holds retain; see `rflow limits show {limit} "
+                  f"--target {target}`, then `rflow run --target {target}` finishes the run",
+                  file=sys.stderr)
+        return 4
     return 0
 
 

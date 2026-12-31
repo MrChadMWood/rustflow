@@ -353,7 +353,7 @@ queries! {
     // A claim that would admit in a deployment with limits reads them: one
     // prepared exchange.
     LIMITS = "SELECT \"name\", state, slots, members, revision, changed_at_ms, rate_count,
-        rate_period_ms, burst, jitter_pct, next_unit_ms, paused_until_ms, pause
+        rate_period_ms, burst, jitter_pct, next_unit_ms, paused_until_ms, pause, on_throttle
         FROM @named_limit ORDER BY \"name\"";
     INSERT_TASK_GROUP = "INSERT INTO @task_group (policy, name, tasks, children)
         VALUES ($1, $2, $3, $4)";
@@ -2703,6 +2703,7 @@ impl Tx for PostgresTx<'_> {
                     next_unit_ms: get(r, 10)?,
                     paused_until_ms: get(r, 11)?,
                     pause: get(r, 12)?,
+                    on_throttle: get(r, 13)?,
                 })
             })
             .collect()
@@ -2747,6 +2748,22 @@ impl Tx for PostgresTx<'_> {
 
     fn load_limit_usage(&mut self, limit: &str) -> StoreResult<flow_store_api::limits::LimitUsage> {
         self.retention(|session| flow_store_api::limits::usage(session, limit))
+    }
+
+    fn load_limit_throttles(
+        &mut self,
+        run: &str,
+        task: &str,
+        epoch: i64,
+    ) -> StoreResult<flow_store_api::limits::LimitThrottles> {
+        self.retention(|session| flow_store_api::limits::throttles(session, run, task, epoch))
+    }
+
+    fn load_run_throttles(
+        &mut self,
+        run: &str,
+    ) -> StoreResult<Vec<flow_store_api::limits::TaskThrottles>> {
+        self.retention(|session| flow_store_api::limits::run_throttles(session, run))
     }
 
     fn load_limit_waits(

@@ -24,6 +24,7 @@ Workflows import from `rflow.local`, for example `from rflow.local import task`.
 | [`defer`](#defer) | Return a cooperative end from the first dispatch of a checkpoint_v1 task. |
 | [`run_context`](#run_context) | Return why the current run started, or `None`. |
 | [`RetryTask`](#retrytask) | Explicitly classify a task failure as safe to retry if it opted in. |
+| [`Throttled`](#throttled) | The service this task calls asked it to slow down (an HTTP 429). |
 | [`AssetResult`](#assetresult) | The result of a `record_assets=True` task on `rflow run`. |
 | [`COMPLETED_EMPTY`](#completed_empty) | Marker a task returns to record that one declared asset is intentionally empty. |
 
@@ -322,6 +323,28 @@ class RetryTask(Exception)
 ```
 
 Explicitly classify a task failure as safe to retry if it opted in.
+
+### Throttled
+
+```python
+class Throttled(Exception)
+```
+
+The service this task calls asked it to slow down (an HTTP 429).
+
+Raise it from a task on a project target. `retry_after` is what the
+service asked for: seconds (a number or its text) or a raw
+`Retry-After` header value, which may be an HTTP-date; a value that is
+neither is ignored. `retry_after_ms` is that delay in milliseconds, or
+`None`.
+
+A task that is a member of a named limit (`limits:` in the project
+file) is run again later by the limit's `on-throttle` policy, no
+earlier than `retry_after`; the wait uses none of the task's own
+`retry` budget, and the limit is paused until then, so no other
+member starts meanwhile. A task under no limit is retried only when it
+declares `retry`, as for `RetryTask`, no earlier than
+`retry_after`.
 
 ### AssetResult
 

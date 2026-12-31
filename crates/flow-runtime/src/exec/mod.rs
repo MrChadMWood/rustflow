@@ -44,6 +44,15 @@ pub struct ExecOptions {
     pub max_attempts: Option<u64>,
     /// [`serve`] only: return [`Exit::Idle`] after this long without work.
     pub idle_exit: Option<Duration>,
+    /// [`serve`] only: do not return [`Exit::Idle`] while a task of this
+    /// run waits for a stored time (a retry or throttle wait, a
+    /// deferral's wake, a limit's slot, rate or timed pause): the worker
+    /// sleeps until the earliest and goes on. A task only an operator
+    /// moves (a limit paused with no end, or whose slots recovery holds
+    /// retain) is not waited for: the worker exits idle and names the
+    /// limits in [`WorkerReport::awaited_paused`] and
+    /// [`WorkerReport::awaited_held`].
+    pub await_run: Option<String>,
     /// Set it to interrupt the worker: bodies are stopped, their attempts
     /// are abandoned to the loss policy, and the call returns
     /// [`Exit::Interrupted`].
@@ -250,6 +259,7 @@ impl Default for ExecOptions {
             deadline: None,
             max_attempts: None,
             idle_exit: None,
+            await_run: None,
             stop: None,
             queues: Vec::new(),
             worker: "local".into(),
@@ -411,6 +421,11 @@ pub enum Exit {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkerReport {
     pub incarnation: String,
+    /// On an idle exit with [`ExecOptions::await_run`]: the limits paused
+    /// with no end that tasks of that run are parked for.
+    pub awaited_paused: Vec<String>,
+    /// Likewise: the limits whose every slot a recovery hold retains.
+    pub awaited_held: Vec<String>,
     pub claimed: u64,
     /// Completions accepted as a success.
     pub succeeded: u64,

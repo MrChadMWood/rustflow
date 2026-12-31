@@ -1309,6 +1309,12 @@ pub enum Next {
     RetryWait {
         not_before_ms: i64,
     },
+    /// A `throttled` failure of a dispatch that held a limit, with
+    /// `on-throttle` waits left: eligible again at this time. It is a
+    /// `retry_wait` that uses no retry budget.
+    ThrottleWait {
+        not_before_ms: i64,
+    },
     Failed,
     /// A once-only body that may have started and did not succeed: its
     /// effects are unknown, so no retry policy may repeat it.
@@ -1316,19 +1322,28 @@ pub enum Next {
 }
 
 /// The one function that decides the state after a completion.
+/// `throttle` is what the engine read for a `throttled` failure of a
+/// dispatch that held limits ([`crate::limits::Throttle`]).
 pub fn next_state(
     status: &Status,
     row: &InvocationRow,
     attempt: &str,
     now_ms: i64,
+    throttle: Option<&crate::limits::Throttle>,
 ) -> Result<Next, StoreError> {
     let Status::Failed {
         class,
         body_started,
+        retry_after_ms,
     } = status
     else {
         return Ok(Next::Succeeded);
     };
+    // The earliest the task asked to run again, when it asked.
+    let floor =
+        retry_after_ms.map(|ms| now_ms.saturating_add(i64::try_from(ms).unwrap_or(i64::MAX)));
+    // A wait that could only end at or after the deadline never runs.
+    let in_time = |at: i64| row.deadline_at_ms.is_none_or(|deadline| at < deadline);
     if row.once && *body_started != BodyStarted::No {
         return Ok(Next::Held);
     }
@@ -1336,6 +1351,24 @@ pub fn next_state(
     // nothing could run after it, so the little time left is not retried in.
     if class == FAILURE_DEADLINE {
         return Ok(Next::Failed);
+    }
+    // The limits the dispatch held are its retry configuration for a
+    // throttle: each `on-throttle` policy must admit one more wait, and the
+    // wait is the longest of theirs and of what the task asked for.
+    if let Some(throttle) = throttle {
+        let ordinal = u32::try_from(throttle.used + 1).unwrap_or(u32::MAX);
+        let mut at = floor.unwrap_or(now_ms);
+        for (_, policy) in &throttle.policies {
+            match policy.not_before_ms(now_ms, ordinal, class, attempt) {
+                Some(wake) => at = at.max(wake),
+                None => return Ok(Next::Failed),
+            }
+        }
+        return Ok(if in_time(at) {
+            Next::ThrottleWait { not_before_ms: at }
+        } else {
+            Next::Failed
+        });
     }
     let Some(policy) = &row.retry else {
         return Ok(Next::Failed);
@@ -1345,11 +1378,11 @@ pub fn next_state(
     };
     let ordinal = u32::try_from(row.retries_used + 1).unwrap_or(u32::MAX);
     Ok(
-        match policy.not_before_ms(now_ms, ordinal, class, attempt) {
-            // A retry that could only become eligible at or after the deadline never runs.
-            Some(at) if row.deadline_at_ms.is_none_or(|deadline| at < deadline) => {
-                Next::RetryWait { not_before_ms: at }
-            }
+        match policy
+            .not_before_ms(now_ms, ordinal, class, attempt)
+            .map(|at| at.max(floor.unwrap_or(at)))
+        {
+            Some(at) if in_time(at) => Next::RetryWait { not_before_ms: at },
             _ => Next::Failed,
         },
     )
@@ -1399,12 +1432,15 @@ pub enum CompleteDecision {
 }
 
 /// `recording` is what the engine prepared for an invocation with
-/// partitions ([`crate::partition::completion::prepare`]).
+/// partitions ([`crate::partition::completion::prepare`]); `throttle` is
+/// what it read for a `throttled` failure of a dispatch that held limits
+/// ([`crate::limits::throttle`]).
 pub fn decide_complete(
     ctx: &CompletionContext,
     pinned: &Deployment,
     envelope: &Envelope,
     recording: Option<&crate::partition::completion::Recording>,
+    throttle: Option<&crate::limits::Throttle>,
 ) -> Result<CompleteDecision, crate::Error> {
     let completion = envelope.completion();
     if let Some(prior) = &ctx.prior {
@@ -1430,7 +1466,7 @@ pub fn decide_complete(
         return Err(StoreError::Corrupt("stored asset declarations do not parse".into()).into());
     };
     let now_ms = ctx.now_ms;
-    let next = next_state(&envelope.status, row, &attempt.id, now_ms)?;
+    let next = next_state(&envelope.status, row, &attempt.id, now_ms, throttle)?;
     let class = envelope.failure_class().map(str::to_owned);
     // What the settings recorded at the claim let the store keep.
     let settings = GenerationSettings::of_record(&attempt.placement);
@@ -1508,6 +1544,30 @@ pub fn decide_complete(
             ));
             None
         }
+        Next::ThrottleWait { not_before_ms } => {
+            // `retries_used` is not touched: the wait is counted by its
+            // own row, which also keeps the wake for a replay.
+            mutations.push(update(row, |set| {
+                set.state = InvocationState::RetryWait;
+                set.not_before_ms = not_before_ms;
+                set.failure = class.clone();
+            }));
+            mutations.push(crate::limits::throttle_wait(
+                row,
+                &completion.commit,
+                envelope.status.retry_after_ms(),
+                not_before_ms,
+                now_ms,
+            ));
+            mutations.push(event(
+                &row.id,
+                row.epoch,
+                EventKind::RetryScheduled,
+                commit,
+                now_ms,
+            ));
+            None
+        }
         Next::Failed => {
             mutations.push(update(row, |set| {
                 set.state = InvocationState::Failed;
@@ -1542,6 +1602,22 @@ pub fn decide_complete(
         mutations.extend(crate::limits::release(&row.id, attempt, now_ms));
     } else {
         mutations.extend(crate::limits::retain(&row.id, attempt));
+    }
+    // A throttled holder pauses its limits for everyone: until its own
+    // wake, or, when it does not run again, for as long as it asked.
+    if let Some(throttle) = throttle {
+        let until_ms = match next {
+            Next::ThrottleWait { not_before_ms } => Some(not_before_ms),
+            _ => envelope
+                .status
+                .retry_after_ms()
+                .map(|ms| now_ms.saturating_add(i64::try_from(ms).unwrap_or(i64::MAX))),
+        };
+        if let Some(until_ms) = until_ms.filter(|until| *until > now_ms) {
+            mutations.extend(crate::limits::throttled(
+                throttle, &row.id, until_ms, now_ms,
+            ));
+        }
     }
     if let Some(state) = settled {
         match &ctx.dependents {
@@ -1748,10 +1824,7 @@ pub fn decide_return(
         now_ms,
     ));
     // The fenced worker itself establishes that the body never started.
-    let unstarted = Status::Failed {
-        class: FAILURE_INPUT_UNAVAILABLE.to_owned(),
-        body_started: BodyStarted::No,
-    };
+    let unstarted = Status::failed(FAILURE_INPUT_UNAVAILABLE, BodyStarted::No);
     mutations.extend(
         protect::settle_outcome(row, attempt.started_at_ms, &unstarted)
             .map_err(|_| Rejection::Conflict)?,

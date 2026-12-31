@@ -10,7 +10,9 @@
 //! and the transaction that frees a slot wakes the oldest waiters
 //! ([`LimitMutation::Wake`]). A candidate the rate does not admit yet is
 //! parked at the time it will ([`LimitMutation::Queue`]); a pause
-//! ([`LimitMutation::Pause`]) admits nothing until it ends.
+//! ([`LimitMutation::Pause`]) admits nothing until it ends. A holder that
+//! reports `throttled` pauses the limit ([`LimitMutation::Throttle`]) and
+//! its wait is one `limit_throttle` row.
 //!
 //! Nothing here decides which task belongs to a limit and no statement
 //! reads the clock. Lock 11 is the `named_limit` row: a claim tries it and
@@ -78,6 +80,10 @@ pub struct LimitRow {
     /// The record of the pause, canonical JSON; set exactly with
     /// `paused_until_ms`.
     pub pause: Option<String>,
+    /// The `on-throttle` policy, canonical JSON of the engine's retry
+    /// policy: how a member that reports `throttled` while it holds the
+    /// limit waits, and how often. Part of the definition.
+    pub on_throttle: String,
 }
 
 /// `paused_until_ms` of a pause with no end: only a resume ends it.
@@ -125,6 +131,40 @@ pub struct LimitWaiterRow {
     pub task: String,
     pub parked_at_ms: i64,
     pub woken_at_ms: Option<i64>,
+}
+
+/// One accepted `throttled` failure of a dispatch that held a limit and
+/// waits to run again: the wait is counted here, not in the invocation's
+/// `retries_used`, and `wake_at_ms` is the wake a replay of the commit
+/// returns. Removed with its run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitThrottleRow {
+    pub run: String,
+    pub task: String,
+    pub epoch: i64,
+    /// The commit id of the completion that reported the throttle.
+    pub commit: String,
+    /// What the task body gave as `retry_after`, if anything.
+    pub retry_after_ms: Option<i64>,
+    /// The stored `not_before_ms` of the wait.
+    pub wake_at_ms: i64,
+    pub at_ms: i64,
+}
+
+/// What [`crate::Tx::load_limit_throttles`] reads of one invocation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LimitThrottles {
+    /// Its throttle waits so far: `throttles_used`.
+    pub used: i64,
+    /// The wait its dispatch at the epoch asked about ended in, if any.
+    pub at: Option<LimitThrottleRow>,
+}
+
+/// The throttle waits of one task of a run: how many, and the latest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskThrottles {
+    pub used: i64,
+    pub last: LimitThrottleRow,
 }
 
 /// A waiter with what an operator reads of its invocation.
@@ -241,6 +281,18 @@ pub enum LimitMutation {
         until_ms: Option<i64>,
         record: Option<String>,
     },
+    /// A member that held the limit was throttled: pause the limit until
+    /// `until_ms` with `record`, unless a pause that ends later (or never)
+    /// is stored already. Waits for lock 11. No effect on a limit that
+    /// does not exist.
+    Throttle {
+        limit: String,
+        until_ms: i64,
+        record: String,
+    },
+    /// One throttle wait of an invocation. A conflict when its dispatch
+    /// already has one.
+    InsertThrottle(LimitThrottleRow),
     /// `PutWaiter(row)`, then park the invocation behind the waiters
     /// ahead of it: its `not_before_ms` becomes `due_ms + interval_ms × n`,
     /// where `n` counts the waiters of the limit before it in wake order
@@ -288,6 +340,20 @@ fn limit_row(row: Vec<Cell>) -> StoreResult<LimitRow> {
         next_unit_ms: c.opt_int()?,
         paused_until_ms: c.opt_int()?,
         pause: c.opt_text()?,
+        on_throttle: c.text()?,
+    })
+}
+
+fn throttle_row(row: Vec<Cell>) -> StoreResult<LimitThrottleRow> {
+    let mut c = Cells::new(row);
+    Ok(LimitThrottleRow {
+        run: c.text()?,
+        task: c.text()?,
+        epoch: c.int()?,
+        commit: c.text()?,
+        retry_after_ms: c.opt_int()?,
+        wake_at_ms: c.int()?,
+        at_ms: c.int()?,
     })
 }
 
@@ -325,6 +391,7 @@ pub fn check_limit(row: &LimitRow) -> Result<(), &'static str> {
         || row.burst < 1
         || !(0..=100).contains(&row.jitter_pct)
         || row.paused_until_ms.is_some() != row.pause.is_some()
+        || row.on_throttle.len() < 2
     {
         return Err("named limit");
     }
@@ -337,6 +404,79 @@ pub fn check_reservation(row: &LimitReservationRow) -> Result<(), &'static str> 
         return Err("limit reservation");
     }
     Ok(())
+}
+
+/// The checks of `limit_throttle`.
+pub fn check_throttle(row: &LimitThrottleRow) -> Result<(), &'static str> {
+    if row.epoch < 1 || row.commit.is_empty() || row.retry_after_ms.is_some_and(|ms| ms < 0) {
+        return Err("limit throttle");
+    }
+    Ok(())
+}
+
+/// `Tx::load_limit_throttles`.
+pub fn throttles(
+    session: &mut dyn Session,
+    run: &str,
+    task: &str,
+    epoch: i64,
+) -> StoreResult<LimitThrottles> {
+    let used = count(
+        session,
+        "SELECT count(*) FROM @limit_throttle WHERE \"run\" = ?1 AND \"task\" = ?2",
+        &[Param::Text(run), Param::Text(task)],
+    )?;
+    if used == 0 {
+        return Ok(LimitThrottles::default());
+    }
+    let query = select(
+        &session.dialect(),
+        "limit_throttle",
+        "WHERE \"run\" = ?1 AND \"task\" = ?2 AND \"epoch\" = ?3",
+    );
+    let at = rows(
+        session,
+        &query,
+        &[Param::Text(run), Param::Text(task), Param::Int(epoch)],
+        throttle_row,
+    )?
+    .pop();
+    Ok(LimitThrottles { used, at })
+}
+
+/// `Tx::load_run_throttles`.
+pub fn run_throttles(session: &mut dyn Session, run: &str) -> StoreResult<Vec<TaskThrottles>> {
+    let query = Statement {
+        sql: render(
+            &session.dialect(),
+            "SELECT t.\"run\", t.\"task\", t.\"epoch\", t.\"commit_id\", t.\"retry_after_ms\",
+                t.\"wake_at_ms\", t.\"at_ms\",
+                (SELECT count(*) FROM @limit_throttle c
+                 WHERE c.\"run\" = t.\"run\" AND c.\"task\" = t.\"task\")
+             FROM @limit_throttle t
+             WHERE t.\"run\" = ?1 AND t.\"epoch\" = (SELECT max(x.\"epoch\")
+                 FROM @limit_throttle x
+                 WHERE x.\"run\" = t.\"run\" AND x.\"task\" = t.\"task\")
+             ORDER BY t.\"task\"",
+        ),
+        columns: vec![
+            Type::Text,
+            Type::Text,
+            Type::Int,
+            Type::Text,
+            Type::Int,
+            Type::Int,
+            Type::Int,
+            Type::Int,
+        ],
+    };
+    rows(session, &query, &[Param::Text(run)], |mut row| {
+        let used = Cells::new(row.split_off(7)).int()?;
+        Ok(TaskThrottles {
+            used,
+            last: throttle_row(row)?,
+        })
+    })
 }
 
 /// `Tx::load_limits`.
@@ -738,6 +878,7 @@ pub fn apply(session: &mut dyn Session, mutation: &LimitMutation) -> StoreResult
                         int(row.next_unit_ms),
                         int(row.paused_until_ms),
                         text(&row.pause),
+                        Param::Text(&row.on_throttle),
                     ],
                     false,
                 )?;
@@ -753,7 +894,8 @@ pub fn apply(session: &mut dyn Session, mutation: &LimitMutation) -> StoreResult
                 &session.dialect(),
                 "UPDATE @named_limit SET \"state\" = ?2, \"slots\" = ?3, \"members\" = ?4,
                     \"revision\" = ?5, \"changed_at_ms\" = ?6, \"rate_count\" = ?8,
-                    \"rate_period_ms\" = ?9, \"burst\" = ?10, \"jitter_pct\" = ?11
+                    \"rate_period_ms\" = ?9, \"burst\" = ?10, \"jitter_pct\" = ?11,
+                    \"on_throttle\" = ?12
                  WHERE \"name\" = ?1 AND \"revision\" = ?7",
             );
             let changed = session.execute(
@@ -770,6 +912,7 @@ pub fn apply(session: &mut dyn Session, mutation: &LimitMutation) -> StoreResult
                     int(period_ms),
                     Param::Int(row.burst),
                     Param::Int(row.jitter_pct),
+                    Param::Text(&row.on_throttle),
                 ],
             )?;
             one(changed, || {
@@ -838,6 +981,45 @@ pub fn apply(session: &mut dyn Session, mutation: &LimitMutation) -> StoreResult
             let changed =
                 session.execute(&sql, &[Param::Text(limit), int(*until_ms), text(record)])?;
             one(changed, || format!("limit {limit} missing"))
+        }
+        LimitMutation::Throttle {
+            limit,
+            until_ms,
+            record,
+        } => {
+            let sql = render(
+                &session.dialect(),
+                "UPDATE @named_limit SET \"paused_until_ms\" = ?2, \"pause\" = ?3
+                 WHERE \"name\" = ?1
+                   AND (\"paused_until_ms\" IS NULL OR \"paused_until_ms\" < ?2)",
+            );
+            session.execute(
+                &sql,
+                &[
+                    Param::Text(limit),
+                    Param::Int(*until_ms),
+                    Param::Text(record),
+                ],
+            )?;
+            Ok(())
+        }
+        LimitMutation::InsertThrottle(row) => {
+            check_throttle(row).map_err(conflict)?;
+            insert(
+                session,
+                "limit_throttle",
+                &[
+                    Param::Text(&row.run),
+                    Param::Text(&row.task),
+                    Param::Int(row.epoch),
+                    Param::Text(&row.commit),
+                    int(row.retry_after_ms),
+                    Param::Int(row.wake_at_ms),
+                    Param::Int(row.at_ms),
+                ],
+                false,
+            )
+            .map(drop)
         }
         LimitMutation::Queue {
             row,

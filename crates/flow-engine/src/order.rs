@@ -1604,7 +1604,7 @@ mod tests {
                 namespace: "deployment".into(),
                 incarnation: "i".into(),
                 active: true,
-                format: 219,
+                format: 220,
                 limits: false,
             },
             worker: None,

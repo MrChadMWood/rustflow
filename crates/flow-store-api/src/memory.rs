@@ -290,6 +290,7 @@ impl State {
                 .keys()
                 .filter(|(_, r, ..)| of(r))
                 .count(),
+            RunTable::LimitThrottle => self.limits.throttles.keys().filter(|(r, ..)| of(r)).count(),
             RunTable::EventOutbox => self.events.iter().filter(|e| of(&e.run)).count(),
             RunTable::Edge => self.edges.keys().filter(|(r, _, _, _)| of(r)).count(),
             RunTable::Reservation => self.reservations.keys().filter(|(r, ..)| of(r)).count(),
@@ -400,6 +401,9 @@ impl State {
             }
             RunTable::LimitReservation => {
                 take(&mut self.limits.reservations, limit, |(_, r, ..), _| of(r));
+            }
+            RunTable::LimitThrottle => {
+                take(&mut self.limits.throttles, limit, |(r, ..), _| of(r));
             }
             RunTable::EventOutbox => {
                 let mut left = limit;
@@ -2421,6 +2425,36 @@ impl Tx for MemoryTx<'_> {
         Ok(self.state.limit_usage(limit))
     }
 
+    fn load_limit_throttles(
+        &mut self,
+        run: &str,
+        task: &str,
+        epoch: i64,
+    ) -> StoreResult<crate::limits::LimitThrottles> {
+        Ok(self.state.limit_throttles(run, task, epoch))
+    }
+
+    fn load_run_throttles(&mut self, run: &str) -> StoreResult<Vec<crate::limits::TaskThrottles>> {
+        let mut out: Vec<crate::limits::TaskThrottles> = Vec::new();
+        // Ascending by `(run, task, epoch)`: a task's last row is its latest.
+        for row in self.state.limits.throttles.values() {
+            if row.run != run {
+                continue;
+            }
+            match out.last_mut() {
+                Some(found) if found.last.task == row.task => {
+                    found.used += 1;
+                    found.last = row.clone();
+                }
+                _ => out.push(crate::limits::TaskThrottles {
+                    used: 1,
+                    last: row.clone(),
+                }),
+            }
+        }
+        Ok(out)
+    }
+
     fn load_limit_waits(
         &mut self,
         run: &str,
@@ -3185,7 +3219,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 219"
+            "unsupported store format: found execution format 106, this build reads only execution format 220"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

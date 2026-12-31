@@ -493,6 +493,7 @@ pub fn run<B: Backend>(
                 } else {
                     BodyStarted::No
                 },
+                retry_after_ms: None,
             };
             let receipt = w.e.complete(&failure).unwrap();
             assert_eq!(w.e.complete(&failure).unwrap(), receipt);
