@@ -10,6 +10,7 @@ import select
 import time
 import hashlib
 from source_journey import PROFILE, ROOT, build_journey_cli, call_source, setup_workspace, source_argv
+from process_waits import blocked_writing_pipe
 from store_fixtures import database
 from wall_clock_profile import wall_clock_incidental
 
@@ -330,21 +331,20 @@ with DAG('retention-flood') as workflow:
         child = subprocess.Popen(self.argv(intent='command:r128:' + format(number, '032x')) + [flag], stdout=output, stderr=write_fd)
         os.close(write_fd)
         try:
-            while True:
-                with database(self.workspace / 'metadata.sqlite') as connection:
-                    finished = connection.execute('SELECT terminal_sequence FROM source_commands').fetchone()
-                if finished and finished[0] is not None:
-                    break
-                self.assertIsNone(child.poll())
-                time.sleep(0.05)
-            # The terminal commit precedes the writer's release. Wait until a
-            # thread of the CLI is blocked writing its report into the full
-            # pipe: only then is the native writer claimed to be released.
-            threads = Path(f'/proc/{child.pid}/task')
-            while not any((thread / 'wchan').read_text().endswith('pipe_write') for thread in threads.iterdir()):
-                self.assertIsNone(child.poll())
+            # Wait for the exact event: a thread of the CLI asleep writing its
+            # report (fd 2) into the full pipe. Nothing opens the workspace
+            # while the CLI runs: the CLI's SQLite has no busy wait, so a test
+            # connection caught in its own open or last close (a descheduled
+            # poller on a loaded host) would refuse the run as WORKSPACE_BUSY.
+            while not blocked_writing_pipe(child.pid, 2):
+                self.assertIsNone(child.poll(), 'the CLI exited before blocking on its report')
                 time.sleep(0.05)
             self.assertIsNone(child.poll(), 'report should be blocked on the unread pipe')
+            # The terminal commit precedes the writer's release and the report.
+            with database(self.workspace / 'metadata.sqlite') as connection:
+                finished = connection.execute('SELECT terminal_sequence FROM source_commands').fetchone()
+            self.assertIsNotNone(finished)
+            self.assertIsNotNone(finished[0])
             # A second ordinary writer succeeds while the first CLI is still
             # blocked delivering its optional report, not running native work.
             next_run = self.call(intent='command:r128:' + 'c' * 32)
