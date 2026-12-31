@@ -82,5 +82,135 @@ class DocstringMarkdown(unittest.TestCase):
         self.assertEqual(public_docs.signature(node), "def f(a, *, b=..., c=None)")
 
 
+class RuntimeErrors(unittest.TestCase):
+    """The runtime error page is checked against the codes in the sources."""
+
+    SOURCES = {
+        "python/rflow/thing.py": (
+            'def f(path):\n'
+            '    raise ValueError(f"AUTO_CRON: {path} has five fields")\n'
+            '    print(f"flow: SENSOR_GONE: no sensor", file=None)\n'
+            '    raise ValueError(f"{path}: AFTER_PREFIX: kept")\n'
+            '    raise ValueError("PLAN_RULE: in the ledger")\n'
+            '    raise ValueError("usage:\\n  1  NOT_A_CODE: indented, not a prefix")\n'
+        ),
+        "crates/flow-cli/src/bin/local_preview/deploy.rs": (
+            'const LOCAL: &str = "LOCAL_CONST";\n'
+            'fn refused(code: &str, message: &str) -> Error { todo!() }\n'
+            'fn a() { refused("DEPLOY_GONE", "no deployment"); }\n'
+            'fn b() { refused(flow_engine::LIMIT_GONE, "no limit"); }\n'
+            'fn c() { refused(LOCAL, "local"); }\n'
+            'fn d() -> String { "STORE_LOCKED: another writer holds the lock".into() }\n'
+            '#[cfg(test)]\nmod tests {\n'
+            '    fn t() { refused("TEST_ONLY", "in a test"); }\n}\n'
+        ),
+        "crates/flow-cli/src/bin/local_preview/restore.rs": (
+            'fn refused(code: &str, message: &str) -> Error {\n'
+            '    Error(format!("RESTORE_{code}: {message}; nothing was written"))\n}\n'
+            'fn a() { refused("SLOT", "no slot"); }\n'
+        ),
+        "crates/flow-cli/src/tests/fixture.rs": '"FIXTURE_ONLY: not shipped"\n',
+        "crates/flow-engine/src/limits.rs": (
+            '/// No such limit.\npub const LIMIT_GONE: &str = "LIMIT_GONE";\n'
+            'const OTHER_NAME: &str = "VALUE_DIFFERS";\n'
+        ),
+        "crates/flow-engine/src/conformance/cases.rs": 'pub const CASE_ONLY: &str = "CASE_ONLY";\n',
+        "crates/flow-core/src/table.rs": 'match x { A => "TABLE_CODE" }\n',
+    }
+    FOUND = [
+        "AFTER_PREFIX", "AUTO_CRON", "DEPLOY_GONE", "LIMIT_GONE", "LOCAL_CONST",
+        "RESTORE_SLOT", "SENSOR_GONE", "STORE_LOCKED",
+    ]
+
+    def root(self, directory, codes=None, extra=""):
+        root = Path(directory)
+        for relative, text in self.SOURCES.items():
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            (root / relative).write_text(text)
+        (root / "docs/reference").mkdir(parents=True)
+        (root / public_docs.REFUSALS).write_text(
+            "# ledger\ncode\tphase\tremoved_by\tmessage\thint\n"
+            "PLAN_RULE\twire\tstage 9\ta plan rule\tremove it\n"
+        )
+        entries = "".join(
+            f'[codes.{code}]\nsection = "{"late" if code == "STORE_LOCKED" else "early"}"\n'
+            f'when = "{code} happens."\nnext = "Fix `{code}`."\n'
+            for code in (self.FOUND if codes is None else codes)
+        )
+        (root / public_docs.RUNTIME_ERRORS).write_text(
+            '[sections.early]\ntitle = "Early"\nintro = "Before *anything* runs."\n'
+            '[sections.late]\ntitle = "Late"\n' + entries + extra
+        )
+        return root
+
+    def test_scan_finds_coded_messages_helpers_and_engine_constants(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sites = public_docs.runtime_error_sites(self.root(directory))
+        self.assertEqual(sorted(sites), self.FOUND)
+        self.assertEqual(sites["DEPLOY_GONE"],
+                         ["crates/flow-cli/src/bin/local_preview/deploy.rs:3"])
+        self.assertEqual(sites["LIMIT_GONE"], [
+            "crates/flow-engine/src/limits.rs:2",
+            "crates/flow-cli/src/bin/local_preview/deploy.rs:4",
+        ])
+
+    def test_page_renders_sections_in_order_and_codes_sorted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            text = public_docs.runtime_errors_reference(self.root(directory))
+        self.assertTrue(text.startswith("# Runtime errors\n"))
+        self.assertLess(text.index("## Early\n"), text.index("## Late\n"))
+        self.assertIn("Before \\*anything\\* runs.\n", text)
+        self.assertLess(text.index('id="AFTER_PREFIX"'), text.index('id="SENSOR_GONE"'))
+        self.assertLess(text.index("## Late\n"), text.index('id="STORE_LOCKED"'))
+        self.assertIn(
+            '| <code id="RESTORE_SLOT">RESTORE_<wbr>SLOT</code> | RESTORE_SLOT happens. '
+            "| Fix `RESTORE_SLOT`. |\n",
+            text,
+        )
+
+    def test_new_code_without_description_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.root(directory, codes=self.FOUND[1:])
+            with self.assertRaisesRegex(ValueError, "describe the new runtime error codes.*AFTER_PREFIX"):
+                public_docs.runtime_errors_reference(root)
+
+    def test_described_code_no_longer_printed_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.root(directory, codes=[*self.FOUND, "RETIRED_CODE"])
+            with self.assertRaisesRegex(ValueError, "no message prints RETIRED_CODE"):
+                public_docs.runtime_errors_reference(root)
+
+    def test_source_entry_must_still_define_its_code(self):
+        entry = ('[codes.TABLE_CODE]\nsection = "late"\nwhen = "A table."\n'
+                 'next = "Read it."\nsource = "crates/flow-core/src/table.rs"\n')
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.root(directory, extra=entry)
+            self.assertIn('id="TABLE_CODE"', public_docs.runtime_errors_reference(root))
+            (root / "crates/flow-core/src/table.rs").write_text("match x {}\n")
+            with self.assertRaisesRegex(ValueError, "no longer defines TABLE_CODE"):
+                public_docs.runtime_errors_reference(root)
+
+    def test_plan_refusal_is_not_a_runtime_error(self):
+        entry = '[codes.PLAN_RULE]\nsection = "late"\nwhen = "A rule."\nnext = "Fix it."\n'
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.root(directory, extra=entry)
+            with self.assertRaisesRegex(ValueError, "PLAN_RULE is a plan refusal"):
+                public_docs.runtime_errors_reference(root)
+
+    def test_entry_without_what_to_do_is_refused(self):
+        entry = '[codes.EXTRA_CODE]\nsection = "late"\nwhen = "Something."\n'
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.root(directory, extra=entry)
+            with self.assertRaisesRegex(ValueError, "EXTRA_CODE needs section, when and next"):
+                public_docs.runtime_errors_reference(root)
+
+    def test_every_shipped_code_is_described(self):
+        sections, rows = public_docs.runtime_errors(public_docs.ROOT)
+        described = {code for found in rows.values() for code, _ in found}
+        self.assertLessEqual(set(public_docs.runtime_error_sites(public_docs.ROOT)), described)
+        for code in ("STORE_BUSY", "STATIC_CHECK_DEADLINE", "STATIC_CHECK_LIMIT_INVALID"):
+            self.assertIn(code, described)
+
+
 if __name__ == "__main__":
     unittest.main()

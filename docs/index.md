@@ -96,8 +96,9 @@ machine with SQLite, without running a separate orchestration service.
 ## Reference
 
 - [Command-line reference](reference/cli/index.md),
-  [Python SDK](reference/python-sdk.md), [limits](reference/limits.md) and
-  [diagnostics](reference/diagnostics.md)
+  [Python SDK](reference/python-sdk.md), [limits](reference/limits.md),
+  [diagnostics](reference/diagnostics.md) and
+  [runtime errors](reference/runtime-errors.md)
 - [Project file](formats/project-file.md)
 - [Project plan file](formats/project-plan.md)
 - [Glossary](reference/glossary.md)

@@ -104,6 +104,7 @@ reviewers see reference changes in the diff that causes them:
 | `cli/index.md` and one `cli/COMMAND.md` per top-level command | `build_parser()` and `DELEGATED` in `python/rflow/_local_cli.py`, the parsers it delegates to, and `recovery-help.txt` for the native `rflow recovery`, as exact `--help` text; grouped by `CLI_GROUPS` |
 | `limits.md` | the native limits block in `python/rflow/local.py`, with meanings from `LIMIT_MEANINGS` in `tools/public_docs.py` |
 | `diagnostics.md` | `docs/reference/refusals.tsv` |
+| `runtime-errors.md` | `docs/reference/runtime-errors.toml`, checked against every runtime error code in the code (see below) |
 
 `refusals.tsv` and `recovery-help.txt` are written from the native tables by
 flow-cli tests, which fail when the committed copy is stale. Rewrite them with:
@@ -135,6 +136,21 @@ docstring is refused; for a constant, put the docstring in a string literal
 right after the assignment. Docstrings are prose: a paragraph of `>>>`
 examples, or one indented under the paragraph before it, renders as a code
 block, and an unbalanced backtick is refused.
+
+`runtime-errors.md` lists the codes that `rflow` and the SDK print in a coded
+message (`CODE: message`) and that are not plan refusals of `refusals.tsv`.
+The code is the inventory: `runtime_error_sites` in `tools/public_docs.py`
+collects every code that a message in `python/rflow` or `crates/flow-cli/src`
+starts with (also after a `prefix: `), every code a `refused(CODE, ...)`
+helper prints (filling the file's `ENGINE_..._{code}` template, if it has
+one), and every code constant (`const NAME: &str = "NAME"`) of
+`crates/flow-engine/src`. `runtime-errors.toml` gives each code a section,
+`when` and `next`; a code printed from a value the scan cannot follow, such as
+the run outcome table, names its defining file in `source`. `check-generated`
+fails when a code is found and not described, when a described code is no
+longer found (or its `source` no longer contains it), and when a code is also
+in `refusals.tsv`. Diagnostics that the engine nests in one message, such as
+the `[CODE] message` list of `ENGINE_PLAN_INVALID`, are not listed one by one.
 
 ## Internal vocabulary
 

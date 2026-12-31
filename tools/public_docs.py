@@ -907,7 +907,9 @@ def diagnostics_reference(root):
         "request and run nothing: they print one JSON object, "
         "`{\"version\":1,\"ok\":...,\"diagnostics\":[...]}`, and exit with "
         "status 0 if the request is accepted or 1 if it is refused. From Python, "
-        "the `PlanRefused` exception lists them in `codes` and `diagnostics`.\n",
+        "the `PlanRefused` exception lists them in `codes` and `diagnostics`. "
+        "Errors that a command meets while it works are listed under "
+        "[runtime errors](runtime-errors.md).\n",
         "Most rows are combinations of features that the current release "
         "does not run together yet. Rows marked *By design* stay refused, for the reason given. "
         "Each section names the step that refuses.\n",
@@ -922,6 +924,198 @@ def diagnostics_reference(root):
     return "\n".join(parts)
 
 
+# Runtime errors: the codes `rflow` and the SDK print in a coded message
+# (`CODE: message`) that are not plan refusals of the ledger above. The code
+# is the inventory: `runtime_error_sites` finds every such code in the
+# shipped sources, and RUNTIME_ERRORS says what each one means.
+RUNTIME_ERRORS = "docs/reference/runtime-errors.toml"
+# Where codes are defined: the messages of LITERAL_SOURCES, plus the code
+# constants of the execution engine, whose diagnostics the commands print
+# under their own code.
+ENGINE_SOURCES = "crates/flow-engine/src"
+# A code at the start of a message, or after a `prefix: `: `STORE_BUSY: ...`,
+# `flow: SENSOR_NOT_FOUND: ...` or `orders.py:3: INVALID_ASSET_BINDING: ...`.
+# A `{...}` part is a template that the file's `refused` helper fills in
+# (`ENGINE_ARTIFACT_RESTORE_{code}`).
+CODED_MESSAGE = re.compile(
+    r"(?:\A|: )([A-Z][A-Z0-9]*(?:_(?:[A-Z0-9]+|\{\w*\}))+|\{\w*\}(?:_[A-Z0-9]+)+): "
+)
+# A coded-refusal helper call: `refused("DEPLOY_STORE", ...)` or
+# `refused(flow_engine::order::ORDER_STREAM_UNKNOWN, ...)`.
+CODED_CALL = re.compile(
+    r"\brefused\(\s*(?:\"([A-Z][A-Z0-9_]*)\"|(?:\w+::)*([A-Z][A-Z0-9_]+))\s*,"
+)
+CODE_CONSTANT = re.compile(
+    r"^\s*(?:pub(?:\([\w:]+\))? )?const ([A-Z][A-Z0-9_]*): &(?:'static )?str = "
+    r"\"([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\";",
+    re.MULTILINE,
+)
+TEST_MODULE = re.compile(r"^#\[cfg\(test\)\]\s*\nmod \w+ \{", re.MULTILINE)
+
+
+def ledger_codes(root):
+    """The codes of the plan refusal ledger, which `diagnostics.md` lists."""
+    return {
+        line.split("\t", 1)[0]
+        for line in read_source(root, REFUSALS).decode().splitlines()
+        if line and not line.startswith("#")
+    } - {"code"}
+
+
+def without_tests(text):
+    found = TEST_MODULE.search(text)
+    return text[: found.start()] if found else text
+
+
+def engine_files(root):
+    for path in sorted((root / ENGINE_SOURCES).rglob("*.rs")):
+        relative = path.relative_to(root)
+        if "conformance" in relative.parts or re.search(r"_tests?\.rs$", path.name):
+            continue
+        yield str(relative), path
+
+
+def runtime_error_sites(root):
+    """Each runtime error code with its `file:line` sites, outside the ledger.
+
+    A code is a runtime error code when a message of the SDK or `rflow`
+    starts with it, a `refused(CODE, ...)` helper prints it, or the
+    execution engine defines it as a code constant (`const NAME: &str =
+    "NAME"`), which the commands print with the engine's message.
+    """
+    sites = {}
+    constants = {}
+    for relative, path in [*literal_files(root), *engine_files(root)]:
+        if path.suffix != ".rs":
+            continue
+        text = without_tests(path.read_text(encoding="utf-8"))
+        for match in CODE_CONSTANT.finditer(text):
+            constants.setdefault(match[1], set()).add(match[2])
+            if relative.startswith(ENGINE_SOURCES) and match[1] == match[2]:
+                line = text.count("\n", 0, match.start()) + 1
+                sites.setdefault(match[2], []).append(f"{relative}:{line}")
+    for relative, path in literal_files(root):
+        text = path.read_text(encoding="utf-8")
+        messages = python_messages if path.suffix == ".py" else rust_messages
+        templates = set()
+        for line, message in messages(text):
+            for found in CODED_MESSAGE.findall(message):
+                if "{" in found:
+                    templates.add(re.sub(r"\{\w*\}", "{}", found))
+                else:
+                    sites.setdefault(found, []).append(f"{relative}:{line}")
+        if path.suffix != ".rs":
+            continue
+        # The file's own `refused` helper fills its code template; without
+        # one the code is the whole prefix (`deployment::refused`).
+        if len(templates) > 1:
+            raise ValueError(
+                f"{relative}: a file has at most one code template, found {sorted(templates)}"
+            )
+        template = templates.pop() if templates else "{}"
+        text = without_tests(text)
+        for call in CODED_CALL.finditer(text):
+            line = text.count("\n", 0, call.start()) + 1
+            if call[1]:
+                value = call[1]
+            elif len(constants.get(call[2], ())) == 1:
+                (value,) = constants[call[2]]
+            else:
+                raise ValueError(f"{relative}:{line}: cannot resolve the code constant {call[2]}")
+            sites.setdefault(template.format(value), []).append(f"{relative}:{line}")
+    for code in ledger_codes(root):
+        sites.pop(code, None)
+    return sites
+
+
+def runtime_error_sources(root):
+    """The files that `source` entries of RUNTIME_ERRORS name."""
+    catalog = tomllib.loads(read_source(root, RUNTIME_ERRORS).decode())
+    return sorted({entry["source"] for entry in catalog["codes"].values() if "source" in entry})
+
+
+def runtime_errors(root):
+    """The described runtime error codes by section, checked against the code."""
+    catalog = tomllib.loads(read_source(root, RUNTIME_ERRORS).decode())
+    if set(catalog) != {"sections", "codes"}:
+        raise ValueError(f"{RUNTIME_ERRORS}: expected [sections.*] and [codes.*] tables")
+    sections = catalog["sections"]
+    for name, section in sections.items():
+        if set(section) - {"title", "intro"} or not isinstance(section.get("title"), str):
+            raise ValueError(f"{RUNTIME_ERRORS}: section {name} needs a title and an optional intro")
+    sites = runtime_error_sites(root)
+    ledger = ledger_codes(root)
+    rows = {name: [] for name in sections}
+    for name, entry in catalog["codes"].items():
+        if not re.fullmatch(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+", name):
+            raise ValueError(f"{RUNTIME_ERRORS}: invalid code {name!r}")
+        if set(entry) - {"section", "when", "next", "source"} or not all(
+            isinstance(entry.get(key), str) and entry[key].strip()
+            for key in ("section", "when", "next")
+        ):
+            raise ValueError(f"{RUNTIME_ERRORS}: {name} needs section, when and next")
+        if entry["section"] not in rows:
+            raise ValueError(f"{RUNTIME_ERRORS}: {name} names no section {entry['section']!r}")
+        if name in ledger:
+            raise ValueError(
+                f"{RUNTIME_ERRORS}: {name} is a plan refusal; `diagnostics.md` lists it"
+            )
+        # A code printed from a value the scan cannot follow (a table of
+        # codes, or the Python run outcomes) names the file that defines it.
+        if "source" in entry:
+            if name in sites:
+                raise ValueError(f"{RUNTIME_ERRORS}: {name} is found in the code; remove its source")
+            text = read_source(root, entry["source"]).decode()
+            if f'"{name}"' not in text:
+                raise ValueError(f"{RUNTIME_ERRORS}: {entry['source']} no longer defines {name}")
+        elif name not in sites:
+            raise ValueError(
+                f"{RUNTIME_ERRORS}: no message prints {name}; remove it or name its source"
+            )
+        rows[entry["section"]].append((name, entry))
+    if missing := sorted(sites.keys() - catalog["codes"].keys()):
+        raise ValueError(
+            f"describe the new runtime error codes in {RUNTIME_ERRORS}: "
+            + ", ".join(f"{name} ({sites[name][0]})" for name in missing)
+        )
+    if empty := [name for name, found in rows.items() if not found]:
+        raise ValueError(f"{RUNTIME_ERRORS}: sections without codes: {empty}")
+    return sections, rows
+
+
+def runtime_errors_reference(root):
+    """Render the runtime error codes, section by section."""
+    sections, rows = runtime_errors(root)
+    parts = [
+        "# Runtime errors\n",
+        GENERATED_NOTICE.format(source=f"`{RUNTIME_ERRORS}`, checked against the code"),
+        "These are the codes that `rflow` and the Python SDK report when a "
+        "command cannot do what it was asked, apart from the plan refusals "
+        "listed under [diagnostics](diagnostics.md). A refused command prints "
+        "one line on standard error that contains `CODE: message`, where the "
+        "message names the exact value that was refused. Unless a row says "
+        "otherwise, the command exits with status 2. From Python, the same "
+        "text is the message of the exception, usually `LocalCommandError` "
+        "for a command and `ValueError` for a declaration.\n",
+        "Most messages also say what was written. *Nothing was written* means "
+        "that repeating the command after a fix is safe.\n",
+    ]
+    for name, section in sections.items():
+        parts.append(f"## {section['title']}\n")
+        if section.get("intro"):
+            parts.append(inline_markdown(section["intro"].strip()) + "\n")
+        parts.append(
+            "| Code | When it happens | What to do |\n| --- | --- | --- |\n"
+            + "".join(
+                f'| <code id="{code_name}">{code_name.replace("_", "_<wbr>")}</code> | '
+                f"{inline_markdown(entry['when'].strip())} | "
+                f"{inline_markdown(entry['next'].strip())} |\n"
+                for code_name, entry in sorted(rows[name])
+            )
+        )
+    return "\n".join(parts)
+
+
 # Generated reference pages, committed under docs/ and rebuilt by
 # `public_docs.py generate`. A renderer returns one page's text, or a
 # (pages, nav) pair for a directory of pages.
@@ -930,6 +1124,7 @@ GENERATED_PAGES = {
     "Command line (flow)": (CLI_DIR, cli_reference),
     "Limits": ("reference/limits.md", limits_reference),
     "Diagnostics and refusals": ("reference/diagnostics.md", diagnostics_reference),
+    "Runtime errors": ("reference/runtime-errors.md", runtime_errors_reference),
 }
 
 
