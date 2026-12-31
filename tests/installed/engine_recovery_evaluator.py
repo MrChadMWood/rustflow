@@ -72,6 +72,15 @@ installed ``rflow`` and ``rflow worker`` processes with separate roles:
 8. (R32-AU11-5) paused through the project file while ``w8``'s body runs,
    the evaluator's later ``abandon`` is refused ``paused`` and applies
    nothing; the hold stays for the operator.
+9. (R32-AU08-4) with ``retention.runs.keep-last: 1`` and
+   ``retention.automation.requests.keep-for: 30d`` applied, ``rflow
+   retention explain-automation wide.unlock`` keeps each request while its
+   evaluator run exists (``run_exists``); once ``rflow maintenance run --job
+   retention.runs`` removed all but the newest evaluator run, the request
+   for ``k1``, which the evaluator declined and is still held, stays while
+   that held run exists (``upstream_exists``), ``k2``'s while its run exists
+   and the others for the keep-for (``keep_for``); ``--job
+   retention.automation`` removes none of them.
 
 The kill, not a lapsed lease, is the event under test: the evaluating worker
 keeps the default lease, and the re-evaluations are counted from what the
@@ -806,6 +815,70 @@ def paused(journey):
     print("paused: an evaluator paused while its body ran applied nothing")
 
 
+RETENTION = """\
+retention:
+  runs: {keep-last: 1}
+  automation:
+    requests: {keep-for: 30d}
+"""
+
+
+def retained(journey):
+    """Step 9 (R32-AU08-4): an evaluator's request is its deduplication
+    record: it stays while its evaluator run exists, while the held run it
+    names exists, and for requests.keep-for once both are gone."""
+    case = journey.case
+    # Resumed through the project file (paused: false; dropping the key
+    # leaves the evaluator as it is).
+    journey.project.write_text(journey.base + SETTINGS
+                               + WIDE_SETTINGS.format(paused="      paused: false\n")
+                               + RETENTION)
+    case.apply()
+    listed = {e["name"]: e["state"] for e in case.flow("recovery", "evaluators")["evaluators"]}
+    require(listed[WIDE] == "active", f"evaluators: {listed}")
+    # Two more holds the evaluator declines: they stay held (a held run is
+    # not terminal, so run retention keeps it), and only the newer one's
+    # evaluator run is the flow's newest.
+    journey.make_holds("audit", ["k1", "k2"], "k")
+    automation = Worker(case, "k-automation", "--role", "automation")
+    worker = Worker(case, "k-tasks", "--role", "tasks")
+    case.wait("the k evaluations", lambda: all(
+        ("no_action", None) in journey.wide_decisions(run) for run in ("k1", "k2")),
+        worker, automation)
+    stop(worker, automation)
+    requests = journey.wide()["requests"]
+
+    def exists(run):
+        return case.count("run", f"run = '{run}'") == 1
+
+    def expected():
+        return {r["key"]: ("kept", "run_exists" if r["run"] and exists(r["run"])
+                           else "upstream_exists" if exists(held_run(r)) else "keep_for")
+                for r in requests}
+
+    def explained():
+        report = case.flow("retention", "explain-automation", WIDE, "--json")
+        return {r["key"]: (r["state"], r["reason"]) for r in report["requests"]}
+
+    before = expected()
+    require(explained() == before and ("kept", "run_exists") in before.values(),
+            f"before run retention: {explained()} != {before}")
+    removed = case.flow("maintenance", "run", "--job", "retention.runs", "--json")
+    [job] = removed["jobs"]
+    require(job["removed"], f"retention.runs removed nothing: {job}")
+    want = expected()
+    require(explained() == want, f"after run retention: {explained()} != {want}")
+    require({("kept", "upstream_exists"), ("kept", "keep_for")} <= set(want.values()),
+            f"not every reason is shown: {want}")
+    removed = case.flow("maintenance", "run", "--job", "retention.automation", "--json")
+    [job] = removed["jobs"]
+    require(not any(item.startswith(f"request:{WIDE}:") for item in job["removed"])
+            and len(journey.wide()["requests"]) == len(requests),
+            f"retention.automation removed an evaluator request: {job}")
+    print("retained: the evaluator's requests stay while their run exists, while the held "
+          "run exists (upstream_exists) and for requests.keep-for (keep_for)")
+
+
 def run(case_journey, postgres):
     case = Case(case_journey, postgres, "recovery")
     try:
@@ -819,6 +892,7 @@ def run(case_journey, postgres):
         audited(journey)
         resolved(journey)
         paused(journey)
+        retained(journey)
     finally:
         case.stop_all()
 
