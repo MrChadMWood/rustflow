@@ -120,6 +120,31 @@ class RecordedAssetDeclarations(unittest.TestCase):
         # The decorator itself admits checks beside declared assets.
         self.assertTrue(callable(local.task(assets=["s:a"], checks={"c": "s:a"})(lambda: 1)))
 
+    def test_a_mapped_window_run_reads_its_graph_as_bind_window_does(self):
+        # monthly_window keeps `rflow mapped run-window` on its old route:
+        # its frame is the bind-window reading (the consumer's declared
+        # assets are the window's publication), so the bound pins match.
+        import json
+        import tempfile
+        from pathlib import Path
+
+        source = (
+            "from rflow.local import task\n\n"
+            "@task\ndef a():\n    return 1\n\n"
+            '@task(assets=["daily:total", "summary:total"], inputs={"x": "a"})\n'
+            "def total(x):\n    return {}\n"
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            graph = Path(temp) / "graph.py"
+            graph.write_text(source, encoding="utf-8")
+            db = str(Path(temp) / "run.sqlite")
+            bound = local._execution_plan(str(graph))
+            window = json.loads(local._run_request(str(graph), db, 1, code=False)[1])
+            engine = json.loads(local._run_request(str(graph), db, 1)[1])
+        self.assertEqual(window, bound)
+        self.assertNotIn("record_assets", bound["tasks"][1])
+        self.assertTrue(engine["tasks"][1]["record_assets"] and "code" in engine)
+
     def test_worker_request_matches_the_exact_declaration(self):
         request = {
             "version": 1, "source": _SOURCE, "task": "regions", "inputs": {},
