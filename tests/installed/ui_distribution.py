@@ -11,8 +11,10 @@ The cut's wheel directory holds the platform's ``rflow`` wheel and the
     Read both wheels' metadata (one version, one Python range, the ``ui`` and
     ``all`` extras pinning ``rflow-ui`` exactly), install ``rflow[ui]`` and
     ``rflow[all]`` from a wheelhouse holding only these two files, export the
-    web app, then refuse a ``rflow-ui`` of another version at install and at
-    run time, and refuse a changed web file.
+    web app and the single-run reader, then refuse a ``rflow-ui`` of another
+    version at install and, when forced, in every catalog export that writes
+    browser files while other commands run, and refuse a changed web file in
+    the engine.
 ``--sizes``
     Report both wheels' sizes and installed footprints (scale tier, no budget).
 """
@@ -41,6 +43,8 @@ UI_FILES = ("catalog/index.html", "catalog/catalog.js", "catalog/source.js", "ca
 # The browser files an export writes beside its data: the app, or the single-run reader.
 SERVED = {"index.html", "app.js", "app.css", "app-layout.js", "catalog.js", "source.js", "catalog.css"}
 CHOOSE = ROOT / "docs/get-started/choose-what-to-install.md"
+# An old-route materialization whose single-run catalog serves the reader.
+MATERIALIZE = ROOT / "tests/fixtures/store/dependent_scalar_materialization.py"
 FOUND = "import importlib.util as u; print(u.find_spec('rflow_ui') is not None)"
 
 
@@ -92,6 +96,21 @@ class Venv:
         return Path(run([self.python, "-I", "-c", "import rflow_ui, os; "
                          "print(os.path.dirname(rflow_ui.__file__))"],
                         self.env, self.root).stdout.strip())
+
+    def catalog(self, verb, operands, code=0):
+        """Run ``rflow catalog VERB`` with ``{dest}`` replaced by a fresh empty
+        dedicated directory; a refusal must leave it empty. Returns the
+        names written, or the refusal's result."""
+        destination = self.root / f"catalog-{verb}"
+        shutil.rmtree(destination, ignore_errors=True)
+        destination.mkdir(mode=0o700)
+        argv = [destination if arg == "{dest}" else arg for arg in operands]
+        result = run([self.dir / "bin/rflow", "catalog", verb, *argv], self.env, self.root, code)
+        written = {path.name for path in destination.iterdir()}
+        if code:
+            require(not written, f"a refused {verb} wrote {sorted(written)}")
+            return result
+        return written
 
     def export(self, work, code=0):
         """Export ``work``'s first-tutorial store into a fresh ``catalog`` directory."""
@@ -225,25 +244,77 @@ def metadata_check(wheel, root):
     wrong, other = mismatched(ui, version, root)
     refused = venv.pip("install", "--no-index", "--find-links", house, other, code=1)
     require(f"rflow=={wrong}" in refused.stdout + refused.stderr, f"pip refusal: {refused.stderr}")
-    # Forced past pip, an export refuses it at run time, naming both versions;
-    # commands that use no browser files run as usual.
-    venv.pip("install", "--no-index", "--no-deps", "--force-reinstall", other)
-    catalog, result = venv.export(work, code=2)
-    require(f"rflow-ui {wrong} does not match rflow {version}" in result.stderr
-            and f'pip install "rflow[ui]=={version}"' in result.stderr, f"mismatch: {result.stderr!r}")
-    require(not any(catalog.iterdir()), "a refused export wrote files")
-    run([venv.dir / "bin/rflow", "inspect", "--db", work / "stopped.sqlite"], venv.env, work)
+    # Every catalog export that writes browser files, each into a fresh
+    # dedicated directory. With the matching rflow-ui the ones with a real
+    # source here write their browser files.
+    exports = catalog_exports(venv, work)
+    for verb, (argv, source, served) in exports.items():
+        if source:
+            written = venv.catalog(verb, argv)
+            require(served <= written, f"{verb} did not write its browser files: {sorted(written)}")
 
-    # The matching version again, with one changed web file: the engine refuses it.
+    # pip refuses a rflow-ui of another version: it pins a core that is not there.
+    wrong, other = mismatched(ui, version, root)
+    refused = venv.pip("install", "--no-index", "--find-links", house, other, code=1)
+    require(f"rflow=={wrong}" in refused.stdout + refused.stderr, f"pip refusal: {refused.stderr}")
+    # Forced past pip, every catalog export refuses it at run time, naming
+    # both versions and writing nothing; commands that use no browser files
+    # run as usual.
+    venv.pip("install", "--no-index", "--no-deps", "--force-reinstall", other)
+    for verb, (argv, _, _) in exports.items():
+        result = venv.catalog(verb, argv, code=2)
+        require(f"rflow-ui {wrong} does not match rflow {version}" in result.stderr
+                and f'pip install "rflow[ui]=={version}"' in result.stderr,
+                f"{verb} mismatch: {result.stderr!r}")
+    run([venv.dir / "bin/rflow", "inspect", "--db", work / "stopped.sqlite"], venv.env, work)
+    run([venv.dir / "bin/rflow", "runs", "list", "--db", work / "stopped.sqlite"], venv.env, work)
+
+    # The matching version again, with one changed web file: the engine
+    # refuses it before writing, on each export path that verifies the files.
     venv.pip("install", "--no-index", "--find-links", house, "--force-reinstall", f"{target}[all]")
-    venv.export(work)
+    for verb, (argv, source, served) in exports.items():
+        if source:
+            require(served <= venv.catalog(verb, argv), f"{verb} after reinstall")
     app = venv.ui_dir() / "app/app.js"
     app.write_bytes(app.read_bytes() + b"\n")
-    catalog, result = venv.export(work, code=2)
-    require("UI_FILES_INVALID" in result.stdout + result.stderr, f"tampered: {result.stderr!r}")
-    require(not any(catalog.iterdir()), "an export with a changed web file wrote files")
+    for verb, (argv, source, _) in exports.items():
+        if source or verb == "publish-managed":
+            result = venv.catalog(verb, argv, code=2)
+            require("UI_FILES_INVALID" in result.stdout + result.stderr,
+                    f"{verb} tampered: {result.stderr!r}")
+    run([venv.dir / "bin/rflow", "inspect", "--db", work / "stopped.sqlite"], venv.env, work)
     print(f"metadata: rflow and rflow-ui {version} resolve offline from the cut's two wheels; "
-          "a mismatched or changed rflow-ui is refused")
+          f"a mismatched rflow-ui is refused by {len(exports)} catalog exports and a changed "
+          "web file by the engine")
+
+
+def catalog_exports(venv, work):
+    """Each ``rflow catalog`` command that writes browser files: its operands
+    after the destination placeholder, whether this journey has a real source
+    for it, and the browser files a successful export writes."""
+    old = work / "old-route"
+    old.mkdir(mode=0o700)
+    (old / "cas").mkdir(mode=0o700)
+    (old / "tasks.py").write_text(MATERIALIZE.read_text(encoding="utf-8"), encoding="utf-8")
+    run([venv.dir / "bin/rflow", "materialize", old / "tasks.py", "--db", old / "native.sqlite",
+         "--artifact-root", old / "cas"], venv.env, old)
+    # Owner-private placeholder inputs for the exports whose sources need a
+    # PostgreSQL reader, a capture cut or an enrolled history scope.
+    placeholder = work / "placeholder.json"
+    placeholder.write_text("{}\n", encoding="utf-8")
+    placeholder.chmod(0o600)
+    engine = work / "stopped.sqlite"
+    app = {"index.html", "app.js", "app.css", "app-layout.js"}
+    reader = {"index.html", "catalog.js", "source.js", "catalog.css"}
+    return {
+        "export-workspace": (["{dest}", engine], True, app),
+        "export-engine": (["{dest}", "--db", engine], True, app),
+        "export-sqlite": ([old / "native.sqlite", "{dest}", "local-materialization-v1"], True, reader),
+        "export-workspace-postgres": (["{dest}", placeholder], False, app),
+        "export-postgres": ([placeholder, "{dest}"], False, reader),
+        "export-capture": ([engine, "{dest}", "run", "--pins", placeholder], False, reader),
+        "publish-managed": ([placeholder, placeholder], False, reader),
+    }
 
 
 def tree_bytes(path):

@@ -168,6 +168,7 @@ LATEST_JOURNEYS = {
         "engine_observed_schema", "postgres-engine_observed_schema",
     ),
     "run context": ("engine_run_context", "postgres-engine_run_context"),
+    "retry input pins": ("engine_values_retry_pins", "postgres-engine_values_retry_pins"),
     "triggers over runs and assets": ("engine_conditions", "postgres-engine_conditions"),
     "automation lineage and retention": ("automation_lineage", "postgres-automation_lineage"),
     "project file and effective configuration": ("project_show",),

@@ -17,13 +17,25 @@ S3-compatible MinIO bucket, or both:
   before anything is written unless the run passes ``--trust-codecs``;
 - ``rflow inspect`` shows each output's stored metadata and only a small
   plain value as itself; resuming the finished run runs no body again.
+
+``--retry-pins`` (S07) instead runs one retry journey on SQLite or
+PostgreSQL with a local content-addressed directory: a consumer of a stored
+default-codec object raises ``RetryTask`` and its run stops. Before the
+retry, a newer run of an edited source writes a different object for the
+same producer under a changed codec (declared JSON, which has no tuples or
+sets). ``rflow resume`` of the first run decodes the original object under
+its original codec: the newer pointer and codec reach neither the retry's
+bytes nor their interpretation.
 """
 
 import argparse
 import json
 import shutil
+import sqlite3
 import sys
 import tempfile
+import time
+from contextlib import closing
 from pathlib import Path
 
 from local_preview import ROOT, require
@@ -231,11 +243,151 @@ def check_combination(journey, backend, stores, minio, postgres):
     require(effects(cwd) == dict.fromkeys(BODIES, 1), f"{label}: resume ran a body again")
 
 
+RETRY_DELAY_MS = 5000
+
+PINNED = """\
+from pathlib import Path
+
+from rflow.local import RetryTask
+from rflow.local import task
+
+
+def record(name):
+    with Path(name + ".effect").open("a", encoding="utf-8") as effect:
+        effect.write(name + "\\n")
+
+
+@task
+def latest():
+    record("latest")
+    # Above the inline limit: a stored object under the default codec.
+    return {"tag": "original", "rows": tuple(range(4096)), "seen": {3, 1, 2}}
+
+
+@task(inputs={"value": "latest"}, retry={"delay_ms": %d})
+def use(value):
+    first = not Path("use.effect").exists()
+    record("use")
+    if first:
+        raise RetryTask()
+    return {"tag": value["tag"], "rows": len(value["rows"]),
+            "types": [type(value["rows"]).__name__, type(value["seen"]).__name__]}
+""" % RETRY_DELAY_MS
+
+# The same tasks, edited: a different object under a declared JSON codec.
+NEWER = """\
+from pathlib import Path
+
+from rflow.local import task
+
+
+def record(name):
+    with Path(name + ".effect").open("a", encoding="utf-8") as effect:
+        effect.write(name + "\\n")
+
+
+@task(output_codec="json")
+def latest():
+    record("latest")
+    return {"tag": "newer", "rows": list(range(8192)), "seen": [9]}
+
+
+@task(inputs={"value": "latest"})
+def use(value):
+    record("use")
+    return {"tag": value["tag"], "rows": len(value["rows"]),
+            "types": [type(value["rows"]).__name__, type(value["seen"]).__name__]}
+"""
+
+
+def check_retry_pins(journey, postgres):
+    label = "retry-pins-" + ("postgres" if postgres else "sqlite")
+    cwd = journey.root / label
+    cwd.mkdir()
+    (cwd / "dag.py").write_text(PINNED, encoding="utf-8")
+    (cwd / "newer.py").write_text(NEWER, encoding="utf-8")
+    values = cwd / "values"
+    values.mkdir(mode=0o700)
+    if postgres:
+        db = "values_retry_pins"
+        journey.sql("postgres", f"CREATE DATABASE {db}")
+        target, env = ["--postgres"], journey.flow_env(db)
+
+        def rows(query):
+            return [tuple(json.loads(line).values()) for line in journey.sql(
+                db, f"SET search_path TO flow_native_v2; SELECT row_to_json(q) FROM ({query}) AS q"
+            ).splitlines() if line.startswith("{")]
+    else:
+        path = cwd / "run.sqlite"
+        target, env = ["--db", str(path)], journey.env
+
+        def rows(query):
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+                return conn.execute(query).fetchall()
+    flow = journey.flow
+
+    def invoke(name, argv, code=0):
+        return json.loads(journey.command(f"{label} {name}", argv, cwd=cwd, env=env, code=code))
+
+    def effects():
+        return {path.stem: path.read_text().count("\n") for path in cwd.glob("*.effect")}
+
+    def pins(run):
+        # The retry's exact input pins and the producer's accepted receipt.
+        return (rows(f"SELECT task, inputs FROM invocation WHERE run = '{run}' ORDER BY task"),
+                rows(f"SELECT task, epoch, commit_id, outcome FROM acceptance "
+                     f"WHERE run = '{run}' AND task = 'latest'"))
+
+    stored = ["--artifact-root", str(values)]
+    started = time.time_ns() // 1_000_000
+    first = invoke("first run", [flow, "run", "dag.py", *target, *stored, "--run-id", "first",
+                                 "--max-attempts", "2"], code=1)
+    tasks = first["tasks"]
+    require(tasks["latest"]["state"] == "succeeded" and tasks["use"]["state"] == "retry_wait",
+            f"{label}: first run: {first}")
+    original = tasks["latest"]["outputs"]["return"]
+    require(original["representation"] == "external", f"{label}: not a stored object: {original}")
+    deadline = tasks["use"]["eligible_at_ms"]
+    require(started + RETRY_DELAY_MS <= deadline, f"{label}: retry deadline {deadline}")
+    retained = pins("first")
+    require(effects() == {"latest": 1, "use": 1}, f"{label}: {effects()}")
+
+    # Before the retry: a newer run of the edited tasks writes another object
+    # for the same producer under another codec.
+    newer = invoke("newer run", [flow, "run", "newer.py", *target, *stored, "--run-id", "newer"])
+    moved = newer["tasks"]["latest"]["outputs"]["return"]
+    require(newer["state"] == "succeeded"
+            and newer["tasks"]["use"]["value"] == {"tag": "newer", "rows": 8192,
+                                                   "types": ["list", "list"]}, f"{label}: {newer}")
+    require(moved["representation"] == "external" and moved["digest"] != original["digest"]
+            and moved["codec_contract"] != original["codec_contract"],
+            f"{label}: the newer run did not change the object and codec: {original} {moved}")
+    require(effects() == {"latest": 2, "use": 2}, f"{label}: {effects()}")
+    require(time.time_ns() // 1_000_000 < deadline, f"{label}: setup crossed the retry deadline")
+    time.sleep((max(0, deadline - time.time_ns() // 1_000_000) + 75) / 1000)
+
+    resumed = invoke("resume", [flow, "resume", "dag.py", *target, *stored, "--run-id", "first"])
+    require(resumed["state"] == "succeeded" and resumed["tasks"]["use"]["value"] == {
+        "tag": "original", "rows": 4096, "types": ["tuple", "set"]}, f"{label}: retry: {resumed}")
+    require(resumed["tasks"]["latest"]["outputs"]["return"] == original,
+            f"{label}: the first run's object changed: {resumed['tasks']['latest']}")
+    require(pins("first") == retained, f"{label}: the retry's pins changed")
+    require(rows("SELECT epoch, state FROM attempt WHERE run = 'first' AND task = 'use' "
+                 "ORDER BY epoch") == [(1, "failed"), (2, "succeeded")], f"{label}: use attempts")
+    require(effects() == {"latest": 2, "use": 3}, f"{label}: the producer ran again: {effects()}")
+    later = invoke("inspect newer", [flow, "inspect", *target, "--run-id", "newer"])
+    require(later["tasks"]["latest"]["outputs"]["return"] == moved, f"{label}: newer changed")
+    print(f"{label}: the retry decoded its original object under its original codec after a "
+          "newer run moved the producer's object and codec")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
     parser.add_argument("--postgres", action="store_true", help="use a socket-only PostgreSQL 16 fixture")
     parser.add_argument("--image", default="postgres:16.4", help="cached image for --postgres")
+    parser.add_argument("--retry-pins", action="store_true",
+                        help="run only the S07 retry journey (local artifact directory)")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
@@ -248,6 +400,17 @@ def main():
             root = Path(temp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
             docker = shutil.which("docker")
+            if args.retry_pins:
+                journey = Journey(root, docker)
+                journey.install(wheel)
+                if args.postgres:
+                    require(docker is not None, "Docker with a cached PostgreSQL image is required")
+                    with journey.server(args.image, expected_major=16):
+                        check_retry_pins(journey, True)
+                else:
+                    check_retry_pins(journey, False)
+                print(f"PASS installed engine retry pins ({backend}): {wheel}")
+                return 0
             require(docker is not None, "Docker with cached MinIO (and PostgreSQL) images is required")
             journey = Journey(root, docker)
             journey.install(wheel)
