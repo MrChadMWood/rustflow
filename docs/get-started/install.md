@@ -200,7 +200,8 @@ such as Docker Desktop on Apple silicon, it writes the ARM64 wheel. Copy
 `wheels/release` to the Linux machine or into your image and
 [install the wheel](#install-the-wheel) from it. `wheels/release` also holds
 `SHA256SUMS` and `release-manifest.json`, which names the source commit.
-`packaging/container/README.md` lists the build arguments.
+`packaging/container/README.md` lists the build arguments and the commands
+for Docker without BuildKit.
 
 ## Platform support
 

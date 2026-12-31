@@ -3,14 +3,26 @@
 For people without a Linux build host. `Dockerfile` builds the `rflow` wheels
 and the `rflow-ui` wheel from a clean, committed source checkout with
 `tools/build_local_preview.py`, then collects them with
-`tools/release_assets.py`. You need Docker with BuildKit (the default builder
-since Docker 23) and a clone of the repository:
+`tools/release_assets.py`. You need Docker and a clone of the repository.
+With BuildKit (Docker's default builder, through the `buildx` component):
 
 ```sh
 git clone https://github.com/MrChadMWood/rustflow.git
 cd rustflow
 docker build -f packaging/container/Dockerfile --build-arg JOBS=4 \
     --output type=local,dest=wheels .
+```
+
+Without BuildKit, build the `build` stage as an image and copy the files out
+of it, then remove it:
+
+```sh
+docker build -f packaging/container/Dockerfile --target build --build-arg JOBS=4 \
+    -t rflow-wheels .
+container=$(docker create rflow-wheels true)
+docker cp "$container:/out" wheels
+docker rm "$container"
+docker rmi rflow-wheels
 ```
 
 Run it from the root of the clone. A linked Git worktree does not work (its
@@ -50,9 +62,10 @@ Build arguments:
 
 The `toolchain` stage downloads the Rust toolchain pinned in
 `rust-toolchain.toml`, cargo-zigbuild and zig. The `sources` stage copies the
-checkout and runs `cargo fetch --locked`. The build stage runs with
-`--network=none`; Docker caches the earlier stages, so a rebuild of a new
-commit downloads only Cargo dependencies that changed.
+checkout and runs `cargo fetch --locked`. The build stage runs the builder
+with `--offline`, so Cargo uses only those fetched dependencies. Docker caches
+the toolchain stage, so a rebuild of a new commit downloads only the Cargo
+dependencies.
 
 Install the result as described in [install](../../docs/get-started/install.md),
 pointing `--find-links` at `wheels/release`.
