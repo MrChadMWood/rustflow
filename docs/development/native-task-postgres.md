@@ -863,11 +863,10 @@ then race proposals with different cursors and different payloads for one
 shared request key, first on a new head and then on an established one. Each
 round has exactly one acceptance; every other contender and a later retry are
 stale and leave no evaluation, link or intent.
-The installed `tests/installed/ordinary_postgres_orders_merge.py --sensor-race`
-lane uses the public `rflow capture ordered-sensor-wake` route instead of these
-fixtures. Two different wakes for one revision wait on the deployment row inside
-their write transactions. Exactly one advances the head; the loser exits 2, and
-retry or replay changes nothing.
+On the execution engine, the installed `engine_capture_automation` journey
+(R32-P09) starts two automation-role jobs together on one due sensor: one
+evaluation of the revision starts, and the sensor's cursor stays apart from
+the checkpoint of the source its requested runs capture from.
 
 The third test (`native_worker_postgres::join_running_workers`) uses a separate
 fresh database on the same server. Test subprocesses inherit one

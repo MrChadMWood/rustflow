@@ -102,3 +102,57 @@ pending again, to rebuild the destination; it is refused with
 
 A version a consumer has not confirmed or skipped is kept by
 [retention](retention.md#consumers) for reason `unconsumed`, however old.
+
+## Start a load while versions are pending
+
+A trigger with the condition `{consumer: NAME, is: pending}` starts its
+flow while the consumer has pending versions, so a backlog is loaded even
+when the newest poll of the source found nothing:
+
+```yaml
+triggers:
+  backlog:
+    flow: load
+    when: {consumer: load.apply.batches, is: pending}
+    every: 1m
+```
+
+It starts one run at a time (none while its run is outstanding) and, like
+any whole-asset trigger, one per distinct evidence: the consumer's
+generation, pending count and oldest pending version. A load that fails
+and leaves the same versions pending is started again when that evidence
+changes, for example when a newer version lands; `rflow triggers show`
+reports the leaf `pending` or `nothing_pending` with the count. See
+[triggers](../formats/project-file.md#triggers).
+
+The flow that captures the versions is started by a schedule, a sensor or
+a run of its own. Their cursors are not the source's: a sensor's cursor
+says which requests it made, the source's cursor (`rflow sources show`)
+what the capturing task has read, and a sensor reset or a replayed
+request never moves the source.
+
+A backfill over a flow with a consumer port selects like any run: each
+member gets the oldest pending versions, up to the port's `limit`, and a
+member that finds nothing pending is skipped (`nothing_pending`). With
+`--order sequential` the members take the versions in arrival order.
+
+## See consumers and sources in a plan
+
+`rflow project plan` lists under each flow the consumers and sources it
+adds or removes, and its JSON carries every one on the flow's action
+(`consumers`: `name`, `asset`, `task`, `change` `added`, `kept` or
+`removed`, and `pending`; `sources`: `name`, `task`, `change` and the
+source's `revision`; a source is `added`, revision 0, until its first poll
+writes it):
+
+```text
+create flow extract
+  added source orders (revision 0)
+create flow load
+  added consumer load.apply.batches of raw:orders (0 pending)
+```
+
+A consumer the flow no longer declares is `removed` with what is still
+pending for it, and the plan warns `CONSUMER_REMOVED`: its pending versions
+stay kept by retention until `rflow consumers skip NAME` records them.
+`rflow project apply` prints the same lines.

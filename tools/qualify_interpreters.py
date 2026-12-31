@@ -128,7 +128,6 @@ LATEST_JOURNEYS = {
         "postgres-ordered-inbox-mixed-schemas",
         "postgres-remote-destination",
         "postgres-worked-case-orders-merge", "postgres-paged-ordered-merge-sensor",
-        "postgres-ordered-merge-sensor-race",
     ),
     "schedules, sensors, windows and backfills": (
         "ordinary_daily_schedule", "ordinary_object_schedule", "daily_backfill_campaign",

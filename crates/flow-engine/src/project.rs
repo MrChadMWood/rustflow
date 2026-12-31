@@ -606,6 +606,33 @@ pub fn duration_ms(text: &str) -> Option<Option<i64>> {
 }
 
 impl<S: Store> Engine<S> {
+    /// The consumers and sources a flow's plan declares and retires
+    /// (CAP-03), as members of its action, with their warnings.
+    fn capture_extra(
+        tx: &mut S::Tx<'_>,
+        entry: &mut Planned,
+        warnings: &mut Vec<Json>,
+        plan: Option<&PlanSpec>,
+        stored: &(
+            Vec<flow_store_api::consumers::ConsumerRow>,
+            Vec<flow_store_api::sources::SourceRow>,
+        ),
+    ) -> Result<()> {
+        let changes = crate::consumers::capture_changes(tx, &entry.name, plan, stored)?;
+        if !changes.consumers.is_empty() {
+            entry
+                .extra
+                .insert("consumers".into(), Json::Array(changes.consumers));
+        }
+        if !changes.sources.is_empty() {
+            entry
+                .extra
+                .insert("sources".into(), Json::Array(changes.sources));
+        }
+        warnings.extend(changes.warnings);
+        Ok(())
+    }
+
     /// The deployment's applied project state from one read.
     pub fn project_status(&mut self) -> Result<ProjectStatus> {
         let mut tx = self.store.begin(Intent::Read)?;
@@ -640,6 +667,7 @@ impl<S: Store> Engine<S> {
         let automations = automation::load_all(&mut tx)?;
         let domains = partitions::load_all(&mut tx)?;
         let bindings = partitions::load_bindings(&mut tx)?;
+        let capture = crate::consumers::stored_capture(&mut tx)?;
         let mut planned = Vec::new();
         let mut documents = Map::new();
         let mut warnings = desired.warnings.clone();
@@ -707,6 +735,13 @@ impl<S: Store> Engine<S> {
                 }
             }
             let mut entry = Planned::new("flow", flow.name.clone(), values, stored);
+            Self::capture_extra(
+                &mut tx,
+                &mut entry,
+                &mut warnings,
+                Some(&flow.plan),
+                &capture,
+            )?;
             if let Some(row) = row {
                 ownership(&mut entry, &row.managed_by, &owner, desired)?;
                 if entry.forced.is_none() && row.state == FlowState::Retired {
@@ -764,6 +799,7 @@ impl<S: Store> Engine<S> {
                         "automations".into(),
                         automation::of_flow(&mut tx, &automations, &row.name)?,
                     );
+                    Self::capture_extra(&mut tx, &mut entry, &mut warnings, None, &capture)?;
                     planned.push(entry);
                 }
             }

@@ -79,6 +79,14 @@ class Parsing(unittest.TestCase):
         self.assertEqual(when["all"][1:], [{"asset": "sales:orders", "is": "checked"},
                                            {"asset": "sales:fx", "is": "materialized"}])
 
+    def test_a_consumer_predicate_is_accepted(self):
+        document = self.load(
+            "triggers:\n  backlog:\n    flow: load\n    when:\n      all:\n"
+            "        - {consumer: load.apply.batches, is: pending}\n"
+            "        - not: {asset: 'sales:orders', is: missing}\n")
+        when = document["settings"]["triggers"]["backlog"]["when"]["value"]
+        self.assertEqual(when["all"][0], {"consumer": "load.apply.batches", "is": "pending"})
+
     def test_slice_predicates_scopes_and_deps_are_accepted(self):
         document = self.load(
             "triggers:\n  refresh:\n    flow: load\n    max-candidates: 32\n    when:\n"
@@ -126,6 +134,9 @@ class Parsing(unittest.TestCase):
             "flow: load\n    when: {all: [{run: extract, is: failed},"
             " {deps: x, any: updated}]}": "run-scoped trigger reads whole assets",
             "flow: load\n    when: {deps: x, some: updated}": "CONDITION_INVALID",
+            "flow: load\n    when: {consumer: load.apply.batches, is: updated}":
+                "of a consumer is pending",
+            "flow: load\n    when: {consumer: '', is: pending}": "names a consumer",
             "flow: load\n    when: {asset: x, is: missing}\n    max-candidates: 257":
                 "at most 256",
             "flow: load\n    when: {not: {run: extract, is: failed}}": "at the root",

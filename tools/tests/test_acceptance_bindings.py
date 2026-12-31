@@ -276,7 +276,7 @@ class PublicScheduleBinding(unittest.TestCase):
         names = _test_names('flow-cli', 'schedule_operator')
         self.assertFalse(_selects('no_such_case_anywhere', names))
         self.assertTrue(_selects('wheel_installed_public_manual_schedule_handoff', names))
-        self.assertTrue(_selects('installed_public_batch_capture::wheel_installed_schedule_backfill_',
+        self.assertTrue(_selects('installed_public_future_poll::wheel_installed_public_prior_',
                                  names))
 
 

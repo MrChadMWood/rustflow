@@ -888,3 +888,141 @@ fn busy(name: &str, holder: &ApplicationRow) -> crate::Error {
         ),
     )
 }
+
+/// What a project plan shows of one flow's consumers and sources (CAP-03):
+/// each declared consumer and source, `added` (no row yet) or `kept`,
+/// and each stored one the flow no longer declares, `removed`, with the
+/// consumer's pending count and the source's revision. A removed
+/// consumer's pending versions stay kept (retention reason `unconsumed`)
+/// until `rflow consumers skip`; the plan warns of them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct CaptureChanges {
+    pub consumers: Vec<serde_json::Value>,
+    pub sources: Vec<serde_json::Value>,
+    pub warnings: Vec<serde_json::Value>,
+}
+
+/// Every stored consumer and source, read once per plan.
+pub(crate) fn stored_capture<T: Tx + ?Sized>(
+    tx: &mut T,
+) -> Result<(Vec<ConsumerRow>, Vec<flow_store_api::sources::SourceRow>), StoreError> {
+    let mut consumers = Vec::new();
+    loop {
+        let after = consumers.last().map(|row: &ConsumerRow| row.name.clone());
+        let page = tx.load_consumers(after.as_deref(), 1000)?;
+        let full = page.len() == 1000;
+        consumers.extend(page);
+        if !full {
+            break;
+        }
+    }
+    let mut sources = Vec::new();
+    loop {
+        let after = sources
+            .last()
+            .map(|row: &flow_store_api::sources::SourceRow| row.name.clone());
+        let page = tx.load_sources(after.as_deref(), 1000)?;
+        let full = page.len() == 1000;
+        sources.extend(page);
+        if !full {
+            break;
+        }
+    }
+    Ok((consumers, sources))
+}
+
+/// The flow of a stored consumer's owning `FLOW.TASK`.
+fn owner_flow(task: &str) -> Option<&str> {
+    task.rsplit_once('.').map(|(flow, _)| flow)
+}
+
+/// [`CaptureChanges`] of `flow`, declared by `plan` (`None`: the plan
+/// retires the flow, so every stored one is removed).
+pub(crate) fn capture_changes<T: Tx + ?Sized>(
+    tx: &mut T,
+    flow: &str,
+    plan: Option<&PlanSpec>,
+    stored: &(Vec<ConsumerRow>, Vec<flow_store_api::sources::SourceRow>),
+) -> Result<CaptureChanges, StoreError> {
+    use serde_json::json;
+    let (consumers, sources) = stored;
+    let mut out = CaptureChanges::default();
+    let mut declared = std::collections::BTreeSet::new();
+    if let Some(plan) = plan {
+        for (task, ports) in &plan.partitions.ports {
+            for port in &ports.consumes {
+                let Ok(policy) = Policy::of(port, Some(flow), task) else {
+                    continue;
+                };
+                let row = consumers.iter().find(|row| row.name == policy.name);
+                let pending = match row {
+                    Some(_) => tx.load_consumer_counts(&policy.name)?.pending,
+                    None => 0,
+                };
+                out.consumers.push(json!({
+                    "name": policy.name,
+                    "asset": policy.asset,
+                    "task": task,
+                    "change": if row.is_some() { "kept" } else { "added" },
+                    "pending": pending,
+                }));
+                declared.insert(policy.name);
+            }
+        }
+    }
+    for row in consumers {
+        if owner_flow(&row.task) != Some(flow) || declared.contains(&row.name) {
+            continue;
+        }
+        let pending = tx.load_consumer_counts(&row.name)?.pending;
+        out.consumers.push(json!({
+            "name": row.name,
+            "asset": row.asset,
+            "task": row.task.rsplit_once('.').map_or("", |(_, task)| task),
+            "change": "removed",
+            "pending": pending,
+        }));
+        if pending > 0 {
+            out.warnings.push(json!({
+                "code": "CONSUMER_REMOVED",
+                "flow": flow,
+                "consumer": row.name,
+                "pending": pending,
+                "message": format!(
+                    "rflow: consumer {} is no longer declared by flow {flow}; its {pending} \
+                     pending versions stay kept until `rflow consumers skip {}` records them",
+                    row.name, row.name
+                ),
+            }));
+        }
+    }
+    let mut named = std::collections::BTreeSet::new();
+    if let Some(plan) = plan {
+        for (task, spec) in &plan.sources {
+            let name = spec
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("{flow}.{task}"));
+            let row = sources.iter().find(|row| row.name == name);
+            out.sources.push(json!({
+                "name": name,
+                "task": task,
+                "change": if row.is_some() { "kept" } else { "added" },
+                "revision": row.map_or(0, |row| row.revision),
+            }));
+            named.insert(name);
+        }
+    }
+    for row in sources {
+        if row.flow.as_deref() != Some(flow) || named.contains(&row.name) {
+            continue;
+        }
+        out.sources.push(json!({
+            "name": row.name,
+            "task": row.task,
+            "change": "removed",
+            "revision": row.revision,
+        }));
+    }
+    Ok(out)
+}
