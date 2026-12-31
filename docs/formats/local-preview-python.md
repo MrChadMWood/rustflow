@@ -341,6 +341,20 @@ report without source or CAS access.
   syntax, declarations, bindings and the whole graph without importing source,
   executing it, or opening the database. The worker receives the exact decoded
   source text, including original line endings, not a path to reopen.
+- Nesting depth is bounded only by the Python that plans or runs the task:
+  the planner and the engine worker compile the module's text and walk its
+  syntax tree with explicit stacks, so a body such as `return a0 + a1 + ... +
+  a999` or a long `if`/`elif` chain plans and runs wherever that Python
+  compiles it. CPython's own limits differ by version: in a function body,
+  3.11 accepts about 2,900 chained operators or `elif` branches, and 3.12 and
+  later about 5,900 `elif` branches and 9,900 chained operators (3.14 about
+  28,000). Past that, `rflow plan` refuses the file with `line N: task NAME
+  nests too deeply for Python 3.X's compiler (...)`, naming the first
+  top-level statement that fails, and an attempt on a worker whose Python
+  cannot compile the module fails with `task NAME cannot start: Python
+  cannot compile module M: ...`. Parentheses nest at most 200 deep (`too
+  many nested parentheses for Python's compiler`). Split a long chain, for
+  example `sum([a0, a1, ...])`.
 - On the execution engine the plan names the file's module (its file name,
   or `flow_plan` when the name is not a usable module name). The stored plan
   retains the module's

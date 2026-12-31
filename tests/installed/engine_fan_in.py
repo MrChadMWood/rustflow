@@ -19,7 +19,11 @@ PostgreSQL 16.4 deployment. Through the installed ``rflow``:
    bound: 10,001 predecessors, and 10,001 data inputs. No plan file is
    written, so nothing is applied;
 3. ``rflow project apply`` without its plan file names the missing
-   ``FILE`` instead of only pointing at ``--help``.
+   ``FILE`` instead of only pointing at ``--help``;
+4. (SQLite) a deep task body: ``finish`` binds 1,000 roots and returns
+   ``a0 + a1 + ... + a999``, an expression 1,000 levels deep. ``rflow plan``,
+   ``project plan``/``apply`` and ``rflow run`` take it, and the run's
+   ``finish`` writes the sum.
 """
 
 import argparse
@@ -172,6 +176,49 @@ def terse_refusals(case):
                  code=2, error="invalid command arguments; see --help (missing FILE)")
 
 
+# --- Step 4: a deep task body (separate from the wide-join steps above). ---
+DEEP_ROOTS = 1000
+
+
+def deep_body_flow(marks):
+    """``finish`` binds ``DEEP_ROOTS`` roots and sums them with one
+    ``a0 + a1 + ...`` chain, a left-nested expression as deep as it is long."""
+    lines = ["from pathlib import Path", "from rflow.local import task", ""]
+    for at in range(DEEP_ROOTS):
+        lines += ["@task", f"def r{at}():", f"    return {at}", ""]
+    bindings = ", ".join(f'"a{at}": r{at}' for at in range(DEEP_ROOTS))
+    parameters = ", ".join(f"a{at}" for at in range(DEEP_ROOTS))
+    total = " + ".join(f"a{at}" for at in range(DEEP_ROOTS))
+    lines += [f"@task(inputs={{{bindings}}})", f"def finish({parameters}):",
+              f"    total = {total}",
+              f"    with Path({str(marks)!r}).open('a') as out:",
+              "        out.write(f'finish {total}\\n')",
+              "    return total", ""]
+    return "\n".join(lines)
+
+
+def deep_body_run(case):
+    # 4. Planning, apply and the engine worker read a 1,000-level body.
+    marks = case.root / "deep_sum.marks"
+    path = case.project / "flows" / "deep_sum.py"
+    path.write_text(deep_body_flow(marks))
+    listed = case.json("plan", path)
+    (finish,) = [task for task in listed["tasks"] if task["name"] == "finish"]
+    require(len(finish["inputs"]) == DEEP_ROOTS, f"rflow plan deep_sum: {finish}")
+    plan = case.root / "deep-plan.json"
+    case.command("project plan deep_sum", "project", "plan", "--out", plan)
+    case.command("project apply deep_sum", "project", "apply", plan)
+    out = case.command("run deep_sum", "run", "--target", "shared", "deep_sum", "--slots", "8")
+    lines = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+    (exited,) = [line for line in lines if line.get("event") == "exited"]
+    report = case.json("inspect", "--run-id", exited["runs"]["started"], "--target", "shared")
+    require(report["state"] == "succeeded" and len(report["tasks"]) == DEEP_ROOTS + 1,
+            f"deep_sum: {report['state']}")
+    require(marks.read_text() == f"finish {sum(range(DEEP_ROOTS))}\n",
+            f"deep_sum: finish ran {marks.read_text()!r}")
+# --- End of step 4. ---
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -200,6 +247,8 @@ def main():
             with journey.server(args.image) if args.postgres else nullcontext():
                 case = Case(journey, args.postgres)
                 wide_joins_run(case)
+                if not args.postgres:
+                    deep_body_run(case)
                 over_the_bounds(case)
                 terse_refusals(case)
     except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:

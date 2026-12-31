@@ -192,32 +192,34 @@ def _available(code):
         return False
 
 
-class _Declarations(ast.NodeTransformer):
-    """Each bare name in a ``task(...)`` call's ``inputs`` or ``after``
-    becomes the literal task name, as planning canonicalizes it."""
-
-    @staticmethod
-    def _name(node):
-        return ast.copy_location(ast.Constant(node.id), node) if isinstance(node, ast.Name) else node
-
-    def visit_Call(self, node):
-        self.generic_visit(node)
-        if not (isinstance(node.func, ast.Name) and node.func.id == "task"):
-            return node
+def _declared_names(tree):
+    """Each bare name in a ``task(...)`` call's ``inputs`` or ``after``:
+    planning canonicalizes it to the literal task name. The walk is
+    ``ast.walk``'s queue, so it reads a module at any depth Python parses."""
+    found = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "task"):
+            continue
         for keyword in node.keywords:
             value = keyword.value
             if keyword.arg == "after" and isinstance(value, ast.List):
-                value.elts = [self._name(item) for item in value.elts]
+                found += (item for item in value.elts if isinstance(item, ast.Name))
             elif keyword.arg == "inputs" and isinstance(value, ast.Dict):
-                for index, member in enumerate(value.values):
+                for member in value.values:
                     if isinstance(member, ast.Dict):
-                        member.values = [
-                            self._name(item) if isinstance(field, ast.Constant) and field.value == "task"
-                            else item for field, item in zip(member.keys, member.values)
-                        ]
-                    else:
-                        value.values[index] = self._name(member)
-        return node
+                        found += (
+                            item for field, item in zip(member.keys, member.values)
+                            if isinstance(field, ast.Constant) and field.value == "task"
+                            and isinstance(item, ast.Name)
+                        )
+                    elif isinstance(member, ast.Name):
+                        found.append(member)
+    return found
+
+
+class SourceNestingError(Exception):
+    """The task module nests deeper than this interpreter's compiler takes."""
 
 
 class _DeclarationLoader(importlib.machinery.SourceFileLoader):
@@ -233,9 +235,15 @@ class _DeclarationLoader(importlib.machinery.SourceFileLoader):
         self._cached = cached
 
     def source_to_code(self, data, path, *, _optimize=-1):
-        tree = _Declarations().visit(ast.parse(data, filename=path))
-        return compile(ast.fix_missing_locations(tree), path, "exec", dont_inherit=True,
-                       optimize=_optimize)
+        # The module compiles from its text, with each declared name written
+        # as its literal: a rewritten tree would be converted and walked
+        # recursively, which fails well before Python's compiler does.
+        try:
+            names = _declared_names(ast.parse(data, filename=path))
+            source = local._constant_names(importlib.util.decode_source(data), names) if names else data
+            return compile(source, path, "exec", dont_inherit=True, optimize=_optimize)
+        except (RecursionError, MemoryError):
+            raise SourceNestingError(local._too_deep(importlib.util.decode_source(data))) from None
 
     def get_code(self, fullname):
         if self._cached:
@@ -930,7 +938,13 @@ def _decode_request(raw):
         if captured is not None:
             inputs[captured[0]] = captured[1]
         # Module initialization and import errors are task failures.
-        function = _task(_import(code), function_name)
+        try:
+            module = _import(code)
+        except SourceNestingError as exc:
+            raise SourceNestingError(
+                f"task {name} cannot start: Python cannot compile module {code['module']}: {exc}"
+            ) from None
+        function = _task(module, function_name)
         if evaluator == "recovery":  # AU-11.
             return _recover(function, message["run"])
         if assets is not None:

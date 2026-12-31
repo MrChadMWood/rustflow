@@ -10,6 +10,7 @@ from types import CodeType
 import warnings
 
 from .local import (
+    _ast_shape,
     _FRAME_LIMIT,
     _TASK_LIMIT,
     _check_linked_object_tasks,
@@ -116,7 +117,7 @@ def _module_parts(source, names):
         raise ValueError("missing task suite")
     # Check AST structure separately, ignoring locations that move as suites
     # grow or shrink. Keep chunks separate so bytes cannot move across holes.
-    return chunks, bodies, ast.dump(tree)
+    return chunks, bodies, _ast_shape(tree)
 
 
 def _stated_where(entries):
