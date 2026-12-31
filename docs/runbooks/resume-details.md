@@ -117,9 +117,9 @@ and cross-host continuation are out of scope.
 
 ## Resume an authored checkpoint
 
-On SQLite, PostgreSQL or a [shared deployment](shared-deployments.md), one
-scalar root can return a durable checkpoint and release its worker slot. Save
-this trusted example as `poll.py`:
+On SQLite, PostgreSQL or a [shared deployment](shared-deployments.md), any
+task can return a durable checkpoint and release its worker slot. Save this
+trusted example as `poll.py`:
 
 ```python
 from rflow.local import defer, task
@@ -145,7 +145,7 @@ rflow inspect --db poll.sqlite
 rflow resume poll.py --db poll.sqlite
 ```
 
-To [declare the same checkpoint in YAML](yaml-dag-details.md#defer-one-scalar-root),
+To [declare the same checkpoint in YAML](yaml-dag-details.md#defer-a-task),
 use `deferral: checkpoint_v1` with an unadorned `def poll(*, checkpoint)`
 and pass `--yaml dag.yaml` on run and resume.
 
@@ -158,24 +158,28 @@ checkpoint bytes and the wake (the delay after the body asked) with the run,
 and the worker slot is free. `rflow run` runs other ready work and waits for
 the wake; then a worker calls the body again with exactly those bytes, and
 the successful continuation releases the dependent with value `43`. Stopped
-while the root waits, the run stays active: `rflow inspect` reports
+while the task waits, the run stays active: `rflow inspect` reports
 `state: deferred` with the wake as `eligible_at_ms`, never the checkpoint
 bytes, and `rflow resume`, with the original source and, for YAML, the
 original manifest, goes on and waits for the wake. The corresponding SDK
 calls are `rflow.local.run`, `inspect`, and `resume`.
 
 The checkpoint is bytes, at most 16 KiB, and the delay is 1 ms to 30 days.
-Each later dispatch may defer again and receives the latest committed
-checkpoint; on SQLite a classified retry after a deferral receives it too
-(PostgreSQL refuses classified retry in a checkpoint DAG). A lost
+Each later dispatch may defer again and receives the task's pinned inputs
+and the latest committed checkpoint; a classified retry after a deferral
+receives them too, on SQLite and PostgreSQL. Any task may defer, including a
+task with data inputs, `after`, a trigger rule, assets, partitions or a
+[named limit](local-limits.md), and several tasks of one run may wait at
+once. A deferred task keeps its named-limit slot until it finishes. A
+once-only task cannot defer (`CHECKPOINT_WITH_ONCE`). A lost
 continuation is held by default; to
 [re-enter the committed checkpoint](#re-enter-a-checkpoint-after-losing-its-continuation)
-instead, declare `loss_policy="retry_safe"` on the checkpoint root.
+instead, declare `loss_policy="retry_safe"` on the deferring task.
 Cancellation can end a waiting continuation, and any absolute cutoff still
 applies: a wake at or after the task's `deadline_at_ms` is refused and the
-attempt fails. A run whose root waits is kept by retention
+attempt fails. A run whose task waits is kept by retention
 (`deferred_task` in `rflow retention explain`). A SQLite deployment whose
-root waits can be copied, validated and activated under a new incarnation
+task waits can be copied, validated and activated under a new incarnation
 with [`rflow restore`](recovery.md); the activated copy's resume re-enters
 the retained checkpoint.
 
@@ -183,7 +187,7 @@ the retained checkpoint.
 
 By default, an expired continuation is held for an operator; it never starts
 the task from the beginning. If the code after the checkpoint is safe to run
-again from the same checkpoint, declare it on the root:
+again from the same checkpoint, declare it on the task:
 
 ```python
 @task(deferral="checkpoint_v1", loss_policy="retry_safe")
@@ -200,6 +204,7 @@ Expiry does not stop the old process or undo its effects.
 This contract covers only the continuation. A first segment lost before it
 committed a checkpoint stays held, because it has committed nothing to
 re-enter; put work that is safe to restart in a separate `retry_safe` task
-before the checkpoint task. The declaration cannot be combined with `retry`
-or `deadline_at_ms`, and no other task in the plan may declare
-`loss_policy`.
+before the checkpoint task, or in the same task before it defers for the
+first time only if repeating it is harmless. As on any task, the declaration
+cannot be combined with `deadline_at_ms`; a `retry` policy beside it retries
+classified failures of a continuation from the same checkpoint.

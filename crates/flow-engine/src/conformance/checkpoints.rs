@@ -49,6 +49,18 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "an_external_checkpoint_is_a_reference_guarded_like_an_input",
             external_checkpoint,
         ),
+        (
+            "a_deferring_task_with_data_and_control_predecessors_re_enters_with_the_same_inputs",
+            deferring_consumer,
+        ),
+        (
+            "deferring_tasks_of_one_run_wait_at_once_and_each_re_enters_its_own_checkpoint",
+            several_deferring,
+        ),
+        (
+            "a_lost_continuation_re_enters_with_its_inputs_and_a_retry_keeps_the_checkpoint",
+            consumer_loss_and_retry,
+        ),
     ]
 }
 
@@ -907,4 +919,192 @@ fn external_checkpoint<B: Backend>(h: &mut Harness<B>) {
     let report = checking.validate_restore().unwrap();
     assert!(report.problems.is_empty(), "{:?}", report.problems);
     assert_eq!(report.checkpoints, 1);
+}
+
+/// A task that may defer and reads `parent`'s value as `x`, after the
+/// control predecessors `after`.
+fn deferring_consumer_of(name: &str, parent: &str, after: &[&str]) -> TaskSpec {
+    let mut spec = resumable(name);
+    spec.after = after.iter().map(|p| EdgeSpec::control(p)).collect();
+    spec.after.push(EdgeSpec {
+        predecessor: parent.into(),
+        kind: EdgeKind::Data,
+        slot: Some("return".into()),
+        parameter: Some("x".into()),
+        optional: false,
+        binding: 0,
+    });
+    spec.after.sort_by(|a, b| a.predecessor.cmp(&b.predecessor));
+    spec
+}
+
+/// The data inputs of a dispatch: (parameter, predecessor commit).
+fn data_inputs(admission: &Admission) -> Vec<(String, String)> {
+    admission
+        .inputs
+        .iter()
+        .filter(|input| input.edge.kind == EdgeKind::Data)
+        .map(|input| {
+            (
+                input.edge.parameter.clone().unwrap_or_default(),
+                input
+                    .evidence
+                    .as_ref()
+                    .map(|evidence| evidence.commit.clone())
+                    .unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+// The deferral is a property of the task, not of a root: a task with a data
+// predecessor and a control predecessor defers after both, and every
+// dispatch of it (first segment and re-entry, in a fresh engine) receives the
+// same pinned input beside the latest checkpoint.
+fn deferring_consumer<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let plan = plan_of(vec![
+        task("parent"),
+        task("gate"),
+        deferring_consumer_of("poll", "parent", &["gate"]),
+        after("then", TriggerRule::AllSuccess, &["poll"]),
+    ]);
+    let run = e.submit(&plan, &request("run")).unwrap();
+    let (parent, gate, poll, then) = (
+        id(&run, "parent"),
+        id(&run, "gate"),
+        id(&run, "poll"),
+        id(&run, "then"),
+    );
+    let worker = e.register_worker("worker", "host").unwrap();
+    let produced = admit(&mut e, &worker, &parent);
+    e.complete(&succeed(&produced, "parent-1")).unwrap();
+    drain(&mut e);
+    // The control predecessor still holds it back.
+    assert!(claim(&mut e, &worker, &poll).is_none());
+    let opened = admit(&mut e, &worker, &gate);
+    e.complete(&succeed(&opened, "gate-1")).unwrap();
+    drain(&mut e);
+
+    let first = admit(&mut e, &worker, &poll);
+    assert_eq!(first.checkpoint, None);
+    assert_eq!(first.checkpoint_contract, Some(contract()));
+    let pinned = data_inputs(&first);
+    assert_eq!(pinned, [("x".to_owned(), "parent-1".to_owned())]);
+    let deferred = e
+        .defer(&deferral(&first, "defer-1", DELAY, b"receipt"))
+        .unwrap();
+    assert_eq!(state(&mut e, &poll), InvocationState::Deferred);
+    assert_eq!(state(&mut e, &then), InvocationState::Waiting);
+    drop(e);
+
+    // A fresh engine (another process) re-enters with the same input.
+    let now = h.engine().now_ms().unwrap();
+    h.controls.advance(deferred.wake_at_ms - now + 1);
+    let mut e = h.engine();
+    let worker = e.register_worker("second", "host").unwrap();
+    let second = admit(&mut e, &worker, &poll);
+    assert_eq!(second.fence.epoch, 2);
+    assert_eq!(bytes_of(&second), Some(b"receipt".as_slice()));
+    assert_eq!(data_inputs(&second), pinned);
+    assert_eq!(second.inputs, first.inputs);
+    e.complete(&succeed(&second, "poll-done")).unwrap();
+    drain(&mut e);
+    assert_eq!(state(&mut e, &then), InvocationState::Ready);
+}
+
+// Several tasks of one run defer at once, each with its own checkpoint; a
+// tolerant join after them, itself deferring, runs once both have ended.
+fn several_deferring<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let mut join = resumable("join");
+    join.trigger_rule = TriggerRule::AllDone;
+    join.after = vec![EdgeSpec::control("left"), EdgeSpec::control("right")];
+    let plan = plan_of(vec![resumable("left"), resumable("right"), join]);
+    let run = e.submit(&plan, &request("run")).unwrap();
+    let (left, right, join) = (id(&run, "left"), id(&run, "right"), id(&run, "join"));
+    let worker = e.register_worker("worker", "host").unwrap();
+    let (_, left_wake) = defer(&mut e, &worker, &left, "defer-left", b"left");
+    let (_, right_wake) = defer(&mut e, &worker, &right, "defer-right", b"right");
+    assert_eq!(state(&mut e, &left), InvocationState::Deferred);
+    assert_eq!(state(&mut e, &right), InvocationState::Deferred);
+    assert!(
+        e.claim(&worker, &Selector::default(), LEASE)
+            .unwrap()
+            .is_none()
+    );
+
+    let now = e.now_ms().unwrap();
+    h.controls.advance(left_wake.max(right_wake) - now + 1);
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let again = e
+            .claim(&worker, &Selector::default(), LEASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.fence.epoch, 2);
+        let task = again.invocation.id.task.clone();
+        assert_eq!(bytes_of(&again), Some(task.as_bytes()));
+        if task == "left" {
+            e.complete(&fail(&again, "left-failed", "error")).unwrap();
+        } else {
+            e.complete(&succeed(&again, "right-done")).unwrap();
+        }
+        seen.push(task);
+    }
+    seen.sort();
+    assert_eq!(seen, ["left", "right"]);
+    drain(&mut e);
+    // The all_done join runs after a failure and may itself defer.
+    let first = admit(&mut e, &worker, &join);
+    let deferred = e
+        .defer(&deferral(&first, "defer-join", DELAY, b"join"))
+        .unwrap();
+    let now = e.now_ms().unwrap();
+    h.controls.advance(deferred.wake_at_ms - now + 1);
+    let second = admit(&mut e, &worker, &join);
+    assert_eq!(bytes_of(&second), Some(b"join".as_slice()));
+    e.complete(&succeed(&second, "join-done")).unwrap();
+    assert_eq!(state(&mut e, &join), InvocationState::Succeeded);
+}
+
+// A deferring consumer under `retry_safe` whose continuation is lost
+// re-enters the committed checkpoint with the same input; a classified
+// failure of a re-entry retries from that checkpoint too, and a deferral
+// spends no retry.
+fn consumer_loss_and_retry<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let mut poll = deferring_consumer_of("poll", "parent", &[]);
+    poll.loss_policy = LossPolicy::RetrySafe;
+    poll.retry = Some(RetryPolicy::fixed(1, DELAY as u64));
+    let plan = plan_of(vec![task("parent"), poll]);
+    let run = e.submit(&plan, &request("run")).unwrap();
+    let (parent, poll) = (id(&run, "parent"), id(&run, "poll"));
+    let worker = e.register_worker("worker", "host").unwrap();
+    let produced = admit(&mut e, &worker, &parent);
+    e.complete(&succeed(&produced, "parent-1")).unwrap();
+    drain(&mut e);
+    let (first, wake) = defer(&mut e, &worker, &poll, "defer-1", b"receipt");
+    let pinned = data_inputs(&first);
+    let now = e.now_ms().unwrap();
+    h.controls.advance(wake - now + 1);
+    let lost = admit(&mut e, &worker, &poll);
+    assert_eq!(lost.retries_used, 0);
+    h.controls.advance(i64::from(LEASE) + SLACK);
+    assert_eq!(e.recover_expired(&poll).unwrap(), Recovery::Ready);
+    let replacement = admit(&mut e, &worker, &poll);
+    assert_eq!(replacement.fence.epoch, 3);
+    assert_eq!(bytes_of(&replacement), Some(b"receipt".as_slice()));
+    assert_eq!(data_inputs(&replacement), pinned);
+    // A classified failure waits to retry, then re-enters the checkpoint.
+    e.complete(&fail(&replacement, "poll-failed", "error"))
+        .unwrap();
+    assert_eq!(state(&mut e, &poll), InvocationState::RetryWait);
+    h.controls.advance(DELAY + SLACK);
+    let retried = admit(&mut e, &worker, &poll);
+    assert_eq!(retried.retries_used, 1);
+    assert_eq!(bytes_of(&retried), Some(b"receipt".as_slice()));
+    assert_eq!(data_inputs(&retried), pinned);
+    e.complete(&succeed(&retried, "poll-done")).unwrap();
+    assert_eq!(state(&mut e, &poll), InvocationState::Succeeded);
 }

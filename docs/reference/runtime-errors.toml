@@ -963,6 +963,11 @@ section = "declarations"
 when = "The module calls a run function at module scope, which would run again each time a worker imports the module."
 next = "Call it under `if __name__ == \"__main__\":`."
 
+[codes.CHECKPOINT_WITH_ONCE]
+section = "declarations"
+when = "A task declares both `deferral=\"checkpoint_v1\"` and `once=...`. A once-only task is dispatched once, and a deferral would dispatch it again."
+next = "Keep `once` on the task that performs the effect and move the waiting into a separate deferring task, or remove one of the two declarations."
+
 [codes.INVALID_ASSET_STRUCTURE]
 section = "declarations"
 when = "An asset key is not `namespace:path` of ASCII identifiers, or its roles are not a mapping of role names to columns."

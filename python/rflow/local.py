@@ -1714,14 +1714,23 @@ def task(
     deadline-bound claim stays held.
 
     For explicit cooperative deferral, use literal ``deferral="checkpoint_v1"``
-    on one scalar root with signature ``(*, checkpoint)``. The execution
-    engine runs it on SQLite, PostgreSQL and a shared deployment. The first
-    dispatch receives ``None`` and may return ``defer(...)``, which ends the
-    attempt and frees its worker slot; each later dispatch receives the exact
-    bytes of the latest committed checkpoint and may defer again or return
-    the task's value. On the root, ``loss_policy="retry_safe"`` permits only
-    re-entry from the committed checkpoint after a lost continuation; a lost
-    first segment, and any loss under the default Hold, stays held.
+    on any task with a keyword-only ``checkpoint`` parameter that is not one
+    of its inputs, for example ``def poll(rows, *, checkpoint)``. The
+    execution engine runs it on SQLite, PostgreSQL and a shared deployment.
+    The first dispatch receives ``None`` and may return ``defer(...)``, which
+    ends the attempt and frees its worker slot; each later dispatch receives
+    the same pinned inputs and the exact bytes of the latest committed
+    checkpoint, and may defer again or return the task's value. Several tasks
+    of one plan may defer, and a deferring task may take data inputs,
+    ``after``, a trigger rule, a retry policy, resources (opened around each
+    segment), assets, partitions and named limits like any task; a
+    named-limit slot stays held while the task is deferred. A retry re-enters
+    the latest committed checkpoint. On the task,
+    ``loss_policy="retry_safe"`` permits only re-entry from the committed
+    checkpoint after a lost continuation; a lost first segment, and any loss
+    under the default Hold, stays held. A once-only task cannot defer
+    (``CHECKPOINT_WITH_ONCE``): it is dispatched once, and a deferral would
+    dispatch it again.
 
     By default, all upstream tasks must succeed. In an unconfigured scalar
     SQLite or dedicated-socket PostgreSQL run or resume, use
@@ -3374,15 +3383,20 @@ def _plan(
         if not resources.keys() <= parameters or resources.keys() & options["inputs"].keys():
             raise _declaration_error(where, "resource bindings must name task parameters without data bindings")
         if "deferral" in options:
+            # Any task may defer; its other parameters bind as on any task.
             if (
-                "checkpoint" in options["inputs"] or options.get("after")
-                or not any(arg.arg == "checkpoint" for arg in node.args.kwonlyargs)
-                or parameters != options["inputs"].keys() | {"checkpoint"}
-                or _required_parameters(node) != parameters
+                not any(arg.arg == "checkpoint" for arg in node.args.kwonlyargs)
+                or "checkpoint" in options["inputs"] or "checkpoint" in options.get("bind", {})
+                or "checkpoint" in resources
             ):
                 raise _declaration_error(
-                    where, "deferral requires a scalar root with only keyword-only checkpoint"
+                    where, "deferral requires a keyword-only checkpoint parameter that is not an input"
                 )
+            if "once" in options:
+                raise _declaration_error(where, (
+                    "CHECKPOINT_WITH_ONCE: a once-only task is dispatched once; a deferral "
+                    "would dispatch it again"
+                ))
         elif "subsettable" in options and "record_assets" not in options:
             allowed = (
                 (subset_parameter,)
@@ -3566,13 +3580,12 @@ def _plan(
         if name in tasks or name in factories:
             raise ValueError(f"module-level code rebinds the task or resource name {name}")
     _validate_resources(factories)
+    # A deferring task's resources open around each segment of its body.
     if any(options.get("resources") for options in tasks.values()) and (
-        has_asset_declaration or any(
-            not options.keys().isdisjoint(("deferral", "semantic_yield"))
-            for options in tasks.values()
-        )
+        has_asset_declaration
+        or any("semantic_yield" in options for options in tasks.values())
     ):
-        raise ValueError("resource bindings require a task plan without asset outputs or checkpoints")
+        raise ValueError("resource bindings require a task plan without asset outputs or semantic yields")
     for name, captured in capture_sources.items():
         # The native plan's own field order (``SourceSpec``).
         tasks[name]["source"] = {
@@ -3599,22 +3612,6 @@ def _plan(
     # rules (LOSS_POLICY_ROUTE) bound a plan another option keeps off it.
     if any("once" in options for options in tasks.values()):
         _check_once_plan(tasks.values(), has_asset_declaration, engine=open_scope_out is not None)
-    deferring = [options for options in tasks.values() if "deferral" in options]
-    if deferring:
-        root = deferring[0]
-        object_input = any(
-            tasks.get(upstream, {}).get("output_codec", {}).get("id") == "custom"
-            for upstream in root["inputs"].values()
-        )
-        if (
-            len(deferring) != 1 or has_asset_declaration
-            or any(not options.keys().isdisjoint(("trigger_rule", "subsettable", "named_outputs"))
-                   for options in tasks.values())
-            or (_has_objects(tasks.values()) and
-                (not object_input or "output_codec" in root or "retry" in root))
-            or (root["inputs"] and not object_input)
-        ):
-            raise ValueError("deferral requires one scalar root or one supported custom object consumer")
     # On the execution engine a task that records one asset passes that
     # asset's value to the tasks that take it as an input.
     engine = engine or open_scope_out is not None
@@ -3686,11 +3683,12 @@ def _plan(
         if not set(resources.values()) <= factories.keys():
             raise _declaration_error(where, "resource binding refers to an unknown factory")
         infer = options.pop("infer_inputs", infer_inputs)
-        if options.keys().isdisjoint(("deferral", "subsettable")):
+        if "subsettable" not in options:
             required = (
                 _required_parameters(function) - resources.keys() - options.get("bind", {}).keys()
                 - data_ports.get(name, {}).keys()
                 - {options.get("source", {}).get("parameter")}
+                - ({"checkpoint"} if "deferral" in options else set())
             )
             missing = required - options["inputs"].keys()
             if infer and "trigger_rule" not in options:
@@ -6774,7 +6772,7 @@ def run(
     bound is per command and does not make an uncertain attempt retryable.
     Object resume requires the original accepted bytes in the same artifact
     root.
-    One scalar root can declare ``deferral="checkpoint_v1"``; the run waits
+    Any task can declare ``deferral="checkpoint_v1"``; the run waits
     for each deferral's wake and goes on.
     With postgres=True, pass ``object_store=PATH`` instead of artifact_root to
     keep managed objects in a versioned S3-compatible bucket. PATH is an

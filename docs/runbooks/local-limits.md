@@ -131,7 +131,7 @@ reads the states of every predecessor of the waiting join, so that work grows
 with the square of the join's width: a join of 1,000 reads about half a
 million predecessor states over its run, one at the full bound about fifty
 million. The source is at
-most 8 MiB. Specialized routes (named returns, checkpoint deferral, once,
+most 8 MiB. Specialized routes (named returns, once,
 keyed children, mapped windows, asset selection
 and linked repair) keep 64 tasks and 64 KiB of source and refuse a larger
 plan with `PLAN_TOO_LARGE_FOR_ROUTE`.

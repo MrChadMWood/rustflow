@@ -147,6 +147,12 @@ also declare `loss_policy="retry_safe"` on it. Then the next resume calls it
 again from the same saved checkpoint. In YAML, write
 `deferral: checkpoint_v1` under the task.
 
+Any task can defer this way, also one with inputs, such as
+`def step(rows, *, checkpoint)`: every call receives the same inputs and the
+latest checkpoint. Several tasks of one run can wait at once, and a task
+after a waiting task starts when that task finishes. A task declared with
+`once=` cannot defer.
+
 ## What resume does not do
 
 - It does not start a run. `rflow run` does, when nothing is unfinished;

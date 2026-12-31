@@ -10,7 +10,7 @@ import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
 from ordinary_typed_config_cli import (
-    CHECKPOINT_TASK, CONSUMER, VALUES, configuration_bytes, engine_facts, install,
+    CONSUMER, VALUES, configuration_bytes, engine_facts, install,
 )
 
 DRIVER = """\
@@ -41,9 +41,7 @@ try:
         outcome = local.inspect(db)
     else:
         config = ConfigSnapshot(values, schema=schema) if mode != "raw" else values
-        if mode == "deferral":
-            outcome = local.run("checkpoint.py", db, artifact_root=cas, config=config)
-        elif mode == "resume":
+        if mode == "resume":
             outcome = local.resume(source, db, artifact_root=cas, config=config)
         else:
             outcome = local.run(source, db, artifact_root=cas, config=config, max_attempts=1)
@@ -61,7 +59,6 @@ else:
 def prepare(cwd):
     cwd.mkdir()
     (cwd / "dag.py").write_text(CONSUMER, encoding="utf-8")
-    (cwd / "checkpoint.py").write_text(CHECKPOINT_TASK, encoding="utf-8")
     (cwd / "cas").mkdir(mode=0o700)
 
 
@@ -92,9 +89,6 @@ def journey(cwd, python, env):
     for mode, values, diagnostic in (
         ("run", dict(VALUES, count=True), b"configuration field count requires int"),
         ("raw", VALUES, b"config requires a checked ConfigSnapshot"),
-        # The configuration producer is a second root: authoring refuses the
-        # checkpoint shape before the native route check.
-        ("deferral", VALUES, b"deferral requires one scalar root"),
     ):
         refuse(mode, values, diagnostic)
         require(set(cwd.iterdir()) == original_paths and not list(cas.iterdir()),

@@ -157,14 +157,23 @@ expires before admission reports `deadline_expired`; an interrupted
 deadline-bound claim stays held.
 
 For explicit cooperative deferral, use literal `deferral="checkpoint_v1"`
-on one scalar root with signature `(*, checkpoint)`. The execution
-engine runs it on SQLite, PostgreSQL and a shared deployment. The first
-dispatch receives `None` and may return `defer(...)`, which ends the
-attempt and frees its worker slot; each later dispatch receives the exact
-bytes of the latest committed checkpoint and may defer again or return
-the task's value. On the root, `loss_policy="retry_safe"` permits only
-re-entry from the committed checkpoint after a lost continuation; a lost
-first segment, and any loss under the default Hold, stays held.
+on any task with a keyword-only `checkpoint` parameter that is not one
+of its inputs, for example `def poll(rows, *, checkpoint)`. The
+execution engine runs it on SQLite, PostgreSQL and a shared deployment.
+The first dispatch receives `None` and may return `defer(...)`, which
+ends the attempt and frees its worker slot; each later dispatch receives
+the same pinned inputs and the exact bytes of the latest committed
+checkpoint, and may defer again or return the task's value. Several tasks
+of one plan may defer, and a deferring task may take data inputs,
+`after`, a trigger rule, a retry policy, resources (opened around each
+segment), assets, partitions and named limits like any task; a
+named-limit slot stays held while the task is deferred. A retry re-enters
+the latest committed checkpoint. On the task,
+`loss_policy="retry_safe"` permits only re-entry from the committed
+checkpoint after a lost continuation; a lost first segment, and any loss
+under the default Hold, stays held. A once-only task cannot defer
+(`CHECKPOINT_WITH_ONCE`): it is dispatched once, and a deferral would
+dispatch it again.
 
 By default, all upstream tasks must succeed. In an unconfigured scalar
 SQLite or dedicated-socket PostgreSQL run or resume, use
@@ -782,7 +791,7 @@ attempt on an object graph or a stock named JSON graph. This
 bound is per command and does not make an uncertain attempt retryable.
 Object resume requires the original accepted bytes in the same artifact
 root.
-One scalar root can declare `deferral="checkpoint_v1"`; the run waits
+Any task can declare `deferral="checkpoint_v1"`; the run waits
 for each deferral's wake and goes on.
 With postgres=True, pass `object_store=PATH` instead of artifact_root to
 keep managed objects in a versioned S3-compatible bucket. PATH is an

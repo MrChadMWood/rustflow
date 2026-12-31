@@ -276,6 +276,7 @@ The SDK checks these declarations when it reads the module, before anything runs
 
 | Code | When it happens | What to do |
 | --- | --- | --- |
+| <code id="CHECKPOINT_WITH_ONCE">CHECKPOINT_<wbr>WITH_<wbr>ONCE</code> | A task declares both `deferral="checkpoint_v1"` and `once=...`. A once-only task is dispatched once, and a deferral would dispatch it again. | Keep `once` on the task that performs the effect and move the waiting into a separate deferring task, or remove one of the two declarations. |
 | <code id="CONFLICTING_USES">CONFLICTING_<wbr>USES</code> | A task parameter states different roles in its annotation and where it is bound. | Make them equal, or remove one. |
 | <code id="DUPLICATE_ASSET_STRUCTURE">DUPLICATE_<wbr>ASSET_<wbr>STRUCTURE</code> | An asset's roles are declared in two places. | Declare each asset's roles once. |
 | <code id="ENTRY_POINT_UNGUARDED">ENTRY_<wbr>POINT_<wbr>UNGUARDED</code> | The module calls a run function at module scope, which would run again each time a worker imports the module. | Call it under `if __name__ == "__main__":`. |

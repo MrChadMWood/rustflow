@@ -187,7 +187,7 @@ LIMIT_MEANINGS = {
     "on an older route: keyed children, approved PostgreSQL runs and capture links.",
     "route_tasks": "Tasks of one plan on the specialized routes that read "
     "their whole graph per attempt: named returns, "
-    "deferral, once-only scopes, keyed children, mapped windows and linked "
+    "once-only scopes, keyed children, mapped windows and linked "
     "rerun selections.",
     "source_bytes": "Source bytes of the single-source routes: typed "
     "configuration, capture workspaces and YAML materialization.",

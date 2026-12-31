@@ -34,7 +34,7 @@ pub(crate) enum Projection<'a> {
 /// by default; a control-only task may opt into `all_done`.
 /// An explicit `output_codec` may select a managed codec for `result`.
 /// A bounded stock named pair instead uses `outputs` and a selected slot.
-/// One scalar root may declare `deferral: checkpoint_v1`.
+/// Any producer may declare `deferral: checkpoint_v1`.
 /// Producer fragments merge before validating the graph, with no overrides.
 /// The document cannot declare assets, nested producers or richer bindings.
 pub fn validate_ordinary_yaml(source: &str) -> Result<String, Failure> {
