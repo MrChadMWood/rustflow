@@ -342,7 +342,7 @@ shared reader `__engine_read` (`export-workspace`, `history`, `openlineage`,
 | `restore status` | `{version, route, namespace, incarnation, active}` |
 | `restore deactivate --expect-incarnation ID` | the status after deactivation |
 | `restore copy --db SOURCE --target-db NEW --expect-incarnation ID` | the status of the inactive copy (SQLite only) |
-| `restore validate --expect-incarnation ID` | `{version, route, namespace, incarnation, active, runs, invocations, bindings, open_holds, cutoffs:[{run, task}], problems, recovered:[]}`; exit 1 when a problem or cutoff would refuse activation |
+| `restore validate --expect-incarnation ID` | `{version, route, namespace, incarnation, active, runs, invocations, bindings, open_holds, expired, cutoffs:[{run, task}], problems, recovered:[]}`; `expired` counts the accepted outputs whose value retention let go, kept expired with their records and not a problem; exit 1 when a problem or cutoff would refuse activation |
 | `restore activate --expect-incarnation ID` | the validation reply under the new incarnation with `recovered:[{run, task, recovery}]`; a refusal is `ENGINE_RESTORE_REFUSED`, a wrong expectation `ENGINE_RESTORE_INCARNATION` |
 
 `rerun --parent` is a linked run (`rflow rerun SOURCE --parent RUN --run-id NEW --from T`):

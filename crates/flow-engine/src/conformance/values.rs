@@ -21,6 +21,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             expiry_and_restore,
         ),
         (
+            "a_restored_copy_keeps_expired_values_and_value_retention_goes_on",
+            restored_copy,
+        ),
+        (
             "value_retention_without_rules_or_for_asset_values_expires_nothing",
             conservative,
         ),
@@ -345,6 +349,72 @@ fn expiry_and_restore<B: Backend>(h: &mut Harness<B>) {
         .unwrap();
     assert_eq!(producer.action, Action::Bind);
     drop(run);
+}
+
+/// A copy of a deployment whose value retention let values go validates
+/// and activates with them expired, not damaged, and the applied policy
+/// goes on expiring on the activated copy.
+fn restored_copy<B: Backend>(h: &mut Harness<B>) {
+    let mut e = engine(h);
+    let worker = worker(&mut e);
+    let plan = plan_of(vec![data("consumer", "producer"), task("producer")]);
+    e.submit(&plan, &request("old")).unwrap();
+    finish(&mut e, &worker, &inline_value);
+    apply(
+        &mut e,
+        vec![("values", vec![rule("keep-for", json!("1d"))])],
+    );
+    h.controls.advance(DAY + SLACK);
+    let expired = run_job(
+        &mut e,
+        &h.controls,
+        &worker,
+        MaintenanceKind::RetentionValues,
+    );
+    assert_eq!(expired, ["old-consumer:return", "old-producer:return"]);
+    e.submit(&plan, &request("new")).unwrap();
+    finish(&mut e, &worker, &inline_value);
+    let source = e.deployment().incarnation.clone();
+    e.deactivate().unwrap();
+
+    let mut copy = h.restore_copy();
+    let mut restored = copy.engine();
+    let report = restored.validate_restore().unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!((report.runs, report.invocations, report.expired), (2, 4, 2));
+    let activated = restored.activate_restored().unwrap();
+    assert!(activated.active && activated.incarnation != source);
+    assert_eq!(activated.expired, 2);
+    // Still expired, with the generation that let it go.
+    let output = &restored.outputs("old-producer").unwrap()[0];
+    assert!(output.expired_at_ms.is_some() && output.bytes.is_empty());
+    let only = Rerun {
+        parent: "old".into(),
+        seeds: vec!["consumer".into()],
+        downstream: false,
+        upstream: false,
+        partitions: None,
+    };
+    match restored.preview_rerun(&plan, &only) {
+        Err(Error::Invalid(found)) => assert_eq!(found[0].code, "RERUN_INPUT_EXPIRED"),
+        other => panic!("expected RERUN_INPUT_EXPIRED, got {other:?}"),
+    }
+    // The applied policy goes on: the newer run's values go in their turn.
+    restored
+        .set_maintenance(MaintenanceSettings {
+            batch: 256,
+            ..MaintenanceSettings::default()
+        })
+        .unwrap();
+    let reaper = self::worker(&mut restored);
+    copy.controls.advance(2 * DAY + SLACK);
+    let expired = run_job(
+        &mut restored,
+        &copy.controls,
+        &reaper,
+        MaintenanceKind::RetentionValues,
+    );
+    assert_eq!(expired, ["new-consumer:return", "new-producer:return"]);
 }
 
 fn conservative<B: Backend>(h: &mut Harness<B>) {

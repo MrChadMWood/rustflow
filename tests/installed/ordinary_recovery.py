@@ -176,7 +176,7 @@ RUN = "recovery"
 LINKED_PARENT = "parent"
 STATUS = {"version", "route", "namespace", "incarnation", "active"}
 VALIDATION = STATUS | {
-    "runs", "invocations", "bindings", "open_holds", "cutoffs", "problems", "recovered",
+    "runs", "invocations", "bindings", "open_holds", "expired", "cutoffs", "problems", "recovered",
 }
 
 
