@@ -933,9 +933,15 @@ the TZif bytes over the horizon into `PinnedCalendar` intervals
 (`flow_model::calendar`) and adds the derived value `calendar` (`{zone,
 start_utc, end_utc, intervals: [[from, to, offset_s], ...]}`, source
 `tzif:<digest>`; `UTC` is `builtin`). The horizon starts on 1 January of
-the current five-year period, or of an earlier `start`, and lasts fifteen
-years, so at least ten remain and the pin moves visibly once every five
-years with no stored state and no clock in the engine. The TZif digest is
+the current five-year period, or of an earlier `start`'s period (not
+before 1970, which the project reader refuses), and ends on 1 January fifteen years
+after the current period's start, so the current period and at least ten
+years after it are always inside however early `start` is, and the pin
+moves visibly once every five years with no stored state and no clock in
+the engine: a plan in the next period is an `update`, which `rflow run
+--target` counts as pending until it is applied. A tick outside the pin is
+refused with `SCHEDULE_NOT_A_TICK` naming the range and the `start` that
+extends it. The TZif digest is
 provenance, not compared state: a tzdata change that moves no offset in the
 horizon plans nothing, so a run on a host with other tzdata is not
 `PROJECT_NOT_APPLIED`. A host without the zone's data keeps the stored pin

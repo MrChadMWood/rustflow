@@ -54,9 +54,12 @@ process writes ``DIR/POINT.PID.stopped`` and waits for ``DIR/POINT.go``.
    once the limit frees; a run of ``dup``'s tick id with other content makes
    its request ``skipped: run_conflict``;
 7. (PC11-10) ``late`` (``start-deadline: 10m``) records its half-hour-old
-   tick ``skipped: missed_deadline``; ``old`` (``start`` in 2001, a calendar
-   pinned to 2000-2015) is ``failed`` beyond its calendar, its cursor held
-   and retried in an hour; ``paged`` (``catchup: {mode: all, batch: 2}``,
+   tick ``skipped: missed_deadline``; ``old`` (02:00 in America/New_York,
+   ``start`` in 2001) pins its calendar from 2000 through fifteen years after
+   the current five-year period, so its first pass requests the latest tick
+   before now and coalesces every one since 2001 instead of failing (W7,
+   F10; a tick past a calendar's end failing is engine conformance);
+   ``paged`` (``catchup: {mode: all, batch: 2}``,
    ``max-backlog: 3``, five missed ticks, a body held on a gate) requests two
    ticks, then one, then holds at ``backlog_full`` with three open; as the
    runs finish it resumes and requests the other two, oldest first;
@@ -93,7 +96,7 @@ import sys
 import tempfile
 import time
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -165,6 +168,25 @@ schedules:
 
 def rfc3339(at_s):
     return datetime.fromtimestamp(at_s, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def seconds(text):
+    return int(datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+               .replace(tzinfo=timezone.utc).timestamp())
+
+
+def new_york_2am_through(at_s):
+    """The latest 02:00 America/New_York at or before ``at_s``, in UTC
+    seconds (the host's zone data, as the plan pins it)."""
+    from zoneinfo import ZoneInfo
+    zone = ZoneInfo("America/New_York")
+    local = datetime.fromtimestamp(at_s, zone)
+    for back in range(3):
+        day = local.date() - timedelta(days=back)
+        tick = int(datetime(day.year, day.month, day.day, 2, tzinfo=zone).timestamp())
+        if tick <= at_s:
+            return tick
+    raise AssertionError(f"no 02:00 New York tick before {at_s}")
 
 
 def key(at_s):
@@ -669,7 +691,7 @@ def refusals(case):
 
 
 def catchup(case):
-    # 7. Start deadline, a tick beyond the calendar, paging and `none`.
+    # 7. Start deadline, an early start's calendar, paging and `none`.
     case.resume("late")
     old = case.resume("old")
     case.automation("late and old")
@@ -677,13 +699,17 @@ def catchup(case):
     require((request["key"], request["state"], request["reason"])
             == (key(case.last), "skipped", "missed_deadline"), f"late: {request}")
     shown = case.show("old")
-    row = shown["schedule"]
-    require(row["last_result"] == "failed" and row["cursor"] == old["cursor"]
-            and row["due_at_ms"] == row["last_evaluated_at_ms"] + HOUR * 1000
-            and shown["requests"] == [], f"old: {row}")
+    require(old["cursor"] == str(seconds("2001-06-01T00:00:00Z") * 1000 - 1), f"old: {old}")
     [evaluation] = shown["evaluations"]
-    require(evaluation["result"] == "failed"
-            and "calendar" in evaluation["explanation"]["failed"], f"old: {evaluation}")
+    through = seconds(evaluation["explanation"]["through"])
+    latest = new_york_2am_through(through)
+    require(evaluation["result"] == "requested"
+            and evaluation["explanation"]["requested"] == [key(latest)]
+            and evaluation["explanation"]["coalesced"]["from"] == "2001-06-01T06:00:00Z",
+            f"old: {evaluation}")
+    [request] = shown["requests"]
+    require((request["key"], request["state"]) == (key(latest), "dispatched"),
+            f"old: {request}")
     case.pause("late")
     case.pause("old")
 

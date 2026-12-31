@@ -58,7 +58,18 @@ adds are left out of the expectations.
    the rules of both dimensions select the previous hour of each region,
    which its run writes; a rule naming only ``hourly`` is refused at plan
    with ``SCHEDULE_PARTITION_INVALID`` naming ``region``;
-6. every other run a schedule started succeeded, ``rflow schedules show`` lists
+6. ``history`` (daily 00:00 UTC, ``catchup: latest``, ``start`` in 2009,
+   long before the current five-year period) pins a calendar from 2005
+   through fifteen years after the current period's start: the first
+   ``rflow run --target`` pass requests and runs today's tick (the latest),
+   coalescing every tick since 2009; ``rflow run orders --schedule history
+   --tick 2024-02-29T00:00:00Z`` runs that leap-day tick; skipping its 2010
+   tick is ``SCHEDULE_TICK_PASSED`` (computed, already coalesced), while
+   ``ahead`` (no early ``start``) refuses a tick of the year before the
+   current period with ``SCHEDULE_NOT_A_TICK`` naming its pinned range and
+   saying to set the schedule's ``start`` earlier, in ``rflow schedules
+   skip`` and ``rflow run --tick`` alike (W7, F9, F10);
+7. every other run a schedule started succeeded, ``rflow schedules show`` lists
    recent requests newest first and its evaluations, and ``ahead``'s next
    ticks carry the gap.
 """
@@ -137,6 +148,10 @@ schedules:
     every: 1h
     partitions: {grid_rule}
     start: '{grid}'
+  history:
+    flow: orders
+    cron: '0 0 * * *'
+    start: '2009-06-01T00:00:00Z'
 """
 FLOW = """\
 from rflow.local import task
@@ -491,8 +506,54 @@ def modes(case):
     return runs
 
 
+def history(case):
+    # 6. An early start widens the calendar back and keeps today inside.
+    first = case.evaluations("history")[-1]
+    through = seconds(first["explanation"]["through"])
+    today = through // 86400 * 86400
+    require(first["result"] == "requested"
+            and first["explanation"]["requested"] == [key(today)]
+            and first["explanation"]["coalesced"] == {"from": "2009-06-01T00:00:00Z",
+                                                      "to": rfc3339(today - 86400)},
+            f"history: {first}")
+    shown = case.schedules("show", "history")
+    plan = json.loads((case.root / "plan.json").read_text())
+    entry, = [a for a in plan["actions"] if a["kind"] == "schedule" and a["name"] == "history"]
+    calendar = next(v["value"] for v in entry["values"] if v["path"] == "calendar")
+    year = datetime.now(timezone.utc).year
+    period = year - year % 5
+    require((calendar["start_utc"], calendar["end_utc"])
+            == (seconds("2005-01-01T00:00:00Z"), seconds(f"{period + 15}-01-01T00:00:00Z")),
+            f"history calendar: {calendar['start_utc']}, {calendar['end_utc']}")
+    request = next(r for r in shown["requests"] if r["key"] == key(today))
+    require(request["state"] == "dispatched", f"history request: {request}")
+    runs = [request["run"]]
+    case.command("history 2024 tick", "run", "--target", "shared", "orders", "--schedule",
+                 "history", "--tick", "2024-02-29T00:00:00Z", "--run-id", "history-2024")
+    state = case.run_state("history-2024")
+    require(state["state"] == "succeeded"
+            and state["context"]["schedule"] == "history"
+            and state["context"]["scheduled_at"] == "2024-02-29T00:00:00Z"
+            and state["context"]["interval"]["start"] == "2024-02-28T00:00:00Z",
+            f"history-2024: {state}")
+    case.schedules("skip", "history", "--at", "2010-06-01T00:00:00Z", "--reason", "x",
+                   code=2, error="SCHEDULE_TICK_PASSED")
+    # Without an early start a tick before the current period is refused,
+    # naming the pinned range and the setting that extends it.
+    old = f"{period - 1}-01-15T01:30:00Z"
+    hint = (f"{old}: outside the pinned calendar horizon of schedule ahead "
+            f"({period}-01-01T00:00:00Z to {period + 15}-01-01T00:00:00Z); set the "
+            "schedule's start earlier in the project file")
+    for expected in ("SCHEDULE_NOT_A_TICK", hint):
+        case.schedules("skip", "ahead", "--at", old, "--reason", "x", code=2, error=expected)
+        case.command(f"ahead old tick ({expected[:20]})", "run", "--target", "shared", "orders",
+                     "--schedule", "ahead", "--tick", old, "--run-id", "ahead-old", code=2,
+                     error=expected)
+    return runs
+
+
 def finished(case, runs):
-    # 6. Every scheduled run succeeded; show lists recent requests and the
+    # 7. Every scheduled run succeeded; show lists recent requests and the
     # next ticks.
     for run in runs:
         state = case.run_state(run)
@@ -532,6 +593,7 @@ def run(journey, postgres):
     runs = paged(case)
     runs += fold(case)
     runs += modes(case)
+    runs += history(case)
     finished(case, runs)
 
 

@@ -205,7 +205,7 @@ SCHEDULE_FIELDS = (
     ("catchup.batch", "int", None, "with mode `all`: ticks requested per evaluation; null is `max-backlog`"),
     ("start-deadline", "deadline", None, "a tick evaluated later than this after its time is recorded as missed and not run"),
     ("max-backlog", "int", 16, "most requests of the schedule outstanding at once; the schedule waits beyond it"),
-    ("start", "instant", None, "`YYYY-MM-DDTHH:MM:SSZ`: ticks from this instant; by default the first tick after apply"),
+    ("start", "instant", None, "`YYYY-MM-DDTHH:MM:SSZ`: ticks from this instant, and how far back the pinned calendar reaches; by default the first tick after apply"),
     ("partitions", "partition-rule", None, "the partitions each tick's run selects: `previous`, `current`, `{last: N}`, `{offset: -K}` (time domains) or `all` (static and dynamic); `{DOMAIN: RULE}` for a flow with several domains; required when the flow's assets are partitioned"),
     ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
     ("protect", "bool", False, "a plan that would retire the schedule fails"),
@@ -297,10 +297,13 @@ _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400, "y": 365 * 864
 # Field ranges of a five-field cron expression.
 _CRON_FIELDS = (("minute", 0, 59), ("hour", 0, 23), ("day-of-month", 1, 31), ("month", 1, 12),
                 ("day-of-week", 0, 7))
-# Years of timezone offsets a plan pins: from the start of the current
+# Years of timezone offsets a plan pins after the start of the current
 # five-year period, so at least ten years always remain and the pin moves
-# (a visible plan change) once every five years.
+# (a visible plan change) once every five years. An earlier schedule or
+# extent `start` extends the horizon back to its own period, never before
+# _HORIZON_FIRST_YEAR (keeps the pinned offset table small).
 _HORIZON_YEARS = 15
+_HORIZON_FIRST_YEAR = 1970
 _TZIF_LIMIT = 64 * 1024
 # The largest max-active-runs a project may set.
 _MAX_ACTIVE_RUNS = 1_000_000
@@ -439,15 +442,19 @@ def _read_yaml(root, path):
     result = local._native((["project-yaml"], raw), capture=True, diagnostic=True)
     if result.returncode == 2:
         match = re.fullmatch(
-            rb"rflow: ([A-Z][A-Z_0-9]{0,63})(?: at line ([0-9]{1,6}), column [0-9]{1,6})?"
+            rb"rflow: ([A-Z][A-Z_0-9]{0,63})(?: at line ([0-9]{1,6}), column ([0-9]{1,6}))?"
             rb"(?: \(first at line ([0-9]{1,6}), column [0-9]{1,6}\))?\n",
             result.stderr,
         )
         if not match:
             raise ProjectError(f"{shown}: the YAML is refused")
         line = f":{int(match[2])}" if match[2] else ""
-        first = f" (first at line {int(match[3])})" if match[3] else ""
-        raise ProjectError(f"{shown}{line}: {match[1].decode()}{first}")
+        first = f" (first at line {int(match[4])})" if match[4] else ""
+        code = match[1].decode()
+        hint = ""
+        if code == "YAML_AMBIGUOUS_SCALAR" and match[2]:
+            hint = _ambiguous_hint(raw, int(match[2]), int(match[3]))
+        raise ProjectError(f"{shown}{line}: {code}{first}{hint}")
     if result.returncode != 0:
         raise local.LocalCommandError("project YAML reading did not complete safely")
     try:
@@ -458,6 +465,26 @@ def _read_yaml(root, path):
     if node.kind != "map":
         raise ProjectError(f"{shown}:{node.line}: the document must be a mapping")
     return node
+
+
+def _ambiguous_hint(raw, line, column):
+    """What a ``YAML_AMBIGUOUS_SCALAR`` refusal names: the key and the plain
+    value at 1-based ``line`` and ``column`` of ``raw``, and the value
+    quoted; empty when the text there is not a plain value."""
+    lines = raw.decode("utf-8").splitlines()
+    if not 1 <= line <= len(lines) or not 1 <= column <= len(lines[line - 1]):
+        return ""
+    text = lines[line - 1]
+    value = re.match(r"[^\s,\]\}#]+(?: +[^\s,\]\}#]+)*", text[column - 1:])
+    if value is None or value[0][0] in "\"'":
+        return ""
+    value = value[0]
+    key = re.search(r"([^\s{},\[\]:#]+)\s*:\s*$", text[:column - 1])
+    quoted = json.dumps(value)
+    kind = "a date" if value[0].isdigit() else "a boolean"
+    if key is None:
+        return f": the plain value {value} reads as {kind} in YAML; quote it as {quoted}"
+    return f": {key[1]}: {value} reads as {kind} in YAML; quote it as {key[1]}: {quoted}"
 
 
 def _fail(node, message):
@@ -2881,20 +2908,30 @@ def _tzif(zone):
     return None
 
 
-def _horizon(start):
+def _horizon(start, refused, year=None):
     """The pinned horizon ``[start, end)`` in Unix seconds: from 1 January of
-    the current five-year period (or of an earlier ``start``) for
-    ``_HORIZON_YEARS`` years."""
+    the current five-year period, or of an earlier ``start``'s, through 1
+    January ``_HORIZON_YEARS`` years after the current period's, so the
+    current period and at least ten years after it are always inside and an
+    early ``start`` widens the horizon backwards only. ``year`` is the
+    current UTC year (now by default). A ``start`` before
+    ``_HORIZON_FIRST_YEAR`` is refused: ``refused`` is the message prefix
+    (source, code and what it belongs to)."""
     import calendar
     import datetime
-    year = datetime.datetime.now(datetime.timezone.utc).year
-    first = year - year % 5
+    if year is None:
+        year = datetime.datetime.now(datetime.timezone.utc).year
+    current = year - year % 5
+    first = current
     if start is not None:
+        if int(start[:4]) < _HORIZON_FIRST_YEAR:
+            raise ProjectError(f"{refused}: start {start} is before {_HORIZON_FIRST_YEAR}, "
+                               "the earliest year a pinned calendar reaches")
         first = min(first, int(start[:4]) - int(start[:4]) % 5)
 
     def seconds(at):
         return calendar.timegm((at, 1, 1, 0, 0, 0))
-    return seconds(first), seconds(first + _HORIZON_YEARS)
+    return seconds(first), seconds(current + _HORIZON_YEARS)
 
 
 def _backfill_schedules(settings):
@@ -2919,7 +2956,9 @@ def _automations(settings):
             continue
         zone = subtree["timezone"]["value"]
         tzif = _tzif(zone)
-        start_utc, end_utc = _horizon(subtree["start"]["value"])
+        start_utc, end_utc = _horizon(
+            subtree["start"]["value"],
+            f"{subtree['start']['source']}: AUTOMATION_START: schedule {name}")
         out.append({
             "kind": "schedule", "name": name, "flow": subtree["flow"]["value"],
             "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)],
@@ -3019,7 +3058,8 @@ def _partition_domains(settings, flows):
         if stated.get("kind") == "time":
             zone = stated.get("timezone", "UTC")
             tzif = _tzif(zone)
-            start_utc, end_utc = _horizon(starts.get(name))
+            start_utc, end_utc = _horizon(
+                starts.get(name), f"PARTITION_HORIZON: partition domain {name}: an asset's extent")
             calendar = {"zone": zone, "start_utc": start_utc, "end_utc": end_utc,
                         "tzif": base64.b64encode(tzif).decode("ascii") if tzif else None}
         out.append({"name": name, "calendar": calendar, "values": values})

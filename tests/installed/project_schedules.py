@@ -47,7 +47,8 @@ SQLite deployment or (``--postgres``) a disposable socket-only PostgreSQL
    naming ``schedules.bad.cron`` and the minute field; a ``start`` at the
    pinned calendar's end is ``AUTOMATION_START``, one second before it
    plans; no refused plan writes a row; a ``start`` in 2001 pins its
-   calendar from 2000 for fifteen years;
+   calendar from 2000 through the same end, fifteen years after the
+   current five-year period's start;
 5. (PC11-5) a second project that declares ``nightly`` on the same
    deployment is refused with ``RESOURCE_OWNED_ELSEWHERE``; with
    ``--take-ownership`` it plans ``adopt`` and the apply records the new
@@ -226,13 +227,15 @@ def value(entry, path):
 
 def horizon(start_year=None):
     """The pinned horizon: 1 January of the current five-year period (or of
-    an earlier start's) for fifteen years."""
+    an earlier start's) through 1 January fifteen years after the current
+    period's, so an early start never pushes now outside it."""
     year = time.gmtime().tm_year
-    first = year - year % 5
+    current = year - year % 5
+    first = current
     if start_year is not None:
         first = min(first, start_year - start_year % 5)
     return (calendar.timegm((first, 1, 1, 0, 0, 0)),
-            calendar.timegm((first + 15, 1, 1, 0, 0, 0)))
+            calendar.timegm((current + 15, 1, 1, 0, 0, 0)))
 
 
 def pinned(case, entry, zone, start_year=None):
@@ -441,7 +444,7 @@ def refused(case):
         case.plan(f"plan a start at the calendar's end ({expected})", code=2, error=expected)
     require(case.dump() == before, "a refused plan wrote rows")
     # Just before the end is accepted; an earlier start widens the horizon
-    # back to its own five-year period.
+    # back to its own five-year period and keeps its end.
     just = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(end - 1))
     case.write(declared + BAD.format(cron="0 2 * * *", start=just))
     case.plan("plan a start before the calendar's end")

@@ -50,7 +50,10 @@ Rules:
   default below.
 - An unknown key is refused with its file and line, and the command exits 2.
 - The YAML is strict: no anchors, aliases, tags, merge keys, duplicate keys
-  or second document.
+  or second document. A plain value that other YAML readers take for a
+  date or a boolean (`2024-01-01T00:00:00Z`, `yes`, `off`) is refused with
+  `YAML_AMBIGUOUS_SCALAR`, naming the key and value and showing it quoted:
+  write `start: "2024-01-01T00:00:00Z"`, or `true`/`false` for a boolean.
 - Secrets are references: `{env: NAME}`, `{env: [NAME, ...]}` or
   `{file: PATH}`. A URL that holds a password, a `password=` keyword and a
   literal `password:` value are refused. The output shows the reference; no
@@ -422,7 +425,7 @@ automations. `schedules.on-missing` (above) is a setting, not a schedule.
 | `catchup.batch` | positive integer | `null` | with mode `all`: ticks requested per evaluation; null is `max-backlog` |
 | `start-deadline` | an age such as `6h` | `null` | a tick evaluated later than this after its time is recorded as missed and not run |
 | `max-backlog` | positive integer | `16` | most requests of the schedule outstanding at once; the schedule waits beyond it |
-| `start` | UTC instant | `null` | `YYYY-MM-DDTHH:MM:SSZ`: ticks from this instant; by default the first tick after apply |
+| `start` | UTC instant | `null` | `YYYY-MM-DDTHH:MM:SSZ`: ticks from this instant, and how far back the pinned calendar reaches; by default the first tick after apply |
 | `partitions` | partition rule | `null` | the partitions each tick's run selects: `previous`, `current`, `{last: N}`, `{offset: -K}` (time domains) or `all` (static and dynamic); `{DOMAIN: RULE}` for a flow with several domains; required when the flow's assets are partitioned |
 | `paused` | true or false | `null` | `true` pauses and `false` resumes; unset, pausing is the operator's |
 | `protect` | true or false | `false` | a plan that would retire the schedule fails |
@@ -454,8 +457,10 @@ Rules:
   expression is checked by the engine's own parser, the one the workers
   evaluate it with, so a day that never occurs (`0 0 30 2 *`) is refused
   too. `every` is at least `60s` and takes no `timezone`.
-- `start` must lie inside the pinned period (below); a later one is refused
-  with `AUTOMATION_START`.
+- `start` is the first tick's lower bound and also how far back the
+  schedule's pinned calendar reaches (below). It must lie before the end
+  of the pinned period; a later one is refused with `AUTOMATION_START`. A start
+  before 1970 is refused.
 - `catchup` is `latest`, `all` or `none`, or a mapping
   `{mode, order, on-failure, batch}`. `order` and `batch` need mode `all`;
   `on-failure` needs order `sequential`.
@@ -480,8 +485,20 @@ Rules:
 
 The plan compiles each timezone into a table of UTC offsets and shows it as
 the derived value `calendar`, with the zone data's digest as its source:
-from 1 January of the current five-year period (2025, 2030, ...) for fifteen
-years, so at least ten years always remain. The zone data is the host's
+from 1 January of the current five-year period (2025, 2030, ...), or of an
+earlier `start`'s period, through 1 January fifteen years after the current
+period's, so the current period and at least ten years after it are always
+inside. A tick outside it cannot be computed: `rflow run --tick` and
+`rflow schedules skip` refuse it with `SCHEDULE_NOT_A_TICK`, which names
+the range, and a schedule backfill over it fails its evaluation. To run or backfill a
+schedule's history, set its `start` to the earliest tick you need and
+apply; `start` is also the schedule's first tick, so with `catchup: all`
+the schedule catches up from it (`latest`, the default, runs only the
+latest missed tick). For example `start: "2024-01-01T00:00:00Z"` (quoted,
+see the YAML rules above) pins from 2020 and accepts 2024 ticks. The end
+moves forward when a plan made in a later five-year period is applied: the
+plan shows the schedule as an `update`, and `rflow run --target` counts it
+as a pending change until it is applied. The zone data is the host's
 (`zoneinfo` search path, then the `tzdata` package). On a host without the
 zone's data the stored table of the same zone and period is kept;
 otherwise the plan is refused with `AUTOMATION_TIMEZONE`. A zone data
