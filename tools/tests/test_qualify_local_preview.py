@@ -1790,6 +1790,11 @@ class QualificationTests(unittest.TestCase):
               "--python311", "/mock/python311"],
              ["python3.11/ordinary_retry", "python3.14/ordinary_retry"],
              (("3.11", "/mock/python311"), ("3.14", "/mock/python314")), False),
+            # A repeated --rehearse rehearses every named lane, not the last one.
+            (["--rehearse", "python3.14/supplements/paired-exact-resume",
+              "--rehearse", "python3.14/ordinary_retry", *retained],
+             ["python3.14/ordinary_retry", "python3.14/supplements/paired-exact-resume"],
+             (("3.14", "/mock/python314"),), True),
         ):
             with (
                 self.subTest(argv=argv),
@@ -1813,6 +1818,12 @@ class QualificationTests(unittest.TestCase):
             ["--rehearse", "native/format", *retained],
             ["--rehearse", "python3.14/nope", *retained],
             ["--rehearse", "python3.14/ordinary_retry", *retained, "--installed-supplements"],
+            # An unknown name among repeated selectors refuses the whole rehearsal.
+            ["--rehearse", "python3.14/ordinary_retry", "--rehearse", "python3.14/nope", *retained],
+            ["--rehearse", "python3.14/nope", "--rehearse", "python3.14/ordinary_retry", *retained],
+            ["--rehearse", "python3.14/ordinary_retry", "--rehearse", "", *retained],
+            # An older --list selector stands alone.
+            ["--rehearse", "ordinary_retry", "--rehearse", "ordinary_deadline", *retained],
         ):
             with self.subTest(argv=argv), self.assertRaises(SystemExit):
                 qualify.main([*base, *argv])
