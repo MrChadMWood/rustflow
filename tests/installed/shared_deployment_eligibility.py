@@ -48,8 +48,9 @@ From a fresh venv with the wheel installed, through the installed ``rflow``:
   task the old incarnation completed keeps its one attempt; the other task
   is held, and the hold survives the restart, the reassignment, a policy
   regrouping and the old incarnation's return (its late completions are
-  refused and change nothing) until ``rflow recovery resolve`` repeats it
-  once on the new incarnation;
+  refused and change nothing; having overslept its leases it records
+  neither heartbeat nor exit, and explain never counts it admitting) until
+  ``rflow recovery resolve`` repeats it once on the new incarnation;
 - project worker profiles: a project with task groups ``ingestion`` and
   ``loading`` and worker profiles ``extractors``, ``loaders`` and ``both``
   adopts the hand-published policy (``rflow project plan``/``apply``);
@@ -683,15 +684,23 @@ class Later:
         code, exited = old.exit()
         require(code == 0 and exited["exit"] == "drained" and exited["succeeded"] == 1
                 and exited["lost"] == 2, f"the stale owner's outcomes: {exited}")
-        # The exited old owner is no candidate any more; inspected, guard 6
-        # still refuses it the domain.
+        # It overslept its leases while stopped, so it wrote no liveness on
+        # return (no heartbeat, no exit record): explain shows it drained
+        # (guard 1 worker_draining) until its heartbeat expires, never
+        # admitting; inspected, guard 6 still refuses it the domain.
         waiting, workers = self.explain("restart", "v_last")
-        require(old.incarnation not in workers and old.incarnation in
-                {w["incarnation"] for w in waiting["ignored_workers"]},
-                f"the exited old owner in explain: {waiting}")
+        ignored = {w["incarnation"]: w["reason"] for w in waiting["ignored_workers"]}
+        if old.incarnation in workers:
+            seen = workers[old.incarnation]
+            require(not seen["admitting"] and seen["draining"]
+                    and seen["guards"][0]["verdict"]["refusal"]["code"] == "worker_draining",
+                    f"the drained stale owner in explain: {waiting}")
+        else:
+            require(ignored.get(old.incarnation) == "expired",
+                    f"the drained stale owner in explain: {waiting}")
         inspected = self.run_flow("workers", "inspect", old.incarnation, "--run-id", "restart")
         v_last = {t["task"]: t for t in inspected["tasks"]}["v_last"]
-        require(not inspected["live"] and inspected["exited_at_ms"] is not None
+        require(inspected["exited_at_ms"] is None
                 and v_last["domain_refusal"]["code"] == "not_domain_owner",
                 f"old owner: {inspected}")
         self.run_flow(
@@ -829,15 +838,20 @@ class Later:
         def incarnations():
             return {w["incarnation"] for w in self.run_flow("workers", "list")["workers"]}
 
+        def serving(workers):
+            # The drained stale owner of logical_restart may still be listed
+            # (draining, never admitting) until its heartbeat expires.
+            return {i for i, w in workers.items() if not w["draining"]}
+
         # 1. A second live incarnation of the named slot is refused.
         before = incarnations()
         self.run_flow("worker", "--logical-id", "lv-slot", "--lease-ms", "3000",
                       code=2, error="WORKER_SLOT_LIVE")
         require(incarnations() == before, "the refused start registered a worker")
         _, workers = self.explain("liveness", "l_wait")
-        require(set(workers) == {watch.incarnation, slot.incarnation}
+        require(serving(workers) == {watch.incarnation, slot.incarnation}
                 and self.codes(workers[slot.incarnation]) == {"missing_capability"},
-                f"live workers: {sorted(workers)}")
+                f"live workers: {sorted(serving(workers))}")
 
         # 2. A clean exit admits nothing more: SIGTERM, --idle-exit, a bound.
         self.stop(slot)
@@ -849,7 +863,7 @@ class Later:
         require(code == 0 and exited["exit"] == "bounded", f"lv-bound: {exited}")
         waiting, workers = self.explain("liveness", "l_wait")
         ignored = {w["incarnation"]: w["reason"] for w in waiting["ignored_workers"]}
-        require(set(workers) == {watch.incarnation} and waiting["eligible_workers"] == 0
+        require(serving(workers) == {watch.incarnation} and waiting["eligible_workers"] == 0
                 and waiting["next"] is None
                 and all(ignored.get(n.incarnation) == "exited" for n in (slot, idle, bounded)),
                 f"after the clean exits: {waiting}")
