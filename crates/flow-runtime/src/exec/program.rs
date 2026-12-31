@@ -1,6 +1,7 @@
 //! What a worker runs: programs, one attempt's inputs, its outcome and the
 //! stop signal a body must obey.
 
+use flow_engine::limits::Held;
 use flow_engine::partition::RunSelection;
 use flow_engine::{BodyStarted, OutputSlices, PlanSpec, ReportedCheck, SlotContract};
 use flow_model::native_lifecycle::{AttemptReport, redact_failure};
@@ -176,6 +177,9 @@ pub struct Attempt {
     /// The run's resolved selection, for a run that pins partition domains:
     /// what `partition_keys` reads in any task of the run.
     pub selection: Option<Arc<RunSelection>>,
+    /// The named limits the dispatch holds a slot of, each with how the
+    /// body may pace itself by it (`rflow.local.limit`).
+    pub limits: Vec<Held>,
 }
 
 impl Attempt {
@@ -190,7 +194,8 @@ impl Attempt {
 
 /// What a body produced. The worker adds the fence, the commit id and each
 /// slot's declared codec contract. The report is stored with the attempt and
-/// never decides anything; failure text in it must already be redacted
+/// never decides an outcome (the worker reads only its `limits`, for the
+/// pacing its envelope reports); failure text in it must already be redacted
 /// ([`worker_note`] and `flow_model::native_lifecycle::redact_failure`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {

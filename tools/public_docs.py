@@ -322,6 +322,7 @@ SDK_GROUPS = (
             "run_context",
             "RetryTask",
             "Throttled",
+            "limit",
             "AssetResult",
             "COMPLETED_EMPTY",
         ),

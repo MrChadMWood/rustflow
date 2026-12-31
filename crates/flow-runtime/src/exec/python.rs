@@ -793,6 +793,47 @@ struct Reply {
     /// With status `throttled`: the delay the body asked for.
     #[serde(default)]
     retry_after_ms: Option<u64>,
+    /// With any status: what the body spent itself of each limit it
+    /// called `rflow.local.limit` for.
+    #[serde(default)]
+    limits: Option<BTreeMap<String, WireUnits>>,
+}
+
+/// `{"units": N, "age_ms": N, "waited_ms": N}`: the units the body spent
+/// of one limit (the one its dispatch counts included), how long before
+/// the reply it spent the last, and how long it waited for them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireUnits {
+    units: i64,
+    age_ms: i64,
+    waited_ms: i64,
+}
+
+/// The reply's `limits` as the attempt report keeps them. A limit the
+/// dispatch does not hold exclusively is dropped, and so is a malformed
+/// entry: the body's own accounting never fails its attempt.
+fn spent_units(
+    held: &[flow_engine::limits::Held],
+    limits: Option<BTreeMap<String, WireUnits>>,
+) -> Vec<flow_model::native_lifecycle::LimitUnits> {
+    limits
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(limit, spent)| {
+            held.iter()
+                .any(|held| held.limit == *limit && held.pace.is_some())
+                && spent.units >= 1
+                && spent.age_ms >= 0
+                && spent.waited_ms >= 0
+        })
+        .map(|(limit, spent)| flow_model::native_lifecycle::LimitUnits {
+            limit,
+            units: spent.units,
+            waited_ms: spent.waited_ms,
+            age_ms: spent.age_ms,
+        })
+        .collect()
 }
 
 /// An evaluator's reply: `{"requests": [{"flow", "key", "params",
@@ -1052,6 +1093,7 @@ fn report(line: Option<&[u8]>, failed: bool) -> AttemptReport {
             .error
             .filter(|_| failed)
             .map(|error| redact_failure(&error.class, &error.message)),
+        limits: Vec::new(),
     };
     if report.is_valid() {
         report
@@ -1196,6 +1238,26 @@ impl Program for PythonTasks {
         if let Some(selection) = &attempt.selection {
             request["selection"] = selection_json(selection);
         }
+        // The named limits the dispatch holds: how the body paces itself
+        // by an exclusive one, `null` for a shared one. A dispatch that
+        // holds none sends nothing.
+        if !attempt.limits.is_empty() {
+            let held: Map<String, Value> = attempt
+                .limits
+                .iter()
+                .map(|held| {
+                    let pace = held.pace.map_or(Value::Null, |pace| {
+                        json!({
+                            "interval_ms": pace.interval_ms,
+                            "jitter": pace.jitter_pct,
+                            "burst": pace.burst,
+                        })
+                    });
+                    (held.limit.clone(), pace)
+                })
+                .collect();
+            request["limits"] = Value::Object(held);
+        }
         let declared = self.assets.get(attempt.task());
         if let Some(assets) = declared {
             let slots: Map<String, Value> = assets
@@ -1266,12 +1328,21 @@ impl Program for PythonTasks {
             Some(at) => (&reply[..at], Some(&reply[at + 1..])),
             None => (&reply[..], None),
         };
+        let mut parsed = serde_json::from_slice::<Reply>(reply);
+        let spent = spent_units(
+            &attempt.limits,
+            parsed.as_mut().ok().and_then(|reply| reply.limits.take()),
+        );
+        let report = |line: Option<&[u8]>, failed: bool| AttemptReport {
+            limits: spent.clone(),
+            ..report(line, failed)
+        };
         let failed = |class: &str| Outcome::Failed {
             class: class.to_owned(),
             body_started: BodyStarted::Yes,
             report: report(line, true),
         };
-        match serde_json::from_slice::<Reply>(reply) {
+        match parsed {
             Ok(Reply {
                 version: 1,
                 status,
@@ -1282,6 +1353,7 @@ impl Program for PythonTasks {
                 slices: None,
                 empty: None,
                 retry_after_ms: None,
+                limits: None,
             }) if status == "deferred" && resumable => match from_hex(&checkpoint) {
                 Some(checkpoint) => Outcome::Deferred {
                     delay_ms,
@@ -1300,6 +1372,7 @@ impl Program for PythonTasks {
                 slices: None,
                 empty: None,
                 retry_after_ms: None,
+                limits: None,
             }) if status == "succeeded" && facts.evaluator.is_some() => {
                 let Some(evaluation) = evaluation.evaluation() else {
                     return broken("the child replied with a recovery action that does not exist");
@@ -1322,6 +1395,7 @@ impl Program for PythonTasks {
                 slices: None,
                 empty: None,
                 retry_after_ms,
+                limits: None,
             }) if status == "throttled" => Outcome::Throttled {
                 retry_after_ms,
                 report: report(line, true),
@@ -1336,6 +1410,7 @@ impl Program for PythonTasks {
                 slices: reported_slices,
                 empty: reported_empty,
                 retry_after_ms: None,
+                limits: None,
             }) => match status.as_str() {
                 "succeeded" if facts.evaluator.is_some() => {
                     broken("the evaluator child replied without an evaluation")

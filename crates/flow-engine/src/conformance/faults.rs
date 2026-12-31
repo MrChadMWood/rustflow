@@ -910,6 +910,7 @@ impl<B: Backend> Segments<'_, B> {
             codec_contract: checkpoint_contract(),
             checkpoint: Value::Inline(bytes.to_vec()),
             report: Vec::new(),
+            paced: Vec::new(),
         }
     }
 

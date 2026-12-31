@@ -25,6 +25,7 @@ Workflows import from `rflow.local`, for example `from rflow.local import task`.
 | [`run_context`](#run_context) | Return why the current run started, or `None`. |
 | [`RetryTask`](#retrytask) | Explicitly classify a task failure as safe to retry if it opted in. |
 | [`Throttled`](#throttled) | The service this task calls asked it to slow down (an HTTP 429). |
+| [`limit`](#limit) | Wait until this task may make one more call under the limit `name`. |
 | [`AssetResult`](#assetresult) | The result of a `record_assets=True` task on `rflow run`. |
 | [`COMPLETED_EMPTY`](#completed_empty) | Marker a task returns to record that one declared asset is intentionally empty. |
 
@@ -345,6 +346,33 @@ earlier than `retry_after`; the wait uses none of the task's own
 member starts meanwhile. A task under no limit is retried only when it
 declares `retry`, as for `RetryTask`, no earlier than
 `retry_after`.
+
+### limit
+
+```python
+def limit(name)
+```
+
+Wait until this task may make one more call under the limit `name`.
+
+Call it in a task body before each call to the service a named limit
+(`limits:` in the project file) protects. The task must be a member
+of the limit, and the limit must have `slots: 1`: the running task is
+then its only holder and spaces its own calls by the limit's `rate`,
+`burst` and `jitter`, waiting in this call for as long as needed.
+The first call returns at once: it is the one unit that starting the
+task already counted. A task that never calls `limit` counts that one
+unit. The wait is local; no call reaches the deployment's store. When
+the task ends, the deployment starts the next member no sooner than
+the rate allows after this task's last call. Calls from several
+threads are spaced in turn. A limit without a `rate` spaces nothing.
+
+Raises `RuntimeError` whose message starts with `LIMIT_NOT_HELD`
+when this task is not running as a member of `name` (or the call is
+made in a process the task started, not in the task itself), and with
+`LIMIT_SHARED` when the limit's `slots` is not 1. `rflow project plan` reports both for a literal name before anything runs. Raises
+`SystemExit` (`LIMIT_WORKER_GONE`) when the worker that started
+the task has ended: the task then holds no limit and must stop.
 
 ### AssetResult
 

@@ -2871,6 +2871,28 @@ fn task_json<S: Store>(
     {
         task["failure_message"] = message.into();
     }
+    // What the latest attempt's body spent itself of the limits it paced
+    // its calls by (`rflow.local.limit`), and how long it waited for them.
+    if let Some(attempt) = attempt
+        && let Ok(report) = serde_json::from_slice::<Value>(&attempt.report)
+        && let Some(spent) = report.get("limits").and_then(Value::as_array)
+    {
+        let limits: serde_json::Map<String, Value> = spent
+            .iter()
+            .filter_map(|spent| {
+                Some((
+                    spent.get("limit")?.as_str()?.to_owned(),
+                    json!({
+                        "units": spent.get("units")?.as_i64()?,
+                        "waited_ms": spent.get("waited_ms")?.as_i64()?,
+                    }),
+                ))
+            })
+            .collect();
+        if !limits.is_empty() {
+            task["limits"] = limits.into();
+        }
+    }
     if invocation.state == InvocationState::Succeeded
         && let Some(commit) = attempt
             .and_then(|attempt| attempt.commit.as_ref())

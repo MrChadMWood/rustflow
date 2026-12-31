@@ -1082,6 +1082,9 @@ def _execute(
 _REPLY_LIMIT = 6144
 _REPORT_MESSAGE_CHARS = 2048
 _REPORTED_FAILURE = [None]
+# Set by a worker module whose reply carries more than its outcome: called
+# with the reply, whatever its status, and returns the reply to send.
+_REPLY_HOOK = [None]
 
 
 def _usage():
@@ -1209,6 +1212,8 @@ def main(*, private_decoder=None, report=False):
     try:
         if os.getpid() != owner:
             os._exit(2)
+        if _REPLY_HOOK[0] is not None:
+            response = _REPLY_HOOK[0](response)
         data = _encode(response)
         if reporting:
             try:

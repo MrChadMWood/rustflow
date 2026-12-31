@@ -73,6 +73,7 @@ __all__ = [
     "environment",
     "explain_run",
     "hourly",
+    "limit",
     "inspect",
     "inspect_run",
     "inspect_materialization",
@@ -305,6 +306,130 @@ class Throttled(Exception):
         super().__init__(*(() if message is None else (message,)))
         self.retry_after = retry_after
         self.retry_after_ms = _retry_after_ms(retry_after)
+
+
+class _Pacer:
+    """One exclusive limit of the attempt: the units its body spends, spaced
+    on the monotonic clock. ``interval`` and the times are nanoseconds."""
+
+    __slots__ = ("interval", "jitter", "burst", "lock", "next", "units", "last", "waited")
+
+    def __init__(self, interval_ms, jitter, burst):
+        import threading
+
+        self.interval = interval_ms * 1_000_000
+        self.jitter = jitter
+        self.burst = burst
+        self.lock = threading.Lock()
+        # The time the rate has reached: a unit is due `burst - 1` intervals
+        # before it, as the deployment counts.
+        self.next = 0
+        self.units = 0
+        self.last = 0
+        self.waited = 0
+
+    def _step(self):
+        if not self.jitter:
+            return self.interval
+        # Not the task's own random sequence.
+        share = int.from_bytes(os.urandom(4), "big") / 2**32
+        return self.interval + int(self.interval * self.jitter / 100 * share)
+
+    def spend(self):
+        import time
+
+        # One caller at a time: threads take their units in turn.
+        with self.lock:
+            now = time.monotonic_ns()
+            if self.units:
+                due = self.next - (self.burst - 1) * self.interval
+                while now < due:
+                    time.sleep((due - now) / 1_000_000_000)
+                    arrived = time.monotonic_ns()
+                    self.waited += arrived - now
+                    now = arrived
+                    # A body whose worker ended spends nothing more.
+                    _worker_alive()
+            # The first call is the unit the dispatch itself counts.
+            self.next = max(self.next, now) + self._step()
+            self.units += 1
+            self.last = now
+
+
+# Set by the engine worker's child for the one attempt it runs: the named
+# limits its dispatch holds ({NAME: _Pacer, or None for a shared limit}), the
+# worker's process id and the child's own.
+_HELD_LIMITS = None
+_WORKER_PID = None
+_BODY_PID = None
+
+
+def _worker_alive():
+    if _WORKER_PID is not None and os.getppid() != _WORKER_PID:
+        raise SystemExit(
+            "LIMIT_WORKER_GONE: the worker that started this task ended, so its limits are "
+            "no longer held; the task stops here"
+        )
+
+
+def _limit_units():
+    """What the attempt's body spent of each limit it called ``limit`` for:
+    ``{NAME: {"units", "age_ms", "waited_ms"}}``, for the worker's reply."""
+    import time
+
+    now = time.monotonic_ns()
+    return {
+        name: {
+            "units": pacer.units,
+            "age_ms": max(0, now - pacer.last) // 1_000_000,
+            "waited_ms": pacer.waited // 1_000_000,
+        }
+        for name, pacer in sorted((_HELD_LIMITS or {}).items())
+        if pacer is not None and pacer.units
+    }
+
+
+def limit(name):
+    """Wait until this task may make one more call under the limit ``name``.
+
+    Call it in a task body before each call to the service a named limit
+    (``limits:`` in the project file) protects. The task must be a member
+    of the limit, and the limit must have ``slots: 1``: the running task is
+    then its only holder and spaces its own calls by the limit's ``rate``,
+    ``burst`` and ``jitter``, waiting in this call for as long as needed.
+    The first call returns at once: it is the one unit that starting the
+    task already counted. A task that never calls ``limit`` counts that one
+    unit. The wait is local; no call reaches the deployment's store. When
+    the task ends, the deployment starts the next member no sooner than
+    the rate allows after this task's last call. Calls from several
+    threads are spaced in turn. A limit without a ``rate`` spaces nothing.
+
+    Raises ``RuntimeError`` whose message starts with ``LIMIT_NOT_HELD``
+    when this task is not running as a member of ``name`` (or the call is
+    made in a process the task started, not in the task itself), and with
+    ``LIMIT_SHARED`` when the limit's ``slots`` is not 1. ``rflow project
+    plan`` reports both for a literal name before anything runs. Raises
+    ``SystemExit`` (``LIMIT_WORKER_GONE``) when the worker that started
+    the task has ended: the task then holds no limit and must stop.
+    """
+    if type(name) is not str:
+        raise TypeError("limit takes the name of a limit as a string")
+    held = _HELD_LIMITS
+    # A process the task started has its own clock and counts: only the
+    # task's own process paces.
+    if held is None or name not in held or os.getpid() != _BODY_PID:
+        raise RuntimeError(
+            f"LIMIT_NOT_HELD: this task does not hold the limit {name}; add the task or one of "
+            f"its groups to limits.{name} in the project file and run it on a project target"
+        )
+    pacer = held[name]
+    if pacer is None:
+        raise RuntimeError(
+            f"LIMIT_SHARED: the limit {name} admits more than one task at a time, so a task "
+            f"cannot pace its own calls by it; set limits.{name}.slots to 1"
+        )
+    _worker_alive()
+    pacer.spend()
 
 
 # The worker compares by identity, never by equality or truthiness.
@@ -2266,7 +2391,8 @@ def _resource_dependencies(node):
 
 # The rflow.local names a task module imports to declare its plan.
 _DECLARATION_IMPORTS = frozenset((
-    "task", "resource", "RetryTask", "Throttled", "COMPLETED_EMPTY", "defer", "AssetResult",
+    "task", "resource", "RetryTask", "Throttled", "limit", "COMPLETED_EMPTY", "defer",
+    "AssetResult",
     "asset", "AssetView", "Uses", "run_context", "sensor", "RunRequest", "Evaluation",
     # AU-11.
     "recovery", "Recovery",
@@ -4800,7 +4926,7 @@ def _engine_report(result, *, running):
                     "state", "attempts", "retries_used", "trigger_rule", "failure",
                     "failure_class", "failure_message", "cancel_requested", "value",
                     "eligible_at_ms", "outputs", "input_unavailable", "materializations",
-                    "waiting_on", "throttles_used", "throttled",
+                    "waiting_on", "throttles_used", "throttled", "limits",
                 }
                 or ("outputs" in task) is not (task["state"] == "succeeded")
                 or ("materializations" in task and (
@@ -4818,6 +4944,16 @@ def _engine_report(result, *, running):
                 or ("eligible_at_ms" in task) is not (task["state"] == "retry_wait")
                 or ("eligible_at_ms" in task and type(task["eligible_at_ms"]) is not int)
                 or ("failure_message" in task and type(task["failure_message"]) is not str)
+                or ("limits" in task and not (
+                    type(task["limits"]) is dict and task["limits"]
+                    and all(
+                        type(limit) is str and type(spent) is dict
+                        and spent.keys() == {"units", "waited_ms"}
+                        and type(spent["units"]) is int and spent["units"] >= 1
+                        and type(spent["waited_ms"]) is int and spent["waited_ms"] >= 0
+                        for limit, spent in task["limits"].items()
+                    )
+                ))
                 or ("throttles_used" in task) is not ("throttled" in task)
                 or ("throttled" in task and not (
                     type(task["throttles_used"]) is int and task["throttles_used"] >= 1

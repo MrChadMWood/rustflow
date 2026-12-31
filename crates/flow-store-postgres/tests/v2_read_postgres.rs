@@ -133,6 +133,7 @@ fn success(engine: &mut Engine<PostgresStore>, worker: &str, id: &InvocationId) 
         checks: Vec::new(),
         evaluation: None,
         empty: Vec::new(),
+        paced: Vec::new(),
     }
 }
 

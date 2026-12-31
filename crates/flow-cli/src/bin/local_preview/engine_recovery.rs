@@ -401,6 +401,7 @@ fn retained(path: &std::path::Path) -> Result<Envelope> {
         checks: Vec::new(),
         evaluation: None,
         empty: Vec::new(),
+        paced: Vec::new(),
     })
 }
 

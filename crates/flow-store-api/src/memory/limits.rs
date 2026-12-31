@@ -231,6 +231,18 @@ impl State {
                 Some(row) => row.next_unit_ms = Some(next_unit_ms),
                 None => return conflict(format!("limit {limit} missing")),
             },
+            LimitMutation::Pace {
+                limit,
+                last_unit_ms,
+                jitter_ppm,
+            } => {
+                checked(check_pace(last_unit_ms, jitter_ppm))?;
+                if let Some(row) = self.limits.rows.get_mut(&limit)
+                    && let Some(next) = paced_ms(row, last_unit_ms, jitter_ppm)
+                {
+                    row.next_unit_ms = Some(next);
+                }
+            }
             LimitMutation::Pause {
                 limit,
                 until_ms,

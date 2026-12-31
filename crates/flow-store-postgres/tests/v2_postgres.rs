@@ -459,6 +459,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         checks: Vec::new(),
         evaluation: None,
         empty: Vec::new(),
+        paced: Vec::new(),
     }
 }
 

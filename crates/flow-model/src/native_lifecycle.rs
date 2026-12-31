@@ -111,7 +111,28 @@ pub struct AttemptReport {
     pub peak_rss_bytes: Option<i64>,
     /// Redacted, bounded failure text (see [`redact_failure`]).
     pub failure_message: Option<String>,
+    /// The units the body spent itself in the named limits its dispatch
+    /// held exclusively, and how long it waited for them, ascending by
+    /// limit; empty for a body that paced itself by none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<LimitUnits>,
 }
+
+/// What one attempt's body spent of one named limit it paced itself by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitUnits {
+    pub limit: String,
+    /// Units spent, the one its dispatch itself counts included.
+    pub units: i64,
+    /// Time the body waited for its units, in milliseconds.
+    pub waited_ms: i64,
+    /// How long before the body ended it spent its last unit, in
+    /// milliseconds, rounded down.
+    pub age_ms: i64,
+}
+
+/// Most limits one attempt report names.
+pub const MAX_REPORT_LIMITS: usize = 64;
 
 impl AttemptReport {
     pub fn is_empty(&self) -> bool {
@@ -135,6 +156,19 @@ impl AttemptReport {
                 .failure_message
                 .as_deref()
                 .is_none_or(valid_failure_message)
+            && self.limits.len() <= MAX_REPORT_LIMITS
+            && self.limits.iter().all(|spent| {
+                !spent.limit.is_empty()
+                    && spent.limit.len() <= 64
+                    && spent.limit.chars().all(|c| !hidden(c) && c != ' ')
+                    && (1..=MAX_INSTANT_MS).contains(&spent.units)
+                    && (0..=MAX_INSTANT_MS).contains(&spent.waited_ms)
+                    && (0..=MAX_INSTANT_MS).contains(&spent.age_ms)
+            })
+            && self
+                .limits
+                .windows(2)
+                .all(|pair| pair[0].limit < pair[1].limit)
     }
 }
 

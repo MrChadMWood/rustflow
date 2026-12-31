@@ -1952,6 +1952,7 @@ impl WireReport {
             failure_message: self.error.as_ref().filter(|_| failed).map(|error| {
                 flow_model::native_lifecycle::redact_failure(&error.class, &error.message)
             }),
+            limits: Vec::new(),
         }
     }
 }

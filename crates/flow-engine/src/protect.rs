@@ -428,6 +428,8 @@ pub fn decide_resolve(
                        affected: &mut Vec<(ScopeKey, i64)>|
      -> Result<(), StoreError> {
         mutations.extend(crate::limits::resolve(id, slots, now_ms));
+        // Nothing says how many units the held dispatch's body spent.
+        mutations.extend(crate::limits::unknown_held(id, slots, now_ms));
         if active.is_empty() {
             return Ok(());
         }
