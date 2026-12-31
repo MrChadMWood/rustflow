@@ -517,7 +517,9 @@ def history(case):
                                                       "to": rfc3339(today - 86400)},
             f"history: {first}")
     shown = case.schedules("show", "history")
-    calendar = next(v["value"] for v in shown["schedule"]["values"] if v["path"] == "calendar")
+    plan = json.loads((case.root / "plan.json").read_text())
+    entry, = [a for a in plan["actions"] if a["kind"] == "schedule" and a["name"] == "history"]
+    calendar = next(v["value"] for v in entry["values"] if v["path"] == "calendar")
     year = datetime.now(timezone.utc).year
     period = year - year % 5
     require((calendar["start_utc"], calendar["end_utc"])
