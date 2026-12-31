@@ -20,12 +20,14 @@ S3-compatible MinIO bucket, or both:
 
 ``--retry-pins`` (S07) instead runs one retry journey on SQLite or
 PostgreSQL with a local content-addressed directory: a consumer of a stored
-default-codec object raises ``RetryTask`` and its run stops. Before the
-retry, a newer run of an edited source writes a different object for the
-same producer under a changed codec (declared JSON, which has no tuples or
-sets). ``rflow resume`` of the first run decodes the original object under
-its original codec: the newer pointer and codec reach neither the retry's
-bytes nor their interpretation.
+default-codec object raises ``RetryTask`` and its run stops. A newer run
+of an edited source then writes a different object for the same producer
+under a changed codec (declared JSON, which has no tuples or sets); the
+consumer keeps retrying until the journey has seen that run accepted (the
+newer run's workers may take an earlier retry). ``rflow resume`` of the
+first run decodes the original object under its original codec in every
+attempt: the newer pointer and codec reach neither the retry's bytes nor
+their interpretation.
 """
 
 import argparse
@@ -243,7 +245,7 @@ def check_combination(journey, backend, stores, minio, postgres):
     require(effects(cwd) == dict.fromkeys(BODIES, 1), f"{label}: resume ran a body again")
 
 
-RETRY_DELAY_MS = 5000
+RETRY_DELAY_MS = 1000
 
 PINNED = """\
 from pathlib import Path
@@ -264,11 +266,16 @@ def latest():
     return {"tag": "original", "rows": tuple(range(4096)), "seen": {3, 1, 2}}
 
 
-@task(inputs={"value": "latest"}, retry={"delay_ms": %d})
+# Every attempt reads the same pinned input. The retry that succeeds runs
+# only after the journey has seen the newer run accepted: the newer run's
+# workers share the deployment and may take an earlier retry, which then
+# fails again with RetryTask.
+@task(inputs={"value": "latest"}, retry={"delay_ms": %d, "max_retries": 10000})
 def use(value):
-    first = not Path("use.effect").exists()
     record("use")
-    if first:
+    if value["tag"] != "original" or type(value["rows"]) is not tuple:
+        raise AssertionError("the retry read another object")
+    if not Path("newer.accepted").exists():
         raise RetryTask()
     return {"tag": value["tag"], "rows": len(value["rows"]),
             "types": [type(value["rows"]).__name__, type(value["seen"]).__name__]}
@@ -288,13 +295,13 @@ def record(name):
 
 @task(output_codec="json")
 def latest():
-    record("latest")
+    record("latest-newer")
     return {"tag": "newer", "rows": list(range(8192)), "seen": [9]}
 
 
 @task(inputs={"value": "latest"})
 def use(value):
-    record("use")
+    record("use-newer")
     return {"tag": value["tag"], "rows": len(value["rows"]),
             "types": [type(value["rows"]).__name__, type(value["seen"]).__name__]}
 """
@@ -362,9 +369,10 @@ def check_retry_pins(journey, postgres):
     require(moved["representation"] == "external" and moved["digest"] != original["digest"]
             and moved["codec_contract"] != original["codec_contract"],
             f"{label}: the newer run did not change the object and codec: {original} {moved}")
-    require(effects() == {"latest": 2, "use": 2}, f"{label}: {effects()}")
-    require(time.time_ns() // 1_000_000 < deadline, f"{label}: setup crossed the retry deadline")
-    time.sleep((max(0, deadline - time.time_ns() // 1_000_000) + 75) / 1000)
+    early = effects()
+    require({**early, "use": 1} == {"latest": 1, "use": 1, "latest-newer": 1, "use-newer": 1}
+            and early["use"] >= 1, f"{label}: {early}")
+    (cwd / "newer.accepted").touch()
 
     resumed = invoke("resume", [flow, "resume", "dag.py", *target, *stored, "--run-id", "first"])
     require(resumed["state"] == "succeeded" and resumed["tasks"]["use"]["value"] == {
@@ -372,9 +380,13 @@ def check_retry_pins(journey, postgres):
     require(resumed["tasks"]["latest"]["outputs"]["return"] == original,
             f"{label}: the first run's object changed: {resumed['tasks']['latest']}")
     require(pins("first") == retained, f"{label}: the retry's pins changed")
-    require(rows("SELECT epoch, state FROM attempt WHERE run = 'first' AND task = 'use' "
-                 "ORDER BY epoch") == [(1, "failed"), (2, "succeeded")], f"{label}: use attempts")
-    require(effects() == {"latest": 2, "use": 3}, f"{label}: the producer ran again: {effects()}")
+    attempts = rows("SELECT epoch, state FROM attempt WHERE run = 'first' AND task = 'use' "
+                    "ORDER BY epoch")
+    require(len(attempts) >= 2 and attempts == [
+        *((epoch, "failed") for epoch in range(1, len(attempts))), (len(attempts), "succeeded")],
+        f"{label}: use attempts: {attempts}")
+    require(effects() == {"latest": 1, "use": len(attempts), "latest-newer": 1, "use-newer": 1},
+            f"{label}: the producer ran again: {effects()}")
     later = invoke("inspect newer", [flow, "inspect", *target, "--run-id", "newer"])
     require(later["tasks"]["latest"]["outputs"]["return"] == moved, f"{label}: newer changed")
     print(f"{label}: the retry decoded its original object under its original codec after a "
