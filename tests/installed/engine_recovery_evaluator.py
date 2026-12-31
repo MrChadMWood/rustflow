@@ -80,7 +80,9 @@ installed ``rflow`` and ``rflow worker`` processes with separate roles:
    for ``k1``, which the evaluator declined and is still held, stays while
    that held run exists (``upstream_exists``), ``k2``'s while its run exists
    and the others for the keep-for (``keep_for``); ``--job
-   retention.automation`` removes none of them.
+   retention.automation`` removes none of them; applied with ``keep-for:
+   1s``, it removes exactly the requests kept for the keep-for once they
+   are due, and the others stay.
 
 The kill, not a lapsed lease, is the event under test: the evaluating worker
 keeps the default lease, and the re-evaluations are counted from what the
@@ -888,8 +890,25 @@ def retained(journey):
     require(not any(item.startswith(f"request:{WIDE}:") for item in job["removed"])
             and len(journey.wide()["requests"]) == len(requests),
             f"retention.automation removed an evaluator request: {job}")
+    # With requests.keep-for: 1s each request kept only for the keep-for is
+    # due once it finished more than a second ago, and goes; those whose
+    # evaluator run or held run exists stay.
+    journey.project.write_text(journey.project.read_text().replace("{keep-for: 30d}",
+                                                                   "{keep-for: 1s}"))
+    case.apply()
+    lapsed = sorted(k for k, why in want.items() if why == ("kept", "keep_for"))
+    case.wait("the keep-for passed",
+              lambda: all(explained().get(k, ("",))[0] == "due" for k in lapsed))
+    removed = case.flow("maintenance", "run", "--job", "retention.automation", "--json")
+    [job] = removed["jobs"]
+    gone = sorted(item.split(":", 2)[2] for item in job["removed"]
+                  if item.startswith(f"request:{WIDE}:"))
+    left = {k: why for k, why in want.items() if k not in lapsed}
+    require(gone == lapsed and explained() == left,
+            f"keep-for 1s: removed {gone}, kept {explained()}, expected {lapsed} then {left}")
     print("retained: the evaluator's requests stay while their run exists, while the held "
-          "run exists (upstream_exists) and for requests.keep-for (keep_for)")
+          "run exists (upstream_exists) and for requests.keep-for (keep_for), and go once the "
+          "keep-for passed")
 
 
 def run(case_journey, postgres):

@@ -69,7 +69,9 @@ the evaluator and the worker through the installed ``rflow``:
    flow's newest run, the request whose run is the newest still stays for
    ``run_exists`` and every other for the keep-for (``keep_for``); a sensor
    request names no upstream run, so ``upstream_exists`` never applies.
-   ``--job retention.automation`` removes none of them.
+   ``--job retention.automation`` removes none of them; applied with
+   ``keep-for: 1s``, it removes exactly the requests kept for the keep-for
+   once they are due, and the one whose run exists stays.
 """
 
 import argparse
@@ -650,8 +652,27 @@ def retained(case):
     require(not any(item.startswith(f"request:{SENSOR}:") for item in job["removed"])
             and case.show()["requests"] == requests,
             f"retention.automation removed a sensor request: {job}")
+    # With requests.keep-for: 1s each request kept only for the keep-for is
+    # due once it finished more than a second ago, and goes; the one whose
+    # run exists stays.
+    project = case.project / "rflow_project.yml"
+    project.write_text(project.read_text().replace("{keep-for: 30d}", "{keep-for: 1s}"))
+    out = case.root / "plan-keep-for.json"
+    case.command("plan keep-for", "project", "plan", "--out", out, "--json")
+    case.command("apply keep-for", "project", "apply", out, "--json")
+    lapsed = sorted(k for k, why in want.items() if why == ("kept", "keep_for"))
+    while not all(explained().get(k, ("",))[0] == "due" for k in lapsed):
+        time.sleep(0.1)
+    removed = json.loads(case.command("retention.automation", "maintenance", "run", "--job",
+                                      "retention.automation", "--target", "shared", "--json"))
+    [job] = removed["jobs"]
+    gone = sorted(item.split(":", 2)[2] for item in job["removed"]
+                  if item.startswith(f"request:{SENSOR}:"))
+    left = {k: why for k, why in want.items() if k not in lapsed}
+    require(gone == lapsed and explained() == left,
+            f"keep-for 1s: removed {gone}, kept {explained()}, expected {lapsed} then {left}")
     print("retained: a sensor's requests stay while their run exists (run_exists) and for "
-          "requests.keep-for (keep_for)")
+          "requests.keep-for (keep_for), and go once the keep-for passed")
 
 
 def run(journey, postgres):

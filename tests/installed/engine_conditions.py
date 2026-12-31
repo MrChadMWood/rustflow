@@ -70,9 +70,13 @@ disposable socket-only PostgreSQL 16.4 deployment. Through the installed
    ``a30`` while A's run exists (``upstream_exists``), the others for the
    keep-for (``keep_for``), and ``on-fx``'s newest while its run exists
    (``run_exists``); ``--job retention.automation`` removes none of them.
+   Applied with ``keep-for: 1s``, it removes exactly the requests kept for
+   the keep-for once ``explain-automation`` reports them due; the others
+   stay.
 
-No step sleeps for a time: each waits for a file the body writes or
-re-runs a bounded job until the stored state it needs is there.
+No step sleeps for a time: each waits for a file the body writes, re-runs a
+bounded job until the stored state it needs is there, or (the keep-for)
+polls ``explain-automation`` until the requests are due.
 """
 
 import argparse
@@ -734,8 +738,25 @@ def kept(case):
     require(not any(item.startswith((f"request:{TRIGGER}:", "request:on-fx:"))
                     for item in job["removed"]), f"retention.automation: {job}")
     require([row[0] for row in case.requests()] == keys, "a kept request went")
+    # With requests.keep-for: 1s each request kept only for the keep-for is
+    # due once it finished more than a second ago, and goes; those whose run
+    # or upstream run exists stay.
+    project.write_text(project.read_text().replace("{keep-for: 30d}", "{keep-for: 1s}"))
+    case.apply("keep-for")
+    lapsed = sorted(key for key, why in want.items() if why == ("kept", "keep_for"))
+    while not all(reasons(TRIGGER).get(key, ("",))[0] == "due" for key in lapsed):
+        time.sleep(0.1)
+    report = json.loads(case.command("retention.automation", "maintenance", "run", "--profile",
+                                     case.profile, "--job", "retention.automation", "--json"))
+    [job] = report["jobs"]
+    gone = sorted(item.split(":", 2)[2] for item in job["removed"]
+                  if item.startswith(f"request:{TRIGGER}:"))
+    left = {key: why for key, why in want.items() if key not in lapsed}
+    require(gone == lapsed and reasons(TRIGGER) == left,
+            f"keep-for 1s: removed {gone}, kept {reasons(TRIGGER)}, expected {lapsed} then {left}")
     print("kept: a trigger's requests stay while their run exists (run_exists), while the "
-          "upstream run exists (upstream_exists) and for requests.keep-for (keep_for)")
+          "upstream run exists (upstream_exists) and for requests.keep-for (keep_for), and go "
+          "once the keep-for passed")
 
 
 def main():
