@@ -213,6 +213,13 @@ impl Cells {
             _ => Err(corrupt("expected bytes")),
         }
     }
+    pub(crate) fn opt_bytes(&mut self) -> StoreResult<Option<Vec<u8>>> {
+        match self.next()? {
+            Cell::Bytes(value) => Ok(Some(value)),
+            Cell::Null => Ok(None),
+            _ => Err(corrupt("expected bytes")),
+        }
+    }
     pub(crate) fn word<T>(&mut self, parse: fn(&str) -> Option<T>) -> StoreResult<T> {
         let text = self.text()?;
         parse(&text).ok_or_else(|| StoreError::Corrupt(format!("unknown stored word {text:?}")))

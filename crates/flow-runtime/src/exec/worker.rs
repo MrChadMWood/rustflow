@@ -510,6 +510,8 @@ struct Worker<'a, S: Store> {
     catalog_probed: Option<Instant>,
     /// When this worker last probed `lineage.emit` for new events.
     lineage_probed: Option<Instant>,
+    /// When this worker last probed `lineage.import` for new records.
+    import_probed: Option<Instant>,
     /// When this worker last probed `history.export` for new history.
     history_probed: Option<Instant>,
     /// When a task body of this worker last finished.
@@ -758,6 +760,7 @@ pub(super) fn run<S: Store>(
         watch: None,
         catalog_probed: None,
         lineage_probed: None,
+        import_probed: None,
         history_probed: None,
         task_done: None,
         exit_taken: Vec::new(),
@@ -1123,6 +1126,9 @@ impl<S: Store> Worker<'_, S> {
         if kinds.contains(&MaintenanceKind::HistoryExport) && !self.history_pending(exiting)? {
             kinds.retain(|kind| *kind != MaintenanceKind::HistoryExport);
         }
+        if kinds.contains(&MaintenanceKind::LineageImport) && !self.import_pending(exiting)? {
+            kinds.retain(|kind| *kind != MaintenanceKind::LineageImport);
+        }
         // The sweep lists and deletes in this worker's publication store.
         if self.options.artifacts.publication().is_none() {
             kinds.retain(|kind| *kind != MaintenanceKind::ArtifactsSweep);
@@ -1263,6 +1269,43 @@ impl<S: Store> Worker<'_, S> {
         };
         self.lineage_probed = Some(Instant::now());
         Ok(hook.0.pending(&emit))
+    }
+
+    /// Whether to offer `lineage.import` to the claim, as
+    /// [`Self::lineage_pending`] decides for `lineage.emit`: an importer is
+    /// configured, the job is due with an import applied, and the
+    /// importer's probe finds something to record.
+    fn import_pending(&mut self, exiting: bool) -> Result<bool, ExecError> {
+        let Some(hook) = self
+            .options
+            .maintenance
+            .as_ref()
+            .and_then(|maintenance| maintenance.imports.clone())
+        else {
+            return Ok(false);
+        };
+        let interval = Duration::from_millis(
+            u64::try_from(self.engine.maintenance_settings().lineage_interval_ms).unwrap_or(0),
+        );
+        let fresh = self.import_probed.is_some_and(|probed| {
+            probed.elapsed() < interval
+                && !(exiting && self.task_done.is_some_and(|done| done >= probed))
+        });
+        if fresh {
+            return Ok(false);
+        }
+        let Some(status) = busy(self.engine.maintenance())? else {
+            return Ok(false);
+        };
+        let due = status
+            .jobs
+            .iter()
+            .any(|job| job.kind == MaintenanceKind::LineageImport && status.claimable(job));
+        let Some(imports) = status.imports.filter(|_| due) else {
+            return Ok(false);
+        };
+        self.import_probed = Some(Instant::now());
+        Ok(hook.0.pending(&imports))
     }
 
     /// Whether to offer `history.export` to the claim, as
@@ -1431,6 +1474,13 @@ impl<S: Store> Worker<'_, S> {
                 .map(|(hook, export)| {
                     let step: Step = Box::new(move || hook.0.export(&export));
                     ("flow-history-export", step)
+                }),
+            MaintenanceKind::LineageImport => maintenance
+                .and_then(|m| m.imports.clone())
+                .zip(claim.imports.clone())
+                .map(|(hook, imports)| {
+                    let step: Step = Box::new(move || hook.0.import(&imports));
+                    ("flow-lineage-import", step)
                 }),
             _ => None,
         };

@@ -381,6 +381,57 @@ impl S3Store {
         response.bounded_body(deadline, max).map(Some)
     }
 
+    /// The named objects under the prefix after `after`, in key order: at
+    /// most `limit` (1 to 1000) of them, each with its size. A key that is
+    /// not an object name ([`Self::get_named`]) is left out.
+    pub fn list_named(&self, after: Option<&str>, limit: u32) -> Result<Vec<(String, u64)>> {
+        if !(1..=1000).contains(&limit) || after.is_some_and(|name| !valid_name(name)) {
+            return Err(ArtifactError::Invalid("not a listing"));
+        }
+        let deadline = Instant::now() + self.timeout;
+        let prefix = if self.prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", self.prefix)
+        };
+        let start = after.map(|name| format!("{prefix}{name}"));
+        let max_keys = limit.to_string();
+        let mut query = vec![
+            ("list-type", "2"),
+            ("max-keys", max_keys.as_str()),
+            ("prefix", prefix.as_str()),
+        ];
+        if let Some(start) = &start {
+            query.push(("start-after", start.as_str()));
+        }
+        let path = format!("/{}", self.bucket);
+        let mut response = self.send_query("GET", &path, &query, &[], None, deadline)?;
+        let status = response.status;
+        let body = response.bounded_body(deadline, MAX_LIST_BODY)?;
+        if status != 200 {
+            return Err(unexpected(status));
+        }
+        let text = std::str::from_utf8(&body).map_err(|_| protocol())?;
+        let mut found = Vec::new();
+        for contents in elements(text, "Contents") {
+            let key = element(contents, "Key").ok_or_else(protocol)?;
+            let Some(name) = key
+                .strip_prefix(prefix.as_str())
+                .filter(|name| valid_name(name))
+            else {
+                continue;
+            };
+            let size = element(contents, "Size")
+                .and_then(|size| size.parse::<u64>().ok())
+                .ok_or_else(protocol)?;
+            found.push((name.to_owned(), size));
+        }
+        found.sort();
+        found.dedup_by(|a, b| a.0 == b.0);
+        found.truncate(limit as usize);
+        Ok(found)
+    }
+
     /// Place `bytes` as object `name` under the prefix exactly once: never
     /// replacing an object. An object already there must hold the same
     /// bytes ([`Placement::Present`]), else nothing is written

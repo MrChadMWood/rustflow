@@ -657,7 +657,7 @@ pub fn role_family(kind: MaintenanceKind) -> &'static str {
         | MaintenanceKind::ArtifactsSweep
         | MaintenanceKind::WorkersReap => "retention",
         MaintenanceKind::HistoryExport | MaintenanceKind::HistoryCompact => "history",
-        MaintenanceKind::LineageEmit => "lineage",
+        MaintenanceKind::LineageEmit | MaintenanceKind::LineageImport => "lineage",
         MaintenanceKind::CatalogExport | MaintenanceKind::ContractsGenerate => "catalog",
     }
 }

@@ -88,6 +88,10 @@ def _delegated_owner(argv):
     # recovery verb is native.
     if argv[:2] == ["recovery", "evaluate"]:
         return "_local_deployment"
+    # CAP-05: `lineage imports` reads a deployment; `lineage emit` is parsed
+    # here.
+    if argv[:2] == ["lineage", "imports"]:
+        return "_local_deployment"
     for words, owner, _summary in DELEGATED:
         if argv[:1] == [words[0]]:
             return owner
@@ -1452,10 +1456,18 @@ def build_parser():
     read_engine_history.add_argument(
         "--limit", type=int, metavar="N", help="most batches per page (default 64, most 256)")
     lineage = commands.add_parser(
-        "lineage", help="emit OpenLineage events durably to a directory or S3 prefix",
+        "lineage", help="emit OpenLineage events durably to a directory or S3 prefix, or list, "
+                        "show and step the applied lineage imports",
         allow_abbrev=False,
     )
     lineage_commands = lineage.add_subparsers(dest="operation", required=True, metavar="COMMAND")
+    # Parsed by `_local_deployment` (`_delegated_owner`); listed here for help.
+    lineage_commands.add_parser(
+        "imports",
+        help="list, show or step the OpenLineage imports a project applied "
+             "(rflow lineage imports --help)",
+        allow_abbrev=False,
+    )
     lineage_emit = lineage_commands.add_parser(
         "emit",
         help="write every pending OpenLineage batch as one immutable segment and manifest",

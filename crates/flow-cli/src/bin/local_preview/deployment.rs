@@ -35,8 +35,8 @@ use flow_engine::eligibility::{Bounds, MAX_BOUND, Roles, WorkerProfile};
 use flow_engine::{Engine, MAX_EXPLANATION_BYTES, MaintenanceSettings, MaintenanceStatus};
 use flow_model::native_task::{LossPolicy, MAX_DISCOVERY_PAGE, Rejection, valid_key};
 use flow_runtime::exec::{
-    CatalogHook, ExecOptions, Exit, HistoryHook, LineageHook, Maintenance, python::PythonPrograms,
-    serve_with_exit,
+    CatalogHook, ExecOptions, Exit, HistoryHook, ImportHook, LineageHook, Maintenance,
+    python::PythonPrograms, serve_with_exit,
 };
 use flow_store_api::{
     AutomationKind, MaintenanceJobRow, MaintenanceKind, MaintenanceState, Store, StoreError,
@@ -462,6 +462,7 @@ mod consumers;
 pub(super) mod eligibility;
 mod grants;
 pub(super) mod limits;
+mod lineage_import;
 mod maintenance_run;
 mod partitions;
 mod sources;
@@ -531,6 +532,11 @@ pub fn owns(args: &[OsString]) -> bool {
     // deployment; every other `limits` verb reads one.
     if args.first().and_then(|arg| arg.to_str()) == Some("limits") {
         return args.get(1).and_then(|arg| arg.to_str()) != Some("native");
+    }
+    // `lineage imports` reads a deployment; `lineage emit` is not this
+    // module's.
+    if args.first().and_then(|arg| arg.to_str()) == Some("lineage") {
+        return args.get(1).and_then(|arg| arg.to_str()) == Some("imports");
     }
     matches!(
         args.first().and_then(|arg| arg.to_str()),
@@ -1309,6 +1315,13 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
         Some("partitions") => partitions::command(args.collect()),
         Some("streams") => streams::command(args.collect()),
         Some("sources") => sources::command(args.collect()),
+        Some("lineage") => {
+            let operation = args.next().and_then(|verb| verb.into_string().ok());
+            match operation.as_deref() {
+                Some("imports") => lineage_import::command(args.collect()),
+                _ => Err(Error::Usage),
+            }
+        }
         Some("consumers") => consumers::command(args.collect()),
         Some("limits") => limits::command(args.collect()),
         Some("schedules") => {
@@ -3006,6 +3019,7 @@ fn serve_worker(mut options: Options, mode: &Mode) -> Result<Served> {
             catalog: catalog_hook(&profile, prune),
             lineage: lineage_hook(&profile),
             history: history_hook(&profile),
+            imports: import_hook(&profile),
         }),
         ..ExecOptions::default()
     };
@@ -3382,11 +3396,47 @@ impl flow_runtime::exec::HistoryExporter for HistoryJob {
     }
 }
 
+/// Whether `lineage.import` is work for this worker: an import is applied
+/// and the importer's probe finds something to record.
+fn import_available(status: &MaintenanceStatus, imports: Option<&ImportHook>) -> bool {
+    let (Some(applied), Some(hook)) = (&status.imports, imports) else {
+        return false;
+    };
+    hook.0.pending(applied)
+}
+
+/// The `lineage.import` step of this worker.
+fn import_hook(profile: &Profile) -> Option<ImportHook> {
+    Some(ImportHook(Arc::new(ImportJob {
+        backend: profile.backend.clone(),
+    })))
+}
+
+/// The `lineage.import` step of a worker: the deployment's own store, read
+/// into as `rflow lineage imports step` does.
+struct ImportJob {
+    backend: Backend,
+}
+
+impl flow_runtime::exec::LineageImporter for ImportJob {
+    fn pending(&self, imports: &flow_engine::lineage_import::LineageImports) -> bool {
+        lineage_import::pending(&self.backend, imports)
+    }
+
+    fn import(
+        &self,
+        imports: &flow_engine::lineage_import::LineageImports,
+    ) -> std::result::Result<Vec<String>, String> {
+        lineage_import::job_step(&self.backend, imports)
+    }
+}
+
 /// The maintenance hooks a `--once` worker probes.
 struct Hooks {
     catalog: Option<CatalogHook>,
     lineage: Option<LineageHook>,
     history: Option<HistoryHook>,
+    imports: Option<ImportHook>,
 }
 
 /// How long `--once` waits with nothing claimable before it exits.
@@ -3451,6 +3501,8 @@ fn work_available<S: Store>(
                     || lineage_available(&profile, &status, hooks.lineage.as_ref()))
                 && (job.kind != MaintenanceKind::HistoryExport
                     || history_available(&profile, &status, hooks.history.as_ref()))
+                && (job.kind != MaintenanceKind::LineageImport
+                    || import_available(&status, hooks.imports.as_ref()))
         });
         if held {
             return Ok(true);
@@ -3511,6 +3563,10 @@ fn serve_profile<S: Store>(
         .maintenance
         .as_ref()
         .and_then(|maintenance| maintenance.history.clone());
+    let imports = options
+        .maintenance
+        .as_ref()
+        .and_then(|maintenance| maintenance.imports.clone());
     if serve.once
         && !work_available(
             engine,
@@ -3521,6 +3577,7 @@ fn serve_profile<S: Store>(
                 catalog,
                 lineage,
                 history,
+                imports,
             },
         )?
     {

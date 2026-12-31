@@ -73,14 +73,23 @@ pub(crate) fn applied<'a>(
     get: impl Fn(&str) -> Option<&'a Json>,
     name: &str,
 ) -> Result<Location, &'static str> {
-    if let Some(directory) = get(&format!("destinations.{name}.directory")) {
+    located(get, &format!("destinations.{name}"))
+}
+
+/// The location applied under `prefix` (`destinations.NAME` or
+/// `imports.NAME`): its `directory` or its `s3` value.
+pub(crate) fn located<'a>(
+    get: impl Fn(&str) -> Option<&'a Json>,
+    prefix: &str,
+) -> Result<Location, &'static str> {
+    if let Some(directory) = get(&format!("{prefix}.directory")) {
         return directory
             .as_str()
             .filter(|directory| directory.starts_with('/'))
             .map(|directory| Location::Directory(directory.to_owned()))
             .ok_or("destination directory");
     }
-    let s3 = get(&format!("destinations.{name}.s3")).ok_or("destination directory")?;
+    let s3 = get(&format!("{prefix}.s3")).ok_or("destination directory")?;
     parse_s3(s3).map(Location::S3).ok_or("destination s3")
 }
 

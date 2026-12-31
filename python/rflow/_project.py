@@ -54,6 +54,7 @@ _FLOW_LIMIT = 4096
 _ROLES = ("tasks", "automation", "retention", "history", "lineage", "catalog", "maintenance", "all")
 # Maintenance kinds a `maintenance:KIND` role may name (`flow_store_api::MaintenanceKind`).
 _MAINTENANCE_KINDS = ("artifacts.sweep", "catalog.export", "history.export", "lineage.emit",
+                      "lineage.import",
                       "retention.automation", "retention.runs", "retention.values",
                       "workers.reap")
 _DESTINATION_KINDS = ("lineage", "catalog", "history", "contracts")
@@ -139,6 +140,14 @@ DESTINATION_FIELDS = (
     ("kind", "lineage|catalog|history|contracts", None, "what the destination receives; required"),
     ("location", "text", None, "where it is written; required"),
     ("credentials", "secret", None, "`{env: NAME}`, `{env: [NAME, ...]}` or `{file: PATH}`"),
+    ("endpoint", "text", None, "an `s3://` location's `http(s)://host[:port]`; derived from region"),
+    ("region", "text", None, "an `s3://` location's region; derived: `us-east-1`"),
+)
+# The fields of one `lineage.imports.NAME`: where OpenLineage records are
+# read from (CAP-05).
+IMPORT_FIELDS = (
+    ("location", "text", None, "a local directory or an `s3://bucket/prefix` location; required"),
+    ("credentials", "secret", None, "an `s3://` location's `{env: [ID_VAR, SECRET_VAR]}` or `{file: PATH}`"),
     ("endpoint", "text", None, "an `s3://` location's `http(s)://host[:port]`; derived from region"),
     ("region", "text", None, "an `s3://` location's region; derived: `us-east-1`"),
 )
@@ -342,6 +351,8 @@ _AUTO_DESTINATION = {
 _FRAGMENT_KEYS = (
     "targets", "destinations", "flows", "generate", "retention", "maintenance", "workers", "schedules",
     "triggers", "sensors",
+    # CAP-05.
+    "lineage",
     # AU-11.
     "recovery",
     # PT-05.
@@ -678,7 +689,9 @@ def _check_shape(document):
              # AU-11.
              "recovery.settings",
              # PT-05.
-             "partitions", "limits"}
+             "partitions", "limits",
+             # CAP-05.
+             "lineage.imports"}
     for path, reason in _UNSUPPORTED.items():
         node = _lookup(document, f"generate.{path}")
         if node is not None:
@@ -735,6 +748,64 @@ def _destinations(document):
         raise ProjectError(f"{file}:{line}: a project declares at most one history destination; "
                            f"{name} is one")
     return out, kinds
+
+
+def _imports(document):
+    """The ``lineage.imports`` map: each import's fields, as leaves."""
+    out = {}
+    node = _lookup(document, "lineage.imports")
+    if node is None:
+        return out
+    for name, (entry, line) in _map(node, "lineage.imports").items():
+        path = f"lineage.imports.{name}"
+        if not _NAME.fullmatch(name):
+            raise ProjectError(f"{entry.file}:{line}: {path} is not a valid name")
+        if entry.kind != "map":
+            _fail(entry, f"{path} must be a mapping")
+        fields = _map(entry, path, [field for field, *_ in IMPORT_FIELDS])
+        resolved = {}
+        for field, *_ in IMPORT_FIELDS:
+            if field not in fields:
+                if field == "location":
+                    _fail(entry, f"{path} needs location")
+                resolved[field] = _default(None)
+                continue
+            child = fields[field][0]
+            if field == "credentials":
+                resolved[field] = _leaf(_secret(child, f"{path}.credentials", many=True),
+                                        "explicit", child.where)
+            else:
+                resolved[field] = _leaf(_text(child, f"{path}.{field}"), "explicit", child.where)
+        out[name] = resolved
+    return out
+
+
+def _import_values(imports, root):
+    """The applied ``lineage.imports``, as values of the ``generation``
+    resource: each import's location, and the absolute ``directory`` or the
+    ``s3`` value (bucket, prefix, endpoint, region, credentials reference)
+    the ``lineage.import`` maintenance job reads."""
+    values = []
+    for name, fields in sorted(imports.items()):
+        path = f"lineage.imports.{name}"
+        location = fields["location"]
+        values.append(_entry(f"imports.{name}.location", location))
+        if location["value"].startswith("s3://"):
+            values.append(_entry(f"imports.{name}.s3",
+                                 _leaf(_s3_location(path, fields, root), "derived",
+                                       location["source"])))
+            continue
+        for field in ("endpoint", "region", "credentials"):
+            if fields[field]["value"] is not None:
+                raise ProjectError(f"{fields[field]['source']}: {path}.{field} applies only "
+                                   "to an s3:// location")
+        if "://" in location["value"]:
+            raise ProjectError(f"{location['source']}: {path}.location must be a local "
+                               "directory or an s3:// location")
+        directory = os.path.normpath(os.path.join(os.path.abspath(root), location["value"]))
+        values.append(_entry(f"imports.{name}.directory",
+                             _leaf(directory, "derived", location["source"])))
+    return values
 
 
 def _backend(node, path):
@@ -864,6 +935,7 @@ def _settings(document, root, warnings):
     destinations, kinds = _destinations(document)
     targets = _targets(document, settings["name"], warnings)
     settings["destinations"] = destinations
+    settings["imports"] = _imports(document)
     settings["targets"] = targets
     for path, kind, default, _ in SETTINGS:
         node = _lookup(document, path)
@@ -2981,7 +3053,8 @@ def _desired(document, root, target, prune=False, take_ownership=False):
     ]
     resources.append({"kind": "generation", "name": "default",
                       "values": [_entry(path, leaf) for path, leaf in _flatten(settings["generate"])]
-                      + _destination_values(settings["destinations"], root)})
+                      + _destination_values(settings["destinations"], root)
+                      + _import_values(settings["imports"], root)})
     maintenance = [_entry(path, leaf) for path, leaf in _flatten(settings["maintenance"])]
     # Stored only when the target sets it: otherwise each worker takes the
     # default of the backend it opens (off for SQLite, on for PostgreSQL).

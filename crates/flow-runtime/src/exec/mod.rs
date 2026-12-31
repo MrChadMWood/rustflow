@@ -19,6 +19,7 @@ pub use program::{
 use flow_engine::catalog::CatalogExport;
 use flow_engine::history::HistoryExport;
 use flow_engine::lineage::LineageEmit;
+use flow_engine::lineage_import::LineageImports;
 use flow_engine::{Engine, MaintenanceSettings};
 use flow_store_api::{InvocationState, MaintenanceKind, RunSummary, Store};
 use std::fmt;
@@ -116,6 +117,9 @@ pub struct Maintenance {
     /// The `history.export` step, done outside the store. Without one this
     /// worker never claims `history.export`.
     pub history: Option<HistoryHook>,
+    /// The `lineage.import` step, done outside the store. Without one this
+    /// worker never claims `lineage.import`.
+    pub imports: Option<ImportHook>,
 }
 
 /// The external step of `catalog.export` ([`flow_engine::catalog`]): the
@@ -180,6 +184,37 @@ impl PartialEq for LineageHook {
 
 impl Eq for LineageHook {}
 
+/// The external step of `lineage.import` ([`flow_engine::lineage_import`]):
+/// the worker probes it before it claims, so imports with nothing new to
+/// read give no claim and no write, and reads under the claim's fence.
+pub trait LineageImporter: Send + Sync {
+    /// Whether a step would record anything: an acknowledged record is not
+    /// projected yet, or an import's location holds bytes past its
+    /// progress. An error is reported as `true`, so the step records it.
+    fn pending(&self, imports: &LineageImports) -> bool;
+    /// Read every import: the objects that advanced, or a stable error
+    /// code.
+    fn import(&self, imports: &LineageImports) -> Result<Vec<String>, String>;
+}
+
+/// See [`Maintenance::imports`].
+#[derive(Clone)]
+pub struct ImportHook(pub Arc<dyn LineageImporter>);
+
+impl fmt::Debug for ImportHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ImportHook")
+    }
+}
+
+impl PartialEq for ImportHook {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ImportHook {}
+
 /// The external step of `history.export` ([`flow_engine::history`]): the
 /// worker probes it before it claims, so a deployment with nothing new to
 /// export gives no claim and no write, and exports under the claim's fence.
@@ -221,6 +256,7 @@ impl Default for Maintenance {
             catalog: None,
             lineage: None,
             history: None,
+            imports: None,
         }
     }
 }
