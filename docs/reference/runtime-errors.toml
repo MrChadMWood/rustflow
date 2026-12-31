@@ -54,6 +54,10 @@ title = "Backfills"
 [sections.partitions]
 title = "Partitions"
 
+[sections.consumers]
+title = "Consumers"
+intro = "A consumer port (`ASSET.unconsumed()`) reads the versions of an asset it has not confirmed. `rflow consumers` lists, shows, skips and reprocesses them."
+
 [sections.streams]
 title = "Ordered streams and gates"
 
@@ -943,6 +947,23 @@ next = "Declare the role on the asset, or use one of the roles the message lists
 section = "declarations"
 when = "A task parameter states different roles in its annotation and where it is bound."
 next = "Make them equal, or remove one."
+
+# Consumers
+
+[codes.INVALID_CONSUMER]
+section = "consumers"
+when = "A consumer port is not valid: `limit` outside 1 to 256, an unknown `versions` or `order`, a `start` that is not a UTC date or instant, an asset the plan does not produce, or a consumer name that another task or asset already uses."
+next = "Correct the port as the message says and plan again."
+
+[codes.CONSUMER_NOT_FOUND]
+section = "consumers"
+when = "The deployment has no consumer of that name."
+next = "List the consumers with `rflow consumers list --target T` and use an existing name."
+
+[codes.CONSUMER_BUSY]
+section = "consumers"
+when = "`rflow consumers reprocess` while a run's task holds versions it was given and has not finished: they are admitted to it and still count in the current generation."
+next = "Let the task finish (or resolve its hold with `rflow recovery`), then reprocess."
 
 # Limits, policies and maintenance
 

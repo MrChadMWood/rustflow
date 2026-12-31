@@ -65,7 +65,12 @@
 //! verdict}`. An invocation's pinned asset inputs (input ports) travel as
 //! `"asset_inputs": {parameter: {"asset", "slices": [{"key", "state",
 //! "window", "file"?, "codec"?}]}}`, a bound slice's value in its own
-//! `in-N` file. Every task of a run that pins partition domains also
+//! `in-N` file. A consumer port's entry adds `"consumer": {"name",
+//! "generation", "sequence", "operation", "versions": [{"key", "commit",
+//! "accepted_at_ms"}]}` (one slice per version, in delivery order); a
+//! succeeded reply may carry `"consumed": {parameter: {"count"?,
+//! "changed_rows"?, "receipt"?}}`, the attempt's `Consumption`, and
+//! `"unchanged": [slot, ...]`, plain slots accepted with no value. Every task of a run that pins partition domains also
 //! receives the run's resolved selection, `"selection": {"domains":
 //! {domain: {"keys", "windows"} | {"refused": why} | null}, "assets":
 //! {asset: {"domain", "keys": ... | null}}}` (`null` where the run does not

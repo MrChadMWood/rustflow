@@ -911,6 +911,7 @@ fn projects_input_ports_beside_data_inputs_with_options_as_written() {
             "      hours: {asset: 'sales:hourly'}\n",
             "      before: {asset: 'sales:daily', mapping: {window: {offset: -1}}, missing: wait, from: 'sales:daily'}\n",
             "      geo: {asset: 'geo:sales', mapping: {dimensions: {region: all}}}\n",
+            "      news: {asset: 'raw:orders', unconsumed: true, limit: 8, versions: all, order: independent, start: '2024-01-01', name: loads, allow_empty: true}\n",
         )
     );
     let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
@@ -920,6 +921,8 @@ fn projects_input_ports_beside_data_inputs_with_options_as_written() {
             "before":{"asset":"sales:daily","mapping":{"window":{"offset":-1}},"missing":"wait","from":"sales:daily"},
             "geo":{"asset":"geo:sales","mapping":{"dimensions":{"region":"all"}}},
             "hours":{"asset":"sales:hourly"},
+            "news":{"asset":"raw:orders","unconsumed":true,"limit":8,"versions":"all",
+                "order":"independent","start":"2024-01-01","name":"loads","allow_empty":true},
         }})
     );
     // Without a port the report keeps its bytes.

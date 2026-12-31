@@ -53,7 +53,6 @@ protected_once_inbox	71.187
 daily_backfill_stage_restart	66.502
 postgres-ordinary_completed_empty	65.867
 postgres-ordinary_gated_materialization	65.544
-load_failure_pending	64.725
 tools-tests/test_managed_output.py	63.983
 postgres-scalar-renewal	62.871
 postgres-ordinary_multi_materialization	62.144
@@ -151,7 +150,6 @@ tools-tests/test_file_output_sets.py	22.768
 native-postgres/preview-retained-inspection	22.669
 local-hij/ordered-fail-correction	22.427
 ordinary_named_outputs	22.320
-postgres-scheduled-orders-merge	21.054
 tools-tests/test_mixed_declarations.py	21.004
 postgres-ordinary_durable_progress	21.000
 tools-tests/test_foundation_policy.py	20.819
@@ -167,7 +165,6 @@ postgres-ordered-inbox-reconcile	19.193
 tools-tests/test_collection_data.py	18.948
 ordinary_postgres_named_recovery	18.606
 tools-tests/test_registered_targets.py	18.586
-postgres-orders-merge-trigger-refusal	18.239
 yaml-sqlite-linked-json	18.214
 tools-tests/test_alias_declaration.py	18.028
 ordinary_durable_progress	18.000
@@ -188,7 +185,6 @@ fault-cancel-race	16.731
 ordinary_postgres_s3_objects	16.506
 native-postgres/local_preview_thousand_task_plan_pages_and_records_budgets	16.418
 ordinary_gated_materialization	16.193
-postgres-ordered-load-failure	16.182
 ordinary_materialization_dag	15.969
 postgres-ordinary_cancel	15.956
 local-hij/independent-destinations-restored	15.868
@@ -270,11 +266,9 @@ workspace/flow-cli: unittests src/bin/flow-local.rs	9.439
 tools-tests/test_authoring_provenance.py	9.268
 postgres-ordinary_multi_repair	9.132
 ordinary_recovery	9.051
-historical_capture_window	9.000
 ordinary_keyed_seal_loss	9.000
 postgres-many_runs	9.000
 ordinary_typed_config_cli	9.000
-postgres-ordered-correction	8.990
 engine_values	8.938
 tools-tests/test_required_window_execution.py	8.912
 workspace/flow-runtime: tests/exec_memory.rs	8.821

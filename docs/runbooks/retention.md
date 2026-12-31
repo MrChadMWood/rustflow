@@ -60,6 +60,7 @@ Whatever the policy says, a run stays while it has:
 | `automation_evaluator` | a sensor names it as its latest evaluation run |
 | `current_record` | it holds the newest record of an asset slice, so removing it would make the slice look missing |
 | `pending_consumer` | an unfinished run pinned an input slice to one of its records |
+| `unconsumed` | one of its records is a version a consumer (`ASSET.unconsumed()`) has not confirmed or skipped yet ([Consumers](#consumers)) |
 
 A run kept by a policy rule shows `keep_for`, `keep_last` or
 `failed_keep_for`, and a run no set rule covers shows `no_rule`.
@@ -91,6 +92,24 @@ rflow retention unpin r-2026-12-01 --profile team.json
 
 A pinned run is kept until it is unpinned. A removed run cannot be pinned
 (`RUN_EXPIRED`), and an unknown one is refused with `RUN_NOT_FOUND`.
+
+## Consumers
+
+A version of an asset that a consumer port (`ASSET.unconsumed()`) has not
+consumed is kept, with its run, for reason `unconsumed`, however old it is
+and whatever the rules say: the consumer would otherwise lose data it has
+not read. A version stops counting once the consumer confirms it (its load
+succeeded) or skips it. Nothing expires one on its own. To let versions go
+that will never be loaded, skip them; the skipped rows are the record of
+the gap:
+
+```sh
+rflow consumers pending load.apply.batches --target shared
+rflow consumers skip load.apply.batches --limit 3 --target shared
+```
+
+`rflow consumers reprocess NAME` starts a new generation in which every
+retained version is pending, and kept, again.
 
 ## How removal works
 
@@ -187,7 +206,8 @@ As with runs, the rules are a union and only rules written in the file count:
 with no `retention.values` nothing expires. A value always stays while its
 run is unfinished, pinned, or linked from a retained rerun, and while an
 unfinished run holds it as an asset input slice (`pending_consumer`; only the
-values that run took, not the rest of their run's). **Every value of
+values that run took, not the rest of their run's), and while a consumer
+has not consumed it (`unconsumed`). **Every value of
 a task that writes an asset is kept**: until asset-version retention decides
 which versions of an asset go, the deployment cannot tell an asset's current
 value from an old one, so it keeps them all.

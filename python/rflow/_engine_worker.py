@@ -60,7 +60,14 @@ asset as ``{KEY: VERDICT}``. ``"asset_inputs": {parameter: {"asset",
 task's input ports (``ASSET.data()``): a partitioned asset's parameter
 receives ``Slices`` of its ``bound`` slices (decoded on access), with
 ``missing`` and ``empty`` keys; an unpartitioned one (one slice of key
-``""``) its value, or ``None`` when it is empty or missing.
+``""``) its value, or ``None`` when it is empty or missing. A consumer
+port (``ASSET.unconsumed()``) also has ``"consumer": {"name",
+"generation", "sequence", "operation", "versions": [{"key", "commit",
+"accepted_at_ms"}]}``, one slice per version in delivery order, and its
+parameter receives ``Batches``; the succeeded reply then carries
+``"consumed": {parameter: {"count"?, "changed_rows"?, "receipt"?}}`` for
+each port the body confirmed with ``Batches.confirm``, and ``"unchanged":
+[SLOT, ...]`` for each plain slot returned as ``UNCHANGED`` (no file).
 An evaluator task (a sensor's body, ``"evaluator": "sensor"``) has no
 outputs: it is called with the cursor of the run context (``"cursor"``)
 when it takes an argument, and returns an ``Evaluation`` (or ``None``, an

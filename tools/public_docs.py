@@ -47,6 +47,7 @@ PUBLIC_PAGES = {
     "Keep and remove old runs, values and artifacts": "runbooks/retention.md",
     "Run flows on a schedule": "runbooks/schedules.md",
     "Partition assets": "runbooks/partitions.md",
+    "Load each new version once": "runbooks/consumers.md",
     "Project file": "formats/project-file.md",
     "Project plan file": "formats/project-plan.md",
     "Glossary": "reference/glossary.md",
@@ -102,6 +103,7 @@ NAV_SECTIONS = {
         "runbooks/retention.md",
         "runbooks/schedules.md",
         "runbooks/partitions.md",
+        "runbooks/consumers.md",
     ],
     "Reference": [
         GENERATED,
@@ -602,7 +604,10 @@ CLI_GROUPS = (
     ("Projects", ("project", "limits")),
     (
         "Automate a project",
-        ("schedules", "triggers", "sensors", "backfills", "partitions", "streams", "sources"),
+        (
+            "schedules", "triggers", "sensors", "backfills", "partitions", "streams", "sources",
+            "consumers",
+        ),
     ),
     (
         "Materialize assets",

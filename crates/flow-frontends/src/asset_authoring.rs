@@ -585,7 +585,8 @@ pub(crate) fn render(
         }
         let mut bindings = serde_json::Map::new();
         // Ordinary input ports (R32-M4-01): `{asset: KEY, mapping?,
-        // missing?, from?}`, the YAML form of `ASSET.data(...)`. The mapping,
+        // missing?, from?}`, the YAML form of `ASSET.data(...)`, or a
+        // consumer port (`unconsumed: true`, CAP-02). The mapping,
         // policy and source pass through as written; the Python planner
         // lowers them with the constructors `ASSET.data()` uses.
         let mut ports = serde_json::Map::new();
@@ -609,7 +610,8 @@ pub(crate) fn render(
                     &input.node,
                     if ordinary {
                         &[
-                            "task", "output", "asset", "mapping", "missing", "from", "source",
+                            "task", "output", "asset", "mapping", "missing", "from", "source", "unconsumed",
+                            "limit", "versions", "order", "start", "name", "allow_empty",
                         ]
                     } else {
                         &[
@@ -641,7 +643,22 @@ pub(crate) fn render(
                         captured = Some(json!({"parameter": name, "name": source_name}));
                         continue;
                     }
-                    let port_fields = ["mapping", "missing", "from"];
+                    // A consumer port (CAP-02) is `{asset: KEY, unconsumed:
+                    // true, limit?, versions?, order?, start?, name?,
+                    // allow_empty?}`, the YAML form of `ASSET.unconsumed()`;
+                    // the Python planner checks which fields go together.
+                    let port_fields = [
+                        "mapping",
+                        "missing",
+                        "from",
+                        "unconsumed",
+                        "limit",
+                        "versions",
+                        "order",
+                        "start",
+                        "name",
+                        "allow_empty",
+                    ];
                     if let Some(asset) = binding.get("asset") {
                         if let Some(entry) = binding.get("task").or_else(|| binding.get("output")) {
                             return Err(at_key(entry, "YAML_INVALID_INPUT_PORT"));

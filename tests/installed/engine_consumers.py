@@ -136,6 +136,27 @@ def apply(batches=landing.unconsumed(versions="all")):
     return UNCHANGED if changed == 0 else [list(row) for row in rows]
 """
 
+# The YAML form of the consumer port lowers to the same plan port.
+YAML_DAG = """\
+schema_version: 1
+dag_id: load
+assets:
+  raw:orders: {partitions: {static: [p1, p2, p3]}}
+producers:
+  apply:
+    callable: tasks.apply
+    record_assets: [dest:orders]
+    inputs:
+      batches: {asset: raw:orders, unconsumed: true, versions: all}
+"""
+YAML_TASKS = "def apply(batches):\n    return 1\n"
+PLAN_PORTS = """\
+import json, sys
+from rflow.local import plan
+planned = plan(sys.argv[1], yaml=sys.argv[2] if len(sys.argv) > 2 else None)
+print(json.dumps(planned["partitions"]["ports"]))
+"""
+
 
 class Case:
     def __init__(self, journey, postgres):
@@ -160,6 +181,7 @@ class Case:
             self.database = self.root / "deployment.db"
             backend = f"{{sqlite: {json.dumps(str(self.database))}}}"
         (self.project / "rflow_project.yml").write_text(PROJECT.format(backend=backend))
+        self.runs = 0
 
     def command(self, label, *args, code=0, error=None):
         return self.journey.command(label, [self.journey.flow, *args], cwd=self.project,
@@ -173,14 +195,21 @@ class Case:
         self.command("plan", "project", "plan", "--out", plan, "--json")
         self.command("apply", "project", "apply", plan, "--json")
 
+    def run(self, flow, *args, code=0):
+        self.runs += 1
+        run_id = f"{flow}-{self.runs}"
+        self.command(f"run {run_id}", "run", flow, "--run-id", run_id, *args, "--target",
+                     "shared", code=code)
+        return run_id, self.json(f"inspect {run_id}", "deploy", "inspect", "--run-id", run_id)
+
     def land(self, key, rows):
         (self.source / f"{key}.json").write_text(json.dumps(rows))
-        report = self.json(f"land {key}", "run", "landing", "--partition", key)
-        require(report["state"] == "succeeded" and report["route"] == "engine", f"land: {report}")
-        return report["run"]
+        run_id, report = self.run("landing", "--partition", key)
+        require(report["state"] == "succeeded", f"land: {report}")
+        return run_id
 
     def load(self, code=0):
-        return self.json("load", "run", "load", code=code)
+        return self.run("load", code=code)[1]
 
     def consumers(self, *args, code=0, error=None):
         stdout = self.command(f"consumers {' '.join(args)}", "consumers", *args, "--target",
@@ -229,6 +258,22 @@ def run(case):
             == [(CONSUMER, "raw:orders", "load.apply", "all", "arrival", 32, 1, 0)],
             f"list: {listed}")
 
+    # The same port written in YAML plans the same consumer port.
+    yaml_dir = case.root / "yaml"
+    yaml_dir.mkdir()
+    (yaml_dir / "dag.yaml").write_text(YAML_DAG)
+    (yaml_dir / "tasks.py").write_text(YAML_TASKS)
+    python = case.journey.flow.with_name("python")
+
+    def ports(*args):
+        return json.loads(case.journey.command("plan ports", [python, "-c", PLAN_PORTS, *args],
+                                               cwd=yaml_dir))
+    expected = {"apply": {"consumes": [
+        {"parameter": "batches", "asset": "raw:orders", "versions": "all"}]}}
+    require(ports(case.project / "flows/load.py") == expected,
+            f"python port: {ports(case.project / 'flows/load.py')}")
+    require(ports("tasks.py", "dag.yaml") == expected, f"yaml port: {ports('tasks.py', 'dag.yaml')}")
+
     # 2. W05: sparse batches p1 and p3, no p2.
     p1 = case.land("p1", [{"id": "a", "amount": 1}, {"id": "b", "amount": 2}])
     p3 = case.land("p3", [{"id": "c", "amount": 3}])
@@ -252,7 +297,7 @@ def run(case):
     # 4. Repaired: one operation merges all three; then nothing is pending.
     case.fail.unlink()
     loaded = case.load()
-    require(loaded["state"] == "succeeded" and loaded["route"] == "engine", f"load: {loaded}")
+    require(loaded["state"] == "succeeded", f"load: {loaded}")
     rows, operations = case.destination()
     require(rows == [("a", 10), ("b", 2), ("c", 3)], f"destination: {rows}")
     require(len(operations) == 1 and operations[0][1:] == (3, 4), f"operations: {operations}")

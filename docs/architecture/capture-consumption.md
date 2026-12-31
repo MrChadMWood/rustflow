@@ -164,55 +164,75 @@ landed before is a new `(commit_id, asset, partition_key)` row (W12).
 A **consumer** is a task parameter that reads the unconsumed versions of an
 asset. An **application** binds one consumer to one landed version.
 
-- Table `consumer`: `name` (default `FLOW.TASK.PARAMETER`; an explicit name
-  may be given so that a rename keeps progress), `asset`, `generation`
-  (starts at 0; changed only by `rflow consumers reprocess`), policy as
-  applied, times.
+- Table `consumer`: `name` (default `FLOW.TASK.PARAMETER`, or
+  `TASK.PARAMETER` in a run of no registered flow; an explicit `name=` may
+  be given so that a rename keeps progress), `asset`, the owning
+  `FLOW.TASK` and parameter, `generation` (starts at 1; changed only by
+  `rflow consumers reprocess`), the per-consumer `sequence` of the last
+  selection, the policy as applied, a revision and times. `project apply`
+  writes the row of every consumer port of an applied flow, so its versions
+  are kept from the apply on; the first admission writes it for a run of no
+  registered flow. A consumer name belongs to one task and asset: a port of
+  another task or asset under the same name is refused.
 - Table `application`, key `(consumer, generation, asset, partition_key,
-  commit_id)`: state `admitted`, `confirmed`, `skipped` or `void`; the
-  owning run, task and epoch; the operation identity; a per-consumer
-  sequence number; `repeat_authorised`; receipt digest and changed-row
-  count; times. Indexes by `(consumer, generation, state, sequence)` and by
-  owner. It is the third protection row beside write-scope reservations and
-  once admissions, and lives with them (`protect.rs`).
+  commit_id)`: state `admitted`, `confirmed`, `skipped` or `void`, a
+  reason (`failed`, `cancelled`, `skipped`, `upstream_failed`,
+  `unconfirmed` for a `void` row; `operator` for a `skipped` one), the
+  materialized slot and the version's `accepted_at_ms`; the owning run,
+  task and epoch; the operation identity; the selection's sequence number;
+  the confirming commit, receipt and changed-row count; times. Partial
+  indexes on the `admitted` rows by owner `(run, task)` and by `(consumer,
+  generation, admitted_at_ms)`. Rows are never deleted: they outlive their
+  run's tombstone. The SQL lives in `flow-store-api/src/consumers.rs`
+  (`application` is not a protection row: once targets and holds of
+  consumer tasks are CAP-04's).
 - **Selection** happens once, at the first admission of the invocation, in
   guard 8 next to asset-input pinning: the versions of the asset with
   coverage `value` that have no application in the consumer's generation in
   state `admitted`, `confirmed` or `skipped`, in arrival order
-  `(accepted_at_ms, commit_id)` over the existing
-  `materialization_feed` index, at most the port's `limit` (default 32, at
-  most 256). The cut is the claim transaction. The selection is written as
-  `admitted` applications and as the invocation's input pins; retries,
-  re-entry after deferral and recovery reuse it unchanged.
+  `(accepted_at_ms, commit_id, partition_key)`, at most the port's `limit`
+  (default 32, at most 256). The cut is the claim transaction. The
+  selection is written as `admitted` applications, which are the
+  invocation's pins for the port (an `asset_input` row holds one version
+  per slice, so a consumer's several versions of one partition are pinned
+  there instead); the admission binds each version's value as an asset
+  input of the port's parameter. Retries, re-entry after deferral and
+  recovery read the same rows and receive the same versions and operation
+  identity unchanged; a version landed in between is not added.
 - **Operation identity.** SHA-256 over the deployment namespace, consumer,
-  generation and the sorted selected identities. The body receives it with
-  the batches and should write it to the destination in the destination's
-  own transaction, so that a repeat can be recognised there.
+  generation, selection sequence and the sorted selected identities. The
+  body receives it with the batches (`Batches.operation_id`) and should
+  write it to the destination in the destination's own transaction, so
+  that a repeat can be recognised there.
 - **Policies** (declared on the port, all optional): `versions`
-  (`latest`, the default: only the newest unconsumed version of a partition
-  is selected, older ones are recorded `skipped`; `all`: every unconsumed
-  version of a partition in arrival order), `order` (`arrival`, the
-  default: a selection is a prefix of the pending sequence, so an earlier
-  `admitted` application of another run blocks later ones; `independent`:
-  any pending version may be selected), and `start` (a UTC date or
-  instant: versions accepted before it are never pending for this
-  consumer; without it every retained version is pending).
+  (`latest`, the default: only the newest version of a partition is
+  pending; an older one is superseded, never selected and not kept for the
+  consumer, and needs no row; `all`: every version of a partition in
+  arrival order), `order` (`arrival`, the default: one invocation holds
+  admitted versions at a time, so a selection is a prefix of the pending
+  sequence and another candidate waits, `consumer_held`; `independent`:
+  candidates take disjoint pending versions at once), and `start` (a UTC
+  date or instant: versions accepted before it are never pending for this
+  consumer; without it every retained version is pending, also for a new
+  consumer of an existing asset).
 - **Empty selection.** With nothing pending the task is settled `skipped`
   with reason `nothing_pending` without dispatch, unless the port sets
   `allow_empty`.
 - **Complete.** Success moves the selection to `confirmed` in the
-  completion transaction (`ConsumptionMutation`) and writes the reserved
-  fact `consumed` per version. The body may confirm a prefix; the rest
-  becomes `void` and is pending again. It may return a receipt digest and a
-  changed-row count. A no-op load confirms with `changed_rows: 0`; the
-  target asset output is returned as `UNCHANGED`, which is accepted with no
-  materialization row and no `changed` fact (W11, P26).
-- **Failure.** A final failure or an established non-start voids the
-  applications (W09: the source checkpoint is not rolled back and the
-  batches stay landed). A retry wait or a deferral keeps them. A lost or
-  cancelled dispatch of a task with `once=True` holds them with the hold:
-  each application is then a once target, a new selection cannot include
-  it, and under `arrival` order later versions wait (W25, P33).
+  completion transaction (`ConsumerMutation`) and, for an ordered task,
+  adds the reserved fact `consumed` to its unit. The body may confirm a
+  prefix (`batches.confirm(count)`); the rest becomes `void` (reason
+  `unconfirmed`) and is pending again. It may return a receipt and a
+  changed-row count. A no-op load confirms with `changed_rows=0`; a plain
+  output returned as `UNCHANGED` is accepted with no value and no
+  materialization row, so no `materialized` or `changed` fact (W11, P26).
+- **Failure.** A final failure, a cancellation before dispatch, a skip or
+  an upstream failure voids the applications (W09: the batches stay landed
+  and pending). A retry wait, a deferral, a lease loss under `retry_safe`
+  and a hold keep them with the invocation: cancelling a dispatched
+  invocation holds it for recovery and its versions stay admitted to it.
+  Holds of a task with `once=True` (each application a once target, W25,
+  P33) are CAP-04's.
 - **Lost acknowledgement** (W10, P05, R32-F). Without `once`, the attempt
   expires and the retry receives the same selection and operation identity;
   the body's lookup in the destination makes the repeat a no-op. With
@@ -225,7 +245,12 @@ asset. An **application** binds one consumer to one landed version.
   leaves the applications `admitted` and unselectable (W20, P32).
 - **Reprocess.** `rflow consumers reprocess NAME` increments the generation
   (target rebuild): every retained version is pending again and earlier
-  applications remain as history.
+  applications remain as history. It is refused (`CONSUMER_BUSY`) while an
+  invocation holds admitted versions.
+- **Skip.** `rflow consumers skip NAME [--limit N]` records the oldest `N`
+  (default 1) pending versions `skipped` with reason `operator`: they are
+  not delivered and no longer kept for the consumer, and the rows are the
+  record of the gap.
 
 ### 3.4 OpenLineage import
 
@@ -252,18 +277,23 @@ Import becomes a maintenance job on the deployment, like `lineage.emit`.
 
 ### 3.5 Store
 
-Each port item adds its tables in its own store format: CAP-01 is format
-**224** (`source`, `source_poll`, the `reported/1` observed-schema format
-and the scope kind `source`), after 222 (worker identity) and 223
-(CAP-02); later items take the following numbers. The tables `source`, `source_poll`, `consumer`, `application`,
-`lineage_import` and `lineage_occurrence` are added to `schema::TABLES`,
-which renders SQLite and PostgreSQL, and to the memory store. Mutation
-families `CaptureMutation`, `ConsumptionMutation` and `ImportMutation`
-join `Mutation`. No lock is added: `source` rows are written under their
-scope anchor (lock 8); `consumer` rows take an anchor of a second new scope
-kind `consumer` at the same position, so selection and confirmation of one
-consumer are serial; claim never waits on either. `application` rows are
-deployment rows, not per-run rows: they outlive their run's tombstone.
+Each port item adds its tables in its own store format, numbered in the
+order the items land: CAP-01 is format **224** (`source`, `source_poll`,
+the `reported/1` observed-schema format and the scope kind `source`), after
+222 (worker identity); CAP-02 is **225** (`consumer`, `application`),
+which landed after it; later items take the following numbers. The tables
+`source`, `source_poll`, `consumer`, `application`, `lineage_import` and
+`lineage_occurrence` are added to `schema::TABLES`, which renders SQLite
+and PostgreSQL, and to the memory store. Mutation families
+`CaptureMutation`, `ConsumerMutation` and `ImportMutation` join
+`Mutation`. No lock is added: `source` rows are written under their scope
+anchor (lock 8); a consumer takes an anchor of a second new scope kind
+`consumer` at the same position (on PostgreSQL the scope advisory lock of
+`@consumer/NAME`; SQLite and the memory store have one writer), taken in
+name order, so selection and confirmation of one consumer are serial;
+claim never waits on it (a contended consumer is a `scope_busy` wait).
+`application` rows are deployment rows, not per-run rows: they outlive
+their run's tombstone.
 
 ### 3.6 Authoring
 
@@ -342,12 +372,12 @@ Retired with their last bound case: every `rflow capture` and
   and sources added and removed, with pending counts.
 - **Backfills.** A backfill over a consuming task selects as any run does;
   a held application refuses its scope as held once scopes do (P30).
-- **Retention.** A landed version with a declared consumer and no
-  `confirmed` or `skipped` application is kept by `retention.runs` and
-  `retention.values` under a new reason `unconsumed`, beside
-  `pending_consumer`. Expiring one by an explicit pin override writes a
-  `skipped` application with the reason `expired` and a `consumer_gap`
-  event. `source_poll` rows are trimmed by `retention.automation` except
+- **Retention.** A landed version with a consumer and no `confirmed` or
+  `skipped` application in its current generation (an `admitted` one
+  counts as unconsumed) is kept by `retention.runs` and `retention.values`
+  under a new reason `unconsumed`, beside `pending_consumer`, without
+  limit. Only `rflow consumers skip` lets it go: the `skipped` application
+  (reason `operator`) is the record of the gap. `source_poll` rows are trimmed by `retention.automation` except
   the newest per source (not implemented by CAP-01: format 224 keeps every
   `source` and `source_poll` row).
 - **History, lineage, catalog.** Poll rows and applications are exported by
@@ -376,6 +406,25 @@ Each item moves `current_binding.route` of its cases to `engine` and leaves
 A case listed with other old-route features (R32-E, H, I, S03, WP11, WP13,
 P09) loses only its capture or observation dependency in the item named; it
 reaches route `engine` when its other features have moved too.
+
+**CAP-02 as delivered.** W05, W09, W11, W12 and P26 are bound to the
+installed `engine_consumers` journey (SQLite and PostgreSQL) and the
+consumer conformance cases. W07 (a batch's schema binding) waits for
+CAP-01's reported schemas, and W26 and P34 (split units or a grouped
+operation) for CAP-04's ordered consumers; their bindings are unchanged.
+Deleted: `load_failure_pending.py`, `ordered_pending_postgres.py` and the
+gate lanes `historical_capture_window --append-inbox`,
+`postgres-orders-merge-trigger-refusal` and
+`postgres-scheduled-orders-merge`, which no case bound any longer.
+`historical_capture_window.py` stays as a module that
+`protected_once_inbox.py`, `competing_target_writers.py` and
+`grouped_inbox_delivery.py` import;
+`noop_merge_consumption.py` (W10), the grouped journeys (W25, W26, P33,
+P34), the `flow_store::native_task` consumption modules and the
+`rflow capture pending, fetch, append-inbox-*, repair-landing` and
+`operator-inbox-delivery` forms stay while those cases bind them. Once
+targets and holds of consumer applications (a lost or cancelled dispatch of
+a `once=True` consumer) are CAP-04's.
 
 ## 5. Decisions
 

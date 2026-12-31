@@ -1312,14 +1312,11 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --sparse-associated --installed-capture \"$installed_flow_local\" --registered-landing",
-        "inputs": "Use the exact local_merge_binding test executable and separately built orders_merge_operator, and independently verify flow-local from a preview wheel. See the Wheel-installed capture feeding the ordered owner pair section of docs/development/scopes/store.md for the mapped Linux role fixture and build setup.",
-        "covers": "Installed scheduled orders accepts the original B1/B3 materializations on two registered UTC-day coordinates of one landing asset, with one source checkpoint and no P2 file, materialization or destination application. One unpartitioned ordered target confirms B1 before B3, including lost-acknowledgment reconciliation. Original capture receipts replay with source and registry offline, and rerunning either load adds no effect. Unregistered, crossed and stale plans cannot accept wrong output.",
-        "limitations": "Linux SQLite, a static registered UTC-day space, separately built bounded orders sidecar with mapped deployment roles, explicit schedule ticks and sealed exports. No general merge or sensor service, joined stopped export, PostgreSQL or independent-host replacement.",
-        "route": "old",
-        "old_route": [
-          "capture"
-        ]
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_consumers.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_consumers.py \"$wheel\" --postgres --image postgres:16.4",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane. Each run installs the wheel offline into a fresh venv.",
+        "covers": "Engine route (CAP-02). The installed engine_consumers journey on a SQLite and a socket-only PostgreSQL 16.4 project target: flow landing records the static-partitioned asset raw:orders one batch per run, and flow load reads it through a consumer port, batches=landing.unconsumed(versions=\"all\"), merging into a destination SQLite database in one transaction that also stores batches.operation_id; nothing else is declared. Step 2: batches p1 and p3 land and p2 never does; rflow consumers pending lists exactly the two versions by run and partition, and step 4 merges them into the unpartitioned target dest:orders with no p2 file, materialization or application. Conformance consumers_* cases (selection and confirmation, pins across retry and RetrySafe recovery, failure and cancellation, arrival order and independent, partial confirmation, skip and reprocess, the UNCHANGED slot, retention reason unconsumed) pass on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "One host. The landed versions are recorded asset materializations of a task: a source cursor, its polls and reported schemas are CAP-01 (sources), and the once-target hold of a lost dispatch, reconciliation from a consumption result and destination write scopes are CAP-04. The destination is a local SQLite file written by the task body.",
+        "route": "engine"
       },
       "subset_result": {
         "status": "PASS",
@@ -1439,14 +1436,11 @@
       ],
       "verification_status": "PASS",
       "current_binding": {
-        "command": "python3.14 -B tests/installed/load_failure_pending.py \"$wheel\" && python3.14 -B tests/installed/historical_capture_window.py \"$wheel\" --append-inbox && python3.14 -B tests/installed/ordered_pending_postgres.py \"$wheel\" --case load-failure",
-        "inputs": "Linux, CPython 3.14 and the exact preview wheel built from the bound commit, outside the checkout; each script installs it offline into a fresh venv. The PostgreSQL script starts a disposable Unix-socket PostgreSQL 16.4 server from the cached postgres:16.4 image.",
-        "covers": "Installed SQLite (sealed JSON capture, append inbox) and PostgreSQL 16.4 (stock orders capture, strict ordered inbox): with the destination write-locked by another connection, an authorized load of the accepted batch aborts with nothing applied and reports an unconfirmed delivery; no destination row or consumed input exists. The source checkpoint is unchanged by the load and a later poll is still accepted, advancing the checkpoint, while identity-based pending selection at the new cut returns both exact batches (and the old cut is unchanged). Their retained landing bytes verify with the source snapshots removed (capture fetch; task-receipt --landing-schema). After lease expiry the original attempt becomes a durable prior-dispatch-unresolved hold; repeating delivery returns the hold without a write, the successor and other landings are not admitted, and both batches stay pending and retained with zero consumption. In the historical append journey a delivery with the landing bytes offline is refused before admission, leaves the correction pending, and succeeds once the bytes return.",
-        "limitations": "Local single-host deployments; the destination failure is a write-lock abort. A known-aborted authorized load is still held conservatively: the append inbox and stock PostgreSQL inbox offer no installed release for an authorized delivery that never reached the destination. Retention here is the absence of collection of pending inputs plus byte verification; archive retention, compaction and stopped-browser inspection are not exercised by this binding.",
-        "route": "old",
-        "old_route": [
-          "capture"
-        ]
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_consumers.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_consumers.py \"$wheel\" --postgres --image postgres:16.4",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane. Each run installs the wheel offline into a fresh venv.",
+        "covers": "Engine route (CAP-02). The installed engine_consumers journey on a SQLite and a socket-only PostgreSQL 16.4 project target: flow landing records the static-partitioned asset raw:orders one batch per run, and flow load reads it through a consumer port, batches=landing.unconsumed(versions=\"all\"), merging into a destination SQLite database in one transaction that also stores batches.operation_id; nothing else is declared. Step 3: with the destination failing, rflow run load fails with nothing applied (no destination row or operation row); both batches' applications are void (reason failed) and both stay pending in rflow consumers pending, and rflow retention explain keeps their landing runs for reason unconsumed. The source side is unaffected: a further landing run (a corrected p1) still succeeds and is pending after them. Step 4: the repaired load confirms all three, and retention no longer keeps them for unconsumed. Conformance consumers_* cases (selection and confirmation, pins across retry and RetrySafe recovery, failure and cancellation, arrival order and independent, partial confirmation, skip and reprocess, the UNCHANGED slot, retention reason unconsumed) pass on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "One host. The landed versions are recorded asset materializations of a task: a source cursor, its polls and reported schemas are CAP-01 (sources), and the once-target hold of a lost dispatch, reconciliation from a consumption result and destination write scopes are CAP-04. The destination failure is an exception the body raises after its writes are rolled back; source progress here is the landing flow's accepted materializations, not a CAP-01 source checkpoint.",
+        "route": "engine"
       }
     },
     {
@@ -1497,15 +1491,11 @@
       ],
       "verification_status": "PASS",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/noop_merge_consumption.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --image postgres:16.4 && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --late-receipt-trigger --image postgres:16.4",
-        "inputs": "An exact source-built Linux preview wheel at the same cut with its matching GIL-enabled CPython, owner-private SQLite and artifact scratch, and Docker with the cached postgres:16.4 image; the PostgreSQL journeys start their own disposable Unix-socket PostgreSQL 16.4 server.",
-        "covers": "SQLite: a stock rflow backfill campaign day is a nonempty input whose rows already match the merge target. Its apply returns a destination confirmation with changed_rows 0. Read-only native inspection then shows the following. That acceptance consumed exactly the confirmed input in the campaign scope, with no capture, result bundle or target materialization. The consumer position advances to the following days, and each target receipt is one confirmed consumption. PostgreSQL 16.4: a distinct nonempty capture with equal business values commits zero changed rows, with the unchanged target version and schema retained in its receipt, and loses its reply. Exact reconciliation consumes only that input under the original fence. It records no capture or bundle, does not repeat the effect, and releases the ordered successor. The separate audit consumer progresses independently. A late receipt-side trigger that would mutate business state after the observed no-op is refused, with no receipt or progress.",
-        "limitations": "One host. The SQLite route is the stock UTC backfill merge target and the PostgreSQL route is the fixed SQLite orders merge; there are no general or grouped merge destinations. The PostgreSQL no-op is confirmed through reconciliation after a lost reply, and the SQLite no-op through direct confirmation.",
-        "route": "old",
-        "old_route": [
-          "capture",
-          "backfill"
-        ]
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_consumers.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_consumers.py \"$wheel\" --postgres --image postgres:16.4",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane. Each run installs the wheel offline into a fresh venv.",
+        "covers": "Engine route (CAP-02). The installed engine_consumers journey on a SQLite and a socket-only PostgreSQL 16.4 project target: flow landing records the static-partitioned asset raw:orders one batch per run, and flow load reads it through a consumer port, batches=landing.unconsumed(versions=\"all\"), merging into a destination SQLite database in one transaction that also stores batches.operation_id; nothing else is declared. Step 5: a new version of p3 carrying rows the destination already holds is merged with zero changed rows; the body calls batches.confirm(changed_rows=0) and returns UNCHANGED, so the run succeeds, the version is confirmed (changed_rows 0 in rflow consumers show) and nothing is pending, while dest:orders gets no new materialization row. Conformance consumers_* cases (selection and confirmation, pins across retry and RetrySafe recovery, failure and cancellation, arrival order and independent, partial confirmation, skip and reprocess, the UNCHANGED slot, retention reason unconsumed) pass on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "One host. The landed versions are recorded asset materializations of a task: a source cursor, its polls and reported schemas are CAP-01 (sources), and the once-target hold of a lost dispatch, reconciliation from a consumption result and destination write scopes are CAP-04. The destination is a local SQLite file written by the task body.",
+        "route": "engine"
       }
     },
     {
@@ -1526,14 +1516,11 @@
       ],
       "verification_status": "PASS",
       "current_binding": {
-        "command": "python3.14 -B tests/installed/historical_capture_window.py \"$wheel\" --append-inbox && python3.14 -B tests/installed/ordered_pending_postgres.py \"$wheel\" --case correction",
-        "inputs": "Linux, CPython 3.14 and the exact preview wheel built from the bound commit, outside the checkout; each script installs it offline into a fresh venv. The PostgreSQL script starts a disposable Unix-socket PostgreSQL 16.4 server from the cached postgres:16.4 image.",
-        "covers": "Installed SQLite: a sealed JSON correction for an older business day, accepted after later days were applied, is a new accepted revision with its own materialization; pending selection by identity at the new cut finds only it while the fixed old cut and the original acceptance prefix are unchanged. Under the reported append-once-per-materialization policy it is appended in the original inbox scope without changing earlier confirmations; crossed plans, another target incarnation and offline bytes do not apply it, and exact replay returns the original confirmation with sources, CAS and inbox offline. Installed PostgreSQL 16.4: the strict target reports order previous-nonempty-source-acceptance. A corrected version of an already applied order, accepted after an empty poll, is found by capture pending --postgres at the later cut (not at the earlier cut); the next batch waits behind it; declaring the correction with no predecessor or the next batch past it is refused with ORDERED_DECLARATION_REFUSED and no destination change; the correction applies after its previous accepted nonempty batch, and replay of confirmed batches returns their original receipts without reprocessing.",
-        "limitations": "Ordering is source acceptance order: a late batch for an older business period is applied after already applied batches, never inserted before them. No reprocessing generation or business-day/source-version ordering of mutable destination rows is exposed; the plain inboxes record exact versions and leave row semantics to the destination policy. Local single-host deployments; general archive retention is not exercised.",
-        "route": "old",
-        "old_route": [
-          "capture"
-        ]
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_consumers.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_consumers.py \"$wheel\" --postgres --image postgres:16.4",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane. Each run installs the wheel offline into a fresh venv.",
+        "covers": "Engine route (CAP-02). The installed engine_consumers journey on a SQLite and a socket-only PostgreSQL 16.4 project target: flow landing records the static-partitioned asset raw:orders one batch per run, and flow load reads it through a consumer port, batches=landing.unconsumed(versions=\"all\"), merging into a destination SQLite database in one transaction that also stores batches.operation_id; nothing else is declared. Steps 3 to 6: a corrected version of an already landed partition p1 is discovered by identity: rflow consumers pending lists it after the earlier versions, by run and arrival, and the load applies it after them (versions=\"all\", order arrival, the declared defaults shown by rflow consumers list). rflow consumers skip records a later p2 skipped with reason operator (the gap) and rflow consumers reprocess starts generation 2, in which every retained version is pending again in arrival order and the next load rebuilds the destination from them; an unknown consumer is refused with CONSUMER_NOT_FOUND. Conformance consumers_* cases (selection and confirmation, pins across retry and RetrySafe recovery, failure and cancellation, arrival order and independent, partial confirmation, skip and reprocess, the UNCHANGED slot, retention reason unconsumed) pass on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "One host. The landed versions are recorded asset materializations of a task: a source cursor, its polls and reported schemas are CAP-01 (sources), and the once-target hold of a lost dispatch, reconciliation from a consumption result and destination write scopes are CAP-04. Ordering is arrival (acceptance) order: a late version for an older partition is applied after already applied versions, never inserted before them; row semantics are the destination's.",
+        "route": "engine"
       }
     },
     {
@@ -3470,14 +3457,11 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "python3 -B tests/installed/ordinary_postgres_orders_merge.py \"$wheel\" --scheduled --image postgres:16.4",
-        "inputs": "Linux, a matching verified stock wheel, private local artifact and destination storage, and cached disposable PostgreSQL 16.4.",
-        "covers": "A distinct nonempty scheduled capture commits zero business-row changes and retains the unchanged target version and original destination receipt. After a lost reply, the exact held attempt reconciles without repeating the effect; its consumer progress advances with no new target materialization.",
-        "limitations": "Dedicated same-host PostgreSQL and a fixed SQLite orders destination. No general destination adapter, independent-host deployment or power-loss qualification.",
-        "route": "old",
-        "old_route": [
-          "capture"
-        ]
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_consumers.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_consumers.py \"$wheel\" --postgres --image postgres:16.4",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane. Each run installs the wheel offline into a fresh venv.",
+        "covers": "Engine route (CAP-02). The installed engine_consumers journey on a SQLite and a socket-only PostgreSQL 16.4 project target: flow landing records the static-partitioned asset raw:orders one batch per run, and flow load reads it through a consumer port, batches=landing.unconsumed(versions=\"all\"), merging into a destination SQLite database in one transaction that also stores batches.operation_id; nothing else is declared. Step 5: a no-op load (every row already applied) confirms its version with changed_rows 0 and returns UNCHANGED: the consumer's progress advances (nothing pending, the landing run no longer kept for unconsumed) and the target asset dest:orders gets no new materialization. Conformance consumers_* cases (selection and confirmation, pins across retry and RetrySafe recovery, failure and cancellation, arrival order and independent, partial confirmation, skip and reprocess, the UNCHANGED slot, retention reason unconsumed) pass on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "One host. The landed versions are recorded asset materializations of a task: a source cursor, its polls and reported schemas are CAP-01 (sources), and the once-target hold of a lost dispatch, reconciliation from a consumption result and destination write scopes are CAP-04. The destination is a local SQLite file written by the task body.",
+        "route": "engine"
       },
       "subset_result": {
         "status": "PASS",

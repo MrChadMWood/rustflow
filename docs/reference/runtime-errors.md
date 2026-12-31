@@ -220,6 +220,16 @@ Most messages also say what was written. *Nothing was written* means that repeat
 | <code id="PARTITION_MISSING_INVALID">PARTITION_<wbr>MISSING_<wbr>INVALID</code> | The `missing=` policy of a partitioned input is not one of the allowed values. | Use one of the values that the message lists. |
 | <code id="PARTITION_SELECTION_INVALID">PARTITION_<wbr>SELECTION_<wbr>INVALID</code> | The `--partition` or `--partitions` selection of a run is malformed or names no key of the flow's domains. | Select partitions as `[DOMAIN=]KEY` or `[DOMAIN=]FIRST..LAST`, or `all`. |
 
+## Consumers
+
+A consumer port (`ASSET.unconsumed()`) reads the versions of an asset it has not confirmed. `rflow consumers` lists, shows, skips and reprocesses them.
+
+| Code | When it happens | What to do |
+| --- | --- | --- |
+| <code id="CONSUMER_BUSY">CONSUMER_<wbr>BUSY</code> | `rflow consumers reprocess` while a run's task holds versions it was given and has not finished: they are admitted to it and still count in the current generation. | Let the task finish (or resolve its hold with `rflow recovery`), then reprocess. |
+| <code id="CONSUMER_NOT_FOUND">CONSUMER_<wbr>NOT_<wbr>FOUND</code> | The deployment has no consumer of that name. | List the consumers with `rflow consumers list --target T` and use an existing name. |
+| <code id="INVALID_CONSUMER">INVALID_<wbr>CONSUMER</code> | A consumer port is not valid: `limit` outside 1 to 256, an unknown `versions` or `order`, a `start` that is not a UTC date or instant, an asset the plan does not produce, or a consumer name that another task or asset already uses. | Correct the port as the message says and plan again. |
+
 ## Ordered streams and gates
 
 | Code | When it happens | What to do |
