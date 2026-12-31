@@ -10,7 +10,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from local_preview import FIXTURES, ROOT, check_report, command, db_snapshot, require
+from local_preview import FIXTURES, ROOT, command, db_snapshot, require
 from ordinary_materialization import check_postgres_restart
 from ordinary_materialization_dag import PAYLOADS, check_producer, check_receipts
 from ordinary_rerun import check_effects, install
@@ -188,26 +188,9 @@ def journey(root, flow, python, env, pg=None):
                 "read-only inspection precondition not met",
             )
 
-    cwd, source, db, _ = case("ordinary", source_text, "ordinary")
-    check_report(
-        invoke("ordinary run", [flow, "run", source, *backend(db)], db, cwd),
-        {
-            name: ("succeeded", value)
-            for name, value in {"producer": 7, **VALUES}.items()
-        },
-    )
-    check_effects(cwd, dict.fromkeys(("producer", "gate_checked", *VALUES), 1))
-    before = snapshot(db)
-    enforce_read_only(db)
-    require(
-        not invoke("ordinary inspection", inspect(db, "ns:a"), db, code=2),
-        "ordinary scalar run published materialization evidence",
-    )
-    require(
-        snapshot(db) == before,
-        "ordinary inspection changed DB",
-    )
-
+    # `rflow run` of this declaration records its assets on the execution
+    # engine (ordinary_materialization_dag); this journey covers the gated
+    # `rflow materialize --artifact-root` route only.
     for via_sdk in (False, True):
         route = "sdk" if via_sdk else "cli"
         for mode, code in (("batch", 0), ("single", 0), ("failure", 1), ("loss", 2)):
@@ -383,7 +366,10 @@ def journey(root, flow, python, env, pg=None):
     for label, variant in unsupported.items():
         cwd, source, db, cas = case(label, variant)
         before = snapshot(db) if pg else None
-        invoke(f"plan {label}", [flow, "plan", source], db, cwd)
+        # A data input from a task that records several assets is refused
+        # by the plan itself; every other variant is a valid plan.
+        invoke(f"plan {label}", [flow, "plan", source], db, cwd,
+               code=2 if label == "descendant-data-edge" else 0)
         for via_sdk in (False, True):
             require(
                 not invoke(

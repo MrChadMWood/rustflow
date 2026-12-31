@@ -83,15 +83,14 @@ def z_prepare():
         "SELECT json_build_array(commit_id) FROM flow_native_v1.acceptance",
     )
     assert not list(Path("cas").glob("*/blob-*"))
-    if mode() != "ordinary":
-        [(parents, epoch, state)] = rows(
-            "SELECT predecessors, epoch, state FROM invocation WHERE task = 'producer'",
-            "SELECT json_build_array(predecessors, epoch, state) "
-            "FROM flow_native_v1.invocation WHERE task = 'producer'",
-        )
-        if isinstance(parents, str):
-            parents = json.loads(parents)
-        assert parents == ["z_prepare"] and (epoch, state) == (0, "ready")
+    [(parents, epoch, state)] = rows(
+        "SELECT predecessors, epoch, state FROM invocation WHERE task = 'producer'",
+        "SELECT json_build_array(predecessors, epoch, state) "
+        "FROM flow_native_v1.invocation WHERE task = 'producer'",
+    )
+    if isinstance(parents, str):
+        parents = json.loads(parents)
+    assert parents == ["z_prepare"] and (epoch, state) == (0, "ready")
     # This marker distinguishes the injected failure/loss from a broken oracle.
     mark("gate_checked")
     if mode() == "failure":
@@ -105,14 +104,11 @@ def z_prepare():
 def producer():
     mark("producer")
     assert not accepted("z_prepare").get("outputs")
-    if mode() != "ordinary":
-        assert rows(
-            "SELECT task, epoch, released FROM write_reservation",
-            "SELECT json_build_array(task, epoch, released::int) "
-            "FROM flow_native_v1.write_reservation",
-        ) == [["producer", 1, 0]]
-    if mode() == "ordinary":
-        return 7
+    assert rows(
+        "SELECT task, epoch, released FROM write_reservation",
+        "SELECT json_build_array(task, epoch, released::int) "
+        "FROM flow_native_v1.write_reservation",
+    ) == [["producer", 1, 0]]
     payload = bytes(range(256)) * 2
     if mode() == "single":
         return payload
@@ -123,7 +119,7 @@ def producer():
 def middle():
     mark("middle")
     outputs = accepted("producer").get("outputs", [])
-    assert len(outputs) == (0 if mode() == "ordinary" else 4)
+    assert len(outputs) == 4
     return None
 
 

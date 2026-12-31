@@ -26,7 +26,7 @@ Workflows import from `rflow.local`, for example `from rflow.local import task`.
 | [`RetryTask`](#retrytask) | Explicitly classify a task failure as safe to retry if it opted in. |
 | [`Throttled`](#throttled) | The service this task calls asked it to slow down (an HTTP 429). |
 | [`limit`](#limit) | Wait until this task may make one more call under the limit `name`. |
-| [`AssetResult`](#assetresult) | The result of a `record_assets=True` task on `rflow run`. |
+| [`AssetResult`](#assetresult) | The result of a task that declares assets, on `rflow run`. |
 | [`COMPLETED_EMPTY`](#completed_empty) | Marker a task returns to record that one declared asset is intentionally empty. |
 
 ### task
@@ -183,35 +183,35 @@ each written as a string in the decorator: declarations are read without
 running the module, so a name or constant holding a key is refused. Each
 segment is an ASCII identifier of at most 64 characters and a key is at
 most 128 characters. Declare at most 16 keys per task and 64 per plan,
-each with exactly one producer. A declaration is not materialization
-evidence. A producer must materialize all declared keys. To
-materialize selected keys, use `subsettable=True` on the sole task.
-For one key, declare two to four keys and take only `requested_asset`.
-For two keys on SQLite, declare three to four keys and take only
-`requested_assets`.
+each with exactly one producer.
 
-Set `record_assets=True` to record the declared keys (one to sixteen) as
-this task's outputs on `rflow run` (no deadline, trigger rule,
-`output_codec`, `outputs` or `once`). Without an artifact root
-the execution engine records each key's materialization and every check
-verdict with the task's accepted success, on SQLite and PostgreSQL; a
-key's value is any value of the default codec. There the task may
-declare `retry` and `loss_policy`: what a
-failed, retried or lost attempt returned is never recorded, a lost
-attempt's late completion is refused, and only the succeeding attempt's
-records commit, with its completion. Under `loss_policy="retry_safe"`
-an attempt lost with its worker is dispatched again (its slices
-requested again) and records once. With an artifact root (`rflow run` or `resume`, fresh, no
-object store, retry or loss policy) the task returns bytes (one key), a
-dict of keys to bytes, or an `AssetResult`; up to 2 KiB in total. All
-declared keys are required unless `subsettable=True` (two or more
-keys, no retry or loss policy), which accepts a nonempty subset and
-leaves the rest unfilled. Name checks over declared keys with
-`checks={"name": "ns:key"}` or `{"name": {"asset": "ns:key", "severity": "warn"}}` (default severity `"error"`); the verdicts are
-recorded with the same commit as the materializations they examine, an
-unreported declared check is recorded as not run, and no verdict fails
-the task. Other tasks may follow it with `after` but cannot take its
-(absent) return value. It may take scalar, byte or object inputs, and
+On `rflow run` (the execution engine, on SQLite and PostgreSQL, with or
+without an artifact root) declaring assets records them: each declared
+key is one output of the task (no deadline, trigger rule,
+`output_codec`, `outputs` or `once`), and the engine records each
+key's materialization and every check verdict with the task's accepted
+success; `record_assets=True` restates it. A key's value is any value
+of the default codec; `EMPTY` (or `COMPLETED_EMPTY`) records the key
+as intentionally empty. Return an `AssetResult`, a dict of the
+declared keys, or (one key) the value itself; a generator body declared
+`semantic_yield="bytes_v1"` yields `(key, value)` pairs instead,
+recorded only when it returns normally. All declared keys are required
+unless `subsettable=True` (two or more keys), which accepts a nonempty
+subset and leaves the rest unfilled; `rflow materialize --asset KEY`
+selects keys, and a `requested_asset` or `requested_assets`
+parameter receives them. The task may declare `retry` and
+`loss_policy`: what a failed, retried or lost attempt returned is
+never recorded, a lost attempt's late completion is refused, and only
+the succeeding attempt's records commit, with its completion. Under
+`loss_policy="retry_safe"` an attempt lost with its worker is
+dispatched again (its slices requested again) and records once. Name
+checks over declared keys with `checks={"name": "ns:key"}` or
+`{"name": {"asset": "ns:key", "severity": "warn"}}` (default severity
+`"error"`); the verdicts are recorded with the same commit as the
+materializations they examine, an unreported declared check is recorded
+as not run, and no verdict fails the task. Other tasks may follow it
+with `after` but cannot take its (absent) return value. It may take
+scalar, byte or object inputs, and
 shares a plan with `output_codec` tasks, which record no asset coverage.
 
 Set `output_codec` to `"json"`, `"pickle"`, or a literal dict with
@@ -403,12 +403,12 @@ class AssetResult
 AssetResult(outputs, checks=None)
 ```
 
-The result of a `record_assets=True` task on `rflow run`.
+The result of a task that declares assets, on `rflow run`.
 
-`outputs` maps produced declared asset keys to bytes: every declared key,
-or for a subsettable task a nonempty subset (the rest stay unfilled).
-Without an artifact root (the execution engine) every declared key is
-required and a value may be any value the default codec stores.
+`outputs` maps produced declared asset keys to values: every declared
+key, or for a subsettable task a nonempty subset (the rest stay
+unfilled). A value may be any value the default codec stores, or
+`EMPTY`.
 `checks` maps declared check names over produced keys to `True`
 (pass), `False` (fail) or `"error"` (could not be evaluated). A
 declared check without a result is recorded as not run, never as passing.
@@ -1316,8 +1316,19 @@ prerequisite artifact bytes are missing or corrupt, the producer does not run
 and there is no execution report; inspect_materialization() can passively
 report the producer as held.
 If a submitted command has no usable report, inspect before taking further
-action. The SDK never retries. Merely declaring assets on a task used by
-run() does not select this completion contract.
+action. The SDK never retries.
+
+Without `artifact_root`, `completed_empty`, `empty_asset` and
+`yaml`, the plan runs on the execution engine like run(), which
+records every declared asset with its task's accepted success. `asset`
+(one key) or `assets` (a list of keys) then selects what the run
+materializes: the producers of those keys and every task they depend on
+run, other tasks do not. A subsettable producer materializes exactly the
+selected keys it declares (its `requested_asset` or
+`requested_assets` parameter receives them); any other producer
+materializes all of its assets. Partitioned assets are selected with
+run(partitions=...). The engine run report is returned, or raised with
+LocalRunIncomplete; inspect_materialization() reads the records.
 
 ### preview_materialization
 
@@ -1671,7 +1682,7 @@ the stable `code`, which is also the exception message.
 | Name | Summary |
 | --- | --- |
 | [`AssetData`](#assetdata) | The default of a task parameter that reads an asset (`ASSET.data(...)`): the task's input port. The parameter receives the asset's value or its `Slices` when the task runs. |
-| [`EMPTY`](#empty) | Return it as an asset's value, or as one partition's, from a `record_assets=True` task: the slice is recorded as intentionally empty (`coverage` `empty`), accepted evidence that it has no value, instead of being materialized. A task that reads the asset then receives the slice as absent (`Slices.empty`; `None` for an unpartitioned asset), not missing. |
+| [`EMPTY`](#empty) | Return it as an asset's value, or as one partition's, from a task that declares assets: the slice is recorded as intentionally empty (`coverage` `empty`), accepted evidence that it has no value, instead of being materialized. A task that reads the asset then receives the slice as absent (`Slices.empty`; `None` for an unpartitioned asset), not missing. |
 | [`UNCHANGED`](#unchanged) | Return it as an unpartitioned asset's value (or a plain output's) from a task whose success changed nothing there, typically a load that found every row already applied: the success is accepted with no value and no new materialization of that output, and the versions its consumer ports read are still confirmed. |
 | [`Batch`](#batch) | One version a consumer port delivers: its partition `key` (`""` for an unpartitioned asset), the `commit` that materialized it, when it was accepted (`accepted_at`, a UTC datetime) and its `value`, decoded when first read. |
 | [`Batches`](#batches) | What a consumer port (`ASSET.unconsumed()`) delivers: the oldest versions of the asset its consumer has not consumed yet, in arrival order, as `Batch` items. `operation_id` is the same on every attempt of the invocation: write it to the destination in the same transaction as the data so a repeated attempt can find it there. |
@@ -1735,7 +1746,7 @@ EMPTY = _Empty()
 ```
 
 Return it as an asset's value, or as one partition's, from a
-`record_assets=True` task: the slice is recorded as intentionally empty
+task that declares assets: the slice is recorded as intentionally empty
 (`coverage` `empty`), accepted evidence that it has no value, instead of
 being materialized. A task that reads the asset then receives the slice as
 absent (`Slices.empty`; `None` for an unpartitioned asset), not missing.

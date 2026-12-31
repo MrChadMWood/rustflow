@@ -16,8 +16,8 @@ from contextlib import closing
 from pathlib import Path
 from time import sleep
 
-from local_preview import ROOT, check_report, command, db_snapshot, require
-from ordinary_materialization import ASSET, check_postgres_restart, receipts
+from local_preview import NO_VALUE, ROOT, check_report, command, db_snapshot, require
+from ordinary_materialization import ASSET, check_postgres_restart, engine_rows, receipts
 from ordinary_rerun import check_effects, install
 from postgres_preview import DSN, Journey
 
@@ -691,20 +691,28 @@ def check_journey(root, flow, python, env, pg=None):
         require(set(cwd.iterdir()) == {source}, f"{label}: source or DB side effects")
 
     # Reuse the same explicit asset declaration: without this completion
-    # contract None is an ordinary value, and zero bytes are materializable.
+    # contract None is an ordinary value, which `rflow run` records as the
+    # asset on the execution engine, and zero bytes are materializable.
     cwd, source, db = case(
         "ordinary-null", fixture.replace("return COMPLETED_EMPTY", "return None")
     )
-    check_report(
+    tasks = check_report(
         invoke("ordinary None", [flow, "run", source, *backend(db)], cwd, db=db),
-        {"producer": ("succeeded", None)},
+        {"producer": ("succeeded", NO_VALUE)},
     )
-    before = snapshot(db)
-    refused("ordinary None has no asset evidence", inspect_cli(db), db=db)
+    recorded = tasks["producer"]["materializations"][ASSET]
+    evidence = json.loads(invoke("ordinary None evidence", inspect_cli(db), db=db))
+    require(
+        recorded["coverage"] == "value" and evidence["route"] == "engine"
+        and evidence["materialization"]["digest"] == recorded["digest"],
+        f"the ordinary run did not record None as the asset: {evidence}",
+    )
+    # The engine store keeps the plan's source, so its rows are compared.
+    before = engine_rows(db, pg)
     refused(
         "ordinary DB cannot acquire empty coverage", empty_cli(source, db), cwd, db=db
     )
-    require(snapshot(db) == before, "occupied ordinary DB changed")
+    require(engine_rows(db, pg) == before, "occupied ordinary DB changed")
     check_effects(cwd, {"producer": 1})
 
     cwd, source, db = case(

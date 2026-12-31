@@ -695,9 +695,10 @@ asset's schema, so no `schema` facet is emitted for them.
 
 #### Asset materializations and checks
 
-A `record_assets=True` task on the engine (`rflow run` with no artifact
-root, SQLite or PostgreSQL) has one required default-codec output slot per
-declared asset key, `asset_00`, `asset_01`, ... in key order. The engine
+A task that declares assets on the engine (`rflow run` or `rflow
+materialize` without an artifact root, SQLite or PostgreSQL;
+`record_assets=True` restates it) has one default-codec output slot per
+declared asset key (optional for a subsettable task), `asset_00`, `asset_01`, ... in key order. The engine
 records, in the transaction that accepts its success, one `materialization`
 row per declared slot present in the outputs (asset key, partition, commit,
 run, task, epoch, attempt, slot, stored size, content digest and acceptance

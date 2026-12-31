@@ -142,13 +142,16 @@ class Planner(unittest.TestCase):
         self.assertNotIn("partitions", unpartitioned)
 
     def test_refusals_name_the_fix(self):
+        # Declaring a partitioned asset records it on the execution engine.
+        recorded = local.plan(_source(self, """\
+            from rflow.local import asset, daily, task
+            days = asset("sales:daily", partitions=daily())
+            @task(assets=["sales:daily"])
+            def total(): return 1
+        """))
+        self.assertTrue(recorded["tasks"][0]["record_assets"])
+        self.assertIn("sales:daily", recorded["partitions"]["assets"])
         for text, words in (
-            ("""\
-                from rflow.local import asset, daily, task
-                days = asset("sales:daily", partitions=daily())
-                @task(assets=["sales:daily"])
-                def total(): return 1
-             """, "PARTITIONS_NEED_RECORD_ASSETS: task total"),
             ("""\
                 from rflow.local import asset, daily, task
                 a = asset("sales:a", partitions=daily(name="d"))

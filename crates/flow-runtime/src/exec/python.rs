@@ -50,15 +50,16 @@
 //! `AssetView`.
 //!
 //! A task whose plan declares assets (`PlanSpec::assets`) also receives
-//! `"assets": {slot: asset key}` and, when it declares checks,
-//! `"checks": [name, ...]`; its succeeded reply may carry
+//! `"assets": {slot: asset key}`, `"optional": [slot, ...]` for the asset
+//! slots that are not required (a subsettable task), and, when it declares
+//! checks, `"checks": [name, ...]` and `"check_assets": {name: asset}`, each
+//! check's asset; its succeeded reply may carry
 //! `"checks": {name: "pass" | "fail" | "error"}`, only for declared names.
 //!
 //! Partitions (R32-M4-01): a keyed slot (one that holds a partitioned asset)
 //! names the slices its attempt produces in `"slices": {slot: {"asset",
 //! "domain", "reported", "keys": [...], "windows": [[start_s, end_s] |
-//! null, ...]}}`, and `"check_assets": {name: asset}` names each check's
-//! asset. The succeeded reply then carries `"slices": {slot: {"values":
+//! null, ...]}}`. The succeeded reply then carries `"slices": {slot: {"values":
 //! [key, ...], "empty": [key, ...]}}`, the `I`th value in file `out-N-I`
 //! (stored as instance `SLOT@KEY`), `"empty": [slot, ...]` for a plain slot
 //! reported empty, and a check over a partitioned asset as `{key:
@@ -1390,16 +1391,25 @@ impl Program for PythonTasks {
                 .map(|(asset, slot)| (slot.clone(), Value::String(asset.clone())))
                 .collect();
             request["assets"] = Value::Object(slots);
+            // A subsettable task's asset slots are optional: its body
+            // returns any nonempty subset of them.
+            let optional: Vec<&str> = attempt
+                .outputs
+                .iter()
+                .filter(|slot| !slot.required && assets.asset_of(&slot.slot).is_some())
+                .map(|slot| slot.slot.as_str())
+                .collect();
+            if !optional.is_empty() {
+                request["optional"] = json!(optional);
+            }
             if !assets.checks.is_empty() {
                 request["checks"] = json!(assets.checks.keys().collect::<Vec<_>>());
-                if partitioned {
-                    let over: Map<String, Value> = assets
-                        .checks
-                        .iter()
-                        .map(|(name, check)| (name.clone(), Value::String(check.asset.clone())))
-                        .collect();
-                    request["check_assets"] = Value::Object(over);
-                }
+                let over: Map<String, Value> = assets
+                    .checks
+                    .iter()
+                    .map(|(name, check)| (name.clone(), Value::String(check.asset.clone())))
+                    .collect();
+                request["check_assets"] = Value::Object(over);
             }
         }
         // The run context, as stored: a body reads it with
@@ -1600,9 +1610,15 @@ impl Program for PythonTasks {
                             {
                                 continue;
                             }
+                            // A subsettable task leaves an optional slot
+                            // unfilled by writing no file for it.
+                            let optional = attempt
+                                .outputs
+                                .iter()
+                                .any(|contract| &contract.slot == slot && !contract.required);
                             match dir.read(file) {
                                 Some(bytes) => values.push((slot.clone(), bytes)),
-                                None if empty_poll => {}
+                                None if empty_poll || optional => {}
                                 None => {
                                     return broken("the child did not write an output it reported");
                                 }

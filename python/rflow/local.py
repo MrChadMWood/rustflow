@@ -574,12 +574,12 @@ artifact. The worker compares by identity; ``None`` and empty bytes do not count
 
 
 class AssetResult:
-    """The result of a ``record_assets=True`` task on ``rflow run``.
+    """The result of a task that declares assets, on ``rflow run``.
 
-    ``outputs`` maps produced declared asset keys to bytes: every declared key,
-    or for a subsettable task a nonempty subset (the rest stay unfilled).
-    Without an artifact root (the execution engine) every declared key is
-    required and a value may be any value the default codec stores.
+    ``outputs`` maps produced declared asset keys to values: every declared
+    key, or for a subsettable task a nonempty subset (the rest stay
+    unfilled). A value may be any value the default codec stores, or
+    ``EMPTY``.
     ``checks`` maps declared check names over produced keys to ``True``
     (pass), ``False`` (fail) or ``"error"`` (could not be evaluated). A
     declared check without a result is recorded as not run, never as passing.
@@ -599,7 +599,7 @@ class AssetResult:
 
 class _Empty:
     """``EMPTY``: return it as an asset's value, or one partition's, from a
-    ``record_assets=True`` task, and the slice is recorded as intentionally
+    task that declares assets, and the slice is recorded as intentionally
     empty (accepted evidence that it has no value) instead of being
     materialized. A consumer then receives the slice as absent, not
     missing."""
@@ -624,7 +624,7 @@ class _Empty:
 
 EMPTY = _Empty()
 """Return it as an asset's value, or as one partition's, from a
-``record_assets=True`` task: the slice is recorded as intentionally empty
+task that declares assets: the slice is recorded as intentionally empty
 (``coverage`` ``empty``), accepted evidence that it has no value, instead of
 being materialized. A task that reads the asset then receives the slice as
 absent (``Slices.empty``; ``None`` for an unpartitioned asset), not missing.
@@ -1736,36 +1736,35 @@ def task(
     running the module, so a name or constant holding a key is refused. Each
     segment is an ASCII identifier of at most 64 characters and a key is at
     most 128 characters. Declare at most 16 keys per task and 64 per plan,
-    each with exactly one producer. A declaration is not materialization
-    evidence. A producer must materialize all declared keys. To
-    materialize selected keys, use ``subsettable=True`` on the sole task.
-    For one key, declare two to four keys and take only ``requested_asset``.
-    For two keys on SQLite, declare three to four keys and take only
-    ``requested_assets``.
+    each with exactly one producer.
 
-    Set ``record_assets=True`` to record the declared keys (one to sixteen) as
-    this task's outputs on ``rflow run`` (no deadline, trigger rule,
-    ``output_codec``, ``outputs`` or ``once``). Without an artifact root
-    the execution engine records each key's materialization and every check
-    verdict with the task's accepted success, on SQLite and PostgreSQL; a
-    key's value is any value of the default codec. There the task may
-    declare ``retry`` and ``loss_policy``: what a
-    failed, retried or lost attempt returned is never recorded, a lost
-    attempt's late completion is refused, and only the succeeding attempt's
-    records commit, with its completion. Under ``loss_policy="retry_safe"``
-    an attempt lost with its worker is dispatched again (its slices
-    requested again) and records once. With an artifact root (``rflow run`` or ``resume``, fresh, no
-    object store, retry or loss policy) the task returns bytes (one key), a
-    dict of keys to bytes, or an ``AssetResult``; up to 2 KiB in total. All
-    declared keys are required unless ``subsettable=True`` (two or more
-    keys, no retry or loss policy), which accepts a nonempty subset and
-    leaves the rest unfilled. Name checks over declared keys with
-    ``checks={"name": "ns:key"}`` or ``{"name": {"asset": "ns:key",
-    "severity": "warn"}}`` (default severity ``"error"``); the verdicts are
-    recorded with the same commit as the materializations they examine, an
-    unreported declared check is recorded as not run, and no verdict fails
-    the task. Other tasks may follow it with ``after`` but cannot take its
-    (absent) return value. It may take scalar, byte or object inputs, and
+    On ``rflow run`` (the execution engine, on SQLite and PostgreSQL, with or
+    without an artifact root) declaring assets records them: each declared
+    key is one output of the task (no deadline, trigger rule,
+    ``output_codec``, ``outputs`` or ``once``), and the engine records each
+    key's materialization and every check verdict with the task's accepted
+    success; ``record_assets=True`` restates it. A key's value is any value
+    of the default codec; ``EMPTY`` (or ``COMPLETED_EMPTY``) records the key
+    as intentionally empty. Return an ``AssetResult``, a dict of the
+    declared keys, or (one key) the value itself; a generator body declared
+    ``semantic_yield="bytes_v1"`` yields ``(key, value)`` pairs instead,
+    recorded only when it returns normally. All declared keys are required
+    unless ``subsettable=True`` (two or more keys), which accepts a nonempty
+    subset and leaves the rest unfilled; ``rflow materialize --asset KEY``
+    selects keys, and a ``requested_asset`` or ``requested_assets``
+    parameter receives them. The task may declare ``retry`` and
+    ``loss_policy``: what a failed, retried or lost attempt returned is
+    never recorded, a lost attempt's late completion is refused, and only
+    the succeeding attempt's records commit, with its completion. Under
+    ``loss_policy="retry_safe"`` an attempt lost with its worker is
+    dispatched again (its slices requested again) and records once. Name
+    checks over declared keys with ``checks={"name": "ns:key"}`` or
+    ``{"name": {"asset": "ns:key", "severity": "warn"}}`` (default severity
+    ``"error"``); the verdicts are recorded with the same commit as the
+    materializations they examine, an unreported declared check is recorded
+    as not run, and no verdict fails the task. Other tasks may follow it
+    with ``after`` but cannot take its (absent) return value. It may take
+    scalar, byte or object inputs, and
     shares a plan with ``output_codec`` tasks, which record no asset coverage.
 
     Set ``output_codec`` to ``"json"``, ``"pickle"``, or a literal dict with
@@ -1888,8 +1887,10 @@ def task(
         _codec_descriptor(output_codec)
     if record_assets is not False and record_assets is not True:
         raise ValueError("record_assets must be True")
-    if checks is not None and (not record_assets or type(checks) is not dict):
-        raise ValueError("checks require record_assets=True")
+    # Declared assets record on the execution engine, so checks need only
+    # assets (the plan's static reading enforces the rest).
+    if checks is not None and (not (record_assets or assets) or type(checks) is not dict):
+        raise ValueError("checks require declared assets")
     if resources is not None:
         if (
             type(resources) is not dict or not 1 <= len(resources) <= _RESOURCE_LIMIT
@@ -2004,8 +2005,14 @@ def _declaration_error(node, message):
 
 def _task_options(
     node, direct_references, *, allow_deferral=False, allow_semantic_yield=False,
-    function=None, defined=(), allow_eligibility=False, allow_source=False,
+    function=None, defined=(), allow_eligibility=False, allow_source=False, engine=False,
 ):
+    """A task's literal options. With ``engine`` (a plan the execution
+    engine runs: ``run``, ``resume``, ``rerun`` and deployment submission),
+    declaring ``assets`` is what records them: the task is a recording task
+    (``record_assets`` in the plan) and may yield its assets
+    (``semantic_yield``)."""
+    allow_semantic_yield = allow_semantic_yield or engine
     options = {"inputs": {}}
     if isinstance(node, ast.Name) and node.id == "task":
         if function is not None:
@@ -2221,20 +2228,37 @@ def _task_options(
         raise _declaration_error(
             node, f"{rule} requires predecessors (after or inputs) and no assets or subsettable"
         )
+    if engine and options.get("assets"):
+        # An asset declaration on the execution engine records the assets
+        # with the task's accepted success; record_assets restates it.
+        options["record_assets"] = True
     if "checks" in options and "record_assets" not in options:
-        raise _declaration_error(node, "checks require record_assets=True")
+        raise _declaration_error(
+            node, "checks require declared assets" if engine else "checks require record_assets=True"
+        )
+    if "semantic_yield" in options and engine and "assets" not in options:
+        raise _declaration_error(node, "semantic_yield requires declared assets")
     if "record_assets" in options:
         assets = options.get("assets", ())
+        # once=True (a consumer task's applications as once targets)
+        # records its target like any load.
+        written = seen - ({"once"} if options.get("once") is True else set())
+        excluded = sorted(written.intersection(_RECORDED_ASSET_EXCLUSIONS))
+        if excluded and "record_assets" not in seen:
+            raise _declaration_error(
+                node, f"a task that declares assets records them on the execution engine, "
+                f"so it takes no {', '.join(excluded)}",
+            )
         if (
             not 1 <= len(assets) <= _RECORDED_ASSET_LIMIT
-            # once=True (a consumer task's applications as once targets)
-            # records its target like any load.
-            or not (seen - ({"once"} if options.get("once") is True else set())).isdisjoint(
-                _RECORDED_ASSET_EXCLUSIONS)
+            or not written.isdisjoint(_RECORDED_ASSET_EXCLUSIONS)
             or any(check["asset"] not in assets for check in options.get("checks", {}).values())
             or (
                 "subsettable" in options
-                and (len(assets) < 2 or not seen.isdisjoint(("retry", "loss_policy")))
+                and (
+                    len(assets) < 2
+                    or (not engine and not seen.isdisjoint(("retry", "loss_policy")))
+                )
             )
         ):
             raise _declaration_error(node, _RECORDED_ASSET_ERROR)
@@ -2263,9 +2287,10 @@ _RECORDED_ASSET_EXCLUSIONS = (
     "deadline_at_ms", "trigger_rule", "output_codec", "outputs", "once",
 )
 _RECORDED_ASSET_ERROR = (
-    "record_assets requires one to sixteen declared assets (two or more, and no retry or "
-    "loss_policy, when subsettable), checks naming declared assets, and no deadline_at_ms, "
-    "trigger_rule, output_codec, outputs or once other than once=True"
+    "record_assets requires one to sixteen declared assets (two or more when subsettable, "
+    "and then no retry or loss_policy off the execution engine), checks naming declared "
+    "assets, and no deadline_at_ms, trigger_rule, output_codec, outputs or once other than "
+    "once=True; on the execution engine every task that declares assets records them"
 )
 
 
@@ -3150,9 +3175,12 @@ def _plan(
     source, *, subset_parameter=None, allow_assets=True, allow_deferral=False,
     allow_semantic_yield=False, declared_tasks=None, budgets_out=None, eligibility_out=None,
     assets_in=(), structure_out=None, bind_where=None, open_scope_out=None, partitions_out=None,
-    ports_in=None,
+    ports_in=None, engine=False,
 ):
     """Validate the entire module and DAG without running any source code.
+
+    With ``engine`` or ``open_scope_out`` (a plan the execution engine
+    runs), declaring assets records them (``_task_options``).
 
     A module-level literal ``budgets`` dict is appended to ``budgets_out``.
     With ``eligibility_out`` (a dict), ``@task(requires=..., groups=...)``
@@ -3245,6 +3273,7 @@ def _plan(
             decorator, direct_references, allow_deferral=allow_deferral,
             allow_semantic_yield=allow_semantic_yield, function=node, defined=tasks,
             allow_eligibility=eligibility_out is not None, allow_source=yaml_lowered,
+            engine=engine or open_scope_out is not None,
         )
         bind = options.pop("bind", {})
         yaml_source = options.pop("source", None)
@@ -3588,14 +3617,24 @@ def _plan(
             or (root["inputs"] and not object_input)
         ):
             raise ValueError("deferral requires one scalar root or one supported custom object consumer")
-    recorded = {name for name, options in tasks.items() if "record_assets" in options}
+    # On the execution engine a task that records one asset passes that
+    # asset's value to the tasks that take it as an input.
+    engine = engine or open_scope_out is not None
+    recorded = {
+        name for name, options in tasks.items()
+        if "record_assets" in options and not (engine and len(options.get("assets", ())) == 1)
+    }
     if recorded and any(
         not recorded.isdisjoint(options["inputs"].values())
         or not recorded.isdisjoint(options.get("input_slots", {}).values())
         for options in tasks.values()
     ):
         raise ValueError(
-            "a record_assets task passes no value to other tasks (what it returns is "
+            "a task that records several assets passes no value to other tasks (what it "
+            "returns is recorded as its assets); order them with after=, bind one asset "
+            "with bind=, or have a separate task return the value they need"
+            if engine else
+            "a task that records assets passes no value to other tasks (what it returns is "
             "recorded as its assets); order them with after=, and have a separate task "
             "return the value they need"
         )
@@ -5097,6 +5136,7 @@ def _execution_request(
     slots=None,
     run_id=None,
     assets=None,
+    selected_assets=None,
 ):
     # Argument values only: every feature-combination rule is a native
     # admission-table row, checked before launch (`flow-local plan check`).
@@ -5134,6 +5174,10 @@ def _execution_request(
         from ._local_keyed import declaration
 
         plan["keyed_child"] = declaration(plan["source"], plan["tasks"], keyed_child)
+    if selected_assets:
+        # `rflow materialize --asset KEY` on the execution engine: the
+        # lowering narrows the plan to the producers of these keys.
+        plan["selected_assets"] = sorted(set(selected_assets))
     attempt_args = ["--max-attempts", str(max_attempts)] if max_attempts is not None else []
     named = _has_named(plan["tasks"])
     # Which plans pin installed custom-codec origins is part of the frame.
@@ -5840,6 +5884,7 @@ def _run_request(
     partitions=(),
     select_assets=(),
     dry_run=False,
+    selected_assets=None,
 ):
     if type(trust_codecs) is not bool:
         raise ValueError("trust_codecs must be True or False")
@@ -5864,6 +5909,7 @@ def _run_request(
         slots=slots,
         run_id=run_id,
         assets=assets,
+        selected_assets=selected_assets,
     )
     if expected_incarnation is not None:
         args.extend(("--expect-incarnation", expected_incarnation))
@@ -7319,6 +7365,18 @@ def preview_materialization(source, *, asset=None, assets=None):
     }
 
 
+def _engine_materialize(source, db, *, postgres, asset, assets):
+    """materialize() on the execution engine: a run of ``source`` that the
+    selected asset keys (none: every task) narrow at lowering."""
+    if asset is not None and assets is not None:
+        raise ValueError("pass asset or assets, not both")
+    selected = [asset] if asset is not None else list(assets or ())
+    if not all(_asset_key(key) for key in selected) or len(set(selected)) != len(selected):
+        raise ValueError("each selected asset must be a distinct valid asset key")
+    request = _run_request(source, db, 1, postgres=postgres, selected_assets=selected or None)
+    return _engine_report(_native(request, capture=True, diagnostic=True), running=True)
+
+
 def materialize(
     source, db=None, *, postgres=False, artifact_root=None, asset=None, assets=None,
     completed_empty=False, empty_asset=None, yaml=None,
@@ -7418,11 +7476,24 @@ def materialize(
     and there is no execution report; inspect_materialization() can passively
     report the producer as held.
     If a submitted command has no usable report, inspect before taking further
-    action. The SDK never retries. Merely declaring assets on a task used by
-    run() does not select this completion contract.
+    action. The SDK never retries.
+
+    Without ``artifact_root``, ``completed_empty``, ``empty_asset`` and
+    ``yaml``, the plan runs on the execution engine like run(), which
+    records every declared asset with its task's accepted success. ``asset``
+    (one key) or ``assets`` (a list of keys) then selects what the run
+    materializes: the producers of those keys and every task they depend on
+    run, other tasks do not. A subsettable producer materializes exactly the
+    selected keys it declares (its ``requested_asset`` or
+    ``requested_assets`` parameter receives them); any other producer
+    materializes all of its assets. Partitioned assets are selected with
+    run(partitions=...). The engine run report is returned, or raised with
+    LocalRunIncomplete; inspect_materialization() reads the records.
     """
     if type(completed_empty) is not bool:
         raise ValueError("completed_empty must be True or False")
+    if artifact_root is None and not completed_empty and empty_asset is None and yaml is None:
+        return _engine_materialize(source, db, postgres=postgres, asset=asset, assets=assets)
     if empty_asset is not None:
         if not _asset_key(empty_asset):
             raise ValueError("empty_asset must be a valid declared asset key")

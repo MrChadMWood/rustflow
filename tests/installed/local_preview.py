@@ -188,6 +188,7 @@ ENGINE_REPORT = {
 ENGINE_ROW = {
     "state", "attempts", "retries_used", "trigger_rule", "failure", "failure_class",
     "failure_message", "cancel_requested", "value", "eligible_at_ms", "outputs",
+    "materializations",
 }
 ENGINE_OUTPUT = {"codec_contract", "digest", "representation", "size", "store"}
 

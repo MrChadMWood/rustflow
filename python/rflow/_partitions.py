@@ -484,8 +484,8 @@ def facet(tasks, declared, where, ports=None):
     port, and the input ports. ``declared`` maps an asset key to its
     ``normalize`` result, ``where`` to its declaration's place, ``ports`` a
     task to its input ports (``{parameter: port}``, ``port_document``). A
-    partitioned asset needs ``record_assets=True`` on its producer:
-    partitions run on the execution engine, which records assets. Returns
+    partitioned asset's producer records it: partitions run on the
+    execution engine, where declaring assets records them. Returns
     ``{}`` when no recorded asset is partitioned and no task reads one."""
     domains, assets, named = {}, {}, {}
     ports = ports or {}

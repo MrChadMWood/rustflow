@@ -66,6 +66,18 @@ The journey checks that:
    ``output_codec``): the run's only acceptance is the failure, with no
    ``output``, ``materialization`` or ``check_result`` row.
    A run reporting the declared verdicts then records them.
+7. declaring assets is what records them (no ``record_assets``). In a fifth
+   store, ``regions`` (subsettable, a check), ``totals`` (one key
+   ``COMPLETED_EMPTY``), ``yielded`` (``semantic_yield``, keys yielded out
+   of order) and ``produce`` (one asset, its value read by ``consume``)
+   run with ``rflow run``: every declared key is materialized, the empty
+   one with ``empty`` coverage, and ``consume`` receives the one
+   asset's value. ``rflow materialize --asset r:west --asset t:a`` then runs
+   only ``regions`` (narrowed to ``r:west``, its check over it) and
+   ``totals`` (not subsettable: both keys); ``inspect-materialization``
+   reads ``r:west`` from that run and ``r:east`` from the first. An
+   undeclared key is refused with ``ENGINE_ASSET_SELECTION`` (exit 2) and
+   writes no run.
 """
 
 import argparse
@@ -213,6 +225,36 @@ def fetch():
 """
 # Bounded re-runs of a job that waits for stored state (lease expiry).
 JOBS = 300
+DECLARED = """\
+from rflow.local import AssetResult, COMPLETED_EMPTY, task
+
+
+@task(assets=["r:east", "r:north", "r:west"], subsettable=True, checks={"ok": "r:west"})
+def regions(requested_assets):
+    return AssetResult({key: key.encode() for key in requested_assets},
+                       checks={"ok": "r:west" in requested_assets})
+
+
+@task(assets=["t:a", "t:b"])
+def totals():
+    return {"t:a": 1, "t:b": COMPLETED_EMPTY}
+
+
+@task(assets=["y:one", "y:two"], semantic_yield="bytes_v1")
+def yielded():
+    yield ("y:two", b"2")
+    yield ("y:one", b"1")
+
+
+@task(assets=["p:value"])
+def produce():
+    return 41
+
+
+@task(inputs={"n": "produce"})
+def consume(n):
+    return n + 1
+"""
 
 
 def version_id(key, digest):
@@ -643,6 +685,61 @@ def contradicted(journey, postgres):
         require(verdicts == want, f"{run_id} verdicts: {verdicts}")
 
 
+def declared(journey, postgres):
+    """Step 7: declared assets record without record_assets; a selection narrows."""
+    root = journey.root / "declared"
+    root.mkdir()
+    source = root / "declared.py"
+    source.write_text(DECLARED)
+    if postgres:
+        database = f"{DATABASE}_declared"
+        journey.sql("postgres", f"CREATE DATABASE {database}")
+        env, store = journey.flow_env(database), ["--postgres"]
+    else:
+        env, store = dict(journey.env), ["--db", str(root / "store.sqlite")]
+
+    def flow(label, *args, code=0):
+        return journey.command(label, [journey.flow, *map(str, args)], cwd=root, env=env,
+                               code=code)
+
+    def coverage(report):
+        return {task: {key: record["coverage"] for key, record in
+                       info.get("materializations", {}).items()}
+                for task, info in report["tasks"].items()}
+
+    report = json.loads(flow("rflow run declared", "run", source, *store))
+    require(report["route"] == "engine" and report["state"] == "succeeded", f"{report}")
+    require(coverage(report) == {
+        "regions": dict.fromkeys(("r:east", "r:north", "r:west"), "value"),
+        "totals": {"t:a": "value", "t:b": "empty"},
+        "yielded": dict.fromkeys(("y:one", "y:two"), "value"),
+        "produce": {"p:value": "value"},
+        "consume": {},
+    }, f"declared coverage: {coverage(report)}")
+    require(report["tasks"]["consume"].get("value") == 42,
+            f"the one asset's value was not passed: {report['tasks']['consume']}")
+    require(report["tasks"]["regions"]["materializations"]["r:west"]["checks"]
+            == {"ok": {"severity": "error", "verdict": "pass"}}, "regions check")
+
+    selected = json.loads(flow("rflow materialize selected", "materialize", source, *store,
+                               "--asset", "r:west", "--asset", "t:a"))
+    require(selected["route"] == "engine" and selected["state"] == "succeeded"
+            and coverage(selected) == {"regions": {"r:west": "value"},
+                                       "totals": {"t:a": "value", "t:b": "empty"}},
+            f"selected coverage: {coverage(selected)}")
+    for key, run in (("r:west", selected["run"]), ("r:east", report["run"])):
+        found = json.loads(flow(f"inspect {key}", "inspect-materialization", key, *store))
+        require(found["materialization"]["run"] == run, f"{key}: {found}")
+    runs = json.loads(flow("runs before", "runs", "list", *store))
+    refused = journey.command(
+        "undeclared selection", [journey.flow, "materialize", str(source), *store,
+                                 "--asset", "nope:x"],
+        cwd=root, env=env, code=2, error="ENGINE_ASSET_SELECTION")
+    require(not refused, "a refused selection printed a report")
+    require(json.loads(flow("runs after", "runs", "list", *store)) == runs,
+            "a refused selection wrote a run")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -674,6 +771,7 @@ def main():
                 retried(journey, args.postgres)
                 lost(journey, args.postgres)
                 contradicted(journey, args.postgres)
+                declared(journey, args.postgres)
     except (AssertionError, KeyError, OSError, ValueError, StopIteration,
             subprocess.SubprocessError) as error:
         print(f"FAIL installed engine assets ({backend}): {error!r}", file=sys.stderr)

@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from rflow import _local_cli, _local_object, _local_repair, _local_worker, local
-from local_plan_check import admit_checks, assert_admitted, assert_refused, assert_request_refused, check, refusing_native
+from local_plan_check import admit_checks, assert_admitted, assert_refused, assert_request_refused, check, refusing_native, Admitted
 
 
 _IMPORT = "from rflow.local import task\n"
@@ -181,10 +181,14 @@ class ObjectTests(unittest.TestCase):
             ):
                 with self.assertRaises(ValueError):
                     call()
-            for option in ("assets=[]", "assets=['ns:a']"):
-                self.source.write_text(_SOURCE.replace("@task\ndef scalar", f"@task({option})\ndef scalar"))
-                with self.subTest(option=option), self.assertRaisesRegex(ValueError, "cannot share"):
-                    local.run(self.source, self.db, artifact_root=self.root)
+            self.source.write_text(_SOURCE.replace("@task\ndef scalar", "@task(assets=[])\ndef scalar"))
+            with self.assertRaisesRegex(ValueError, "cannot share"):
+                local.run(self.source, self.db, artifact_root=self.root)
+            # A declared asset records on the execution engine, and the one
+            # asset's value is what the task passes to the task reading it.
+            self.source.write_text(_SOURCE.replace("@task\ndef scalar", "@task(assets=['ns:a'])\ndef scalar"))
+            with self.assertRaises(Admitted):
+                local.run(self.source, self.db, artifact_root=self.root)
             self.source.write_text(_SOURCE.replace(
                 "@task\ndef scalar", "@task(after=['root'], trigger_rule='on_failure')\ndef scalar",
             ))

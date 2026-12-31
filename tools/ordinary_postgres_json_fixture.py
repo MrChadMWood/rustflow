@@ -138,7 +138,8 @@ def pre_endpoint_controls(journey, source, cas):
         ), encoding="utf-8")
         for cmd in ("run", "resume"):
             journey.command(f"SDK {cmd} asset refusal", [journey.flow, cmd, edited, *storage],
-                            env=env, code=2, error="cannot share")
+                            env=env, code=2,
+                            error="records them on the execution engine, so it takes no output_codec")
         listener.setblocking(False)
         try:
             conn, _ = listener.accept()

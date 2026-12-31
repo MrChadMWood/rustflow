@@ -72,7 +72,9 @@ def producer():
     mark("producer")
     current = mode()
     if current == "ordinary":
-        return False
+        # `rflow run` records the declared assets on the execution engine.
+        return {key: value * 512 for key, value in
+                (("ns:d", b"d"), ("ns:b", b"b"), ("ns:c", b"c"), ("ns:a", b"a"))}
     expected = {"producer": [], "a_branch": ["producer"]}
     if not current.startswith("single"):
         expected.update(z_sibling=["producer"], join=["a_branch", "z_sibling"])

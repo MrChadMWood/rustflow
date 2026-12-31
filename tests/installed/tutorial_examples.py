@@ -282,34 +282,23 @@ def yaml_assets(work, env):
         json.loads(page.run(f"{check} --check")) == {"version": 1, "ok": True, "diagnostics": []},
         "admission check",
     )
-    refused = subprocess.run(
-        ["bash", "-c", f"{check} --max-attempts 1 --check"], cwd=work, env=env,
-        capture_output=True, text=True, check=False,
-    )
-    require(refused.returncode == 1, f"attempt-limited check: {refused}")
-    codes = [row["code"] for row in json.loads(refused.stdout)["diagnostics"]]
-    require(codes == ["RECORD_ASSETS_REQUEST_SCOPE"], f"diagnostics: {codes}")
-
     page.run("mkdir -m 700 artifacts")
     report = tasks(page.run(check))
     status(report, {"read_sales": "succeeded", "publish_totals": "succeeded"})
-    assets = report["publish_totals"]["assets"]
-    sizes = {key: row["artifact"]["byte_count"] for key, row in assets.items()}
-    require(sizes == {"sales:totals/by_region": "40", "sales:totals/all": "5"}, f"{sizes}")
+    recorded = report["publish_totals"]["materializations"]
+    require(recorded.keys() == {"sales:totals/by_region", "sales:totals/all"}, f"{recorded}")
     require(
-        assets["sales:totals/by_region"]["checks"]
+        all(row["coverage"] == "value" and row["size"] > 0 for row in recorded.values())
+        and recorded["sales:totals/by_region"]["checks"]
         == {"has_regions": {"severity": "error", "verdict": "pass"}},
-        f"checks: {assets}",
+        f"materializations: {recorded}",
     )
-    expected = {
-        "sales:totals/by_region": b"region,amount_cents\neast,2700\nwest,1300\n",
-        "sales:totals/all": b"4000\n",
-    }
-    for key, row in assets.items():
-        blob = row["artifact"]["blob_digest"].removeprefix("sha256:")
-        stored = [path for path in (work / "artifacts").rglob(f"*{blob}") if path.is_file()]
-        require([path.read_bytes() for path in stored] == [expected[key]], f"{key}: {stored}")
     require(tasks(page.run("rflow inspect --db sales.sqlite")) == report, "inspect")
+    latest = json.loads(page.run("rflow inspect-materialization sales:totals/all --db sales.sqlite"))
+    require(
+        latest["materialization"]["digest"] == recorded["sales:totals/all"]["digest"],
+        f"inspect-materialization: {latest}",
+    )
 
     manifest = json.loads(page.run("rflow validate-asset-yaml snapshot.yaml"))
     require(manifest["status"] == "ASSET_MANIFEST_VALIDATED", f"{manifest}")

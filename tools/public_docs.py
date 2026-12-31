@@ -178,7 +178,7 @@ LIMIT_MEANINGS = {
     "plan_tasks_ceiling": "Highest task limit a deployment may configure for one plan.",
     "plan_tasks_default": "Task limit of one plan when the deployment does "
     "not configure one.",
-    "recorded_assets": "Assets one `record_assets=True` task records.",
+    "recorded_assets": "Assets one task records (its declared assets).",
     "request_bytes": "Bytes of one complete plan request: the source plus "
     "every task declaration.",
     "route_tasks": "Tasks of one plan on the specialized routes that read "

@@ -25,9 +25,9 @@ def total():
 
 The planner reads these calls without running the file, so their
 arguments are literal values. A task that produces a partitioned asset
-records it (`record_assets=True`); without it, the plan is refused with
-`PARTITIONS_NEED_RECORD_ASSETS`. An asset no task records adds nothing to
-the plan.
+records it: declaring the asset is enough (`record_assets=True` restates
+it), and YAML lists it under `record_assets`. An asset no task records adds
+nothing to the plan.
 
 | Domain | Keys | Example key |
 | --- | --- | --- |

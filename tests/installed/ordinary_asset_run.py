@@ -1,39 +1,46 @@
 """Exercise ordinary `rflow run` asset outputs beside object passing with an exact wheel.
 
 A fresh venv installs only the wheel. One ordinary DAG passes a managed JSON
-object between tasks and also runs two tasks that record declared assets: a
-required two-key producer that consumes the object and reports one named check
-(a second declared check is left unreported), and a subsettable root that
-produces one of its two keys. A scalar task follows both with control-only
-edges. The same graph is declared once in Python and once in YAML over plain
-functions; both lower to the same plan and record the same coverage.
+object between tasks and also runs two tasks that declare assets (declaring
+them is what records them on the execution engine; `record_assets` is not
+needed): a required two-key producer that consumes the object and reports
+one named check (a second declared check is left unreported), and a
+subsettable root that produces one of its two keys. A scalar task follows
+both with control-only edges. The same graph is declared once in Python and
+once in YAML over plain functions; both lower to the same plan and record the
+same coverage.
 
-Checks, on SQLite or (with --postgres) disposable socket-only PostgreSQL 16:
+Checks, on SQLite or (with --postgres) disposable socket-only PostgreSQL 16,
+with an artifact root (where large values would be stored):
 
-- object tasks report their object and record no asset coverage; the asset
-  tasks report exact materializations, artifacts and check verdicts (an
-  unreported check is `not_run`, a failed check does not fail the task);
-- every declared slot is a declared write; the stored bytes are exact;
+- the run takes the engine route; object tasks report their object and
+  record no materialization; the asset tasks report exact materializations
+  and check verdicts (an unreported check is `not_run`, a failed check does
+  not fail the task); the unfilled subset key has no materialization, and
+  `rflow inspect-materialization` reads each recorded key's run, task, digest
+  and checks;
 - a required producer that omits a key, an empty subset, an unknown check and
-  a check over an unproduced key all fail without recording coverage;
-- `record_assets` without an artifact root, or with a data consumer, is
-  refused before any store change; resume after success reports the same;
+  a check over an unproduced key all fail without recording a
+  materialization, and the follower is `upstream_failed`;
+- a data consumer of a task that records several assets is refused before
+  any store change; resume after success and source-free inspection report
+  the same run;
+- `rflow materialize --asset sales:daily/totals` runs only the producer of
+  that key and the task it reads (the producer is not subsettable, so both
+  of its keys are materialized);
 - the workspace export (`rflow catalog export-workspace` on SQLite,
   `export-workspace-postgres` through a SELECT-only login on PostgreSQL)
-  carries exactly the recorded materializations with their bytes and the
+  carries exactly the recorded materializations with their sizes and the
   reported and unreported check results, and names the DATA inputs.
 """
 
 import argparse
-import gzip
-import hashlib
 import json
 import os
 import shutil
 import sqlite3
 import sys
 import tempfile
-from contextlib import closing
 from pathlib import Path
 
 from local_preview import ROOT, command, require
@@ -56,7 +63,6 @@ def count(table):
 @task(
     inputs={"table": "load"},
     assets=["sales:daily/summary", "sales:daily/totals"],
-    record_assets=True,
     checks={
         "positive": "sales:daily/totals",
         "labelled": {"asset": "sales:daily/summary", "severity": "warn"},
@@ -73,7 +79,7 @@ def publish(table):
     )
 
 
-@task(assets=["sales:region/east", "sales:region/west"], record_assets=True, subsettable=True)
+@task(assets=["sales:region/east", "sales:region/west"], subsettable=True)
 def regions():
     return {"sales:region/east": b"east=7\\n"}
 
@@ -142,11 +148,7 @@ producers:
     after: [publish, regions, count]
 '''
 
-EXPECTED_BYTES = {
-    "sales:daily/totals": b"total=12\n",
-    "sales:daily/summary": b"daily",
-    "sales:region/east": b"east=7\n",
-}
+EXPECTED_KEYS = {"sales:daily/totals", "sales:daily/summary", "sales:region/east"}
 EXPECTED_CHECKS = {
     "sales:daily/totals": {"positive": {"severity": "error", "verdict": "fail"}},
     "sales:daily/summary": {"labelled": {"severity": "warn", "verdict": "not_run"}},
@@ -179,53 +181,57 @@ def failing_source(task, body, declaration):
     return source
 
 
-def artifact_path(cas, artifact):
-    digest = artifact["blob_digest"].removeprefix("sha256:")
-    matches = list(cas.rglob(f"blob-{digest}"))
-    require(len(matches) == 1, f"artifact {digest} is not stored exactly once")
-    return matches[0]
-
-
-def check_report(report, cas):
+def check_report(report):
+    require(report["route"] == "engine" and report["state"] == "succeeded",
+            f"the run did not succeed on the engine: {report['route']} {report['state']}")
     tasks = report["tasks"]
     require(tasks.keys() == {"load", "count", "publish", "regions", "done"},
             f"unexpected tasks: {sorted(tasks)}")
-    require(all(info["status"] == "succeeded" for info in tasks.values()),
+    require(all(info["state"] == "succeeded" for info in tasks.values()),
             f"not all tasks succeeded: {tasks}")
-    require("object" in tasks["load"] and "assets" not in tasks["load"],
-            "the object producer recorded asset coverage")
-    require(tasks["count"].get("value") == 3 and "assets" not in tasks["count"],
-            "the object consumer did not decode its input or recorded coverage")
+    require("materializations" not in tasks["load"] and "return" in tasks["load"]["outputs"],
+            "the object producer recorded a materialization")
+    require(tasks["count"].get("value") == 3 and "materializations" not in tasks["count"],
+            "the object consumer did not decode its input or recorded a materialization")
     require(tasks["done"].get("value") is True, "the follower did not run")
-    produced = {**tasks["publish"]["assets"], **tasks["regions"]["assets"]}
-    require(produced.keys() == EXPECTED_BYTES.keys(),
+    produced = {**tasks["publish"]["materializations"], **tasks["regions"]["materializations"]}
+    require(produced.keys() == EXPECTED_KEYS,
             f"wrong recorded keys (subset must leave west unfilled): {sorted(produced)}")
-    ids = set()
     for key, record in produced.items():
-        require(record["materialization"].startswith("materialization:sha256:"),
-                f"{key}: missing materialization identity")
-        ids.add(record["materialization"])
-        require(artifact_path(cas, record["artifact"]).read_bytes() == EXPECTED_BYTES[key],
-                f"{key}: stored bytes differ")
-        require(int(record["artifact"]["byte_count"]) == len(EXPECTED_BYTES[key]),
-                f"{key}: wrong byte count")
-        require(record.get("checks", {}) == EXPECTED_CHECKS.get(key, {}),
-                f"{key}: wrong check results {record.get('checks')}")
-    require(len(ids) == 3, "materialization identities are not distinct")
-    return ids
+        task = "publish" if key.startswith("sales:daily") else "regions"
+        output = tasks[task]["outputs"][record["slot"]]
+        require(record["coverage"] == "value" and record["digest"] == output["digest"]
+                and record["size"] == output["size"] > 0,
+                f"{key}: the materialization is not the accepted output {record} {output}")
+        require(record["checks"] == EXPECTED_CHECKS.get(key, {}),
+                f"{key}: wrong check results {record['checks']}")
+    return produced
+
+
+def check_inspected(backend, name, report, produced):
+    for key in sorted(EXPECTED_KEYS | {"sales:region/west"}):
+        row = json.loads(backend.invoke(
+            f"{name} inspect {key}", [backend.flow, "inspect-materialization", key,
+                                       *backend.store(name)], name,
+            code=0 if key in produced else 1))
+        if key not in produced:
+            require(row["materialization"] is None, f"{key}: an unfilled key was recorded")
+            continue
+        found = row["materialization"]
+        require(found["run"] == report["run"] and found["digest"] == produced[key]["digest"]
+                and found["checks"] == produced[key]["checks"],
+                f"{key}: the stored materialization differs from the report: {found}")
 
 
 def normalized(report):
-    """Drop per-attempt identities; keep keys, bytes, checks and values."""
-    def strip(info):
-        info = {key: value for key, value in info.items() if key != "worker"}
-        if "assets" in info:
-            info["assets"] = {
-                key: {k: v for k, v in record.items() if k != "materialization"}
-                for key, record in info["assets"].items()
-            }
-        return info
-    return {name: strip(info) for name, info in report["tasks"].items()}
+    """Each task's state, value, outputs and materializations, without times."""
+    return {
+        name: {**info, "materializations": {
+            key: {k: v for k, v in record.items() if k != "accepted_at_ms"}
+            for key, record in info.get("materializations", {}).items()
+        }}
+        for name, info in report["tasks"].items()
+    }
 
 
 class Sqlite:
@@ -246,11 +252,6 @@ class Sqlite:
         return export_sqlite(self.flow, self.root / name, self.env, directory,
                              self.root / name / "store.sqlite")
 
-    def declared_writes(self, name):
-        db = self.root / name / "store.sqlite"
-        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
-            return con.execute("SELECT count(*) FROM declared_write").fetchone()[0]
-
 
 class Postgres:
     def __init__(self, root, journey):
@@ -267,7 +268,7 @@ class Postgres:
     def fresh(self, name):
         tables = self.journey.sql(
             f"r_{name}",
-            "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'flow_native_v1'",
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema LIKE 'flow_native_v%'",
         )
         return int(tables) == 0
 
@@ -279,11 +280,6 @@ class Postgres:
 
     def export(self, name, directory):
         return export_postgres(self.journey, f"r_{name}", self.root / name, directory)
-
-    def declared_writes(self, name):
-        return int(self.journey.sql(
-            f"r_{name}", "SELECT count(*) FROM flow_native_v1.declared_write"
-        ))
 
 
 def workspace(backend, name, files):
@@ -318,18 +314,31 @@ def check_story(backend):
         report = json.loads(backend.invoke(
             f"{name} run", [flow, "run", *extra, *store, "--artifact-root", cas,
                             "--workers", "2"], name))
-        ids = check_report(report, cas)
-        require(backend.declared_writes(name) == 4,
-                "every declared asset slot (and nothing else) is a declared write")
+        produced = check_report(report)
+        check_inspected(backend, name, report, produced)
         resumed = json.loads(backend.invoke(
             f"{name} resume", [flow, "resume", *extra, *store, "--artifact-root", cas], name))
         require(resumed == report, "resume after success reports differently")
-        inspected = json.loads(backend.invoke(f"{name} inspect", [flow, "inspect", *store], name))
+        inspected = json.loads(backend.invoke(
+            f"{name} inspect", [flow, "inspect", "--run-id", report["run"], *store], name))
         require(inspected == report, "source-free inspection differs from the run report")
         reports[name] = report
-        check_export(backend, name, ids)
+        check_export(backend, name, produced)
     require(normalized(reports["python"]) == normalized(reports["yaml"]),
             "Python and YAML record different coverage")
+
+    # Selecting one key of a producer that is not subsettable runs the whole
+    # producer and the task it reads, and nothing else.
+    _, cas = workspace(backend, "selected", {"dag.py": PYTHON})
+    selected = json.loads(backend.invoke(
+        "materialize one key", [flow, "materialize", "dag.py", *backend.store("selected"),
+                                "--asset", "sales:daily/totals"], "selected"))
+    require(selected["route"] == "engine" and selected["state"] == "succeeded"
+            and selected["tasks"].keys() == {"load", "publish"},
+            f"the selection ran other tasks: {sorted(selected['tasks'])}")
+    require(selected["tasks"]["publish"]["materializations"].keys()
+            == {"sales:daily/summary", "sales:daily/totals"},
+            "the selected producer did not materialize both of its keys")
 
     # Wrong outcomes fail the task and record nothing for it.
     for label, (task, body, declaration) in FAILURES.items():
@@ -340,43 +349,30 @@ def check_story(backend):
             label, [flow, "run", "dag.py", *backend.store(name), "--artifact-root", cas],
             name, code=1))
         tasks = report["tasks"]
-        require(tasks[task]["status"] == "failed" and "assets" not in tasks[task],
+        require(tasks[task]["state"] == "failed" and not tasks[task].get("materializations"),
                 f"{label}: expected a failed task without coverage, got {tasks[task]}")
-        require(tasks["done"]["status"] == "blocked", f"{label}: follower was not blocked")
+        require(tasks["done"]["state"] == "upstream_failed",
+                f"{label}: follower was not upstream_failed: {tasks['done']}")
         other = "regions" if task == "publish" else "publish"
-        require(tasks[other]["status"] == "succeeded", f"{label}: independent task did not finish")
+        require(tasks[other]["state"] == "succeeded", f"{label}: independent task did not finish")
 
-    # Refusals before any store change.
+    # A data consumer of a task that records several assets is refused
+    # before any store change.
     _, cas = workspace(backend, "refused", {
-        "dag.py": PYTHON,
         "consumer.py": PYTHON + '\n\n@task(inputs={"value": "regions"})\ndef sink(value):\n'
                                 '    return value\n',
     })
     store = backend.store("refused")
-    backend.invoke("record_assets without an artifact root",
-                   [flow, "run", "dag.py", *store], "refused", code=2)
-    backend.invoke("data input from a recording task",
+    backend.invoke("data input from a several-asset task",
                    [flow, "run", "consumer.py", *store, "--artifact-root", cas],
-                   "refused", code=2)
+                   "refused", code=2, error="passes no value")
     require(backend.fresh("refused"), "a refused declaration changed the store")
     require(not list(cas.iterdir()), "a refused declaration initialized the artifact store")
 
 
-def check_export(backend, name, ids):
+def check_export(backend, name, produced):
     directory = backend.root / name / "catalog"
     backend.export(name, directory)
-    # rustflow.read/2 keeps bodies in gzip packs beside the plain root.
-    text = "\n".join(
-        [path.read_text(encoding="utf-8") for path in directory.rglob("*.json")]
-        + [gzip.decompress(path.read_bytes()).decode("utf-8")
-           for path in directory.rglob("*.json.gz")])
-    exported = {
-        token.rstrip('"') for token in text.split('"')
-        if token.startswith("materialization:sha256:")
-    }
-    require(exported == ids, f"export materializations {sorted(exported)} != {sorted(ids)}")
-    for verdict in ('"verdict":"fail"', '"verdict":"not_run"'):
-        require(verdict in text.replace(" ", ""), f"export lacks check result {verdict}")
     view = projection(directory)
     require(view["input_route"] == "ordinary_inputs", f"input route {view['input_route']}")
     [run] = view["runs"].values()
@@ -386,17 +382,15 @@ def check_export(backend, name, ids):
             f"DATA inputs are not exported: {tasks}")
     require(tasks["done"]["inputs"] == [] and tasks["done"]["predecessors"]
             == ["count", "publish", "regions"], "control-only edges are not DATA inputs")
-    produced = {
-        (task, version.removeprefix("sha256:"), size)
-        for asset in view["assets"].values()
-        for task, _, version, size in asset["materializations"]
+    exported = {
+        key: {(task, size) for task, _, _, size in asset["materializations"]}
+        for key, asset in view["assets"].items()
     }
     expected = {
-        ("publish" if key.startswith("sales:daily") else "regions",
-         hashlib.sha256(data_bytes).hexdigest(), len(data_bytes))
-        for key, data_bytes in EXPECTED_BYTES.items()
+        key: {("publish" if key.startswith("sales:daily") else "regions", record["size"])}
+        for key, record in produced.items()
     }
-    require(produced == expected, f"exported coverage {sorted(produced)} != {sorted(expected)}")
+    require(exported == expected, f"exported coverage {exported} != {expected}")
     require(tasks["publish"]["materializations"] == 2 and tasks["regions"]["materializations"] == 1
             and tasks["load"]["materializations"] == 0, "object passing exported coverage")
     verdicts = sorted(json.loads(c)["verdict"] for asset in view["assets"].values()

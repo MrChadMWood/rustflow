@@ -752,9 +752,15 @@ def check_journey(root, flow, python, env, pg=None):
     ):
         seeded, db, cas, unchanged = seed(label.replace(" ", "-"), **options)
         if label == "ordinary run":
+            # `rflow run` records the asset on the execution engine, whose
+            # store keeps the value (no artifact file to restore).
             row = seeded["tasks"]["producer"]
-            require(row["status"] == "succeeded", "ordinary task did not succeed")
-            reference = row["artifact"]
+            require(
+                seeded["route"] == "engine" and row["state"] == "succeeded"
+                and ASSET in row["materializations"],
+                f"ordinary task did not record its asset: {row}",
+            )
+            reference = None
         elif label == "failed materialization":
             require(
                 seeded["status"] == "failed" and "materialization" not in seeded,

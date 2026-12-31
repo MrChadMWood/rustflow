@@ -412,14 +412,11 @@ The ordinary scalar slot here is the sole return value. Multiple output slots,
 later materializations in a shared workspace, and authoritative historical
 catalog selection require broader acceptance and pinning contracts.
 
-The installed boundary probe checks a three-hop ordinary DAG and a separate
-accepted asset with the same artifact reference. With source and CAS paths
-offline, it checks the exact asset version in the stock catalog and that the
-ordinary result and a missing asset both fail selection without changing the
-catalog head. With `--transitive` it instead checks an engine run's receipt
-lineage and impact in the workspace export (`inputs` and `consumers`
-relations, read model 2.1) against the engine's accepted receipts and DATA
-edges; the stopped browser test follows the same export in the web app.
+The installed boundary probe checks an engine run's receipt lineage and
+impact in the workspace export (`inputs` and `consumers` relations, read
+model 2.1) against the engine's accepted receipts and DATA edges; the stopped
+browser test follows the same export in the web app. (Its old-route asset
+chain retired when declared assets moved to the execution engine.)
 
 ```sh
 python3 -B tests/installed/native_lineage_boundary.py "$INSTALLED_FLOW"

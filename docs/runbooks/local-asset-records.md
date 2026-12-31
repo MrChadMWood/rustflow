@@ -5,10 +5,11 @@ Record declared assets during a run, restore missing bytes and select declared k
 
 ## Record declared assets in a run
 
-To record asset outputs from tasks of a DAG, declare
-`record_assets=True` beside the task's `assets`. Run without an artifact root
-to record them on the execution engine, or with one for the artifact-root
-route below. The same plan can pass Python objects between other tasks:
+To record asset outputs from tasks of a DAG, declare the task's `assets`:
+`rflow run` runs the plan on the execution engine, which records every
+declared asset with the task's accepted success (`record_assets=True` is
+accepted and restates it). The same plan can pass Python objects between
+other tasks:
 
 ```python
 from rflow.local import AssetResult, task
@@ -20,7 +21,6 @@ def load():
 @task(
     inputs={"table": "load"},
     assets=["sales:daily/totals", "sales:daily/summary"],
-    record_assets=True,
     checks={
         "positive": "sales:daily/totals",
         "labelled": {"asset": "sales:daily/summary", "severity": "warn"},
@@ -34,7 +34,7 @@ def publish(table):
         checks={"positive": total > 0},
     )
 
-@task(assets=["sales:region/east", "sales:region/west"], record_assets=True, subsettable=True)
+@task(assets=["sales:region/east", "sales:region/west"], subsettable=True)
 def regions():
     return {"sales:region/east": b"east=7\n"}
 
@@ -44,27 +44,27 @@ def notify():
 ```
 
 ```sh
-rflow run dag.py --db dag.sqlite --artifact-root /absolute/private/cas
-rflow run dag.py --postgres --artifact-root /absolute/private/cas
-```
-
-### On the execution engine
-
-Without `--artifact-root`, a plan whose recording tasks are not
-`subsettable` runs on the execution engine, on SQLite or PostgreSQL. Every
-run on a project target (`rflow run --target T`, `rflow deploy submit`,
-schedules and sensors) is an engine run, so a report task of a scheduled
-flow can declare its asset and checks with severities as above:
-
-```sh
 rflow run dag.py --db dag.sqlite
 rflow run dag.py --postgres
 ```
 
-Each declared key is one required output of the task, stored like any other
+### On the execution engine
+
+The plan runs on the execution engine on SQLite or PostgreSQL, with or
+without `--artifact-root` (which only names where large values are
+stored). Every run on a project target (`rflow run --target T`, `rflow
+deploy submit`, schedules and sensors) is an engine run, so a report task of
+a scheduled flow can declare its asset and checks with severities as above.
+
+Each declared key is one output of the task, stored like any other
 value, so its value can be anything the default codec stores, not only
 bytes. Return an `AssetResult`, a dictionary with exactly the declared keys,
-or (one key) the value itself. The engine records each key's
+or (one key) the value itself; `EMPTY` (or `COMPLETED_EMPTY`) as a key's
+value records the asset as intentionally empty. A `subsettable=True` task
+(two or more keys) returns any nonempty subset of them and leaves the rest
+unfilled. A generator body declared `semantic_yield="bytes_v1"` yields
+`(key, value)` pairs instead, each key once, and they are recorded only when
+it returns normally. The engine records each key's
 materialization and every declared check's verdict (`pass`, `fail`,
 `error`, or `not_run` when nothing was reported) in the transaction that
 accepts the task's success; a verdict never fails the task. The
@@ -96,10 +96,7 @@ each one's check verdicts, export the
 
 Each recording task pins its own output contract at submission: every
 declared key is a declared write, and every key is required unless the task
-is `subsettable=True` (two or more keys), which accepts any nonempty subset and
-leaves the rest unfilled. Return `bytes` for one key, a dictionary of keys to
-`bytes`, or `AssetResult(outputs, checks=...)`. The total payload is at most
-2 KiB per attempt; one task declares at most 16 keys and 16 checks.
+is `subsettable=True`. One task declares at most 16 keys and 16 checks.
 
 Name checks over declared keys with `checks`; severity is `error` unless
 declared `warn`. Report each verdict as `True` (pass), `False` (fail) or
@@ -110,18 +107,17 @@ materializations and the check results, which name the materializations of
 that same commit. A missing required key, an empty subset, an unknown check or
 a verdict over an unproduced key fails the attempt and records nothing.
 
-The run report shows each recorded key with its materialization ID, exact
-artifact reference and check results. Tasks returning objects or scalars
-record no asset coverage. Other tasks can follow a recording task with
+Tasks returning objects or scalars without declaring assets record no
+asset coverage. Other tasks can follow a recording task with
 `after` but cannot take its (absent) return value; it can take scalar, byte or
 object inputs. The [`rustflow.read/1` workspace export](local-catalogs.md#browse-several-runs-partitions-and-lineage-in-one-catalog)
 includes the materializations and check results.
 
-On every route, a recording task takes no `deadline_at_ms`, `trigger_rule`,
-`output_codec`, `outputs` or `once`, and no task takes its value as an input
-or declares assets without recording them (`RECORDED_ASSETS_TASK`).
+A recording task takes no `deadline_at_ms`, `trigger_rule`, `output_codec`,
+`outputs` or `once`, and no task takes its value as an input
+(`RECORDED_ASSETS_TASK`).
 
-Without an artifact root, a recording task may declare `retry` and raise
+A recording task may declare `retry` and raise
 `rflow.local.RetryTask`, for example around a network fetch, with the same
 policy as any other task. Each attempt's records are its own: what a failed
 or retried attempt returned is never recorded as a materialization or check
@@ -140,13 +136,10 @@ completion of the lost attempt is refused and records nothing. Declare
 `retry_safe` only when the body can safely run again from the start, for
 example a fetch that rewrites the same data.
 
-A `subsettable` recording task and the artifact-root route take no `retry`
-or `loss_policy` (`RECORDED_ASSETS_TASK`).
-
 ```python
 from rflow.local import RetryTask, task
 
-@task(assets=["history:raw"], record_assets=True, retry={"delay_ms": 1000, "max_retries": 2},
+@task(assets=["history:raw"], retry={"delay_ms": 1000, "max_retries": 2},
       loss_policy="retry_safe")
 def fetch():
     try:
@@ -155,14 +148,34 @@ def fetch():
         raise RetryTask() from error
 ```
 
-The artifact-root route (`rflow run --artifact-root`)
-supports a fresh unconfigured `run` and exact `resume` on SQLite or
-dedicated-socket PostgreSQL with a local artifact root, and its plan has no
-object store, `all_done` join, deadline, named outputs, deferral or
-once-only scope (`RECORDED_ASSETS_ROUTE`). Linked reruns,
-`rflow materialize` and partitioned keys keep their own routes. An
-[YAML DAG](yaml-dag-details.md#record-declared-assets) declares the same
-tasks with `record_assets`, `subsettable` and `checks`.
+A plan that also uses a feature the engine does not run yet (keyed
+children, monthly windows, resources or hooks) keeps an older route, which
+records assets only with an artifact root and refuses the rest
+(`RECORDED_ASSETS_ROUTE`); so do `rflow resume-linked` and `rflow rerun
+--from-db`. An [YAML DAG](yaml-dag-details.md#record-declared-assets)
+declares the same tasks with `record_assets`, `subsettable` and `checks`.
+
+### Materialize selected assets
+
+`rflow materialize` without `--artifact-root` runs the plan on the
+execution engine like `rflow run`. Repeat `--asset KEY` to run only the
+producers of those keys and every task they depend on; other tasks do not
+run. A subsettable producer materializes exactly the selected keys it
+declares, and its body learns them through a `requested_asset` (one key) or
+`requested_assets` (sorted keys) parameter; any other producer's invocation
+is indivisible and materializes all of its assets. The report is the engine
+run report, and `rflow inspect-materialization` reads the records:
+
+```sh
+rflow materialize dag.py --db dag.sqlite --asset sales:region/west
+rflow inspect-materialization sales:region/west --db dag.sqlite
+```
+
+A key no task declares, or a plan with partitioned assets (select those with
+`rflow run --partition`), is refused with `ENGINE_ASSET_SELECTION` before
+anything is written. The SDK equivalent is
+`local.materialize("dag.py", "dag.sqlite", asset="sales:region/west")`
+(or `assets=[...]`).
 
 ## Restore missing bytes for one materialization
 

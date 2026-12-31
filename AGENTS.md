@@ -44,11 +44,12 @@ The older route is frozen and pending deletion: `PreviewStore`
 (`local_preview/store.rs`) and the commands built on it, routes that consume only
 `wire::Plan`, the `flow-store`/`flow-store-postgres` modules outside `v2`, and the
 route-based half of `flow-runtime`. Do not extend it. A plan still takes it only
-when `engine::legacy_facets` names one of its facets (`assets` only without
-`record_assets`);
+when `engine::legacy_facets` names one of its facets (every task that declares
+assets records them on the engine; `rflow materialize --artifact-root` and its
+`--completed-empty`, `--empty-asset` and `--yaml` forms are the old command);
 `python3 tools/public_docs.py generate` lists them from that function:
 <!-- generated: legacy-facets -->
-`keyed_child`, `monthly_window`, `assets`, `asset_yield`, `asset_selection`, `empty_asset`, `resources` and `hook_trigger_rule`.
+`keyed_child`, `monthly_window`, `resources` and `hook_trigger_rule`.
 <!-- end generated: legacy-facets -->
 Moving a facet means lowering it onto the kernel and deleting its entry.
 

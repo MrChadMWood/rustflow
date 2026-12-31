@@ -53,7 +53,7 @@ Workers on a project target evaluate what these commands list: the `schedules:` 
 
 | Command | Summary |
 | --- | --- |
-| [`rflow materialize`](materialize.md) | materialize one to four assets from one producer |
+| [`rflow materialize`](materialize.md) | materialize declared assets (all, or the selected keys and what they need) |
 | [`rflow inspect-materialization`](inspect-materialization.md) | read one asset's stored report |
 | [`rflow artifact-restore`](artifact-restore.md) | put back exact bytes of an accepted stored value or named output |
 | [`rflow artifact-restore-materialization`](artifact-restore-materialization.md) | restore exact bytes for one accepted materialization output |
