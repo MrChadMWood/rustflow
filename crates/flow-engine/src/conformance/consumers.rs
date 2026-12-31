@@ -62,10 +62,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
 }
 
 const ORDERS: &str = "sales:orders";
-const SUMMARY: &str = "sales:summary";
+pub(super) const SUMMARY: &str = "sales:summary";
 
 /// `loads` materializes the whole `sales:orders` from its return slot.
-fn producer() -> PlanSpec {
+pub(super) fn producer() -> PlanSpec {
     let mut plan = plan_of(vec![task("loads")]);
     plan.assets.insert(
         "loads".into(),
@@ -78,7 +78,7 @@ fn producer() -> PlanSpec {
     plan
 }
 
-fn port(change: impl FnOnce(&mut ConsumerPort)) -> ConsumerPort {
+pub(super) fn port(change: impl FnOnce(&mut ConsumerPort)) -> ConsumerPort {
     let mut port = ConsumerPort {
         parameter: "orders".into(),
         asset: ORDERS.into(),
@@ -94,7 +94,7 @@ fn port(change: impl FnOnce(&mut ConsumerPort)) -> ConsumerPort {
 }
 
 /// `apply` consumes `sales:orders` through parameter `orders`.
-fn consumer(spec: TaskSpec, port: ConsumerPort) -> PlanSpec {
+pub(super) fn consumer(spec: TaskSpec, port: ConsumerPort) -> PlanSpec {
     let name = spec.task.clone();
     let mut plan = plan_of(vec![spec]);
     plan.partitions.ports.insert(
@@ -108,7 +108,7 @@ fn consumer(spec: TaskSpec, port: ConsumerPort) -> PlanSpec {
 }
 
 /// One more version of `sales:orders`, accepted under `commit`.
-fn produce<S: Store>(e: &mut Engine<S>, worker: &str, run: &str, commit: &str) {
+pub(super) fn produce<S: Store>(e: &mut Engine<S>, worker: &str, run: &str, commit: &str) {
     let submitted = e.submit(&producer(), &request(run)).unwrap();
     let loads = id(&submitted, "loads");
     let admission = admit(e, worker, &loads);
@@ -116,7 +116,7 @@ fn produce<S: Store>(e: &mut Engine<S>, worker: &str, run: &str, commit: &str) {
 }
 
 /// The commits a consumer port was given, in delivery order.
-fn given(admission: &Admission) -> Vec<String> {
+pub(super) fn given(admission: &Admission) -> Vec<String> {
     admission
         .asset_inputs
         .iter()
@@ -125,7 +125,7 @@ fn given(admission: &Admission) -> Vec<String> {
         .collect()
 }
 
-fn delivery(admission: &Admission) -> &engine::Delivery {
+pub(super) fn delivery(admission: &Admission) -> &engine::Delivery {
     admission
         .consumers
         .iter()
@@ -133,7 +133,7 @@ fn delivery(admission: &Admission) -> &engine::Delivery {
         .expect("the consumer port is delivered")
 }
 
-fn pending<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<String> {
+pub(super) fn pending<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<String> {
     e.consumer_pending(name, 100)
         .unwrap()
         .into_iter()
@@ -141,7 +141,7 @@ fn pending<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn states<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<(String, ApplicationState)> {
+pub(super) fn states<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<(String, ApplicationState)> {
     let (_, applications) = e.consumer(name, 100).unwrap();
     let mut out: Vec<(String, ApplicationState)> = applications
         .into_iter()
@@ -151,11 +151,11 @@ fn states<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<(String, ApplicationSt
     out
 }
 
-fn strings(items: &[&str]) -> Vec<String> {
+pub(super) fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
 }
 
-const NAME: &str = "apply.orders";
+pub(super) const NAME: &str = "apply.orders";
 
 /// R32-W05 at the engine: three versions; a limit-2 consumer gets the
 /// oldest two, confirms them with its success (the `consumed` fact on its

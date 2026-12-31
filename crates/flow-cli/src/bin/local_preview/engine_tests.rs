@@ -1803,6 +1803,16 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
             &["--value", "7", "--result", "x"][..],
             "needs one of --value JSON",
         ),
+        (
+            &["--value", "7", "--consumed", "txn-7"][..],
+            "needs one of --value JSON",
+        ),
+        (
+            &["--value", "7", "--changed-rows", "3"][..],
+            "--changed-rows goes with --consumed RECEIPT",
+        ),
+        // A consumption result reconciles only a consumer task (CAP-04).
+        (&["--consumed", "txn-7"][..], "--consumed: "),
         (&["--value", "seven"][..], "--value must be one JSON value"),
         (
             &["--value", r#"{"$":"set"}"#][..],
@@ -1817,7 +1827,7 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
     }
     refused(
         resolve("abandon", &["--value", "7"]),
-        "--result and --value apply only to reconcile-completion",
+        "--result, --value, --consumed and --changed-rows apply only to reconcile-completion",
     );
     let (reconciled, _) = reply(confirm(&["--value", "7"]));
     assert_eq!(reconciled["replayed"], false);

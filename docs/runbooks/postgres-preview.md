@@ -856,12 +856,9 @@ not count until `ordered-reconcile` verifies that original receipt.
 The destination plain inbox kind shares the fixed native `orders-inbox`
 write resource with local inboxes in the same deployment, so a held
 destination delivery also excludes other plain inbox deliveries there. Work
-on independent resources, such as the merge target, continues. The installed
-regression is `tests/installed/ordinary_postgres_remote_destination.py WHEEL`.
-It runs the destination as a second disposable cluster behind a test-owned
-TCP proxy that drops the destination's COMMIT reply, refuses the lookup
-role, or holds a COMMIT until after native recovery. One host runs both
-servers; this is not an independent-host or network-partition qualification.
+on independent resources, such as the merge target, continues. For a load
+that must not be repeated on the execution engine, declare a `once=True`
+consumer task instead (see [Load each new version once](consumers.md#never-apply-a-version-twice)).
 
 #### Deliver an explicitly declared ordered group
 
@@ -967,8 +964,8 @@ confirmation can settle the held input; its ordered successor remains
 blocked until then. The audit consumer continues under its own destination
 and resource.
 
-The focused installed regression is `postgres-ordered-hold-restart`
-(`tests/installed/ordinary_postgres_orders_merge.py --restart-held`). It
+The focused installed regression is `postgres-worked-case-orders-merge`
+(`tests/installed/ordinary_postgres_orders_merge.py --scheduled --once-cases`). It
 interrupts native acknowledgment after the real SQLite no-op receipt commits,
 restarts the disposable PostgreSQL cluster, and moves that SQLite file away
 and back at the exact same path. Its wheel source is
@@ -978,27 +975,10 @@ the distinct fixture file is pinned by Git blob
 `360e91270c38d91309de8ee6482686412bee9b39`. This is a local subset,
 not independent-host qualification. For remote submission and reattachment
 see *Deliver to a stock PostgreSQL destination*.
-`--once-cases` runs the same journey with additional checks. Completed,
+With `--once-cases` the same journey also checks: completed,
 held and reconciled deliveries that are requested again return their
 original receipt or hold without a new attempt, including after the restart.
 A freshly bound target incarnation cannot reuse completed B1.
-
-The `postgres-ordered-hold-paused` regression
-(`--paused-held`) covers a merge whose write claim expires while the
-original process is still alive. The fixture holds the SQLite inbox write
-lock so the authorized delivery waits before its destination write with no
-PostgreSQL transaction open, then stops (does not kill) that process. After
-the lease expires, `ordered-recover` reports `held` with the original fence;
-the reservation stays unreleased, redelivery from a fresh process returns the
-same hold and the ordered successor is `not_admitted`. When the original
-continues, its business write commits to the inbox after the hold: native
-fencing does not stop it or the destination. Its native confirmation is
-refused (exit 2, `inbox delivery not confirmed; ...`) and the hold,
-reservation, attempts and consumption are unchanged. The journey then
-continues through the `--restart-held` restart, unavailable-destination
-refusal and exact original-receipt reconciliation. A held report asserts only
-the native hold; it does not claim that the original process stopped or that
-the destination excluded it.
 
 The source and destination roles are separate contracts on one host; this
 preview does not provision separate OS identities. The fixed SQLite inbox

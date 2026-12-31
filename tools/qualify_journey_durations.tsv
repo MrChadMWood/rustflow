@@ -51,7 +51,6 @@ postgres-engine_deferral	120.000
 postgres-engine_loss_policy	160.000
 postgres-engine_budgets	70.000
 fault-paused-worker	75.287
-protected_once_inbox	71.187
 daily_backfill_stage_restart	66.502
 postgres-ordinary_completed_empty	65.867
 postgres-ordinary_gated_materialization	65.544
@@ -88,13 +87,11 @@ postgres-concurrent-kill	41.138
 local-hij/postgres-ordered-browser-worked-case	40.666
 tools-tests/test_gate.py	40.016
 shared_deployment_isolated_nodes	40.000
-postgres-remote-destination	39.778
 tools-tests/test_asset_authoring.py	38.729
 ordinary_renewal	38.233
 postgres-ordinary_materialization_artifact_restore	38.027
 ordinary_hold	37.988
 ordinary_tolerant_join	37.701
-postgres-once-only-repeat-refusal	37.523
 ordinary_scalar_batch_materialization	37.220
 native-postgres/supervises_native_ack_loss_and_stale	37.218
 shared_deployment_modes	37.000
@@ -130,14 +127,12 @@ ordinary_postgres_preprovision	30.262
 ordinary_subset_materialization	29.817
 postgres-dependent_materialization	29.185
 tools-tests/test_builder_rejection_recovery.py	28.304
-postgres-ordered-hold-paused	28.174
 tools-tests/test_partition_completeness.py	28.142
 tools-tests/test_output_sets.py	27.881
 workspace/flow-cli: tests/local_capture_inbox.rs	27.671
 postgres-automation-independent-hosts	27.473
 postgres-fault-cancel-race	26.470
 ordinary_postgres_json	25.976
-postgres-ordered-hold-restart	25.849
 ordinary_yaml_retry	25.700
 ordinary_materialization_artifact_restore	25.512
 incremental_capture	24.305
@@ -171,7 +166,6 @@ yaml-sqlite-linked-json	18.214
 tools-tests/test_alias_declaration.py	18.028
 ordinary_durable_progress	18.000
 postgres-s3-restore-activation	18.000
-ordinary_postgres_orders_merge	17.824
 ordinary_scalar_materialization	17.820
 control_dag	17.576
 postgres-ordinary_yaml_json	17.471
@@ -314,7 +308,6 @@ native-postgres/preview-materialization-postgres	6.575
 local-hij/named-ancestry-browser	6.542
 workspace/flow-cli: tests/local_preview_native.rs	6.331
 tools-tests/test_time_windows.py	6.272
-noop_merge_consumption	6.262
 tools-tests/test_future_calendars.py	6.260
 ordinary_landing_schema	6.168
 tools-tests/test_time_axes.py	6.168
@@ -343,7 +336,6 @@ ordinary_typed_config_sdk	5.500
 workspace/flow-runtime: tests/exec_child.rs	5.409
 ordinary_artifact_recompute	5.376
 tools-tests/test_source_capture.py	5.322
-competing_target_writers	5.309
 local-hij/two-ordered-consumers	5.218
 postgres-named-acceptance-ack	5.025
 tools-tests/test_binder_cleanup.py	4.937

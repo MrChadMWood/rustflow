@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from ordinary_named_fanout import fanout_sources, stored_sources
 from ordinary_named_outputs import DAG, MANIFEST, SOURCE
-from ordinary_postgres_remote_destination import _exact
+from postgres_proxy import _exact
 from ordinary_rerun import EngineStore, check_effects
 from ordinary_yaml import Case
 from postgres_preview import Journey

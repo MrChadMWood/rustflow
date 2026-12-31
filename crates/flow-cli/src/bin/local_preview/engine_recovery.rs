@@ -58,6 +58,10 @@ struct Options {
     /// `reconcile-completion --value JSON`: the operator-confirmed value of
     /// the held dispatch's one `return` slot.
     value: Option<String>,
+    /// CAP-04 `reconcile-completion --consumed RECEIPT [--changed-rows N]`:
+    /// a consumer task's consumption result, as the target recorded it.
+    consumed: Option<String>,
+    changed_rows: Option<i64>,
     // AU-11: `context|evaluators --evaluator NAME [--evaluation N]`.
     evaluator: Option<String>,
     evaluation: Option<i64>,
@@ -119,6 +123,15 @@ fn parse(args: impl Iterator<Item = OsString>, allowed: &[&str]) -> Result<Optio
                         })?);
                     continue;
                 }
+                "--changed-rows" => {
+                    options.changed_rows = Some(
+                        text.parse()
+                            .ok()
+                            .filter(|n| *n >= 0)
+                            .ok_or_else(|| usage("--changed-rows must be a whole number"))?,
+                    );
+                    continue;
+                }
                 "--epoch" => {
                     options.epoch = Some(
                         text.parse()
@@ -154,6 +167,7 @@ fn parse(args: impl Iterator<Item = OsString>, allowed: &[&str]) -> Result<Optio
                 "--explanation" => &mut options.explanation,
                 "--evidence" => &mut options.evidence,
                 "--value" => &mut options.value,
+                "--consumed" => &mut options.consumed,
                 "--evaluator" => &mut options.evaluator,
                 _ => return Err(Error::Usage),
             };
@@ -411,11 +425,14 @@ fn retained(path: &std::path::Path) -> Result<Envelope> {
     })
 }
 
-/// What `reconcile-completion --value` reads of the held dispatch.
+/// What `reconcile-completion --value` and `--consumed` read of the held
+/// dispatch.
 struct Held {
     fence: Fence,
     /// The invocation's output slot contracts, as stored.
     slots: String,
+    /// The held invocation, whose consumer ports `--consumed` confirms.
+    invocation: flow_store_api::InvocationRow,
 }
 
 /// The result `reconcile-completion --value JSON` records: the held
@@ -510,9 +527,15 @@ fn action(options: &Options, held: impl FnOnce() -> Result<Held>) -> Result<Reso
                 "--risk applies only to authorise-repeat, not {name}"
             )));
         }
-        if (options.result.is_some() || options.value.is_some()) && !result {
+        if (options.result.is_some()
+            || options.value.is_some()
+            || options.consumed.is_some()
+            || options.changed_rows.is_some())
+            && !result
+        {
             return Err(invalid(format!(
-                "--result and --value apply only to reconcile-completion, not {name}"
+                "--result, --value, --consumed and --changed-rows apply only to \
+                 reconcile-completion, not {name}"
             )));
         }
         Ok(())
@@ -528,15 +551,35 @@ fn action(options: &Options, held: impl FnOnce() -> Result<Held>) -> Result<Reso
         "reconcile-completion" => {
             extra(false, true)?;
             evidence(true)?;
-            match (options.result.as_deref(), options.value.as_deref()) {
-                (Some(path), None) => Resolve::ReconcileCompletion(Box::new(retained(path)?)),
-                (None, Some(value)) => {
+            if options.changed_rows.is_some() && options.consumed.is_none() {
+                return Err(invalid("--changed-rows goes with --consumed RECEIPT"));
+            }
+            match (
+                options.result.as_deref(),
+                options.value.as_deref(),
+                options.consumed.as_deref(),
+            ) {
+                (Some(path), None, None) => Resolve::ReconcileCompletion(Box::new(retained(path)?)),
+                (None, Some(value), None) => {
                     Resolve::ReconcileCompletion(Box::new(confirmed(value, held()?)?))
+                }
+                (None, None, Some(receipt)) => {
+                    let held = held()?;
+                    let envelope = flow_engine::consumers::reconciliation(
+                        held.fence,
+                        &held.invocation,
+                        receipt,
+                        options.changed_rows,
+                    )
+                    .map_err(|why| invalid(format!("--consumed: {why}")))?;
+                    Resolve::ReconcileCompletion(Box::new(envelope))
                 }
                 _ => {
                     return Err(invalid(
                         "reconcile-completion needs one of --value JSON, the value the held \
-                         dispatch returned, or --result PATH, its retained result document",
+                         dispatch returned, --result PATH, its retained result document, or \
+                         --consumed RECEIPT, the target's record of a consumer task's \
+                         operation",
                     ));
                 }
             }
@@ -637,6 +680,7 @@ fn resolve<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<Value>
         Ok(Held {
             fence: attempt.fence(&namespace),
             slots: view.invocation.output_slots.clone(),
+            invocation: view.invocation.clone(),
         })
     })?;
     let request = ResolveRequest {
@@ -716,6 +760,8 @@ fn verb_flags(verb: Option<&str>) -> Result<&'static [&'static str]> {
             "--risk",
             "--result",
             "--value",
+            "--consumed",
+            "--changed-rows",
         ],
         _ => return Err(Error::Usage),
     })

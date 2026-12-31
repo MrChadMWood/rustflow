@@ -9,7 +9,7 @@ The bundled native engine prints this help; its lines are not wrapped.
 ```text
 rflow recovery list --target T|--db PATH|--postgres|--backend NAME|--profile FILE [--limit N] [--after RUN/TASK/EPOCH]
 rflow recovery inspect --target T|--db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK [--epoch N]
-rflow recovery resolve --target T|--db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK --epoch N --action reconcile-completion|established-non-start|release-exclusion|authorise-repeat|abandon --actor NAME --explanation TEXT [--evidence sha256:HEX] [--risk possible_overlap_and_duplicate_effects] [--value JSON|--result PATH]
+rflow recovery resolve --target T|--db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK --epoch N --action reconcile-completion|established-non-start|release-exclusion|authorise-repeat|abandon --actor NAME --explanation TEXT [--evidence sha256:HEX] [--risk possible_overlap_and_duplicate_effects] [--value JSON|--result PATH|--consumed RECEIPT [--changed-rows N]]
 rflow recovery context --target T|--db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK --epoch N --evaluator NAME
 rflow recovery evaluators --target T|--db PATH|--postgres|--backend NAME|--profile FILE [--evaluator NAME [--evaluation N]] [--after X] [--limit N]
 rflow recovery evaluate NAME --dry-run (--target T --run RUN --task TASK --epoch N | --context FILE) [--project DIR]

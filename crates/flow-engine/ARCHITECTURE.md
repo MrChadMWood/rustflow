@@ -436,9 +436,22 @@ only when present.
   the invocation to `held` (reason `accepted_failure`) whatever retry budget is left; its
   attempt keeps the commit id, so the completion still replays.
 - **Plan validation** refuses malformed or unsorted scopes (`INVALID_WRITE_SCOPES`), `once`
-  without an asset scope (`ONCE_WITHOUT_TARGET`), `once` with `RetrySafe`
+  without an asset scope or a consumer port (`ONCE_WITHOUT_TARGET`), asset scopes on a
+  once consumer task (`ONCE_CONSUMER_TARGETS`), `once` with `RetrySafe`
   (`LOSS_RETRY_SAFE_WITH_ONCE`) and two once tasks of one plan on overlapping targets
   (`ONCE_TARGET_OVERLAP`).
+- **Consumer tasks** (CAP-04). A once task with a consumer port has no once admissions:
+  its once targets are its `admitted` applications, which already outlive the attempt and
+  are never selected by another invocation. Submission gives every consumer task a
+  whole-asset write scope on each unpartitioned asset it records (`consumers::target_scopes`),
+  so guard 10 lets one invocation at a time write the target and a held one keeps it. A
+  hold leaves the applications `admitted`; `release_exclusion` frees only the scope;
+  `authorise_repeat` keeps the selection and operation identity; `established_non_start`
+  voids them (`not_started`, pending again); `abandon` records them `skipped`
+  (`abandoned`); `reconcile_completion` takes a consumption result instead of a value
+  (`consumers::reconciliation`: every port confirmed whole with the receipt and changed-row
+  count, every plain slot `unchanged`, commit digest over the fence and the result), so
+  the completion confirms the applications as a success does.
 
 ## Holds and resolution
 
@@ -1329,7 +1342,8 @@ of the automation pass, so only workers holding `automation` scan, and only work
   `allow` (`not_allowed`), a blank or multi-line reason (`invalid`), a missing hold
   (`stale`), any resolution recorded on the hold after the context was read
   (`superseded`), `max-actions` automatic actions already on this task over all its epochs
-  by any evaluator (`max_actions`) and `reconcile_completion` (`not_offered`). Otherwise
+  by any evaluator (`max_actions`) and `reconcile_completion` without a receipt or on a
+  task with no consumer port (`not_offered`). Otherwise
   the action is a `ResolveRequest` with actor `evaluator:NAME`, the reason as explanation
   and the evidence digest, decided by the unchanged `protect::decide_resolve`: a record is
   written with its mutations and the evaluation is `resolved`; a rejection is
@@ -1338,11 +1352,14 @@ of the automation pass, so only workers holding `automation` scan, and only work
 - **Operator**: `resolve` refuses an actor starting `evaluator:`
   (`RESOLUTION_ACTOR_RESERVED`). An operator is never blocked by a pending evaluator: both
   record under the hold's lock and the second writer is refused.
-- **`reconcile_completion` is not offered.** The engine route retains no success envelope
-  in any store or on any host: a worker keeps an undecided envelope only in its own
-  memory, and `rflow recovery resolve --action reconcile-completion --result PATH` reads a
-  document the operator supplies. The plan refuses it in `allow`, and acceptance refuses
-  it as `not_offered`.
+- **`reconcile_completion` only for consumer tasks.** The engine route retains no success
+  envelope in any store or on any host: a worker keeps an undecided envelope only in its
+  own memory, and `rflow recovery resolve --action reconcile-completion --result PATH`
+  reads a document the operator supplies. A consumer task's result is a consumption
+  result, which the hold context describes (`consumption`: per consumer its generation,
+  sequence, operation identity, count and versions): the evaluator returns the target's
+  receipt (and changed rows) and acceptance builds the envelope with
+  `consumers::reconciliation`, as `--consumed` does. Any other task is `not_offered`.
 
 Lock order: evaluator invocation and attempt, the automation row, the request row, then
 the held invocation, its hold and its scopes. No transaction takes the held group first

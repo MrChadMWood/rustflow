@@ -243,6 +243,8 @@ pub(super) fn decision(action: Option<ResolutionAction>, evidence: bool) -> Eval
             evidence: evidence.then(|| blob_digest(b"select count(*) from batches")),
             risk: (action == Some(ResolutionAction::AuthoriseRepeat))
                 .then(|| REPEAT_RISK.to_owned()),
+            receipt: None,
+            changed_rows: None,
         }),
         ..Evaluation::default()
     }
@@ -421,6 +423,8 @@ fn same_refusals<B: Backend>(h: &mut Harness<B>) {
             reason: "repeat it".into(),
             evidence: None,
             risk: Some("sure".into()),
+            receipt: None,
+            changed_rows: None,
         }),
         ..Evaluation::default()
     };
@@ -743,11 +747,6 @@ fn plan_checks<B: Backend>(h: &mut Harness<B>) {
     without_allow.retain(|v| v.path != "allow");
     refused(&mut e, without_allow, "allow is required");
     refused(&mut e, settings(&[], &[]), "at least one action");
-    refused(
-        &mut e,
-        settings(&["reconcile_completion"], &[]),
-        "reconcile_completion",
-    );
     refused(&mut e, settings(&["repeat"], &[]), "not an action");
     refused(
         &mut e,

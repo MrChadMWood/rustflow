@@ -133,6 +133,14 @@ repeat that accepts possible duplicate effects. Partition keys are
 literal; the task cannot also declare `loss_policy`, a checkpoint
 deferral or an ordered `unit: group`.
 
+On a task with an `ASSET.unconsumed()` port, set `once=True` instead:
+the versions each run is given are its once targets and every
+unpartitioned asset it records is its target. A lost or failed-after-start
+attempt is held with its versions admitted to it; the operator (or a
+recovery evaluator) reconciles it from the destination's record of
+`Batches.operation_id` with `--action reconcile-completion --consumed RECEIPT`. Asset scopes on such a task are refused
+(`ONCE_CONSUMER_TARGETS`).
+
 Set `deadline_at_ms` to a literal positive signed 64-bit Unix millisecond
 timestamp to prevent new claims and acceptance at or after that cutoff.
 Omit it for no deadline. Deadlines are supported for unconfigured scalar
@@ -1672,9 +1680,9 @@ the stable `code`, which is also the exception message.
 | [`Slices`](#slices) | The slices of a partitioned asset a task parameter reads (`ASSET.data()`): an ordered, read-only mapping of partition key to value, in partition order, each value decoded when first read. |
 | [`Source`](#source) | The source a capturing task polls, as its claim read it. |
 | [`Evaluation`](#evaluation) | What one sensor evaluation decided: the runs it requests and its new cursor. |
-| [`Hold`](#hold) | The held task a recovery evaluator reads: `run`, `task`, `epoch`, `reason`, `flow`, `opened_at_ms` and `commit` of the hold; `loss_policy`, `once`, `scopes`, `retries_used` and `cancel_requested` of the task; `attempt` and `worker` (dicts, or `None`) of the lost dispatch; `resolutions` already recorded on the hold, `automatic_actions` already taken on the task, and the held run's own `run_context` (a dict or `None`). `context` is the whole document. |
+| [`Hold`](#hold) | The held task a recovery evaluator reads: `run`, `task`, `epoch`, `reason`, `flow`, `opened_at_ms` and `commit` of the hold; `loss_policy`, `once`, `scopes`, `retries_used` and `cancel_requested` of the task; `attempt` and `worker` (dicts, or `None`) of the lost dispatch; `resolutions` already recorded on the hold, `automatic_actions` already taken on the task, and the held run's own `run_context` (a dict or `None`). `consumption` lists what a consumer task's held dispatch was given, one dict per consumer: `consumer`, `generation`, `sequence`, `operation` (the operation identity the target records), `count` and `versions`. `context` is the whole document. |
 | [`REPEAT_RISK`](#repeat_risk) | The exact acknowledgement `Recovery.authorise_repeat(..., risk=...)` must carry: running the held task again may overlap its lost attempt and repeat its effects. |
-| [`Recovery`](#recovery) | What a recovery evaluator decided about one hold: one resolution action, or none. Build it with `Recovery.established_non_start`, `release_exclusion`, `authorise_repeat`, `abandon` or `no_action`. `reason` is one line, the resolution's explanation. `evidence` is text recorded by its digest (the evaluator's own record of what it checked) and is required by `established_non_start` and `release_exclusion`. `authorise_repeat` needs `risk` to be exactly `REPEAT_RISK`. `reconcile_completion` is not offered: the held attempt's result is something only an operator can supply. |
+| [`Recovery`](#recovery) | What a recovery evaluator decided about one hold: one resolution action, or none. Build it with `Recovery.reconcile_completion`, `established_non_start`, `release_exclusion`, `authorise_repeat`, `abandon` or `no_action`. `reason` is one line, the resolution's explanation. `evidence` is text recorded by its digest (the evaluator's own record of what it checked) and is required by `established_non_start` and `release_exclusion`. `authorise_repeat` needs `risk` to be exactly `REPEAT_RISK`. `reconcile_completion` reconciles a consumer task's held dispatch from the target's own record of its operation: the `receipt` the target recorded (and `changed_rows` when known); any other task's held result is something only an operator can supply. |
 | [`RunRequest`](#runrequest) | One run a sensor asks for: a run of flow `flow` keyed `key`. |
 | [`daily`](#daily) | Civil-day partitions of `timezone` (23, 24 or 25 hours); keys are dates (`2024-11-03`). `offset` (such as `"6h"`) starts each day at that time of day. |
 | [`decisions`](#decisions) | Guard 9's record of run `run_id` on target `target`: for each ordered or gated task (only `task` when given), `order`, the stream units it occupies with their facts, and `gate_decisions`, the retained decisions (`admitted`, `failed` or `skipped`, each with the gate tree it was decided on), as `rflow inspect --run-id RUN --attempts` reads them. A task that still waits has no decision yet; `stream` shows why it waits. |
@@ -2028,8 +2036,11 @@ hold; `loss_policy`, `once`, `scopes`, `retries_used` and
 `cancel_requested` of the task; `attempt` and `worker` (dicts, or
 `None`) of the lost dispatch; `resolutions` already recorded on the
 hold, `automatic_actions` already taken on the task, and the held
-run's own `run_context` (a dict or `None`). `context` is the whole
-document.
+run's own `run_context` (a dict or `None`). `consumption` lists
+what a consumer task's held dispatch was given, one dict per consumer:
+`consumer`, `generation`, `sequence`, `operation` (the
+operation identity the target records), `count` and `versions`.
+`context` is the whole document.
 
 ### REPEAT_RISK
 
@@ -2045,18 +2056,30 @@ its effects.
 
 ```python
 class Recovery
-Recovery(action, reason, *, evidence=None, risk=None)
+Recovery(action, reason, *, evidence=None, risk=None, receipt=None, changed_rows=None)
 ```
 
 What a recovery evaluator decided about one hold: one resolution
-action, or none. Build it with `Recovery.established_non_start`,
+action, or none. Build it with `Recovery.reconcile_completion`,
+`established_non_start`,
 `release_exclusion`, `authorise_repeat`, `abandon` or
 `no_action`. `reason` is one line, the resolution's explanation.
 `evidence` is text recorded by its digest (the evaluator's own record
 of what it checked) and is required by `established_non_start` and
 `release_exclusion`. `authorise_repeat` needs `risk` to be
-exactly `REPEAT_RISK`. `reconcile_completion` is not offered: the
-held attempt's result is something only an operator can supply.
+exactly `REPEAT_RISK`. `reconcile_completion` reconciles a consumer
+task's held dispatch from the target's own record of its operation: the
+`receipt` the target recorded (and `changed_rows` when known); any
+other task's held result is something only an operator can supply.
+
+#### Recovery.reconcile_completion
+
+```python
+def reconcile_completion(cls, reason, *, receipt, evidence, changed_rows=None)
+```
+
+The target applied the held consumer dispatch's operation and
+recorded it as `receipt`: confirm what it was given.
 
 #### Recovery.established_non_start
 

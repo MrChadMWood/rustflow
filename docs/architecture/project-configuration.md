@@ -1438,16 +1438,19 @@ task of an evaluator flow `FILE_FLOW.FUNCTION` (plan mark `evaluator:
 recovery`, no output slots, `retry_safe`) and an evaluator of the same name
 whose `select` comes from the decorator. `recovery.settings.NAME` is
 required and carries `allow` (required, a subset of
-`established_non_start`, `release_exclusion`, `authorise_repeat`,
-`abandon`), `max-actions` (default 1), `after`, `every` (default `30s`, at
+`reconcile_completion`, `established_non_start`, `release_exclusion`,
+`authorise_repeat`, `abandon`), `max-actions` (default 1), `after`, `every` (default `30s`, at
 least `1s`) and `paused`. The body takes a `Hold` and returns a `Recovery`;
 `None` is no action. YAML producers do not carry `recovery:`.
 
-`reconcile_completion` is not offered to evaluators: the engine route
-retains no success envelope in any store or on any host (a worker keeps an
-undecided envelope only in process memory, and the operator's
-`--result PATH` supplies it), so the planner, the engine plan check and the
-acceptance all refuse it.
+`reconcile_completion` reconciles only a consumer task's hold (CAP-04):
+the evaluator returns the target's receipt of the held operation (and the
+changed-row count when known) and the engine builds the consumption result
+from it, as `rflow recovery resolve --consumed` does. For any other task the
+engine route retains no success envelope in any store or on any host (a
+worker keeps an undecided envelope only in process memory, and the
+operator's `--result PATH` supplies it), so the acceptance refuses it
+`not_offered`.
 
 Apply creates, updates, reactivates and retires evaluators like sensors (a
 removed `@recovery` is always retired).

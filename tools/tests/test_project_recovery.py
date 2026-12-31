@@ -69,7 +69,18 @@ class Values(unittest.TestCase):
         self.assertEqual(Recovery.abandon("obsolete").action, "abandon")
         self.assertEqual(Recovery.release_exclusion("x", evidence="e").action,
                          "release_exclusion")
-        self.assertFalse(hasattr(Recovery, "reconcile_completion"))
+        # A consumer task's reconciliation names the target's receipt.
+        reconciled = Recovery.reconcile_completion("applied", receipt="txn-7", evidence="row",
+                                                   changed_rows=3)
+        self.assertEqual((reconciled.action, reconciled.receipt, reconciled.changed_rows),
+                         ("reconcile_completion", "txn-7", 3))
+        for receipt, rows in (("", None), ("two\nlines", None), ("x" * 513, None),
+                              ("txn", -1), ("txn", True)):
+            with self.subTest(receipt=receipt, rows=rows), self.assertRaises(ValueError):
+                Recovery.reconcile_completion("r", receipt=receipt, evidence="e",
+                                              changed_rows=rows)
+        with self.assertRaises(ValueError):
+            Recovery("abandon", "r", receipt="txn")
         for bad in (("reconcile_completion", "r"), ("repeat", "r"), ("abandon", ""),
                     ("abandon", "two\nlines"), ("abandon", "x" * 3000)):
             with self.subTest(bad=bad), self.assertRaises((TypeError, ValueError)):
@@ -155,8 +166,6 @@ class Discovery(unittest.TestCase):
         settings = {
             "": "needs recovery.settings.fix.unlock.allow",
             "recovery:\n  settings:\n    fix.unlock: {max-actions: 2}\n": "allow is required",
-            "recovery:\n  settings:\n    fix.unlock: {allow: [reconcile_completion]}\n":
-                "may not list reconcile_completion",
             "recovery:\n  settings:\n    fix.unlock: {allow: [repeat]}\n": "allow accepts",
             "recovery:\n  settings:\n    fix.unlock: {allow: abandon, max-actions: 0}\n":
                 "max-actions",

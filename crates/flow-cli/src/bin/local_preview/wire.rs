@@ -183,10 +183,13 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub checks: BTreeMap<String, AssetCheck>,
     /// Declared once-only (manual recovery) write scopes. Present only when
-    /// declared; canonical sorted order without duplicates.
+    /// declared; canonical sorted order without duplicates. `"once": true`
+    /// (an empty list here) declares a consumer task's applications its
+    /// once targets (CAP-04): the engine takes it, never an old route.
     #[serde(
         default,
         deserialize_with = "present_once",
+        serialize_with = "serialize_once",
         skip_serializing_if = "Option::is_none"
     )]
     pub once: Option<Vec<OnceScope>>,
@@ -256,10 +259,34 @@ pub const MAX_ONCE_SCOPES: usize = 8;
 /// one scope shared by every occurrence.
 pub const ONCE_OCCURRENCE_TOKEN: &str = "occurrence.period";
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OnceWire {
+    Applications(bool),
+    Scopes(Vec<OnceScope>),
+}
+
+fn serialize_once<S: Serializer>(
+    once: &Option<Vec<OnceScope>>,
+    s: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    match once {
+        Some(scopes) if scopes.is_empty() => s.serialize_bool(true),
+        Some(scopes) => scopes.serialize(s),
+        None => s.serialize_none(),
+    }
+}
+
 fn present_once<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<Vec<OnceScope>>, D::Error> {
-    let scopes = Vec::<OnceScope>::deserialize(d)?;
+    let scopes = match OnceWire::deserialize(d)? {
+        OnceWire::Applications(true) => return Ok(Some(Vec::new())),
+        OnceWire::Applications(false) => {
+            return Err(de::Error::custom("invalid once-only scopes"));
+        }
+        OnceWire::Scopes(scopes) => scopes,
+    };
     let valid = |key: &str| flow_model::native_task::valid_key(key);
     if scopes.is_empty()
         || scopes.len() > MAX_ONCE_SCOPES

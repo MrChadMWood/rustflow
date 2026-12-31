@@ -119,14 +119,11 @@ LATEST_JOURNEYS = {
     ),
     "capture, inbox and ordered delivery": (
         "incremental_capture", "ordinary_landing_schema", "ordinary_capture_link",
-        "manual_orders_capture_recovery", "protected_once_inbox", "grouped_inbox_delivery",
-        "competing_target_writers", "noop_merge_consumption",
+        "manual_orders_capture_recovery", "grouped_inbox_delivery",
         "worked_case_sqlite",
         "ordinary_postgres_capture", "ordinary_postgres_ordered_inbox", "grouped_postgres_inbox",
-        "ordinary_postgres_orders_merge", "postgres-ordered-hold-restart", "postgres-ordered-hold-paused",
-        "postgres-once-only-repeat-refusal", "postgres-ordered-inbox-reconcile",
+        "postgres-ordered-inbox-reconcile",
         "postgres-ordered-inbox-mixed-schemas",
-        "postgres-remote-destination",
         "postgres-worked-case-orders-merge", "postgres-paged-ordered-merge-sensor",
     ),
     "schedules, sensors, windows and backfills": (

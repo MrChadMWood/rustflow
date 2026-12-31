@@ -229,6 +229,7 @@ A consumer port (`ASSET.unconsumed()`) reads the versions of an asset it has not
 | <code id="CONSUMER_BUSY">CONSUMER_<wbr>BUSY</code> | `rflow consumers reprocess` while a run's task holds versions it was given and has not finished: they are admitted to it and still count in the current generation. | Let the task finish (or resolve its hold with `rflow recovery`), then reprocess. |
 | <code id="CONSUMER_NOT_FOUND">CONSUMER_<wbr>NOT_<wbr>FOUND</code> | The deployment has no consumer of that name. | List the consumers with `rflow consumers list --target T` and use an existing name. |
 | <code id="INVALID_CONSUMER">INVALID_<wbr>CONSUMER</code> | A consumer port is not valid: `limit` outside 1 to 256, an unknown `versions` or `order`, a `start` that is not a UTC date or instant, an asset the plan does not produce, or a consumer name that another task or asset already uses. | Correct the port as the message says and plan again. |
+| <code id="ONCE_CONSUMER_TARGETS">ONCE_<wbr>CONSUMER_<wbr>TARGETS</code> | A task with an `ASSET.unconsumed()` port declares once scopes (`once={"asset": ...}`). Its once targets are the versions each run is given. | Declare `once=True` on the consumer task, without asset scopes. |
 
 ## Ordered streams and gates
 

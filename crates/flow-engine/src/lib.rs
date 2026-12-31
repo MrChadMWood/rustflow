@@ -1186,6 +1186,15 @@ impl<S: Store> Engine<S> {
                     Some(scope) => partition::merge_scopes(&writes, vec![scope.clone()]),
                     None => writes,
                 };
+                // A consumer task's target write scope (CAP-04): every
+                // writer of the target it records is serialized on it,
+                // whatever versions each was given.
+                let targets = consumers::target_scopes(plan, &task.task);
+                let writes = if targets.is_empty() {
+                    writes
+                } else {
+                    partition::merge_scopes(&writes, targets)
+                };
                 let assets = match task_planned {
                     Some(found) => {
                         let mut assets = plan.assets.get(&task.task).cloned().unwrap_or_default();
@@ -1473,7 +1482,7 @@ impl<S: Store> Engine<S> {
                         &mut tx,
                         &mutations,
                         Some(&ctx.invocation),
-                        None,
+                        &[],
                         ctx.now_ms,
                     )?;
                     mutations.extend(ended);
@@ -1769,6 +1778,7 @@ impl<S: Store> Engine<S> {
                 // A capturing success advances its source under the
                 // source's scope anchor (lock 8), or writes nothing.
                 sources::accept(&mut tx, &ctx, envelope.capture.as_ref(), &mut mutations)?;
+                let mut reconciled = None;
                 // An evaluator's success applies its evaluation in the same
                 // transaction (AU-05); every other outcome adds nothing.
                 if envelope.status == Status::Succeeded
@@ -1784,25 +1794,37 @@ impl<S: Store> Engine<S> {
                     // A recovery evaluator's action goes through
                     // `decide_resolve` here, after the evaluator's own
                     // invocation, attempt and automation row are locked.
-                    mutations.extend(automation::recovery::accept(
+                    let accepted = automation::recovery::accept(
                         &mut tx,
                         &self.deployment,
                         run,
                         envelope.evaluation.as_ref(),
                         ctx.now_ms,
-                    )?);
+                    )?;
+                    mutations.extend(accepted.mutations);
+                    reconciled = accepted.reconciled;
                     // AU-11 recovery evaluators: end
                 }
-                // What a consumer port was given ends with the outcome.
-                let consumption = envelope
-                    .consumption
-                    .as_ref()
-                    .filter(|_| envelope.status == Status::Succeeded);
+                // What a consumer port was given ends with the outcome;
+                // a consumption an evaluator reconciled ends its hold's.
+                let mut reported: Vec<consumers::Reported<'_>> = Vec::new();
+                if let (Some(consumption), Some(invocation)) = (
+                    envelope
+                        .consumption
+                        .as_ref()
+                        .filter(|_| envelope.status == Status::Succeeded),
+                    ctx.invocation.as_ref(),
+                ) {
+                    reported.push((&invocation.id, consumption));
+                }
+                if let Some((id, consumption)) = &reconciled {
+                    reported.push((id, consumption));
+                }
                 let ended = consumers::follow(
                     &mut tx,
                     &mutations,
                     ctx.invocation.as_ref(),
-                    consumption,
+                    &reported,
                     ctx.now_ms,
                 )?;
                 mutations.extend(ended);
@@ -2095,7 +2117,7 @@ impl<S: Store> Engine<S> {
                 &mut tx,
                 &mutations,
                 ctx.invocation.as_ref(),
-                None,
+                &[],
                 ctx.now_ms,
             )?;
             mutations.extend(ended);
@@ -2223,11 +2245,19 @@ impl<S: Store> Engine<S> {
                 replayed: true,
             }),
             protect::ResolveDecision::Record(record, mut mutations) => {
+                let reconciled = match &request.action {
+                    Resolve::ReconcileCompletion(envelope) => envelope.consumption.as_ref(),
+                    _ => None,
+                };
+                let reported: Vec<consumers::Reported<'_>> = reconciled
+                    .map(|consumption| (&request.id, consumption))
+                    .into_iter()
+                    .collect();
                 let ended = consumers::follow(
                     &mut tx,
                     &mutations,
                     settle.invocation.as_ref(),
-                    None,
+                    &reported,
                     settle.now_ms,
                 )?;
                 mutations.extend(ended);
@@ -2271,7 +2301,7 @@ impl<S: Store> Engine<S> {
         let (outcome, mut mutations) =
             decide::decide_cancel(row, ctx.attempt.as_ref(), ctx.now_ms)?;
         if !mutations.is_empty() {
-            let ended = consumers::follow(&mut tx, &mutations, Some(row), None, ctx.now_ms)?;
+            let ended = consumers::follow(&mut tx, &mutations, Some(row), &[], ctx.now_ms)?;
             mutations.extend(ended);
             tx.apply(mutations)?;
             committed(tx)?;
@@ -2312,7 +2342,7 @@ impl<S: Store> Engine<S> {
                     .insert(invocation.id.task.clone(), outcome);
             }
             if !mutations.is_empty() {
-                let ended = consumers::follow(&mut tx, &mutations, None, None, page.now_ms)?;
+                let ended = consumers::follow(&mut tx, &mutations, None, &[], page.now_ms)?;
                 mutations.extend(ended);
                 limits::last(&mut mutations);
                 tx.apply(mutations)?;

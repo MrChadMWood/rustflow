@@ -200,6 +200,11 @@ an old process:
   without running it again, and the admission stays completed. For a result
   that is not a default-codec return value, pass `--result PATH` with the
   retained result document instead.
+- `--action reconcile-completion --consumed RECEIPT [--changed-rows N]
+  --evidence sha256:HEX`: for a `once=True` consumer task, the target's own
+  record shows the held operation was applied; its versions are confirmed
+  with that receipt (see
+  [Never apply a version twice](consumers.md#never-apply-a-version-twice)).
 - `--action authorise-repeat --risk possible_overlap_and_duplicate_effects`:
   the next `rflow resume` runs the body once more on its original inputs.
 - `--action release-exclusion --evidence sha256:HEX`: other tasks may write

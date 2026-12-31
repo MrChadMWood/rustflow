@@ -192,7 +192,7 @@ _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix milli
 _ONCE_VALUE_ERROR = (
     'once requires a {"asset": KEY, "partition": KEY} mapping (partition optional) or a list '
     "of one to eight such distinct, non-overlapping mappings; keys use 1-128 letters, digits, "
-    "'_', '-', '.' or ':'"
+    "'_', '-', '.' or ':'; or True on a task with a consumer port"
 )
 _ONCE_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _BUILTIN_OBJECT_CODECS = ("json", "pickle")
@@ -1397,6 +1397,8 @@ REPEAT_RISK = "possible_overlap_and_duplicate_effects"
 carry: running the held task again may overlap its lost attempt and repeat
 its effects."""
 _RECOVERY_TEXT = 2048
+# The longest consumption receipt the engine records.
+_RECOVERY_RECEIPT = 512
 
 
 def recovery(function=None, *, flow=None, task=None, reason=None):
@@ -1442,8 +1444,11 @@ class Hold:
     ``cancel_requested`` of the task; ``attempt`` and ``worker`` (dicts, or
     ``None``) of the lost dispatch; ``resolutions`` already recorded on the
     hold, ``automatic_actions`` already taken on the task, and the held
-    run's own ``run_context`` (a dict or ``None``). ``context`` is the whole
-    document."""
+    run's own ``run_context`` (a dict or ``None``). ``consumption`` lists
+    what a consumer task's held dispatch was given, one dict per consumer:
+    ``consumer``, ``generation``, ``sequence``, ``operation`` (the
+    operation identity the target records), ``count`` and ``versions``.
+    ``context`` is the whole document."""
 
     __slots__ = ("context",)
 
@@ -1461,7 +1466,7 @@ class Hold:
             return task.get(name)
         if name in ("attempt", "worker", "run_context"):
             return context.get(name)
-        if name in ("resolutions",):
+        if name in ("resolutions", "consumption"):
             return list(context.get(name) or ())
         if name == "automatic_actions":
             return context.get(name, 0)
@@ -1476,22 +1481,37 @@ class Hold:
 
 class Recovery:
     """What a recovery evaluator decided about one hold: one resolution
-    action, or none. Build it with ``Recovery.established_non_start``,
+    action, or none. Build it with ``Recovery.reconcile_completion``,
+    ``established_non_start``,
     ``release_exclusion``, ``authorise_repeat``, ``abandon`` or
     ``no_action``. ``reason`` is one line, the resolution's explanation.
     ``evidence`` is text recorded by its digest (the evaluator's own record
     of what it checked) and is required by ``established_non_start`` and
     ``release_exclusion``. ``authorise_repeat`` needs ``risk`` to be
-    exactly ``REPEAT_RISK``. ``reconcile_completion`` is not offered: the
-    held attempt's result is something only an operator can supply."""
+    exactly ``REPEAT_RISK``. ``reconcile_completion`` reconciles a consumer
+    task's held dispatch from the target's own record of its operation: the
+    ``receipt`` the target recorded (and ``changed_rows`` when known); any
+    other task's held result is something only an operator can supply."""
 
-    __slots__ = ("action", "reason", "evidence", "risk")
+    __slots__ = ("action", "reason", "evidence", "risk", "receipt", "changed_rows")
 
-    def __init__(self, action, reason, *, evidence=None, risk=None):
-        if action is not None and action not in ("established_non_start", "release_exclusion",
-                                                 "authorise_repeat", "abandon"):
-            raise ValueError("a Recovery action is established_non_start, release_exclusion, "
-                             "authorise_repeat, abandon or None")
+    def __init__(self, action, reason, *, evidence=None, risk=None, receipt=None,
+                 changed_rows=None):
+        if action is not None and action not in ("reconcile_completion", "established_non_start",
+                                                 "release_exclusion", "authorise_repeat",
+                                                 "abandon"):
+            raise ValueError("a Recovery action is reconcile_completion, established_non_start, "
+                             "release_exclusion, authorise_repeat, abandon or None")
+        if (receipt is None) != (action != "reconcile_completion"):
+            raise ValueError("reconcile_completion, and only it, names the receipt")
+        if receipt is not None and (type(receipt) is not str or not receipt.strip()
+                                    or "\n" in receipt or "\r" in receipt
+                                    or len(receipt.encode("utf-8")) > _RECOVERY_RECEIPT):
+            raise ValueError(f"a Recovery receipt is one line of at most {_RECOVERY_RECEIPT} "
+                             "bytes")
+        if changed_rows is not None and (receipt is None or type(changed_rows) is not int
+                                         or not 0 <= changed_rows < 1 << 63):
+            raise ValueError("a Recovery changed_rows is a non-negative integer beside a receipt")
         if type(reason) is not str or not reason.strip() or "\n" in reason:
             raise ValueError("a Recovery reason is a non-blank line of text")
         for what, text in (("reason", reason), ("evidence", evidence), ("risk", risk)):
@@ -1502,6 +1522,15 @@ class Recovery:
         object.__setattr__(self, "reason", reason)
         object.__setattr__(self, "evidence", evidence)
         object.__setattr__(self, "risk", risk)
+        object.__setattr__(self, "receipt", receipt)
+        object.__setattr__(self, "changed_rows", changed_rows)
+
+    @classmethod
+    def reconcile_completion(cls, reason, *, receipt, evidence, changed_rows=None):
+        """The target applied the held consumer dispatch's operation and
+        recorded it as ``receipt``: confirm what it was given."""
+        return cls("reconcile_completion", reason, evidence=evidence, receipt=receipt,
+                   changed_rows=changed_rows)
 
     @classmethod
     def established_non_start(cls, reason, *, evidence):
@@ -1655,6 +1684,15 @@ def task(
     repeat that accepts possible duplicate effects. Partition keys are
     literal; the task cannot also declare ``loss_policy``, a checkpoint
     deferral or an ordered ``unit: group``.
+
+    On a task with an ``ASSET.unconsumed()`` port, set ``once=True`` instead:
+    the versions each run is given are its once targets and every
+    unpartitioned asset it records is its target. A lost or failed-after-start
+    attempt is held with its versions admitted to it; the operator (or a
+    recovery evaluator) reconciles it from the destination's record of
+    ``Batches.operation_id`` with ``--action reconcile-completion --consumed
+    RECEIPT``. Asset scopes on such a task are refused
+    (``ONCE_CONSUMER_TARGETS``).
 
     Set ``deadline_at_ms`` to a literal positive signed 64-bit Unix millisecond
     timestamp to prevent new claims and acceptance at or after that cutoff.
@@ -1818,7 +1856,8 @@ def task(
         if declared is not None:
             _eligibility_names(declared)
     if once is not None:
-        _once_scopes(once)
+        if once is not True:
+            _once_scopes(once)
         if loss_policy is not None:
             raise ValueError("once cannot be combined with loss_policy")
     if order is not None:
@@ -1937,6 +1976,9 @@ def _task_once(node):
             mapping[key.value] = value.value
         return mapping
 
+    # ``once=True``: a consumer task's applications are its once targets.
+    if isinstance(node, ast.Constant) and node.value is True:
+        return True
     if isinstance(node, ast.List):
         value = [literal(item) for item in node.elts]
     else:
@@ -2185,7 +2227,10 @@ def _task_options(
         assets = options.get("assets", ())
         if (
             not 1 <= len(assets) <= _RECORDED_ASSET_LIMIT
-            or not seen.isdisjoint(_RECORDED_ASSET_EXCLUSIONS)
+            # once=True (a consumer task's applications as once targets)
+            # records its target like any load.
+            or not (seen - ({"once"} if options.get("once") is True else set())).isdisjoint(
+                _RECORDED_ASSET_EXCLUSIONS)
             or any(check["asset"] not in assets for check in options.get("checks", {}).values())
             or (
                 "subsettable" in options
@@ -2220,7 +2265,7 @@ _RECORDED_ASSET_EXCLUSIONS = (
 _RECORDED_ASSET_ERROR = (
     "record_assets requires one to sixteen declared assets (two or more, and no retry or "
     "loss_policy, when subsettable), checks naming declared assets, and no deadline_at_ms, "
-    "trigger_rule, output_codec, outputs or once"
+    "trigger_rule, output_codec, outputs or once other than once=True"
 )
 
 
@@ -3880,12 +3925,15 @@ def _yaml_projection(report, raw, digest):
                 raise invalid
             tasks[name]["loss_policy"] = entry["loss_policy"]
         if "once" in entry:
-            try:
-                scopes = _once_scopes(entry["once"])
-            except ValueError:
-                raise invalid from None
-            if scopes != entry["once"]:
-                raise invalid
+            if entry["once"] is True:
+                scopes = True
+            else:
+                try:
+                    scopes = _once_scopes(entry["once"])
+                except ValueError:
+                    raise invalid from None
+                if scopes != entry["once"]:
+                    raise invalid
             tasks[name]["once"] = scopes
         if "deadline_at_ms" in entry:
             deadline = entry["deadline_at_ms"]
@@ -4488,9 +4536,11 @@ def _check_once_plan(tasks, has_asset_declaration=False, *, engine=False):
     """One plan cannot admit overlapping once scopes. Off the execution engine
     (``engine``: a command it can take) a once plan is also plain."""
     tasks = list(tasks)
-    declared = [scope for options in tasks for scope in options.get("once", ())]
+    declared = [scope for options in tasks
+                if isinstance(options.get("once"), list) for scope in options["once"]]
     try:
-        _once_scopes(declared)
+        if declared:
+            _once_scopes(declared)
     except ValueError:
         raise ValueError("once scopes of different tasks in one plan must not overlap") from None
     if engine:
