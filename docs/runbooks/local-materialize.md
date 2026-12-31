@@ -3,6 +3,15 @@
 Store bounded bytes and materialize declared assets with `rflow materialize`. Install the preview and run a first DAG with the
 [local workflow guide](local-preview.md).
 
+`rflow run` and `rflow materialize` without `--artifact-root`,
+`--completed-empty`, `--empty-asset` or `--yaml` run on the execution engine,
+which records every declared asset with its task's accepted success; see
+[recording assets](local-asset-records.md#record-declared-assets-in-a-run) and
+[materializing selected assets](local-asset-records.md#materialize-selected-assets).
+The `rflow materialize` forms on this page are the older materialization
+command, with its own report and limits; on the engine, `EMPTY` or
+`COMPLETED_EMPTY` as an asset's value records it as empty.
+
 ## Bounded local bytes on SQLite
 
 Opt in with `--artifact-root PATH` (SDK `artifact_root=...`). Use a trusted,
@@ -152,9 +161,9 @@ def totals():
 
 The all-required native claim reserves all declared assets in that database,
 then accepts all verified references with one receipt and one outbox record. A missing,
-extra, invalid, or oversized output publishes no sibling. The same declaration
-under `rflow run` still describes producer intent and does not publish an asset
-unless the task opts in with `record_assets=True`
+extra, invalid, or oversized output publishes no sibling. The same declaration under `rflow run` (or
+`rflow materialize` without an artifact root) records the assets on the
+execution engine
 ([record declared assets in a run](local-asset-records.md#record-declared-assets-in-a-run)).
 
 Inspect reports the accepted materialization ID, receipt commit, and exact

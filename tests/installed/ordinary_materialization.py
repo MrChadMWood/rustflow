@@ -119,6 +119,15 @@ def receipts(db, pg=None):
         ]
 
 
+def engine_rows(db, pg=None):
+    """The execution-engine store's run, attempt and acceptance row counts."""
+    tables = ("run", "attempt", "acceptance")
+    if pg:
+        return [int(pg.sql(db, f"SELECT count(*) FROM flow_native_v2.{table}")) for table in tables]
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+        return [con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in tables]
+
+
 def check_report(report, status, *, published=False):
     expected = {"version": 1, "task": "producer", "asset": ASSET, "status": status}
     fields = {key: value for key, value in report.items() if key != "materialization"}
@@ -240,8 +249,8 @@ def check_journey(root, flow, python, env, pg=None):
         "inspection of missing DB created files",
     )
 
-    # The same declaration with the same bytes and CAS opt-in succeeds as an
-    # ordinary run, but a returned ArtifactRef alone does not publish an asset.
+    # The same declaration run by `rflow run` records its asset on the
+    # execution engine: declaring an asset is what records it.
     cwd, source, db, cas = case("ordinary")
     ordinary = json.loads(
         invoke(
@@ -259,19 +268,24 @@ def check_journey(root, flow, python, env, pg=None):
         )
     )
     row = ordinary["tasks"]["producer"]
+    recorded = row.get("materializations", {}).get(ASSET, {})
     require(
-        row["status"] == "succeeded" and "value" not in row,
-        "ordinary artifact did not succeed",
+        ordinary["route"] == "engine"
+        and row["state"] == "succeeded"
+        and recorded.get("coverage") == "value",
+        f"the ordinary run did not record its declared asset: {row}",
     )
-    check_artifact(row["artifact"], cas)
-    [(_, _, succeeded, bundle, _)] = receipts(db, pg)
+    engine_row = json.loads(invoke("engine evidence", inspect(db), db))
     require(
-        succeeded == 1 and bundle["outputs"] == [], "ordinary run published an asset"
+        engine_row["route"] == "engine"
+        and engine_row["materialization"]["digest"] == recorded["digest"],
+        f"inspect-materialization does not read the recorded asset: {engine_row}",
     )
-    before = snapshot(db)
+    # The engine store keeps the plan's source, which spells the sentinel
+    # literals, so this database is compared by its accepted rows instead.
+    before = engine_rows(db, pg)
     imports = (cwd / "source-imports").read_bytes()
     require(imports, "import probe did not observe ordinary execution")
-    no_evidence(db)
     new_root = cwd / "unused-cas"
     new_root.mkdir(mode=0o700)
     refused("occupied ordinary database", materialize(source, db, new_root), db, cwd)
@@ -279,7 +293,7 @@ def check_journey(root, flow, python, env, pg=None):
         not list(new_root.iterdir()),
         "occupied ordinary database initialized artifact root",
     )
-    unchanged(db, before, "ordinary evidence inspection")
+    require(engine_rows(db, pg) == before, "the refused materialize changed the engine store")
     require(
         (cwd / "source-imports").read_bytes() == imports,
         "ordinary refusal imported source",

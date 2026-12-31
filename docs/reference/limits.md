@@ -17,7 +17,7 @@ RustFlow refuses a plan or request that exceeds one of these bounds. `rflow limi
 | `plan_source_bytes` | 8,388,608 (8 MiB) | Bytes of one plan's source file. Every attempt imports the plan's module and runs its top level. |
 | `plan_tasks_ceiling` | 100,000 | Highest task limit a deployment may configure for one plan. |
 | `plan_tasks_default` | 100,000 | Task limit of one plan when the deployment does not configure one. |
-| `recorded_assets` | 16 | Assets one `record_assets=True` task records. |
+| `recorded_assets` | 16 | Assets one task records (its declared assets). |
 | `request_bytes` | 67,108,864 (64 MiB) | Bytes of one complete plan request: the source plus every task declaration. |
 | `route_tasks` | 64 | Tasks of one plan on the specialized routes that read their whole graph per attempt: named returns, deferral, once-only scopes, keyed children, mapped windows and linked rerun selections. |
 | `source_bytes` | 65,536 (64 KiB) | Source bytes of the single-source routes: typed configuration, capture workspaces and YAML materialization. |

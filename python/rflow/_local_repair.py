@@ -160,7 +160,10 @@ def _verify(raw):
     # The plan declares module-level code, which only the execution engine
     # admits: check the source with the same open module grammar.
     open_scope = message.pop("open_scope", False)
-    if type(open_scope) is not bool:
+    # The SDK lowered the plan for the execution engine (its frame names
+    # code), where declaring assets records them.
+    engine = message.pop("engine", False)
+    if type(open_scope) is not bool or type(engine) is not bool:
         raise ValueError("invalid static request")
     static_fields = {"version", "original", "tasks"}
     if message.keys() in (
@@ -184,9 +187,9 @@ def _verify(raw):
             # for an object consumer, on the codec-origins route).
             allow_deferral=parameter in (None, "codec_origins"),
             allow_semantic_yield=semantic_yield,
-            open_scope_out=[] if open_scope else None,
+            open_scope_out=[] if open_scope else None, engine=engine,
         )
-        if semantic_yield:
+        if semantic_yield and not engine:
             _semantic_yield_producer(_task_entries(tasks))
         if parameter not in (None, "codec_origins", "keyed_child"):
             _reject_objects(tasks.values())

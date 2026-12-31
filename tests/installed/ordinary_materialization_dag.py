@@ -13,7 +13,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from local_preview import FIXTURES, ROOT, check_report, command, db_snapshot, require
+from local_preview import FIXTURES, NO_VALUE, ROOT, check_report, command, db_snapshot, require
 from ordinary_materialization import check_postgres_restart, receipts
 from ordinary_rerun import check_effects, install
 from postgres_preview import Journey
@@ -219,29 +219,29 @@ def journey(root, flow, python, env, pg=None):
                 "not read-only",
             )
 
+    # `rflow run` of the same declaration records all four assets on the
+    # execution engine (declaring an asset is what records it).
     cwd, source, db, cas = case("ordinary", text, "ordinary")
+    ordinary = invoke(
+        "ordinary run",
+        [flow, "run", source, *backend(db), "--artifact-root", cas],
+        db,
+        cwd,
+    )
     check_report(
-        invoke(
-            "ordinary run",
-            [flow, "run", source, *backend(db), "--artifact-root", cas],
-            db,
-            cwd,
-        ),
-        {
-            task: ("succeeded", value)
-            for task, value in {"producer": False, **VALUES}.items()
-        },
+        ordinary,
+        {"producer": ("succeeded", NO_VALUE), **{
+            task: ("succeeded", value) for task, value in VALUES.items()
+        }},
     )
+    recorded = json.loads(ordinary)["tasks"]["producer"]["materializations"]
+    require(sorted(recorded) == sorted(PAYLOADS), f"ordinary run recorded {sorted(recorded)}")
     check_effects(cwd, dict.fromkeys(("producer", *VALUES), 1))
-    before = snapshot(db)
-    enforce_read_only(db)
+    evidence = json.loads(invoke("ordinary evidence", inspect(db, "ns:a"), db))
     require(
-        not invoke("ordinary evidence absent", inspect(db, "ns:a"), db, code=2),
-        "ordinary run published assets",
-    )
-    require(
-        snapshot(db) == before,
-        "ordinary inspection modified DB",
+        evidence["route"] == "engine"
+        and evidence["materialization"]["digest"] == recorded["ns:a"]["digest"],
+        f"inspect-materialization does not read the recorded asset: {evidence}",
     )
 
     for mode, via_sdk, code, producer_status, lost, fault in (
@@ -415,7 +415,10 @@ def journey(root, flow, python, env, pg=None):
         cwd, source, db, cas = case(label, variant)
         if pg:
             before = snapshot(db)
-        invoke(f"plan {label}", [flow, "plan", source], db, cwd)
+        # A data input from a task that records several assets is refused
+        # by the plan itself; every other variant is a valid plan.
+        invoke(f"plan {label}", [flow, "plan", source], db, cwd,
+               code=2 if label == "data-edge" else 0)
         for via_sdk in ((False, True) if pg else (False,)):
             require(
                 not invoke(

@@ -113,9 +113,9 @@ class LocalTaskList(unittest.TestCase):
             (self.definition.replace("@task\ndef source_a", '@task(after=["consume"])\ndef source_a'),
              "contains a cycle"),
             ('from rflow.local import task\n'
-             '@task(assets=["ns:a", "ns:b"], subsettable=True)\n'
+             '@task(assets=["ns:a"], subsettable=True)\n'
              'def source_a(requested_asset): return b"bytes"\n',
-             "subsettable tasks require selected materialization"),
+             "two or more when subsettable"),
         )
         for source, message in cases:
             with self.subTest(message=message):

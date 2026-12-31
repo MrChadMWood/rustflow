@@ -72,9 +72,7 @@ rflow run tasks.py --yaml pipeline.yaml --db sales.sqlite --artifact-root "$PWD/
 
 It prints `{"version":1,"ok":true,"diagnostics":[]}` and exits with status 0.
 A request the runner cannot honour is refused here with a diagnostic code, and
-`--check` exits with status 1. For example, adding
-`--max-attempts 1` reports `RECORD_ASSETS_REQUEST_SCOPE`: a task that records
-assets cannot yet be combined with an attempt limit. The
+`--check` exits with status 1. The
 [diagnostics reference](../reference/diagnostics.md) explains each code.
 
 ## Run the pipeline
@@ -86,9 +84,9 @@ mkdir -m 700 artifacts
 rflow run tasks.py --yaml pipeline.yaml --db sales.sqlite --artifact-root "$PWD/artifacts"
 ```
 
-Both tasks succeed. The JSON report lists, under `publish_totals.assets`, one
-materialization for each declared key, with the exact stored artifact: 40 bytes
-of per-region totals and 5 bytes for the overall total, `4000`. The check
+Both tasks succeed. The JSON report lists, under
+`publish_totals.materializations`, one materialization for each declared key,
+with the digest and size of the value the run stored for it. The check
 appears with the asset it covers:
 
 ```json
@@ -97,10 +95,12 @@ appears with the asset it covers:
 
 A check verdict is recorded, not enforced: a failing check does not fail the
 task. Inspection reads the same report from the database alone, so it works
-even after `tasks.py` and `pipeline.yaml` change or move:
+even after `tasks.py` and `pipeline.yaml` change or move, and
+`inspect-materialization` reads one key's latest materialization:
 
 ```sh
 rflow inspect --db sales.sqlite
+rflow inspect-materialization sales:totals/all --db sales.sqlite
 ```
 
 ## Snapshot the raw input as an asset

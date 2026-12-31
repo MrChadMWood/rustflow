@@ -352,7 +352,8 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # A worker incarnation is a SQLite hex token or a PostgreSQL UUID.
 # An execution-engine run key and its creation time are run-local too.
 VOLATILE_KEYS = {"eligible_at_ms", "incarnation", "commit", "attempt", "revision",
-                 "worker_incarnation", "materialization", "run", "created_at_ms"}
+                 "worker_incarnation", "materialization", "run", "created_at_ms",
+                 "accepted_at_ms"}
 # Dispatched-task cancellation outcome of the engine, named as the old route's.
 DISPOSITION = {"held_for_recovery": "held"}
 
@@ -887,7 +888,16 @@ def export_view(store, label):
     directory = store.cwd / f"catalog-{label}"
     store.backend.export(store, directory)
     view = projection(directory)
-    store.record(f"export {label}", 0, json.dumps(view).encode(), b"", 0)
+    # An execution-engine materialization's catalog version digests the
+    # store's own commit identity, so it is run-local like a commit.
+    recorded = {**view, "assets": {
+        key: {**asset, "materializations": [
+            [task, partition, store.normal.token("version", version), size]
+            for task, partition, version, size in asset["materializations"]
+        ]}
+        for key, asset in view["assets"].items()
+    }}
+    store.record(f"export {label}", 0, json.dumps(recorded).encode(), b"", 0)
     return view
 
 

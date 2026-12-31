@@ -62,7 +62,8 @@ _ALL_DONE = _IMPORT + textwrap.dedent('''\
 _ALL_DONE_TASKS = [
     {"name": "join", "inputs": {}, "after": ["other", "root"], "trigger_rule": "all_done"},
     {"name": "root", "inputs": {}, "retry": {"delay_ms": 25}},
-    {"name": "other", "inputs": {}, "assets": ["ns:output"]},
+    # Declaring assets records them on the execution engine.
+    {"name": "other", "inputs": {}, "assets": ["ns:output"], "record_assets": True},
 ]
 _DEADLINE = 2**63 - 1
 _DEADLINE_DAG = (
@@ -284,7 +285,8 @@ class LocalPlanSDK(unittest.TestCase):
                 source = _RETRY_ROOT.replace("POLICY", f'{extras}, "delay_ms":25')
                 path.write_text(source, encoding="utf-8")
                 expected = [
-                    {"name": "root", "inputs": {}, "retry": policy, "assets": ["ns:output"]}
+                    {"name": "root", "inputs": {}, "retry": policy, "assets": ["ns:output"],
+                     "record_assets": True}
                 ]
                 with self.subTest(policy=policy):
                     self.assertEqual(local.plan(path), {"version": 1, "tasks": expected})
@@ -316,8 +318,12 @@ class LocalPlanSDK(unittest.TestCase):
                 (local.resume_linked, (path, db), {}),
                 (local.resume_linked, (path,), {"postgres": True}),
             ]
-            for operation in (local.run, local.resume):
-                cases.append((operation, (path, db), {"artifact_root": folder}))
+            # run and resume of the asset task go to the execution engine,
+            # which records its assets and runs any retry policy.
+            engine = [
+                (operation, (path, db), {"artifact_root": folder})
+                for operation in (local.run, local.resume)
+            ]
             for extended in ('"backoff":"exponential"', '"max_retries":2'):
                 path.write_text(
                     _RETRY_ROOT.replace("POLICY", f'"delay_ms":25, {extended}'),
@@ -329,6 +335,9 @@ class LocalPlanSDK(unittest.TestCase):
                             self, "extended retry requires", ["EXTENDED_RETRY_REQUEST_SCOPE"],
                             operation, *args, **kwargs,
                         )
+                for operation, args, kwargs in engine:
+                    with self.subTest(command=operation.__name__, kwargs=kwargs, extended=extended):
+                        assert_admitted(self, operation, *args, **kwargs)
                 # Unconfigured scalar PostgreSQL pins the same extended policy.
                 for command in ("run", "resume"):
                     _, frame = local._run_request(path, None, 1, postgres=True, command=command)
@@ -412,17 +421,19 @@ class LocalPlanSDK(unittest.TestCase):
                 (local.rerun, (path, db, ["other"], target), {}),
                 (local.resume_linked, (path, db), {}),
             ]
-            for operation in (local.run, local.resume):
-                cases.extend((
-                    (operation, (path,), {"postgres": True}),
-                    (operation, (path, db), {"artifact_root": folder}),
-                ))
             for operation, args, kwargs in cases:
                 with self.subTest(command=operation.__name__, kwargs=kwargs):
                     assert_refused_or_raises(
                         self, "all_done execution requires unconfigured scalar",
                         ["TRIGGER_RULE_REQUEST_SCOPE"], operation, *args, **kwargs,
                     )
+            # run and resume go to the execution engine, which records the
+            # asset and runs the join's trigger rule on either backend.
+            for operation in (local.run, local.resume):
+                for args, kwargs in (((path,), {"postgres": True}),
+                                     ((path, db), {"artifact_root": folder})):
+                    with self.subTest(command=operation.__name__, kwargs=kwargs):
+                        assert_admitted(self, operation, *args, **kwargs)
             native.assert_not_called()
             self.assertFalse(db.exists())
             self.assertFalse(target.exists())

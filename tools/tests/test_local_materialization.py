@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from rflow import _local_cli, local
-from local_plan_check import admit_checks, assert_cli_refused
+from local_plan_check import admit_checks, assert_admitted, assert_cli_refused
 
 
 _TASK = "produce"
@@ -572,21 +572,19 @@ class LocalMaterialization(unittest.TestCase):
             for flags in (("--asset", _ASSET, "--asset", _OTHER), ("--workers", "2")):
                 self._assert_invalid_cli_args([*self.cli, "--asset", _OTHER, *flags])
             backend = self.inspect_cli[2:]
+            # The execution engine runs a subsettable task (its asset slots
+            # are optional) on run and resume; the linked old routes refuse it.
+            db = None if self.postgres else _DB
+            for operation in (local.run, local.resume):
+                with self.subTest(command=operation.__name__):
+                    assert_admitted(self, operation, self.source, db, postgres=self.postgres)
             for args in (
-                ["plan", str(self.source)],
-                ["run", str(self.source), *backend],
-                ["resume", str(self.source), *backend],
                 ["resume-linked", str(self.source), *backend],
                 ["rerun", str(self.source), *(backend if self.postgres else ["--from-db", _DB]),
                  "--asset", _OTHER, "--dry-run"],
             ):
                 with self.subTest(args=args):
-                    if args[0] == "plan":
-                        with redirect_stderr(StringIO()) as stderr:
-                            self.assertEqual(_local_cli.main(args), 2)
-                        self.assertIn("require selected", stderr.getvalue())
-                    else:
-                        assert_cli_refused(self, ["ASSET_SELECTION_OUTSIDE_MATERIALIZATION"], args)
+                    assert_cli_refused(self, ["RECORDED_ASSETS_ROUTE"], args)
 
     @_both_backends
     def test_subset_report_validation_rejects_wrong_selection_and_sibling_evidence(self):
@@ -814,8 +812,9 @@ class LocalMaterialization(unittest.TestCase):
             self.source, db, 1, postgres=self.postgres, artifact_root=self.root
         )
         self.assertEqual(args[0], "run")
+        # On run the declaration records the assets (the execution engine).
         self.assertEqual(json.loads(frame)["tasks"], [
-            {"name": _TASK, "inputs": {}, "assets": [_ASSET, _OTHER]},
+            {"name": _TASK, "inputs": {}, "assets": [_ASSET, _OTHER], "record_assets": True},
         ])
         with patch.object(local.subprocess, "run", return_value=_reply({})) as run:
             self.assertEqual(_local_cli.main(["run", str(self.source), *self.native_backend]), 0)
@@ -850,14 +849,14 @@ class LocalMaterialization(unittest.TestCase):
                     self.assertIn(error, stderr.getvalue())
                     self.assertEqual(stdout.getvalue(), "")
             self.source.write_text(_SOURCE, encoding="utf-8")
-            for root in (None, "", b"/bytes", "relative/root", "/nul\0"):
+            # Without an artifact root, materialize runs on the execution engine.
+            for root in ("", b"/bytes", "relative/root", "/nul\0"):
                 with self.subTest(root=root), self.assertRaisesRegex(ValueError, "absolute path"):
                     local.materialize(self.source, artifact_root=root, **self.selection)
             for asset in (None, b"warehouse:daily", "warehouse:/daily", "warehouse:bad-key", "K:bad"):
                 with self.subTest(asset=asset), self.assertRaises(ValueError):
                     local.inspect_materialization(asset, **self.selection)
             for command in (
-                self.cli[:-2],  # Artifact root is required.
                 self.cli[:2] + self.cli[-2:], self.inspect_cli[:2],  # Backend is required.
                 *([*self.cli, *flags] for flags in (
                     ("--workers", "2"),

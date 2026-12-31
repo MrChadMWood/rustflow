@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from time import sleep
 
-from local_preview import SENTINELS, check_report, command, db_snapshot, require
+from local_preview import SENTINELS, command, db_snapshot, require
 from ordinary_materialization import check_postgres_restart
 from ordinary_multi_materialization import content_id, slots
 from ordinary_rerun import check_effects
@@ -843,12 +843,24 @@ def check_journey(root, flow, python, env, pg=None):
             untouched(cwd, source, cas, db, before)
 
     # Do not reinterpret None, the standalone marker, or an ordinary byte batch.
+    # `rflow run` records the declared assets on the execution engine, so a
+    # two-asset task returning None fails there and records neither asset.
     cwd, source, db, _ = case("ordinary-none", "return None")
-    check_report(
-        invoke("ordinary None", [flow, "run", source, *backend(db)], cwd, db),
-        {"producer": ("succeeded", None)},
+    report = json.loads(
+        invoke("ordinary None", [flow, "run", source, *backend(db)], cwd, db, code=1)
     )
-    require(not inspect(db, A, code=2), "ordinary None produced asset evidence")
+    failed = report["tasks"]["producer"]
+    require(
+        report["route"] == "engine" and failed["state"] == "failed"
+        and failed["failure_class"] == "output_codec"
+        and "returns its asset keys" in failed["failure_message"]
+        and not failed.get("materializations"),
+        f"ordinary None was not refused as a missing asset result: {failed}",
+    )
+    require(
+        json.loads(inspect(db, A, code=1))["materialization"] is None,
+        "ordinary None produced asset evidence",
+    )
     check_effects(cwd, {"producer": 1})
     cwd, source, db, cas = case(
         "standalone-empty",

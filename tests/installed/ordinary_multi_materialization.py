@@ -286,19 +286,23 @@ def check_journey(root, flow, env, pg=None):
             pg.sql("postgres", f"CREATE DATABASE {db}")
 
         if mode == "ordinary":
+            # `rflow run` of the declaration records both assets on the
+            # execution engine (declaring an asset is what records it).
             report = json.loads(invoke(mode, ["run", source], db, cwd))
             result = report["tasks"]["producer"]
+            recorded = result.get("materializations", {})
             require(
-                result["status"] == "succeeded" and result["value"] is False,
-                "ordinary multi-asset declaration changed scalar run behavior",
+                report["route"] == "engine" and result["state"] == "succeeded"
+                and recorded.keys() == PAYLOADS.keys(),
+                f"the ordinary run did not record both declared assets: {result}",
             )
-            before = snapshot(db)
             for key in PAYLOADS:
+                found = json.loads(invoke(mode, ["inspect-materialization", key], db))
                 require(
-                    not invoke(mode, ["inspect-materialization", key], db, code=2),
-                    "ordinary run produced materialization evidence",
+                    found["route"] == "engine"
+                    and found["materialization"]["digest"] == recorded[key]["digest"],
+                    f"{key}: inspect-materialization does not read the recorded asset: {found}",
                 )
-            require(before == snapshot(db), "inspection changed ordinary run")
             check_effects(cwd, {"producer": 1})
             continue
 

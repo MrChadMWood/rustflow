@@ -28,7 +28,8 @@ def other():
 )
 _AFFECTED = {"data:_a/Part_2": "produce", "data:z": "produce"}
 _TASKS = [
-    {"name": "produce", "inputs": {}, "assets": list(_AFFECTED)},
+    # Declaring assets records them (the execution engine's plans).
+    {"name": "produce", "inputs": {}, "assets": list(_AFFECTED), "record_assets": True},
     {"name": "other", "inputs": {}},
 ]
 _LINEAGE = {

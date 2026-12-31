@@ -92,6 +92,34 @@ class RecordedAssetDeclarations(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "output_codec cannot share"):
             local._plan(plain)
 
+    def test_on_the_engine_declaring_assets_records_them(self):
+        # The engine's plans (run, resume, rerun, deployment): record_assets
+        # restates a declaration, which may carry checks, be subsettable with
+        # retry, or yield its assets.
+        source = (
+            "from rflow.local import task\n\n"
+            '@task(assets=["s:a", "s:b"], subsettable=True, retry={"delay_ms": 1},\n'
+            '      checks={"c": "s:a"})\n'
+            "def a(requested_assets):\n    return {}\n\n"
+            '@task(assets=["s:y"], semantic_yield="bytes_v1")\n'
+            "def y():\n    yield ('s:y', b'')\n"
+        )
+        _, tasks = local._plan(source, open_scope_out=[])
+        self.assertTrue(tasks["a"]["record_assets"] and tasks["y"]["record_assets"])
+        self.assertEqual(tasks["y"]["semantic_yield"], "bytes_v1")
+        whole = source.replace(", subsettable=True", "").replace("a(requested_assets)", "a()")
+        self.assertEqual(local._plan(whole, open_scope_out=[])[1]["a"]["checks"],
+                         {"c": {"asset": "s:a"}})
+        for decorator, message in {
+            '@task(checks={"c": "s:a"})': "checks require declared assets",
+            '@task(semantic_yield="bytes_v1")': "semantic_yield requires declared assets",
+        }.items():
+            text = f"from rflow.local import task\n\n{decorator}\ndef a():\n    yield 1\n"
+            with self.subTest(decorator), self.assertRaisesRegex(ValueError, message):
+                local._plan(text, open_scope_out=[])
+        # The decorator itself admits checks beside declared assets.
+        self.assertTrue(callable(local.task(assets=["s:a"], checks={"c": "s:a"})(lambda: 1)))
+
     def test_worker_request_matches_the_exact_declaration(self):
         request = {
             "version": 1, "source": _SOURCE, "task": "regions", "inputs": {},

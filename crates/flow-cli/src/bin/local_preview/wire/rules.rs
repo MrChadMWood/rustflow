@@ -349,10 +349,27 @@ fn named_graph(input: &Input) -> Option<(usize, usize, bool)> {
     ))
 }
 
-fn recorded(plan: &Plan, name: &String) -> bool {
+fn recorded(plan: &Plan, name: &String, engine: bool) -> bool {
     plan.tasks
         .iter()
-        .any(|task| task.record_assets && &task.name == name)
+        .any(|task| recording(task, engine) && &task.name == name)
+}
+
+/// `name` declares exactly one asset.
+fn one_asset(plan: &Plan, name: &String) -> bool {
+    plan.tasks
+        .iter()
+        .any(|task| &task.name == name && task.assets.len() == 1)
+}
+
+/// The task records its assets: on the execution engine every task that
+/// declares assets does; elsewhere only a `record_assets` task.
+fn recording(task: &Task, engine: bool) -> bool {
+    if engine {
+        task.records()
+    } else {
+        task.record_assets
+    }
 }
 
 fn sqlite(input: &Input) -> bool {
@@ -1348,8 +1365,9 @@ pub static RULES: &[Rule] = &[
         message: "asset checks require record_assets, and record_assets requires declared assets",
         hint: "declare assets and record_assets together with checks",
         check: |i| {
+            let engine = i.read.engine;
             task_at(i.plan, "", |task| {
-                !task.checks.is_empty() && !task.record_assets
+                !task.checks.is_empty() && !recording(task, engine)
                     || task.record_assets && task.assets.is_empty()
             })
         },
@@ -1397,15 +1415,29 @@ pub static RULES: &[Rule] = &[
         hint: "keep recorded assets on plain tasks with no data consumers",
         check: |i| {
             let plan = i.plan;
-            if !plan.has_recorded_assets() {
+            let engine = i.read.engine;
+            if !plan.tasks.iter().any(|task| recording(task, engine)) {
                 return None;
             }
             task_at(plan, "", |task| {
-                (task.subsettable && !task.record_assets)
-                    || (!task.assets.is_empty() && !task.record_assets)
-                    || task.inputs.values().any(|name| recorded(plan, name))
-                    || task.input_slots.values().any(|name| recorded(plan, name))
-                    || (task.record_assets
+                (task.subsettable && !recording(task, engine))
+                    || (!task.assets.is_empty() && !recording(task, engine))
+                    || task
+                        .inputs
+                        .iter()
+                        // On the engine a consumer reads a one-asset
+                        // task's asset (`engine::lower`).
+                        .any(|(parameter, name)| {
+                            recorded(plan, name, engine)
+                                && !(engine
+                                    && one_asset(plan, name)
+                                    && !task.input_slots.contains_key(parameter))
+                        })
+                    || task
+                        .input_slots
+                        .values()
+                        .any(|name| recorded(plan, name, engine))
+                    || (recording(task, engine)
                         && (task.assets.len() > MAX_RECORDED_ASSETS
                             || (task.subsettable && task.assets.len() < 2)
                             || task.checks.len() > MAX_ASSET_CHECKS
@@ -1422,7 +1454,9 @@ pub static RULES: &[Rule] = &[
                             || task.output_codec.is_some()
                             || task.deadline_at_ms.is_some()
                             || task.trigger_rule.is_some()
-                            || task.semantic_yield.is_some()
+                            // The engine collects a yielding body's
+                            // assets once it returns normally.
+                            || (task.semantic_yield.is_some() && !engine)
                             // A consumer task's `once: true` (CAP-04) is
                             // the engine's: its applications are its
                             // once targets.
@@ -1527,11 +1561,12 @@ pub static RULES: &[Rule] = &[
         message: "semantic_yield applies only to materialization",
         hint: "materialize the asset, or remove semantic_yield",
         check: |i| {
+            // The engine runs a yielding body of a task that declares assets.
             if i.read.materialization {
                 return None;
             }
             task_at(i.plan, "semantic_yield", |task| {
-                task.semantic_yield.is_some()
+                task.semantic_yield.is_some() && !(i.read.engine && task.records())
             })
         },
     },
@@ -1704,7 +1739,7 @@ pub static RULES: &[Rule] = &[
                 return None;
             }
             task_at(i.plan, "assets", |task| {
-                !task.assets.is_empty() && !task.record_assets
+                !task.assets.is_empty() && !recording(task, i.read.engine)
             })
         },
     },
@@ -1793,6 +1828,11 @@ pub static RULES: &[Rule] = &[
         hint: "use rflow materialize",
         check: |i| {
             let plan = i.plan;
+            // The engine materializes a `selected_assets` selection, and
+            // runs subsettable tasks of any plan.
+            if !plan.selected_assets.is_empty() && !i.read.engine {
+                return at(true, "/selected_assets");
+            }
             if i.read.materialization {
                 return None;
             }
@@ -1804,7 +1844,7 @@ pub static RULES: &[Rule] = &[
                 return at(true, "");
             }
             task_at(plan, "subsettable", |task| {
-                task.subsettable && !task.record_assets
+                task.subsettable && !recording(task, i.read.engine)
             })
         },
     },

@@ -396,7 +396,7 @@ def check_assets_refused(journey, backend):
     out = journey.command(
         "object plan with assets refuses",
         [journey.flow, "run", cwd / "dag.py", *storage, "--artifact-root", cas],
-        cwd=cwd, env=env, code=2, error="output_codec cannot share a plan with asset declarations",
+        cwd=cwd, env=env, code=2, error="a task that declares assets records them on the execution engine, so it takes no output_codec",
     )
     require(not out.strip() and not list(cwd.glob("run.sqlite*")) and not list(cas.iterdir()),
             "refused object assets wrote state or a report")

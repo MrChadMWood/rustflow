@@ -471,8 +471,8 @@ quote row data, so by default only the class leaves the deployment. The
 root's `failure_messages` coverage code is `not_exported` or `redacted`
 (the stored redacted text, at most 1,024 bytes).
 
-An asset task declared with `record_assets=True` (or YAML assets run with
-`rflow run` or `rflow materialize`) retains its authored keys, check names and
+An asset task run on the execution engine (any task that declares assets,
+in Python or YAML, under `rflow run` or `rflow materialize`) retains its authored keys, check names and
 severities: its assets carry `key` (for example `sales:totals/by_region`),
 and each `check_result` names the authored `check` and its `severity`
 (`error` or `warn`); a failed `warn` check counts as `warned` in the asset

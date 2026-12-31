@@ -20,7 +20,8 @@ def producer():
 
     mode = Path("mode").read_text(encoding="ascii").strip()
     if mode == "ordinary":
-        return False
+        # `rflow run` records the declared assets on the execution engine.
+        return {"ns:a": b"a", "ns:b": b"b"}
     if mode == "exception":
         raise RuntimeError("G1_SENTINEL_EXCEPTION_81C2E9")
     a = bytes(range(256)) * 4

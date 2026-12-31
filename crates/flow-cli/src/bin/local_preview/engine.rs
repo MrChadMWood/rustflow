@@ -149,29 +149,14 @@ pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
 /// no facet; it is a parameter because later stages add backend facets.
 pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
-    let checks: [(bool, Facet); 8] = [
+    // Every task that declares assets records them on the engine (G-04),
+    // with or without an artifact root: subsettable and yielding bodies,
+    // empty assets and a `materialize` selection (`selected_assets`)
+    // included. Only the old `rflow materialize` command forms still run
+    // the old materialization route, and they do not come here.
+    let checks: [(bool, Facet); 4] = [
         (plan.keyed_child.is_some(), facet("keyed_child", 6)),
         (plan.monthly_window.is_some(), facet("monthly_window", 6)),
-        // A `record_assets` task records its assets on the engine (G-04);
-        // an asset declaration without it, and recording into an artifact
-        // root (the ordinary materialization route), stay on the old route.
-        (
-            any(|task| !task.record_assets && (!task.assets.is_empty() || !task.checks.is_empty()))
-                || (plan.has_recorded_assets() && plan.artifacts),
-            facet("assets", 6),
-        ),
-        (
-            any(|task| task.subsettable || task.semantic_yield.is_some()),
-            facet("asset_yield", 6),
-        ),
-        (
-            plan.requested_asset.is_some() || plan.requested_assets.is_some(),
-            facet("asset_selection", 6),
-        ),
-        (
-            plan.completed_empty || plan.empty_asset.is_some(),
-            facet("empty_asset", 6),
-        ),
         (
             any(|task| !task.resources.is_empty()),
             facet("resources", 6),
@@ -201,8 +186,9 @@ fn digest(domain: &str, value: &Value) -> String {
     blob_digest(format!("{domain}\0{value}").as_bytes())
 }
 
-/// The output slot of each asset a `record_assets` task declares, in key
-/// order: `asset_00`, `asset_01`, ... (two digits keep them ascending).
+/// The output slot of each asset a task declares, in key order:
+/// `asset_00`, `asset_01`, ... (two digits keep them ascending). A task
+/// that declares assets records them (`record_assets` restates it).
 pub fn asset_slots(task: &wire::Task) -> Vec<(String, String)> {
     let mut keys: Vec<&String> = task.assets.iter().collect();
     keys.sort();
@@ -213,15 +199,30 @@ pub fn asset_slots(task: &wire::Task) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The engine's asset declaration of a `record_assets` task: its asset
-/// slots and its checks, exactly as the task declares them.
-fn task_assets(task: &wire::Task) -> flow_engine::TaskAssets {
+/// The slot of `producer`'s one recorded asset, which a data input of
+/// another task reads; `None` for any other producer.
+fn single_asset_slot(plan: &Plan, producer: &str) -> Option<String> {
+    let task = plan.tasks.iter().find(|task| task.name == producer)?;
+    let [(_, slot)] = &asset_slots(task)[..] else {
+        return None;
+    };
+    task.records().then(|| slot.clone())
+}
+
+/// The engine's asset declaration of a task that declares assets: the
+/// slots of the assets it records in this run (`requested`, every declared
+/// one without a selection) and its checks over them.
+fn task_assets(task: &wire::Task, requested: &dyn Fn(&str) -> bool) -> flow_engine::TaskAssets {
     use flow_model::result_bundle::CheckSeverity as Declared;
     flow_engine::TaskAssets {
-        outputs: asset_slots(task).into_iter().collect(),
+        outputs: asset_slots(task)
+            .into_iter()
+            .filter(|(asset, _)| requested(asset))
+            .collect(),
         checks: task
             .checks
             .iter()
+            .filter(|(_, check)| requested(&check.asset))
             .map(|(name, check)| {
                 let severity = match check.severity {
                     Some(Declared::Warn) => flow_store_api::CheckSeverity::Warn,
@@ -325,10 +326,13 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             let binding = bound.entry(predecessor.as_str()).or_insert(0);
             let ordinal = *binding;
             *binding += 1;
+            // A task that records one asset passes its value: the asset's
+            // slot (the engine records it and the consumer reads it).
             let slot = task
                 .input_slots
                 .get(parameter)
                 .cloned()
+                .or_else(|| single_asset_slot(plan, predecessor))
                 .unwrap_or_else(|| RETURN_SLOT.to_owned());
             edges.insert(
                 (predecessor.as_str(), ordinal),
@@ -355,15 +359,16 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             definition: digest("rustflow/python-task/v2", &definition),
             inputs: digest("rustflow/python-inputs/v1", &task_inputs(plan, task)),
             // Named outputs replace the one `return` slot; every slot is
-            // required, and each is encoded once by its own codec. A
-            // `record_assets` task has one slot per declared asset.
-            outputs: if task.record_assets {
+            // required, and each is encoded once by its own codec. A task
+            // that declares assets has one slot per declared asset, each
+            // optional when it is subsettable (any nonempty subset).
+            outputs: if task.records() {
                 asset_slots(task)
                     .into_iter()
                     .map(|(_, slot)| SlotContract {
                         slot,
                         codec_contract: default_codec_contract(),
-                        required: true,
+                        required: !task.subsettable,
                         keyed: false,
                     })
                     .collect()
@@ -416,8 +421,8 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
     let assets = plan
         .tasks
         .iter()
-        .filter(|task| task.record_assets)
-        .map(|task| (task.name.clone(), task_assets(task)))
+        .filter(|task| task.records())
+        .map(|task| (task.name.clone(), task_assets(task, &|_| true)))
         .collect();
     let code = PlanCode {
         code,
@@ -425,7 +430,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         functions,
     }
     .to_code();
-    Ok(Lowered {
+    let mut lowered = Lowered {
         plan: PlanSpec {
             tasks,
             code: Some(code.clone()),
@@ -466,7 +471,95 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             context: None,
         },
         code,
-    })
+    };
+    if !plan.selected_assets.is_empty() {
+        select_assets(plan, &mut lowered.plan)?;
+    }
+    Ok(lowered)
+}
+
+/// The refusal of a `rflow materialize` selection the plan cannot meet.
+fn selection_refused(why: &str) -> Error {
+    Error::Engine(format!(
+        "ENGINE_ASSET_SELECTION: {why}; select declared, unpartitioned asset keys \
+         (partitions are selected with rflow run --partition); nothing was written"
+    ))
+}
+
+/// Narrow a lowered plan to `rflow materialize --asset KEY`: the tasks that
+/// produce the selected assets and every task they depend on, through data
+/// inputs and `after`. A subsettable producer records exactly the selected
+/// keys it declares, each required; any other producer records all of its
+/// assets, since its invocation is indivisible (selecting one member of a
+/// non-subsettable producer expands to the whole invocation). Tasks that
+/// only follow the producers do not run.
+fn select_assets(plan: &Plan, spec: &mut PlanSpec) -> Result<()> {
+    if !spec.partitions.is_empty() {
+        return Err(selection_refused("the plan has partitioned assets"));
+    }
+    let selected = &plan.selected_assets;
+    let mut keep: std::collections::BTreeSet<String> = Default::default();
+    for key in selected {
+        let Some(task) = plan.tasks.iter().find(|task| task.assets.contains(key)) else {
+            return Err(selection_refused(&format!("no task declares asset {key}")));
+        };
+        keep.insert(task.name.clone());
+    }
+    for producer in &keep {
+        let task = plan
+            .tasks
+            .iter()
+            .find(|task| &task.name == producer)
+            .ok_or(Error::Contract)?;
+        if !task.subsettable {
+            continue;
+        }
+        let requested = |asset: &str| selected.iter().any(|key| key == asset);
+        let narrowed = task_assets(task, &requested);
+        let slots: Vec<&String> = narrowed.outputs.values().collect();
+        let spec_task = spec
+            .tasks
+            .iter_mut()
+            .find(|spec_task| &spec_task.task == producer)
+            .ok_or(Error::Contract)?;
+        spec_task.outputs.retain(|slot| slots.contains(&&slot.slot));
+        for slot in &mut spec_task.outputs {
+            slot.required = true;
+        }
+        spec.assets.insert(producer.clone(), narrowed);
+    }
+    let mut pending: Vec<String> = keep.iter().cloned().collect();
+    while let Some(name) = pending.pop() {
+        let task = spec
+            .tasks
+            .iter()
+            .find(|task| task.task == name)
+            .ok_or(Error::Contract)?;
+        for edge in &task.after {
+            if keep.insert(edge.predecessor.clone()) {
+                pending.push(edge.predecessor.clone());
+            }
+        }
+    }
+    spec.tasks.retain(|task| keep.contains(&task.task));
+    spec.assets.retain(|task, _| keep.contains(task));
+    spec.requires.retain(|task, _| keep.contains(task));
+    spec.order.retain(|task, _| keep.contains(task));
+    spec.sources.retain(|task, _| keep.contains(task));
+    spec.structure
+        .bindings
+        .retain(|task, _| keep.contains(task));
+    let bound: Vec<String> = spec
+        .structure
+        .bindings
+        .values()
+        .flatten()
+        .map(|binding| binding.asset.clone())
+        .collect();
+    spec.structure
+        .assets
+        .retain(|asset, _| bound.contains(asset));
+    Ok(())
 }
 
 /// The run parameters of a run submitted without any.

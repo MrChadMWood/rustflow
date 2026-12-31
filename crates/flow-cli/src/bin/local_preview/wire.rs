@@ -306,6 +306,34 @@ pub enum SemanticYield {
     BytesV1,
 }
 
+/// Most asset keys one `rflow materialize` selection names.
+pub const MAX_SELECTED_ASSETS: usize = 64;
+
+fn present_selected_assets<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    let keys = Vec::<String>::deserialize(d)?;
+    if keys.is_empty()
+        || keys.len() > MAX_SELECTED_ASSETS
+        || !keys.windows(2).all(|pair| pair[0] < pair[1])
+        || !keys
+            .iter()
+            .all(|key| flow_engine::structure::valid_asset_key(key))
+    {
+        return Err(de::Error::custom("invalid asset selection"));
+    }
+    Ok(keys)
+}
+
+impl Task {
+    /// The task records its declared assets with its accepted success: on
+    /// the execution engine every task that declares assets does, and
+    /// `record_assets` restates it.
+    pub fn records(&self) -> bool {
+        self.record_assets || !self.assets.is_empty()
+    }
+}
+
 fn present_semantic_yield<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<SemanticYield>, D::Error> {
@@ -647,6 +675,15 @@ pub struct Plan {
         skip_serializing_if = "Option::is_none"
     )]
     pub empty_asset: Option<String>,
+    /// `rflow materialize --asset KEY` on the execution engine: the asset
+    /// keys the run materializes (sorted, distinct). Empty for every other
+    /// plan.
+    #[serde(
+        default,
+        deserialize_with = "present_selected_assets",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub selected_assets: Vec<String>,
     /// Plan-wide task, exchange and staging budgets. Omitted means the
     /// defaults; a present value is part of the plan revision.
     #[serde(

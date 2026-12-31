@@ -80,6 +80,15 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
             r#"{"name":"a","inputs":{},"loss_policy":"retry_safe","retry":{"delay_ms":10}}"#,
             r#"{"name":"b","inputs":{"x":"a"},"trigger_rule":"all_done"}"#,
         ]),
+        // Every asset declaration records on the engine (stage 6): plain,
+        // with an artifact root, subsettable, yielding and selected.
+        frame(&[r#"{"name":"a","inputs":{},"assets":["s:a"]}"#]),
+        r#"{"version":1,"source":"...","artifacts":true,"tasks":[{"name":"a","inputs":{},"assets":["s:a"],"record_assets":true}]}"#
+            .to_owned(),
+        frame(&[r#"{"name":"a","inputs":{},"assets":["s:a","s:b"],"subsettable":true}"#]),
+        frame(&[r#"{"name":"a","inputs":{},"assets":["s:a"],"semantic_yield":"bytes_v1"}"#]),
+        r#"{"version":1,"source":"...","selected_assets":["s:a"],"tasks":[{"name":"a","inputs":{},"assets":["s:a"]}]}"#
+            .to_owned(),
     ] {
         assert_eq!(
             names(&legacy_facets(&parse(&raw), false)),
@@ -88,10 +97,6 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
         );
     }
     let legacy: &[(String, &[&str])] = &[
-        (
-            frame(&[r#"{"name":"a","inputs":{},"assets":["s:a"]}"#]),
-            &["assets"],
-        ),
         (
             frame(&[
                 r#"{"name":"a","inputs":{}}"#,
@@ -552,16 +557,23 @@ fn a_recording_task_retries_on_the_engine_and_is_refused_on_old_routes() {
     let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
     engine.submit(&lowered.plan, &lowered.request).unwrap();
 
-    // The artifact-root route and a subsettable recording keep the refusal.
+    // An artifact root and a subsettable recording run on the engine too,
+    // where a subsettable task's asset slots are optional; the old rows
+    // (off the engine) still refuse the retry.
     let artifacts = raw.replacen(r#""tasks""#, r#""artifacts":true,"tasks""#, 1);
-    assert_eq!(names(&legacy_facets(&parse(&artifacts), false)), ["assets"]);
+    assert!(legacy_facets(&parse(&artifacts), false).is_empty());
     let subset = frame(&[&task.replace(
         r#"["history:raw"]"#,
-        r#"["history:raw","history:clean"],"subsettable":true"#,
+        r#"["history:clean","history:raw"],"subsettable":true"#,
     )]);
-    assert_eq!(
-        names(&legacy_facets(&parse(&subset), false)),
-        ["asset_yield"]
+    assert!(legacy_facets(&parse(&subset), false).is_empty());
+    let lowered = lower(&routed(&subset, true).unwrap(), Some("subset")).unwrap();
+    assert!(
+        lowered.plan.tasks[0]
+            .outputs
+            .iter()
+            .all(|slot| !slot.required),
+        "a subsettable task's asset slots are optional"
     );
     for old in [artifacts, subset] {
         let Err(refused) = routed(&old, false) else {
@@ -2487,5 +2499,122 @@ fn a_partitioned_plan_lowers_selects_and_dry_runs() {
     assert!(
         refused.contains("ENGINE_ROUTE_UNAVAILABLE: a plan with partitioned assets"),
         "{refused}"
+    );
+}
+
+/// Every asset declaration records on the engine, without `record_assets`:
+/// a plain declaration, a subsettable task (optional slots) and a yielding
+/// body are admitted and lowered; `selected_assets` (`rflow materialize
+/// --asset`) narrows the run to the producers of the selected keys and
+/// their upstream, a subsettable producer to exactly the selected keys.
+#[test]
+fn asset_declarations_record_on_the_engine_and_a_selection_narrows_the_run() {
+    let tasks = [
+        r#"{"name":"load","inputs":{}}"#,
+        r#"{"name":"regions","inputs":{"rows":"load"},"assets":["s:east","s:north","s:west"],"subsettable":true,"checks":{"east_ok":{"asset":"s:east"},"west_ok":{"asset":"s:west"}}}"#,
+        r#"{"name":"totals","inputs":{},"assets":["s:audit","s:totals"]}"#,
+        r#"{"name":"yielded","inputs":{},"assets":["s:yield"],"semantic_yield":"bytes_v1"}"#,
+        r#"{"name":"notify","inputs":{},"after":["regions","totals"]}"#,
+    ];
+    let raw = frame(&tasks);
+    let plan = routed(&raw, true).unwrap();
+    // Off the engine the same plan keeps the old refusals.
+    assert!(routed(&raw, false).is_err());
+    let whole = lower(&plan, Some("whole")).unwrap();
+    assert_eq!(whole.plan.tasks.len(), 5);
+    let regions = whole
+        .plan
+        .tasks
+        .iter()
+        .find(|t| t.task == "regions")
+        .unwrap();
+    assert_eq!(regions.outputs.len(), 3);
+    assert!(regions.outputs.iter().all(|slot| !slot.required));
+    let totals = whole
+        .plan
+        .tasks
+        .iter()
+        .find(|t| t.task == "totals")
+        .unwrap();
+    assert!(totals.outputs.iter().all(|slot| slot.required));
+    assert_eq!(whole.plan.assets["yielded"].outputs.len(), 1);
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    engine.submit(&whole.plan, &whole.request).unwrap();
+
+    let selected = raw.replacen(
+        r#""tasks""#,
+        r#""selected_assets":["s:audit","s:west"],"tasks""#,
+        1,
+    );
+    let lowered = lower(&routed(&selected, true).unwrap(), Some("selected")).unwrap();
+    let names: Vec<&str> = lowered.plan.tasks.iter().map(|t| t.task.as_str()).collect();
+    assert_eq!(names, ["load", "regions", "totals"]);
+    let regions = &lowered.plan.tasks[1];
+    assert_eq!(regions.outputs.len(), 1);
+    assert!(regions.outputs[0].required);
+    assert_eq!(
+        lowered.plan.assets["regions"].outputs,
+        BTreeMap::from([("s:west".to_owned(), "asset_02".to_owned())])
+    );
+    assert_eq!(
+        lowered.plan.assets["regions"]
+            .checks
+            .keys()
+            .collect::<Vec<_>>(),
+        ["west_ok"]
+    );
+    // A non-subsettable producer is indivisible: both of its assets.
+    assert_eq!(lowered.plan.assets["totals"].outputs.len(), 2);
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    engine.submit(&lowered.plan, &lowered.request).unwrap();
+
+    let unknown = raw.replacen(r#""tasks""#, r#""selected_assets":["s:none"],"tasks""#, 1);
+    match lower(&routed(&unknown, true).unwrap(), Some("unknown")) {
+        Err(Error::Engine(message)) => {
+            assert!(message.starts_with("ENGINE_ASSET_SELECTION:"), "{message}");
+            assert!(message.contains("s:none"), "{message}");
+        }
+        _ => panic!("an undeclared selection was lowered"),
+    }
+    // A selection off the engine is refused before any state.
+    assert!(
+        routed(&selected, false)
+            .err()
+            .unwrap()
+            .contains(&"ASSET_SELECTION_OUTSIDE_MATERIALIZATION")
+    );
+}
+
+/// On the engine a task that records one asset passes the asset's value to
+/// a task that takes it as an input (the edge reads the asset's slot); a
+/// task that records several assets passes none.
+#[test]
+fn a_one_asset_task_passes_its_asset_value_on_the_engine() {
+    let raw = frame(&[
+        r#"{"name":"a","inputs":{},"assets":["s:a"]}"#,
+        r#"{"name":"b","inputs":{"n":"a"}}"#,
+    ]);
+    let lowered = lower(&routed(&raw, true).unwrap(), Some("value")).unwrap();
+    let b = lowered.plan.tasks.iter().find(|t| t.task == "b").unwrap();
+    assert_eq!(b.after[0].slot.as_deref(), Some("asset_00"));
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    engine.submit(&lowered.plan, &lowered.request).unwrap();
+    // Off the engine the recording task still passes no value.
+    let recorded = raw.replace(
+        r#""assets":["s:a"]"#,
+        r#""assets":["s:a"],"record_assets":true"#,
+    );
+    assert!(
+        routed(&recorded, false)
+            .err()
+            .unwrap()
+            .contains(&"RECORDED_ASSETS_TASK")
+    );
+    let several = raw.replace(r#"["s:a"]"#, r#"["s:a","s:b"]"#);
+    assert!(
+        routed(&several, true)
+            .err()
+            .unwrap()
+            .contains(&"RECORDED_ASSETS_TASK")
     );
 }

@@ -39,11 +39,18 @@ A run with a context (why it started: an automation's request, or a
 manual run's ``--param`` values) adds ``"run"``, the context document;
 ``rflow.local.run_context()`` returns it as a ``RunContext`` during the
 attempt and ``None`` without one.
-A ``record_assets`` task receives ``"assets": {slot: ASSET}``, one slot per
-declared asset key, and ``"checks": [NAME, ...]`` when it declares checks.
-It returns an ``AssetResult``, a dict whose keys are exactly the declared
-asset keys, or (one declared key) the asset's value itself; each value is
-encoded by the slot's codec. A succeeded reply carries the reported
+A task that declares assets receives ``"assets": {slot: ASSET}``, one slot
+per asset key it records in this run, and ``"checks": [NAME, ...]`` when it
+declares checks. It returns an ``AssetResult``, a dict whose keys are
+exactly those asset keys, or (one key) the asset's value itself; each value
+is encoded by the slot's codec, and ``EMPTY`` (or ``COMPLETED_EMPTY``)
+reports the asset empty. A subsettable task's slots are listed in
+``"optional": [SLOT, ...]``: it returns any nonempty subset of its keys. A
+generator body (``semantic_yield``) yields ``(ASSET, value)`` pairs instead,
+each key at most once, and they are recorded only if it returns normally.
+A body with a ``requested_assets`` parameter receives the sorted keys of
+``"assets"``, and one with ``requested_asset`` the one key (``rflow
+materialize --asset``). A succeeded reply carries the reported
 verdicts as ``"checks": {NAME: "pass" | "fail" | "error"}``.
 Partitions: a slot holding a partitioned asset is keyed, and
 ``"slices": {slot: {"asset", "domain", "reported", "keys": [KEY, ...],
@@ -109,6 +116,7 @@ import hashlib
 import importlib
 import importlib.machinery
 import importlib.util
+import inspect
 import os
 import re
 import sys
@@ -117,7 +125,7 @@ import types
 from . import _structure, _values, local
 from ._local_worker import _HEX_DIGITS, _REPLY_HOOK, _REPORTED_FAILURE, main
 from .local import (
-    EMPTY, UNCHANGED, AssetResult, Batch, Batches, Evaluation, RetryTask, RunContext, Slices,
+    COMPLETED_EMPTY, EMPTY, UNCHANGED, AssetResult, Batch, Batches, Evaluation, RetryTask, RunContext, Slices,
     Source, Throttled, _Capture, _Defer, _KEEP_CURSOR, _decode, _identifier, _version_one,
 )
 
@@ -348,7 +356,51 @@ def _slice_values(asset, value, request):
     return values, empty
 
 
-def _asset_values(value, assets, declared_checks, slices=None, check_assets=None):
+def _requested(function, assets, inputs):
+    """``{"requested_asset": KEY}`` or ``{"requested_assets": [KEY, ...]}``
+    when the body takes that parameter unbound, else ``{}``; ``None`` (with
+    the reason reported) when it takes ``requested_asset`` and this run
+    requests more than one key."""
+    try:
+        parameters = inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return {}
+    keys = sorted(assets.values())
+    if "requested_assets" in parameters and "requested_assets" not in inputs:
+        return {"requested_assets": keys}
+    if "requested_asset" in parameters and "requested_asset" not in inputs:
+        if len(keys) != 1:
+            _failure(
+                f"the task takes requested_asset and this run requests {len(keys)} of its "
+                "assets; select one with rflow materialize --asset KEY, or take "
+                "requested_assets"
+            )
+            return None
+        return {"requested_asset": keys[0]}
+    return {}
+
+
+def _yielded(generator, keys):
+    """The ``{key: value}`` a ``semantic_yield`` body yielded, or ``None``
+    (with the reason reported) when an item is not a pair of a declared key
+    and its value, or names a key twice. A raise propagates: nothing it
+    yielded is recorded."""
+    yielded = {}
+    for item in generator:
+        if type(item) is not tuple or len(item) != 2 or item[0] not in keys or item[0] in yielded:
+            generator.close()
+            _failure(
+                "a semantic_yield task yields (asset key, value) pairs, each declared key at "
+                f"most once; {sorted(keys)} are declared"
+            )
+            return None
+        yielded[item[0]] = item[1]
+    return yielded
+
+
+def _asset_values(
+    value, assets, declared_checks, slices=None, check_assets=None, optional=frozenset(),
+):
     """The slot values, partition values, empty reports and verdicts of a
     ``record_assets`` body: ``(values, keyed, empty, verdicts)``, where
     ``values`` maps a plain slot to its value, ``keyed`` a keyed slot to
@@ -362,18 +414,26 @@ def _asset_values(value, assets, declared_checks, slices=None, check_assets=None
     slices = slices or {}
     check_assets = check_assets or {}
     keys = set(assets.values())
+    # The keys of a subsettable task's slots: any nonempty subset is returned.
+    subset = {assets[slot] for slot in optional}
     if type(value) is AssetResult:
         outputs, verdicts = value.outputs, value.checks
-    elif type(value) is dict and value.keys() == keys:
+    elif type(value) is dict and value.keys() and value.keys() <= keys and (
+        keys - value.keys() <= subset
+    ):
         outputs, verdicts = value, {}
     elif len(keys) == 1:
         outputs, verdicts = {next(iter(keys)): value}, {}
     else:
         outputs, verdicts = value, {}
-    if type(outputs) is not dict or outputs.keys() != keys:
+    if (
+        type(outputs) is not dict or not outputs or not outputs.keys() <= keys
+        or not keys - outputs.keys() <= subset
+    ):
         _REPORTED_FAILURE[0] = ValueError(
-            f"a record_assets task returns every declared asset key {sorted(keys)}: an "
-            "AssetResult, a dict with exactly those keys, or the value of its one key"
+            f"a task that records assets returns its asset keys {sorted(keys)}"
+            + (" (a subsettable task any nonempty subset of them)" if subset else "")
+            + ": an AssetResult, a dict with those keys, or the value of its one key"
         )
         return None
     def verdict(given):
@@ -393,12 +453,14 @@ def _asset_values(value, assets, declared_checks, slices=None, check_assets=None
         return None
     values, keyed, empty = {}, {}, []
     for slot, key in assets.items():
+        if key not in outputs:
+            continue  # An unfilled slot of a subsettable task.
         if slot in slices:
             found = _slice_values(key, outputs[key], slices[slot])
             if found is None:
                 return None
             keyed[slot] = found
-        elif outputs[key] is EMPTY:
+        elif outputs[key] is EMPTY or outputs[key] is COMPLETED_EMPTY:
             empty.append(slot)
         else:
             values[slot] = outputs[key]
@@ -407,6 +469,9 @@ def _asset_values(value, assets, declared_checks, slices=None, check_assets=None
     for name in sorted(verdicts):
         given = verdicts[name]
         slot = by_asset.get(check_assets.get(name))
+        if check_assets.get(name) is not None and check_assets[name] not in outputs:
+            _failure(f"check {name} is over asset {check_assets[name]}, which is not returned")
+            return None
         if slot not in keyed:
             if type(given) is dict:
                 _failure(f"check {name} is over an unpartitioned asset: True, False or \"error\"")
@@ -703,7 +768,7 @@ def _decode_request(raw):
     keys = {"version", "code", "task", "inputs", "outputs", "dir", "trusted", "retry"}
     optional = {
         "checkpoint", "checkpoint_hex", "bound", "function", "assets", "checks", "run", "evaluator",
-        "asset_inputs", "slices", "check_assets", "selection", "limits", "source",
+        "asset_inputs", "slices", "check_assets", "selection", "limits", "source", "optional",
     }
     if not _version_one(message) or not keys <= message.keys() <= keys | optional:
         raise ValueError("invalid engine worker request")
@@ -757,6 +822,12 @@ def _decode_request(raw):
         or declared_checks != sorted(set(declared_checks))
     ):
         raise ValueError("invalid engine worker checks")
+    optional = message.get("optional", [])
+    if type(optional) is not list or (optional and (
+        assets is None or not set(optional) <= assets.keys() or len(set(optional)) != len(optional)
+    )):
+        raise ValueError("invalid engine worker optional slots")
+    optional = frozenset(optional)
     slices = _output_slices(message.get("slices"), assets)
     selection = _selection(message.get("selection"))
     check_assets = message.get("check_assets", {})
@@ -857,10 +928,21 @@ def _decode_request(raw):
         function = _task(_import(code), function_name)
         if evaluator == "recovery":  # AU-11.
             return _recover(function, message["run"])
+        if assets is not None:
+            # The asset keys this run requests of the task, for a body
+            # that asks (``rflow materialize --asset KEY``).
+            requested = _requested(function, assets, inputs)
+            if requested is None:
+                return {"version": 1, "status": "failed"}
+            inputs |= requested
         try:
             if evaluator is not None:
                 return _evaluate(function, message["run"])
             value = function(**inputs)
+            if assets is not None and isinstance(value, types.GeneratorType):
+                value = _yielded(value, set(assets.values()))
+                if value is None:
+                    return {"version": 1, "status": "output_codec"}
         except RetryTask as exc:
             if retry and type(exc) is RetryTask:
                 _REPORTED_FAILURE[0] = exc
@@ -912,7 +994,9 @@ def _decode_request(raw):
             if type(inputs.get(parameter)) is Batches and inputs[parameter]._confirmed
         }
         if assets is not None:
-            values = _asset_values(value, assets, declared_checks, slices, check_assets)
+            values = _asset_values(
+                value, assets, declared_checks, slices, check_assets, optional,
+            )
             if values is None:
                 return {"version": 1, "status": "output_codec"}
             values, keyed, empty, reported = values
@@ -934,6 +1018,8 @@ def _decode_request(raw):
         for slot, (path, codec) in sorted(outputs.items()):
             if slot in empty or slot in unchanged:
                 continue
+            if slot not in keyed and slot not in values:
+                continue  # An unfilled slot of a subsettable task.
             if slot in keyed:
                 items = keyed[slot][0]
                 targets = [(f"{path}-{at}", item) for at, item in enumerate(items.values())]

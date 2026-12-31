@@ -529,6 +529,11 @@ pub fn verify_declarations(python: &Path, plan: &Plan) -> Result<()> {
     if plan.code.as_ref().is_some_and(|code| code.open_scope) {
         request["open_scope"] = serde_json::Value::Bool(true);
     }
+    // A frame that names code was lowered for the execution engine, where
+    // declaring assets records them: the source is read the same way.
+    if plan.code.is_some() {
+        request["engine"] = serde_json::Value::Bool(true);
+    }
     verify_static(python, request)
 }
 

@@ -838,9 +838,15 @@ def build_parser():
     )
     materialize = commands.add_parser(
         "materialize",
-        help="materialize one to four assets from one producer",
+        help="materialize declared assets (all, or the selected keys and what they need)",
         description=(
-            "Materialize one to four assets from one producer with one worker. "
+            "Without --artifact-root, --completed-empty, --empty-asset and --yaml, run the "
+            "plan on the execution engine like rflow run, which records every declared asset "
+            "with its task's accepted success; repeat --asset KEY to run only the producers "
+            "of those keys and the tasks they depend on. A subsettable producer materializes "
+            "exactly the selected keys it declares; any other producer materializes all of "
+            "its assets. The report is the engine run report. "
+            "With --artifact-root, materialize one to four assets from one producer with one worker. "
             "SQLite and PostgreSQL support a root producer with up to three followers. "
             "Both also support one root prerequisite directly before the producer "
             "and up to two followers. On either backend, the producer may bind that "
@@ -901,7 +907,7 @@ def build_parser():
     )
     materialize.add_argument(
         "--asset", metavar="KEY", action="append",
-        help="exact declared key (repeat once to select a pair)",
+        help="exact declared key (repeatable; with --artifact-root, repeat once to select a pair)",
     )
     materialize.add_argument(
         "--dry-run", action="store_true", help="preview impact without execution"
@@ -1801,7 +1807,12 @@ def _main(argv, deployments):
             or options.completed_empty or options.dry_run
         ):
             materialize.error("--yaml requires SQLite and no selection or alternate completion mode")
-        if options.asset is not None and len(options.asset) > 2:
+        engine_form = (
+            options.artifact_root is None and options.yaml is None
+            and options.empty_asset is None and not options.completed_empty
+            and not options.dry_run
+        )
+        if options.asset is not None and len(options.asset) > 2 and not engine_form:
             materialize.error("expected one key or two distinct keys")
         if options.empty_asset is not None:
             if (
@@ -1834,8 +1845,8 @@ def _main(argv, deployments):
                 or options.artifact_root is not None
             ):
                 materialize.error("dry-run requires an asset and no backend or store")
-        elif (options.db is None and not options.postgres) or options.artifact_root is None:
-            materialize.error("execution requires a backend and artifact store")
+        elif options.db is None and not options.postgres:
+            materialize.error("execution requires a backend")
     if options.command == "rerun" and not (options.task or options.asset):
         rerun.print_usage(sys.stderr)
         rerun.exit(
@@ -1880,7 +1891,7 @@ def _main(argv, deployments):
                 selection = (
                     {"asset": options.asset[0]}
                     if len(options.asset) == 1
-                    else {"assets": options.asset}
+                    else {"assets": sorted(options.asset)}
                 )
             if options.dry_run:
                 report = local.preview_materialization(options.source, **selection)

@@ -208,7 +208,6 @@ tools-tests/test_partition_membership.py	13.288
 tools-tests/test_named_outputs.py	13.209
 native-postgres/commit_lost_on_the_wire_is_unknown_and_resolved_by_lookup	13.129
 ordinary_yaml_json	12.855
-postgres-ordinary_asset_selection	12.852
 ordinary_named_slot_repair	12.701
 ordinary_linked_resume	12.635
 tools-tests/test_contract_reporting.py	12.598
@@ -294,7 +293,6 @@ local-hij/ordered-sparse-associated	7.165
 ordinary_resources	7.101
 local-hij/ordered-hold-audit	7.069
 tools-tests/test_cold_publication.py	7.017
-ordinary_asset_selection	7.010
 postgres-recovery-live-backup	7.000
 postgres-recovery-live-source	6.964
 postgres_preview	6.914
