@@ -3113,7 +3113,9 @@ fn invocation<S: Store>(engine: &mut Engine<S>, run: &str, task: &str) -> Result
 }
 
 /// `explain --run RUN --task TASK [--worker WORKER_INCARNATION]`: the claim
-/// guards' own verdicts. Without a worker, guard 1 is not evaluated.
+/// guards' own verdicts. Without a worker, guards 1, 5 and 6 (the worker,
+/// its eligibility and its owned domain) are not evaluated, so the decisive
+/// guard is the first that does not admit the task for any worker.
 fn explain<S: Store>(
     engine: &mut Engine<S>,
     run: &str,
@@ -3133,7 +3135,11 @@ fn explain<S: Store>(
         .guards
         .iter()
         .map(|(guard, verdict)| {
-            if worker.is_none() && guard.starts_with("1 ") {
+            let of_worker = guard.starts_with("1 ")
+                || (["5 ", "6 "].iter().any(|n| guard.starts_with(n))
+                    && *verdict
+                        == flow_engine::Verdict::Refuse(flow_engine::Refusal::WorkerNotRegistered));
+            if worker.is_none() && of_worker {
                 json!({"guard": guard, "verdict": "not_evaluated", "detail": "no --worker given"})
             } else {
                 json!({"guard": guard, "verdict": verdict_name(verdict), "detail": verdict_detail(verdict)})

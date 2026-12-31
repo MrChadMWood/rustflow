@@ -892,6 +892,23 @@ fn submit_list_inspect_explain_and_cancel_many_runs_in_one_sqlite_deployment() {
         explained["predecessors"],
         json!([{"task": "a", "state": "ready"}, {"task": "b", "state": "waiting"}])
     );
+    // A ready task any worker may run: without a worker, the guards of a
+    // worker (1, 5, 6) are not evaluated and none decides.
+    let (admissible, _) = reply(dispatch(
+        args(&["explain", "--run", "nightly", "--task", "a"], &db),
+        &b""[..],
+        None,
+    ));
+    assert_eq!(admissible["decisive"], Value::Null, "{admissible}");
+    for guard in admissible["guards"].as_array().unwrap() {
+        let name = guard["guard"].as_str().unwrap();
+        let expected = if ["1 ", "5 ", "6 "].iter().any(|n| name.starts_with(n)) {
+            "not_evaluated"
+        } else {
+            "admit"
+        };
+        assert_eq!(guard["verdict"], expected, "{guard}");
+    }
 
     let (cancelled, code) = reply(dispatch(
         args(&["cancel", "--run", "nightly", "a"], &db),
