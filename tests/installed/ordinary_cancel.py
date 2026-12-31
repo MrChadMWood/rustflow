@@ -155,17 +155,14 @@ def check_ack(stdout, name, disposition):
 
 
 def wait_for(label, ready, runner):
-    # No wall-clock deadline: the wait ends when the barrier is reached, or
-    # fails when the run had exited and the barrier is still not reached. Once
-    # the held body is stopped, the run may settle and exit as soon as the
-    # independent task is accepted, so a barrier read after exit still counts.
+    # No wall-clock deadline: the barrier holds the live run, so the wait ends
+    # when the barrier is reached or fails when the run has exited first.
     while True:
-        exited = runner.done()
-        if ready():
-            return
-        if exited:
+        if runner.done():
             runner.result()  # Preserve the runner's sanitized error, if any.
             raise AssertionError(f"run exited at barrier: {label}")
+        if ready():
+            return
         sleep(0.02)
 
 
@@ -244,19 +241,11 @@ def check_overlap(cwd, operator, flow, storage, invoke, snapshot):
             check_report(
                 invoke("inspect while bodies gated", inspect, operator), during
             )
+            # With the held body stopped, the run settles and exits as soon as
+            # the independent task is accepted. Nothing reads the store while
+            # it exits; its report and the passive reopens below show the
+            # independent progress.
             (cwd / "prerequisite.release").touch()
-
-            def independent_accepted():
-                stdout = invoke("inspect independent progress", inspect, operator)
-                if json.loads(stdout)["tasks"]["independent"]["state"] == "succeeded":
-                    check_report(stdout, expected)
-                    return True
-                return False
-
-            wait_for(
-                "independent acceptance", independent_accepted, live
-            )
-            check_effects()
         finally:
             # Release both fixture processes even if an assertion failed.
             (cwd / "prerequisite.release").touch()
