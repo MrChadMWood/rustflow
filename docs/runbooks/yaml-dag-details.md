@@ -461,9 +461,9 @@ predecessor value, not a fresh execution. See the
 
 ### Opt in to recovery after losing a running task
 
-For an unconfigured scalar run on SQLite or dedicated Unix-socket PostgreSQL,
-declare `loss_policy: retry_safe` on a producer only if repeating its body is
-safe even when the original process may still act:
+On SQLite or dedicated Unix-socket PostgreSQL, declare
+`loss_policy: retry_safe` on a producer only if repeating its body is safe
+even when the original process may still act:
 
 ```yaml
   summarize:
@@ -476,9 +476,10 @@ safe even when the original process may still act:
 This uses the same [runner-loss recovery](recovery.md#resume-after-runner-loss)
 as Python authoring. After the lease expires, exact `rflow resume` with both
 original files can take a fresh attempt of the same invocation. Omit the
-policy to keep the default hold. Do not combine the policy with `retry` or
-`deadline_at_ms` on that producer, or with `all_done` anywhere in the graph.
-This option does not apply to linked reruns.
+policy to keep the default hold. Beside `retry` on the same producer a lost
+attempt spends no retry, and any producer may use a trigger rule. Do not
+combine the policy with `deadline_at_ms` on that producer. This option does
+not apply to linked reruns.
 
 ### Require manual recovery for a once-only scope
 

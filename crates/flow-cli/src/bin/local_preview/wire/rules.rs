@@ -811,6 +811,10 @@ pub static RULES: &[Rule] = &[
         message: "loss_policy on a checkpoint task requires a scalar root without an artifact root",
         hint: "remove the artifact root or object store",
         check: |i| {
+            // The engine sets each task's loss policy on its own.
+            if i.read.engine {
+                return None;
+            }
             let s = sdk(i)?;
             if !(s.deferring() && s.checkpoint_reentry()) {
                 return None;
@@ -827,8 +831,12 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(5),
         message: "loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume",
-        hint: "run the plan without an artifact root, or remove loss_policy",
+        hint: "remove the option that keeps this plan off the execution engine, or remove loss_policy",
         check: |i| {
+            // The engine sets each task's loss policy on its own.
+            if i.read.engine {
+                return None;
+            }
             let s = sdk(i)?;
             if s.deferring() && s.checkpoint_reentry() {
                 return None;
@@ -1101,6 +1109,10 @@ pub static RULES: &[Rule] = &[
         message: "in a deferral plan only the deferral root may declare loss_policy, without retry or deadline",
         hint: "keep loss_policy only on the checkpoint root",
         check: |i| {
+            // The engine sets each task's loss policy on its own.
+            if i.read.engine {
+                return None;
+            }
             deferral(i)?;
             if i.plan.checkpoint_reentry(i.read.ordinary) {
                 return None;
@@ -1581,13 +1593,13 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(5),
         message: "loss_policy requires unconfigured scalar run or resume, without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task",
-        hint: "run them on a project target (rflow run --target T), or run retry-safe tasks unconfigured without an artifact root",
+        hint: "remove the option that keeps this plan off the execution engine, or remove loss_policy",
         check: |i| {
             let plan = i.plan;
             let ordinary = i.read.ordinary;
-            // The execution engine (a shared deployment's submission) sets
-            // each task's loss policy on its own, whatever the plan's other
-            // tasks declare.
+            // The execution engine sets each task's loss policy on its own,
+            // whatever the plan's other tasks declare; this row bounds only
+            // a plan that another legacy facet keeps on an old route.
             if i.read.engine
                 || !plan.tasks.iter().any(|task| task.loss_policy.is_some())
                 || plan.checkpoint_reentry(ordinary)

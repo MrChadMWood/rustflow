@@ -101,9 +101,8 @@ tasks keep their original results. By default an interrupted dispatch becomes
 held after its lease expires; a fresh runner can still run eligible independent
 tasks.
 
-For an unconfigured scalar DAG on SQLite or a scalar DAG on dedicated Unix-socket
-PostgreSQL, an author can explicitly permit a task
-to run again after losing a dispatched attempt:
+On SQLite or dedicated Unix-socket PostgreSQL, an author can explicitly permit
+a task to run again after losing a dispatched attempt:
 
 ```python
 from rflow.local import task
@@ -124,12 +123,16 @@ acted or is still running. Expiry fences the old attempt's acceptance; it does
 not stop its process or roll back effects. The resumed task uses a fresh attempt
 of the same invocation. Return types do not determine repeat safety.
 
-This declaration does not enable retries for a classified failure and cannot
-be combined with `retry` or `deadline_at_ms` on the same task. It does not
-authorize selected reexecution, replay of a prepared acceptance, or recovery
-of an uncertain protected destination apply. Plans using assets, managed
-output codecs, artifacts, `all_done`, or deferral are outside this option,
-except that on a checkpoint root the same declaration permits
+Each task declares this on its own, on `rflow run`, `resume`, `rerun` and a
+project target alike. This declaration does not enable retries for a
+classified failure: beside `retry` on the same task, a lost attempt spends no
+retry. It cannot be combined with `deadline_at_ms` on the same task. It does
+not authorize selected reexecution, replay of a prepared acceptance, or
+recovery of an uncertain protected destination apply. A plan that another
+option keeps off the execution engine is bounded to an unconfigured scalar
+run or resume without `retry`, assets, managed output codecs, artifacts,
+`all_done` or deferral (`LOSS_POLICY_ROUTE`). On a checkpoint root the same
+declaration permits
 [re-entry from its committed checkpoint](resume-details.md#re-enter-a-checkpoint-after-losing-its-continuation)
 after a lost continuation.
 A prepared
@@ -976,7 +979,8 @@ python3 -B tests/installed/ordinary_restore_activation.py /absolute/path/to/prev
 python3 -B tests/installed/ordinary_restore_activation.py /absolute/path/to/preview.whl --postgres --s3 --image postgres:16.4
 python3 -B tests/installed/engine_deferral.py /absolute/path/to/preview.whl
 python3 -B tests/installed/engine_deferral.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
-python3 -B tests/installed/ordinary_renewal.py /absolute/path/to/preview.whl --retry-safe-loss
+python3 -B tests/installed/engine_loss_policy.py /absolute/path/to/preview.whl
+python3 -B tests/installed/engine_loss_policy.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
 python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --paused-worker
 python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --paused-worker --postgres
 ```
@@ -995,7 +999,9 @@ The paused-worker lane stops the installed native coordinator with `SIGSTOP`
 while its body runs and lets the claim expire. A second `rflow resume` then
 holds the attempt by default or, for `retry_safe`, accepts a fresh attempt.
 After `SIGCONT`, the original returns and its body produces its own value. The
-runner exits `2` and changes no state. Its old result is not accepted, and the
+runner's completion is fenced and changes no state; it reports the run as it
+now stands (exit `1` while held, `0` after the replacement). Its old result is
+not accepted, and the
 current hold or replacement result stays as it was.
 
 The PostgreSQL journey uses a disposable socket-only server with persistent

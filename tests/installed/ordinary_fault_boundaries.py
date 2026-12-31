@@ -23,11 +23,11 @@ Lanes (select exactly one, optionally with ``--postgres``):
 
 Process-level fault injection only, on one Linux host.
 
-Plain plans run on the execution engine (stage 2): a dispatched task's
+Every plan here runs on the execution engine: a dispatched task's
 cancellation is acknowledged ``held_for_recovery``, a claim is a 15 s lease
 (``attempt.lease_until_ms``) and receipts are ``acceptance`` rows. The
-retry-safe paused-worker case declares ``loss_policy`` and so keeps its old
-route (``legacy_facets``) and its old tables until stage 5.
+retry-safe paused-worker case declares ``loss_policy``, which the engine
+lowers onto the task.
 """
 
 import argparse
@@ -119,10 +119,8 @@ def z_independent(flag):
     return 42
 '''
 
-# Engine lease (DESIGN.md 4.4); the old route's claim was 35 s.
+# Engine lease (DESIGN.md 4.4).
 ENGINE_LEASE_MS = 15_000
-OLD_LEASE_MS = 35_000
-LEASE_MS = OLD_LEASE_MS  # the larger bound, for budgets that must cover both
 # Dispatched-task outcomes of the engine, named as the old acknowledgement did.
 DISPOSITION = {"held_for_recovery": "held"}
 ACCEPTED_ATTEMPT = ("accepted", "complete", "succeeded")
@@ -764,9 +762,7 @@ def paused_worker(backend, *, retry_safe):
             "unexpected native state before the pause",
         )
         deadline = first[0][2]
-        # The retry-safe plan keeps its old route and its 35 s claim.
-        lease = OLD_LEASE_MS if retry_safe else ENGINE_LEASE_MS
-        require(paused_at < deadline <= paused_at + lease, "no live claim at pause")
+        require(paused_at < deadline <= paused_at + ENGINE_LEASE_MS, "no live claim at pause")
         # The claim expires while its owner is stopped; no renewal can happen.
         wait_until(lambda: now_ms() > deadline + 500, "claim expiry while paused", original)
         require(store.facts()[0]["producer"] == first, "a stopped owner renewed its claim")
@@ -817,7 +813,10 @@ def paused_worker(backend, *, retry_safe):
             original.communicate()
     out, err = out.decode(), err.decode()
     leak_free("returned owner", out, err, sentinels=store.sentinels)
-    require(original.returncode != 0, "returned stale owner reported success")
+    # Its fenced completion changes nothing: the engine reports the run as
+    # it now stands, held (1) or completed by the replacement (0).
+    require(original.returncode == (0 if retry_safe else 1),
+            f"returned stale owner exited {original.returncode}")
     if out.strip():
         # Any report is a projection of the current authority, not its own value.
         check_report(out, expected)

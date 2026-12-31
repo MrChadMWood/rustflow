@@ -57,13 +57,12 @@ class RecordedAssetDeclarations(unittest.TestCase):
             '      loss_policy="retry_safe")\n'
             "def fetch():\n    return b''\n"
         )
-        # A project target (the engine's open module scope) admits it.
-        _, tasks = local._plan(source, open_scope_out=[])
-        self.assertTrue(tasks["fetch"]["record_assets"])
-        self.assertEqual(tasks["fetch"]["loss_policy"], "retry_safe")
-        # The older scalar route keeps its own loss_policy bounds.
-        with self.assertRaisesRegex(ValueError, "loss_policy requires unconfigured scalar"):
-            local._plan(source)
+        # A plain run and a project target (the engine's open module scope)
+        # alike: the execution engine lowers it.
+        for scope in (None, []):
+            _, tasks = local._plan(source, open_scope_out=scope)
+            self.assertTrue(tasks["fetch"]["record_assets"])
+            self.assertEqual(tasks["fetch"]["loss_policy"], "retry_safe")
 
     def test_invalid_declarations_are_refused_statically(self):
         cases = {

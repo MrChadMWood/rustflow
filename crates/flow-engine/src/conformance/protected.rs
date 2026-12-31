@@ -887,7 +887,7 @@ fn once_failure<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(state(&mut e, &child), InvocationState::Ready);
 }
 
-// write_scope_postgres and `ordinary_postgres_retry_safe_loss`; the
+// write_scope_postgres and `engine_loss_policy`; the
 // cancellation cases of protected_consumption
 // (`gated_authorization_and_cancellation_serialize_on_sqlite`).
 fn cancel_and_retry_safe<B: Backend>(h: &mut Harness<B>) {

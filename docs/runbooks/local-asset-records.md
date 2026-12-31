@@ -129,9 +129,7 @@ result, and only the succeeding attempt's records commit, in the same
 transaction as its completion. A run that exhausts its retries records
 nothing for that task.
 
-On a project target (`rflow run --target T`, `rflow deploy submit`) it may
-also declare `loss_policy`, as any task there does; a plain `rflow run FILE`
-keeps its own `loss_policy` bounds (`LOSS_POLICY_ROUTE`). Under the default
+It may also declare `loss_policy`, as any task does. Under the default
 (`hold`) an attempt
 lost with its worker is held for an operator, with nothing recorded. Under
 `loss_policy="retry_safe"` the lost attempt is dispatched again once its

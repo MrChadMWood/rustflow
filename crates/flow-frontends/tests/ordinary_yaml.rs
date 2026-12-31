@@ -357,10 +357,6 @@ fn projects_only_an_explicit_scalar_loss_policy() {
     for (declaration, token) in [
         ("loss_policy: hold", "hold"),
         ("loss_policy: true", "true"),
-        (
-            "loss_policy: retry_safe, retry: {delay_ms: 1}",
-            "retry_safe",
-        ),
         ("loss_policy: retry_safe, deadline_at_ms: 250", "retry_safe"),
     ] {
         assert_rejected(
@@ -370,14 +366,24 @@ fn projects_only_an_explicit_scalar_loss_policy() {
             token,
         );
     }
-    assert_rejected(
-        &source.replace(
+    // Beside retry on the same producer and an all_done join after it, as in
+    // Python authoring.
+    let combined = format!(
+        "{}  report: {{callable: tasks.report, after: [finish], trigger_rule: all_done}}\n",
+        source.replace(
             "loss_policy: retry_safe",
-            "trigger_rule: all_done, loss_policy: retry_safe",
-        ),
-        "YAML_ALL_DONE_WITH_LOSS_POLICY",
-        "/producers/finish/loss_policy",
-        "retry_safe",
+            "retry: {delay_ms: 1}, loss_policy: retry_safe"
+        )
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&combined).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"],
+        json!([
+            {"name": "finish", "inputs": {}, "after": ["seed"], "retry": {"delay_ms": 1},
+             "loss_policy": "retry_safe"},
+            {"name": "report", "inputs": {}, "after": ["finish"], "trigger_rule": "all_done"},
+            {"name": "seed", "inputs": {}}
+        ])
     );
 }
 

@@ -825,9 +825,9 @@ pub(crate) fn render(
         }
         if let Some(loss_policy) = properties.get("loss_policy") {
             let policy = &loss_policy.node;
-            if text(policy).ok() != Some("retry_safe")
-                || properties.contains_key("retry")
-                || properties.contains_key("deadline_at_ms")
+            // Beside `retry` a lost attempt spends no retry; the plan rules
+            // bound a plan another option keeps off the execution engine.
+            if text(policy).ok() != Some("retry_safe") || properties.contains_key("deadline_at_ms")
             {
                 return Err(fail(policy, "YAML_INVALID_LOSS_POLICY"));
             }
@@ -992,9 +992,6 @@ pub(crate) fn render(
                 .any(|producer| producer.get("output_codec").is_some())
         {
             return Err(fail(deadline, "YAML_ALL_DONE_WITH_DEADLINE"));
-        }
-        if scalar_all_done && let Some(policy) = scalar_loss_policy {
-            return Err(fail(policy, "YAML_ALL_DONE_WITH_LOSS_POLICY"));
         }
         if let Some(once) = scalar_once
             && (scalar_all_done

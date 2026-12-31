@@ -45,10 +45,10 @@ The older route is frozen and pending deletion: `PreviewStore`
 `wire::Plan`, the `flow-store`/`flow-store-postgres` modules outside `v2`, and the
 route-based half of `flow-runtime`. Do not extend it. A plan still takes it only
 when `engine::legacy_facets` names one of its facets (`assets` only without
-`record_assets`, `loss_policy` except on a checkpoint task);
+`record_assets`);
 `python3 tools/public_docs.py generate` lists them from that function:
 <!-- generated: legacy-facets -->
-`budgets`, `once`, `loss_policy`, `repair_source`, `keyed_child`, `monthly_window`, `assets`, `asset_yield`, `asset_selection`, `empty_asset`, `resources` and `hook_trigger_rule`.
+`budgets`, `once`, `repair_source`, `keyed_child`, `monthly_window`, `assets`, `asset_yield`, `asset_selection`, `empty_asset`, `resources` and `hook_trigger_rule`.
 <!-- end generated: legacy-facets -->
 Moving a facet means lowering it onto the kernel and deleting its entry.
 

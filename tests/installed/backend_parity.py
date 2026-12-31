@@ -176,15 +176,17 @@ def independent():
     return 3
 """
 
-# The author permits a fresh attempt after an ambiguous loss.
+# The author permits a fresh attempt after an ambiguous loss: the engine
+# is killed while the first attempt's body waits at its gate.
 LOSS_SAFE = PRELUDE + """
 
 @task(loss_policy="retry_safe")
 def lost_safe():
     first = not Path("lost_safe.effect").exists()
-    mark("lost_safe")
     if first:
-        os._exit(23)
+        gate("lost_safe")
+    else:
+        mark("lost_safe")
     return 9
 
 
@@ -792,11 +794,31 @@ def scenario_hold(store):
 
 def scenario_loss_safe(store):
     store.write(LOSS_SAFE)
-    store.invoke("run", store.args("run", "--workers", "1"), expect=(0, 1, 2))
-    report = store.invoke("resume", store.args("resume", "--workers", "1"), expect=(0, 1))
-    if tasks(report)["lost_safe"] != "succeeded":
-        report = store.invoke("resume after expiry", store.args("resume", "--workers", "1"),
-                              expect=0)
+    # SIGKILL the run's native engine while the body waits; the body is
+    # released after the kill and returns into a dead worker.
+    run = subprocess.Popen(store.args("run", "--workers", "1"), cwd=store.cwd,
+                           env=store.backend.env(store), stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+    try:
+        wait_file(store.cwd / "lost_safe.effect", run)
+        [pid] = Path(f"/proc/{run.pid}/task/{run.pid}/children").read_text().split()
+        exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
+        require(exe.name == "flow-local" and exe.is_relative_to(store.flow.parents[1]),
+                "refusing to signal a process outside the installed engine")
+        fd = os.pidfd_open(int(pid))
+        try:
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        finally:
+            os.close(fd)
+        require(run.wait() == 137, "the engine did not die by SIGKILL")
+    finally:
+        (store.cwd / "lost_safe.release").touch()
+        if run.poll() is None:
+            run.kill()
+        run.wait()
+    store.checkpoint("after loss")
+    # The resume waits out the lost lease and replaces the attempt once.
+    report = store.invoke("resume", store.args("resume", "--workers", "1"), expect=0)
     require(values(report) == {"lost_safe": 9, "after_safe": 10}, f"loss safe: {values(report)}")
     store.checkpoint("after recovery")
     require(store.effects() == {"after_safe": 1, "lost_safe": 2}, "retry-safe effects")
@@ -1361,10 +1383,12 @@ def check_concurrent_kill(journey):
         while len(effects()) < 2 * RACE_PROCESSES:
             require(all(p.poll() is None for p in processes), "a contender exited early")
             sleep(0.02)
-        active = int(sql("SELECT count(*) FROM flow_native_v1.attempt WHERE state = 'active'"))
-        incarnations = int(sql("SELECT count(DISTINCT worker) FROM flow_native_v1.attempt"))
-        require(active == 2 * RACE_PROCESSES and incarnations == 2 * RACE_PROCESSES,
-                f"expected 8 concurrent claims on 8 incarnations, got {active}/{incarnations}")
+        active = int(sql("SELECT count(*) FROM flow_native_v2.attempt WHERE state = 'running'"))
+        incarnations = int(sql(
+            "SELECT count(DISTINCT worker_incarnation) FROM flow_native_v2.attempt"))
+        # One worker incarnation per engine process, each running two slots.
+        require(active == 2 * RACE_PROCESSES and incarnations == RACE_PROCESSES,
+                f"expected 8 concurrent claims on 4 incarnations, got {active}/{incarnations}")
         bodies = [int(pid) for pids in effects().values() for pid in pids]
         victim = engine(processes[2], flow, bodies)
         victim_tasks = {task for task, pids in effects().items()
@@ -1418,9 +1442,9 @@ def check_concurrent_kill(journey):
                 process.kill()
             process.communicate()
     rows = json.loads(sql("""
-        SELECT json_agg(json_build_array(t.task, t.epoch, t.state, t.worker,
+        SELECT json_agg(json_build_array(t.task, t.epoch, t.state, t.worker_incarnation,
                                          c.commit_id IS NOT NULL) ORDER BY t.task, t.epoch)
-        FROM flow_native_v1.attempt t LEFT JOIN flow_native_v1.acceptance c ON c.attempt = t.id"""))
+        FROM flow_native_v2.attempt t LEFT JOIN flow_native_v2.acceptance c ON c.attempt = t.id"""))
     by_task = {}
     for task, epoch, state, worker, accepted in rows:
         by_task.setdefault(task, []).append((epoch, state, worker, accepted))
@@ -1432,17 +1456,20 @@ def check_concurrent_kill(journey):
                 f"{task}: not exactly one acceptance on the final attempt: {history}")
         if task in victim_tasks:
             require(len(history) == 2 and history[0][1] == "expired"
-                    and history[1][1] == "complete" and history[0][2] != history[1][2],
+                    and history[1][1] == "succeeded" and history[0][2] != history[1][2],
                     f"{task}: lost claim was not replaced by one fresh fence: {history}")
             require(counts[task] == 2, f"{task}: expected the lost body and one retry")
         else:
-            require(len(history) == 1 and history[0][1] == "complete",
+            require(len(history) == 1 and history[0][1] == "succeeded",
                     f"{task}: unexpected repeat claim {history}")
             if task != "sink":
                 require(counts[task] == 1, f"{task}: body ran {counts[task]} times")
     require(len(by_task) == RACE_ROOTS + 1, "missing task history")
     accepted_by = {row[2] for history in by_task.values() for row in history if row[3]}
-    require(len(accepted_by) >= RACE_PROCESSES, "acceptance was not spread across contenders")
+    # One incarnation per engine process: each surviving contender accepted
+    # its own claims (a survivor or a later resume may replace the victim's).
+    require(len(accepted_by) >= RACE_PROCESSES - 1,
+            f"acceptance was not spread across contenders: {sorted(accepted_by)}")
     print(f"PostgreSQL concurrent kill: {len(rows)} attempts, {len(accepted_by)} accepting "
           f"incarnations, victim claims {sorted(victim_tasks)} replaced once", flush=True)
 
