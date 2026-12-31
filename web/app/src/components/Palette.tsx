@@ -10,7 +10,7 @@ const PREFIX: Record<string, string[]> = { "a:": ["asset"], "t:": ["task"], "r:"
 const KIND_LABEL: Record<string, string> = { asset: "Asset", task: "Task", run: "Run", worker: "Worker", automation: "Automation", job: "Job", page: "Page" };
 const PAGES: SearchDoc[] = [
   ["Overview", href.overview()], ["Catalog", href.catalog()], ["Lineage", href.lineage()], ["Runs", href.runs()],
-  ["Cluster", href.cluster()], ["Automation", href.automation()], ["Recovery holds", href.recovery()], ["Export information", href.exportInfo()],
+  ["Cluster", href.cluster()], ["Automation", href.automation()], ["Capture", href.capture()], ["Recovery holds", href.recovery()], ["Export information", href.exportInfo()],
 ].map(([title, h]) => ({ ref: { type: "page", id: h }, title, detail: null }));
 
 interface Hit { doc: SearchDoc; to: string }

@@ -10,6 +10,8 @@ const S: Record<string, StatusInfo> = {
   healthy: { label: "Healthy", cls: "succeeded", icon: "ok" },
   admitting: { label: "Admitting", cls: "active", icon: "ok" },
   confirmed: { label: "Consumed", cls: "succeeded", icon: "ok" },
+  admitted: { label: "Admitted", cls: "running", icon: "run" },
+  void: { label: "Void", cls: "skipped", icon: "skip" },
   completed_empty: { label: "Empty (complete)", cls: "empty", icon: "empty" },
   no_op: { label: "No-op (complete)", cls: "empty", icon: "empty" },
   failed: { label: "Failed", cls: "failed", icon: "fail" },

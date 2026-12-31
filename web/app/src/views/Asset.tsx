@@ -189,7 +189,7 @@ function MatTable({ rows, cut }: { rows: (Materialization | CoverageRecord)[]; c
   if (!rows.length) return <p class="empty-note pad">No records.</p>;
   return (
     <table>
-      <thead><tr><th scope="col">Outcome</th><th scope="col">Partition</th><th scope="col">Accepted</th><th scope="col">Version</th><th scope="col">Producer</th><th scope="col" class="r">Rows</th><th scope="col" class="r">Size</th></tr></thead>
+      <thead><tr><th scope="col">Outcome</th><th scope="col">Partition</th><th scope="col">Accepted</th><th scope="col">Version</th><th scope="col">Producer</th><th scope="col">Consumers</th><th scope="col" class="r">Rows</th><th scope="col" class="r">Size</th></tr></thead>
       <tbody>
         {rows.map(m => (
           <tr key={m.id}>
@@ -198,6 +198,7 @@ function MatTable({ rows, cut }: { rows: (Materialization | CoverageRecord)[]; c
             <td class="num muted">{m.accepted_at ? <span title={m.accepted_at}>{ago(m.accepted_at, cut)}</span> : <NR />}</td>
             <td>{m.type === "materialization" ? <V v={(m as Materialization).version} mono /> : <span class="faint">no data</span>}</td>
             <td>{m.producer ? <RefLink r={m.producer} /> : <NR />}</td>
+            <td>{m.type === "materialization" ? <Applied m={m as Materialization} /> : <span class="faint">—</span>}</td>
             <td class="r num">{m.type === "materialization" ? ((m as Materialization).metadata?.rows != null ? count((m as Materialization).metadata!.rows!) : <NR />) : "0"}</td>
             <td class="r num">{m.type === "materialization" ? <V v={bytes((m as Materialization).metadata?.bytes)} /> : "0"}</td>
           </tr>
@@ -205,6 +206,15 @@ function MatTable({ rows, cut }: { rows: (Materialization | CoverageRecord)[]; c
       </tbody>
     </table>
   );
+}
+
+/** The consumers given a version and where it stands for each. */
+function Applied({ m }: { m: Materialization }) {
+  if (!m.consumers) return <NR kind="not exported" />;
+  if (!m.consumers.length) return <span class="faint">none</span>;
+  return <span class="consumers">{m.consumers.map((c, i) => (
+    <span key={i}>{i ? ", " : ""}<RefLink r={c.consumer} label={c.consumer.id ?? undefined} /> <St code={c.state} />{c.current ? null : <span class="faint"> · generation {c.generation}</span>}</span>
+  ))}</span>;
 }
 
 function Partitions({ d, selected }: { d: Loaded; selected: string | null }) {

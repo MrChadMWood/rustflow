@@ -228,6 +228,56 @@ export interface Materialization extends Resource {
   version?: string | null; data_changed?: boolean | null;
   producer?: Ref | null; run?: Ref | null; attempt?: Ref | null; accepted_at?: Instant | null;
   metadata?: { rows?: number | null; bytes?: number | null; [k: string]: unknown } | null;
+  /** Since 2.3, engine source: every consumer generation given this version. */
+  consumers?: MaterializationConsumer[];
+}
+
+export interface MaterializationConsumer {
+  consumer: Ref; generation: number; current: boolean; state: string; reason?: string | null; run?: Ref | null;
+}
+
+/** Since 2.3, engine source: a capture source and its polls (CAP-06). */
+export interface Source extends Resource {
+  type: "source"; id: string; deployment: Ref; revision: number; cursor?: string | null;
+  flow?: string | null; task?: string | null; schema?: string | null;
+  schema_history: { revision: number; schema?: string | null; format?: string | null; fields?: { name: string; type: string }[] | null; accepted_at?: Instant }[];
+  created_at?: Instant; changed_at?: Instant; counts: Record<string, number>;
+}
+
+export interface SourcePoll extends Resource {
+  type: "source_poll"; id: string; source: Ref; revision: number; coverage: string;
+  commit?: string | null; run?: Ref | null; task?: string | null; epoch?: number | null; cursor?: string | null;
+  range?: unknown; gap?: unknown; schema?: string | null; schema_changed: boolean; landed: number;
+  actor?: string | null; reason?: string | null; accepted_at: Instant;
+}
+
+export interface Consumer extends Resource {
+  type: "consumer"; id: string; deployment: Ref; asset: Ref; task: string; parameter: string; generation: number;
+  versions?: string; order?: string; start?: Instant | null; limit?: number; allow_empty?: boolean; revision?: number;
+  created_at?: Instant; changed_at?: Instant;
+  counts: { pending: number; admitted: number; confirmed: number; skipped: number };
+}
+
+export interface Application extends Resource {
+  type: "application"; id: string; consumer: Ref; generation: number; asset: Ref; partition_key?: string | null;
+  commit: string; materialization: Ref; state: string; reason?: string | null; run?: Ref | null; task?: string | null;
+  epoch?: number | null; operation?: string | null; sequence?: number | null; version_at?: Instant; admitted_at?: Instant;
+  decided_at?: Instant | null; confirmed_commit?: string | null; changed_rows?: number | null; receipt?: string | null;
+}
+
+export interface LineageImport extends Resource {
+  type: "lineage_import"; id: string; deployment: Ref; location_kind: string; objects?: number; consumed_bytes?: number;
+  occurrences: number; invalid?: number; raw?: number; claims: Record<string, number>; native_authority: false;
+}
+
+export interface LineageOccurrence extends Resource {
+  type: "lineage_occurrence"; id: string; import: Ref; object: string; position: number; length: number; ordinal: number;
+  sha256: string; kind: string; error?: string | null; event_type?: string | null; event_time?: string | null;
+  producer?: string | null; run_id?: string | null; state: string; text?: string | null; imported_at?: Instant;
+}
+
+export interface LineageClaim extends Resource {
+  type: "lineage_claim"; kind: string; [k: string]: unknown;
 }
 
 export interface CoverageRecord extends Resource {
