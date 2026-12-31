@@ -1005,14 +1005,17 @@ authority over the whole deployment.
   64-bit `int`); a task that returns anything else fails with
   `flow.InvalidResult`. Objects and artifacts do not yet cross workers.
 
-- Worker liveness: a worker that disappears without draining stays listed
-  (and eligible in `tasks explain`) until it is drained or `workers.reap`
-  removes it a day later (only if it never ran a task); its attempts are
-  recovered when their leases end.
+- Worker liveness: a worker that disappears without draining, or exits on
+  its own (SIGTERM, `--idle-exit`, a bound), stays listed (eligible and
+  admitting in `tasks explain`) until it is drained with `rflow workers
+  drain` or `workers.reap` removes it a day later (only if it never ran a
+  task); its attempts are recovered when their leases end.
+- Logical worker slots: a second live incarnation with the same
+  `--logical-id` is not refused; start a restarted worker with `--replace
+  OLD` so the old incarnation drains.
 - Maintenance settings: the idle age of `workers.reap` is fixed at one day,
   and `maintenance.strict` is a per-process test option; plain `rflow run`
   (without `--target`) takes no maintenance.
-- Synced worker profiles (`rflow worker --profile-name P`).
 - Sensors declared on YAML producers (`sensor:`); a sensor is a Python
   `@sensor` function.
 - `requires` and `groups` with `--yaml` plans, and an operator command to

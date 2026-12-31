@@ -173,7 +173,12 @@ admitted under an earlier generation completes under its own fence (WP08).
   `with_strict_maintenance_only_a_declared_role_claims_a_job`;
 - runtime: `roles_route_work_and_bounds_stop_claiming_while_work_is_ready`
   in `crates/flow-runtime/tests/exec_cases`;
-- installed: `tests/installed/shared_deployment_eligibility.py`,
+- installed: `tests/installed/shared_deployment_eligibility.py` (hard
+  routes, explain and inspect, drain, nested and overlapping groups, a
+  MultiAsset task, membership updates under running workers, a capability
+  change by `--replace`, a logical restart with a returning stale domain
+  owner and a preserved hold, and project worker profiles with
+  `--profile-name` on PostgreSQL and SQLite),
   `shared_deployment_workers.py`, `worker_roles.py` (roles, bounds,
   narrowing and `rflow run --target`), `shared_deployment_control.py` (group
   expansion, hard pin, preference, reassignment, publish-versus-claim race,
