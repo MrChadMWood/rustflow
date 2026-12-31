@@ -81,8 +81,8 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
 8. (R32-PT09-4) ``rflow backfills create`` refuses, writing no campaign:
    two domains without ``DOMAIN=``, an unknown domain, ``--chunk 0``,
    ``--reprocess stale`` without partitions and an ``--asset`` not
-   recorded on the domain with ``BACKFILL_INVALID``; a day before the
-   domain's start and a key outside a dynamic domain with
+   recorded on the domain with ``BACKFILL_INVALID``; a key that is no day
+   of the daily domain and a key outside a dynamic domain with
    ``PARTITION_KEY_INVALID``.
 """
 
@@ -825,8 +825,8 @@ def invalid(case):
         ("an asset not recorded on the domain",
          ("days", "--partitions", "2026-11-01..2026-11-02", "--asset", "geo:stores"),
          "BACKFILL_INVALID"),
-        ("a day before the domain starts",
-         ("days", "--partitions", "2026-10-01..2026-10-02"), "PARTITION_KEY_INVALID"),
+        ("a key that is no day", ("days", "--partitions", "2026-13-01..2026-13-02"),
+         "PARTITION_KEY_INVALID"),
         ("a key outside the dynamic domain", ("stores", "--partitions", "zeta"),
          "PARTITION_KEY_INVALID"),
     ):
