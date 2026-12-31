@@ -437,7 +437,7 @@ fn engine_error(error: flow_engine::Error) -> Error {
             "DEPLOY_COMMIT_UNKNOWN",
             "the outcome is unknown; repeat the same command (it is idempotent)",
         ),
-        other => refused("DEPLOY_REJECTED", format!("{other:?}")),
+        other => refused("DEPLOY_REJECTED", engine::refused_text(&other)),
     }
 }
 
@@ -465,7 +465,7 @@ macro_rules! with_profile {
 
 // After `with_profile!`, which it uses.
 mod backfills;
-mod eligibility;
+pub(super) mod eligibility;
 mod grants;
 pub(super) mod limits;
 mod maintenance_run;

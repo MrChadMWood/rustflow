@@ -53,7 +53,7 @@ report, which plans that use a feature the execution engine does not run yet
 keep.
 
 `rflow inspect --attempts` (with `--db PATH` or `--postgres`) reads the
-recorded lifecycle of every attempt from a fresh SQLite format 102 store or a
+recorded lifecycle of every attempt from a fresh SQLite format 106 store or a
 dedicated PostgreSQL database. It does not change the default report:
 
 ```sh

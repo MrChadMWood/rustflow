@@ -2385,6 +2385,10 @@ impl Tx for MemoryTx<'_> {
         Ok(self.state.limits.rows.values().cloned().collect())
     }
 
+    fn load_limit(&mut self, name: &str) -> StoreResult<Option<crate::limits::LimitRow>> {
+        Ok(self.state.limits.rows.get(name).cloned())
+    }
+
     fn load_limit_slots(
         &mut self,
         names: &[String],

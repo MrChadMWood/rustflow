@@ -1153,12 +1153,33 @@ def declared_lanes_region(interpreters):
     return render
 
 
-# Generated regions of hand-written pages: the text between
-# `<!-- generated: NAME -->` and `<!-- end generated: NAME -->` on the page,
-# rebuilt by `public_docs.py generate` and checked by `check-generated`.
+LEGACY_FACETS_SOURCE = "crates/flow-cli/src/bin/local_preview/engine.rs"
+
+
+def legacy_facets_region(root):
+    """The facets ``engine::legacy_facets`` names, as one sentence."""
+    text = (root / LEGACY_FACETS_SOURCE).read_text(encoding="utf-8")
+    start = text.find("pub fn legacy_facets(")
+    if start < 0:
+        raise ValueError(f"{LEGACY_FACETS_SOURCE} has no `pub fn legacy_facets`")
+    body = text[start:text.index("\n}\n", start)]
+    names = re.findall(r'\bfacet\(\s*"([a-z_]+)"', body)
+    if not names:
+        raise ValueError(f"`legacy_facets` in {LEGACY_FACETS_SOURCE} names no facet")
+    quoted = [f"`{name}`" for name in names]
+    listed = quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
+    return listed + ".\n"
+
+
+# Generated regions of hand-written pages (paths from the repository root):
+# the text between `<!-- generated: NAME -->` and `<!-- end generated: NAME -->`
+# on the page, rebuilt by `public_docs.py generate` and checked by
+# `check-generated`.
 GENERATED_REGIONS = {
-    "declared-lanes-release": ("development/build-and-test.md", declared_lanes_region("release")),
-    "declared-lanes-3.14": ("development/build-and-test.md", declared_lanes_region("3.14")),
+    "declared-lanes-release": ("docs/development/build-and-test.md",
+                               declared_lanes_region("release")),
+    "declared-lanes-3.14": ("docs/development/build-and-test.md", declared_lanes_region("3.14")),
+    "legacy-facets": ("AGENTS.md", legacy_facets_region),
 }
 
 
@@ -1166,7 +1187,7 @@ def region_bounds(text, name, page):
     """The (start, end) of region ``name``'s body in ``text``."""
     begin, end = f"<!-- generated: {name} -->\n", f"<!-- end generated: {name} -->"
     if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) > text.index(end):
-        raise ValueError(f"docs/{page} needs one `{begin.strip()}` ... `{end}` region")
+        raise ValueError(f"{page} needs one `{begin.strip()}` ... `{end}` region")
     return text.index(begin) + len(begin), text.index(end)
 
 
@@ -1175,7 +1196,7 @@ def generated_regions(root):
     pages = {}
     for name, (page, render) in GENERATED_REGIONS.items():
         if page not in pages:
-            text = (root / "docs" / page).read_text(encoding="utf-8")
+            text = (root / page).read_text(encoding="utf-8")
             pages[page] = (text, text)
         current, text = pages[page]
         start, end = region_bounds(text, name, page)
@@ -1221,7 +1242,7 @@ def write_generated(root):
         (root / "docs" / page).parent.mkdir(parents=True, exist_ok=True)
         (root / "docs" / page).write_text(text, encoding="utf-8")
     for page, _, rebuilt in generated_regions(root):
-        (root / "docs" / page).write_text(rebuilt, encoding="utf-8")
+        (root / page).write_text(rebuilt, encoding="utf-8")
 
 
 def check_generated(root):
@@ -1237,7 +1258,7 @@ def check_generated(root):
         or not (root / "docs" / page).is_file()
         or (root / "docs" / page).read_text(encoding="utf-8") != pages[page]
     )
-    stale += sorted(f"docs/{page} (generated region)"
+    stale += sorted(f"{page} (generated region)"
                     for page, current, rebuilt in generated_regions(root) if current != rebuilt)
     if stale:
         raise ValueError(

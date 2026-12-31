@@ -113,6 +113,8 @@ pub(crate) mod trigger_launch;
 #[cfg(test)]
 #[path = "typed_config.rs"]
 mod typed_config;
+#[path = "usage.rs"]
+mod usage;
 #[path = "wire.rs"]
 mod wire;
 use child::authored_deferral;
@@ -248,7 +250,8 @@ impl Error {
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH [--slot SLOT]"
+                let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+                return usage::message(&args).into();
             }
             Self::Engine(message) => return message.clone().into(),
             Self::RetainedInspection(error) | Self::RetainedLaunch(error) => {

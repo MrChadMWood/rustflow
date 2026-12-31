@@ -891,11 +891,6 @@ impl PostgresStore {
     pub fn pause_before_commit(&mut self, hook: Option<Hook>) {
         self.before_commit = hook;
     }
-
-    #[doc(hidden)]
-    pub fn client_mut(&mut self) -> &mut Client {
-        &mut self.client
-    }
 }
 
 impl Store for PostgresStore {
@@ -2707,6 +2702,10 @@ impl Tx for PostgresTx<'_> {
                 })
             })
             .collect()
+    }
+
+    fn load_limit(&mut self, name: &str) -> StoreResult<Option<flow_store_api::limits::LimitRow>> {
+        self.retention(|session| flow_store_api::limits::limit(session, name))
     }
 
     fn load_limit_slots(

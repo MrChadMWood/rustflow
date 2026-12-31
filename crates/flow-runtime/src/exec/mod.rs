@@ -328,13 +328,6 @@ pub enum RunState {
     Blocked,
 }
 
-impl RunState {
-    /// No worker will change this run further on its own.
-    pub fn is_settled(self) -> bool {
-        self != Self::Active
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunStatus {
     pub run: String,

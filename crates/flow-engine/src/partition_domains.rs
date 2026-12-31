@@ -34,9 +34,7 @@
 
 use crate::project::{Value, canonical, refusal, values_digest};
 use crate::*;
-use flow_core::slices::{
-    self, Domain, Grain, MultiDomain, StaticDomain, TimeDomain, TimeSpec, Window,
-};
+use flow_core::slices::{self, Domain, MultiDomain, StaticDomain, TimeDomain, TimeSpec, Window};
 use flow_store_api::partitions::{
     AssetPartitionRow, DomainKind, DomainRevisionRow, DomainState, MAX_RETIRED_REASON_BYTES,
     PartitionDomainRow, PartitionMemberRow, PartitionMutation,
@@ -676,9 +674,4 @@ impl<S: Store> Engine<S> {
             now_ms,
         }))
     }
-}
-
-/// The grain names a time definition accepts, for messages.
-pub fn grain_names() -> [&'static str; 4] {
-    [Grain::Hour, Grain::Day, Grain::Week, Grain::Month].map(Grain::as_str)
 }

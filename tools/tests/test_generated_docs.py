@@ -35,8 +35,22 @@ class GeneratedRegions(unittest.TestCase):
                 "Intro.\n\n- hand: kept.\n<!-- generated: declared-lanes-release -->\n"
                 "- stale: gone.\n<!-- end generated: declared-lanes-release -->\n\n"
                 "<!-- generated: declared-lanes-3.14 -->\n<!-- end generated: declared-lanes-3.14 -->\nEnd.\n")
-            ((name, current, rebuilt),) = public_docs.generated_regions(root)
-            self.assertEqual(name, "development/build-and-test.md")
+            engine = root / public_docs.LEGACY_FACETS_SOURCE
+            engine.parent.mkdir(parents=True)
+            engine.write_text(
+                'fn facet(name: &str) {}\npub fn legacy_facets(plan: &Plan) -> Vec<Facet> {\n'
+                '    [(a, facet("budgets", 5)), (b, facet(\n        "once"))]\n}\n'
+                'fn other() { facet("elsewhere") }\n')
+            agents = root / "AGENTS.md"
+            agents.write_text(
+                "Facets:\n<!-- generated: legacy-facets -->\nstale\n"
+                "<!-- end generated: legacy-facets -->\nMore.\n")
+            ((name, current, rebuilt), (facets, _, listed)) = public_docs.generated_regions(root)
+            self.assertEqual(facets, "AGENTS.md")
+            self.assertEqual(listed, (
+                "Facets:\n<!-- generated: legacy-facets -->\n`budgets` and `once`.\n"
+                "<!-- end generated: legacy-facets -->\nMore.\n"))
+            self.assertEqual(name, "docs/development/build-and-test.md")
             self.assertEqual(current, page.read_text())
             self.assertEqual(rebuilt, (
                 "Intro.\n\n- hand: kept.\n<!-- generated: declared-lanes-release -->\n"

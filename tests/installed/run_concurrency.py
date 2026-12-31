@@ -26,7 +26,7 @@ installed ``rflow``:
    deployment dump is unchanged); once that run finished, it starts a run;
 5. (R32-PC04-10) while the first ``rflow run --target T serial`` process
    runs its task, a second process creates its run, reports it waiting
-   (``run_limit.waiting``; ``tasks explain`` gives the wait ``RunLimit``)
+   (``run_limit.waiting``; ``tasks explain`` gives the wait ``run_limit``)
    and starts none of its tasks; once the first finishes the second run
    runs to completion, never overlapping the first.
 
@@ -308,9 +308,10 @@ def wait(case):
     require(exited(lines)["claimed"] == 0, f"the waiting run's worker claimed: {lines}")
     second = reply["run"]
     explained = case.flow("tasks", "explain", "--run-id", second, "--task", "step")
-    waits = [guard["verdict"].get("wait", "") for worker in explained["workers"]
+    waits = [guard["verdict"].get("wait", {}) for worker in explained["workers"]
              for guard in worker["guards"]]
-    require(any(w.startswith("RunLimit") for w in waits), f"tasks explain: {explained}")
+    require(any(w.get("reason") == "run_limit" and w.get("flow") == "serial" for w in waits),
+            f"tasks explain: {explained}")
     require(case.serial_marks.read_text() == "start\n", "the second run started early")
     case.gate.write_text("open")
     first.finish()

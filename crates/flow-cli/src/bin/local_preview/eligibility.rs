@@ -79,7 +79,7 @@ fn policy_error(error: flow_engine::Error) -> Error {
     }
 }
 
-pub(super) fn refusal_json(refusal: &Refusal) -> Value {
+pub(crate) fn refusal_json(refusal: &Refusal) -> Value {
     match refusal {
         Refusal::Ineligible(reasons) => json!({
             "code": "ineligible",
@@ -111,9 +111,9 @@ fn verdict_json(verdict: &Verdict) -> Value {
     match verdict {
         Verdict::Admit => json!({"verdict": "admit"}),
         Verdict::Refuse(refusal) => json!({"verdict": "refuse", "refusal": refusal_json(refusal)}),
-        Verdict::Wait(wait) => json!({"verdict": "wait", "wait": format!("{wait:?}")}),
+        Verdict::Wait(wait) => json!({"verdict": "wait", "wait": super::engine::wait_json(wait)}),
         Verdict::Settle(settlement) => {
-            json!({"verdict": "settle", "settlement": format!("{settlement:?}")})
+            json!({"verdict": "settle", "settlement": super::engine::settlement_name(*settlement)})
         }
     }
 }

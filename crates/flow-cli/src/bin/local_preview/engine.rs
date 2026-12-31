@@ -148,7 +148,7 @@ pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
 /// no facet; it is a parameter because later stages add backend facets.
 pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
-    let checks: [(bool, Facet); 13] = [
+    let checks: [(bool, Facet); 12] = [
         (plan.budgets.is_some(), facet("budgets", 5)),
         (plan.has_once(), facet("once", 5)),
         // A checkpoint task's `retry_safe` lowers with its deferral
@@ -188,10 +188,6 @@ pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
         (
             any(|task| task.trigger_rule.is_some_and(wire::TriggerRule::is_hook)),
             facet("hook_trigger_rule", 9),
-        ),
-        (
-            plan.tasks.len() > flow_engine::Limits::default().max_plan_tasks,
-            facet("plan_size", 9),
         ),
     ];
     checks
@@ -745,7 +741,7 @@ fn store_error(error: StoreError) -> Error {
     match error {
         StoreError::Format { found } => Error::Engine(format!(
             "ENGINE_STORE_FORMAT: this store holds {found}, not an execution-engine deployment. \
-             Runs whose plan keeps its own storage (for example an --artifact-root run) are \
+             A run whose plan uses a feature the execution engine does not run yet is \
              written in another format, and stores are never converted. Use that run's own \
              commands (recovery-status, rerun --from-db) on this store, or give an \
              execution-engine command a new --db path or a database without schema {SCHEMA}; \
@@ -812,35 +808,38 @@ fn refusal_text(refusal: &flow_engine::Refusal) -> String {
 }
 
 fn engine_error(error: flow_engine::Error) -> Error {
+    let text = refused_text(&error);
+    Error::Engine(match error {
+        flow_engine::Error::Store(error) => return store_error(error),
+        flow_engine::Error::CommitUnknown => "ENGINE_COMMIT_UNKNOWN: the outcome is unknown; repeat the same command (it is idempotent) or inspect the run".to_owned(),
+        flow_engine::Error::Invalid(_) => format!("ENGINE_PLAN_INVALID: {text}; nothing was written"),
+        flow_engine::Error::Rejected(_) => format!("ENGINE_REJECTED: {text}; nothing was written"),
+        flow_engine::Error::Refused(_) => format!("ENGINE_CLAIM_REFUSED: {text}; nothing was written"),
+        flow_engine::Error::StoreAgain(_) => format!("ENGINE_STORE_AGAIN: {text}; nothing was written"),
+    })
+}
+
+/// Why the engine refused a command, in words an operator reads.
+pub(super) fn refused_text(error: &flow_engine::Error) -> String {
     match error {
-        flow_engine::Error::Store(error) => store_error(error),
-        flow_engine::Error::Invalid(found) => Error::Engine(format!(
-            "ENGINE_PLAN_INVALID: {}; nothing was written",
-            found
-                .iter()
-                .map(|d| format!("[{}] {}", d.code, d.message))
-                .collect::<Vec<_>>()
-                .join(" ")
-        )),
-        flow_engine::Error::Rejected(reason) => Error::Engine(format!(
-            "ENGINE_REJECTED: {}; nothing was written",
-            rejection_text(reason)
-        )),
-        flow_engine::Error::Refused(refusal) => Error::Engine(format!(
-            "ENGINE_CLAIM_REFUSED: {}; nothing was written",
-            refusal_text(&refusal)
-        )),
-        flow_engine::Error::CommitUnknown => Error::Engine(
-            "ENGINE_COMMIT_UNKNOWN: the outcome is unknown; repeat the same command (it is idempotent) or inspect the run".to_owned(),
-        ),
-        flow_engine::Error::StoreAgain(rows) => Error::Engine(format!(
-            "ENGINE_STORE_AGAIN: the orphan sweep is removing {}; store the objects again and \
-             repeat the command; nothing was written",
+        flow_engine::Error::Invalid(found) => found
+            .iter()
+            .map(|d| format!("[{}] {}", d.code, d.message))
+            .collect::<Vec<_>>()
+            .join(" "),
+        flow_engine::Error::Rejected(reason) => rejection_text(*reason).to_owned(),
+        flow_engine::Error::Refused(refusal) => refusal_text(refusal),
+        flow_engine::Error::StoreAgain(rows) => format!(
+            "the orphan sweep is removing {}; store the objects again and repeat the command",
             rows.iter()
                 .map(|row| format!("{} ({})", row.digest, row.state.as_str()))
                 .collect::<Vec<_>>()
                 .join(", ")
-        )),
+        ),
+        flow_engine::Error::CommitUnknown => {
+            "the outcome is unknown; repeat the same command (it is idempotent)".to_owned()
+        }
+        flow_engine::Error::Store(error) => error.to_string(),
     }
 }
 
@@ -3008,7 +3007,7 @@ fn explain<S: Store>(
             if worker.is_none() && guard.starts_with("1 ") {
                 json!({"guard": guard, "verdict": "not_evaluated", "detail": "no --worker given"})
             } else {
-                json!({"guard": guard, "verdict": verdict_name(verdict), "detail": format!("{verdict:?}")})
+                json!({"guard": guard, "verdict": verdict_name(verdict), "detail": verdict_detail(verdict)})
             }
         })
         .collect();
@@ -3100,6 +3099,110 @@ fn port_slices(port: &flow_engine::partition::PortSlices) -> Value {
             .collect::<Vec<_>>(),
         "more": port.slices.len() > EXPLAIN_SLICES,
     })
+}
+
+/// One guard verdict's detail as JSON with stable snake_case words: `{}`
+/// for an admission, the wait (see [`wait_json`]), the refusal (`code` and
+/// its fields) or `{"settlement": WORD}`.
+pub(super) fn verdict_detail(verdict: &flow_engine::Verdict) -> Value {
+    match verdict {
+        flow_engine::Verdict::Admit => json!({}),
+        flow_engine::Verdict::Wait(wait) => wait_json(wait),
+        flow_engine::Verdict::Refuse(refusal) => {
+            super::deployment::eligibility::refusal_json(refusal)
+        }
+        flow_engine::Verdict::Settle(settlement) => {
+            json!({"settlement": settlement_name(*settlement)})
+        }
+    }
+}
+
+/// The word of a claim-time settlement.
+pub(super) fn settlement_name(settlement: flow_engine::Settlement) -> &'static str {
+    use flow_engine::Settlement;
+    match settlement {
+        Settlement::DeadlinePassed => "deadline_passed",
+        Settlement::Skipped => "skipped",
+        Settlement::UpstreamFailed => "upstream_failed",
+        Settlement::GateSkipped => "gate_skipped",
+        Settlement::GateFailed => "gate_failed",
+        Settlement::InputMissing => "input_missing",
+    }
+}
+
+/// Why a claim waits, as JSON: `reason` (a stable word) and the wait's
+/// fields. A named limit's wait is `limits::waiting_on`'s.
+pub(super) fn wait_json(wait: &flow_engine::Wait) -> Value {
+    use flow_engine::Wait;
+    let scope = |scope: &flow_store_api::ScopeKey| json!({"kind": scope.kind.as_str(), "name": scope.name, "slice": scope.slice});
+    match wait {
+        Wait::RunNotSealed => json!({"reason": "run_not_sealed"}),
+        Wait::RunCancelled => json!({"reason": "run_cancelled"}),
+        Wait::CancelRequested => json!({"reason": "cancel_requested"}),
+        Wait::State(state) => json!({"reason": "state", "state": state.as_str()}),
+        Wait::NotBefore(at_ms) => json!({"reason": "not_before", "not_before_ms": at_ms}),
+        Wait::Predecessors => json!({"reason": "predecessors"}),
+        Wait::RunBudget { running, limit } => {
+            json!({"reason": "run_budget", "running": running, "limit": limit})
+        }
+        Wait::RunLimit {
+            flow,
+            active,
+            limit,
+        } => json!({"reason": "run_limit", "flow": flow, "active": active, "limit": limit}),
+        Wait::RunLimitBusy => json!({"reason": "run_limit_busy"}),
+        Wait::LimitBusy => json!({"reason": "limit_busy"}),
+        Wait::ScopeBusy => json!({"reason": "scope_busy"}),
+        Wait::ScopeReserved {
+            scope: key,
+            run,
+            task,
+            held,
+        } => json!({
+            "reason": "scope_reserved",
+            "scope": scope(key),
+            "run": run,
+            "task": task,
+            "held": held,
+        }),
+        Wait::OnceAdmitted {
+            scope: key,
+            run,
+            task,
+        } => json!({"reason": "once_admitted", "scope": scope(key), "run": run, "task": task}),
+        Wait::InputUnavailable {
+            predecessor,
+            slot,
+            commit,
+            fault,
+        } => json!({
+            "reason": "input_unavailable",
+            "predecessor": predecessor,
+            "slot": slot,
+            "commit": commit,
+            "fault": fault.as_str(),
+        }),
+        Wait::Gate {
+            subject,
+            reason,
+            held,
+        } => json!({"reason": "gate", "subject": subject, "gate": reason, "held": held}),
+        Wait::InputMissing {
+            parameter,
+            asset,
+            keys,
+            count,
+        } => json!({
+            "reason": "input_missing",
+            "parameter": parameter,
+            "asset": asset,
+            "keys": keys,
+            "count": count,
+        }),
+        Wait::Limit { .. } | Wait::LimitRate { .. } | Wait::LimitPaused { .. } => {
+            super::deployment::limits::waiting_on(wait).unwrap_or_default()
+        }
+    }
 }
 
 fn verdict_name(verdict: &flow_engine::Verdict) -> &'static str {

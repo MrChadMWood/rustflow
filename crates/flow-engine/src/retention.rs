@@ -155,11 +155,6 @@ impl Reason {
             Self::NoRule => "no_rule",
         }
     }
-
-    /// A guard keeps a run whatever the policy says.
-    pub fn is_guard(self) -> bool {
-        self < Self::KeepFor
-    }
 }
 
 /// The retention decision for one run.

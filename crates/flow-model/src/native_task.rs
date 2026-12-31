@@ -366,6 +366,18 @@ pub enum Rejection {
     Inactive,
 }
 
+impl Rejection {
+    /// The refusal's word in messages and reports.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Invalid => "invalid",
+            Self::Conflict => "conflict",
+            Self::Stale => "stale",
+            Self::Inactive => "inactive",
+        }
+    }
+}
+
 /// One bounded sweep step. Advance by the last examined candidate, not by the
 /// last eligible item. An empty page can have a continuation.
 #[derive(Debug, Clone, PartialEq, Eq)]
