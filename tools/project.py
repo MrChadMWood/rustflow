@@ -23,6 +23,18 @@ sys.dont_write_bytecode = True
 
 WORK_ITEMS = 'contracts/work-items.json'
 ACCEPTANCE = 'contracts/acceptance.json'
+# The frozen acceptance case set: one sorted id per line. Adding or removing a
+# case changes this file in the same commit.
+ACCEPTANCE_IDS = 'contracts/acceptance-ids.txt'
+# Which execution path a binding's commands exercise.
+BINDING_ROUTES = ('engine', 'old', 'mixed')
+# Old-route journeys a binding can depend on beside the plan facets that
+# `engine::legacy_facets` names (read from LEGACY_FACETS_SOURCE).
+OLD_ROUTE_JOURNEYS = frozenset({
+    'approved-runs', 'backfill', 'capture', 'catalog', 'check', 'destination', 'history',
+    'mapped', 'materialize', 'observation', 'old-store', 'recovery', 'schedule', 'sensor',
+})
+LEGACY_FACETS_SOURCE = 'crates/flow-cli/src/bin/local_preview/engine.rs'
 EXACT_METHOD = r'test_\w+\.\w+\.test_\w+'
 COMPATIBILITY_SELECTION = 'tests/fixtures/compatibility/cases.txt'
 
@@ -495,22 +507,78 @@ def contract_source(root, source, context, cache):
         raise ValueError('Missing source label: ' + context + ': ' + source['label'])
 
 
-def validate_acceptance_routes(rows: list[dict]) -> dict[str, int]:
+def legacy_facets(root: Path) -> frozenset[str]:
+    """The facet names `engine::legacy_facets` checks, read from its source."""
+    text = local_path(root, LEGACY_FACETS_SOURCE).read_text(encoding='utf-8')
+    start = text.find('pub fn legacy_facets(')
+    end = text.find('\n}\n', start)
+    if start < 0 or end < 0:
+        raise ValueError('Missing legacy facet list: ' + LEGACY_FACETS_SOURCE)
+    names = frozenset(re.findall(r'facet\("([a-z_]+)"', text[start:end]))
+    if not names:
+        raise ValueError('Missing legacy facet list: ' + LEGACY_FACETS_SOURCE)
+    return names
+
+
+def validate_binding_route(root: Path, binding: dict, context: str, facets: dict) -> None:
+    """A binding names its route; an old or mixed one names what it uses of the old route."""
+    if binding['route'] not in BINDING_ROUTES:
+        raise ValueError('Invalid binding route: ' + context + ': ' + repr(binding['route']))
+    uses = binding.get('old_route')
+    if binding['route'] == 'engine':
+        if uses is not None:
+            raise ValueError('An engine binding names no old-route use: ' + context)
+        return
+    contract_text_list(uses, context + ' old_route')
+    if len(set(uses)) != len(uses):
+        raise ValueError('Duplicate old-route use: ' + context)
+    unknown = [use for use in uses if use not in OLD_ROUTE_JOURNEYS]
+    if unknown:
+        if 'names' not in facets:
+            facets['names'] = legacy_facets(root)
+        unknown = [use for use in unknown if use not in facets['names']]
+    if unknown:
+        raise ValueError('Unknown old-route use (not a legacy facet or old journey): ' + context
+                         + ': ' + ', '.join(unknown))
+
+
+def validate_acceptance_routes(rows: list[dict], root: Path | None = None) -> dict[str, int]:
     """Validate descriptive bindings without running commands or inferring results."""
     counts: dict[str, int] = {}
+    facets: dict = {}
     for row in rows:
         binding = row['current_binding']
         route = 'NO_CURRENT_BINDING' if binding is None else 'CURRENT_CHECK'
         if binding is not None:
             context = row['acceptance_id'] + ' current binding'
-            contract_fields(binding, {'command', 'covers', 'limitations'}, {'inputs'}, context)
-            for field in binding:
+            contract_fields(binding, {'command', 'covers', 'limitations', 'route'},
+                            {'inputs', 'old_route'}, context)
+            for field in binding.keys() - {'old_route'}:
                 contract_text(binding[field], context + ' ' + field)
+            if root is not None:
+                validate_binding_route(root, binding, context, facets)
             if re.search(r'(?<![\w-])--(?:compatibility|historical)(?![\w-])', binding['command']):
                 raise ValueError('Historical replay is not a current acceptance binding: '
                                  + row['acceptance_id'])
         counts[route] = counts.get(route, 0) + 1
     return counts
+
+
+def validate_frozen_case_ids(root: Path, cases: Collection[str]) -> None:
+    """The catalog's case ids are exactly the frozen list, which is sorted and unique."""
+    try:
+        text = local_path(root, ACCEPTANCE_IDS).read_text(encoding='utf-8')
+    except FileNotFoundError:
+        raise ValueError('Missing frozen acceptance id list: ' + ACCEPTANCE_IDS) from None
+    frozen = text.splitlines()
+    if not text.endswith('\n') or frozen != sorted(set(frozen)) or '' in frozen:
+        raise ValueError('The frozen acceptance id list is not one sorted unique id per line: '
+                         + ACCEPTANCE_IDS)
+    added, removed = sorted(set(cases) - set(frozen)), sorted(set(frozen) - set(cases))
+    if added or removed:
+        raise ValueError('The acceptance case set is frozen; change ' + ACCEPTANCE_IDS
+                         + ' in the same commit to add or remove a case: added '
+                         + (', '.join(added) or 'none') + '; removed ' + (', '.join(removed) or 'none'))
 
 
 # Mechanical part of PASS criterion (b): a PASS binding names no native-only step.
@@ -543,15 +611,50 @@ def validate_case_result(case: dict) -> None:
     contract_text_list(subset['unmet'], context + ' unmet')
 
 
+def pass_route(row: dict) -> str:
+    """The count key of a PASS case: engine PASS is counted apart from old-route PASS."""
+    route = row['current_binding']['route']
+    return {'engine': 'PASS_ENGINE', 'old': 'PASS_OLD_ROUTE', 'mixed': 'PASS_MIXED_ROUTE'}[route]
+
+
 def acceptance_status_counts(rows: list[dict]) -> dict[str, int]:
-    """Count whole-case statuses and, separately, recorded subset passes."""
+    """Count whole-case statuses and, separately, recorded subset passes.
+
+    A PASS is counted by the route its binding exercises, so an old-route or
+    mixed PASS is never part of the engine PASS count."""
     counts: dict[str, int] = {}
     for row in rows:
         status = row['verification_status']
         if status == 'NOT_RUN' and 'subset_result' in row:
             status = 'NOT_RUN_WITH_SUBSET_PASS'
+        elif status == 'PASS':
+            status = pass_route(row)
         counts[status] = counts.get(status, 0) + 1
     return counts
+
+
+def route_report(rows: list[dict]) -> dict:
+    """Strict PASS by route, and what each old or mixed binding uses of the old route."""
+    by_route = {'PASS_ENGINE': 0, 'PASS_OLD_ROUTE': 0, 'PASS_MIXED_ROUTE': 0}
+    bindings = {route: 0 for route in BINDING_ROUTES}
+    cases, uses = [], {}
+    for row in rows:
+        binding = row['current_binding']
+        if binding is None:
+            continue
+        bindings[binding['route']] += 1
+        if row['verification_status'] == 'PASS':
+            by_route[pass_route(row)] += 1
+        if binding['route'] == 'engine':
+            continue
+        cases.append({'acceptance_id': row['acceptance_id'],
+                      'verification_status': row['verification_status'],
+                      'route': binding['route'], 'old_route': binding['old_route']})
+        for use in binding['old_route']:
+            uses.setdefault(use, []).append(row['acceptance_id'])
+    return {'pass_by_route': by_route, 'bindings_by_route': bindings,
+            'old_route_cases': cases,
+            'cases_by_old_route_use': {use: uses[use] for use in sorted(uses)}}
 
 
 def validate_contracts(root: Path):
@@ -641,7 +744,8 @@ def validate_contracts(root: Path):
             raise ValueError('Invalid verification status: ' + key)
         validate_case_result(case)
         contract_source(root, case['source'], key, cache)
-    validate_acceptance_routes(acceptance['acceptance_cases'])
+    validate_acceptance_routes(acceptance['acceptance_cases'], root)
+    validate_frozen_case_ids(root, cases)
     return items, acceptance, tasks, cases
 
 
@@ -670,6 +774,9 @@ def main(argv: list[str] | None = None) -> int:
                         help='project root; defaults to the directory containing this tools folder')
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('check-contracts', help='validate the current task and acceptance catalogs')
+    commands.add_parser('route-report',
+                        help='strict PASS by binding route, and the old-route uses of each '
+                             'old or mixed case')
     task = commands.add_parser('task', help='show the current initial-release contract for one task')
     task.add_argument('task_id')
     task.add_argument('--tests', action='store_true', help='include all joined acceptance-register rows')
@@ -734,12 +841,18 @@ def main(argv: list[str] | None = None) -> int:
             report = task_contract_report(root, args.task_id, args.tests)
             print(json.dumps(report, indent=2, ensure_ascii=False))
             return 0
+        if args.command == 'route-report':
+            _items, acceptance, _tasks, _cases = validate_contracts(root)
+            print(json.dumps({'status': 'PASS', 'scope': 'STATIC_CONTRACT_STRUCTURE_ONLY',
+                              **route_report(acceptance['acceptance_cases']),
+                              'product_qualification': 'NOT_RUN'}, indent=2))
+            return 0
         if args.command == 'check-contracts':
             items, acceptance, tasks, cases = validate_contracts(root)
             print(json.dumps({'status': 'PASS', 'scope': 'STATIC_CONTRACT_STRUCTURE_ONLY',
                               'schema_version': 2, 'authority_id': items['authority']['id'],
                               'tasks': len(tasks), 'cases': len(cases),
-                              'route_counts': validate_acceptance_routes(acceptance['acceptance_cases']),
+                              'binding_counts': validate_acceptance_routes(acceptance['acceptance_cases']),
                               'status_counts': acceptance_status_counts(acceptance['acceptance_cases']),
                               'product_qualification': 'NOT_RUN'}, indent=2))
             return 0

@@ -28,6 +28,13 @@ Concurrency/transaction/recovery changes need races and failure boundaries;
 ordinary copy edits do not need a performance campaign. Negative tests must reach
 the intended boundary and pair with required positive user behavior.
 
+An acceptance binding records the `route` its commands exercise (`engine`, `old`
+or `mixed`, with the `old_route` uses of the last two). Set it from what the steps
+run whenever a binding changes. Before moving a facet or removing an old command,
+`python3 -B tools/project.py route-report` lists the cases that use it and must be
+rebound. The case set is frozen in `contracts/acceptance-ids.txt`; see the
+[contract overview](../../contracts/work-items-and-acceptance.md#query-and-validate).
+
 Do not preserve a withdrawn requirement merely to keep an old test green. Replace
 its expectation with the adopted behavior, while retaining safety oracles for
 immutability, exact version evidence, malformed input, resource bounds, secrets,

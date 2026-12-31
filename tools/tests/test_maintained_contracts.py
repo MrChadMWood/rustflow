@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / 'tools/project.py'
 WORK_ITEMS = 'contracts/work-items.json'
 ACCEPTANCE = 'contracts/acceptance.json'
+ACCEPTANCE_IDS = 'contracts/acceptance-ids.txt'
 
 
 def command(root, *args):
@@ -62,6 +63,7 @@ def write_catalog_fixture(root):
     (root / 'docs/plan.md').write_text('# Plan\n\n## Behavior\nLocal behavior\nComplete journey\n')
     for path, value in ((WORK_ITEMS, items), (ACCEPTANCE, cases)):
         (root / path).write_text(json.dumps(value))
+    (root / ACCEPTANCE_IDS).write_text('CASE-A\nCASE-B\n')
 
 
 class CatalogFixture(unittest.TestCase):
@@ -100,7 +102,7 @@ class TaskLookup(CatalogFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual((report['tasks'], report['cases']), (2, 2))
-        self.assertEqual(report['route_counts'], {'NO_CURRENT_BINDING': 2})
+        self.assertEqual(report['binding_counts'], {'NO_CURRENT_BINDING': 2})
         self.assertEqual(report['status_counts'], {'NOT_RUN': 2})
         self.assertEqual(report['product_qualification'], 'NOT_RUN')
 
@@ -186,7 +188,8 @@ class ContractIntegrity(CatalogFixture):
 
 class AcceptanceStatus(CatalogFixture):
     BINDING = {'command': 'python3 -B tests/installed/journey.py "$wheel"',
-               'covers': 'The installed journey.', 'limitations': 'One local host.'}
+               'covers': 'The installed journey.', 'limitations': 'One local host.',
+               'route': 'engine'}
     SUBSET = {'status': 'PASS', 'cut': '0123abcd', 'evidence': 'evidence/development/journey/',
               'unmet': ['(a) Independent hosts are not exercised.']}
 
@@ -200,7 +203,7 @@ class AcceptanceStatus(CatalogFixture):
 
     def test_whole_case_pass_and_subset_result_are_counted_separately(self):
         self.set_case(verification_status='PASS', current_binding=self.BINDING)
-        self.assertEqual(self.counts(), {'PASS': 1, 'NOT_RUN': 1})
+        self.assertEqual(self.counts(), {'PASS_ENGINE': 1, 'NOT_RUN': 1})
         self.set_case(verification_status='NOT_RUN', subset_result=self.SUBSET)
         self.assertEqual(self.counts(), {'NOT_RUN_WITH_SUBSET_PASS': 1, 'NOT_RUN': 1})
 

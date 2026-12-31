@@ -10,7 +10,7 @@ class AcceptanceBindings(CatalogFixture):
     def test_null_binding_needs_no_compatibility_inputs(self):
         result = command(self.root, 'check-contracts')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['route_counts'], {'NO_CURRENT_BINDING': 2})
+        self.assertEqual(json.loads(result.stdout)['binding_counts'], {'NO_CURRENT_BINDING': 2})
         self.assertFalse((self.root / 'tests/fixtures/compatibility').exists())
 
     def test_binding_is_preserved_without_running_or_qualifying_it(self):
@@ -20,11 +20,12 @@ class AcceptanceBindings(CatalogFixture):
             'covers': 'Checks the current CASE-A result and failure oracle.',
             'limitations': 'Does not exercise a remote worker.',
             'inputs': 'A temporary workspace with current-format artifacts.',
+            'route': 'engine',
         }
         self.mutate(ACCEPTANCE, lambda d: d['acceptance_cases'][0].update(current_binding=binding))
         result = command(self.root, 'check-contracts')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['route_counts'],
+        self.assertEqual(json.loads(result.stdout)['binding_counts'],
                          {'CURRENT_CHECK': 1, 'NO_CURRENT_BINDING': 1})
         result = command(self.root, 'task', 'BUILD', '--tests')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -36,7 +37,7 @@ class AcceptanceBindings(CatalogFixture):
 
     def test_binding_requires_command_coverage_and_limits(self):
         valid = {'command': 'python -m unittest current_case', 'covers': 'CASE-A',
-                 'limitations': 'Only the selected in-process case.'}
+                 'limitations': 'Only the selected in-process case.', 'route': 'engine'}
         for binding, error in (
             ({**valid, 'inputs': ''}, 'Missing contract text'),
             ({**valid, 'command': ''}, 'Missing contract text'),
@@ -52,7 +53,7 @@ class AcceptanceBindings(CatalogFixture):
 
     def test_binding_without_optional_inputs_is_supported(self):
         binding = {'command': 'python -m unittest current_case', 'covers': 'CASE-A',
-                   'limitations': 'Only the selected in-process case.'}
+                   'limitations': 'Only the selected in-process case.', 'route': 'engine'}
         self.mutate(ACCEPTANCE, lambda d: d['acceptance_cases'][0].update(current_binding=binding))
         result = command(self.root, 'check-contracts')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -62,7 +63,7 @@ class AcceptanceBindings(CatalogFixture):
             with self.subTest(flag=flag):
                 binding = {'command': 'python3 -B tools/project.py test-tools ' + flag,
                            'covers': 'An old reader fixture.',
-                           'limitations': 'Historical evidence only.'}
+                           'limitations': 'Historical evidence only.', 'route': 'engine'}
                 self.mutate(ACCEPTANCE, lambda d: d['acceptance_cases'][0].update(current_binding=binding))
                 self.assert_refuses('Historical replay is not a current acceptance binding')
 
@@ -79,6 +80,110 @@ class AcceptanceBindings(CatalogFixture):
         self.assertEqual(report['contract']['implementation_status'], 'IN_PROGRESS')
         self.assertEqual(report['acceptance_rows'][0]['verification_status'], 'BLOCKED')
         self.assertEqual(report['product_qualification'], 'NOT_RUN')
+
+
+class BindingRoutes(CatalogFixture):
+    """Each binding records the route its commands exercise; old-route PASS is counted apart."""
+    BINDING = {'command': 'python3 -B tests/installed/journey.py "$wheel"',
+               'covers': 'The installed journey.', 'limitations': 'One local host.'}
+    FACETS = ('pub fn legacy_facets(plan: &Plan) -> Vec<Facet> {\n'
+              '    let checks = [(plan.x, facet("loss_policy", 5)), (plan.y, facet("budgets", 5))];\n'
+              '}\n')
+
+    def bind(self, index, status='NOT_RUN', **fields):
+        self.mutate(ACCEPTANCE, lambda d: d['acceptance_cases'][index].update(
+            verification_status=status, current_binding={**self.BINDING, **fields}))
+
+    def write_facets(self):
+        source = self.root / 'crates/flow-cli/src/bin/local_preview/engine.rs'
+        source.parent.mkdir(parents=True)
+        source.write_text(self.FACETS)
+
+    def test_route_is_required_and_enumerated(self):
+        for fields, error in (
+            ({}, 'Missing current catalog fields'),
+            ({'route': 'legacy'}, 'Invalid binding route'),
+            ({'route': ''}, 'Missing contract text'),
+        ):
+            with self.subTest(fields=fields):
+                self.bind(0, **fields)
+                self.assert_refuses(error)
+
+    def test_old_and_mixed_bindings_name_their_old_route_uses(self):
+        self.write_facets()
+        for fields, error in (
+            ({'route': 'old'}, 'Missing contract text list'),
+            ({'route': 'mixed', 'old_route': []}, 'Missing contract text list'),
+            ({'route': 'old', 'old_route': ['capture', 'capture']}, 'Duplicate old-route use'),
+            ({'route': 'old', 'old_route': ['teleport']}, 'Unknown old-route use'),
+            ({'route': 'engine', 'old_route': ['capture']}, 'engine binding names no old-route use'),
+        ):
+            with self.subTest(fields=fields):
+                self.bind(0, **fields)
+                self.assert_refuses(error)
+        self.bind(0, route='mixed', old_route=['loss_policy', 'capture'])
+        result = command(self.root, 'check-contracts')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_facet_the_engine_no_longer_names_is_refused(self):
+        self.write_facets()
+        self.bind(0, route='old', old_route=['deferral'])
+        self.assert_refuses('Unknown old-route use (not a legacy facet or old journey): '
+                            'CASE-A current binding: deferral')
+
+    def test_old_route_pass_is_never_counted_as_engine_pass(self):
+        self.write_facets()
+        self.bind(0, 'PASS', route='old', old_route=['loss_policy'])
+        self.bind(1, 'PASS', route='engine')
+        result = command(self.root, 'check-contracts')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status_counts'],
+                         {'PASS_OLD_ROUTE': 1, 'PASS_ENGINE': 1})
+        result = command(self.root, 'route-report')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['pass_by_route'],
+                         {'PASS_ENGINE': 1, 'PASS_OLD_ROUTE': 1, 'PASS_MIXED_ROUTE': 0})
+        self.assertEqual(report['bindings_by_route'], {'engine': 1, 'old': 1, 'mixed': 0})
+        self.assertEqual(report['old_route_cases'],
+                         [{'acceptance_id': 'CASE-A', 'verification_status': 'PASS',
+                           'route': 'old', 'old_route': ['loss_policy']}])
+        self.assertEqual(report['cases_by_old_route_use'], {'loss_policy': ['CASE-A']})
+        self.assertEqual(report['product_qualification'], 'NOT_RUN')
+
+
+class FrozenCaseSet(CatalogFixture):
+    IDS = 'contracts/acceptance-ids.txt'
+
+    def add_case(self):
+        def edit(data):
+            case = dict(data['acceptance_cases'][0], acceptance_id='CASE-C')
+            data['acceptance_cases'].append(case)
+        self.mutate(ACCEPTANCE, edit)
+        self.mutate(WORK_ITEMS, lambda d: d['tasks'][0]['acceptance_ids'].append('CASE-C'))
+
+    def test_adding_or_removing_a_case_needs_the_frozen_list_changed(self):
+        self.add_case()
+        self.assert_refuses('added CASE-C; removed none')
+        (self.root / self.IDS).write_text('CASE-A\nCASE-B\nCASE-C\n')
+        result = command(self.root, 'check-contracts')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.root / self.IDS).write_text('CASE-A\nCASE-B\nCASE-C\nCASE-D\n')
+        self.assert_refuses('added none; removed CASE-D')
+
+    def test_the_frozen_list_is_sorted_unique_and_present(self):
+        for text in ('CASE-B\nCASE-A\n', 'CASE-A\nCASE-A\nCASE-B\n', 'CASE-A\nCASE-B', 'CASE-A\n\nCASE-B\n'):
+            with self.subTest(text=text):
+                (self.root / self.IDS).write_text(text)
+                self.assert_refuses('one sorted unique id per line')
+        (self.root / self.IDS).unlink()
+        self.assert_refuses('Missing frozen acceptance id list')
+
+    def test_the_delivered_catalog_matches_its_frozen_list(self):
+        ids = (ROOT / self.IDS).read_text().splitlines()
+        cases = json.loads((ROOT / ACCEPTANCE).read_text())['acceptance_cases']
+        self.assertEqual(ids, sorted(case['acceptance_id'] for case in cases))
+        self.assertEqual(len(ids), 314)
 
 
 def _cargo_selections(command):
