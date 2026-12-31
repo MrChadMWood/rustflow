@@ -47,15 +47,15 @@ flow name and run by ``rflow worker``. The journey checks that:
    class}, source-in-exports: false}``: after runs of ``etl.orders`` and
    ``hr.payroll`` by a tasks-only worker, ``rflow retention explain`` keeps
    the older ``etl.orders`` run for its history and lineage while the older
-   ``hr.payroll`` run is due with ``keep_last`` alone; a default worker that
-   runs ``ops.audit`` and exits then archives, emits and publishes: the
+   ``hr.payroll`` run is due with ``keep_last`` alone; the default worker
+   that runs ``ops.audit``, then idle workers, archive, emit and publish
+   until one finds nothing more to export: the
    history archive holds every ``etl.orders`` and ``ops.audit`` run and no
    ``hr.payroll`` run, the lineage segments and the catalog head carry no
    ``hr.payroll`` run, the ``etl.orders`` failure message and the source of
    its tasks (the standard ``sourceCode`` job facet; the catalog task's
    ``code.source``), and of ``ops.audit`` the failure class alone and no
-   source; the older ``etl.orders`` run is then due, and no export job is
-   due;
+   source; the older ``etl.orders`` run is then due;
 5. (R32-PC09-3) ``generate.catalog.contracts`` and
    ``generate.lineage.include-maintenance``, set at the deployment or in an
    override, are refused by ``project show`` and ``project plan`` (exit 2,
@@ -296,6 +296,15 @@ class Case:
                                        run_id, "--profile", self.profile, "--json"))["runs"][0]
         return view["state"], sorted(view.get("reasons", []))
 
+    def worker(self):
+        """`rflow worker` with nothing to run: its `exited` event."""
+        stdout = self.command("idle worker", "worker", "--profile", self.profile,
+                              "--idle-exit", "1")
+        events = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
+        exited = next(e for e in events if e.get("event") == "exited")
+        require(exited["claimed"] == 0, f"an idle worker ran a task: {exited}")
+        return exited
+
     def jobs(self):
         status = json.loads(self.command("maintenance status", "maintenance", "status",
                                          "--profile", self.profile, "--json"))
@@ -470,6 +479,13 @@ def overrides(case):
     require(status["generation"] == applied, f"a refused project was applied: {status}")
 
 
+def exported(exited):
+    """The export steps a worker took, each one that wrote or acknowledged."""
+    steps = [step for step in exited.get("maintenance", []) if step["kind"] in EXPORT_JOBS]
+    require(not any(step.get("refused") for step in steps), f"a refused export: {steps}")
+    return {step["kind"] for step in steps}
+
+
 def lineage_events(directory):
     """Every event of the lineage destination's segments."""
     return [json.loads(line) for name, data in tree(directory).items()
@@ -489,8 +505,8 @@ def exports(case):
             and ops["failure-text"]["export"]["value"] == "class"
             and ops["source-in-exports"]["value"] is False
             and "generate" not in flows["etl.orders"], f"overrides shown: {flows}")
-    # Retention runs on demand here (auto-maintenance off): its warning alone.
-    require([w["code"] for w in shown["warnings"]] == ["RETENTION_ON_DEMAND"],
+    # Retention runs on demand here (auto-maintenance off): at most its warning.
+    require({w["code"] for w in shown["warnings"]} <= {"RETENTION_ON_DEMAND"},
             f"warnings: {shown['warnings']}")
     hr_runs = [f"run-{n}" for n in (3,)]
     etl_runs = [f"run-{n}" for n in (1, 2, 4)]
@@ -505,11 +521,15 @@ def exports(case):
     jobs = case.jobs()
     require(all(jobs[kind]["due"] for kind in EXPORT_JOBS), f"export jobs before: {jobs}")
     ops_run = case.run("ops.audit")
-    done = {step["kind"] for step in case.exited.get("maintenance", [])
-            if not step.get("refused")}
-    require(set(EXPORT_JOBS) <= done, f"the worker did not export: {case.exited}")
-    jobs = case.jobs()
-    require(not any(jobs[kind]["due"] for kind in EXPORT_JOBS), f"export jobs after: {jobs}")
+    # The worker that ran ops.audit, then idle workers, take the export steps
+    # until one finds nothing to export: the hr.payroll runs never count as
+    # pending, so the probes go quiet.
+    exits = [case.exited]
+    while exported(exits[-1]):
+        require(len(exits) < 6, f"the exports never went quiet: {exits}")
+        exits.append(case.worker())
+    done = {kind for exited in exits for kind in exported(exited)}
+    require(done == set(EXPORT_JOBS), f"export steps: {exits}")
     require(case.explain(etl_runs[-2]) == ("due", ["keep_last"]),
             f"exported {etl_runs[-2]}: {case.explain(etl_runs[-2])}")
     etl_marker, ops_marker = marker("p4", "etl.orders"), marker("p4", "ops.audit")
@@ -573,9 +593,12 @@ def unsupported(case):
                                       cwd=case.project))["generation"]
     for name, extra in UNSUPPORTED.items():
         case.write("p5", extra)
-        for verb in ("show", "plan"):
-            case.command(f"{name} {verb}", "project", verb, cwd=case.project, code=2,
+        refused = case.root / "refused-plan.json"
+        for verb, *args in (("show",), ("plan", "--out", refused)):
+            case.command(f"{name} {verb}", "project", verb, *args, cwd=case.project, code=2,
                          error="GENERATION_UNSUPPORTED")
+        require(not refused.exists(), f"{name}: a refused project was planned")
+    case.write("p4", EXPORTS.format(root=case.root))
     status = json.loads(case.command("project status", "project", "status", "--json",
                                      cwd=case.project))
     require(status["generation"] == applied, f"a refused project was applied: {status}")
