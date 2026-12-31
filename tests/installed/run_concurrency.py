@@ -43,8 +43,11 @@ installed ``rflow``:
    q2 and none of the others; the limit lowered to one and applied stops
    neither started task; with q2 finished, q1 alone still holds the limit.
    The worker is SIGKILLed inside q1's body (as a lost host); a later
-   worker holds the lost attempt (``rflow recovery list``), and the held
-   run still counts: q3 waits and starts nothing. Raised to two, q3 (first
+   worker holds the lost attempt (``rflow recovery list``; ``rflow deploy
+   status`` counts one held task and one blocked run; two ``rflow run
+   --target T`` without FLOW, which touch none of q1's tasks, each exit 4
+   with ``RUN_BLOCKED``, and once the hold is resolved one exits 0), and
+   the held run still counts: q3 waits and starts nothing. Raised to two, q3 (first
    by creation), never q4, is admitted beside the held q1; q4 starts only
    after q3 ended. Resolving the hold lets q1 finish;
 8. (R32-PC04-11) ``wide`` (``max-active-runs: 1``, forty roots and ``z``
@@ -566,6 +569,18 @@ def admission(case):
         return None
 
     (hold,) = case.wait("q1's hold", recover)
+    pending = case.flow("deploy", "status")["pending"]
+    require(pending["held"] == 1 and pending["blocked_runs"] == 1,
+            f"deploy status does not count the hold: {pending}")
+    # (D1) Every later scheduled-job invocation reports the hold, also one
+    # that touches none of q1's tasks, until it is resolved.
+    for attempt in ("first", "second"):
+        out = case.command(f"run --target with a hold ({attempt})", "run", "--target", "shared",
+                           code=4, error="RUN_BLOCKED")
+        lines = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+        reported = next(line for line in lines if line.get("event") == "exited")
+        require(reported["pending"]["blocked_runs"] == 1 and reported["claimed"] == 0,
+                f"run --target with a hold ({attempt}): {reported}")
     held = case.flow("deploy", "inspect", "--run-id", "q1")["tasks"]["step"]["state"]
     require(held.startswith("held") and "start q3" not in marks(),
             f"q3 started beside a held run ({held}): {marks()}")
@@ -595,6 +610,11 @@ def admission(case):
               "--explanation", "the lost body wrote nothing outside the run")
     Worker(case, "after", "--idle-exit", "1").finish()
     require(case.state("q1") == "succeeded", f"q1: {case.state('q1')}")
+    # Resolved, the scheduled-job command exits 0 again.
+    out = case.command("run --target once resolved", "run", "--target", "shared")
+    lines = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+    reported = next(line for line in lines if line.get("event") == "exited")
+    require(reported["pending"]["blocked_runs"] == 0, f"after the resolution: {reported}")
 
 
 def wide(case):

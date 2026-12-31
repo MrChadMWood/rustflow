@@ -978,7 +978,9 @@ Why one task of an execution-engine run is or is not running.
 Return the claim guards' own verdicts in guard order and the decisive one,
 and for a task with partitions each port's slices at the run's pins
 (`partitions`, `None` otherwise). Without `worker` (a registered
-worker incarnation) guard 1 is not evaluated. A gated or ordered task adds
+worker incarnation) the guards of a worker (1, 5 and 6) are not
+evaluated, so the decisive guard is what holds the task for every
+worker, and `None` for a task any worker may run. A gated or ordered task adds
 `gate`, guard 9's evaluated gate tree; a run held by its flow's
 active-run limit while another run of the flow waits on an order or a gate
 adds `hazard` (`code` and `message`); a task waiting for a named

@@ -138,7 +138,7 @@ usage:
 
 commands:
   deploy init           create the deployment; an existing one is refused
-  deploy status         show the deployment, its workers and its run count
+  deploy status         show the deployment, its workers, its runs and pending work
   deploy grants         print the SQL that creates the deployment's group
                         roles <prefix>_read and <prefix>_runtime (when
                         missing) and grants them; with --apply, run it as
@@ -436,8 +436,10 @@ Its output is JSON lines on stdout: with FLOW, first the new run's report (its
 What --apply created and applied, warnings and refusals go to stderr. The
 "exited" event's "runs" counts the runs the worker worked on (and the run
 the command started) by their state when it exited, and names the first
-unsuccessful ones. The exit status says how they ended, so a scheduler sees
-a failure:
+unsuccessful ones; its "pending" counts the whole deployment's unfinished
+tasks by why they are not running (ready, named_limit, not_before, waiting,
+running, deferred, held, and blocked_runs). The exit status says how the
+runs it worked on ended, so a scheduler sees a failure:
   0  each of them succeeded or is still active (waiting for the run limit
      or another worker; without FLOW also for a retry, a deferral or a
      named limit), or there was nothing to do
@@ -448,9 +450,12 @@ a failure:
      a second signal
   4  RUN_BLOCKED: none failed and one is blocked: held work (or an input
      whose bytes are gone) waits for an operator (`rflow recovery list`);
-     or the run FLOW started is still active and waits for a named limit
-     that is paused until `rflow limits resume`, which stderr names
-  5  RUN_CANCELLED: none failed or is blocked and one was cancelled
+     or any run of the deployment has held work, also one this command did
+     not touch ("pending" "blocked_runs"); or the run FLOW started is still
+     active and waits for a named limit that is paused until
+     `rflow limits resume`, which stderr names
+  5  RUN_CANCELLED: none failed or is blocked, no run of the deployment is
+     blocked, and one was cancelled
 Each run of exit 1, 4 or 5 is named on stderr with its code; read it with
 `rflow deploy inspect --run-id RUN --target T`. To keep it waiting for the
 next due tick, pass --idle-exit SECONDS.

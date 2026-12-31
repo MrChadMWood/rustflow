@@ -56,7 +56,8 @@ with `Rejection::Inactive`.
 | Command | Result | Notes |
 | --- | --- | --- |
 | `submit(plan, request)` | `Submitted { run, revision, replayed }` | Validates, then writes `Limits::submit_page` invocations per transaction and seals on the last page. The run key is the run id; without one an id is generated. Same key and content replays or continues an interrupted submission; anything else is `Conflict`. |
-| `claim(worker, selector, lease)` | `Option<Admission>` | Walks candidates in `(not_before_ms, run, task)` order, at most `Limits::claim_scan`, and stops at the first one not yet due. |
+| `claim(worker, selector, lease)` | `Option<Admission>` | Walks candidates in `(not_before_ms, run, task)` order and stops at the first one not yet due. The walk is a sequence of bounded transactions (`claim_page`); `None` means the whole walk found nothing this worker may run now. |
+| `claim_page(worker, selector, lease, from)` | `ClaimPage::{Claimed, Empty, More(cursor)}` | One transaction of that walk, strictly after `from`: at most `Limits::claim_scan` candidates examined and `Limits::eligibility_scan` passed in place. `More` means the page's budget ran out first, never that nothing is claimable. |
 | `renew(fence, lease)` | new lease end | Never beyond the absolute deadline. |
 | `complete(envelope)` | `Receipt` | Fence check, contract check, attempt outcome, acceptance, outputs, recorded materializations and check verdicts, event, dependants: one transaction. |
 | `defer(deferral)`, `checkpoint(id, epoch)` | `Deferred { writer, commit, wake_at_ms }`; a stored checkpoint row | A fenced dispatch ends cooperatively with a committed checkpoint and a wake time. See "Checkpoints and deferral". Replays by commit id and whole content. |
@@ -177,7 +178,9 @@ Under a write transaction the backend first takes the flow's admission anchor (P
 an advisory transaction lock that a claim only tries, `Wait::RunLimitBusy`; SQLite: the
 single writer), so two claims of one flow are ordered. A waiting run's other tasks at the
 same `not_before_ms` are skipped by the discovery cursor, so a wide waiting run never fills
-the claim scan.
+the claim scan, and a waiting run counts toward `eligibility_scan` like a parked wait, not
+toward `claim_scan`: any number of runs waiting behind a started run leave its next tasks
+claimable (the conformance case with 100 waiting runs).
 
 Guard 7 then reads `ClaimContext.limits` (R32-M4-02, `src/limits.rs`): the named limits
 the task is a member of, each with its `slots` and the reservations other invocations hold
@@ -297,7 +300,8 @@ the deployment lock shared; policy publication, domain assignment and capability
 take that lock exclusively, so each claim sees one generation of each (`P36`). Their refusals
 (`Refusal::Ineligible`, `Refusal::NotDomainOwner`) are per task, as is guard 8's
 `Refusal::InputUnreachable`, which reads the same capability document: an untargeted claim passes
-the candidate over (bounded by `Limits::eligibility_scan`) and a targeted claim returns
+the candidate over (bounded per transaction by `Limits::eligibility_scan`; the claim goes
+on in the next page) and a targeted claim returns
 `Error::Refused` with nothing written. `eligibility::evaluate` is the only implementation;
 `explain`, `explain_task` and `inspect_worker` call it too. The attempt row records what
 admitted it (`attempt.placement`).

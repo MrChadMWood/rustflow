@@ -25,6 +25,14 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             wide_waiting_run,
         ),
         (
+            "more_waiting_runs_than_the_claim_scan_leave_the_started_run_claimable",
+            many_waiting_runs,
+        ),
+        (
+            "a_claim_scan_that_runs_out_of_budget_continues_and_never_reads_as_idle",
+            paged_claim_scan,
+        ),
+        (
             "a_started_run_keeps_running_and_a_held_run_counts_as_active",
             started_and_held,
         ),
@@ -459,6 +467,105 @@ fn wide_waiting_run<B: Backend>(h: &mut Harness<B>) {
     finish(&mut e, &z);
     let next = any(&mut e, &worker).unwrap();
     assert_eq!(next.invocation.id.run, second.run);
+}
+
+/// The shape that stalled a deployment: a four-task flow with
+/// `max-active-runs: 1` and `on-limit: wait`, and 100 runs waiting behind
+/// the one that started. Every waiting run's root is ready before the
+/// started run's next task, and none of them fills the claim scan: each
+/// claim admits the started run's work, then the next run by creation.
+fn many_waiting_runs<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let plan = plan_of(vec![
+        task("a"),
+        after("b", TriggerRule::AllSuccess, &["a"]),
+        after("c", TriggerRule::AllSuccess, &["b"]),
+        after("d", TriggerRule::AllSuccess, &["c"]),
+    ]);
+    apply(&mut e, &plan, Some((1, "wait")));
+    let worker = e.register_worker("worker", "host").unwrap();
+    let mut runs = Vec::new();
+    for n in 0..101 {
+        runs.push(
+            e.submit_as(&plan, &request(&format!("q{n:03}")), FLOW)
+                .unwrap(),
+        );
+        h.controls.advance(1);
+    }
+    for run in &runs[..3] {
+        for name in ["a", "b", "c", "d"] {
+            let admitted = any(&mut e, &worker).expect("the admitted run's work is claimable");
+            assert_eq!(admitted.invocation.id, id(run, name));
+            h.controls.advance(1);
+            finish(&mut e, &admitted);
+        }
+    }
+    let next = any(&mut e, &worker).expect("the next run by creation is admitted");
+    assert_eq!(next.invocation.id, id(&runs[3], "a"));
+    assert!(
+        any(&mut e, &worker).is_none(),
+        "the other 97 runs wait for the limit"
+    );
+}
+
+/// With a scan budget smaller than the waits ahead, one page ends with a
+/// cursor ([`ClaimPage::More`]) and [`Engine::claim`] goes on from it: the
+/// eligible task behind more waiting runs and refused tasks than one page
+/// passes is claimed, and `None` only follows a scan that reached the end.
+fn paged_claim_scan<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine_with(Limits {
+        claim_scan: 2,
+        eligibility_scan: 3,
+        ..Limits::default()
+    });
+    let plan = plan_of(vec![task("a"), after("b", TriggerRule::AllSuccess, &["a"])]);
+    apply(&mut e, &plan, Some((1, "wait")));
+    let worker = e.register_worker("worker", "host").unwrap();
+    let first = e.submit_as(&plan, &request("first"), FLOW).unwrap();
+    for n in 0..10 {
+        e.submit_as(&plan, &request(&format!("w{n}")), FLOW)
+            .unwrap();
+    }
+    h.controls.advance(1);
+    let a = any(&mut e, &worker).unwrap();
+    assert_eq!(a.invocation.id, id(&first, "a"));
+    h.controls.advance(1);
+    finish(&mut e, &a);
+    let page = e
+        .claim_page(&worker, &Selector::default(), LEASE, None)
+        .unwrap();
+    let ClaimPage::More(cursor) = page else {
+        panic!("ten waiting runs exceed one page: {page:?}");
+    };
+    let mut from = Some(cursor);
+    let b = loop {
+        match e
+            .claim_page(&worker, &Selector::default(), LEASE, from.take())
+            .unwrap()
+        {
+            ClaimPage::Claimed(admission) => break admission,
+            ClaimPage::More(cursor) => from = Some(cursor),
+            ClaimPage::Empty => panic!("the started run's `b` is claimable"),
+        }
+    };
+    assert_eq!(b.invocation.id, id(&first, "b"));
+    // Nothing else is claimable: the whole scan ends, page by page, in
+    // `Empty`, and `claim` reads that as `None`.
+    let mut from = None;
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        match e
+            .claim_page(&worker, &Selector::default(), LEASE, from.take())
+            .unwrap()
+        {
+            ClaimPage::Empty => break,
+            ClaimPage::More(cursor) => from = Some(cursor),
+            ClaimPage::Claimed(admission) => panic!("claimed {:?}", admission.invocation.id),
+        }
+    }
+    assert!(pages > 1);
+    assert!(any(&mut e, &worker).is_none());
 }
 
 fn started_and_held<B: Backend>(h: &mut Harness<B>) {

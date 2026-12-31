@@ -259,13 +259,13 @@ next = "Read the failed task with `rflow deploy inspect --run-id RUN --target T`
 
 [codes.RUN_BLOCKED]
 section = "outcomes"
-when = "No run failed, but one is blocked: held work, an input whose stored bytes are gone, or a limit paused with no end waits for an operator. The command exits with status 4 and leaves the run active."
+when = "No run failed, but one is blocked: held work, an input whose stored bytes are gone, or a limit paused with no end waits for an operator. Held work in any run of the deployment counts, also a run this command did not touch, so every later `rflow run --target T` reports it until it is resolved. The command exits with status 4 and leaves the run active."
 next = "List the holds with `rflow recovery list` and resolve them, or resume the paused limit with the `rflow limits resume NAME --target T` command the message prints."
 
 [codes.RUN_CANCELLED]
 section = "outcomes"
 source = "python/rflow/_local_deployment.py"
-when = "No run failed or is blocked, but one was cancelled. The command exits with status 5."
+when = "No run failed or is blocked, no run of the deployment has held work, but one was cancelled. The command exits with status 5."
 next = "Start a new run if the work is still needed."
 
 [codes.RUN_LIMIT_REACHED]

@@ -234,11 +234,18 @@ class Journey:
                                          cwd=self.case.project, env=self.case.env, code=code,
                                          error=error)
 
+    def scheduled(self, label, *args):
+        """``rflow run --target``: while any run of the deployment is held
+        it exits 4 with RUN_BLOCKED, also when the run it starts succeeds."""
+        if self.holds():
+            return self.target(label, *args, code=4, error="RUN_BLOCKED")
+        return self.target(label, *args)
+
     def land(self, key, rows):
         (self.source / f"{key}.json").write_text(json.dumps(rows))
         self.lands += 1
         run = f"land-{self.lands}"
-        self.target(f"land {run}", "run", "--target", "shared", "landing", "--run-id", run,
+        self.scheduled(f"land {run}", "run", "--target", "shared", "landing", "--run-id", run,
                     "--partition", key)
         require(self.state(run) == "succeeded", f"landing {run} did not succeed")
         return run
@@ -250,7 +257,7 @@ class Journey:
     def submit(self, run):
         # A once worker of the automation role submits the run and starts
         # nothing.
-        self.target(f"submit {run}", "run", "--target", "shared", "load", "--run-id", run,
+        self.scheduled(f"submit {run}", "run", "--target", "shared", "load", "--run-id", run,
                     "--param", f"name={run}", "--role", "automation")
 
     def holds(self):

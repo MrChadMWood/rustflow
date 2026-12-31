@@ -658,6 +658,11 @@ _JOURNEY_GROUPS = (
             # across worker processes on socket-only PostgreSQL.
             journey("run_concurrency"),
             postgres("run_concurrency"),
+            # A backlog of runs waiting for their flow's active-run limit
+            # (34 runs, a two-slot named limit) drains run by run, and a
+            # worker allowed one task claims it behind 520 it may not run.
+            journey("queued_runs_progress"),
+            postgres("queued_runs_progress"),
             # Project plan and apply on a SQLite and a socket-only PostgreSQL
             # deployment: stale, edited and replayed plans, and registered
             # flows submitted by name.

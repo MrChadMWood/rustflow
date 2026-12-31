@@ -166,7 +166,7 @@ _USAGE = """usage:
 
 commands:
   deploy init           create the deployment; an existing one is refused
-  deploy status         show the deployment, its workers and its run count
+  deploy status         show the deployment, its workers, its runs and pending work
   deploy grants         print the SQL that creates the deployment's group
                         roles <prefix>_read and <prefix>_runtime (when
                         missing) and grants them; with --apply, run it as
@@ -464,8 +464,10 @@ Its output is JSON lines on stdout: with FLOW, first the new run's report (its
 What --apply created and applied, warnings and refusals go to stderr. The
 "exited" event's "runs" counts the runs the worker worked on (and the run
 the command started) by their state when it exited, and names the first
-unsuccessful ones. The exit status says how they ended, so a scheduler sees
-a failure:
+unsuccessful ones; its "pending" counts the whole deployment's unfinished
+tasks by why they are not running (ready, named_limit, not_before, waiting,
+running, deferred, held, and blocked_runs). The exit status says how the
+runs it worked on ended, so a scheduler sees a failure:
   0  each of them succeeded or is still active (waiting for the run limit
      or another worker; without FLOW also for a retry, a deferral or a
      named limit), or there was nothing to do
@@ -476,9 +478,12 @@ a failure:
      a second signal
   4  RUN_BLOCKED: none failed and one is blocked: held work (or an input
      whose bytes are gone) waits for an operator (`rflow recovery list`);
-     or the run FLOW started is still active and waits for a named limit
-     that is paused until `rflow limits resume`, which stderr names
-  5  RUN_CANCELLED: none failed or is blocked and one was cancelled
+     or any run of the deployment has held work, also one this command did
+     not touch ("pending" "blocked_runs"); or the run FLOW started is still
+     active and waits for a named limit that is paused until
+     `rflow limits resume`, which stderr names
+  5  RUN_CANCELLED: none failed or is blocked, no run of the deployment is
+     blocked, and one was cancelled
 Each run of exit 1, 4 or 5 is named on stderr with its code; read it with
 `rflow deploy inspect --run-id RUN --target T`. To keep it waiting for the
 next due tick, pass --idle-exit SECONDS.
@@ -1085,7 +1090,7 @@ def _run_target(argv):
         code = _worker([*backend, "--once", *report, *worker], exited)
         if code != 0 or not exited:
             return code
-        return _runs_status(exited[-1].get("runs"), options.target)
+        return _runs_status(exited[-1].get("runs"), options.target, exited[-1].get("pending"))
 
 
 # `rflow run --target` exit statuses for the runs it started or worked on,
@@ -1104,18 +1109,23 @@ def _submitted_run(stdout):
     return run if isinstance(run, str) else None
 
 
-def _runs_status(runs, target):
+def _runs_status(runs, target, pending=None):
     """The exit status of ``rflow run --target`` from the worker's
-    ``exited`` event ``runs``: 0 unless a run it started or worked on is
-    failed (1), blocked (4) or cancelled (5); each such run is named on
-    stderr. A started run left active because its tasks wait for a limit
-    only an operator moves (``waiting``) is also 4, with the command that
-    moves it."""
+    ``exited`` event ``runs`` and ``pending``: 0 unless a run it started or
+    worked on is failed (1), blocked (4) or cancelled (5); each such run is
+    named on stderr. A held task anywhere in the deployment
+    (``pending.blocked_runs``) is also 4 unless a run failed, so a
+    scheduled job keeps reporting the hold until it is resolved. A started
+    run left active because its tasks wait for a limit only an operator
+    moves (``waiting``) is also 4, with the command that moves it."""
+    blocked = pending.get("blocked_runs", 0) if isinstance(pending, dict) else 0
     if not isinstance(runs, dict):
-        return 0
+        runs = {}
     named = [entry for entry in runs.get("unsuccessful", []) if isinstance(entry, dict)]
     for state, code, name in _RUN_EXITS:
         count = runs.get(state, 0)
+        if state == "cancelled" and blocked:
+            break  # a hold elsewhere outranks a cancellation
         if not count:
             continue
         for entry in named:
@@ -1124,6 +1134,11 @@ def _runs_status(runs, target):
                   f"`rflow deploy inspect --run-id {entry['run']} --target {target}`",
                   file=sys.stderr)
         return code
+    if blocked:
+        print(f"rflow: RUN_BLOCKED: {blocked} run{'s' if blocked != 1 else ''} of the deployment "
+              f"{'are' if blocked != 1 else 'is'} blocked until an operator resolves held "
+              f"work; see `rflow recovery list --target {target}`", file=sys.stderr)
+        return 4
     waiting = runs.get("waiting")
     if isinstance(waiting, dict):
         run = waiting.get("run")

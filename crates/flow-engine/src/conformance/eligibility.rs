@@ -39,6 +39,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "a_worker_without_the_tasks_role_never_claims_a_task_and_is_explained",
             tasks_role_guard,
         ),
+        (
+            "ineligible_tasks_beyond_the_eligibility_scan_do_not_hide_eligible_work",
+            many_ineligible,
+        ),
     ]
 }
 
@@ -688,4 +692,34 @@ fn tasks_role_guard<B: Backend>(h: &mut Harness<B>) {
         .unwrap();
     assert_eq!(eligible_workers(&explain(&mut e, &load)), names(&[&loader]));
     assert_eq!(tasks_of(&claim_all(&mut e, &loader)), ["load"]);
+}
+
+/// A worker restricted to one task (`--allow-task z`) behind 600 ready
+/// tasks it may not run, more than one claim page passes
+/// (`Limits::eligibility_scan`): the claim goes on page by page and
+/// admits `z`; the 600 stay `ready` for other workers.
+fn many_ineligible<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let mut tasks: Vec<TaskSpec> = (0..600).map(|n| task(&format!("m{n:03}"))).collect();
+    tasks.push(task("z"));
+    let run = e.submit(&plan_of(tasks), &request("wide")).unwrap();
+    let only_z = e
+        .register_worker_with("only-z", "h", r#"{"allow":{"tasks":["z"]}}"#)
+        .unwrap();
+    let admitted = e
+        .claim(&only_z, &Selector::default(), LEASE)
+        .unwrap()
+        .expect("z is claimable by the worker allowed to run it");
+    assert_eq!(admitted.invocation.id, id(&run, "z"));
+    assert!(
+        e.claim(&only_z, &Selector::default(), LEASE)
+            .unwrap()
+            .is_none()
+    );
+    let other = e.register_worker("other", "h").unwrap();
+    let first = e
+        .claim(&other, &Selector::default(), LEASE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.invocation.id, id(&run, "m000"));
 }
