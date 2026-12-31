@@ -401,10 +401,7 @@ fn assert_ordinary_inspect_refuses_private_named_graph(with_consumer: bool) {
     let output = fixture.inspect();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    assert_eq!(
-        output.stderr,
-        b"flow-local: invalid version-1 DAG request\n"
-    );
+    assert_eq!(output.stderr, b"rflow: invalid version-1 DAG request\n");
     let incarnation = store.deployment().incarnation.clone();
     assert!(store.local_preview_recovery_status().is_err());
     assert!(store.deactivate_local_preview(&incarnation).is_err());
@@ -651,10 +648,7 @@ fn cancel_refuses_bad_arguments_before_opening_a_postgres_session() {
             .env("RUSTFLOW_POSTGRES_DSN", &dsn)
             .output()
             .unwrap();
-        assert!(
-            output.stderr.starts_with(b"flow-local: usage:"),
-            "{output:?}"
-        );
+        assert!(output.stderr.starts_with(b"rflow: usage:"), "{output:?}");
         assert_cancel_refused(output);
     }
     assert!(matches!(listener.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
@@ -884,7 +878,7 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         assert!(rejected.stdout.is_empty());
         let message = String::from_utf8_lossy(&rejected.stderr);
         assert!(
-            message.starts_with("flow-local: ENGINE_RESUME_MISMATCH"),
+            message.starts_with("rflow: ENGINE_RESUME_MISMATCH"),
             "{message}"
         );
         assert!(!message.contains("private source canary"));
@@ -1239,7 +1233,7 @@ fn inspect_reports_expired_hold_without_recovering_or_dispatching() {
 }
 
 const POSTGRES_ERROR: &[u8] =
-    b"flow-local: local PostgreSQL configuration, connection or native store failed\n";
+    b"rflow: local PostgreSQL configuration, connection or native store failed\n";
 
 fn postgres_inspect() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_flow-local"));
@@ -1314,7 +1308,7 @@ fn postgres_rejects_nonlocal_configs_and_does_not_use_environment_defaults() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.starts_with("flow-local: POSTGRES_URL: "), "{stderr}");
+    assert!(stderr.starts_with("rflow: POSTGRES_URL: "), "{stderr}");
     assert!(
         !stderr.contains(secret) && !stderr.contains("127.0.0.1"),
         "{stderr}"
@@ -1352,7 +1346,7 @@ fn postgres_backend_is_exclusive_and_dsn_is_never_an_argument() {
             .unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
-        assert!(output.stderr.starts_with(b"flow-local: usage:"));
+        assert!(output.stderr.starts_with(b"rflow: usage:"));
         assert!(!String::from_utf8_lossy(&output.stderr).contains("SECRET_ARGUMENT"));
     }
 }
@@ -1375,10 +1369,7 @@ fn postgres_validates_manifest_before_connecting_and_bounds_startup() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert_eq!(
-        output.stderr,
-        b"flow-local: invalid version-1 DAG request\n"
-    );
+    assert_eq!(output.stderr, b"rflow: invalid version-1 DAG request\n");
     assert!(matches!(listener.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
 
     let mut child = postgres_inspect()

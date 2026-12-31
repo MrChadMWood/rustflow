@@ -117,7 +117,7 @@ class NamedCodecDefinition(unittest.TestCase):
             self.call([ordinary_builder, *arguments], error="TRUST_REQUIRED")
             for name, status, message in (
                 ("flow", 3, "UNSUPPORTED_COMMAND\n"),
-                ("flow-local", 2, "flow-local: usage:"),
+                ("flow-local", 2, "rflow: usage:"),
             ):
                 run = subprocess.run([binary / name, *arguments], capture_output=True,
                                      text=True)

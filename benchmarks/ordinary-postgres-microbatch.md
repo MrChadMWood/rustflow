@@ -6,7 +6,7 @@ CPython 3.14 wheel, **the codec-managed JSON baseline is unsupported**. The
 public CLI exits 2 with:
 
 ```text
-flow: output_codec requires unconfigured SQLite run or resume with --artifact-root
+rflow: output_codec requires unconfigured SQLite run or resume with --artifact-root
 ```
 
 The fixture requires empty stdout, an unchanged logical dump of the fresh

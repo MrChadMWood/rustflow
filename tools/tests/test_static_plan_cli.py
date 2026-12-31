@@ -79,4 +79,4 @@ class StaticPlanCLI(unittest.TestCase):
             ):
                 self.assertEqual(_local_cli.main(["plan", "dag.py"]), 2)
             self.assertEqual(stdout.getvalue(), "")
-            self.assertEqual(stderr.getvalue(), f"flow: {diagnostic}\n")
+            self.assertEqual(stderr.getvalue(), f"rflow: {diagnostic}\n")

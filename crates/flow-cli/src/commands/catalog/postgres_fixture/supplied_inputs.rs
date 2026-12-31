@@ -180,7 +180,7 @@ fn postgres_static_supplied_input_generations() {
         assert!(!output.status.success() && output.stdout.is_empty());
         assert_eq!(
             String::from_utf8_lossy(&output.stderr).trim(),
-            "flow-local: CATALOG_SELECTION_UNAVAILABLE"
+            "rflow: CATALOG_SELECTION_UNAVAILABLE"
         );
         assert_eq!(fs::read(&pointer).unwrap(), original);
         assert_eq!(fs::read_dir(&generations).unwrap().count(), count);

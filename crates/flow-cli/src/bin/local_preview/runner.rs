@@ -1555,7 +1555,7 @@ pub fn main() -> ExitCode {
     match command() {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("flow-local: {}", error.message());
+            eprintln!("rflow: {}", error.message());
             ExitCode::from(error.exit_code())
         }
     }
@@ -2230,7 +2230,7 @@ fn authoring_yaml(
                 Some((span.get("line")?.as_u64()?, span.get("column")?.as_u64()?))
             };
             let mut stderr = io::stderr().lock();
-            write!(stderr, "flow-local: {}", error.code).map_err(|_| Error::Output)?;
+            write!(stderr, "rflow: {}", error.code).map_err(|_| Error::Output)?;
             if let Some((line, column)) = coords("source") {
                 write!(stderr, " at line {line}, column {column}").map_err(|_| Error::Output)?;
             }

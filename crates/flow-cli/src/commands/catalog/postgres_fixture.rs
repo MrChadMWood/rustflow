@@ -231,12 +231,12 @@ fn postgres_static_generation() {
         if diagnostic == "INVALID_ARGUMENTS" {
             assert!(
                 !stderr.contains("--archive")
-                    && stderr.ends_with("flow: error: invalid command arguments; see --help\n"),
+                    && stderr.ends_with("rflow: error: invalid command arguments; see --help\n"),
                 "invalid arguments were not redacted"
             );
         } else {
             assert!(
-                stderr.trim() == format!("flow-local: {diagnostic}"),
+                stderr.trim() == format!("rflow: {diagnostic}"),
                 "expected redacted diagnostic {diagnostic}"
             );
         }
@@ -548,7 +548,7 @@ fn postgres_static_invocation_generations() {
             assert_eq!(output.status.code(), Some(2));
             assert!(output.stdout.is_empty());
             assert!(
-                output.stderr == format!("flow-local: {error}\n").as_bytes(),
+                output.stderr == format!("rflow: {error}\n").as_bytes(),
                 "expected redacted diagnostic {error}"
             );
         }

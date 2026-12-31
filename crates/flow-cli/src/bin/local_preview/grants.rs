@@ -74,7 +74,7 @@ pub(super) fn permission(message: &str) -> Error {
 }
 
 fn warn(message: &str) {
-    let _ = writeln!(std::io::stderr().lock(), "flow-local: warning: {message}");
+    let _ = writeln!(std::io::stderr().lock(), "rflow: warning: {message}");
 }
 
 /// The warning of a SQLite profile that sets roles.

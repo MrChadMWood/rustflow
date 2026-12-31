@@ -1045,7 +1045,7 @@ impl Executor for WorkerLoop {
             // to the loss policy.
             on_stall: Some(StallHook(Arc::new(|| {
                 eprintln!(
-                    "flow-local: ENGINE_EXECUTION: the execution store did not answer while \
+                    "rflow: ENGINE_EXECUTION: the execution store did not answer while \
                      this worker held a lease; its bodies were stopped (resume the run once \
                      the store answers)"
                 );
@@ -1815,7 +1815,7 @@ pub fn command(args: Vec<OsString>, stdin: impl Read) -> Result<Outcome> {
             })?;
             if let Some(note) = note {
                 // Advisory: the reply has been delivered.
-                let _ = writeln!(io::stderr(), "flow-local: {note}");
+                let _ = writeln!(io::stderr(), "rflow: {note}");
             }
             Ok(Outcome::Exit(code))
         }

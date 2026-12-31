@@ -595,7 +595,7 @@ def _submit(argv):
     try:
         params = _param_args(options.param)
     except _Usage as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     args = ["deploy", "submit", *params, *_tick_args(options.schedule, options.tick),
             *_partition_args(options)]
@@ -608,7 +608,7 @@ def _submit(argv):
             with target_backend(options.target, options.project) as backend:
                 return _submit_to(options, [*args, *backend])
         except ValueError as exc:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 2
     args += (["--backend", options.backend] if options.backend is not None
              else ["--profile", os.path.abspath(options.profile)])
@@ -622,19 +622,19 @@ def _submit_to(options, args):
             return _status(local._native((args + ["--flow", options.flow], None),
                                          capture=False).returncode)
         except local.LocalCommandError as exc:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 2
     try:
         plan = local._execution_plan(
             options.source, yaml=options.yaml, eligibility=options.yaml is None, code=True,
         )
     except (OSError, ValueError, local.LocalCommandError) as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     try:
         return _status(local._native((args, local._encode(plan)), capture=False).returncode)
     except local.LocalCommandError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
 
 
@@ -650,7 +650,7 @@ def _worker(argv, exited=None):
         child = subprocess.Popen(args, stdin=subprocess.PIPE, start_new_session=True,
                                  stdout=None if exited is None else subprocess.PIPE)
     except OSError:
-        print("flow: cannot launch the bundled local engine", file=sys.stderr)
+        print("rflow: cannot launch the bundled local engine", file=sys.stderr)
         return 2
     signals = []
 
@@ -700,19 +700,19 @@ def _worker_command(argv):
     try:
         argv, target_name, project = _split_target(argv)
     except ValueError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     if target_name is None:
         return _worker(argv)
     if "--backend" in argv or "--profile" in argv:
-        print("flow: name the deployment with one of --target, --backend and --profile",
+        print("rflow: name the deployment with one of --target, --backend and --profile",
               file=sys.stderr)
         return 2
     try:
         root = _project.find_root(project if project is not None else os.getcwd())
         document = _project.load(root, target=target_name)
     except _project.ProjectError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     _target_warnings(document, target_name)
     target = document["settings"]["targets"][target_name]
@@ -720,7 +720,7 @@ def _worker_command(argv):
         try:
             backend, _fresh = _target_profile(target, root, temp)
         except (OSError, ValueError) as exc:
-            print(f"flow: target {target_name}: {exc}", file=sys.stderr)
+            print(f"rflow: target {target_name}: {exc}", file=sys.stderr)
             return 2
         return _worker([*backend, *argv])
 
@@ -772,7 +772,7 @@ def _target_warnings(document, name):
     of a SQLite target, which is ignored)."""
     for warning in document["warnings"]:
         if warning.get("code") == "ROLES_IGNORED" and warning.get("target") == name:
-            print(f"flow: warning: {warning['code']}: {warning['message']}", file=sys.stderr)
+            print(f"rflow: warning: {warning['code']}: {warning['message']}", file=sys.stderr)
 
 
 @contextlib.contextmanager
@@ -826,7 +826,7 @@ def on_target(argv):
     try:
         argv, target, project = _split_target(argv)
     except ValueError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     return _on_target(argv, target, project)
 
@@ -835,14 +835,14 @@ def _on_target(argv, target_name, project):
     """One profile command (``deploy init|status|grants|check``, ...) on a
     project target instead of ``--backend``/``--profile``."""
     if "--backend" in argv or "--profile" in argv:
-        print("flow: name the deployment with one of --target, --backend and --profile",
+        print("rflow: name the deployment with one of --target, --backend and --profile",
               file=sys.stderr)
         return 2
     try:
         root = _project.find_root(project if project is not None else os.getcwd())
         document = _project.load(root, target=target_name)
     except _project.ProjectError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     _target_warnings(document, target_name)
     target = document["settings"]["targets"][target_name]
@@ -850,13 +850,13 @@ def _on_target(argv, target_name, project):
         try:
             backend, _fresh = _target_profile(target, root, temp)
         except (OSError, ValueError) as exc:
-            print(f"flow: target {target_name}: {exc}", file=sys.stderr)
+            print(f"rflow: target {target_name}: {exc}", file=sys.stderr)
             return 2
         try:
             return _status(local._native(([*_profile_args(argv), *backend], None),
                                          capture=False).returncode)
         except local.LocalCommandError as exc:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 2
 
 
@@ -916,9 +916,9 @@ def _check_applied(name, frame, backend, apply, run_args):
             f"{name} --out plan.json` and `rflow project apply plan.json`; nothing was written")
     report = json.loads(_project._call(["project", "apply", *backend], plan_bytes))
     for action in pending:
-        print(f"flow: applied {action['action']} {action['kind']} {action['name']}",
+        print(f"rflow: applied {action['action']} {action['kind']} {action['name']}",
               file=sys.stderr)
-    print(f"flow: applied project generation {report['generation']} to target {name} "
+    print(f"rflow: applied project generation {report['generation']} to target {name} "
           f"({report['changes']} changes)", file=sys.stderr)
 
 
@@ -951,7 +951,7 @@ def _run_target(argv):
     try:
         params = _param_args(options.param)
     except _Usage as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     worker = []
     for flag in _WORKER_VALUES:
@@ -966,12 +966,12 @@ def _run_target(argv):
         root = _project.find_root(options.project if options.project is not None else os.getcwd())
         document = _project.load(root, target=options.target)
     except _project.ProjectError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     target = document["settings"]["targets"][options.target]
     _target_warnings(document, options.target)
     if options.flow is not None and options.flow not in {f["name"] for f in document["flows"]}:
-        print(f"flow: the project has no flow {options.flow}; see `rflow project flows`",
+        print(f"rflow: the project has no flow {options.flow}; see `rflow project flows`",
               file=sys.stderr)
         return 2
     # The desired state lowers every flow as `rflow project plan` does; the
@@ -979,7 +979,7 @@ def _run_target(argv):
     try:
         desired = _project._desired(document, root, options.target)
     except _project.ProjectError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     frame = local._encode(desired)
     plan = None
@@ -990,7 +990,7 @@ def _run_target(argv):
         try:
             backend, fresh = _target_profile(target, root, temp)
         except (OSError, ValueError) as exc:
-            print(f"flow: target {options.target}: {exc}", file=sys.stderr)
+            print(f"rflow: target {options.target}: {exc}", file=sys.stderr)
             return 2
         try:
             if fresh and not options.apply:
@@ -1008,7 +1008,7 @@ def _run_target(argv):
                 if code != 0:
                     sys.stderr.write(created.stdout.decode(errors="replace"))
                     return code
-                print(f"flow: created the deployment of target {options.target}",
+                print(f"rflow: created the deployment of target {options.target}",
                       file=sys.stderr)
             _check_applied(options.target, frame, backend, options.apply, run_args)
             started = None
@@ -1029,10 +1029,10 @@ def _run_target(argv):
                     return code
                 started = _submitted_run(submitted.stdout)
         except _NotApplied as exc:
-            print(f"flow: PROJECT_NOT_APPLIED: {exc}", file=sys.stderr)
+            print(f"rflow: PROJECT_NOT_APPLIED: {exc}", file=sys.stderr)
             return 2
         except (_project.ProjectError, local.LocalCommandError) as exc:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 2
         exited = []
         report = [] if started is None else ["--report-run", started]
@@ -1074,7 +1074,7 @@ def _runs_status(runs, target):
             continue
         for entry in named:
             state = entry["state"]
-            print(f"flow: {_RUN_CODES[state]}: run {entry['run']} {_RUN_WORDS[state]}; see "
+            print(f"rflow: {_RUN_CODES[state]}: run {entry['run']} {_RUN_WORDS[state]}; see "
                   f"`rflow deploy inspect --run-id {entry['run']} --target {target}`",
                   file=sys.stderr)
         return code
@@ -1082,12 +1082,12 @@ def _runs_status(runs, target):
     if isinstance(waiting, dict):
         run = waiting.get("run")
         for limit in waiting.get("paused") or ():
-            print(f"flow: RUN_BLOCKED: run {run} is still active: it waits for limit {limit}, "
+            print(f"rflow: RUN_BLOCKED: run {run} is still active: it waits for limit {limit}, "
                   f"which is paused; resume it with `rflow limits resume {limit} --target "
                   f"{target}`, then `rflow run --target {target}` finishes the run",
                   file=sys.stderr)
         for limit in waiting.get("held") or ():
-            print(f"flow: RUN_BLOCKED: run {run} is still active: it waits for limit {limit}, "
+            print(f"rflow: RUN_BLOCKED: run {run} is still active: it waits for limit {limit}, "
                   f"whose slots recovery holds retain; see `rflow limits show {limit} "
                   f"--target {target}`, then `rflow run --target {target}` finishes the run",
                   file=sys.stderr)
@@ -1107,24 +1107,24 @@ def _maintenance_run(argv):
     try:
         argv, target_name, project = _split_target(argv)
     except ValueError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     args = ["maintenance", "run", *_profile_args(argv), "--python", sys.executable]
     if target_name is None:
         try:
             return _status(local._native((args, None), capture=False).returncode)
         except local.LocalCommandError as exc:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 2
     if "--backend" in argv or "--profile" in argv:
-        print("flow: name the deployment with one of --target, --backend and --profile",
+        print("rflow: name the deployment with one of --target, --backend and --profile",
               file=sys.stderr)
         return 2
     try:
         root = _project.find_root(project if project is not None else os.getcwd())
         document = _project.load(root, target=target_name)
     except _project.ProjectError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     _target_warnings(document, target_name)
     target = document["settings"]["targets"][target_name]
@@ -1137,12 +1137,12 @@ def _maintenance_run(argv):
         try:
             backend, _fresh = _target_profile(target, root, temp)
         except (OSError, ValueError) as exc:
-            print(f"flow: target {target_name}: {exc}", file=sys.stderr)
+            print(f"rflow: target {target_name}: {exc}", file=sys.stderr)
             return 2
         try:
             return _status(local._native(([*args, *backend], None), capture=False).returncode)
         except local.LocalCommandError as exc:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 2
 
 
@@ -1179,34 +1179,34 @@ def _sensor_evaluate(argv):
         return 2
     if not options.dry_run:
         if options.target is None or options.cursor is not None:
-            print("flow: sensors evaluate needs --target T (or --dry-run); --cursor is only "
+            print("rflow: sensors evaluate needs --target T (or --dry-run); --cursor is only "
                   "for --dry-run", file=sys.stderr)
             return 2
         return _sensor_manual(options)
     if options.actor is not None:
-        print("flow: --actor records who evaluated; a --dry-run records nothing",
+        print("rflow: --actor records who evaluated; a --dry-run records nothing",
               file=sys.stderr)
         return 2
     if options.target is not None and options.cursor is not None:
-        print("flow: sensors evaluate --dry-run takes at most one of --target and --cursor",
+        print("rflow: sensors evaluate --dry-run takes at most one of --target and --cursor",
               file=sys.stderr)
         return 2
     try:
         root = _project.find_root(options.project if options.project is not None else os.getcwd())
         document = _project.load(root, target=options.target)
     except _project.ProjectError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     flow = next((f for f in document["flows"] if f["name"] == options.name), None)
     if flow is None or flow["kind"] != "sensor":
-        print(f"flow: SENSOR_NOT_FOUND: no sensor {options.name} in the project", file=sys.stderr)
+        print(f"rflow: SENSOR_NOT_FOUND: no sensor {options.name} in the project", file=sys.stderr)
         return 2
     cursor = None
     if options.cursor is not None:
         try:
             cursor = json.loads(options.cursor)
         except ValueError:
-            print("flow: --cursor must be JSON", file=sys.stderr)
+            print("rflow: --cursor must be JSON", file=sys.stderr)
             return 2
     elif options.target is not None:
         target = document["settings"]["targets"][options.target]
@@ -1216,7 +1216,7 @@ def _sensor_evaluate(argv):
                 shown = local._native((["sensors", "show", options.name, *backend], None),
                                       capture=True, diagnostic=True)
             except (OSError, ValueError, local.LocalCommandError) as exc:
-                print(f"flow: target {options.target}: {exc}", file=sys.stderr)
+                print(f"rflow: target {options.target}: {exc}", file=sys.stderr)
                 return 2
         if shown.returncode != 0:
             sys.stderr.write(shown.stderr.decode("utf-8", errors="replace"))
@@ -1250,14 +1250,14 @@ def _sensor_manual(options):
 
             actor = getpass.getuser()
         except (ImportError, KeyError, OSError):
-            print("flow: give --actor NAME, who evaluates the sensor", file=sys.stderr)
+            print("rflow: give --actor NAME, who evaluates the sensor", file=sys.stderr)
             return 2
     try:
         root = _project.find_root(options.project if options.project is not None else os.getcwd())
         document = _project.load(root, target=options.target)
         desired = _project._desired(document, root, options.target)
     except _project.ProjectError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     _target_warnings(document, options.target)
     target = document["settings"]["targets"][options.target]
@@ -1265,7 +1265,7 @@ def _sensor_manual(options):
         try:
             backend, fresh = _target_profile(target, root, temp)
         except (OSError, ValueError) as exc:
-            print(f"flow: target {options.target}: {exc}", file=sys.stderr)
+            print(f"rflow: target {options.target}: {exc}", file=sys.stderr)
             return 2
         try:
             if fresh:
@@ -1277,10 +1277,10 @@ def _sensor_manual(options):
                 (["sensors", "evaluate", options.name, "--actor", actor, *backend], None),
                 capture=True, diagnostic=True)
         except _NotApplied as exc:
-            print(f"flow: PROJECT_NOT_APPLIED: {exc}", file=sys.stderr)
+            print(f"rflow: PROJECT_NOT_APPLIED: {exc}", file=sys.stderr)
             return 2
         except (_project.ProjectError, local.LocalCommandError) as exc:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 2
     sys.stderr.write(started.stderr.decode("utf-8", errors="replace"))
     if started.returncode != 0:
@@ -1288,7 +1288,7 @@ def _sensor_manual(options):
     sys.stdout.buffer.write(started.stdout)
     sys.stdout.flush()
     reply = json.loads(started.stdout)
-    print(f"flow: started evaluation {reply['evaluation']} of sensor {options.name} (run "
+    print(f"rflow: started evaluation {reply['evaluation']} of sensor {options.name} (run "
           f"{reply['run']}); workers holding automation and tasks run it and the runs it "
           f"requests, or run them now with `rflow run --target {options.target}`",
           file=sys.stderr)
@@ -1333,18 +1333,18 @@ def _recovery_dry_run(argv):
     offline = options.context is not None and options.target is None and all(
         part is None for part in hold)
     if not options.dry_run or not (live or offline):
-        print("flow: recovery evaluate needs --dry-run and either --target with --run, --task "
+        print("rflow: recovery evaluate needs --dry-run and either --target with --run, --task "
               "and --epoch, or --context FILE", file=sys.stderr)
         return 2
     try:
         root = _project.find_root(options.project if options.project is not None else os.getcwd())
         document = _project.load(root, target=options.target)
     except _project.ProjectError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     flow = next((f for f in document["flows"] if f["name"] == options.name), None)
     if flow is None or flow["kind"] != "recovery":
-        print(f"flow: RECOVERY_NOT_FOUND: no recovery evaluator {options.name} in the project",
+        print(f"rflow: RECOVERY_NOT_FOUND: no recovery evaluator {options.name} in the project",
               file=sys.stderr)
         return 2
     allow = document["settings"]["recovery"][options.name]["allow"]["value"]
@@ -1354,13 +1354,13 @@ def _recovery_dry_run(argv):
             with open(options.context, "rb") as file:
                 context = json.loads(file.read(64 * 1024))
         except (OSError, ValueError) as exc:
-            print(f"flow: --context: {exc}", file=sys.stderr)
+            print(f"rflow: --context: {exc}", file=sys.stderr)
             return 2
         # A whole `rflow recovery context` reply, or its `context` document.
         if type(context) is dict and type(context.get("context")) is dict:
             context = context["context"]
         if type(context) is not dict or type(context.get("hold")) is not dict:
-            print("flow: --context must be a recovery evaluator's run context", file=sys.stderr)
+            print("rflow: --context must be a recovery evaluator's run context", file=sys.stderr)
             return 2
     else:
         target = document["settings"]["targets"][options.target]
@@ -1372,14 +1372,14 @@ def _recovery_dry_run(argv):
                       "--epoch", options.epoch, "--evaluator", options.name, *backend], None),
                     capture=True, diagnostic=True)
             except (OSError, ValueError, local.LocalCommandError) as exc:
-                print(f"flow: target {options.target}: {exc}", file=sys.stderr)
+                print(f"rflow: target {options.target}: {exc}", file=sys.stderr)
                 return 2
         if shown.returncode not in (0, 1):
             sys.stderr.write(shown.stderr.decode("utf-8", errors="replace"))
             return _status(shown.returncode)
         reply = json.loads(shown.stdout)
         if not reply.get("found"):
-            print(f"flow: HOLD_NOT_FOUND: no hold {options.run}/{options.task} at epoch "
+            print(f"rflow: HOLD_NOT_FOUND: no hold {options.run}/{options.task} at epoch "
                   f"{options.epoch} on target {options.target}", file=sys.stderr)
             return 1
         context = reply["context"]
@@ -1424,13 +1424,13 @@ def _publish_policy(argv):
         with open(argv[0], "rb") as file:
             document = file.read(256 * 1024 + 1)
     except OSError as exc:
-        print(f"flow: cannot read the policy: {exc.strerror}", file=sys.stderr)
+        print(f"rflow: cannot read the policy: {exc.strerror}", file=sys.stderr)
         return 2
     args = ["policy", "publish", *_profile_args(argv[1:])]
     try:
         return _status(local._native((args, document), capture=False).returncode)
     except local.LocalCommandError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
 
 
@@ -1495,23 +1495,23 @@ def main(argv):
         return _recovery_dry_run(argv[2:])
     if argv[:2] == ["limits", "native"]:
         if len(argv) != 2:
-            print("flow: rflow limits native takes no arguments", file=sys.stderr)
+            print("rflow: rflow limits native takes no arguments", file=sys.stderr)
             return 2
         try:
             print(json.dumps(local.limits(), separators=(",", ":")))
         except local.LocalCommandError as exc:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 2
         return 0
     try:
         argv, target, project = _split_target(argv)
     except ValueError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     if target is not None:
         return _on_target(argv, target, project)
     try:
         return _status(local._native((_profile_args(argv), None), capture=False).returncode)
     except local.LocalCommandError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2

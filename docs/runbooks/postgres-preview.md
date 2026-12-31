@@ -418,7 +418,7 @@ dumped, loaded, validated and
 under a fresh incarnation.
 
 Failures are closed and never accepted. The runner prints
-`flow-local: object store <operation> refused: <CODE>` and either refuses
+`rflow: object store <operation> refused: <CODE>` and either refuses
 before any write (exit 2) or records the attempt as a final failure
 (`input_read` or `output_write`). Codes: `ARTIFACT_STORE_CONFIG` (unreadable,
 non-private or invalid file), `ARTIFACT_STORE_UNVERSIONED` (versioning not

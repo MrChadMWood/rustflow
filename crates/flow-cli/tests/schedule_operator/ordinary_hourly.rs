@@ -322,7 +322,7 @@ fn wheel_installed_ordinary_hourly_refuses_dst_calendar_before_acceptance() {
             owner.pinned_profile(name, with_wake(dst.clone(), 19_792 * 24 + 4, Some(0)), &cut);
         assert_eq!(
             run(&owner.flow, "schedule", verb, &path, args, false),
-            "flow-local: HOURLY_SCHEDULE_REQUIRES_UTC",
+            "rflow: HOURLY_SCHEDULE_REQUIRES_UTC",
         );
         assert_eq!(fs::read_dir(owner.scratch.0.join(name)).unwrap().count(), 0);
     }

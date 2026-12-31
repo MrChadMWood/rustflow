@@ -143,7 +143,7 @@ the full settings and driver-input hashes. The directory also holds fixture,
 headroom and before/after artifact checksum logs.
 
 An exploratory run with a mistakenly created `0755` CAS root received exit
-2, empty stdout, and `flow-local: local artifacts require an exact artifact-enabled plan and verified bytes in a trusted root`.
+2, empty stdout, and `rflow: local artifacts require an exact artifact-enabled plan and verified bytes in a trusted root`.
 The pinned CAS requires an owner-only `0700` root. The private-root retry
 and all recorded runs used the **unchanged** graph; this was a setup refusal,
 not a finite payload or topology limit.

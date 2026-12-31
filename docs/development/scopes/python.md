@@ -777,7 +777,7 @@ automatic retry. A committed seal leaves exclusion and repeat eligibility unchan
 The SDK has no separate ordered-delivery helper. `rflow capture ordered-deliver`
 and `append-inbox-record --grouped` pass the bundled engine's status and
 diagnostic through unchanged. A definite native order refusal exits 7 with
-`flow-local: ORDERED_<REASON>: ordered delivery refused before any write`,
+`rflow: ORDERED_<REASON>: ordered delivery refused before any write`,
 and no report. Only exit 2 with `inbox delivery not confirmed` is
 unconfirmed ([PostgreSQL runbook](../../runbooks/postgres-preview.md#deliver-a-stock-landing-to-the-fixed-local-inbox)).
 

@@ -87,7 +87,7 @@ def _recovery_help(verb):
     try:
         result = local._native((["recovery", "--help"], None), capture=True)
     except local.LocalCommandError as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
         return 2
     text = result.stdout.decode("utf-8", errors="replace")
     lines = [
@@ -1619,7 +1619,7 @@ def _main(argv, deployments):
         # Only an export writes browser files; every other command, including
         # a worker, runs as usual and its engines see no web files.
         if argv[:1] == ["catalog"] and argv[1:2] and argv[1] in _UI_EXPORTS:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 2
         os.environ.pop(_ui.ENVIRONMENT, None)
         ui = False
@@ -1639,7 +1639,7 @@ def _main(argv, deployments):
         try:
             status = local._native((argv, None), capture=False).returncode
         except local.LocalCommandError as exc:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 2
         return status if status >= 0 else 128 - status
     if owner is not None:
@@ -1679,7 +1679,7 @@ def _main(argv, deployments):
     if options.command == "cancel" and options.run_id is not None and options.run and (
         options.task is not None
     ):
-        print("flow: --run cancels the whole run; omit TASK, or omit --run to cancel only TASK",
+        print("rflow: --run cancels the whole run; omit TASK, or omit --run to cancel only TASK",
               file=sys.stderr)
         return 2
     if options.command == "validate-asset-yaml":
@@ -1688,7 +1688,7 @@ def _main(argv, deployments):
                 (["validate-asset-yaml", options.source], None), capture=False,
             ).returncode
         except local.LocalCommandError as exc:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 2
         return status if status >= 0 else 128 - status
     if options.command == "runs":
@@ -1718,10 +1718,10 @@ def _main(argv, deployments):
                 )
             status = local._native(request, capture=False).returncode
         except (ValueError, local.LocalCommandError) as exc:
-            print(f"flow: {exc}", file=sys.stderr)
+            print(f"rflow: {exc}", file=sys.stderr)
             return 2
         except OSError:
-            print("flow: cannot read local source", file=sys.stderr)
+            print("rflow: cannot read local source", file=sys.stderr)
             return 2
         return status if status >= 0 else 128 - status
     if options.command == "run":
@@ -2530,13 +2530,13 @@ def _main(argv, deployments):
             print(_ui.DATA_ONLY, file=sys.stderr)
         # The execution engine answers an unknown task with a reply and exit 1.
         if options.command == "cancel" and status not in (0, 1, 2):
-            print("flow: no usable cancellation acknowledgement", file=sys.stderr)
+            print("rflow: no usable cancellation acknowledgement", file=sys.stderr)
             return 2
         return status if status >= 0 else 128 - status
     except local.AssetYamlError as exc:
         print(json.dumps(exc.diagnostic, separators=(",", ":")), file=sys.stderr)
     except (ValueError, local.LocalCommandError) as exc:
-        print(f"flow: {exc}", file=sys.stderr)
+        print(f"rflow: {exc}", file=sys.stderr)
     except OSError:
         if options.command in ("cancel", "inspect-materialization"):
             message = "cannot resolve database path"
@@ -2551,7 +2551,7 @@ def _main(argv, deployments):
             message = "cannot read local source"
             if options.command not in ("plan", "list", "explain"):
                 message += " or resolve database path"
-        print(f"flow: {message}", file=sys.stderr)
+        print(f"rflow: {message}", file=sys.stderr)
     return 2
 
 

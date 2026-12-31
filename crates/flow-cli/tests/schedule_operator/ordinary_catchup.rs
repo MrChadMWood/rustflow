@@ -175,7 +175,7 @@ def work():
                 args,
                 false
             ),
-            "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+            "rflow: DAILY_TASK_NOT_CLAIMABLE"
         );
         fs::write(self.scratch.0.join("release"), []).unwrap();
         let output = launcher.wait_with_output().unwrap();
@@ -485,7 +485,7 @@ fn wheel_installed_ordinary_monthly_uses_real_dates_and_replays_original_disposi
                     &[&format!("{evaluation}:{date}")],
                     false
                 ),
-                "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+                "rflow: INVALID_DAILY_BACKFILL_SELECTION"
             );
         }
         let pending = owner.call("pending", &bound, &[]);
@@ -628,7 +628,7 @@ fn wheel_installed_ordinary_monthly_drains_a_multi_month_registration() {
             &[],
             false
         ),
-        "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
+        "rflow: INVALID_DAILY_OPERATOR_CONFIG"
     );
     let provision = owner.profile("monthly-provision", owner.base.clone());
     let cut = owner.provision(&provision);
@@ -665,7 +665,7 @@ fn wheel_installed_ordinary_monthly_drains_a_multi_month_registration() {
                 &["--evaluate-only"],
                 false
             ),
-            "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
+            "rflow: INVALID_DAILY_OPERATOR_CONFIG"
         );
     }
     assert_eq!(owner.read().trigger_cursor(TRIGGER).unwrap().revision, 0);
@@ -743,7 +743,7 @@ fn wheel_installed_ordinary_monthly_drains_a_multi_month_registration() {
             &[&format!("{}:{FEB_29}", retained_day(FEB_29))],
             false,
         ),
-        "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+        "rflow: INVALID_DAILY_BACKFILL_SELECTION"
     );
     let (file, selection) = owner.select(
         &base,
@@ -885,7 +885,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_keeps_civil_gap_and_fold() {
             &[&format!("{eval}:{GAP_DAY}")],
             false
         ),
-        "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+        "rflow: INVALID_DAILY_BACKFILL_SELECTION"
     );
     let after_gap = owner.step("civil-after-gap", AFTER_GAP_DUE, Some(1));
     let wake = owner.call("wake-once", &after_gap, &[]);
@@ -994,7 +994,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_keeps_civil_gap_and_fold() {
                 &[fold_eval, &fold_day],
                 false
             ),
-            "flow-local: DAILY_OPERATOR_INSPECTION_FAILED"
+            "rflow: DAILY_OPERATOR_INSPECTION_FAILED"
         );
         assert_eq!(
             run(
@@ -1005,7 +1005,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_keeps_civil_gap_and_fold() {
                 &[file, pin],
                 false
             ),
-            "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+            "rflow: INVALID_DAILY_BACKFILL_SELECTION"
         );
         assert_eq!(
             run(
@@ -1022,7 +1022,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_keeps_civil_gap_and_fold() {
                 ],
                 false
             ),
-            "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+            "rflow: INVALID_DAILY_BACKFILL_SELECTION"
         );
     }
 
@@ -1128,7 +1128,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_skip_replays_and_drains() {
                 &[file, supplied_pin, day, "--reason", reason],
                 false,
             ),
-            format!("flow-local: {error}")
+            format!("rflow: {error}")
         );
     }
     assert_eq!(
@@ -1160,7 +1160,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_skip_replays_and_drains() {
             &[file, pin, "3", "--reason", "Changed reason"],
             false,
         ),
-        "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+        "rflow: DAILY_OPERATOR_SKIP_REFUSED"
     );
     assert_eq!(
         owner.call("backfill-launch", &profile, &[file, pin, "3"]),
@@ -1193,7 +1193,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_skip_replays_and_drains() {
             &[file, pin, "5", "--reason", reason],
             false,
         ),
-        "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+        "rflow: DAILY_OPERATOR_SKIP_REFUSED"
     );
     fs::rename(&plan, &offline).unwrap();
     let stopped = owner.call("backfill-inspect", &profile, &[file, pin]);
@@ -1258,7 +1258,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_skip_competes_with_launch() {
     } else {
         assert_eq!(
             String::from_utf8(skip.stderr).unwrap().trim(),
-            "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+            "rflow: DAILY_OPERATOR_SKIP_REFUSED"
         );
         assert_eq!(progress["status"], "accepted");
         assert_eq!(
@@ -1338,7 +1338,7 @@ fn wheel_installed_ordinary_daily_backfill_cancel_rolls_back_conflicts_and_repla
             &[file, pin, "--reason", "Changed reason"],
             false,
         ),
-        "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+        "rflow: DAILY_BACKFILL_CANCEL_REFUSED"
     );
     run(
         &owner.flow,
@@ -1387,7 +1387,7 @@ fn wheel_installed_ordinary_daily_backfill_cancel_rolls_back_conflicts_and_repla
             &[other, other_pin, "--reason", reason],
             false,
         ),
-        "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+        "rflow: DAILY_BACKFILL_CANCEL_REFUSED"
     );
     assert_eq!(
         owner.call("backfill-launch", &unselected, &[other, other_pin, "4"]),
@@ -1439,7 +1439,7 @@ fn wheel_installed_ordinary_daily_backfill_cancel_competes_with_launch() {
     } else {
         assert_eq!(
             String::from_utf8(cancelled.stderr).unwrap().trim(),
-            "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+            "rflow: DAILY_BACKFILL_CANCEL_REFUSED"
         );
         assert_eq!(launch["status"], "accepted");
         assert_eq!(
@@ -1566,7 +1566,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members() {
                 selectors,
                 false
             ),
-            "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+            "rflow: INVALID_DAILY_BACKFILL_SELECTION"
         );
     }
     let file = owner.scratch.0.join("selection.json");
@@ -1581,7 +1581,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members() {
             &[file, pin, "3"],
             false
         ),
-        "flow-local: DAILY_BACKFILL_DAY_NOT_SELECTED"
+        "rflow: DAILY_BACKFILL_DAY_NOT_SELECTED"
     );
     assert_eq!(
         owner.call("backfill-launch", &profile, &[file, pin, "4"])["status"],
@@ -1659,7 +1659,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members() {
             &[edited.to_str().unwrap(), pin],
             false
         ),
-        "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+        "rflow: INVALID_DAILY_BACKFILL_SELECTION"
     );
     let read = owner.read();
     assert_eq!(read.trigger_cursor(TRIGGER).unwrap(), head);
@@ -1785,7 +1785,7 @@ fn wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds() {
             &[],
             false
         ),
-        "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
+        "rflow: INVALID_DAILY_OPERATOR_CONFIG"
     );
 
     // No stdout from the process which commits the first evaluation/admission.
@@ -1963,7 +1963,7 @@ fn wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds() {
             &[eval_one, DAY_TWO],
             false
         ),
-        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+        "rflow: DAILY_TASK_NOT_CLAIMABLE"
     );
     assert_eq!(
         fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
@@ -2024,7 +2024,7 @@ fn held_does_not_block_another_trigger(owner: &Operator) {
             &[file, pin, "3", "--reason", "Held is already admitted"],
             false,
         ),
-        "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+        "rflow: DAILY_OPERATOR_SKIP_REFUSED"
     );
     assert_eq!(
         owner.call("backfill-inspect", &pinned, &[file, pin])["progress"][0]["execution"],
@@ -2044,7 +2044,7 @@ fn held_does_not_block_another_trigger(owner: &Operator) {
             ],
             false,
         ),
-        "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+        "rflow: DAILY_OPERATOR_SKIP_REFUSED"
     );
     assert_eq!(owner.admission(&waiting)["status"], "inconclusive");
 
@@ -2131,7 +2131,7 @@ fn wheel_installed_ordinary_daily_skip_preserves_original_and_drains() {
     ] {
         assert_eq!(
             refuse(profile, evaluation, key, reason),
-            "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+            "rflow: DAILY_OPERATOR_SKIP_REFUSED"
         );
     }
     assert_eq!(owner.inspect(&second, eval_two, "3")["kind"], "occurrence");
@@ -2152,7 +2152,7 @@ fn wheel_installed_ordinary_daily_skip_preserves_original_and_drains() {
     );
     assert_eq!(
         refuse(&second, eval_two, DAY_THREE, "new reason"),
-        "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+        "rflow: DAILY_OPERATOR_SKIP_REFUSED"
     );
     assert_eq!(
         slots.map(|name| fs::read(handoff.join(name)).unwrap()),
@@ -2323,7 +2323,7 @@ fn wheel_installed_ordinary_daily_skip_competes_with_admission() {
     } else {
         assert_eq!(
             String::from_utf8(skip.stderr).unwrap().trim(),
-            "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+            "rflow: DAILY_OPERATOR_SKIP_REFUSED"
         );
         assert_eq!(wake["status"], "admitted");
         assert_eq!(wake["selected"]["request_key"], DAY_THREE);
@@ -2408,7 +2408,7 @@ fn wheel_installed_ordinary_daily_pending_recovers_selectors_after_reply_loss() 
     ] {
         assert_eq!(
             run(&owner.flow, "schedule", "pending", profile, args, false),
-            format!("flow-local: {error}")
+            format!("rflow: {error}")
         );
     }
     assert_eq!(snapshot(), before);

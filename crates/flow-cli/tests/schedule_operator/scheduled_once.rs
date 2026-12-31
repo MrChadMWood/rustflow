@@ -150,7 +150,7 @@ impl Owner {
         }
         assert_eq!(
             self.refused("launch-task", profile, &[evaluation, key]),
-            "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+            "rflow: DAILY_TASK_NOT_CLAIMABLE"
         );
         let mut writer = SqliteTaskStore::open(&self.db).unwrap();
         assert_eq!(writer.cancel(id).unwrap(), Cancellation::HeldForRecovery);
@@ -199,15 +199,15 @@ impl Owner {
         // The lease outlives the killed worker: the attempt is not yet held.
         assert_eq!(
             self.refused("launch-task", profile, &[evaluation, key]),
-            "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+            "rflow: DAILY_TASK_NOT_CLAIMABLE"
         );
         let deadline = killed_at + Duration::from_secs(90);
         loop {
             let refusal = self.refused("launch-task", profile, &[evaluation, key]);
-            if refusal == "flow-local: DAILY_TASK_ONCE_SCOPE_HELD" {
+            if refusal == "rflow: DAILY_TASK_ONCE_SCOPE_HELD" {
                 break;
             }
-            assert_eq!(refusal, "flow-local: DAILY_TASK_NOT_CLAIMABLE");
+            assert_eq!(refusal, "rflow: DAILY_TASK_NOT_CLAIMABLE");
             assert!(
                 Instant::now() < deadline,
                 "the killed attempt's lease never expired"
@@ -281,7 +281,7 @@ fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
     for _ in 0..2 {
         assert_eq!(
             owner.refused("launch-task", &day_two_step, &[&eval_two, DAY_TWO]),
-            "flow-local: DAILY_TASK_ONCE_SCOPE_HELD"
+            "rflow: DAILY_TASK_ONCE_SCOPE_HELD"
         );
     }
     // The schedule's next occurrence waits behind the unsettled hold.
@@ -318,7 +318,7 @@ fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
     let pin = sealed["pin"].as_str().unwrap();
     assert_eq!(
         owner.refused("backfill-launch", &evaluate, &[file, pin, "2"]),
-        "flow-local: DAILY_TASK_ONCE_SCOPE_HELD"
+        "rflow: DAILY_TASK_ONCE_SCOPE_HELD"
     );
     assert!(
         SqliteTaskStore::open_read_only(&owner.db)
@@ -335,7 +335,7 @@ fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
     assert_eq!(owner.loads(), 2);
     assert_eq!(
         owner.refused("backfill-launch", &evaluate, &[file, pin, "2"]),
-        "flow-local: DAILY_TASK_ONCE_SCOPE_HELD"
+        "rflow: DAILY_TASK_ONCE_SCOPE_HELD"
     );
     let reason = "Day two is held on the original schedule";
     let skipped = owner.call(
@@ -376,7 +376,7 @@ fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
     );
     assert_eq!(
         owner.refused("launch-task", &day_two_step, &[&eval_two, DAY_TWO]),
-        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+        "rflow: DAILY_TASK_NOT_CLAIMABLE"
     );
     assert_eq!(owner.loads(), 3);
 
@@ -404,7 +404,7 @@ fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
     assert!(reconciled["once_resolution"]["replacement"].is_null());
     assert_eq!(
         owner.refused("launch-task", &day_three_step, &[&eval_three, DAY_THREE]),
-        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+        "rflow: DAILY_TASK_NOT_CLAIMABLE"
     );
     assert_eq!(owner.loads(), 4);
 
@@ -428,7 +428,7 @@ fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
     assert_eq!(after["status"], "released_without_repeat", "{after}");
     assert_eq!(
         owner.refused("launch-task", &day_four_step, &[&eval_four, DAY_FOUR]),
-        "flow-local: DAILY_TASK_ONCE_SCOPE_RETAINED"
+        "rflow: DAILY_TASK_ONCE_SCOPE_RETAINED"
     );
     assert_eq!(owner.loads(), 5);
 
@@ -465,7 +465,7 @@ fn wheel_installed_scheduled_once_hold_survives_backfill_and_resolves() {
     for day in ["2", "3", "4", "5"] {
         assert_eq!(
             owner.refused("backfill-launch", &evaluate, &[file, pin, day]),
-            "flow-local: DAILY_TASK_ONCE_SCOPE_RETAINED",
+            "rflow: DAILY_TASK_ONCE_SCOPE_RETAINED",
             "day {day}"
         );
         owner.call(
@@ -517,7 +517,7 @@ fn wheel_installed_wake_refuses_once_blocked_occurrence_and_cancels_lost_race() 
         let step = owner.step(name, wake_b.clone());
         assert_eq!(
             owner.refused("wake-once", &step, &[]),
-            "flow-local: DAILY_TASK_ONCE_SCOPE_RETAINED"
+            "rflow: DAILY_TASK_ONCE_SCOPE_RETAINED"
         );
         assert!(unbound("orders-loader-wake", DAY_TWO), "{name} admitted");
         steps.push(step);
@@ -539,7 +539,7 @@ fn wheel_installed_wake_refuses_once_blocked_occurrence_and_cancels_lost_race() 
     let step = owner.step("a-day-three", owner.base.clone());
     assert_eq!(
         owner.refused("wake-once", &step, &[]),
-        "flow-local: DAILY_TASK_ONCE_SCOPE_RETAINED"
+        "rflow: DAILY_TASK_ONCE_SCOPE_RETAINED"
     );
     assert!(unbound(TRIGGER, DAY_THREE));
     owner.call(
@@ -564,7 +564,7 @@ fn wheel_installed_wake_refuses_once_blocked_occurrence_and_cancels_lost_race() 
     assert_eq!(owner.loads(), 3);
     assert_eq!(
         owner.refused("launch-task", &a_four, &[&eval_a4, DAY_FOUR]),
-        "flow-local: DAILY_TASK_ONCE_SCOPE_RETAINED"
+        "rflow: DAILY_TASK_ONCE_SCOPE_RETAINED"
     );
     let (_, waiting) = owner.wake("a-waiting", owner.base.clone());
     assert_eq!(waiting["status"], "waiting", "{waiting}");
@@ -598,7 +598,7 @@ fn wheel_installed_wake_refuses_once_blocked_occurrence_and_cancels_lost_race() 
     );
     assert_eq!(
         owner.refused("launch-task", &a_four, &[&eval_a4, DAY_FOUR]),
-        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+        "rflow: DAILY_TASK_NOT_CLAIMABLE"
     );
     assert_eq!(owner.loads(), 3);
 
@@ -608,13 +608,13 @@ fn wheel_installed_wake_refuses_once_blocked_occurrence_and_cancels_lost_race() 
     let (eval, _) = admitted(&wake, DAY_FIVE);
     assert_eq!(
         owner.refused("cancel-task", &step, &[&eval, DAY_FIVE]),
-        "flow-local: DAILY_TASK_NOT_CANCELLABLE"
+        "rflow: DAILY_TASK_NOT_CANCELLABLE"
     );
     let five = owner.call("launch-task", &step, &[&eval, DAY_FIVE]);
     assert_eq!(five["status"], "accepted", "{five}");
     assert_eq!(
         owner.refused("cancel-task", &step, &[&eval, DAY_FIVE]),
-        "flow-local: DAILY_TASK_NOT_CANCELLABLE"
+        "rflow: DAILY_TASK_NOT_CANCELLABLE"
     );
     assert_eq!(owner.loads(), 4);
 }

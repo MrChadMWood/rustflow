@@ -819,7 +819,7 @@ pub(crate) fn installed(
                 None => writeln!(out, "{data}"),
             },
             Err(error) => {
-                eprintln!("flow: {error}");
+                eprintln!("rflow: {error}");
                 return ExitCode::from(code);
             }
         }

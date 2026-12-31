@@ -212,7 +212,7 @@ def journey(root, flow, python, env):
         [flow, "run", "tasks.py", "--yaml", "dag.yaml", "--db", "run.sqlite",
          "--artifact-root", "cas", "--keyed-child", "leaf"],
         refused, env, code=2,
-        error="flow: plan: KEYED_CHILD_REQUEST_SCOPE: keyed_child requires unconfigured "
+        error="rflow: plan: KEYED_CHILD_REQUEST_SCOPE: keyed_child requires unconfigured "
               "Python SQLite with an artifact root;",
     )
     assert not (refused / "run.sqlite").exists() and not (refused / "discovery.log").exists()

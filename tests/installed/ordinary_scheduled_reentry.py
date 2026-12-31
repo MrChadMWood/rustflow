@@ -32,8 +32,8 @@ from local_preview import ROOT, db_snapshot, require
 from postgres_preview import Journey
 
 FIRST_WORKFLOW = ROOT / "examples/tutorials/first-workflow"
-CONTINUED = "flow-local: continued unfinished run "
-NOTHING = "flow-local: nothing to do: run "
+CONTINUED = "rflow: continued unfinished run "
+NOTHING = "rflow: nothing to do: run "
 
 # Four independent tasks that block until the test releases them, so four
 # runners with one slot each can only all be running when each joined the run.

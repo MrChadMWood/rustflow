@@ -36,7 +36,7 @@ def postgres_expected_failure(pg, label, argv, cwd, db):
     except AssertionError as error:
         if str(error).startswith(
             f"{label}: expected exit 1, got 2\nstdout: \n"
-            "stderr: flow: local engine exited with status 2; "
+            "stderr: rflow: local engine exited with status 2; "
             "no usable materialization report; outcome unknown,"
         ):
             elapsed_ms = round((monotonic() - started) * 1000)

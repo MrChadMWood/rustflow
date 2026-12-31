@@ -137,7 +137,7 @@ def core_only(wheel, root):
     catalog, result = venv.export(work)
     require(json.loads(result.stdout)["sources"] == 1, f"export summary: {result.stdout}")
     message = result.stderr.strip()
-    require(message.startswith("flow: the web UI is not installed")
+    require(message.startswith("rflow: the web UI is not installed")
             and 'pip install "rflow[ui]"' in message,
             f"core-only export must name rflow[ui]: {result.stderr!r}")
     # The page that explains the choice shows the message verbatim.

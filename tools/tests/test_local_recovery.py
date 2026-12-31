@@ -200,7 +200,7 @@ class LocalRecovery(unittest.TestCase):
 
     def test_engine_deployment_runs_the_matching_restore_verb(self):
         refusal = subprocess.CompletedProcess(
-            [], 2, b"", b"flow-local: ENGINE_RECOVERY_FORM: the store is an execution-engine "
+            [], 2, b"", b"rflow: ENGINE_RECOVERY_FORM: the store is an execution-engine "
             b"deployment, restored with `rflow restore`. Run: rflow restore validate; nothing was written",
         )
         engine = {**_INACTIVE, "route": "engine", "cutoffs": [], "problems": []}
@@ -222,7 +222,7 @@ class LocalRecovery(unittest.TestCase):
             local.recovery_validate(_OLD, _DB, artifact_root=_ROOT)
         # An engine refusal of the restore verb itself is reported by name.
         refused = subprocess.CompletedProcess(
-            [], 2, b"", b"flow-local: ENGINE_RESTORE_INCARNATION: wrong incarnation; nothing was written",
+            [], 2, b"", b"rflow: ENGINE_RESTORE_INCARNATION: wrong incarnation; nothing was written",
         )
         with (
             patch.object(local.subprocess, "run", side_effect=[refusal, refused]),

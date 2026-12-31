@@ -2026,7 +2026,7 @@ fn finish_submission(reply: std::result::Result<Value, Value>) -> Result<u8> {
         Err(json) => {
             write_response(&json)?;
             eprintln!(
-                "flow: {}: {}",
+                "rflow: {}: {}",
                 flow_engine::RUN_LIMIT_REACHED,
                 json["message"].as_str().unwrap_or_default()
             );
