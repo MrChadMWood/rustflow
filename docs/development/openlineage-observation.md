@@ -68,6 +68,19 @@ FLOW_INSTALLED_OBSERVATION="$VENV/bin/rflow" TMPDIR="$SCRATCH" \
   "$VENV/bin/python" -IB -c 'import sys, unittest; sys.path.insert(0, "."); unittest.main(module="tools.tests.test_standard_observation_journey", verbosity=2)'
 ```
 
+The gate and the acceptance cases run the same tests from the wheel alone:
+`tests/installed/standard_observation_journey.py WHEEL --wheel-sha256 DIGEST`
+installs the wheel offline into a fresh venv and runs them in that venv's
+isolated interpreter. `--case g` runs every local test that needs no native
+fixture. `--case s20` adds two `rflow catalog export-sqlite --observation`
+generations with the producer offline, which publish identical observation
+pages that cite the retained raw occurrences. `--case s21` runs the two
+explicit paths. `--case s23` runs the installed engine of `rflow observation
+step` under GDB and SIGKILLs it when the raw acknowledgement's COMMIT has
+returned, before the turn and its projection. Recovery then replays from
+durable raw storage with the producer offline. The kill needs Python-enabled
+GDB and the wheel's `flow-local.debug`, as `ordinary_keyed_seal_loss.py` does.
+
 The `FLOW_BINARY` mode remains available for development fixtures that use
 the explicit profile, including the separate pinned native reader test.
 The two-source journey uses identical producer claims and job/dataset names

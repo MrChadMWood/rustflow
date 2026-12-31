@@ -208,6 +208,8 @@ COVERED_VARIANTS = {
     ('ordinary_checkpoint_restore', frozenset({'--postgres', '--stale-fence-probe'})): (
         frozenset({'--postgres'}),
         'the probe needs a native test executable; the lane runs every other check'),
+    ('standard_observation_journey', frozenset({'--case'})): (
+        frozenset(), 'the default run is every --case (g, s20, s21 and s23)'),
 }
 
 # Journeys an acceptance command names that need provisioning the gate does
@@ -247,6 +249,9 @@ UNBOUND_LANES = {
     # R32-S03, S09, S10 and S11 now bind only their installed journeys; these
     # lanes remain supporting proofs in the gate.
     'installed/ordinary_daily_schedule': _FOCUSED,
+    # R32-G binds the installed s3_observation journey; the native
+    # exact-version tests remain a supporting proof in the gate.
+    'focused-native/sealed-s3-observation': _FOCUSED,
     'native-postgres/a_killed_worker_process_is_resumed_without_rerunning_successes_on_postgres': _POSTGRES,
     'native-postgres/worker_loop_passes_every_case_on_postgres': _POSTGRES,
     'native-postgres/a_read_member_reads_and_every_write_is_a_named_denial': _POSTGRES,
