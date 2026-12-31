@@ -303,10 +303,7 @@ VALUE_OPTIONS = frozenset((
 
 # Command variants a broader lane runs: (journey, variant flags) -> (the lane
 # flags whose run includes it, why).
-COVERED_VARIANTS = {
-    ('standard_observation_journey', frozenset({'--case'})): (
-        frozenset(), 'the default run is every --case (g, s20, s21 and s23)'),
-}
+COVERED_VARIANTS = {}
 
 # Journeys an acceptance command names that need provisioning the gate does
 # not own, with the reason; the command stays the driver.
@@ -345,8 +342,9 @@ UNBOUND_LANES = {
     # R32-S03, S09, S10 and S11 now bind only their installed journeys; these
     # lanes remain supporting proofs in the gate.
     'installed/ordinary_daily_schedule': _FOCUSED,
-    # R32-G binds the installed s3_observation journey; the native
-    # exact-version tests remain a supporting proof in the gate.
+    # The stock S3 observation route's native exact-version tests remain a
+    # supporting proof of `rflow observation`, which the catalog browser
+    # journeys of R32-H and R32-W17 still drive.
     'focused-native/sealed-s3-observation': _FOCUSED,
     # Checkpoint deferral runs on the execution engine (engine_deferral binds
     # R32-A, C, I and P06); the frozen route's deferral store tests remain a

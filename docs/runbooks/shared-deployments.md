@@ -283,7 +283,7 @@ capability document (`"roles": [...]`) and shown by `workers inspect`.
 | `automation` | evaluate due schedules and sensors and dispatch their runs, one step of the worker loop |
 | `retention` | the `retention.runs` and `workers.reap` maintenance jobs |
 | `catalog` | the `catalog.export` maintenance job |
-| `lineage` | the `lineage.emit` maintenance job |
+| `lineage` | the `lineage.emit` and `lineage.import` maintenance jobs |
 | `history` | the `history.export` maintenance job |
 | `maintenance` | every maintenance family |
 | `maintenance:KIND` | exactly one maintenance job, such as `maintenance:workers.reap` |
@@ -781,6 +781,65 @@ batch holding its manifest is acknowledged (reason `unexported_history`),
 and the removed run's tombstone names the batch, which `rflow deploy inspect`
 reads the run back from. Its `items` are the batches acknowledged.
 
+### Import OpenLineage events
+
+**`lineage.import`** reads OpenLineage 2-0-2 records that other tools write
+(Airflow, Spark, dbt or a vendor's export) from the locations a project
+declares under `lineage.imports` (a local directory, or an
+`s3://BUCKET/PREFIX` with `endpoint`, `region` and `credentials` as for a
+destination; see the
+[project file](../formats/project-file.md#lineage-imports)). It is due only
+while an import is applied; a worker probes read-only before it claims (an
+acknowledged record not projected yet, or new complete bytes in a location)
+and only a worker holding the `lineage` role claims it. Its `items` are the
+objects that advanced, as `IMPORT:OBJECT`. `rflow lineage imports step
+--target T` does one step on demand.
+
+Each object holds one record per line. A step reads each object past its
+progress (the bytes consumed through its last complete record, and their
+digest), so a record appended later, or a record for an older date written
+after newer ones, is read like any other: progress is never an event-time
+cursor. A directory file's unterminated last line waits for its newline; an
+S3 object is whole. Every record becomes one occurrence named by where it
+was read, `IMPORT/OBJECT@POSITION`, with its exact bytes: a duplicate is a
+second occurrence with the same digest, and a record that is not a valid
+OpenLineage 2-0-2 `RunEvent`, `JobEvent` or `DatasetEvent` is kept as
+`invalid` with its reason (`LINEAGE_IMPORT_INVALID_EVENT`,
+`LINEAGE_IMPORT_UNSUPPORTED_EVENT`, `LINEAGE_IMPORT_RECORD_TOO_LARGE`).
+
+A step acknowledges an object's new records raw, with the object's new
+progress, in one transaction, and then projects them. A step stopped in
+between leaves them `raw`; the next step projects them from their stored
+bytes before it reads anything, so they are recovered even with the
+producer's location gone. Two importers never record the same bytes twice:
+an acknowledgement applies only if the progress it read is still stored.
+When an object's consumed bytes change or it gets shorter, the step reports
+it `diverged` or `truncated`, acknowledges nothing of it and exits 1 (the
+job records `LINEAGE_IMPORT_DIVERGED`); an unreachable location is
+`unavailable` (`LINEAGE_IMPORT_UNAVAILABLE`) and the other imports are still
+read. An import reads one location (`LINEAGE_IMPORT_RELOCATED` otherwise):
+point a new import at a new location.
+
+```console
+$ rflow lineage imports list --target prod
+$ rflow lineage imports show vendor --target prod --raw --limit 20
+```
+
+`show` lists each object's progress, a page of occurrences in arrival order
+(`--after ORDINAL` continues; `--raw` adds each record's bytes) and what the
+import's occurrences claim: runs keyed by producer, job and `runId` with the
+state their events reach (a terminal `COMPLETE`, `FAIL` or `ABORT` is never
+replaced by a later `RUNNING` or a late `OTHER`; otherwise the latest event
+time wins), jobs, datasets, edges (`basis: explicit` from a lineage facet's
+entries, else `inputs_outputs`: every input to every output) and each
+facet's newest arrival, with the arrivals it superseded. Names are compared
+exactly, so `airflow` and `air-flow` stay two producers. Every claim names
+the occurrences it rests on and is an observation (`native_authority:
+false`): an imported event never triggers a run, satisfies a condition or
+changes a RustFlow run, whatever its `eventType`. Imported records are kept;
+this release does not remove them (`retention.imported-lineage` is recorded
+but not yet applied).
+
 ```console
 $ rflow maintenance status --backend team --json
 {"version":1,"now_ms":…,"jobs":[{"kind":"workers.reap","scope":"deployment","state":"idle","epoch":12,
@@ -796,8 +855,9 @@ items removed by the last step and in total, and the last error. `workers
 inspect` lists the jobs a worker currently holds. A worker's `exited` event
 reports `maintenance_checks` and each step it took (`kind`, `epoch`, `items`,
 and `refused` for a late completion). For `catalog.export`, the
-"items removed" fields count generations published, and for `lineage.emit`
-and `history.export` batches acknowledged.
+"items removed" fields count generations published, for `lineage.emit`
+and `history.export` batches acknowledged, and for `lineage.import` objects
+that advanced.
 
 Start a worker with `--no-maintenance` (or `--role tasks`) to keep it from
 claiming any job, for example on a node that must only run tasks. At least one

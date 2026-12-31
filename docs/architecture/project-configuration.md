@@ -513,6 +513,12 @@ removed can offer its events once more. The segment and manifest layout is
 in [docs/formats/local-preview-native.md](../formats/local-preview-native.md)
 (durable OpenLineage emission).
 
+The maintenance job `lineage.import` (role family `lineage`) is the reverse
+direction: it reads OpenLineage records that other producers wrote to the
+locations of `lineage.imports` and keeps them as observations; it is due
+only while an import is applied. See CAP-05 in
+[capture-consumption.md](capture-consumption.md).
+
 ## PC-09 generation settings enforced
 
 A claim reads, in its own transaction, the applied `generation` resource

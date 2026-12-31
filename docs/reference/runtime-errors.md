@@ -312,3 +312,19 @@ These refusals exit with status 7. Nothing was declared, reserved or delivered.
 | Code | When it happens | What to do |
 | --- | --- | --- |
 | <code id="CATALOG_ENGINE_SOURCE">CATALOG_<wbr>ENGINE_<wbr>SOURCE</code> | A catalog command for stores that keep their own storage named an execution-engine database. | Publish it with `rflow catalog export-workspace DIRECTORY DB...`; read one consumer's ancestry with `rflow catalog upstream DB TASK ATTEMPT`. |
+
+## Lineage imports
+
+`rflow lineage imports` and the `lineage.import` maintenance job. An imported record is never task state: none of these changes a run.
+
+| Code | When it happens | What to do |
+| --- | --- | --- |
+| <code id="LINEAGE_IMPORT_DIVERGED">LINEAGE_<wbr>IMPORT_<wbr>DIVERGED</code> | Bytes an import already consumed changed (`diverged`) or the object got shorter (`truncated`). Nothing of that object is acknowledged; its occurrences stay as they were read. | Restore the object's earlier bytes and append to it only, or write the new records to a new object. |
+| <code id="LINEAGE_IMPORT_FAILED">LINEAGE_<wbr>IMPORT_<wbr>FAILED</code> | The deployment's store could not be read or written while importing. | Check the store is reachable and the login may write, then step again. What was acknowledged before is kept and the next step continues from it. |
+| <code id="LINEAGE_IMPORT_INVALID_EVENT">LINEAGE_<wbr>IMPORT_<wbr>INVALID_<wbr>EVENT</code> | An imported record is not a valid OpenLineage 2-0-2 event: not JSON, cut short, or missing a required field. It is kept as an `invalid` occurrence with its exact bytes. | Fix the producer; `rflow lineage imports show NAME --raw` shows the record. The import continues with the next record. |
+| <code id="LINEAGE_IMPORT_NONE">LINEAGE_<wbr>IMPORT_<wbr>NONE</code> | `rflow lineage imports step` ran on a deployment whose applied project declares no `lineage.imports`. | Declare `lineage.imports` in the project file and apply it. Nothing was read. |
+| <code id="LINEAGE_IMPORT_RECORD_TOO_LARGE">LINEAGE_<wbr>IMPORT_<wbr>RECORD_<wbr>TOO_<wbr>LARGE</code> | An imported record is over 1 MiB, or its facets exceed the parser's bounds. It is kept as an `invalid` occurrence with its digest and length; a record over 1 MiB without its bytes. | Have the producer emit smaller events. The import continues with the next record. |
+| <code id="LINEAGE_IMPORT_RELOCATED">LINEAGE_<wbr>IMPORT_<wbr>RELOCATED</code> | An import's applied location differs from the one it was first read from. An import reads one location. | Declare a new import name for the new location, or restore the old location. |
+| <code id="LINEAGE_IMPORT_UNAVAILABLE">LINEAGE_<wbr>IMPORT_<wbr>UNAVAILABLE</code> | An import's location (a directory, or an S3 bucket and prefix with its credentials) or one of its objects could not be read. The `lineage.import` job records this code; `rflow lineage imports step` reports the import `unavailable` and exits 1. Records acknowledged before are still projected, and the other imports are read. | Make the location readable by the worker (for S3 the endpoint and the named credentials), then wait for the next step or run `rflow lineage imports step`. |
+| <code id="LINEAGE_IMPORT_UNKNOWN">LINEAGE_<wbr>IMPORT_<wbr>UNKNOWN</code> | `rflow lineage imports show` names an import that is neither applied nor read before. | List the imports with `rflow lineage imports list` and use one of their names. |
+| <code id="LINEAGE_IMPORT_UNSUPPORTED_EVENT">LINEAGE_<wbr>IMPORT_<wbr>UNSUPPORTED_<wbr>EVENT</code> | An imported record names an OpenLineage schema or event shape this release does not read (only 2-0-2 `RunEvent`, `JobEvent` and `DatasetEvent`). It is kept as an `invalid` occurrence with its exact bytes. | Have the producer emit OpenLineage 2-0-2. The import continues with the next record. |

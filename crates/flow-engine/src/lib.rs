@@ -21,6 +21,7 @@ pub mod generation;
 pub mod history;
 pub mod limits;
 pub mod lineage;
+pub mod lineage_import;
 pub mod link;
 pub mod maintenance;
 pub mod observed;

@@ -10,6 +10,7 @@ pub mod consumers;
 pub mod history;
 pub mod limits;
 pub mod lineage;
+pub mod lineage_import;
 pub mod memory;
 pub mod orders;
 pub mod partitions;

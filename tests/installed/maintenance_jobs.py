@@ -70,14 +70,16 @@ GUARDED = {"attempt", "deployment", "deployment_incarnation", "domain", "invocat
            "maintenance_job", "plan", "resource", "run", "worker"}
 # Every maintenance kind has its job from init; these have a step.
 KINDS = ["artifacts.sweep", "catalog.export", "contracts.generate", "history.compact",
-         "history.export", "lineage.emit", "retention.automation", "retention.runs",
-         "retention.values", "workers.reap"]
+         "history.export", "lineage.emit", "lineage.import", "retention.automation",
+         "retention.runs", "retention.values", "workers.reap"]
 STEPS = {"artifacts.sweep", "catalog.export", "history.export", "lineage.emit",
-         "retention.automation", "retention.runs", "retention.values", "workers.reap"}
+         "lineage.import", "retention.automation", "retention.runs", "retention.values",
+         "workers.reap"}
 # Steps with no work here: no catalog, history or lineage destination, no
-# value or automation retention rule and no orphan sweep is applied.
+# lineage import, no value or automation retention rule and no orphan sweep
+# is applied.
 WITHOUT_WORK = {"artifacts.sweep", "catalog.export", "history.export", "lineage.emit",
-                "retention.automation", "retention.values"}
+                "lineage.import", "retention.automation", "retention.values"}
 PROJECT = """\
 version: 1
 name: maint

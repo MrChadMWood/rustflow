@@ -14,7 +14,7 @@ use crate::sources::PollCoverage;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 225;
+pub const FORMAT: i64 = 228;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -1823,6 +1823,82 @@ pub const TABLES: &[Table] = &[
             "(state = 'confirmed') = (confirmed_commit IS NOT NULL)",
             "(state = 'admitted') = (decided_at_ms IS NULL)",
             "run IS NOT NULL OR state = 'skipped'",
+        ],
+        deletable: Deletion::Never,
+    },
+    // OpenLineage import (`lineage.import`, `crate::lineage_import`): the
+    // progress of one object of one import: the bytes consumed through its
+    // last complete record and the digest of those bytes, which the next
+    // read must find unchanged. Written with the occurrences it read, in
+    // one transaction. Never deleted.
+    Table {
+        name: "lineage_import",
+        columns: &[
+            col("import", Text),
+            col("object", Text),
+            // Where the import read the object (a directory or an
+            // `s3://bucket/prefix` location); one per import.
+            col("location", Text),
+            col("consumed", Int).mutable(),
+            col("prefix_sha256", Text).mutable(),
+            col("records", Int).mutable(),
+            col("created_at_ms", Int),
+            col("changed_at_ms", Int).mutable(),
+        ],
+        primary_key: &["import", "object"],
+        indexes: &[],
+        checks: &[
+            "length(\"import\") BETWEEN 1 AND 128",
+            "length(\"object\") BETWEEN 1 AND 1024",
+            "consumed >= 0",
+            "records >= 0",
+        ],
+        deletable: Deletion::Never,
+    },
+    // One record an import read: identified by where it was read (import,
+    // object, byte position), never by its payload, so identical bytes at
+    // two places are two occurrences. The raw bytes are kept as read
+    // (`raw` is absent only for a record over the size bound); `state`
+    // moves from `raw` (acknowledged) to `projected` once its projection
+    // (the event's summary, derived from `raw` alone) is recorded. An
+    // occurrence is evidence only: nothing reads it as task authority.
+    Table {
+        name: "lineage_occurrence",
+        columns: &[
+            col("import", Text),
+            col("object", Text),
+            col("position", Int),
+            col("length", Int),
+            // Arrival order across the deployment: one more than the
+            // highest before it.
+            col("ordinal", Int),
+            col("sha256", Text),
+            col("raw", Bytes).null(),
+            col("kind", Text).one_of(&["dataset", "invalid", "job", "run"]),
+            col("error", Text).null(),
+            col("event_type", Text).null(),
+            col("event_time", Text).null(),
+            col("producer", Text).null(),
+            col("run_id", Text).null(),
+            col("state", Text).mutable().one_of(&["projected", "raw"]),
+            col("projection", Text).null().mutable(),
+            col("imported_at_ms", Int),
+            col("projected_at_ms", Int).null().mutable(),
+        ],
+        primary_key: &["import", "object", "position"],
+        indexes: &[
+            index("lineage_occurrence_ordinal", &["ordinal"]).unique(),
+            index("lineage_occurrence_import", &["import", "ordinal"]),
+            // What the next step projects first.
+            index("lineage_occurrence_raw", &["ordinal"]).where_in("state", &["raw"]),
+        ],
+        checks: &[
+            "\"position\" >= 0",
+            "\"length\" >= 1",
+            "ordinal >= 1",
+            "(kind = 'invalid') = (error IS NOT NULL)",
+            "(state = 'projected') = (projected_at_ms IS NOT NULL)",
+            "state = 'raw' OR kind = 'invalid' OR projection IS NOT NULL",
         ],
         deletable: Deletion::Never,
     },

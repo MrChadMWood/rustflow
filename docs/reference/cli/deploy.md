@@ -131,6 +131,10 @@ usage:
                     (--backend NAME | --profile FILE | --target T)
   rflow limits resume NAME (--backend NAME | --profile FILE | --target T)
   rflow limits native
+  rflow lineage imports list (--backend NAME | --profile FILE | --target T)
+  rflow lineage imports show NAME [--after ORDINAL] [--limit N] [--raw]
+                    (--backend NAME | --profile FILE | --target T)
+  rflow lineage imports step (--backend NAME | --profile FILE | --target T)
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -354,6 +358,20 @@ commands:
                         tasks; a limit that is not paused is unchanged
   limits native         the native plan, wire and request size limits as
                         JSON; needs no deployment
+  lineage imports list  list the applied lineage.imports and every import
+                        read before: location, objects, bytes consumed,
+                        occurrences, invalid records and records not
+                        projected yet
+  lineage imports show  one import: each object's progress, a page of its
+                        occurrences in arrival order (--raw adds each
+                        record's exact bytes) and what they claim (runs
+                        and their states, jobs, datasets, edges, current
+                        facets), never native authority
+  lineage imports step  read every applied import once, as the
+                        lineage.import maintenance job does: project
+                        records acknowledged before, read new complete
+                        records, acknowledge them raw, then project them;
+                        exit 1 when an import needs attention
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)

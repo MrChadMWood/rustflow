@@ -26,6 +26,7 @@ class ProjectFileTables(unittest.TestCase):
             (_project.SETTINGS, "Setting"),
             (_project.TARGET_FIELDS, "Field"),
             (_project.DESTINATION_FIELDS, "Field"),
+            (_project.IMPORT_FIELDS, "Field"),
             (_project.PROFILE_FIELDS, "Field"),
             (_project.FLOW_FIELDS, "Field"),
             (_project.SCHEDULE_FIELDS, "Field"),

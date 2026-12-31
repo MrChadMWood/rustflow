@@ -68,18 +68,11 @@ FLOW_INSTALLED_OBSERVATION="$VENV/bin/rflow" TMPDIR="$SCRATCH" \
   "$VENV/bin/python" -IB -c 'import sys, unittest; sys.path.insert(0, "."); unittest.main(module="tools.tests.test_standard_observation_journey", verbosity=2)'
 ```
 
-The gate and the acceptance cases run the same tests from the wheel alone:
-`tests/installed/standard_observation_journey.py WHEEL --wheel-sha256 DIGEST`
-installs the wheel offline into a fresh venv and runs them in that venv's
-isolated interpreter. `--case g` runs every local test that needs no native
-fixture. `--case s20` adds two `rflow catalog export-sqlite --observation`
-generations with the producer offline, which publish identical observation
-pages that cite the retained raw occurrences. `--case s21` runs the two
-explicit paths. `--case s23` runs the installed engine of `rflow observation
-step` under GDB and SIGKILLs it when the raw acknowledgement's COMMIT has
-returned, before the turn and its projection. Recovery then replays from
-durable raw storage with the producer offline. The kill needs Python-enabled
-GDB and the wheel's `flow-local.debug`, as `ordinary_keyed_seal_loss.py` does.
+The acceptance cases R32-G, S20, S21, S23 and P20 are bound to the engine's
+`lineage.import` maintenance job and `rflow lineage imports` instead (see the
+[runbook](../runbooks/shared-deployments.md#import-openlineage-events)); this
+journey remains for the catalog browser tests that still read an observation
+workspace.
 
 The `FLOW_BINARY` mode remains available for development fixtures that use
 the explicit profile, including the separate pinned native reader test.
@@ -379,22 +372,6 @@ configured CA or system bundle, one connection per request, and a 30 second
 deadline per sealed read. Two sealed sources in a catalog must name different
 exact objects and registrations. See the
 [runbook](../runbooks/local-openlineage.md#read-sealed-objects-from-a-versioned-s3-compatible-bucket).
-
-`tests/installed/s3_observation.py WHEEL` verifies this route with only the
-installed wheel against a disposable versioned MinIO (cached image
-`minio/minio:RELEASE.2024-08-17T01-24-54Z`, loopback HTTP) and the
-fault-injecting relay in `tests/installed/minio_fixture.py`: all three event
-families, duplicate records, standard and unknown non-ASCII facets, similar
-producer/namespace/job/dataset names, a mixed local/S3 catalog with identical
-bytes kept as separately attributed occurrences, exact version selection while
-a newer version is latest, a partial tail and an invalid record (`POISON`, no
-valid prefix, no later GET), out-of-order and delayed delivery keeping
-`COMPLETE`, transport/version/digest failures of one source that do not hold
-the other source's turns, exact replay with the service and producer gone,
-and no credential bytes in outputs or the journal. It uses the fixture's
-administrative credentials as the product principal and does not exercise
-TLS or a least-privilege policy; the live HTTPS operator fixture below covers
-those for the private reader.
 
 ### Private Linux operator caller
 

@@ -225,6 +225,7 @@ vocabulary! {
         HistoryCompact => "history.compact",
         HistoryExport => "history.export",
         LineageEmit => "lineage.emit",
+        LineageImport => "lineage.import",
         RetentionAutomation => "retention.automation",
         RetentionRuns => "retention.runs",
         RetentionValues => "retention.values",
@@ -242,6 +243,7 @@ impl MaintenanceKind {
                 | Self::CatalogExport
                 | Self::HistoryExport
                 | Self::LineageEmit
+                | Self::LineageImport
                 | Self::RetentionAutomation
                 | Self::RetentionRuns
                 | Self::RetentionValues
@@ -254,7 +256,8 @@ impl MaintenanceKind {
     /// objects, or automation records. Only these are held back while a
     /// deployment's maintenance is not automatic (the `auto-maintenance`
     /// target setting); the others only produce (`catalog.export`,
-    /// `history.export`, `lineage.emit`) or have no step yet.
+    /// `history.export`, `lineage.emit`, `lineage.import`) or have no step
+    /// yet.
     pub const fn deletes(self) -> bool {
         matches!(
             self,
@@ -272,7 +275,11 @@ impl MaintenanceKind {
     pub const fn external(self) -> bool {
         matches!(
             self,
-            Self::ArtifactsSweep | Self::CatalogExport | Self::HistoryExport | Self::LineageEmit
+            Self::ArtifactsSweep
+                | Self::CatalogExport
+                | Self::HistoryExport
+                | Self::LineageEmit
+                | Self::LineageImport
         )
     }
 }

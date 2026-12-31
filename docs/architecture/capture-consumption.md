@@ -426,6 +426,40 @@ P34), the `flow_store::native_task` consumption modules and the
 targets and holds of consumer applications (a lost or cancelled dispatch of
 a `once=True` consumer) are CAP-04's.
 
+**CAP-05 as delivered.** Store format **228** adds `lineage_import` (one
+row per import and object: location, bytes consumed, their SHA-256 and the
+record count) and `lineage_occurrence` (import, object, byte position,
+length, a deployment-wide arrival `ordinal`, SHA-256, the exact raw bytes,
+`kind` `run`, `job`, `dataset` or `invalid` with its code, event type, time,
+producer and `runId`, state `raw` or `projected` and the projection). They
+are written through the store's `Session` SQL
+(`flow_store_api::lineage_import`) under one exclusive lock, not a
+`Mutation` family; the raw bytes are kept in the store, not copied to a
+publication store. An acknowledgement applies only if the object's stored
+progress is the one the reader started from, so two importers never record
+a record twice. `flow_engine::lineage_import` reads the applied imports,
+splits records (an unterminated directory tail waits), classifies them with
+the `flow_model::observation` parser and computes the claims (runs with a
+terminal state that later non-terminal events never replace, jobs,
+datasets, edges, the latest arrival per facet) when they are read, from the
+projected occurrences, not as catalog rows. The worker's external hook
+(`local_preview/lineage_import.rs`) reads a directory or S3 prefix, projects
+`raw` rows first, and reports the objects that advanced as `IMPORT:OBJECT`
+items; `RUSTFLOW_LINEAGE_IMPORT_CRASH=after-raw` stops a step after its raw
+commit for the S23 journey. Bound: R32-G, S20, S21, S23 and P20 to
+`tests/installed/engine_lineage_import.py` (SQLite, PostgreSQL, S3) and the
+`lineage_import` conformance cases; S20's export and complete facet fixture
+inventory are not met (CAP-06 exports imported occurrences). Not applied
+yet: `retention.imported-lineage` (imported rows are kept), and an import
+reads only the location it was first read from. Deleted:
+`tests/installed/s3_observation.py`, `standard_observation_journey.py` and
+the gate lane `s3-observation-route`. The `rflow observation` commands,
+`python/rflow/observations.py`, `observation_operator.rs`,
+`flow_store::observation_receipts`, the `flow_runtime::observation` store
+paths and `observation-local-profile.json` stay: the catalog browser
+journeys bound by R32-H and R32-W17 build their observation catalogs through
+`tools/tests/test_standard_observation_journey.py`, which drives them.
+
 ## 5. Decisions
 
 The user answered the open questions on 2026-12-31:

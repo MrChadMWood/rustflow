@@ -39,7 +39,10 @@
 //! catalog destination is applied. `lineage.emit` is the same kind of
 //! step ([`crate::lineage`]), due only while a lineage destination is
 //! applied, and so is `history.export` ([`crate::history`]), due only
-//! while a history destination is applied.
+//! while a history destination is applied. `lineage.import`
+//! ([`crate::lineage_import`]) is due only while the applied project
+//! declares `lineage.imports`; it reads them as observations and writes no
+//! task state.
 //!
 //! `workers.reap` deletes worker registrations that are drained or unseen
 //! for [`MaintenanceSettings::worker_idle_ms`] and that no attempt names
@@ -50,6 +53,7 @@ use crate::catalog::{CatalogExport, DEFAULT_CATALOG_INTERVAL_MS};
 use crate::eligibility::WorkerProfile;
 use crate::history::{DEFAULT_HISTORY_INTERVAL_MS, HistoryExport};
 use crate::lineage::{DEFAULT_LINEAGE_INTERVAL_MS, LineageEmit};
+use crate::lineage_import::LineageImports;
 use crate::*;
 
 /// Default age after which an unseen, unreferenced registration is reaped.
@@ -80,8 +84,9 @@ pub struct MaintenanceSettings {
     /// `catalog.export`: the shortest time between two probes of a resident
     /// worker, and how long after a failed step the job is due again.
     pub catalog_interval_ms: i64,
-    /// `lineage.emit`: the shortest time between two probes of a resident
-    /// worker, and how long after a failed step the job is due again.
+    /// `lineage.emit` and `lineage.import`: the shortest time between two
+    /// probes of a resident worker, and how long after a failed step the
+    /// job is due again.
     pub lineage_interval_ms: i64,
     /// `history.export`: the shortest time between two probes of a
     /// resident worker, and how long after a failed step the job is due
@@ -189,7 +194,9 @@ impl MaintenanceSettings {
             | MaintenanceKind::RetentionAutomation => self.retention_interval_ms,
             MaintenanceKind::CatalogExport => self.catalog_interval_ms,
             MaintenanceKind::ArtifactsSweep => self.sweep_interval_ms,
-            MaintenanceKind::LineageEmit => self.lineage_interval_ms,
+            MaintenanceKind::LineageEmit | MaintenanceKind::LineageImport => {
+                self.lineage_interval_ms
+            }
             MaintenanceKind::HistoryExport => self.history_interval_ms,
             // Never due: no step yet.
             MaintenanceKind::ContractsGenerate | MaintenanceKind::HistoryCompact => {
@@ -235,6 +242,8 @@ pub struct MaintenanceClaim {
     /// For `history.export`: where to export, read in the claim
     /// transaction.
     pub history: Option<HistoryExport>,
+    /// For `lineage.import`: what to read, read in the claim transaction.
+    pub imports: Option<LineageImports>,
 }
 
 /// What one completed step did.
@@ -274,6 +283,9 @@ pub struct MaintenanceStatus {
     /// The applied history export: `history.export` has work only while it
     /// is `Some` ([`crate::history`]).
     pub history: Option<HistoryExport>,
+    /// The applied imports: `lineage.import` has work only while they are
+    /// `Some` ([`crate::lineage_import`]).
+    pub imports: Option<LineageImports>,
 }
 
 impl MaintenanceStatus {
@@ -293,6 +305,7 @@ impl MaintenanceStatus {
             && (job.kind != MaintenanceKind::CatalogExport || self.catalog.is_some())
             && (job.kind != MaintenanceKind::LineageEmit || self.lineage.is_some())
             && (job.kind != MaintenanceKind::HistoryExport || self.history.is_some())
+            && (job.kind != MaintenanceKind::LineageImport || self.imports.is_some())
     }
 
     /// Due ([`Self::due`]) and not leased by anyone.
@@ -411,6 +424,7 @@ impl<S: Store> Engine<S> {
         let catalog = crate::catalog::applied(&mut tx)?;
         let lineage = crate::lineage::applied(&mut tx)?;
         let history = crate::history::applied(&mut tx)?;
+        let imports = crate::lineage_import::applied(&mut tx)?;
         Ok(MaintenanceStatus {
             now_ms,
             jobs,
@@ -421,6 +435,7 @@ impl<S: Store> Engine<S> {
             catalog,
             lineage,
             history,
+            imports,
         })
     }
 
@@ -510,6 +525,13 @@ impl<S: Store> Engine<S> {
                 held.retain(|kind| *kind != MaintenanceKind::HistoryExport);
             }
         }
+        let mut imports = None;
+        if held.contains(&MaintenanceKind::LineageImport) {
+            imports = crate::lineage_import::applied(&mut tx)?;
+            if imports.is_none() {
+                held.retain(|kind| *kind != MaintenanceKind::LineageImport);
+            }
+        }
         let jobs = tx.load_maintenance()?;
         let Some(job) = pick(&jobs, &held, now_ms) else {
             return Ok(None);
@@ -537,6 +559,7 @@ impl<S: Store> Engine<S> {
             catalog: catalog.filter(|_| job.kind == MaintenanceKind::CatalogExport),
             lineage: lineage.filter(|_| job.kind == MaintenanceKind::LineageEmit),
             history: history.filter(|_| job.kind == MaintenanceKind::HistoryExport),
+            imports: imports.filter(|_| job.kind == MaintenanceKind::LineageImport),
         };
         tx.apply(vec![Mutation::UpdateMaintenanceJob {
             expect_epoch: job.epoch,
