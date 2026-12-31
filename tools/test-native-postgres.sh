@@ -13,15 +13,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Wait until the server accepts connections. Crash recovery after the
+# deliberate kill takes as long as it takes on a loaded host, so there is no
+# fixed bound: the wait ends when the server accepts connections, or fails
+# when the container stops.
 ready() {
-    for ((i = 0; i < 60; i++)); do
-        if docker exec "$cid" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; then
-            return 0
+    until docker exec "$cid" psql -h 127.0.0.1 -U postgres -qtAc 'SELECT 1' >/dev/null 2>&1; do
+        if [[ $(docker inspect -f '{{.State.Running}}' "$cid") != true ]]; then
+            docker logs "$cid" >&2
+            return 1
         fi
         sleep 0.5
     done
-    docker logs "$cid" >&2
-    return 1
 }
 
 run_case() {
