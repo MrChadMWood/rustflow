@@ -30,23 +30,7 @@ fn postgres_static_supplied_input_generations() {
     let seed = |database: &str| {
         let cas = work.join(format!("{database}-cas"));
         fs::create_dir(&cas).unwrap();
-        let output = Command::new(&cli)
-            .env_clear()
-            .env(
-                "RUSTFLOW_POSTGRES_DSN",
-                format!(
-                    "host='{}' dbname={database} user=postgres",
-                    socket.display()
-                ),
-            )
-            .current_dir(work)
-            .args(["materialize", "--postgres", "--artifact-root"])
-            .arg(&cas)
-            .arg(&source)
-            .output()
-            .unwrap();
-        assert!(output.status.success() && output.stderr.is_empty());
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = old_materialization_store(&cli, database, &source, &cas);
         let producer = report["producer"].clone();
         assert_eq!(producer["asset"], ASSET);
         assert_eq!(producer["status"], "succeeded");

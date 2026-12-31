@@ -1,4 +1,4 @@
-//! Disposable PostgreSQL materialization and internal invocation journeys.
+//! Disposable PostgreSQL old-route materialization stores and internal invocation journeys.
 use super::*;
 use ::postgres::{Client, Config, NoTls};
 use flow_model::{
@@ -16,6 +16,45 @@ use std::{
 
 mod acknowledged_archive;
 mod supplied_inputs;
+
+/// The frozen old-route writer of the local materialization store these
+/// catalog readers export. `rflow materialize` runs on the execution engine,
+/// so the fixtures seed the old store through the installed package's frozen
+/// native `materialize` command (`tests/installed/old_materialization.py`).
+const OLD_MATERIALIZATION_STORE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/installed/fixtures/old_materialization_store.py"
+);
+
+/// Write an old-route materialization store for `source` into `database` on the
+/// fixture socket with the venv of the wheel-installed `cli`, and return the
+/// native report.
+fn old_materialization_store(cli: &Path, database: &str, source: &Path, cas: &Path) -> Value {
+    let socket = PathBuf::from(std::env::var_os("CATALOG_PG_SOCKET").unwrap());
+    let output = Command::new(cli.with_file_name("python"))
+        .env_clear()
+        .env(
+            "RUSTFLOW_POSTGRES_DSN",
+            format!(
+                "host='{}' dbname={database} user=postgres",
+                socket.display()
+            ),
+        )
+        .current_dir(source.parent().unwrap())
+        .stdin(Stdio::null())
+        .args(["-I", "-B", OLD_MATERIALIZATION_STORE])
+        .arg(source)
+        .arg("--postgres")
+        .arg(cas)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "old-route materialization store failed: {}",
+        output.status
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
 
 fn connect(database: &str, role: &str) -> Client {
     let socket = std::env::var_os("CATALOG_PG_SOCKET").expect("dedicated local fixture socket");
@@ -61,28 +100,7 @@ fn postgres_static_generation() {
          def producer():\n    return b'postgres-catalog-private-payload'\n",
     )
     .unwrap();
-    let materialize = Command::new(&cli)
-        .env_clear()
-        .env(
-            "RUSTFLOW_POSTGRES_DSN",
-            format!(
-                "host='{}' dbname=catalog_static user=postgres",
-                socket_dir.display()
-            ),
-        )
-        .current_dir(work)
-        .stdin(Stdio::null())
-        .args(["materialize", "--postgres", "--artifact-root"])
-        .arg(&cas)
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert!(
-        materialize.status.success() && materialize.stderr.is_empty(),
-        "installed materialize failed: {}",
-        materialize.status
-    );
-    let report: Value = serde_json::from_slice(&materialize.stdout).unwrap();
+    let report = old_materialization_store(&cli, "catalog_static", &source, &cas);
     assert_eq!(report["task"], "producer");
     assert_eq!(report["asset"], asset);
     assert_eq!(report["status"], "succeeded");
@@ -373,7 +391,7 @@ fn postgres_static_generation() {
                "materialization": expected.id, "attempt": completion.fence.attempt})
     );
     println!(
-        "Installed PostgreSQL materialize + export; invalid profiles and selections preserved the head and sole generation"
+        "Old-route PostgreSQL materialization store + installed export; invalid profiles and selections preserved the head and sole generation"
     );
 }
 

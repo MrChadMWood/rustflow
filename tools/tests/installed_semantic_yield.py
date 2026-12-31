@@ -178,12 +178,8 @@ def main():
         else:
             directory, source = source_case(root, "no-private-launcher")
             refused(directory, call([*launcher, source, *args(directory)], code=1))
-        public = root / "public"
-        public.mkdir(mode=0o700)
-        for success in (True, False):
-            accepted(flow, [flow, "materialize"], public, success)
-        directory, source = source_case(root, "unmarked-generator", ordinary=True)
-        refused(directory, call([flow, "materialize", source, *args(directory)], code=2))
+        # `rflow materialize` is an execution-engine run of the plan; its
+        # provisional yields are tests/installed/ordinary_provisional_yields.py.
         directory, source = source_case(root, "stock-engine")
         plan = local._encode(local._semantic_yield_plan(source.read_text()))
         refused(directory, call([
