@@ -73,6 +73,8 @@ DELEGATED = (
      "list or show ordered streams, or start a stream and pass a unit"),
     (("sources",), "_local_deployment",
      "list or show the sources capturing tasks poll, page their polls, or reset one"),
+    (("consumers",), "_local_deployment",
+     "list or show consumers and their pending versions, reprocess one or skip versions"),
     (("limits",), "_local_deployment",
      "list, show, pause or resume the named limits a project applied, or show the "
      "native size limits"),

@@ -814,6 +814,14 @@ struct Reply {
     /// A capturing task's success: what it reported of its poll.
     #[serde(default)]
     capture: Option<WireCapture>,
+    /// With status `succeeded`: per consumer port, what the body
+    /// confirmed (`batches.confirm`); a port it does not name is
+    /// confirmed whole.
+    #[serde(default)]
+    consumed: Option<BTreeMap<String, WireConsumed>>,
+    /// With status `succeeded`: the plain slots returned `UNCHANGED`.
+    #[serde(default)]
+    unchanged: Option<Vec<String>>,
 }
 
 /// `{"coverage": "batch" | "empty", "cursor"?, "range"?, "gap"?,
@@ -856,6 +864,18 @@ impl WireCapture {
         };
         capture.is_well_formed().then_some(capture)
     }
+}
+
+/// `{"count": N?, "changed_rows": N?, "receipt": "..."?}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireConsumed {
+    #[serde(default)]
+    count: Option<i64>,
+    #[serde(default)]
+    changed_rows: Option<i64>,
+    #[serde(default)]
+    receipt: Option<String>,
 }
 
 /// `{"units": N, "age_ms": N, "waited_ms": N}`: the units the body spent
@@ -1153,6 +1173,7 @@ fn report(line: Option<&[u8]>, failed: bool) -> AttemptReport {
             .filter(|_| failed)
             .map(|error| redact_failure(&error.class, &error.message)),
         limits: Vec::new(),
+        consumption: None,
     };
     if report.is_valid() {
         report
@@ -1288,6 +1309,22 @@ impl Program for PythonTasks {
         if let Some(bound) = self.bound.get(attempt.task()) {
             request["bound"] = bound.clone();
         }
+        // A consumer port also names its consumer, the operation identity
+        // its versions share and those versions, in delivery order (the
+        // order of its slices).
+        for delivery in &attempt.consumers {
+            let port = asset_inputs
+                .entry(delivery.parameter.clone())
+                .or_insert_with(|| json!({"asset": delivery.asset, "slices": []}));
+            port["consumer"] = json!({
+                "name": delivery.consumer, "generation": delivery.generation,
+                "sequence": delivery.sequence, "operation": delivery.operation,
+                "versions": delivery.versions.iter().map(|version| json!({
+                    "key": version.key, "commit": version.commit,
+                    "accepted_at_ms": version.accepted_at_ms,
+                })).collect::<Vec<_>>(),
+            });
+        }
         if !asset_inputs.is_empty() {
             request["asset_inputs"] = Value::Object(asset_inputs);
         }
@@ -1407,6 +1444,14 @@ impl Program for PythonTasks {
             &attempt.limits,
             parsed.as_mut().ok().and_then(|reply| reply.limits.take()),
         );
+        // A success's consumption, taken as its limits are; any other
+        // reply that carries one is outside the protocol below.
+        let (consumed, unchanged) = match parsed.as_mut() {
+            Ok(reply) if reply.status == "succeeded" => {
+                (reply.consumed.take(), reply.unchanged.take())
+            }
+            _ => (None, None),
+        };
         let report = |line: Option<&[u8]>, failed: bool| AttemptReport {
             limits: spent.clone(),
             ..report(line, failed)
@@ -1429,6 +1474,8 @@ impl Program for PythonTasks {
                 retry_after_ms: None,
                 limits: None,
                 capture: None,
+                consumed: None,
+                unchanged: None,
             }) if status == "deferred" && resumable => match from_hex(&checkpoint) {
                 Some(checkpoint) => Outcome::Deferred {
                     delay_ms,
@@ -1449,6 +1496,8 @@ impl Program for PythonTasks {
                 retry_after_ms: None,
                 limits: None,
                 capture: None,
+                consumed: None,
+                unchanged: None,
             }) if status == "succeeded" && facts.evaluator.is_some() => {
                 let Some(evaluation) = evaluation.evaluation() else {
                     return broken("the child replied with a recovery action that does not exist");
@@ -1473,6 +1522,8 @@ impl Program for PythonTasks {
                 retry_after_ms,
                 limits: None,
                 capture: None,
+                consumed: None,
+                unchanged: None,
             }) if status == "throttled" => Outcome::Throttled {
                 retry_after_ms,
                 report: report(line, true),
@@ -1489,6 +1540,8 @@ impl Program for PythonTasks {
                 retry_after_ms: None,
                 limits: None,
                 capture,
+                consumed: None,
+                unchanged: None,
             }) => match status.as_str() {
                 _ if capture.is_some() && (status != "succeeded" || attempt.source.is_none()) => {
                     broken("the child replied with a capture of a task that captures nothing")
@@ -1519,10 +1572,19 @@ impl Program for PythonTasks {
                     });
                     let mut reported_slices = reported_slices.unwrap_or_default();
                     let mut empty = reported_empty.unwrap_or_default();
+                    let Some(consumption) =
+                        consumption(attempt, &files, &empty, consumed, unchanged)
+                    else {
+                        return broken("the child reported a consumption outside its ports");
+                    };
                     let mut values = Vec::with_capacity(files.len());
                     for (slot, file, slot_keyed) in &files {
                         if !slot_keyed {
-                            if empty.contains(slot) {
+                            if empty.contains(slot)
+                                || consumption
+                                    .as_ref()
+                                    .is_some_and(|c| c.unchanged.contains(slot))
+                            {
                                 continue;
                             }
                             match dir.read(file) {
@@ -1567,7 +1629,10 @@ impl Program for PythonTasks {
                     }
                     Outcome::Succeeded {
                         outputs: values,
-                        report: report(line, false),
+                        report: AttemptReport {
+                            consumption,
+                            ..report(line, false)
+                        },
                         checks,
                         empty,
                         capture,
@@ -1595,6 +1660,52 @@ impl Program for PythonTasks {
             _ => broken("the child reply is not a version 1 reply"),
         }
     }
+}
+
+/// The consumption of a success's reply: confirmations of the attempt's
+/// own consumer ports only, a count within what each was given, and
+/// unchanged plain slots it declares and did not report empty. `None`
+/// when the reply is malformed; `Some(None)` when it reports none.
+fn consumption(
+    attempt: &Attempt,
+    files: &[(String, String, bool)],
+    empty: &[String],
+    consumed: Option<BTreeMap<String, WireConsumed>>,
+    unchanged: Option<Vec<String>>,
+) -> Option<Option<flow_model::native_lifecycle::Consumption>> {
+    use flow_model::native_lifecycle::{Consumption, PortConsumption};
+    let mut out = Consumption::default();
+    for (parameter, wire) in consumed.unwrap_or_default() {
+        let delivery = attempt
+            .consumers
+            .iter()
+            .find(|delivery| delivery.parameter == parameter)?;
+        if wire
+            .count
+            .is_some_and(|count| count < 0 || count as usize > delivery.versions.len())
+        {
+            return None;
+        }
+        out.ports.push(PortConsumption {
+            parameter,
+            count: wire.count,
+            changed_rows: wire.changed_rows,
+            receipt: wire.receipt,
+        });
+    }
+    let mut unchanged = unchanged.unwrap_or_default();
+    unchanged.sort();
+    unchanged.dedup();
+    for slot in &unchanged {
+        if empty.contains(slot) || !files.iter().any(|(name, _, keyed)| name == slot && !*keyed) {
+            return None;
+        }
+    }
+    out.unchanged = unchanged;
+    if !out.is_valid() {
+        return None;
+    }
+    Some(Some(out).filter(|out| !out.is_empty()))
 }
 
 fn broken(why: &str) -> Outcome {

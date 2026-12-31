@@ -1958,6 +1958,7 @@ impl WireReport {
                 flow_model::native_lifecycle::redact_failure(&error.class, &error.message)
             }),
             limits: Vec::new(),
+            consumption: None,
         }
     }
 }

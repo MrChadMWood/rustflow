@@ -1192,6 +1192,11 @@ pub fn accept<T: Tx + ?Sized>(
         if let Some(poll) = crate::sources::written(mutations, &accepted.commit) {
             facts.extend(crate::sources::facts(poll));
         }
+
+        // A success that confirmed a consumer port's versions.
+        if crate::consumers::confirms(mutations, &accepted.commit) {
+            facts.insert(Fact::Consumed);
+        }
         // Every member of a group receives the one success's facts.
         let grouped = members.len() > 1;
         for member in members {
@@ -1685,6 +1690,7 @@ mod tests {
             gate: Default::default(),
             asset_inputs: Default::default(),
             limits: Default::default(),
+            consumers: Default::default(),
         };
         let spec = GateSpec::parse(&ctx.invocation.gate).unwrap();
         for commit in commits(&spec, &ctx) {

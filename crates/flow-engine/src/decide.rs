@@ -138,6 +138,14 @@ pub enum Wait {
         keys: Vec<String>,
         count: usize,
     },
+    /// Guard 8: an `arrival` consumer port's consumer has versions
+    /// admitted to another invocation ([`crate::consumers`]); the oldest
+    /// pending versions are given to one invocation at a time.
+    ConsumerHeld {
+        consumer: String,
+        run: String,
+        task: String,
+    },
 }
 
 /// The most missing keys a [`Wait::InputMissing`] names.
@@ -213,6 +221,10 @@ pub enum Settlement {
     /// record at the first admission. `failed` with failure
     /// [`FAILURE_INPUT_MISSING`] at an unchanged epoch; nothing is pinned.
     InputMissing,
+    /// Guard 8: the consumer ports have nothing pending at the first
+    /// admission and none allows an empty selection. `skipped` with
+    /// failure [`crate::consumers::FAILURE_NOTHING_PENDING`].
+    NothingPending,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -516,6 +528,31 @@ fn guard_inputs(ctx: &ClaimContext) -> Verdict {
     if let Some(verdict) = missing_inputs(&ctx.asset_inputs) {
         return verdict;
     }
+    if let Some(verdict) = crate::consumers::guard(ctx) {
+        return verdict;
+    }
+    // A consumer port's versions are inputs like pinned slices.
+    for port in &ctx.consumers.ports {
+        let versions = port
+            .pinned
+            .iter()
+            .map(|row| (&row.commit, &row.slot, &row.asset))
+            .chain(
+                port.pending
+                    .iter()
+                    .map(|row| (&row.commit, &row.slot, &row.asset)),
+            );
+        for (commit, slot, asset) in versions {
+            if let Some(record) = ctx.inputs.open(commit, slot) {
+                return Verdict::Wait(Wait::InputUnavailable {
+                    predecessor: format!("asset:{asset}"),
+                    slot: slot.clone(),
+                    commit: commit.clone(),
+                    fault: record.fault,
+                });
+            }
+        }
+    }
     let mut reachable: Option<Vec<String>> = None;
     let mut unreachable = false;
     for row in ctx
@@ -767,6 +804,10 @@ pub struct Admission {
     /// The source a capturing task polls, with the revision and cursor
     /// the claim read ([`crate::sources`]); `None` for any other task.
     pub source: Option<crate::sources::Grant>,
+    /// What each consumer port receives ([`crate::consumers`]), ascending
+    /// by parameter; its versions are also in `asset_inputs`, bound, in
+    /// delivery order. Empty for a task without consumer ports.
+    pub consumers: Vec<crate::consumers::Delivery>,
 }
 
 /// The requested slices of one partitioned output port of an admission.
@@ -1043,6 +1084,12 @@ pub fn decide_claim(
                 Some(FAILURE_INPUT_MISSING),
                 ctx.now_ms,
             ),
+            Settlement::NothingPending => settle(
+                row,
+                InvocationState::Skipped,
+                Some(crate::consumers::FAILURE_NOTHING_PENDING),
+                ctx.now_ms,
+            ),
             Settlement::GateSkipped | Settlement::GateFailed => {
                 let (state, failure, kind) = if settlement == Settlement::GateSkipped {
                     (
@@ -1171,6 +1218,8 @@ pub fn decide_claim(
                     _ => return corrupt("a bound asset input without its output"),
                 }
             }
+            let (consumed, deliveries, writes) = crate::consumers::admit(ctx, epoch);
+            mutations.extend(writes);
             if !assets.pinned {
                 mutations.extend(assets.rows().map(|row| {
                     Mutation::Partitions(PartitionMutation::InsertAssetInput(AssetInputRow {
@@ -1199,12 +1248,16 @@ pub fn decide_claim(
                 checkpoint: ctx.checkpoint.clone(),
                 generation: generation.clone(),
                 context: ctx.run.context.clone(),
-                asset_inputs: AssetInput::of_context(&ctx.asset_inputs),
+                asset_inputs: AssetInput::of_context(&ctx.asset_inputs)
+                    .into_iter()
+                    .chain(consumed)
+                    .collect(),
                 // Filled by the claim from the run's pins.
                 output_slices: Vec::new(),
                 limits: crate::limits::held(ctx),
                 // Filled by the claim under the source's scope anchor.
                 source: None,
+                consumers: deliveries,
             };
             ClaimDecision::Admit(Box::new(admission), mutations)
         }

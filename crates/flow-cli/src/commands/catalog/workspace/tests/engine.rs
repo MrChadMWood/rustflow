@@ -62,6 +62,7 @@ fn finish(engine: &mut Engine<SqliteStore>, worker: &str, id: &InvocationId, ok:
         peak_rss_bytes: Some(1 << 20),
         failure_message: (!ok).then(|| "ValueError: bad rows".into()),
         limits: Vec::new(),
+        consumption: None,
     };
     engine
         .complete(&Envelope {
@@ -91,6 +92,7 @@ fn finish(engine: &mut Engine<SqliteStore>, worker: &str, id: &InvocationId, ok:
             empty: Vec::new(),
             paced: Vec::new(),
             capture: None,
+            consumption: None,
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}
@@ -899,6 +901,7 @@ fn complete(
             empty: Vec::new(),
             paced: Vec::new(),
             capture: None,
+            consumption: None,
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}

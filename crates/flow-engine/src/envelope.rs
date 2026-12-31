@@ -333,6 +333,11 @@ pub struct Envelope {
     /// ([`crate::sources`]); `None` for every other task and for a
     /// failure. Part of the outcome digest when present.
     pub capture: Option<crate::sources::Capture>,
+    /// What a success's body confirmed of its consumer ports' versions
+    /// and the plain slots it returned unchanged ([`crate::consumers`]);
+    /// `None` for every other outcome. Part of the outcome digest when
+    /// present.
+    pub consumption: Option<flow_model::native_lifecycle::Consumption>,
 }
 
 /// The separator of a keyed slot instance, `SLOT@KEY`.
@@ -607,6 +612,11 @@ impl Envelope {
         if let Some(capture) = &self.capture {
             capture.digest_text(&mut text);
         }
+
+        // Likewise an envelope without a consumption.
+        if let Some(consumption) = &self.consumption {
+            consumption.digest_text(&mut text);
+        }
         blob_digest(text.as_bytes())
     }
 
@@ -627,6 +637,7 @@ impl Envelope {
             .iter()
             .map(|output| output.slot.as_str())
             .chain(self.empty.iter().map(String::as_str))
+            .chain(self.unchanged())
             .collect();
         slots.sort_unstable();
         valid_fence(&self.fence)
@@ -657,6 +668,18 @@ impl Envelope {
                     && self.evaluation.is_none()
                     && capture.is_well_formed()
             })
+            && self.consumption.as_ref().is_none_or(|consumption| {
+                self.status == Status::Succeeded
+                    && self.evaluation.is_none()
+                    && consumption.is_valid()
+            })
+    }
+
+    /// The plain slots a success returned unchanged.
+    pub fn unchanged(&self) -> impl Iterator<Item = &str> {
+        self.consumption
+            .iter()
+            .flat_map(|consumption| consumption.unchanged.iter().map(String::as_str))
     }
 
     /// The contract check of the completion transaction: a failure publishes
@@ -682,6 +705,7 @@ impl Envelope {
                 .iter()
                 .map(|output| output.slot.as_str())
                 .chain(self.empty.iter().map(String::as_str))
+                .chain(self.unchanged())
                 .any(|name| name == slot)
         };
         let empty_poll = self.capture.as_ref().is_some_and(|capture| {
@@ -691,6 +715,11 @@ impl Envelope {
             contract(&output.slot)
                 .is_some_and(|contract| contract.codec_contract == output.codec_contract)
         }) && self.empty.iter().all(|name| contract(name).is_some())
+            // Only a plain slot is returned unchanged: a keyed slot's
+            // slices are reported one by one.
+            && self
+                .unchanged()
+                .all(|name| contract(name).is_some_and(|contract| !contract.keyed))
             && (empty_poll
                 || declared
                     .iter()

@@ -110,8 +110,8 @@ import types
 from . import _structure, _values, local
 from ._local_worker import _HEX_DIGITS, _REPLY_HOOK, _REPORTED_FAILURE, main
 from .local import (
-    EMPTY, AssetResult, Evaluation, RetryTask, RunContext, Slices, Source, Throttled, _Capture,
-    _Defer, _KEEP_CURSOR, _decode, _identifier, _version_one,
+    EMPTY, UNCHANGED, AssetResult, Batch, Batches, Evaluation, RetryTask, RunContext, Slices,
+    Source, Throttled, _Capture, _Defer, _KEEP_CURSOR, _decode, _identifier, _version_one,
 )
 
 # Hex in both directions stays far inside the 64 MiB frame. The engine
@@ -506,10 +506,12 @@ def _asset_ports(value, directory):
     out = {}
     for parameter, port in value.items():
         if (
-            type(port) is not dict or port.keys() != {"asset", "slices"}
+            type(port) is not dict or not {"asset", "slices"} <= port.keys()
+            or not port.keys() <= {"asset", "slices", "consumer"}
             or not _structure.valid_key(port["asset"]) or type(port["slices"]) is not list
         ):
             raise ValueError("invalid engine worker asset inputs")
+        consumer = _consumer(port.get("consumer"), len(port["slices"]))
         slices = []
         for entry in port["slices"]:
             if (
@@ -528,7 +530,32 @@ def _asset_ports(value, directory):
                 slice_["path"], slice_["codec"] = path, codec
             slices.append(slice_)
         out[parameter] = {"asset": port["asset"], "slices": slices}
+        if consumer is not None:
+            out[parameter]["consumer"] = consumer
     return out
+
+
+def _consumer(value, count):
+    """A consumer port's consumer, operation identity and versions: one
+    per slice, in the same (delivery) order."""
+    if value is None:
+        return None
+    if (
+        type(value) is not dict
+        or value.keys() != {"name", "generation", "sequence", "operation", "versions"}
+        or type(value["name"]) is not str or not value["name"]
+        or type(value["generation"]) is not int or type(value["sequence"]) is not int
+        or type(value["operation"]) is not str
+        or type(value["versions"]) is not list or len(value["versions"]) != count
+        or not all(
+            type(version) is dict and version.keys() == {"key", "commit", "accepted_at_ms"}
+            and type(version["key"]) is str and type(version["commit"]) is str
+            and type(version["accepted_at_ms"]) is int
+            for version in value["versions"]
+        )
+    ):
+        raise ValueError("invalid engine worker consumer port")
+    return value
 
 
 def _port_value(port, produced, trusted):
@@ -542,6 +569,19 @@ def _port_value(port, produced, trusted):
                 return _values.decode(source.read(), entry["codec"], trusted=trusted)
         return load
 
+    consumer = port.get("consumer")
+    if consumer is not None:
+        if not all(entry["state"] == "bound" for entry in slices):
+            raise ValueError("a consumer port's version has no value")
+        return Batches(
+            [
+                Batch._of(version["key"], version["commit"], version["accepted_at_ms"],
+                          loader(entry))
+                for version, entry in zip(consumer["versions"], slices)
+            ],
+            consumer=consumer["name"], operation_id=consumer["operation"],
+            sequence=consumer["sequence"],
+        )
     if len(slices) == 1 and slices[0]["key"] == "":
         entry = slices[0]
         return loader(entry)() if entry["state"] == "bound" else None
@@ -858,6 +898,10 @@ def _decode_request(raw):
             )
             return {"version": 1, "status": "failed"}
         reported, keyed, empty = {}, {}, []
+        consumed = {
+            parameter: inputs[parameter]._confirmed for parameter in ports
+            if type(inputs.get(parameter)) is Batches and inputs[parameter]._confirmed
+        }
         if assets is not None:
             values = _asset_values(value, assets, declared_checks, slices, check_assets)
             if values is None:
@@ -873,9 +917,13 @@ def _decode_request(raw):
                 "those keys"
             )
             return {"version": 1, "status": "output_codec"}
+        # A plain slot returned UNCHANGED: no value and no materialization.
+        unchanged = sorted(
+            slot for slot, item in values.items() if item is UNCHANGED and slot not in keyed
+        )
         written = {}
         for slot, (path, codec) in sorted(outputs.items()):
-            if slot in empty:
+            if slot in empty or slot in unchanged:
                 continue
             if slot in keyed:
                 items = keyed[slot][0]
@@ -900,6 +948,10 @@ def _decode_request(raw):
             reply["empty"] = sorted(empty)
         if capture is not None:
             reply["capture"] = capture
+        if consumed:
+            reply["consumed"] = consumed
+        if unchanged:
+            reply["unchanged"] = unchanged
         return reply
 
     return run

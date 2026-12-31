@@ -142,6 +142,10 @@ pub enum Reason {
     AutomationEvaluator,
     CurrentRecord,
     PendingConsumer,
+    /// A consumer of an asset the run materialized has not consumed one
+    /// of its versions ([`crate::consumers`]). Kept without limit; only
+    /// `rflow consumers skip` lets the version go.
+    Unconsumed,
     KeepFor,
     KeepLast,
     FailedKeepFor,
@@ -163,6 +167,7 @@ impl Reason {
             Self::AutomationEvaluator => "automation_evaluator",
             Self::CurrentRecord => "current_record",
             Self::PendingConsumer => "pending_consumer",
+            Self::Unconsumed => "unconsumed",
             Self::KeepFor => "keep_for",
             Self::KeepLast => "keep_last",
             Self::FailedKeepFor => "failed_keep_for",
@@ -354,6 +359,10 @@ fn guards(facts: &RetentionFacts, policy: &RunPolicy) -> Vec<Reason> {
     // An unfinished run pinned an input slice to one of its records.
     if facts.pending_consumers > 0 {
         found.push(Reason::PendingConsumer);
+    }
+    // A version a consumer has not consumed yet.
+    if facts.unconsumed > 0 {
+        found.push(Reason::Unconsumed);
     }
     found
 }
@@ -770,6 +779,7 @@ mod tests {
             automation_evaluator: false,
             current_records: 0,
             pending_consumers: 0,
+            unconsumed: 0,
         }
     }
 

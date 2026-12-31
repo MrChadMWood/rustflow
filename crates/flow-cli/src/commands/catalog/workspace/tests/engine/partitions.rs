@@ -125,6 +125,7 @@ fn partitioned_runs(db: &Path, domain: &[String], selected: usize, values: usize
                 .collect(),
             paced: Vec::new(),
             capture: None,
+            consumption: None,
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}
@@ -142,6 +143,7 @@ fn partitioned_runs(db: &Path, domain: &[String], selected: usize, values: usize
                 from: None,
             }],
             outputs: BTreeMap::new(),
+            consumes: Vec::new(),
         },
     );
     let run = engine.submit(&consumer, &selecting("reads", keys)).unwrap();

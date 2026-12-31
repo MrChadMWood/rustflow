@@ -11,6 +11,7 @@ use flow_model::native_task::{Fence, InvocationId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+mod consumers;
 mod limits;
 mod partitions_orders;
 mod sources;
@@ -92,6 +93,8 @@ struct State {
     limits: limits::Limits,
     /// Sources and their polls.
     sources: sources::Sources,
+    /// Consumers and their applications.
+    consumers: consumers::Consumers,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -695,6 +698,7 @@ impl Tx for MemoryTx<'_> {
             gate: Default::default(),
             asset_inputs: Default::default(),
             limits: Default::default(),
+            consumers: Default::default(),
         }))
     }
 
@@ -1439,6 +1443,7 @@ impl Tx for MemoryTx<'_> {
                         .any(|a| a.evaluation_run.as_deref() == Some(run)),
                     current_records: state.current_records(run),
                     pending_consumers: state.pending_consumers(run),
+                    unconsumed: state.unconsumed_records(run),
                 }
             })
             .collect())
@@ -1520,6 +1525,9 @@ impl Tx for MemoryTx<'_> {
                     });
                 let consumed =
                     materialization.is_some() && state.consumed(&output.commit, &output.slot);
+                let unconsumed = state.materializations.values().any(|m| {
+                    m.commit == output.commit && m.slot == output.slot && state.unconsumed(m)
+                });
                 found.push(RunValue {
                     task: acceptance.invocation.task.clone(),
                     epoch: acceptance.epoch,
@@ -1528,6 +1536,7 @@ impl Tx for MemoryTx<'_> {
                     output: output.head(),
                     materialization,
                     consumed,
+                    unconsumed,
                 });
             }
         }
@@ -2446,6 +2455,78 @@ impl Tx for MemoryTx<'_> {
         Ok(self.state.limits.rows.get(name).cloned())
     }
 
+    fn lock_consumer(&mut self, _name: &str, _wait: bool) -> StoreResult<bool> {
+        Ok(true)
+    }
+
+    fn load_consumer(&mut self, name: &str) -> StoreResult<Option<crate::consumers::ConsumerRow>> {
+        Ok(self.state.consumers.rows.get(name).cloned())
+    }
+
+    fn load_consumers(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::consumers::ConsumerRow>> {
+        Ok(self
+            .state
+            .consumers
+            .rows
+            .values()
+            .filter(|row| after.is_none_or(|after| row.name.as_str() > after))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn load_pending(
+        &mut self,
+        consumer: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::consumers::Pending>> {
+        Ok(self.state.pending_of(consumer, limit))
+    }
+
+    fn load_applications(
+        &mut self,
+        consumer: &str,
+        generation: i64,
+        owner: Option<(&str, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::consumers::ApplicationRow>> {
+        let mut rows = self.state.applications_of(consumer, generation, owner);
+        rows.truncate(limit as usize);
+        Ok(rows)
+    }
+
+    fn load_owned_applications(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<crate::consumers::ApplicationRow>> {
+        Ok(self.state.owned_applications(run, task))
+    }
+
+    fn load_consumer_holders(
+        &mut self,
+        consumer: &str,
+        generation: i64,
+        run: &str,
+        task: &str,
+        most: u32,
+    ) -> StoreResult<Vec<crate::consumers::ApplicationRow>> {
+        let mut rows = self.state.consumer_holders(consumer, generation, run, task);
+        rows.truncate(most as usize);
+        Ok(rows)
+    }
+
+    fn load_consumer_counts(
+        &mut self,
+        consumer: &str,
+    ) -> StoreResult<crate::consumers::ConsumerCounts> {
+        Ok(self.state.consumer_counts(consumer))
+    }
+
     fn load_limit_slots(
         &mut self,
         names: &[String],
@@ -3142,6 +3223,7 @@ impl Tx for MemoryTx<'_> {
                 Mutation::Orders(mutation) => state.apply_order(mutation)?,
                 Mutation::Limits(mutation) => state.apply_limit(mutation)?,
                 Mutation::Capture(mutation) => state.sources.apply(mutation)?,
+                Mutation::Consumers(mutation) => state.apply_consumer(mutation)?,
                 Mutation::DeleteMembers { automation, limit } => {
                     let doomed: Vec<_> = state
                         .members

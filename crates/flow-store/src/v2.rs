@@ -876,6 +876,7 @@ impl Tx for SqliteTx<'_> {
             gate: Default::default(),
             asset_inputs: Default::default(),
             limits: Default::default(),
+            consumers: Default::default(),
         }))
     }
 
@@ -2322,6 +2323,83 @@ impl Tx for SqliteTx<'_> {
         flow_store_api::limits::limit(&mut self.session(), name)
     }
 
+    fn lock_consumer(&mut self, _name: &str, _wait: bool) -> StoreResult<bool> {
+        // `BEGIN IMMEDIATE` already serialises every writer.
+        Ok(true)
+    }
+
+    fn load_consumer(
+        &mut self,
+        name: &str,
+    ) -> StoreResult<Option<flow_store_api::consumers::ConsumerRow>> {
+        flow_store_api::consumers::consumer(&mut self.session(), name)
+    }
+
+    fn load_consumers(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::consumers::ConsumerRow>> {
+        flow_store_api::consumers::consumers(&mut self.session(), after, limit)
+    }
+
+    fn load_pending(
+        &mut self,
+        consumer: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::consumers::Pending>> {
+        flow_store_api::consumers::pending(&mut self.session(), consumer, limit)
+    }
+
+    fn load_applications(
+        &mut self,
+        consumer: &str,
+        generation: i64,
+        owner: Option<(&str, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<flow_store_api::consumers::ApplicationRow>> {
+        flow_store_api::consumers::applications(
+            &mut self.session(),
+            consumer,
+            generation,
+            owner,
+            limit,
+        )
+    }
+
+    fn load_owned_applications(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<flow_store_api::consumers::ApplicationRow>> {
+        flow_store_api::consumers::owned(&mut self.session(), run, task)
+    }
+
+    fn load_consumer_holders(
+        &mut self,
+        consumer: &str,
+        generation: i64,
+        run: &str,
+        task: &str,
+        most: u32,
+    ) -> StoreResult<Vec<flow_store_api::consumers::ApplicationRow>> {
+        flow_store_api::consumers::holders(
+            &mut self.session(),
+            consumer,
+            generation,
+            run,
+            task,
+            most,
+        )
+    }
+
+    fn load_consumer_counts(
+        &mut self,
+        consumer: &str,
+    ) -> StoreResult<flow_store_api::consumers::ConsumerCounts> {
+        flow_store_api::consumers::counts(&mut self.session(), consumer)
+    }
+
     fn load_limit_slots(
         &mut self,
         names: &[String],
@@ -3180,6 +3258,10 @@ impl SqliteTx<'_> {
             }
             Mutation::Capture(mutation) => {
                 flow_store_api::sources::apply(&mut self.session(), &mutation)
+            }
+
+            Mutation::Consumers(mutation) => {
+                flow_store_api::consumers::apply(&mut self.session(), &mutation)
             }
         }
     }

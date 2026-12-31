@@ -121,6 +121,7 @@ pub fn facts(
         .map(|state| format!("'{}'", state.as_str()))
         .collect::<Vec<_>>()
         .join(", ");
+    let unconsumed = crate::consumers::UNCONSUMED;
     let sql = format!(
         "SELECT {run_columns},
             COALESCE((SELECT max(e.\"at_ms\") FROM @event_outbox e WHERE e.\"run\" = r.\"run\"),
@@ -151,6 +152,8 @@ pub fn facts(
                 AND (EXISTS (SELECT 1 FROM @run c WHERE c.\"run\" = a.\"run\" AND NOT c.\"sealed\")
                      OR EXISTS (SELECT 1 FROM @invocation i WHERE i.\"run\" = a.\"run\"
                                 AND i.\"state\" NOT IN ({terminal})))),
+            (SELECT count(*) FROM @materialization m WHERE m.\"run\" = r.\"run\"
+                AND EXISTS (SELECT 1 FROM @consumer k WHERE {unconsumed})),
             p.\"reason\", p.\"pinned_at_ms\"
          FROM @run r LEFT JOIN @retention_pin p ON p.\"kind\" = 'run' AND p.\"name\" = r.\"run\"
          WHERE {NO_TOMBSTONE} {page}
@@ -166,6 +169,7 @@ pub fn facts(
         Type::Int,
         Type::Int,
         Type::Int,
+        Type::Int,
         Type::Text,
         Type::Int,
     ]);
@@ -174,7 +178,7 @@ pub fn facts(
     let width = columns("run").1.len();
     let mut out = Vec::with_capacity(rows.len());
     for mut row in rows {
-        if row.len() != width + 11 {
+        if row.len() != width + 12 {
             return Err(StoreError::Corrupt("short retention row".into()));
         }
         let rest = row.split_off(width);
@@ -189,6 +193,7 @@ pub fn facts(
         let automation_evaluator = c.int()? > 0;
         let current_records = c.int()?;
         let pending_consumers = c.int()?;
+        let unconsumed = c.int()?;
         let reason = c.opt_text()?;
         let pin = c.opt_int()?.map(|pinned_at_ms| RetentionPinRow {
             kind: PinKind::Run,
@@ -210,6 +215,7 @@ pub fn facts(
             automation_evaluator,
             current_records,
             pending_consumers,
+            unconsumed,
         });
     }
     Ok(out)

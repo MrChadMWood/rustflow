@@ -126,6 +126,7 @@ fn read_attempt(row: &Row) -> Result<AttemptLifecycle, Error> {
                 peak_rss_bytes: row.try_get(20)?,
                 failure_message: row.try_get(21)?,
                 limits: Vec::new(),
+                consumption: None,
             })
         } else {
             None

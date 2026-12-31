@@ -1790,6 +1790,7 @@ impl<S: Store> Worker<'_, S> {
             output_slices,
             limits: held,
             source,
+            consumers,
             ..
         } = admission;
         let attempt = fence.attempt.clone();
@@ -1842,6 +1843,7 @@ impl<S: Store> Worker<'_, S> {
                 selection,
                 limits: held,
                 source,
+                consumers,
             },
             program,
             stop,
@@ -2229,6 +2231,12 @@ impl<S: Store> Worker<'_, S> {
                 }
             }
         };
+        // What a success's body confirmed of its consumer ports and the
+        // slots it returned unchanged, as it reports its pacing.
+        let consumption = report
+            .consumption
+            .clone()
+            .filter(|consumption| status == Status::Succeeded && !consumption.is_empty());
         let mut envelope = Envelope {
             commit: blob_digest(
                 format!("rustflow/commit/v2\0{}", running.fence.attempt).as_bytes(),
@@ -2244,6 +2252,7 @@ impl<S: Store> Worker<'_, S> {
             empty: reported_empty,
             paced,
             capture: reported_capture,
+            consumption,
         };
         if envelope.status == Status::Succeeded
             && let Some(why) = slice_problem(&envelope, &running.outputs, &running.output_slices)
@@ -2258,6 +2267,7 @@ impl<S: Store> Worker<'_, S> {
             envelope.outputs.clear();
             envelope.checks.clear();
             envelope.empty.clear();
+            envelope.consumption = None;
             envelope.report = encode_report(
                 &running.generation.report(worker_note(why)),
                 limits.report_bytes,
@@ -2275,6 +2285,7 @@ impl<S: Store> Worker<'_, S> {
             envelope.checks.clear();
             envelope.empty.clear();
             envelope.evaluation = None;
+            envelope.consumption = None;
             envelope.report = encode_report(
                 &running
                     .generation
@@ -2418,6 +2429,7 @@ impl<S: Store> Worker<'_, S> {
             empty: Vec::new(),
             paced,
             capture: None,
+            consumption: None,
         };
         if let Completed::Unknown = self.complete(&envelope)? {
             self.pending.push(envelope);
@@ -2454,6 +2466,7 @@ impl<S: Store> Worker<'_, S> {
                     empty: Vec::new(),
                     paced: envelope.paced.clone(),
                     capture: None,
+                    consumption: None,
                 };
                 result = self.engine.complete(&failure);
                 break;

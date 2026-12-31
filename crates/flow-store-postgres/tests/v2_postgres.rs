@@ -461,6 +461,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         empty: Vec::new(),
         paced: Vec::new(),
         capture: None,
+        consumption: None,
     }
 }
 
@@ -1046,6 +1047,7 @@ fn completions_adding_one_dynamic_key_together_add_it_once() {
                         reported: true,
                     },
                 )]),
+                consumes: Vec::new(),
             },
         );
         bound.insert(

@@ -61,6 +61,7 @@ fn port(missing: Missing) -> TaskPorts {
             from: None,
         }],
         outputs: BTreeMap::new(),
+        consumes: Vec::new(),
     }
 }
 

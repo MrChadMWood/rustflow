@@ -183,6 +183,10 @@ pub struct Attempt {
     /// The source a capturing task polls, with the revision and cursor
     /// its claim read (`flow_engine::sources::Grant`).
     pub source: Option<flow_engine::sources::Grant>,
+    /// What each consumer port receives: its consumer, operation identity
+    /// and versions, in delivery order (their values are the bound
+    /// `asset_inputs` of the same parameter, in the same order).
+    pub consumers: Vec<flow_engine::consumers::Delivery>,
 }
 
 impl Attempt {

@@ -1378,6 +1378,10 @@ pub struct RunValue {
     /// `bound` asset input (`asset_input`): its admission's inputs, which
     /// every later dispatch of that invocation reads.
     pub consumed: bool,
+    /// A consumer of the asset has not consumed this materialization yet
+    /// ([`crate::consumers`]): it is pending for it or admitted to an
+    /// unfinished dispatch.
+    pub unconsumed: bool,
 }
 
 /// A plan revision no run row and no flow names, with what is left of
@@ -1432,6 +1436,9 @@ pub struct RetentionFacts {
     /// `asset_input` rows of other unfinished runs bound to a
     /// commit of this run (`source_run`).
     pub pending_consumers: i64,
+    /// The run's materializations a consumer has not consumed yet
+    /// ([`crate::consumers`]).
+    pub unconsumed: i64,
 }
 
 /// One applied project plan: append-only; the greatest generation is the

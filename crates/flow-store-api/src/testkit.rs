@@ -794,6 +794,68 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_observed_schema(digest)
     }
 
+    fn lock_consumer(&mut self, name: &str, wait: bool) -> StoreResult<bool> {
+        self.inner.lock_consumer(name, wait)
+    }
+
+    fn load_consumer(&mut self, name: &str) -> StoreResult<Option<crate::consumers::ConsumerRow>> {
+        self.inner.load_consumer(name)
+    }
+
+    fn load_consumers(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::consumers::ConsumerRow>> {
+        self.inner.load_consumers(after, limit)
+    }
+
+    fn load_pending(
+        &mut self,
+        consumer: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::consumers::Pending>> {
+        self.inner.load_pending(consumer, limit)
+    }
+
+    fn load_applications(
+        &mut self,
+        consumer: &str,
+        generation: i64,
+        owner: Option<(&str, &str)>,
+        limit: u32,
+    ) -> StoreResult<Vec<crate::consumers::ApplicationRow>> {
+        self.inner
+            .load_applications(consumer, generation, owner, limit)
+    }
+
+    fn load_owned_applications(
+        &mut self,
+        run: &str,
+        task: Option<&str>,
+    ) -> StoreResult<Vec<crate::consumers::ApplicationRow>> {
+        self.inner.load_owned_applications(run, task)
+    }
+
+    fn load_consumer_holders(
+        &mut self,
+        consumer: &str,
+        generation: i64,
+        run: &str,
+        task: &str,
+        most: u32,
+    ) -> StoreResult<Vec<crate::consumers::ApplicationRow>> {
+        self.inner
+            .load_consumer_holders(consumer, generation, run, task, most)
+    }
+
+    fn load_consumer_counts(
+        &mut self,
+        consumer: &str,
+    ) -> StoreResult<crate::consumers::ConsumerCounts> {
+        self.inner.load_consumer_counts(consumer)
+    }
+
     fn load_limits(&mut self) -> StoreResult<Vec<crate::limits::LimitRow>> {
         self.controls.limit_reads.fetch_add(1, Ordering::SeqCst);
         self.inner.load_limits()

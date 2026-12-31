@@ -1065,6 +1065,7 @@ impl<S: Store> Engine<S> {
         // Limit rows are lock 11: written after the domain rows.
         let limit_rows = tx.load_limits()?;
         let mut limit_writes = Vec::new();
+        let mut consumer_writes = Vec::new();
         // Domain rows are lock 10: taken last, by name, after the loop.
         let mut domain_actions = Vec::new();
         // Asset bindings follow the domains they name.
@@ -1191,6 +1192,15 @@ impl<S: Store> Engine<S> {
                     for (stream, start) in order_streams(&plan, &action.name, &action.values) {
                         streams.entry(stream).or_insert(start);
                     }
+                    // Each consumer port's consumer exists from the apply
+                    // on, so the versions it reads are kept before its
+                    // first run.
+                    consumer_writes.extend(crate::consumers::register(
+                        &mut tx,
+                        &plan,
+                        &action.name,
+                        now_ms,
+                    )?);
                 }
                 mutations.push(Mutation::PutFlow {
                     expect_generation: stored.map(|row| row.changed_generation),
@@ -1268,6 +1278,7 @@ impl<S: Store> Engine<S> {
             generation,
         )?);
         mutations.extend(limit_writes);
+        mutations.extend(consumer_writes);
         mutations.push(Mutation::InsertProjectRevision(ProjectRevisionRow {
             generation,
             project: parsed.project.clone(),
