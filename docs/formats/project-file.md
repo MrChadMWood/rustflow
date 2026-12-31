@@ -520,7 +520,7 @@ or `-`) and is unique among the deployment's automations.
 | Field | Accepts | Default | Meaning |
 | --- | --- | --- | --- |
 | `flow` | name | `null` | the flow the trigger starts; required |
-| `when` | condition mapping | `null` | the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: STATE}` (`missing`, `updated`, `materialized`, `checked`, `stale` or `in-progress`), `{deps: KEY, all: STATE}` or `{deps: KEY, any: STATE}` (the upstream slices of a partitioned asset), or `all`, `any` and `not` of them; a partitioned asset's leaf may name the slices it evaluates, `partitions: latest`, `all`, `{last: N}`, `{range: [FIRST, LAST]}` or `{keys: [...]}`; required |
+| `when` | condition mapping | `null` | the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: STATE}` (`missing`, `updated`, `materialized`, `checked`, `stale` or `in-progress`), `{deps: KEY, all: STATE}` or `{deps: KEY, any: STATE}` (the upstream slices of a partitioned asset), `{consumer: NAME, is: pending}` (the consumer has landed versions it has not consumed), or `all`, `any` and `not` of them; a partitioned asset's leaf may name the slices it evaluates, `partitions: latest`, `all`, `{last: N}`, `{range: [FIRST, LAST]}` or `{keys: [...]}`; required |
 | `every` | an interval such as `30s` (at least `1s`) | `"30s"` | how often the condition is evaluated (at least `1s`); a throttle, not a latency promise |
 | `max-backlog` | positive integer | `16` | most requests of the trigger outstanding at once; it waits beyond it |
 | `max-candidates` | positive integer | `256` | most slices one evaluation of a partitioned condition reads (1 to 256) |
@@ -548,6 +548,9 @@ triggers:
         - any:
             - {asset: "sales:regional", is: missing, partitions: all}
             - {asset: "sales:regional", is: stale, partitions: all}
+  backlog:
+    flow: load
+    when: {consumer: load.apply.batches, is: pending}
 ```
 
 The condition:
@@ -574,6 +577,16 @@ The condition:
   pass never answers for a newer one. Both are states, not changes: on
   their own they start one run for each new materialization while true;
   use `updated` to react to changes, or gate a run predicate with them.
+- `{consumer: NAME, is: pending}` is true while the
+  [consumer](../runbooks/consumers.md) `NAME` has landed versions it has
+  not confirmed or skipped, also when the newest poll of the source was
+  empty: a load starts for the backlog. It is `unknown`
+  (`consumer_not_registered`) until a project apply registers the
+  consumer, and false (`nothing_pending`) with nothing pending. Its
+  evidence is the consumer's generation, pending count and oldest pending
+  version, so a load that fails and leaves the same versions pending is
+  not requested again until that evidence changes (a newer version lands,
+  or `rflow consumers skip` or `reprocess` runs).
 - `all`, `any` and `not` combine at most 32 nodes, 8 deep. A part is
   `unknown` when the engine cannot judge it (the run predicate's flow is not
   registered, a whole-asset condition reads an asset materialized by

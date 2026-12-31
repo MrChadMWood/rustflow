@@ -211,7 +211,6 @@ tools-tests/test_predecessor_execution.py	13.889
 ordinary_postgres_linked_json_recovery	13.694
 tools-tests/test_view_declarations.py	13.413
 tools-tests/test_partition_membership.py	13.288
-postgres-ordered-merge-sensor-race	13.267
 tools-tests/test_named_outputs.py	13.209
 native-postgres/commit_lost_on_the_wire_is_unknown_and_resolved_by_lookup	13.129
 ordinary_yaml_json	12.855

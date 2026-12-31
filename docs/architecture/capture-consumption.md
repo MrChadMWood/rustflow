@@ -426,6 +426,39 @@ P34), the `flow_store::native_task` consumption modules and the
 targets and holds of consumer applications (a lost or cancelled dispatch of
 a `once=True` consumer) are CAP-04's.
 
+**CAP-03 as delivered.** The trigger grammar has the leaf `{consumer:
+NAME, is: pending}` (trigger-only; gates are unchanged): `unknown`
+(`consumer_not_registered`) before an apply registers the consumer,
+otherwise true (`pending`) or false (`nothing_pending`), with the
+generation, the pending count and the oldest pending version as its
+evidence. A whole-asset trigger requests once per distinct evidence, so a
+failed load is requested again only when the evidence changes; ingested
+lineage events are never evidence. `rflow project plan` puts each flow's
+declared and removed consumers (`added`, `kept`, `removed`, with the
+pending count) and sources (with the revision) on its action, prints the
+added and removed ones, and warns `CONSUMER_REMOVED` when a removed
+consumer still has pending versions; `apply` prints them too. No store
+change. W04, W23 and P25 are bound to the installed
+`engine_capture_automation` journey (SQLite and PostgreSQL: a paused
+schedule's ticks run a capturing task ordered by `{"any": ["materialized",
+"covered"]}`, a consumer trigger loads the backlog an empty poll left, a
+sequential backfill drains a consumer, a sensor's two automation-role jobs
+start one evaluation and its cursor stays apart from the source's) and the
+conformance case `a_consumer_trigger_requests_a_load_while_versions_are_pending`;
+P09, WP13 and R32-E bind that journey in place of their capture steps and
+keep their other old-route steps. Deleted: the `schedule_operator` test
+modules `installed_public_batch_capture` and `installed_public_empty_capture`
+and the gate lane `postgres-ordered-merge-sensor-race` (the
+`ordinary_postgres_orders_merge.py --sensor-race` mode), which no case bound
+any longer. Kept while cases bind them: `manual_orders_capture.rs` (R32-I,
+S03), `schedule_orders.rs` and the other `schedule_operator` modules (R32-E,
+W03, WP13 and the gate's timer lanes), `trigger/catalog/scheduled_capture.rs`
+(the scheduled batch catalog that R32-E, R32-J and the trigger-launch
+fixtures read), the `rflow capture scheduled-*` forms (R32-E's
+`automation_independent_hosts`, R32-J's `worked_case_sqlite`,
+`ordinary_postgres_orders_merge.py`), `run-linked` (`ordinary_capture_link`)
+and the singular `schedule` and `backfill` forms.
+
 **CAP-05 as delivered.** Store format **228** adds `lineage_import` (one
 row per import and object: location, bytes consumed, their SHA-256 and the
 record count) and `lineage_occurrence` (import, object, byte position,

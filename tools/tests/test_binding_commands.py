@@ -532,7 +532,7 @@ class CommandParsing(unittest.TestCase):
             ' && tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B '
             'tests/installed/shared_deployment_control.py "$wheel"'
             ' && cargo test --offline -p flow-cli --test schedule_operator -- --ignored --exact '
-            'installed_public_batch_capture::wheel_installed_public_schedule_batch_then_empty'
+            'installed_public_future_poll::wheel_installed_public_prior_empty_poll_cannot_satisfy_future_poll'
             ' && cargo test -p flow-engine --features conformance --test memory_conformance'), [])
 
     def test_a_module_that_needs_an_absent_path_entry_is_detected(self):

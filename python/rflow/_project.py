@@ -218,7 +218,7 @@ _RULE_SPAN = 1000
 # assets and partition slices that starts `flow`.
 TRIGGER_FIELDS = (
     ("flow", "name", None, "the flow the trigger starts; required"),
-    ("when", "condition", None, "the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: STATE}` (`missing`, `updated`, `materialized`, `checked`, `stale` or `in-progress`), `{deps: KEY, all: STATE}` or `{deps: KEY, any: STATE}` (the upstream slices of a partitioned asset), or `all`, `any` and `not` of them; a partitioned asset's leaf may name the slices it evaluates, `partitions: latest`, `all`, `{last: N}`, `{range: [FIRST, LAST]}` or `{keys: [...]}`; required"),
+    ("when", "condition", None, "the condition: `{run: FLOW, is: STATE}` (`succeeded`, `failed` or `finished`), `{asset: KEY, is: STATE}` (`missing`, `updated`, `materialized`, `checked`, `stale` or `in-progress`), `{deps: KEY, all: STATE}` or `{deps: KEY, any: STATE}` (the upstream slices of a partitioned asset), `{consumer: NAME, is: pending}` (the consumer has landed versions it has not consumed), or `all`, `any` and `not` of them; a partitioned asset's leaf may name the slices it evaluates, `partitions: latest`, `all`, `{last: N}`, `{range: [FIRST, LAST]}` or `{keys: [...]}`; required"),
     ("every", "poll", "30s", "how often the condition is evaluated (at least `1s`); a throttle, not a latency promise"),
     ("max-backlog", "int", 16, "most requests of the trigger outstanding at once; it waits beyond it"),
     ("max-candidates", "int", 256, "most slices one evaluation of a partitioned condition reads (1 to 256)"),
@@ -2285,6 +2285,14 @@ def _condition(node, path):
                               for at, item in enumerate(items.value)]}
         if keys == ["not"]:
             return {"not": walk(child["not"], f"{path}.not", depth + 1, "inner")}
+        if keys == ["consumer", "is"]:
+            name = child["consumer"]
+            if name.kind != "text" or not _ASSET_KEY.fullmatch(name.value):
+                _fail(name, f"CONDITION_INVALID: {path}.consumer names a consumer, such as "
+                      "load.apply.batches")
+            if child["is"].kind != "text" or child["is"].value != "pending":
+                _fail(child["is"], f"CONDITION_INVALID: {path}.is of a consumer is pending")
+            return {"consumer": name.value, "is": "pending"}
         if keys == ["is", "run"]:
             flow = child["run"]
             if flow.kind != "text" or not _NAME.fullmatch(flow.value):
@@ -2323,7 +2331,7 @@ def _condition(node, path):
                 sliced.append(node)
             return out
         _fail(node, f"CONDITION_INVALID: {path} is one of {{run, is}}, {{asset, is}}, "
-              f"{{deps, all}}, {{deps, any}}, {{all}}, {{any}} and {{not}}; found "
+              f"{{deps, all}}, {{deps, any}}, {{consumer, is}}, {{all}}, {{any}} and {{not}}; found "
               f"{', '.join(keys) or 'nothing'}")
 
     out = walk(node, path, 0, "root")
@@ -3205,6 +3213,8 @@ def _plan_command(options):
                 line += (f" (an operator left it {state['before']}; the project sets "
                          f"{state['after']})")
             print(line)
+            for change in _capture_changes(action, ("added", "removed")):
+                print(change)
             for value in action["values"]:
                 if "before" in value:
                     print(f"  {value['path']}: {json.dumps(value['before'], sort_keys=True)}"
@@ -3244,7 +3254,25 @@ def _apply_command(options):
         print(f"already applied as generation {report['generation']}; nothing written")
     else:
         print(f"applied generation {report['generation']} ({report['changes']} changes)")
+        for action in json.loads(plan).get("actions", ()):
+            for change in _capture_changes(action, ("added", "removed")):
+                print(change)
     return 0
+
+
+def _capture_changes(action, changes):
+    """The lines of a flow action's consumers and sources the plan adds or
+    removes (CAP-03), with each consumer's pending count."""
+    out = []
+    for consumer in action.get("consumers", ()):
+        if consumer["change"] in changes:
+            out.append(f"  {consumer['change']} consumer {consumer['name']} of "
+                       f"{consumer['asset']} ({consumer['pending']} pending)")
+    for source in action.get("sources", ()):
+        if source["change"] in changes:
+            out.append(f"  {source['change']} source {source['name']} "
+                       f"(revision {source['revision']})")
+    return out
 
 
 def _status_command(options):

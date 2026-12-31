@@ -19,7 +19,9 @@
 //!   failed | finished}`, `{asset: KEY, is: missing | updated |
 //!   materialized | checked | stale | in-progress}` and `{deps: KEY, any |
 //!   all: PREDICATE}` (the asset predicate over every upstream slice the
-//!   candidate slice of `KEY` maps to), combined by `all`, `any` and `not`
+//!   candidate slice of `KEY` maps to) and `{consumer: NAME, is: pending}`
+//!   (the consumer has versions it has not consumed, CAP-03), combined by
+//!   `all`, `any` and `not`
 //!   (at most [`MAX_NODES`] nodes, [`MAX_DEPTH`] deep). An asset or `deps`
 //!   leaf may name its candidate slices, `partitions: latest | all |
 //!   {last: N} | {range: [A, B]} | {keys: [...]}` ([`Scope`]); the leaves
@@ -416,6 +418,11 @@ pub enum Expr {
         is: AssetIs,
         scope: Option<Scope>,
     },
+    /// A consumer (CAP-02) has pending versions: landed versions of its
+    /// asset it has not consumed, whatever the newest poll found.
+    Consumer {
+        name: String,
+    },
     All(Vec<Expr>),
     Any(Vec<Expr>),
     Not(Box<Expr>),
@@ -464,8 +471,19 @@ impl Expr {
             Self::Asset { scope, .. } | Self::Deps { scope, .. } => scope.as_ref(),
             Self::All(items) | Self::Any(items) => items.iter().find_map(Self::scope),
             Self::Not(inner) => inner.scope(),
-            Self::Run { .. } => None,
+            Self::Run { .. } | Self::Consumer { .. } => None,
         }
+    }
+
+    /// The consumers the expression reads, sorted.
+    pub fn consumers(&self) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        self.walk(&mut |leaf| {
+            if let Self::Consumer { name } = leaf {
+                out.insert(name.clone());
+            }
+        });
+        out.into_iter().collect()
     }
 
     /// The `deps` subjects, sorted.
@@ -548,6 +566,17 @@ impl Expr {
                     scope: object.get("partitions").map(Scope::parse).transpose()?,
                 })
             }
+            ["consumer", "is"] => {
+                let name = text("consumer")
+                    .filter(|name| valid_key(name))
+                    .ok_or_else(|| invalid("consumer names a consumer"))?;
+                if text("is") != Some("pending") {
+                    return Err(invalid("a consumer predicate is pending"));
+                }
+                Ok(Self::Consumer {
+                    name: name.to_owned(),
+                })
+            }
             ["all" | "any", "deps"] | ["all" | "any", "deps", "partitions"] => {
                 let key = text("deps")
                     .filter(|key| valid_key(key))
@@ -561,7 +590,8 @@ impl Expr {
             }
             _ => Err(invalid(format!(
                 "a condition is one of {{run, is}}, {{asset, is[, partitions]}}, {{deps, any | \
-                 all[, partitions]}}, {{all}}, {{any}} and {{not}}; found keys {keys:?}"
+                 all[, partitions]}}, {{consumer, is}}, {{all}}, {{any}} and {{not}}; found keys \
+                 {keys:?}"
             ))),
         }
     }
@@ -606,6 +636,7 @@ impl Expr {
                 json!({"any": items.iter().map(Self::canonical).collect::<Vec<_>>()})
             }
             Self::Not(inner) => json!({"not": inner.canonical()}),
+            Self::Consumer { name } => json!({"consumer": name, "is": "pending"}),
         }
     }
 
@@ -613,7 +644,7 @@ impl Expr {
     pub fn runs(&self) -> usize {
         match self {
             Self::Run { .. } => 1,
-            Self::Asset { .. } | Self::Deps { .. } => 0,
+            Self::Asset { .. } | Self::Deps { .. } | Self::Consumer { .. } => 0,
             Self::All(items) | Self::Any(items) => items.iter().map(Self::runs).sum(),
             Self::Not(inner) => inner.runs(),
         }
@@ -650,7 +681,10 @@ impl Expr {
                 Expr::Asset { key, is, .. } if keep(*is) => {
                     out.insert(key.clone());
                 }
-                Expr::Asset { .. } | Expr::Deps { .. } | Expr::Run { .. } => {}
+                Expr::Asset { .. }
+                | Expr::Deps { .. }
+                | Expr::Run { .. }
+                | Expr::Consumer { .. } => {}
                 Expr::All(items) | Expr::Any(items) => {
                     items.iter().for_each(|item| walk(item, keep, out));
                 }
@@ -849,6 +883,23 @@ pub struct Subjects {
     /// (`ASSET@KEY`, or the asset for a whole one) with their evidence, or
     /// why they cannot be read (unknown). An absent subject is unknown.
     pub deps: BTreeMap<String, Inputs>,
+    /// Per consumer read; an absent one is unknown (not read).
+    pub consumers: BTreeMap<String, ConsumerEvidence>,
+}
+
+/// What the cut says of one consumer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConsumerEvidence {
+    /// No consumer of that name: unknown, never a reason to run.
+    Unregistered,
+    /// The consumer's current generation, how many versions are pending
+    /// for it and the oldest of them (`(accepted_at_ms, commit,
+    /// partition)`), by arrival.
+    Read {
+        generation: i64,
+        pending: i64,
+        oldest: Option<(i64, String, Option<String>)>,
+    },
 }
 
 /// A `deps` subject's upstream slices with their evidence, or why they
@@ -932,6 +983,7 @@ pub fn evaluate(expr: &Expr, subjects: &Subjects, deltas: &dyn Deltas) -> Node {
         }
         Expr::Asset { key, is, .. } => asset(key, *is, subjects, deltas),
         Expr::Deps { key, all, is, .. } => deps(key, *all, *is, subjects, deltas),
+        Expr::Consumer { name } => consumer(name, subjects),
         Expr::All(items) | Expr::Any(items) => {
             let all = matches!(expr, Expr::All(_));
             let children: Vec<Node> = items
@@ -955,6 +1007,40 @@ pub fn evaluate(expr: &Expr, subjects: &Subjects, deltas: &dyn Deltas) -> Node {
             node(!child.value, json!({"not": child.json}))
         }
     }
+}
+
+/// `{consumer: NAME, is: pending}`: true while the consumer has a pending
+/// version, with the count and the oldest; an unknown consumer is unknown.
+fn consumer(name: &str, subjects: &Subjects) -> Node {
+    let mut json = json!({"consumer": name, "is": "pending"});
+    let value = match subjects.consumers.get(name) {
+        None => {
+            json["reason"] = json!("not_read");
+            Truth::Unknown
+        }
+        Some(ConsumerEvidence::Unregistered) => {
+            json["reason"] = json!("consumer_not_registered");
+            Truth::Unknown
+        }
+        Some(ConsumerEvidence::Read {
+            generation,
+            pending,
+            oldest,
+        }) => {
+            json["generation"] = json!(generation);
+            json["pending"] = json!(pending);
+            if let Some((at, commit, partition)) = oldest {
+                json["oldest"] = json!([at, commit, partition]);
+            }
+            json["reason"] = json!(if *pending > 0 {
+                "pending"
+            } else {
+                "nothing_pending"
+            });
+            Truth::of(*pending > 0)
+        }
+    };
+    node(value, json)
 }
 
 fn asset(key: &str, is: AssetIs, subjects: &Subjects, deltas: &dyn Deltas) -> Node {
@@ -1534,6 +1620,7 @@ mod tests {
                 .collect(),
             candidate: Some(None),
             deps: BTreeMap::new(),
+            consumers: BTreeMap::new(),
         }
     }
 
@@ -1675,6 +1762,64 @@ mod tests {
             deep = json!({"not": deep});
         }
         assert_eq!(refused(deep), CONDITION_INVALID);
+    }
+
+    #[test]
+    fn a_consumer_leaf_reads_pending_versions() {
+        let leaf = json!({"all": [
+            {"consumer": "load.apply.batches", "is": "pending"},
+            {"not": {"asset": "dest:orders", "is": "in-progress"}},
+        ]});
+        let expr = parse(leaf.clone());
+        assert_eq!(expr.canonical(), leaf);
+        assert_eq!(expr.consumers(), ["load.apply.batches"]);
+        assert_eq!(expr.assets(), ["dest:orders"]);
+        assert_eq!(expr.runs(), 0);
+        let refused = |value: Json| Expr::parse(&value).unwrap_err().code;
+        for bad in [
+            json!({"consumer": "c", "is": "consumed"}),
+            json!({"consumer": "", "is": "pending"}),
+            json!({"consumer": "c"}),
+            json!({"consumer": "c", "is": "pending", "partitions": "all"}),
+        ] {
+            assert_eq!(refused(bad), CONDITION_INVALID);
+        }
+        let only = parse(json!({"consumer": "c", "is": "pending"}));
+        let judge = |evidence: Option<ConsumerEvidence>| {
+            let mut subjects = Subjects::default();
+            if let Some(evidence) = evidence {
+                subjects.consumers.insert("c".into(), evidence);
+            }
+            let node = evaluate(&only, &subjects, &NoDeltas);
+            (
+                node.value,
+                node.json["reason"].as_str().unwrap().to_owned(),
+                node.json,
+            )
+        };
+        assert_eq!(judge(None).0, Truth::Unknown);
+        assert_eq!(judge(None).1, "not_read");
+        let (value, reason, _) = judge(Some(ConsumerEvidence::Unregistered));
+        assert_eq!(
+            (value, reason.as_str()),
+            (Truth::Unknown, "consumer_not_registered")
+        );
+        let (value, reason, json) = judge(Some(ConsumerEvidence::Read {
+            generation: 1,
+            pending: 0,
+            oldest: None,
+        }));
+        assert_eq!((value, reason.as_str()), (Truth::False, "nothing_pending"));
+        assert_eq!(json["pending"], 0);
+        // An older batch is pending whatever the newest poll found.
+        let (value, reason, json) = judge(Some(ConsumerEvidence::Read {
+            generation: 2,
+            pending: 3,
+            oldest: Some((10, "c1".into(), Some("p1".into()))),
+        }));
+        assert_eq!((value, reason.as_str()), (Truth::True, "pending"));
+        assert_eq!(json["oldest"], json!([10, "c1", "p1"]));
+        assert_eq!(json["generation"], 2);
     }
 
     fn slice(key: &str, standing: Status, in_progress: bool) -> AssetEvidence {

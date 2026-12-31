@@ -7,7 +7,9 @@
 //! failure leaves them pending again; an empty selection skips the
 //! invocation; `arrival` admits one invocation at a time; `skip` records a
 //! gap and `reprocess` starts a new generation; an `UNCHANGED` slot writes
-//! no materialization; an unconsumed version is kept by retention.
+//! no materialization; an unconsumed version is kept by retention; a
+//! trigger over `{consumer: NAME, is: pending}` requests a load while
+//! versions are pending, once per pending state (CAP-03).
 
 use super::*;
 use crate::assets::TaskAssets;
@@ -51,6 +53,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         (
             "an_unconsumed_version_is_kept_by_retention",
             unconsumed_retention,
+        ),
+        (
+            "a_consumer_trigger_requests_a_load_while_versions_are_pending",
+            pending_trigger,
         ),
     ]
 }
@@ -479,4 +485,169 @@ fn unconsumed_retention<B: Backend>(h: &mut Harness<B>) {
     let admission = admit(&mut e, &worker, &id(&run, "apply"));
     e.complete(&succeed(&admission, "apply-1")).unwrap();
     assert!(!kept(&mut e).contains("unconsumed"), "{}", kept(&mut e));
+}
+
+/// CAP-03 at the engine (R32-W04, R32-P25): a trigger whose `when` is
+/// `{consumer: NAME, is: pending}` requests its flow while the consumer
+/// has pending versions. A failed load voids its selection, so the
+/// versions are pending again but the evidence is the same: no second
+/// request until it changes. A newer version changes it, and the next
+/// load is given the older one too. Once everything is confirmed the leaf
+/// is false (`nothing_pending`); an unknown consumer is unknown.
+fn pending_trigger<B: Backend>(h: &mut Harness<B>) {
+    use crate::automation::condition::{definition, parse_when};
+    use crate::eligibility::PolicySpec;
+    use crate::project::{CalendarSource, Desired, DesiredAutomation, DesiredFlow, OnMissing};
+    use serde_json::json;
+    const FLOW: &str = "etl.load";
+    const CONSUMER: &str = "etl.load.apply.orders";
+    let value = |path: &str, value: serde_json::Value| crate::project::Value {
+        path: path.into(),
+        value,
+        origin: "explicit".into(),
+        source: "rflow_project.yml:9".into(),
+    };
+    let trigger = |name: &str, consumer: &str| DesiredAutomation {
+        kind: AutomationKind::Condition,
+        name: name.into(),
+        flow: FLOW.into(),
+        values: vec![
+            value("flow", json!(FLOW)),
+            value("when", json!({"consumer": consumer, "is": "pending"})),
+            value("every", json!("1s")),
+        ],
+        calendar: CalendarSource {
+            zone: "UTC".into(),
+            tzif: None,
+            start_utc: 0,
+            end_utc: 1,
+        },
+    };
+    assert!(parse_when(&json!({"consumer": CONSUMER, "is": "pending"})).is_ok());
+    let desired = Desired {
+        project: "sales".into(),
+        target: "prod".into(),
+        namespace: "deployment".into(),
+        flows: vec![DesiredFlow {
+            name: FLOW.into(),
+            plan: consumer(task("apply"), port(|_| {})),
+            values: vec![value("file", json!("flows/load.py"))],
+        }],
+        policy: PolicySpec::parse(b"{}").unwrap(),
+        policy_values: Vec::new(),
+        resources: Vec::new(),
+        warnings: Vec::new(),
+        on_missing: OnMissing::Warn,
+        take_ownership: false,
+        automations: vec![
+            trigger("backlog", CONSUMER),
+            trigger("ghost", "no.such.consumer"),
+        ],
+        automation_on_missing: OnMissing::Retire,
+        partitions: Default::default(),
+    };
+    let mut e = h.engine();
+    let now = e.now_ms().unwrap();
+    h.controls.freeze_clock(now + SLACK);
+    let flow_action = |document: &[u8]| {
+        let plan: serde_json::Value = serde_json::from_slice(document).unwrap();
+        let action = plan["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|action| action["kind"] == "flow")
+            .unwrap()
+            .clone();
+        (action, plan["warnings"].clone())
+    };
+    let planned = e.plan_project(&desired).unwrap();
+    // The plan shows the consumer its apply registers.
+    let (action, _) = flow_action(&planned.document);
+    assert_eq!(
+        action["consumers"],
+        json!([{"name": CONSUMER, "asset": ORDERS, "task": "apply", "change": "added",
+                "pending": 0}])
+    );
+    e.apply_project(&planned.document, None, None).unwrap();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let tick = |h: &mut Harness<B>, e: &mut E<B>| {
+        h.controls.advance(1_000);
+        e.evaluate_automations(16).unwrap().requested
+    };
+    let last = |e: &mut E<B>, name: &str| {
+        let mut tx = e.store_mut().begin(Intent::Read).unwrap();
+        let row = tx.load_evaluations(name, None, 256).unwrap().pop().unwrap();
+        serde_json::from_str::<serde_json::Value>(&row.explanation).unwrap()["tree"].clone()
+    };
+    let requests = |e: &mut E<B>| {
+        let mut tx = e.store_mut().begin(Intent::Read).unwrap();
+        tx.load_requests("backlog", None, 256).unwrap()
+    };
+    // Applied: the consumer exists with nothing pending.
+    assert_eq!(tick(h, &mut e), 0);
+    assert_eq!(last(&mut e, "backlog")["reason"], "nothing_pending");
+    assert_eq!(last(&mut e, "ghost")["reason"], "consumer_not_registered");
+    assert_eq!(last(&mut e, "ghost")["value"], "unknown");
+    // A landed version: one request, and its run is given the version.
+    produce(&mut e, &worker, "land-1", "v1");
+    assert_eq!(tick(h, &mut e), 1);
+    assert_eq!(last(&mut e, "backlog")["pending"], 1);
+    assert_eq!(tick(h, &mut e), 0, "an open request suppresses another");
+    e.dispatch_requests(16).unwrap();
+    let run = requests(&mut e)[0].run.clone().unwrap();
+    let first = e
+        .claim(&worker, &Selector::default(), LEASE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.invocation.id.run, run);
+    assert_eq!(given(&first), strings(&["v1"]));
+    e.complete(&fail(&first, "apply-1", "error")).unwrap();
+    drain(&mut e);
+    // Failed: pending again, the same evidence requests nothing more.
+    assert_eq!(pending(&mut e, CONSUMER), strings(&["v1"]));
+    assert_eq!(tick(h, &mut e), 0);
+    assert_eq!(tick(h, &mut e), 0);
+    assert_eq!(requests(&mut e).len(), 1);
+    // A newer version changes the evidence; the load gets both.
+    produce(&mut e, &worker, "land-2", "v2");
+    assert_eq!(tick(h, &mut e), 1);
+    e.dispatch_requests(16).unwrap();
+    let next = requests(&mut e)
+        .into_iter()
+        .find_map(|r| r.run.filter(|other| *other != run))
+        .unwrap();
+    let second = e
+        .claim(&worker, &Selector::default(), LEASE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.invocation.id.run, next);
+    assert_eq!(given(&second), strings(&["v1", "v2"]));
+    e.complete(&succeed(&second, "apply-2")).unwrap();
+    drain(&mut e);
+    assert_eq!(tick(h, &mut e), 0);
+    assert_eq!(last(&mut e, "backlog")["reason"], "nothing_pending");
+    assert_eq!(requests(&mut e).len(), 2);
+    // The stored definition reads the leaf back.
+    let mut tx = e.store_mut().begin(Intent::Read).unwrap();
+    let row = tx.load_automation("backlog").unwrap().unwrap();
+    drop(tx);
+    let read = definition(&row.document).unwrap();
+    assert_eq!(read.when.consumers(), [CONSUMER]);
+    // A plan of the flow without its port shows the consumer removed with
+    // what is still pending for it, and warns that it stays kept.
+    produce(&mut e, &worker, "land-3", "v3");
+    let (action, _) = flow_action(&e.plan_project(&desired).unwrap().document);
+    assert_eq!(action["consumers"][0]["change"], "kept");
+    assert_eq!(action["consumers"][0]["pending"], 1);
+    let mut without = desired.clone();
+    without.flows[0].plan = plan_of(vec![task("apply")]);
+    without.automations.clear();
+    let (action, warnings) = flow_action(&e.plan_project(&without).unwrap().document);
+    assert_eq!(
+        action["consumers"],
+        json!([{"name": CONSUMER, "asset": ORDERS, "task": "apply", "change": "removed",
+                "pending": 1}])
+    );
+    assert_eq!(warnings[0]["code"], "CONSUMER_REMOVED");
+    assert_eq!(warnings[0]["pending"], 1);
 }

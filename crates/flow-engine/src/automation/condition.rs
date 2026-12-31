@@ -9,7 +9,11 @@
 //!   candidates and admission.
 //! - Predicates: `{run: FLOW, is: succeeded | failed | finished}`,
 //!   `{asset: KEY, is: missing | updated | materialized | checked | stale |
-//!   in-progress}` and `{deps: KEY, any | all: PREDICATE}`. `checked` reads
+//!   in-progress}`, `{deps: KEY, any | all: PREDICATE}` and `{consumer:
+//!   NAME, is: pending}` (CAP-03: the consumer has versions it has not
+//!   consumed, so a load starts for a backlog even when the newest poll was
+//!   empty; its evidence is the generation, the pending count and the
+//!   oldest pending version). `checked` reads
 //!   the check results of the newest materialization's own commit.
 //!   Operators: `{all: [...]}`, `{any: [...]}`, `{not: E}`.
 //! - Three values: true, false and unknown, combined as Kleene logic. An
@@ -62,8 +66,8 @@ use super::admit::{self, Member, OnFailure, Order, Policy, Stop};
 use super::slice_condition::{DEFAULT_MAX_CANDIDATES, Prefetch, SliceCut};
 use crate::evidence::{self, Delta, Deltas, Subjects, invalid};
 pub use crate::evidence::{
-    AssetEvidence, AssetIs, CONDITION_INVALID, Checks, Expr, MAX_DEPTH, MAX_NODES, Node, Refused,
-    RunIs, Scope, Truth, Version,
+    AssetEvidence, AssetIs, CONDITION_INVALID, Checks, ConsumerEvidence, Expr, MAX_DEPTH,
+    MAX_NODES, Node, Refused, RunIs, Scope, Truth, Version,
 };
 use crate::project::{canonical, duration_ms, stored_values};
 use crate::*;
@@ -431,6 +435,18 @@ fn evidence(cut: &Cut) -> Json {
         };
         out[format!("deps:{subject}")] = value;
     }
+    // A consumer's pending versions: a version landed, consumed or
+    // voided changes them.
+    for (name, consumer) in &cut.consumers {
+        out[format!("consumer:{name}")] = match consumer {
+            ConsumerEvidence::Unregistered => Json::Null,
+            ConsumerEvidence::Read {
+                generation,
+                pending,
+                oldest,
+            } => json!([generation, pending, oldest]),
+        };
+    }
     out
 }
 
@@ -464,6 +480,20 @@ fn read_cut<T: Tx>(tx: &mut T, expr: &Expr) -> Result<Cut> {
             }
         };
         cut.assets.insert(asset, fact);
+    }
+    for name in expr.consumers() {
+        let evidence = match tx.load_consumer(&name)? {
+            None => ConsumerEvidence::Unregistered,
+            Some(row) => ConsumerEvidence::Read {
+                generation: row.generation,
+                pending: tx.load_consumer_counts(&name)?.pending,
+                oldest: tx
+                    .load_pending(&name, 1)?
+                    .pop()
+                    .map(|m| (m.accepted_at_ms, m.commit, m.partition)),
+            },
+        };
+        cut.consumers.insert(name, evidence);
     }
     Ok(cut)
 }
@@ -1183,6 +1213,7 @@ mod tests {
                 .collect(),
             candidate: candidate.map(|run| run.map(str::to_owned)),
             deps: BTreeMap::new(),
+            consumers: BTreeMap::new(),
         }
     }
 
