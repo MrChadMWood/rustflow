@@ -652,7 +652,9 @@ written):
 
 `Admission.context` carries it to every attempt of the run, retries and re-entries
 included; the Python worker passes it to the child as `"run"`, where
-`rflow.local.run_context()` reads it. Task code that does not call it declares nothing.
+`rflow.local.run_context()` reads it. `Admission.flow` (`run.flow`) and the fence's run,
+task and epoch go to every attempt as `"identity"`, read through the same call, with a
+context or without. Task code that does not call it declares nothing.
 
 ## Partitions
 

@@ -1,0 +1,14 @@
+version: 1
+name: warehouse
+default-target: dev
+targets:
+  dev:
+    backend: {sqlite: state/deployment.db}
+limits:
+  remote-jobs:
+    slots: 2                   # at most two jobs outstanding in the remote system
+    tasks: [nightly.transform]
+recovery:
+  settings:
+    nightly.lost_start:
+      allow: [established_non_start]

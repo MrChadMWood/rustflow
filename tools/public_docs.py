@@ -40,6 +40,7 @@ PUBLIC_PAGES = {
     "Resume a run": "runbooks/resume.md",
     "Retry failed tasks": "runbooks/retry.md",
     "Resolve a held task": "runbooks/held-task.md",
+    "Start an external job and wait for it": "runbooks/external-jobs.md",
     "Rerun selected tasks": "runbooks/rerun.md",
     "Cancel work": "runbooks/cancel.md",
     "Run workers on a shared deployment": "runbooks/shared-deployments.md",
@@ -97,6 +98,7 @@ NAV_SECTIONS = {
         "runbooks/resume.md",
         "runbooks/retry.md",
         "runbooks/held-task.md",
+        "runbooks/external-jobs.md",
         "runbooks/rerun.md",
         "runbooks/cancel.md",
         "runbooks/shared-deployments.md",
@@ -322,6 +324,15 @@ def summary_line(text):
     return inline_markdown(first).strip() if first else ""
 
 
+# Guides an entry of the SDK reference links to after its docstring
+# (docstrings render as literal prose, so a link lives here).
+SDK_GUIDES = {
+    "defer": (("Start an external job and wait for it", "../runbooks/external-jobs.md"),),
+    "run_context": (("Start an external job and wait for it", "../runbooks/external-jobs.md"),),
+    "recovery": (("Start an external job and wait for it", "../runbooks/external-jobs.md"),),
+}
+
+
 # `rflow.local.__all__` by purpose, in the order a workflow uses it. An
 # exported name not listed here appears under "Other exported names".
 SDK_GROUPS = (
@@ -497,6 +508,9 @@ def sdk_reference(root):
             return "\n".join(parts)
         parts.append(fenced(signature(node), "python"))
         parts.append(docstring_markdown(doc))
+        if name in SDK_GUIDES:
+            links = ", ".join(f"[{title}]({target})" for title, target in SDK_GUIDES[name])
+            parts.append(f"Guide: {links}.\n")
         return "\n".join(parts)
 
     def doc_of(name):

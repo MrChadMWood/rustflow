@@ -132,7 +132,7 @@ from rflow.local import run_context, task
 @task
 def step():
     context = run_context()
-    return {{"key": context.key if context else None, "version": {version}}}
+    return {{"key": context.key, "version": {version}}}
 """
 # Retry-safe: a lost attempt is dispatched again, not held. The body of
 # minute STALL waits, the first time only, until its worker is killed.

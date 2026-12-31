@@ -20,7 +20,9 @@ checks that:
    unchanged in both cases;
 3. after ``rflow worker`` the body of ``report`` read exactly the stored
    context in the run with one (its ``params``, an absent field as
-   ``None``) and ``None`` in the run without; ``plain`` succeeded in both;
+   ``None``) and an empty one in the run without, each beside its run id,
+   flow ``sales.orders``, task and attempt ``1``; ``plain`` succeeded in
+   both;
 4. ``rflow run --target dev sales.orders --run-id target-1 --param
    day=2026-12-26`` starts the run with that context and its body reads it;
 5. on the project target (``--target dev``, from the project directory or
@@ -71,10 +73,10 @@ from rflow.local import run_context, task
 @task
 def report():
     context = run_context()
-    if context is None:
-        return {"context": None}
-    return {"context": context.as_dict(), "day": context.params["day"],
-            "automation": context.automation}
+    return {"context": context.as_dict(),
+            "day": None if context.params is None else context.params["day"],
+            "automation": context.automation,
+            "identity": [context.run, context.flow, context.task, context.attempt]}
 
 
 @task
@@ -180,11 +182,15 @@ def steps(case):
     manual = case.inspect("manual-1")
     require(manual["state"] == "succeeded", f"manual-1: {manual['state']}")
     require(manual["tasks"]["report"]["value"]
-            == {"context": MANUAL, "day": "2026-12-25", "automation": None},
+            == {"context": MANUAL, "day": "2026-12-25", "automation": None,
+                "identity": ["manual-1", "sales.orders", "report", 1]},
             f"manual-1 body: {manual['tasks']['report']}")
     require(manual["tasks"]["plain"]["value"] == 7, f"plain task: {manual['tasks']['plain']}")
     bare = case.inspect("plain-1")
-    require(bare["tasks"]["report"]["value"] == {"context": None},
+    # A run without a context still knows its run, flow, task and attempt.
+    require(bare["tasks"]["report"]["value"]
+            == {"context": {}, "day": None, "automation": None,
+                "identity": ["plain-1", "sales.orders", "report", 1]},
             f"plain-1 body: {bare['tasks']['report']}")
 
     # 4: the single scheduled-job command passes parameters too.
@@ -194,7 +200,8 @@ def steps(case):
     want = {"params": {"day": "2026-12-26"}}
     require(target["context"] == want and target["state"] == "succeeded", f"target-1: {target}")
     require(target["tasks"]["report"]["value"]
-            == {"context": want, "day": "2026-12-26", "automation": None},
+            == {"context": want, "day": "2026-12-26", "automation": None,
+                "identity": ["target-1", "sales.orders", "report", 1]},
             f"target-1 body: {target['tasks']['report']}")
 
     # 5: the listing and read commands on the project target.

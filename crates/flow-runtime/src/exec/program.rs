@@ -178,6 +178,9 @@ pub struct Attempt {
     /// The run's context document (`run.context`, canonical JSON), or
     /// `None` for a run without one.
     pub context: Option<String>,
+    /// The registered flow the run was submitted as, or `None` for a run of
+    /// a plan submitted directly.
+    pub flow: Option<String>,
     /// Every pinned asset input slice, in port then key order.
     pub asset_inputs: Vec<AssetInputValue>,
     /// The requested slices of each partitioned output: a keyed slot's

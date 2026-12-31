@@ -22,7 +22,7 @@ Workflows import from `rflow.local`, for example `from rflow.local import task`.
 | [`task`](#task) | Mark a task with optional inputs, retry, control and asset declarations. |
 | [`resource`](#resource) | Declare a worker-local factory that returns a synchronous context manager. |
 | [`defer`](#defer) | Return a cooperative end from a dispatch of a checkpoint_v1 task. |
-| [`run_context`](#run_context) | Return why the current run started, or `None`. |
+| [`run_context`](#run_context) | Return the current attempt's `RunContext`, or `None` outside one. |
 | [`RetryTask`](#retrytask) | Explicitly classify a task failure as safe to retry if it opted in. |
 | [`Throttled`](#throttled) | The service this task calls asked it to slow down (an HTTP 429). |
 | [`limit`](#limit) | Wait until this task may make one more call under the limit `name`. |
@@ -324,31 +324,42 @@ the run, or up to 1 MiB where an artifact store holds it. The next dispatch star
 exactly those bytes as its `checkpoint`. The engine validates the
 request after the task returns; an invalid request fails the attempt.
 
+Guide: [Start an external job and wait for it](../runbooks/external-jobs.md).
+
 ### run_context
 
 ```python
 def run_context()
 ```
 
-Return why the current run started, or `None`.
+Return the current attempt's `RunContext`, or `None` outside one.
 
-Call it in a task body: a run that an automation started (a schedule
-tick, a sensor or condition request, a backfill member) or that was
-submitted with `--param KEY=VALUE` or `--partition(s)` returns a
-`RunContext`; any other run, and a call outside a task attempt,
-returns `None`. Nothing is
-declared for it, and a task that never calls it is unaffected. The
-context is fixed when the run is created and every attempt of every
-task of the run reads the same one.
+Call it in a task body. Every attempt receives one, whatever started
+the run, and nothing is declared for it; a task that never calls it is
+unaffected. `run`, `flow`, `task` and `attempt` say which
+dispatch this is: `f"{ctx.run}.{ctx.task}"` is the same in every
+dispatch of the task in the run and differs in every other run, so it
+serves as the idempotency key of work the task starts elsewhere; see
+"Start an external job and wait for it" in the runbooks. `attempt`
+counts the task's dispatches from 1.
 
-Its fields are read-only attributes, `None` when absent:
+The other fields say why the run started; they are `None` when the
+run has no such field, as in a plain `rflow run` without
+`--param`. A run that an automation started (a schedule tick, a
+sensor or condition request, a backfill member) or that was submitted
+with `--param KEY=VALUE` or `--partition(s)` has a stored context:
 `automation`, `kind` (`schedule`, `sensor`, `condition` or
 `backfill`), `key`, `scheduled_at`, `interval` (`start` and
 `end`), `upstream`, `params`, `partitions` (the partition
 request, unresolved), `cursor` and `cursor_revision`;
-`as_dict()` returns a mutable copy of the whole document. A manual
-submission's context holds only `params` (each value a string) and
-`partitions`.
+`as_dict()` returns a mutable copy of that document (`{}` without
+one). A manual submission's context holds only `params` (each value
+a string) and `partitions`. The stored context is fixed when the run
+is created and every attempt of every task of the run reads the same
+one. Code that tested `run_context() is None` to detect a run without
+a context tests `not run_context().as_dict()` instead.
+
+Guide: [Start an external job and wait for it](../runbooks/external-jobs.md).
 
 ### RetryTask
 
@@ -2250,6 +2261,8 @@ Its action is recorded as actor `evaluator:NAME` and refused by the
 same rules an operator's `rflow recovery resolve` is. Calling the
 function still runs the plain body.
 
+Guide: [Start an external job and wait for it](../runbooks/external-jobs.md).
+
 ### sensor
 
 ```python
@@ -2368,19 +2381,30 @@ These names are importable from `rflow.local` but are not in its `__all__`.
 
 | Name | Summary |
 | --- | --- |
-| [`RunContext`](#runcontext) | Why the current run started, as `run_context()` returns it. |
+| [`RunContext`](#runcontext) | Which run, flow, task and attempt is running, and why the run started, as `run_context()` returns it. |
 
 ### RunContext
 
 ```python
 class RunContext
-RunContext(document)
+RunContext(document, *, run=None, flow=None, task=None, attempt=None)
 ```
 
-Why the current run started, as `run_context()` returns it.
+Which run, flow, task and attempt is running, and why the run
+started, as `run_context()` returns it.
 
-Each attribute is one field of the run's stored context, read-only, or
-`None` when the context does not hold it: `automation` (the
+Every attempt has four identity attributes, from the engine: `run`
+(the run id), `flow` (the registered flow the run was submitted as,
+such as `etl.orders`, or `None` for a run of a flow file given to
+`rflow run FILE`), `task` (the task's name) and `attempt` (this
+dispatch's number in the task, from 1; each retry and each re-entry
+after `defer` is a new dispatch). `(run, task)` names the task's
+work in this run across all its dispatches, such as an idempotency key
+for an external system.
+
+Every other attribute is one field of the run's stored context,
+read-only, or `None` when the context does not hold it:
+`automation` (the
 automation's name), `kind` (`"schedule"`, `"sensor"`,
 `"condition"` or `"backfill"`), `key` (the request key, such as a
 tick instant or a backfill member), `scheduled_at` and `interval`
@@ -2392,7 +2416,8 @@ parameters), `partitions` (the run's partition request as submitted,
 `partition_keys` for the resolved keys) and, for a sensor
 evaluation, `cursor` and `cursor_revision`. Objects are read-only
 mappings and arrays tuples;
-`as_dict()` returns a fresh plain copy of the whole document.
+`as_dict()` returns a fresh plain copy of the stored context
+document, `{}` for a run without one; the identity is not part of it.
 
 #### RunContext.as_dict
 
@@ -2400,4 +2425,5 @@ mappings and arrays tuples;
 def as_dict(self)
 ```
 
-The whole context document as a new plain `dict`.
+The stored context document as a new plain `dict` (`{}` for a
+run without one).

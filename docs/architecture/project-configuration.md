@@ -371,8 +371,11 @@ started as `run.context` (format 216; no format change):
   creating or changing work.
 - Every admission of the run carries it (`Admission.context`), retries and
   re-entries included; the worker hands it to the Python child as `"run"`,
-  and a task body reads it with `rflow.local.run_context()` (`None`
-  without one). Task code that does not use it declares nothing.
+  and a task body reads it with `rflow.local.run_context()` (an empty
+  document without one), beside the attempt's identity (`run`, `flow`,
+  `task` and the fence epoch as `attempt`, from `Admission.fence` and
+  `Admission.flow`), which every attempt receives. Task code that does not
+  use it declares nothing.
 - The automation dispatcher (AU-02, above) writes a tick's context; a
   manual submission gives one: `rflow deploy submit … --param KEY=VALUE` and
   `rflow run --target T FLOW --param KEY=VALUE` store `{"params": {…}}`

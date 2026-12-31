@@ -793,6 +793,10 @@ pub struct Admission {
     /// `None` for a run without one. The engine reads only its
     /// `partitions` field.
     pub context: Option<String>,
+    /// The registered flow the run was submitted as (`run.flow`), or `None`
+    /// for a run of a plan submitted directly. The worker hands it to the
+    /// body with the run, task and epoch (`rflow.local.run_context()`).
+    pub flow: Option<String>,
     /// Every asset input slice, pinned at the first admission and the same
     /// on every later one, in port (parameter) then key order. The worker
     /// reads a `bound` slice's value by `(commit, slot)`, as it does a
@@ -1253,6 +1257,7 @@ pub fn decide_claim(
                 checkpoint: ctx.checkpoint.clone(),
                 generation: generation.clone(),
                 context: ctx.run.context.clone(),
+                flow: ctx.run.flow.clone(),
                 asset_inputs: AssetInput::of_context(&ctx.asset_inputs)
                     .into_iter()
                     .chain(consumed)

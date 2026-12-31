@@ -36,9 +36,11 @@ A task with bound parameters (structural columns) also receives
 from the stored plan revision; each parameter receives a frozen
 ``AssetView``.
 A run with a context (why it started: an automation's request, or a
-manual run's ``--param`` values) adds ``"run"``, the context document;
-``rflow.local.run_context()`` returns it as a ``RunContext`` during the
-attempt and ``None`` without one.
+manual run's ``--param`` values) adds ``"run"``, the context document. Every
+request from the engine carries ``"identity"``: ``{"run": RUN, "flow": FLOW
+| null, "task": TASK, "attempt": EPOCH}``. ``rflow.local.run_context()``
+returns both as one ``RunContext`` during every attempt (its document
+``{}`` without ``"run"``).
 A task that declares assets receives ``"assets": {slot: ASSET}``, one slot
 per asset key it records in this run, and ``"checks": [NAME, ...]`` when it
 declares checks. It returns an ``AssetResult``, a dict whose keys are
@@ -776,12 +778,25 @@ def _with_limits(reply):
     return reply
 
 
+def _identity(identity):
+    """The ``RunContext`` identity keywords of a request's ``"identity"``."""
+    if (
+        type(identity) is not dict or identity.keys() != {"run", "flow", "task", "attempt"}
+        or type(identity["run"]) is not str or type(identity["task"]) is not str
+        or not (identity["flow"] is None or type(identity["flow"]) is str)
+        or type(identity["attempt"]) is not int or identity["attempt"] < 1
+    ):
+        raise ValueError("invalid engine worker identity")
+    return identity
+
+
 def _decode_request(raw):
     message = _decode(raw)
     keys = {"version", "code", "task", "inputs", "outputs", "dir", "trusted", "retry"}
     optional = {
         "checkpoint", "checkpoint_hex", "bound", "function", "assets", "checks", "run", "evaluator",
         "asset_inputs", "slices", "check_assets", "selection", "limits", "source", "optional",
+        "identity",
     }
     if not _version_one(message) or not keys <= message.keys() <= keys | optional:
         raise ValueError("invalid engine worker request")
@@ -869,7 +884,8 @@ def _decode_request(raw):
     checkpoint = _checkpoint(message["checkpoint_hex"]) if "checkpoint_hex" in message else None
     if "run" in message and type(message["run"]) is not dict:
         raise ValueError("invalid engine worker run context")
-    context = RunContext(message["run"]) if "run" in message else None
+    identity = _identity(message["identity"]) if "identity" in message else {}
+    context = RunContext(message.get("run", {}), **identity)
     limits = _limits(message.get("limits", {}))
     # The worker is this process's parent now; `limit` checks it still is.
     local._WORKER_PID = os.getppid()

@@ -137,7 +137,10 @@ run or resume without `retry`, assets, managed output codecs, artifacts,
 `all_done` or deferral (`LOSS_POLICY_ROUTE`). On a deferring task the same
 declaration permits
 [re-entry from its committed checkpoint](resume-details.md#re-enter-a-checkpoint-after-losing-its-continuation)
-after a lost continuation.
+after a lost continuation;
+[Start an external job and wait for it](external-jobs.md) builds a task on
+it that submits a remote job at most once and has a recovery evaluator
+decide its one remaining hold.
 A prepared
 completion with no confirmed receipt remains held even under `retry_safe`.
 For an [YAML DAG](yaml-dag-details.md#opt-in-to-recovery-after-losing-a-running-task),

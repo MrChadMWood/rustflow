@@ -40,7 +40,10 @@
 //! several tasks); the request then adds `"function"`.
 //!
 //! A run with a context (`run.context`, why it started) adds `"run"`, the
-//! context document as a JSON object; a body reads it with
+//! context document as a JSON object. Every request carries `"identity"`:
+//! `{"run", "flow", "task", "attempt"}`, the invocation's run and task, the
+//! registered flow the run was submitted as (`null` for a plan submitted
+//! directly) and the dispatch's fence epoch. A body reads both with
 //! `rflow.local.run_context()`, and a body that never calls it is
 //! unaffected.
 //!
@@ -1531,6 +1534,15 @@ impl PythonTasks {
                 request["check_assets"] = Value::Object(over);
             }
         }
+        // Who the attempt is: what `rflow.local.run_context()` reports as
+        // `run`, `flow`, `task` and `attempt` in every run, with a context
+        // or without.
+        request["identity"] = json!({
+            "run": attempt.run(),
+            "flow": attempt.flow,
+            "task": attempt.task(),
+            "attempt": attempt.fence.epoch,
+        });
         // The run context, as stored: a body reads it with
         // `rflow.local.run_context()`; a run without one sends no "run".
         if let Some(context) = &attempt.context {

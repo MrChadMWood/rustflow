@@ -132,7 +132,7 @@ BROKEN = {broken!r}
 @task
 def extract():
     context = run_context()
-    if context is not None and context.key == BROKEN and not FIXED.exists():
+    if context.key == BROKEN and not FIXED.exists():
         raise ValueError("the second day's source is broken")
     return [1, 2, 3]
 
