@@ -243,6 +243,11 @@ UNBOUND_LANES = {
         'tools-tests', 'check-contracts', 'docs-check-generated', 'docs-check-terms',
         'docs-check-literals', 'docs-site', 'web-typecheck', 'web-check-dist',
     )},
+    # roles_postgres: R32-AZ01-2/3/6 now bind only their installed steps.
+    'native-postgres/a_read_member_reads_and_every_write_is_a_named_denial': _POSTGRES,
+    'native-postgres/apply_is_idempotent_and_an_owner_without_createrole_grants_what_exists': _POSTGRES,
+    'native-postgres/every_conformance_case_passes_as_a_runtime_member': _POSTGRES,
+    'native-postgres/neither_role_can_remove_a_guard_and_the_guard_binds_runtime': _POSTGRES,
     'native-postgres/ordinary-object-postgres': _POSTGRES,
     'native-postgres/native-local-artifact-bundle': _POSTGRES,
     'native-postgres/preview-artifact-graph': _POSTGRES,
