@@ -1,0 +1,9 @@
+# Untracked build outputs only; every tracked file must reach the build, which
+# refuses a checkout that differs from its commit.
+target/
+dist/
+.venv/
+.venv-*/
+.cache/
+.cargo-home/
+**/__pycache__/

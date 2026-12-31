@@ -55,8 +55,13 @@ PLATFORMS = {
     "x86_64": Platform("x86_64", "x86_64-unknown-linux-gnu", 62, "/lib64/ld-linux-x86-64.so.2"),
     "aarch64": Platform("aarch64", "aarch64-unknown-linux-gnu", 183, "/lib/ld-linux-aarch64.so.1"),
 }
-HOST_ARCH = "x86_64"  # The verified build host; aarch64 is cross-built from it.
+HOST_ARCH = "x86_64"  # The gate's build host: it builds both wheels and runs this one.
 TARGET = PLATFORMS[HOST_ARCH].target
+# The wheel platforms each Linux build host builds. An x86_64 host builds its
+# own wheel and cross-links the aarch64 one; an aarch64 host builds its own
+# natively. Every build links against the same glibc floor with cargo-zigbuild.
+BUILD_HOSTS = {"x86_64": ("x86_64", "aarch64"), "aarch64": ("aarch64",)}
+_MACHINE_ALIASES = {"amd64": "x86_64", "arm64": "aarch64"}
 GLIBC_LIBRARIES = frozenset({"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2"})
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 PYTHON_MODULES = (
@@ -149,9 +154,29 @@ def zig_target(arch: str) -> str:
     return f"{PLATFORMS[arch].target}.{'.'.join(map(str, GLIBC_FLOOR))}"
 
 
+def build_host(machine: str | None = None) -> str:
+    """The build host's wheel platform (``x86_64`` or ``aarch64``), or a refusal."""
+    machine = platform.machine() if machine is None else machine
+    host = _MACHINE_ALIASES.get(machine.lower(), machine)
+    if sys.platform != "linux" or host not in BUILD_HOSTS or struct.calcsize("P") != 8:
+        raise ValueError(f"preview builds require a 64-bit Linux build host on one of "
+                         f"{', '.join(BUILD_HOSTS)} (this host: {sys.platform} {machine})")
+    return host
+
+
+def default_arch() -> str:
+    """The wheel a build makes unless ``--arch`` says otherwise: the host's own."""
+    try:
+        return build_host()
+    except ValueError:
+        return HOST_ARCH  # refused with the full reason by ``platform_policy``
+
+
 def platform_policy(arch: str = HOST_ARCH) -> tuple[str, str, str]:
-    if sys.platform != "linux" or platform.machine() != HOST_ARCH or struct.calcsize("P") != 8:
-        raise ValueError("preview builds require a Linux x86_64 build host")
+    host = build_host()
+    if arch not in BUILD_HOSTS[host]:
+        raise ValueError(f"an {host} build host cannot build the {arch} wheel; "
+                         f"build it on an x86_64 Linux host (or in the packaging/container image there)")
     libc = os.confstr("CS_GNU_LIBC_VERSION")
     if not libc or not libc.startswith("glibc "):
         raise ValueError("preview builds require glibc Linux")
@@ -426,7 +451,7 @@ def zig_path(env: dict[str, str]) -> str | None:
     return which("zig", env) or which("python-zig", env)
 
 
-def toolchain(source: Path, env: dict[str, str], arch: str) -> dict[str, str]:
+def toolchain(source: Path, env: dict[str, str], arch: str, host: str = HOST_ARCH) -> dict[str, str]:
     """Find the pinned cross-linking toolchain and select zig for cargo-zigbuild.
 
     Both platforms link with cargo-zigbuild against the glibc floor, so a
@@ -446,7 +471,7 @@ def toolchain(source: Path, env: dict[str, str], arch: str) -> dict[str, str]:
     # Panic locations in generic standard library code name the local
     # rust-src checkout when it is installed; give it a fixed name as well.
     env["CARGO_ENCODED_RUSTFLAGS"] += f"\x1f--remap-path-prefix={sysroot}=/rust"
-    objcopy = sysroot / "lib/rustlib" / TARGET / "bin/llvm-objcopy"
+    objcopy = sysroot / "lib/rustlib" / PLATFORMS[host].target / "bin/llvm-objcopy"
     if not (sysroot / "lib/rustlib" / target / "lib").is_dir() or not os.access(objcopy, os.X_OK):
         raise ValueError(f"the pinned Rust toolchain lacks {target} or llvm-tools; {hint}")
     version = lambda *args: subprocess.check_output(args, cwd=source, env=env, text=True).strip()  # noqa: E731
@@ -787,13 +812,16 @@ def package(path: Path, info: str, version: str, tag: str, requires_python: str,
 
 
 def build(repo: Path, out: Path, *, offline: bool, jobs: int | None,
-          semantic_yield: bool = False, release: bool = False, arch: str = HOST_ARCH) -> Path:
+          semantic_yield: bool = False, release: bool = False, arch: str | None = None) -> Path:
     """Build one native binary for ``arch`` and package it as the platform's one wheel in ``out``.
 
     The wheel is ``py3-none-<platform>``: every supported CPython installs the same file.
     Beside it goes the ``rflow_ui-<version>-py3-none-any.whl`` companion of the same cut,
-    which ``rflow[ui]`` and ``rflow[all]`` install. Returns the core wheel.
+    which ``rflow[ui]`` and ``rflow[all]`` install. Returns the core wheel. ``arch``
+    defaults to the build host's own platform.
     """
+    if arch is None:
+        arch = default_arch()
     if arch not in PLATFORMS:
         raise ValueError(f"unsupported wheel platform {arch}; choose one of {', '.join(PLATFORMS)}")
     if semantic_yield and arch != HOST_ARCH:
@@ -803,6 +831,7 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None,
     if semantic_yield and (not offline or jobs != 1):
         raise ValueError("--semantic-yield requires --offline --jobs 1")
     tag, requires_python, libc = platform_policy(arch)
+    host = build_host()
     if out.is_relative_to(repo):
         raise ValueError("--out-dir must be outside the source checkout")
     commit = git(repo, "rev-parse", "HEAD^{commit}")
@@ -840,10 +869,11 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None,
         if semantic_yield:
             env[f"CARGO_PROFILE_{PROFILE.upper()}_DEBUG"] = "0"
         rustc = subprocess.check_output(["rustc", "-vV"], cwd=source, env=env, text=True).strip()
-        if f"host: {TARGET}" not in rustc.splitlines():
-            raise ValueError(f"build requires a {TARGET} host Rust toolchain")
+        host_target = PLATFORMS[host].target
+        if f"host: {host_target}" not in rustc.splitlines():
+            raise ValueError(f"build requires a {host_target} host Rust toolchain")
         cargo = subprocess.check_output(["cargo", "--version"], cwd=source, env=env, text=True).strip()
-        tools = toolchain(source, env, arch)
+        tools = toolchain(source, env, arch, host)
         stock = cargo_build(source, env, offline, jobs, arch=arch, objcopy=tools["objcopy"])
         binary, manifests = stock.binary, set(stock.manifests)
         identity = native_identity(binary, arch)
@@ -875,6 +905,8 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None,
         provenance = {
             "commit": commit, "tree": tree, "cargo_lock_sha256": digest((source / "Cargo.lock").read_bytes()),
             "native_sha256": digest(binary), "target": PLATFORMS[arch].target, "profile": PROFILE,
+            # Whether the engine was linked natively or cross-linked from another host.
+            "build_host": {"arch": host, "native": host == arch},
             "native_debug": debug_binding,
             "rustc": rustc, "cargo": cargo, "zig": tools["zig"], "cargo_zigbuild": tools["cargo_zigbuild"],
             "glibc_floor": ".".join(map(str, GLIBC_FLOOR)), "native_platform": identity,
@@ -916,8 +948,9 @@ def main() -> int:
     parser.add_argument("--out-dir", type=Path, required=True, help="output directory outside the checkout")
     parser.add_argument("--offline", action="store_true", help="require locally cached locked Cargo inputs")
     parser.add_argument("--jobs", type=int, help="limit Cargo job count")
-    parser.add_argument("--arch", choices=sorted(PLATFORMS), default=HOST_ARCH,
-                        help="wheel platform; aarch64 is cross-built (default: x86_64)")
+    parser.add_argument("--arch", choices=sorted(PLATFORMS), default=None,
+                        help="wheel platform (default: the build host's own); an x86_64 host also "
+                             "cross-builds aarch64, an aarch64 host builds aarch64 only")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--release", action="store_true",
                            help="build versioned public alpha artifacts from the clean source cut")
@@ -926,7 +959,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.jobs is not None and args.jobs < 1:
         parser.error("--jobs must be positive")
-    options = {"offline": args.offline, "jobs": args.jobs, "arch": args.arch,
+    options = {"offline": args.offline, "jobs": args.jobs, "arch": args.arch or default_arch(),
                "semantic_yield": args.semantic_yield, "release": args.release}
     try:
         repo = Path(__file__).resolve().parents[1]
