@@ -422,8 +422,12 @@ struct Held {
 /// own `value/1` encoding). Its commit is derived from the fence and the
 /// bytes, so the identical confirmation replays and another conflicts.
 fn confirmed(value: &str, held: Held) -> Result<Envelope> {
-    let slots: Vec<flow_engine::SlotContract> = serde_json::from_str(&held.slots)
-        .map_err(|_| Error::Engine("ENGINE_STORE_CORRUPT: stored output slots".to_owned()))?;
+    let slots: Vec<flow_engine::SlotContract> =
+        serde_json::from_str(&held.slots).map_err(|_| {
+            Error::Engine(
+                "ENGINE_STORE: the held task's stored output slots are invalid".to_owned(),
+            )
+        })?;
     let contract = super::default_codec_contract();
     let [slot] = &slots[..] else {
         return Err(invalid(

@@ -69,13 +69,12 @@ The [installed parity journey](../runbooks/postgres-preview.md#compare-sqlite-an
 covers branching and tolerant joins, retry with a fixed delay and an
 exponential three-attempt budget, failure, held and `retry_safe` loss, repaired
 rerun, task and run-wide cancellation with a refused late completion, JSON,
-trusted pickle and packaged custom codec objects, named JSON,
-materialization and declared once-only scopes,
-including their manual resolution: `reconcile-once`, a recorded `repeat-once`
-replacement run on resume and adopted on success, a lost replacement's
-reconciliation, `release-without-repeat`, run-wide cancellation after a
-recorded repeat, and `rflow rerun` of unaffected tasks with once selections
-refused. It also exports each store's workspace catalog after recorded asset
+trusted pickle and packaged custom codec objects, named JSON and
+materialization. Declared once-only scopes run on the execution engine on
+both stores; `tests/installed/engine_once.py` runs the same held, blocked
+and resolved journey on each (`rflow recovery resolve` with
+`reconcile-completion`, `release-exclusion` and `authorise-repeat`). The
+parity journey also exports each store's workspace catalog after recorded asset
 outputs beside object passing, a budgeted plan with DATA inputs and a
 control-only follower, and a standalone materialization, and compares the
 exported runs, plan budgets, lineage edges, assets, materializations and check
@@ -92,7 +91,7 @@ These remain outside the compared routes:
 
 | Area | SQLite | Dedicated PostgreSQL |
 | --- | --- | --- |
-| Scheduled once scopes | [Scheduled roots](../runbooks/recovery.md#once-scopes-on-a-scheduled-root) declare once scopes per occurrence. | Refused; once scopes and their resolution are compared above. |
+| Scheduled once scopes | [Scheduled roots](../runbooks/recovery.md#once-scopes-on-a-scheduled-root) declare once scopes per occurrence. | Refused; ordinary once scopes run on the execution engine on both stores. |
 | Inbox delivery | `capture append-inbox-*` | `capture ordered-*`. These are separate journeys with no shared comparison. |
 
 Rerun revisions and materialization IDs digest each store's own commit

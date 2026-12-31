@@ -1308,14 +1308,6 @@ placeholders. The scenarios cover:
 - task and run-wide cancellation, including a refused late completion after
   which queued independent work still runs;
 - built-in JSON, trusted pickle and packaged custom codec objects, named JSON outputs and an asset materialization;
-- a declared once-only scope that is held after loss and never repeated;
-- manual resolution of held once tasks through `rflow recovery
-  --postgres-socket` on an owner-private socket: a reconciled result,
-  a recorded deliberate repeat whose replacement `rflow resume` runs once and
-  the original adopts, a lost replacement that is reconciled, an exclusion
-  release that keeps the once admission, a run-wide cancellation refused
-  after a recorded repeat, and a rerun that refuses once selections while an
-  unrelated task reruns.
 - the workspace catalog export of recorded `rflow run` asset outputs beside
   object passing, of a budgeted plan with DATA inputs and a control-only
   follower, and of a standalone materialization. On PostgreSQL the export runs

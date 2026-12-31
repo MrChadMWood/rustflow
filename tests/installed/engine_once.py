@@ -284,12 +284,17 @@ def resolve(case, lost):
 def retained(case, done):
     # 4. Completed admissions stay retained; an unrelated rerun runs.
     blocked = case.execute("resume", "second", code=1)
-    require(blocked["tasks"]["export"]["state"] == "ready", f"retained: {blocked}")
+    require(blocked.get("tasks", {}).get("export", {}).get("state") == "ready",
+            f"retained: {blocked}")
     case.flow("rerun a once task", "rerun", case.source, *case.target, "--parent", "first",
               "--from", "export", "--run-id", "again", code=2, error="RERUN_ONCE_ONLY")
     rerun = case.flow("rerun child", "rerun", case.source, *case.target, "--parent", "first",
                       "--from", "child", "--run-id", "child-again")
-    require(rerun["tasks"]["child"]["value"] == 8, f"retained: rerun {rerun}")
+    report = rerun.get("report", {})
+    require(report.get("state") == "succeeded"
+            and report.get("tasks", {}).get("child", {}).get("value") == 8
+            and report["tasks"]["export"].get("attempts") == 0,
+            f"retained: rerun {rerun}")
     require(case.effects() == {**done, "child": 2}, f"retained: effects {case.effects()}")
 
 
