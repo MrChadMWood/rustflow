@@ -66,9 +66,9 @@ Focused checks are `native_task::preview_materialization::tests::staging_retry`
 (SQLite) and
 `staging_retry_takes_one_new_fence_after_the_delay_under_the_same_reservation`
 in `flow-store-postgres --test preview_materialization_postgres` (ignored, needs
-`RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_STAGING_RETRY`).
-`tests/installed/ordinary_materialization_staging_retry.py` covers the
-installed journey on both backends.
+`RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_STAGING_RETRY`). No installed
+command reaches this frozen route: `rflow materialize` runs on the execution
+engine, so its installed journeys retired.
 
 User writes outside managed artifacts are separate external effects. A native
 failure or hold after such a write records native state only. It neither undoes
@@ -79,8 +79,8 @@ Focused checks are
 `partial_physical_batch_publishes_nothing_then_converges_on_one_set` in
 `flow-store-postgres --test preview_materialization_postgres` (ignored, needs
 `RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_PARTIAL` on a fresh database).
-`tests/installed/ordinary_multi_materialization.py` covers the installed
-journey on both backends.
+`tests/installed/engine_assets.py` covers multi-asset recording on the
+execution engine on both backends.
 
 ### Ordinary run asset outputs (R32-A adjustment 4)
 
@@ -420,8 +420,6 @@ chain retired when declared assets moved to the execution engine.)
 
 ```sh
 python3 -B tests/installed/native_lineage_boundary.py "$INSTALLED_FLOW"
-python3 -B tests/installed/dependent_materialization.py "$INSTALLED_FLOW"
-python3 -B tests/installed/dependent_materialization.py "$PREVIEW_WHEEL" --postgres --image postgres:16.4
 ```
 
 For ordinary tasks, the stock

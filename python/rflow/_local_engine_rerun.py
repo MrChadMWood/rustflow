@@ -1,7 +1,8 @@
 """`rflow rerun SOURCE --parent RUN ...` and `rflow restore ...` on the execution engine.
 
 A linked rerun submits a new run of SOURCE that re-executes the selected
-tasks (``--from``, with ``--downstream``/``--upstream`` closures) and binds
+tasks (``--from``, or ``--asset KEY`` for the task that declares the key,
+with ``--downstream``/``--upstream`` closures) and binds
 the parent run's retained successes for the rest. ``--partition`` and
 ``--partitions`` narrow the rerun to a subset of the parent's partitions:
 only those slices re-execute, and the rest keep the parent's records.
@@ -25,7 +26,7 @@ import sys
 from . import local
 
 _RERUN_USAGE = """rflow rerun SOURCE --parent RUN (--run-id NEW | --dry-run)
-                  --from TASK [--from TASK ...] [--downstream] [--upstream]
+                  (--from TASK | --asset KEY) ... [--downstream] [--upstream]
                   [--partition [DOMAIN=]KEY ... | --partitions [DOMAIN=]FIRST..LAST]
                   (--db PATH | --postgres | --target T [--project DIR])
                   [--slots N] [--yaml DAG.yaml] [--assets FILE]"""
@@ -90,11 +91,15 @@ def _deployment(db, postgres, target, project):
 
 def _request(source, parent, tasks, *, run_id, backend, check, postgres, downstream, upstream,
              dry_run, slots, yaml, assets=None, artifact_root=None, object_store=None,
-             trust_codecs=False, partition=(), partitions=()):
+             trust_codecs=False, partition=(), partitions=(), select_assets=()):
     if not local._native_key(parent):
         raise ValueError("parent must be a native run key")
-    if not tasks or any(not local._identifier(task) for task in tasks) or len(set(tasks)) != len(tasks):
-        raise ValueError("select at least one distinct task name")
+    if any(not local._identifier(task) for task in tasks) or len(set(tasks)) != len(tasks):
+        raise ValueError("tasks must be distinct task names")
+    if any(not local._asset_key(key) for key in select_assets) or len(set(select_assets)) != len(select_assets):
+        raise ValueError("select_assets must be distinct asset keys")
+    if not tasks and not select_assets:
+        raise ValueError("select at least one task or asset")
     if dry_run != (run_id is None):
         raise ValueError("give exactly one of run_id or dry_run=True")
     if type(trust_codecs) is not bool:
@@ -119,6 +124,8 @@ def _request(source, parent, tasks, *, run_id, backend, check, postgres, downstr
     selection = ["--parent", parent]
     for task in tasks:
         selection.extend(("--from", task))
+    for key in select_assets:
+        selection.extend(("--asset", key))
     if downstream:
         selection.append("--downstream")
     if upstream:
@@ -135,8 +142,13 @@ def _request(source, parent, tasks, *, run_id, backend, check, postgres, downstr
 def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, target=None,
           project=None, downstream=False, upstream=False, dry_run=False, slots=1, yaml=None,
           assets=None, artifact_root=None, object_store=None, trust_codecs=False,
-          partition=(), partitions=()):
+          partition=(), partitions=(), select_assets=()):
     """Re-execute ``tasks`` of run ``parent`` as the new linked run ``run_id``.
+
+    ``select_assets`` (asset keys) also re-executes each task that declares
+    one of the keys, whole, as if it were named in ``tasks``; a key no task
+    declares is refused (``RERUN_UNKNOWN_ASSET``). ``assets`` is the asset
+    roles file, as run() takes it.
 
     Unselected tasks whose declaration is unchanged and whose parent outcome
     is a retained, intact success are bound by receipt, not rerun; changed
@@ -169,6 +181,7 @@ def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, target
         project=project, downstream=downstream, upstream=upstream, dry_run=dry_run, slots=slots,
         yaml=yaml, assets=assets, artifact_root=artifact_root, object_store=object_store,
         trust_codecs=trust_codecs, partition=tuple(partition), partitions=tuple(partitions),
+        select_assets=tuple(select_assets),
     ))
 
 
@@ -304,8 +317,12 @@ def main(argv):
     parser.add_argument("--parent", required=True, metavar="RUN", help="the run to rerun from")
     parser.add_argument("--run-id", dest="run", metavar="NEW", help="name of the new linked run")
     parser.add_argument(
-        "--from", dest="tasks", action="append", required=True, metavar="TASK",
+        "--from", dest="tasks", action="append", default=[], metavar="TASK",
         help="a task to re-execute (repeat for more)",
+    )
+    parser.add_argument(
+        "--asset", dest="select_assets", action="append", default=[], metavar="KEY",
+        help="re-execute the task that declares asset KEY (repeat for more)",
     )
     parser.add_argument(
         "--downstream", action="store_true", help="also re-execute the selected tasks' dependants",
@@ -352,6 +369,8 @@ def main(argv):
         help="allow pickle and custom codecs to encode and decode this run's values",
     )
     options = parser.parse_args(argv[1:])
+    if not options.tasks and not options.select_assets:
+        parser.error("give at least one --from TASK or --asset KEY")
     deployment = _target_options(parser, options)
     try:
         result = _rerun(
@@ -361,7 +380,7 @@ def main(argv):
             slots=options.slots, yaml=options.yaml, assets=options.assets,
             artifact_root=options.artifact_root, object_store=options.object_store,
             trust_codecs=options.trust_codecs, partition=options.partition,
-            partitions=options.partitions,
+            partitions=options.partitions, select_assets=tuple(options.select_assets),
         )
         if result.returncode < 0:
             # The engine died by a signal: report it as a shell does.

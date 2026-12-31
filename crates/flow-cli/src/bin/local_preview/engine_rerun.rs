@@ -2,11 +2,12 @@
 //! execution engine.
 //!
 //! `rerun --parent PARENT --run RUN --from TASK [--from TASK ...]
-//! [--downstream] [--upstream] [--partition [DOMAIN=]KEY ... |
+//! [--asset KEY ...] [--downstream] [--upstream] [--partition [DOMAIN=]KEY ... |
 //! --partitions [DOMAIN=]FIRST..LAST] [--dry-run] (--db PATH | --postgres)
 //! --python ABS [--slots N] [--max-attempts N] < plan frame` submits a linked
 //! run of the plan (lowered exactly as `run` lowers it) and drives it; with
-//! `--dry-run` it prints the decision and writes nothing. The partition
+//! `--dry-run` it prints the decision and writes nothing. `--asset KEY`
+//! selects the task that declares the key, as `--from` would. The partition
 //! flags narrow the rerun to a subset of the parent's selection
 //! (`Rerun.partitions`): only those slices re-execute. Every rule about
 //! selection, reuse and refusal is `flow_engine::link`.
@@ -148,7 +149,9 @@ fn rerun_options(args: Vec<OsString>) -> Result<RerunOptions> {
             }
         }
     }
-    if options.parent.is_none() || options.seeds.is_empty() {
+    // `--asset KEY` seeds (taken with the partition flags) may stand in
+    // for `--from`; the caller checks that one of them is given.
+    if options.parent.is_none() {
         return Err(Error::Usage);
     }
     Ok(options)
@@ -260,10 +263,15 @@ impl EngineJob for ReportOf<'_> {
     }
 }
 
+/// `rerun --asset KEY` named a key no task of the plan declares.
+const RERUN_UNKNOWN_ASSET: &str = "RERUN_UNKNOWN_ASSET";
+
 fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -> Result<Outcome> {
     let selection = rerun_options(args)?;
-    let (partitions, rest) = super::partitions::Selection::take(selection.rest)?;
-    if !partitions.assets().is_empty() || partitions.dry_run {
+    let mut selection = selection;
+    let (partitions, rest) =
+        super::partitions::Selection::take(std::mem::take(&mut selection.rest))?;
+    if partitions.dry_run || (selection.seeds.is_empty() && partitions.assets().is_empty()) {
         return Err(Error::Usage);
     }
     let (profile, rest) = profile_args(rest)?;
@@ -308,9 +316,30 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
         Some(profile) => Deployment::Profile(Box::new(profile)),
         None => Deployment::Local(Target::from_backend(options.sqlite.clone(), postgres)?),
     };
+    // `--asset KEY` selects the task that declares it, whole: what the
+    // rerun records is the request's tasks.
+    let mut seeds = selection.seeds;
+    for key in partitions.assets() {
+        let producers: Vec<&wire::Task> = plan
+            .tasks
+            .iter()
+            .filter(|task| task.assets.contains(key))
+            .collect();
+        if producers.is_empty() {
+            return Err(Error::Engine(format!(
+                "ENGINE_RERUN_REFUSED: [{RERUN_UNKNOWN_ASSET}] no task of the plan declares \
+                 asset {key}; nothing was written"
+            )));
+        }
+        for producer in producers {
+            if !seeds.contains(&producer.name) {
+                seeds.push(producer.name.clone());
+            }
+        }
+    }
     let rerun = Rerun {
         parent: selection.parent.unwrap_or_default(),
-        seeds: selection.seeds,
+        seeds,
         downstream: selection.downstream,
         upstream: selection.upstream,
         partitions: partitions.context(plan.partitions.as_ref())?,
@@ -663,9 +692,12 @@ mod tests {
             parsed.rest,
             args(&["--db", "x", "--postgres", "--slots", "2"])
         );
+        // `--asset KEY` may stand in for `--from` (rerun() requires one).
+        let parsed = rerun_options(args(&["--parent", "p", "--asset", "s:a"])).unwrap();
+        assert!(parsed.seeds.is_empty());
+        assert_eq!(parsed.rest, args(&["--asset", "s:a"]));
         for refused in [
-            &["--parent", "p"][..],
-            &["--from", "b"],
+            &["--from", "b"][..],
             &["--parent", "p", "--from", "b", "--from", "b"],
             &["--parent", "p", "--from", "b", "--dry-run", "--dry-run"],
             &["--parent", "p p", "--from", "b"],

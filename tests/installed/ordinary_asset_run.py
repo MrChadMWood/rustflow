@@ -27,7 +27,8 @@ with an artifact root (where large values would be stored):
   the same run;
 - `rflow materialize --asset sales:daily/totals` runs only the producer of
   that key and the task it reads (the producer is not subsettable, so both
-  of its keys are materialized);
+  of its keys are materialized; the other tasks are skipped as
+  `not_selected`);
 - the workspace export (`rflow catalog export-workspace` on SQLite,
   `export-workspace-postgres` through a SELECT-only login on PostgreSQL)
   carries exactly the recorded materializations with their sizes and the
@@ -135,13 +136,13 @@ producers:
     callable: tasks.publish
     inputs:
       table: {task: load, output: result}
-    record_assets: ["sales:daily/totals", "sales:daily/summary"]
+    assets: ["sales:daily/totals", "sales:daily/summary"]
     checks:
       positive: "sales:daily/totals"
       labelled: {asset: "sales:daily/summary", severity: warn}
   regions:
     callable: tasks.regions
-    record_assets: ["sales:region/west", "sales:region/east"]
+    assets: ["sales:region/west", "sales:region/east"]
     subsettable: true
   done:
     callable: tasks.done
@@ -333,9 +334,12 @@ def check_story(backend):
     selected = json.loads(backend.invoke(
         "materialize one key", [flow, "materialize", "dag.py", *backend.store("selected"),
                                 "--asset", "sales:daily/totals"], "selected"))
+    ran = {name for name, task in selected["tasks"].items() if task["state"] != "skipped"}
     require(selected["route"] == "engine" and selected["state"] == "succeeded"
-            and selected["tasks"].keys() == {"load", "publish"},
-            f"the selection ran other tasks: {sorted(selected['tasks'])}")
+            and ran == {"load", "publish"}
+            and all(task.get("failure") == "not_selected"
+                    for name, task in selected["tasks"].items() if name not in ran),
+            f"the selection ran other tasks: {selected['tasks']}")
     require(selected["tasks"]["publish"]["materializations"].keys()
             == {"sales:daily/summary", "sales:daily/totals"},
             "the selected producer did not materialize both of its keys")

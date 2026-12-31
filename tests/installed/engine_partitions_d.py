@@ -310,7 +310,7 @@ assets:
 producers:
   ported:
     callable: tasks.ported
-    record_assets: [sales:ported]
+    assets: [sales:ported]
     inputs:
       hourly: {asset: sales:hourly}
       rates: {asset: fx:rates}

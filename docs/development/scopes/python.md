@@ -184,7 +184,7 @@ TMPDIR=/absolute/private/btrfs/scratch CARGO_BUILD_JOBS=2 \
 ```
 
 The stock wheel's [`validate-asset-yaml`](../../runbooks/yaml-dag-details.md#validate-generated-asset-declarations)
-remains passive. [`rflow materialize --yaml`](../../runbooks/yaml-dag-details.md#materialize-one-required-asset-from-yaml-on-sqlite)
+remains passive. [`rflow materialize --yaml`](../../runbooks/yaml-dag-details.md#materialize-one-required-asset-from-an-asset-manifest)
 joins AssetWorkflow authoring to the stock SQLite materializer for one required
 unpartitioned bytes output. Before opening a writer, the native materializer
 reparses the exact YAML frame, checks the Definition and verifies its port and

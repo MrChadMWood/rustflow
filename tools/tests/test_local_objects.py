@@ -163,6 +163,8 @@ class ObjectTests(unittest.TestCase):
             lambda: local.resume(self.source, self.db),
             lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=2),
             lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=1, workers=2),
+            # materialize() is a run of the plan on the execution engine.
+            lambda: local.materialize(self.source, self.db, artifact_root=self.root),
         ):
             assert_admitted(self, call)
         with (
@@ -175,8 +177,6 @@ class ObjectTests(unittest.TestCase):
                     self.source, tasks=["root", "echo"], postgres=True, dry_run=True,
                     artifact_root=self.root, repair_source=self.source, repair_tasks=["root", "echo"],
                 ),
-                lambda: local.materialize(self.source, self.db, artifact_root=self.root),
-                lambda: local.preview_materialization(self.source, asset="ns:a"),
                 lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=True),
             ):
                 with self.assertRaises(ValueError):

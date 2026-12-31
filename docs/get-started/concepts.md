@@ -93,9 +93,9 @@ def totals():
 
 `rflow materialize` runs the producer and records a **materialization**: a
 durable record that this exact data now exists for that asset. Tasks are what
-runs; assets describe the data those runs produce. One `rflow materialize`
-producer can write up to four assets, and an asset can be split into
-partitions, such as one per day.
+runs; assets describe the data those runs produce. One producer can write
+up to sixteen assets, and an asset can be split into partitions, such as
+one per day.
 
 ## Lineage
 

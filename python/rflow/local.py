@@ -91,7 +91,6 @@ __all__ = [
     "partition_window",
     "pass_unit",
     "plan",
-    "preview_materialization",
     "provision_postgres",
     "recovery",
     "recovery_activate",
@@ -4346,7 +4345,8 @@ def _asset_yaml_plan(source, yaml):
         or not _yaml_name(report["task"]) or not _asset_key(report["asset"])
     ):
         raise invalid
-    tasks = {report["task"]: {"inputs": {}, "assets": [report["asset"]]}}
+    # The producer records its one asset on the execution engine.
+    tasks = {report["task"]: {"inputs": {}, "assets": [report["asset"]], "record_assets": True}}
     locations = _yaml_locations(report["task_origins"], raw, tasks)
     return raw, _lower_yaml_tasks(source, digest, tasks, locations)
 
@@ -4685,7 +4685,7 @@ def plan(source, *, yaml=None, assets=None):
     With ``assets=PATH``, it also reads asset roles from that file (an
     ``assets:`` mapping, as in the YAML DAG). A plan whose tasks bind assets
     also has ``assets``: the roles of each bound asset.
-    Use preview_materialization() to inspect a subsettable declaration.
+    Use materialize(..., dry_run=True) to see what a selection would record.
     """
     if yaml is None:
         structure, partitions = {}, {}
@@ -5136,7 +5136,7 @@ def _execution_request(
     slots=None,
     run_id=None,
     assets=None,
-    selected_assets=None,
+    asset_yaml=None,
 ):
     # Argument values only: every feature-combination rule is a native
     # admission-table row, checked before launch (`flow-local plan check`).
@@ -5166,18 +5166,23 @@ def _execution_request(
             artifact_args.extend((flag, _absolute_path(path, f"{flag} requires a nonempty path")))
     storage = artifact_root is not None or object_store is not None
     yaml_locations = {} if yaml is not None else None
-    plan = _execution_plan(
-        source, yaml=yaml, config=config, allow_deferral=True, locations_out=yaml_locations,
-        assets=assets, code=True,
-    )
+    if asset_yaml is not None:
+        # An AssetWorkflow manifest (`rflow materialize --yaml`): its one
+        # producer, lowered like a YAML DAG's.
+        if yaml is not None or config is not None or assets is not None:
+            raise ValueError("an AssetWorkflow manifest takes no DAG YAML, config or asset roles")
+        _, plan = _asset_yaml_plan(source, asset_yaml)
+        plan["code"] = {"module": _code_module(source)}
+        yaml_locations = {}
+    else:
+        plan = _execution_plan(
+            source, yaml=yaml, config=config, allow_deferral=True, locations_out=yaml_locations,
+            assets=assets, code=True,
+        )
     if keyed_child is not None:
         from ._local_keyed import declaration
 
         plan["keyed_child"] = declaration(plan["source"], plan["tasks"], keyed_child)
-    if selected_assets:
-        # `rflow materialize --asset KEY` on the execution engine: the
-        # lowering narrows the plan to the producers of these keys.
-        plan["selected_assets"] = sorted(set(selected_assets))
     attempt_args = ["--max-attempts", str(max_attempts)] if max_attempts is not None else []
     named = _has_named(plan["tasks"])
     # Which plans pin installed custom-codec origins is part of the frame.
@@ -5197,7 +5202,10 @@ def _execution_request(
         args = _execution_args(command, [*arguments, *artifact_args, *attempt_args], workers)
     # The launch environment is observed only after the native check admits.
     observe = command == "run" and not postgres and keyed_child is None and not named
-    flags = [*(["--yaml"] if yaml is not None else []), *(["--config"] if config is not None else [])]
+    flags = [
+        *(["--yaml"] if yaml is not None or asset_yaml is not None else []),
+        *(["--config"] if config is not None else []),
+    ]
     if yaml is not None:
         locations = {
             name: f"YAML line {line}, column {column}"
@@ -5884,7 +5892,7 @@ def _run_request(
     partitions=(),
     select_assets=(),
     dry_run=False,
-    selected_assets=None,
+    asset_yaml=None,
 ):
     if type(trust_codecs) is not bool:
         raise ValueError("trust_codecs must be True or False")
@@ -5909,7 +5917,7 @@ def _run_request(
         slots=slots,
         run_id=run_id,
         assets=assets,
-        selected_assets=selected_assets,
+        asset_yaml=asset_yaml,
     )
     if expected_incarnation is not None:
         args.extend(("--expect-incarnation", expected_incarnation))
@@ -5923,7 +5931,8 @@ def _run_request(
         args.extend(("--partition", key))
     for span in partitions:
         args.extend(("--partitions", span))
-    # A fresh run restricted to the producers of these assets.
+    # A fresh run restricted to the producers of these assets (the run
+    # context's `select`; `rflow materialize --asset` sends the same).
     for asset in select_assets:
         args.extend(("--asset", asset))
     if dry_run:
@@ -7328,259 +7337,80 @@ def _semantic_yield_plan(source):
     return {"version": 1, "source": source, "tasks": entries, "artifacts": True}
 
 
-def preview_materialization(source, *, asset=None, assets=None):
-    """Explain impact for one asset or an exact selected pair, without execution."""
-    parameter, selected = _materialization_selection(asset, assets)
-    if selected is None or (parameter == "requested_asset" and not _asset_key(asset)):
-        raise ValueError("asset must be a valid declared asset key")
-    _, tasks = _plan(_read_source(source), subset_parameter=parameter, allow_semantic_yield=True)
-    entries = _task_entries(tasks)
-    if any("semantic_yield" in entry for entry in entries):
-        _semantic_yield_producer(entries)
-    _reject_loss_policy(entries)
-    _reject_once(entries)
-    _reject_objects(entries)
-    _reject_deadlines(entries)
-    _reject_all_done(entries)
-    _reject_extended_retry(entries)
-    if parameter == "requested_assets":
-        entry = _subset_pair_producer(entries, selected)
-        impacted = selected.copy()
-    elif any("subsettable" in entry for entry in entries):
-        entry = _subset_producer(entries, asset)
-        impacted = selected.copy()
-    else:
-        entry = next(
-            (entry for entry in entries if asset in entry.get("assets", ())), None
-        )
-        if entry is None:
-            raise ValueError("requested asset has no declared producer")
-        impacted = list(entry["assets"])
-    return {
-        "version": 1,
-        "task": entry["name"],
-        "declared_assets": entry["assets"],
-        "requested_assets": selected,
-        "impacted_assets": impacted,
-    }
+def materialize(
+    source, db=None, *, postgres=False, asset=None, assets=None, partitions=None,
+    artifact_root=None, object_store=None, yaml=None, dry_run=False, trust_codecs=False,
+):
+    """Materialize declared assets: run ``source`` on the execution engine
+    like run(), which records every declared asset with its task's accepted
+    success.
 
+    Select a SQLite path or postgres=True (trusted Unix socket via
+    RUSTFLOW_POSTGRES_DSN). ``asset`` (one key) or ``assets`` (a list of
+    keys) selects what the run materializes: the producers of those keys
+    and every task they need run, and the other tasks are skipped
+    (``not_selected``), as ``rflow run --asset KEY`` selects them. A
+    subsettable producer materializes exactly the selected keys it declares,
+    each then required (its ``requested_asset`` or ``requested_assets``
+    parameter receives them); any other producer materializes all of its
+    assets, since its invocation is indivisible. ``partitions`` names the
+    partitions of partitioned assets, as run() takes it. Without a selection
+    every task runs.
 
-def _engine_materialize(source, db, *, postgres, asset, assets):
-    """materialize() on the execution engine: a run of ``source`` that the
-    selected asset keys (none: every task) narrow at lowering."""
+    A key's value is any value of the default codec; ``EMPTY`` (or
+    ``COMPLETED_EMPTY``) records the key as intentionally empty. Pass
+    ``artifact_root`` (an existing private local directory) or
+    ``object_store`` (an S3-compatible bucket configuration, as run() takes
+    it) to keep values above the inline limit there, and
+    ``trust_codecs=True`` when the plan declares a pickle or custom codec.
+
+    ``yaml`` is an AssetWorkflow manifest that declares one required
+    unpartitioned ``result`` asset of one unadorned no-input function of
+    ``source``; fragment conflicts raise ``AssetYamlError`` before any
+    worker or store is set up.
+
+    With ``dry_run=True`` nothing runs and nothing is written: the reply is
+    the run's dry run (``rflow run --dry-run``), whose ``assets`` maps each
+    task that would run to the keys it would record (every sibling key of a
+    non-subsettable producer) and whose ``not_selected`` lists the tasks the
+    selection skips.
+
+    Return the engine run report, or raise LocalRunIncomplete with it when a
+    task did not succeed; inspect_materialization() reads the records.
+    """
     if asset is not None and assets is not None:
         raise ValueError("pass asset or assets, not both")
     selected = [asset] if asset is not None else list(assets or ())
     if not all(_asset_key(key) for key in selected) or len(set(selected)) != len(selected):
         raise ValueError("each selected asset must be a distinct valid asset key")
-    request = _run_request(source, db, 1, postgres=postgres, selected_assets=selected or None)
-    return _engine_report(_native(request, capture=True, diagnostic=True), running=True)
-
-
-def materialize(
-    source, db=None, *, postgres=False, artifact_root=None, asset=None, assets=None,
-    completed_empty=False, empty_asset=None, yaml=None,
-):
-    """Materialize a producer's declared assets in a fresh local database.
-
-    Select a SQLite path or postgres=True (trusted Unix socket via
-    RUSTFLOW_POSTGRES_DSN).
-    A root producer may have up to three followers on either backend.
-    Either backend also allows one root prerequisite directly before
-    the producer and up to two followers. Only committed prerequisite
-    success lets the producer run. The producer declares one to four asset keys;
-    other tasks declare none. On either backend, the producer may bind
-    the root prerequisite via inputs={"parameter": "prerequisite"} instead of
-    after. This passes the exact committed None, bool, signed 64-bit integer,
-    or up to 2 KiB of committed bytes verified against the same-host artifact
-    store reference. Both backends also support two named producer inputs from
-    two distinct roots. Both roots must return scalars, not bytes,
-    and both receipts must commit before the producer can claim or reserve
-    assets. The producer cannot declare after. An optional control-only follower
-    must name the producer in after and may also name either or both roots.
-    SQLite also supports two scalar tasks chained by named DATA
-    inputs to a producer of one required asset, with no after edges or followers.
-    The accepted producer report retains both supplied-input receipt pins.
-    In the other shapes, followers must depend on the producer directly or
-    transitively through after and may also name the prerequisite. One worker
-    runs the graph.
-
-    Only a standalone all-required producer of two to four assets may declare
-    ``retry={"delay_ms": N}`` (one fixed retry; no other fields). It applies
-    only to a failure to install the returned bytes in the local artifact
-    store on the live attempt. That attempt ends with its retained failure
-    history, and after the delay a new attempt with a new fence runs the
-    producer again under the same output reservation. A definitive producer
-    failure, invalid output or lost lease never retries; a lost lease is held.
-    If the retry also fails to stage, the usual staging error is raised.
-    The producer returns bytes for one key or a dict from every declared key to
-    bytes for multiple keys (at most 2 KiB total, independent of the input
-    limit). Pass an absolute path to an existing private local artifact store.
-    On either local backend, a no-input producer can instead declare
-    ``semantic_yield="bytes_v1"`` and yield each required ``(asset, bytes)``
-    pair. The complete batch is published only after the generator exhausts
-    normally. Effects performed by the user function are not rolled back.
-
-    With ``yaml=path``, use SQLite and one unadorned no-input function with
-    one required unpartitioned ``result`` asset in the AssetWorkflow manifest.
-    Fragment conflicts raise ``AssetYamlError`` before worker or store setup.
-
-    With ``completed_empty=True``, use a fresh SQLite path or a precreated empty
-    PostgreSQL database on the trusted local Unix socket. Omit the artifact root
-    and any selection. The source must have one standalone task declaring
-    exactly one unpartitioned key, with no inputs, after, retry, or subsettable
-    option. Return the exact ``COMPLETED_EMPTY`` marker. Success records coverage
-    with a ``completed_empty`` commit and no materialization or artifact.
-    ``None`` and all byte returns, including empty bytes, fail this contract.
-
-    With ``empty_asset=key``, use a fresh SQLite path or a precreated empty
-    PostgreSQL database on the trusted local Unix socket. Pass an absolute path
-    to an existing private artifact store on the same host. Omit selection and
-    ``completed_empty=True``. One standalone task declares exactly two
-    unpartitioned keys, with no inputs, after, retry, or subsettable option.
-    Return an exact dict from both keys to the
-    ``COMPLETED_EMPTY`` marker for the pinned key and up to 2 KiB of bytes for
-    the other. Either both outputs commit or neither does. Success includes
-    ``mixed_outputs`` with one key each in ``materialized`` (the usual evidence)
-    and ``completed_empty`` (only the same commit).
-
-    With ``asset=key``, either backend supports one selected key. The source must
-    contain one task declaring two to four unpartitioned assets with subsettable=True
-    and taking only requested_asset, not a bound input. It returns up to 2 KiB of
-    bytes for the requested key. No other task, input, after, or retry is supported.
-    A subsettable producer requires an explicit selection; a
-    non-subsettable producer does not accept one. Use preview_materialization() to see impact.
-    Either backend also supports ``assets=[key_a, key_b]`` instead of ``asset`` for a
-    standalone subsettable producer declaring three or four unpartitioned keys.
-    It takes only ``requested_assets`` (a sorted list) and must return a dict
-    of bytes for exactly those two keys (at most 2 KiB total).
-
-    The version-1 producer report names the first key in lexical order as
-    "asset", or the first requested key in selected execution. Selected execution
-    also reports "selection" with declared_assets and requested_assets.
-    Producer success includes "materialization" for one key or a
-    "materializations" map for multiple keys accepted together. A multi-task
-    run wraps this report under "producer" and adds a "downstream" map of all
-    non-producer tasks, including all prerequisites despite the name. Entries
-    contain statuses and scalar values (only on success, including False and None).
-    Only a sole named prerequisite can succeed with bytes; its report contains
-    the local reference in "artifact", never the bytes themselves.
-    A three-task chain of two scalar prerequisites and one required asset
-    reports both exact named inputs in "supplied_inputs" on either backend.
-    A definitive failure raises LocalRunIncomplete with the report. If any
-    prerequisite definitively failed, other independent roots still run, the
-    producer is pending without evidence and all followers are blocked.
-    If a follower failed after producer success, the report retains the producer's
-    evidence. An uncertain prerequisite outcome yields no execution report. If
-    prerequisite artifact bytes are missing or corrupt, the producer does not run
-    and there is no execution report; inspect_materialization() can passively
-    report the producer as held.
-    If a submitted command has no usable report, inspect before taking further
-    action. The SDK never retries.
-
-    Without ``artifact_root``, ``completed_empty``, ``empty_asset`` and
-    ``yaml``, the plan runs on the execution engine like run(), which
-    records every declared asset with its task's accepted success. ``asset``
-    (one key) or ``assets`` (a list of keys) then selects what the run
-    materializes: the producers of those keys and every task they depend on
-    run, other tasks do not. A subsettable producer materializes exactly the
-    selected keys it declares (its ``requested_asset`` or
-    ``requested_assets`` parameter receives them); any other producer
-    materializes all of its assets. Partitioned assets are selected with
-    run(partitions=...). The engine run report is returned, or raised with
-    LocalRunIncomplete; inspect_materialization() reads the records.
-    """
-    if type(completed_empty) is not bool:
-        raise ValueError("completed_empty must be True or False")
-    if artifact_root is None and not completed_empty and empty_asset is None and yaml is None:
-        return _engine_materialize(source, db, postgres=postgres, asset=asset, assets=assets)
-    if empty_asset is not None:
-        if not _asset_key(empty_asset):
-            raise ValueError("empty_asset must be a valid declared asset key")
-        if completed_empty or asset is not None or assets is not None:
-            raise ValueError("empty_asset does not support selection or completed-empty mode")
-    if completed_empty and (artifact_root is not None or asset is not None or assets is not None):
-        raise ValueError("completed-empty does not support selection or an artifact store")
-    if yaml is not None and (postgres or completed_empty or
-                            any(value is not None for value in (asset, assets, empty_asset))):
-        raise ValueError("YAML materialization requires SQLite without output selection")
-    parameter, selected = _materialization_selection(asset, assets)
-    backend = _backend_args(db, postgres)
-    if not completed_empty:
-        root = _absolute_path(
-            artifact_root, "--artifact-root requires an absolute path", require_absolute=True
-        )
-        backend.extend(["--artifact-root", root])
-    if yaml is None:
-        plan = _execution_plan(source, subset_parameter=parameter, allow_semantic_yield=True)
-    else:
-        yaml_bytes, plan = _asset_yaml_plan(source, yaml)
-    if any("semantic_yield" in entry for entry in plan["tasks"]):
-        if selected is not None or completed_empty or empty_asset is not None:
-            raise ValueError("semantic_yield requires all-required materialization")
-        _semantic_yield_producer(plan["tasks"])
-    _reject_loss_policy(plan["tasks"])
-    _reject_once(plan["tasks"])
-    _reject_objects(plan["tasks"])
-    _reject_deadlines(plan["tasks"])
-    _reject_all_done(plan["tasks"])
-    _reject_extended_retry(plan["tasks"])
-    if any("record_assets" in entry for entry in plan["tasks"]):
-        raise ValueError("record_assets tasks record their outputs with rflow run")
-    ordinary, prerequisites = None, ()
-    if empty_asset is not None:
-        entry = _mixed_producer(plan["tasks"], empty_asset)
-        plan["empty_asset"] = empty_asset
-    elif completed_empty:
-        entry = _completed_empty_producer(plan["tasks"])
-        plan["completed_empty"] = True
-    elif parameter == "requested_assets":
-        entry = _subset_pair_producer(plan["tasks"], selected)
-        plan["requested_assets"] = selected
-    elif parameter == "requested_asset":
-        entry = _subset_producer(plan["tasks"], asset)
-        plan["requested_asset"] = asset
-    else:
-        entry, ordinary, prerequisites = _materialization_graph(plan["tasks"])
-    declared = entry["assets"]
-    artifact_prerequisite = (
-        prerequisites[0] if len(prerequisites) == 1 and len(entry["inputs"]) == 1 else None
+    if type(dry_run) is not bool:
+        raise ValueError("dry_run must be True or False")
+    partition, spans = _partition_selection(partitions)
+    request = _run_request(
+        source, db, 1, postgres=postgres, artifact_root=artifact_root,
+        object_store=object_store, trust_codecs=trust_codecs, partition=partition,
+        partitions=spans, select_assets=selected, dry_run=dry_run, asset_yaml=yaml,
     )
-    if not completed_empty:
-        plan["artifacts"] = True
-    args = _execution_args("materialize", backend, 1)
-    frame = _encode(plan)
-    if yaml is not None:
-        args.insert(1, "--asset-yaml-frame")
-        frame = len(yaml_bytes).to_bytes(4, "big") + yaml_bytes + frame
+    result = _native(request, capture=True, diagnostic=True)
+    if dry_run:
+        return _dry_run_report(result)
+    return _engine_report(result, running=True)
+
+
+def _dry_run_report(result):
+    """The decoded ``--dry-run`` reply of an engine run command."""
+    if result.returncode != 0:
+        raise _engine_failure(result, "dry run")
     try:
-        result = _native((args, frame), capture=True, diagnostic=True)
-    except LocalCommandError:
-        # The subprocess boundary can fail while exchanging the plan or reply.
-        raise LocalCommandError(
-            f"cannot obtain a materialization report from the local engine{_MATERIALIZATION_UNKNOWN}"
-        ) from None
-    if (
-        result.returncode == 2
-        and not result.stdout
-        and result.stderr == f"rflow: {_MATERIALIZATION_STAGING_DIAGNOSTIC}\n".encode("ascii")
-    ):
-        raise LocalCommandError(
-            f"{_MATERIALIZATION_STAGING_DIAGNOSTIC}; no batch was accepted; "
-            "the producer may have effects, inspect materialization before taking further action"
-        )
-    return _materialization_report(
-        result,
-        (selected or declared)[0],
-        task=entry["name"],
-        declared_assets=declared,
-        ordinary=ordinary,
-        prerequisites=prerequisites,
-        artifact_prerequisite=artifact_prerequisite,
-        selected=selected,
-        completed_empty=completed_empty,
-        empty_asset=empty_asset,
-    )
+        report = _decode(result.stdout)
+        if (
+            type(report) is not dict or not _version_one(report)
+            or report.get("dry_run") is not True or type(report.get("assets")) is not dict
+        ):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError("local engine returned an invalid dry run") from None
+    return report
 
 
 def inspect_materialization(asset, db=None, *, postgres=False, target=None, project=None):

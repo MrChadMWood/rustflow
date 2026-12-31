@@ -130,7 +130,7 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.postgres("ordinary_yaml"), journeys)
         self.assertIn(qualify.postgres("ordinary_yaml_json"), journeys)
         self.assertEqual([group for group, _ in qualify.JOURNEYS], ["installed"])
-        self.assertIn(qualify.journey("ordinary_materialization_dag"), journeys)
+        self.assertIn(qualify.journey("ordinary_provisional_yields"), journeys)
         self.assertIn(qualify.journey("ordinary_yaml_json"), journeys)
         self.assertEqual(
             journeys, [spec for _, group in qualify._JOURNEY_GROUPS for spec in group],

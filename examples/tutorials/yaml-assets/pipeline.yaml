@@ -8,6 +8,6 @@ producers:
     callable: tasks.publish_totals
     inputs:
       sales: {task: read_sales, output: result}
-    record_assets: ["sales:totals/by_region", "sales:totals/all"]
+    assets: ["sales:totals/by_region", "sales:totals/all"]
     checks:
       has_regions: "sales:totals/by_region"

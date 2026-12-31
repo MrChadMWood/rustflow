@@ -16,7 +16,8 @@ from managed_native_browser_test import private_json
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "installed"))
-from dependent_materialization import ASSET, SOURCE
+import old_materialization
+from old_materialization import ASSET, SOURCE
 
 HEAD = "catalog-v1.json"
 RUN = "local-materialization-v1"
@@ -70,7 +71,10 @@ def publish(flow, work, catalog, *, managed=False):
         cas, db, source = state / "cas", state / "native.sqlite", state / "chain.py"
         cas.mkdir(mode=0o700)
         source.write_text(code, encoding="utf-8")
-        report = call("materialize", source, "--db", db, "--artifact-root", cas)
+        written = subprocess.run(old_materialization.command(flow, source, cas, db=db),
+                                 cwd=work, env=env, capture_output=True)
+        assert written.returncode == 0 and not written.stderr, written
+        report = json.loads(written.stdout)
         source.rename(state / "source-offline")
         cas.rename(state / "cas-offline")
         return db, report["producer"] if chain else report

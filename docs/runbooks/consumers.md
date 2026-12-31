@@ -57,7 +57,7 @@ In a YAML DAG, the port is an `inputs` entry with `unconsumed: true`:
 producers:
   apply:
     callable: tasks.apply
-    record_assets: [dest:orders]
+    assets: [dest:orders]
     inputs:
       batches: {asset: raw:orders, unconsumed: true, versions: all}
 ```

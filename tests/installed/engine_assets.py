@@ -72,12 +72,17 @@ The journey checks that:
    of order) and ``produce`` (one asset, its value read by ``consume``)
    run with ``rflow run``: every declared key is materialized, the empty
    one with ``empty`` coverage, and ``consume`` receives the one
-   asset's value. ``rflow materialize --asset r:west --asset t:a`` then runs
-   only ``regions`` (narrowed to ``r:west``, its check over it) and
-   ``totals`` (not subsettable: both keys); ``inspect-materialization``
-   reads ``r:west`` from that run and ``r:east`` from the first. An
-   undeclared key is refused with ``ENGINE_ASSET_SELECTION`` (exit 2) and
-   writes no run.
+   asset's value. ``rflow materialize --dry-run --asset r:west --asset t:a``
+   names what that selection would record and skip and writes nothing;
+   ``rflow materialize --asset r:west --asset t:a`` then runs only
+   ``regions`` (narrowed to ``r:west``, its check over it) and ``totals``
+   (not subsettable: both keys), the rest skipped as ``not_selected``;
+   ``inspect-materialization`` reads ``r:west`` from that run and
+   ``r:east`` from the first. An undeclared key is refused with
+   ``SELECT_UNKNOWN_ASSET`` (exit 2) and writes no run. ``rflow rerun
+   --parent RUN --asset t:a`` re-executes ``totals``, the task declaring
+   the key, and binds the rest from the first run; an undeclared key is
+   refused with ``RERUN_UNKNOWN_ASSET``.
 """
 
 import argparse
@@ -721,12 +726,25 @@ def declared(journey, postgres):
     require(report["tasks"]["regions"]["materializations"]["r:west"]["checks"]
             == {"ok": {"severity": "error", "verdict": "pass"}}, "regions check")
 
+    runs = json.loads(flow("runs before dry run", "runs", "list", *store))
+    preview = json.loads(flow("rflow materialize dry run", "materialize", source, *store,
+                              "--asset", "r:west", "--asset", "t:a", "--dry-run"))
+    require(preview["dry_run"] is True
+            and preview["assets"] == {"regions": ["r:west"], "totals": ["t:a", "t:b"]}
+            and preview["not_selected"] == ["consume", "produce", "yielded"],
+            f"materialize dry run: {preview}")
+    require(json.loads(flow("runs after dry run", "runs", "list", *store)) == runs,
+            "a dry run wrote a run")
     selected = json.loads(flow("rflow materialize selected", "materialize", source, *store,
                                "--asset", "r:west", "--asset", "t:a"))
     require(selected["route"] == "engine" and selected["state"] == "succeeded"
             and coverage(selected) == {"regions": {"r:west": "value"},
-                                       "totals": {"t:a": "value", "t:b": "empty"}},
+                                       "totals": {"t:a": "value", "t:b": "empty"},
+                                       "yielded": {}, "produce": {}, "consume": {}},
             f"selected coverage: {coverage(selected)}")
+    require(all(selected["tasks"][task].get("failure") == "not_selected"
+                for task in ("yielded", "produce", "consume")),
+            f"unselected tasks: {selected['tasks']}")
     for key, run in (("r:west", selected["run"]), ("r:east", report["run"])):
         found = json.loads(flow(f"inspect {key}", "inspect-materialization", key, *store))
         require(found["materialization"]["run"] == run, f"{key}: {found}")
@@ -734,10 +752,24 @@ def declared(journey, postgres):
     refused = journey.command(
         "undeclared selection", [journey.flow, "materialize", str(source), *store,
                                  "--asset", "nope:x"],
-        cwd=root, env=env, code=2, error="ENGINE_ASSET_SELECTION")
+        cwd=root, env=env, code=2, error="SELECT_UNKNOWN_ASSET")
     require(not refused, "a refused selection printed a report")
     require(json.loads(flow("runs after", "runs", "list", *store)) == runs,
             "a refused selection wrote a run")
+
+    rerun = json.loads(flow("rflow rerun --asset", "rerun", source, *store, "--parent",
+                            report["run"], "--run-id", "declared-rerun", "--asset", "t:a"))
+    actions = {task["task"]: task["action"] for task in rerun["decision"]["tasks"]}
+    require(actions["totals"] == "run"
+            and all(action != "run" for task, action in actions.items() if task != "totals"),
+            f"rerun --asset t:a: {actions}")
+    require(coverage(rerun["report"])["totals"] == {"t:a": "value", "t:b": "empty"},
+            f"rerun --asset records: {coverage(rerun['report'])}")
+    refused = journey.command(
+        "rerun undeclared asset", [journey.flow, "rerun", str(source), *store, "--parent",
+                                   report["run"], "--run-id", "declared-nope", "--asset", "nope:x"],
+        cwd=root, env=env, code=2, error="RERUN_UNKNOWN_ASSET")
+    require(not refused, "a refused rerun printed a report")
 
 
 def main():

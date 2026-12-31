@@ -1385,11 +1385,17 @@ impl Program for PythonTasks {
         }
         let declared = self.assets.get(attempt.task());
         if let Some(assets) = declared {
+            // The asset slots this invocation has: a run's selection may
+            // narrow a subsettable task to some of its assets
+            // (`flow_engine::link::narrowed`).
+            let held = |slot: &str| attempt.outputs.iter().any(|contract| contract.slot == slot);
             let slots: Map<String, Value> = assets
                 .outputs
                 .iter()
+                .filter(|(_, slot)| held(slot))
                 .map(|(asset, slot)| (slot.clone(), Value::String(asset.clone())))
                 .collect();
+            let recorded = |asset: &str| assets.outputs.get(asset).is_some_and(|slot| held(slot));
             request["assets"] = Value::Object(slots);
             // A subsettable task's asset slots are optional: its body
             // returns any nonempty subset of them.
@@ -1402,12 +1408,16 @@ impl Program for PythonTasks {
             if !optional.is_empty() {
                 request["optional"] = json!(optional);
             }
-            if !assets.checks.is_empty() {
-                request["checks"] = json!(assets.checks.keys().collect::<Vec<_>>());
-                let over: Map<String, Value> = assets
-                    .checks
+            let checks: Vec<(&String, &flow_engine::assets::CheckSpec)> = assets
+                .checks
+                .iter()
+                .filter(|(_, check)| recorded(&check.asset))
+                .collect();
+            if !checks.is_empty() {
+                request["checks"] = json!(checks.iter().map(|(name, _)| name).collect::<Vec<_>>());
+                let over: Map<String, Value> = checks
                     .iter()
-                    .map(|(name, check)| (name.clone(), Value::String(check.asset.clone())))
+                    .map(|(name, check)| ((*name).clone(), Value::String(check.asset.clone())))
                     .collect();
                 request["check_assets"] = Value::Object(over);
             }

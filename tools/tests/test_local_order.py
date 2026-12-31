@@ -200,7 +200,7 @@ assets:
 producers:
   load:
     callable: tasks.load
-    record_assets: [sales:daily]
+    assets: [sales:daily]
 """
 
 

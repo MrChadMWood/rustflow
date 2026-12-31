@@ -350,6 +350,11 @@ UNBOUND_LANES = {
     # R32-A, C, I and P06); the frozen route's deferral store tests remain a
     # supporting proof while a plan with another legacy facet can reach it.
     'focused-native/ordinary-deferral-native': _FOCUSED,
+    # rflow materialize runs on the execution engine (R32-P04 and P08 bind
+    # its engine bundle and artifact tests); the frozen route's PostgreSQL
+    # batch-materialization store tests remain a supporting proof while
+    # that code is in the tree.
+    'native-postgres/preview-materialization-postgres': _POSTGRES,
     'native-postgres/a_killed_worker_process_is_resumed_without_rerunning_successes_on_postgres': _POSTGRES,
     'native-postgres/worker_loop_passes_every_case_on_postgres': _POSTGRES,
     'native-postgres/a_read_member_reads_and_every_write_is_a_named_denial': _POSTGRES,
@@ -496,44 +501,14 @@ UNBOUND_LANES = {
         'run ordinary success/failure hooks with an installed wheel and native receipts',
     'installed/postgres-ordinary_hooks':
         'run ordinary success/failure hooks with an installed wheel and native receipts',
-    'installed/ordinary_mixed_materialization':
-        'qualify installed mixed-output materialization on SQLite or socket-only PG16.4',
-    'installed/postgres-ordinary_mixed_materialization':
-        'qualify installed mixed-output materialization on SQLite or socket-only PG16.4',
-    'installed/ordinary_completed_empty':
-        'verify installed completed-empty coverage on SQLite or socket-only PostgreSQL 16.4',
-    'installed/postgres-ordinary_completed_empty':
-        'verify installed completed-empty coverage on SQLite or socket-only PostgreSQL 16.4',
     'installed/ordinary_named_upstream':
         'read exact supplied named-slot ancestry of engine runs from an installed SQLite wheel',
-    'installed/ordinary_materialization_dag':
-        'verify the installed materialization DAG on SQLite or socket-only PostgreSQL 16',
-    'installed/ordinary_gated_materialization':
-        'verify installed gated materialization on SQLite or socket-only PostgreSQL 16',
     'installed/ordinary_hold':
         'verify ambiguous ordinary body loss across installed CLI processes',
     'installed/control_dag':
         'verify static plans and required-success control edges in an installed wheel',
     'installed/guide_examples':
         "run the guides' documented commands against an exact installed wheel",
-    'installed/ordinary_artifact_input_materialization':
-        'verify installed single and batch artifact-input publication on SQLite and PG16',
-    'installed/ordinary_two_scalar_materialization':
-        'verify installed materialization from two exact scalar inputs on SQLite or PG16',
-    'installed/postgres-ordinary_two_scalar_materialization':
-        'verify installed materialization from two exact scalar inputs on SQLite or PG16',
-    'installed/ordinary_scalar_batch_materialization':
-        'qualify installed scalar-input batch materialization on SQLite or local PG16',
-    'installed/ordinary_scalar_materialization':
-        'verify installed scalar-input materialization on SQLite or socket-only PG16',
-    'installed/postgres-ordinary_scalar_batch_materialization':
-        'qualify installed scalar-input batch materialization on SQLite or local PG16',
-    'installed/postgres-ordinary_scalar_materialization':
-        'verify installed scalar-input materialization on SQLite or socket-only PG16',
-    'installed/postgres-ordinary_gated_materialization':
-        'verify installed gated materialization on SQLite or socket-only PostgreSQL 16',
-    'installed/postgres-ordinary_materialization_dag':
-        'verify the installed materialization DAG on SQLite or socket-only PostgreSQL 16',
     'installed/ordinary_postgres_capture':
         'exercise installed owner-issued orders capture on dedicated PostgreSQL',
     'installed/ordinary_postgres_preprovision':

@@ -173,16 +173,58 @@ impl Selection {
     }
 }
 
-/// The JSON a `--dry-run` reports: each partitioned task's port slices.
-pub fn dry_run_json(slices: &BTreeMap<String, flow_engine::partition::TaskSlices>) -> Value {
-    json!({
+/// The JSON a `--dry-run` reports: each partitioned task's port slices
+/// (`tasks`), the asset keys each task that would run records (`assets`:
+/// a subsettable producer narrowed to the selected keys, any other
+/// producer all of its assets) and, with an `--asset` selection, the tasks
+/// it skips (`not_selected`). `plan` and `request` were checked by
+/// [`flow_engine::Engine::plan_slices`].
+pub fn dry_run_json(
+    plan: &flow_engine::PlanSpec,
+    request: &flow_engine::RunRequest,
+    slices: &BTreeMap<String, flow_engine::partition::TaskSlices>,
+) -> Value {
+    let select = request.selected().ok().flatten();
+    let decided = select
+        .as_ref()
+        .and_then(|select| flow_engine::link::select(plan, select).ok())
+        .unwrap_or_default();
+    let skipped: Vec<&str> = decided
+        .iter()
+        .filter(|task| task.action == flow_engine::link::Action::Skip)
+        .map(|task| task.task.as_str())
+        .collect();
+    let narrowed = select
+        .as_ref()
+        .map(|select| flow_engine::link::narrowed(plan, select))
+        .unwrap_or_default();
+    let assets: serde_json::Map<String, Value> = plan
+        .assets
+        .iter()
+        .filter(|(task, declared)| {
+            !declared.outputs.is_empty() && !skipped.contains(&task.as_str())
+        })
+        .map(|(task, declared)| {
+            let keys: Vec<&String> = match narrowed.get(task) {
+                Some(keys) => keys.iter().collect(),
+                None => declared.outputs.keys().collect(),
+            };
+            (task.clone(), json!(keys))
+        })
+        .collect();
+    let mut report = json!({
         "version": 1,
         "dry_run": true,
         "tasks": slices
             .iter()
             .map(|(task, slices)| (task.clone(), super::slices_json(slices)))
             .collect::<serde_json::Map<_, _>>(),
-    })
+        "assets": assets,
+    });
+    if select.is_some() {
+        report["not_selected"] = json!(skipped);
+    }
+    report
 }
 
 /// `request` with the selection of `selection` added to its run context

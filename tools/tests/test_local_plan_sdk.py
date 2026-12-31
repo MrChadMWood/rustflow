@@ -156,8 +156,6 @@ class LocalDeadlineSDK(unittest.TestCase):
             for operation, args, kwargs in (
                 (local.rerun, (self.source,), {"from_db": self.db, "tasks": ["join"], "dry_run": True}),
                 (local.resume_linked, (self.source, self.db), {}),
-                (local.materialize, (self.source, self.db), {"completed_empty": True}),
-                (local.preview_materialization, (self.source,), {"asset": "ns:a"}),
             ):
                 assert_refused_or_raises(
                     self, "deadline_at_ms requires", ["DEADLINE_REQUEST_SCOPE"],
@@ -309,9 +307,6 @@ class LocalPlanSDK(unittest.TestCase):
             db = Path(folder) / "db"
             target = Path(folder) / "target"
             cases = [
-                (local.materialize, (path, db), {"artifact_root": folder}),
-                (local.materialize, (path, db), {"completed_empty": True}),
-                (local.preview_materialization, (path,), {"asset": "ns:output"}),
                 (local.rerun, (path, db, ["root"]), {"dry_run": True}),
                 (local.rerun, (path, db, ["root"], target), {}),
                 (local.rerun, (path,), {"tasks": ["root"], "postgres": True, "dry_run": True}),
@@ -415,8 +410,6 @@ class LocalPlanSDK(unittest.TestCase):
             db = Path(folder) / "db"
             target = Path(folder) / "target"
             cases = [
-                (local.materialize, (path, db), {"artifact_root": folder}),
-                (local.preview_materialization, (path,), {"asset": "ns:output"}),
                 (local.rerun, (path, db, ["other"]), {"dry_run": True}),
                 (local.rerun, (path, db, ["other"], target), {}),
                 (local.resume_linked, (path, db), {}),

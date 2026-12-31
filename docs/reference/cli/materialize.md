@@ -6,67 +6,47 @@ Materialize declared assets (all, or the selected keys and what they need).
 
 ```text
 usage: rflow materialize [-h] [--yaml ASSETS.yaml] [--db PATH | --postgres]
-                         [--artifact-root ABS] [--completed-empty]
-                         [--empty-asset KEY] [--asset KEY] [--dry-run]
+                         [--artifact-root PATH] [--object-store FILE]
+                         [--trust-codecs] [--asset KEY]
+                         [--partition [DOMAIN=]KEY]
+                         [--partitions [DOMAIN=]FIRST..LAST|all] [--dry-run]
                          SOURCE
 
-Without --artifact-root, --completed-empty, --empty-asset and --yaml, run the
-plan on the execution engine like rflow run, which records every declared
-asset with its task's accepted success; repeat --asset KEY to run only the
-producers of those keys and the tasks they depend on. A subsettable producer
-materializes exactly the selected keys it declares; any other producer
-materializes all of its assets. The report is the engine run report. With
---artifact-root, materialize one to four assets from one producer with one
-worker. SQLite and PostgreSQL support a root producer with up to three
-followers. Both also support one root prerequisite directly before the
-producer and up to two followers. On either backend, the producer may bind
-that prerequisite's committed scalar result (None, bool, or signed 64-bit
-integer) or up to 2 KiB of committed bytes verified against the same-host
-artifact store reference, via one named input instead of after. Followers must
-depend directly or transitively on the producer via after and may also name
-the prerequisite. Both backends also support two named producer inputs from
-two distinct roots. Both roots must commit scalar results, not bytes, before
-the producer can run. This shape allows no producer after and at most one
-control-only follower. The follower must name the producer in after and may
-also name either or both roots. SQLite also supports exactly two scalar tasks
-in a named DATA chain ending at a producer of one required asset, without
-after edges or followers. Only the producer declares assets. No retries.
-Return bytes for one asset or a dict of bytes for exactly the declared assets,
-up to 2 KiB total, independent of the input limit. On either backend, --asset
-KEY selects one output from a sole producer with subsettable=True and two to
-four declared keys. It takes only requested_asset and returns up to 2 KiB of
-bytes. On either backend, repeat --asset to select two distinct keys from a
-sole subsettable producer declaring three or four keys. It takes only
-requested_assets (a sorted list) and returns a dict of bytes for exactly those
-two keys, up to 2 KiB total. With --dry-run, show the static impact (every
-sibling of a non-subsettable producer) without a backend or artifact store.
+Run the plan on the execution engine like rflow run, which records every
+declared asset with its task's accepted success; repeat --asset KEY to run
+only the producers of those keys and the tasks they need, and skip the rest
+(not_selected). A subsettable producer materializes exactly the selected keys
+it declares, each then required; any other producer materializes all of its
+assets. A key's value is any value of the default codec; EMPTY records it as
+intentionally empty. The report is the engine run report. With --dry-run, show
+the run's dry run (each task that would run, the asset keys it would record
+and the tasks the selection skips) and write nothing; a SQLite path that does
+not exist is not created. --yaml ASSETS.yaml declares one required asset of
+one no-input function of SOURCE (an AssetWorkflow manifest).
 
 positional arguments:
-  SOURCE               trusted UTF-8 Python file
+  SOURCE                trusted UTF-8 Python file
 
 options:
-  -h, --help           show this help message and exit
-  --yaml ASSETS.yaml   one required asset on SQLite
-  --db PATH            new SQLite database
-  --postgres           trusted local PostgreSQL Unix socket via
-                       RUSTFLOW_POSTGRES_DSN
-  --artifact-root ABS  existing private artifact store
-  --completed-empty    record coverage on either backend when one standalone
-                       producer returns COMPLETED_EMPTY for one asset; no
-                       artifact store
-  --empty-asset KEY    on either backend, pin COMPLETED_EMPTY for one key of a
-                       standalone two-asset producer; the other key returns up
-                       to 2 KiB of local bytes
-  --asset KEY          exact declared key (repeatable; with --artifact-root,
-                       repeat once to select a pair)
-  --dry-run            preview impact without execution
-
-Multi-task reports list all non-producer tasks in downstream, including the
-prerequisites. A sole named prerequisite returning bytes reports a local
-artifact reference, not the bytes. A failed prerequisite leaves the producer
-pending without evidence and followers blocked (exit 1); independent roots
-still run. An uncertain prerequisite outcome produces no execution report. If
-prerequisite bytes are missing or corrupt, the producer does not run and there
-is no execution report (exit 2); use inspect-materialization to read the held
-producer state.
+  -h, --help            show this help message and exit
+  --yaml ASSETS.yaml    AssetWorkflow manifest of one required asset
+  --db PATH             SQLite database
+  --postgres            trusted local PostgreSQL Unix socket via
+                        RUSTFLOW_POSTGRES_DSN
+  --artifact-root PATH  existing private local artifact store for bytes or
+                        declared task objects
+  --object-store FILE   JSON configuration of an S3-compatible bucket for
+                        values above the inline limit
+  --trust-codecs        allow pickle and custom codecs to encode and decode
+                        this run's values
+  --asset KEY           materialize asset KEY and what it needs (repeatable);
+                        the rest are skipped
+  --partition [DOMAIN=]KEY
+                        materialize the partition KEY of the plan's
+                        partitioned assets (repeatable)
+  --partitions [DOMAIN=]FIRST..LAST|all
+                        materialize the partitions from FIRST to LAST
+                        (inclusive), or all of them
+  --dry-run             show what the run would materialize and skip, and
+                        write nothing
 ```

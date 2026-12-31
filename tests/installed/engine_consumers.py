@@ -145,7 +145,7 @@ assets:
 producers:
   apply:
     callable: tasks.apply
-    record_assets: [dest:orders]
+    assets: [dest:orders]
     inputs:
       batches: {asset: raw:orders, unconsumed: true, versions: all}
 """

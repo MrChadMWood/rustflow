@@ -11,7 +11,6 @@ Most messages also say what was written. *Nothing was written* means that repeat
 | Code | When it happens | What to do |
 | --- | --- | --- |
 | <code id="ENGINE_ASSET_INVALID">ENGINE_<wbr>ASSET_<wbr>INVALID</code> | The value given as an asset is not an asset key. | Name the asset as `namespace:name`. |
-| <code id="ENGINE_ASSET_SELECTION">ENGINE_<wbr>ASSET_<wbr>SELECTION</code> | `rflow materialize --asset KEY` (without `--artifact-root`) named a key that no task of the plan declares, or the plan has partitioned assets. | Name asset keys that the plan's tasks declare, or select partitions with `rflow run --partition`. Nothing was written. |
 | <code id="ENGINE_CLAIM_REFUSED">ENGINE_<wbr>CLAIM_<wbr>REFUSED</code> | A worker may not take the task: it is not registered, belongs to another deployment incarnation, is draining, is not eligible, or the task prefers other workers for now. | Run the task from an eligible worker, or change the worker profile or eligibility policy. `rflow tasks explain` shows why each worker is refused. |
 | <code id="ENGINE_COMMIT_UNKNOWN">ENGINE_<wbr>COMMIT_<wbr>UNKNOWN</code> | The connection to the store was lost while a change was being committed, so it is not known whether the change took effect. | Repeat the same command: it is idempotent. Or inspect the run to see what was recorded. |
 | <code id="ENGINE_EXECUTION">ENGINE_<wbr>EXECUTION</code> | The worker loop of `rflow run`, `rflow resume` or `rflow rerun` stopped. When the store stopped answering while the worker held a lease, the task bodies were stopped. | Fix the cause given in the message, then resume the run. Tasks that were stopped are retried or held as their policy says. |
@@ -107,6 +106,7 @@ Most messages also say what was written. *Nothing was written* means that repeat
 | <code id="EXCLUDE_EMPTY">EXCLUDE_<wbr>EMPTY</code> | The exclusion leaves no task to run. | Exclude fewer tasks. |
 | <code id="EXCLUDE_UNKNOWN_TASK">EXCLUDE_<wbr>UNKNOWN_<wbr>TASK</code> | The exclusion names a task the plan does not have. | Check the task name against the flow. |
 | <code id="RERUN_PARTITION_OUTSIDE_PARENT">RERUN_<wbr>PARTITION_<wbr>OUTSIDE_<wbr>PARENT</code> | The rerun's partitions name a slice or a domain that the parent run did not select. | Rerun only partitions the parent run selected, or start a new run for the others. |
+| <code id="RERUN_UNKNOWN_ASSET">RERUN_<wbr>UNKNOWN_<wbr>ASSET</code> | `rflow rerun --parent RUN --asset KEY` named a key that no task of the plan declares. | Check the asset key against the flow's declared assets. Nothing was written. |
 | <code id="SELECT_EMPTY">SELECT_<wbr>EMPTY</code> | The selection names no task and no asset. | Name at least one task or asset to rerun. |
 | <code id="SELECT_UNKNOWN_ASSET">SELECT_<wbr>UNKNOWN_<wbr>ASSET</code> | The selection names an asset that no task of the plan materializes. | Check the asset key against the flow's declared assets. |
 | <code id="SELECT_UNKNOWN_TASK">SELECT_<wbr>UNKNOWN_<wbr>TASK</code> | The selection names a task the plan does not have. | Check the task name against the flow. |

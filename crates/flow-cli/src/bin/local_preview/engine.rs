@@ -150,10 +150,9 @@ pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
 pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
     // Every task that declares assets records them on the engine (G-04),
-    // with or without an artifact root: subsettable and yielding bodies,
-    // empty assets and a `materialize` selection (`selected_assets`)
-    // included. Only the old `rflow materialize` command forms still run
-    // the old materialization route, and they do not come here.
+    // with or without an artifact root: subsettable and yielding bodies
+    // and empty assets included. `rflow materialize` is a run of the plan
+    // (its `--asset` selection is the run context's `select`).
     let checks: [(bool, Facet); 4] = [
         (plan.keyed_child.is_some(), facet("keyed_child", 6)),
         (plan.monthly_window.is_some(), facet("monthly_window", 6)),
@@ -209,20 +208,17 @@ fn single_asset_slot(plan: &Plan, producer: &str) -> Option<String> {
     task.records().then(|| slot.clone())
 }
 
-/// The engine's asset declaration of a task that declares assets: the
-/// slots of the assets it records in this run (`requested`, every declared
-/// one without a selection) and its checks over them.
-fn task_assets(task: &wire::Task, requested: &dyn Fn(&str) -> bool) -> flow_engine::TaskAssets {
+/// The engine's asset declaration of a task that declares assets: its
+/// asset slots and its checks over them. A run's selection may narrow a
+/// subsettable task's invocation to some of them
+/// (`flow_engine::link::narrowed`).
+fn task_assets(task: &wire::Task) -> flow_engine::TaskAssets {
     use flow_model::result_bundle::CheckSeverity as Declared;
     flow_engine::TaskAssets {
-        outputs: asset_slots(task)
-            .into_iter()
-            .filter(|(asset, _)| requested(asset))
-            .collect(),
+        outputs: asset_slots(task).into_iter().collect(),
         checks: task
             .checks
             .iter()
-            .filter(|(_, check)| requested(&check.asset))
             .map(|(name, check)| {
                 let severity = match check.severity {
                     Some(Declared::Warn) => flow_store_api::CheckSeverity::Warn,
@@ -422,7 +418,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         .tasks
         .iter()
         .filter(|task| task.records())
-        .map(|task| (task.name.clone(), task_assets(task, &|_| true)))
+        .map(|task| (task.name.clone(), task_assets(task)))
         .collect();
     let code = PlanCode {
         code,
@@ -430,7 +426,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         functions,
     }
     .to_code();
-    let mut lowered = Lowered {
+    Ok(Lowered {
         plan: PlanSpec {
             tasks,
             code: Some(code.clone()),
@@ -471,95 +467,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             context: None,
         },
         code,
-    };
-    if !plan.selected_assets.is_empty() {
-        select_assets(plan, &mut lowered.plan)?;
-    }
-    Ok(lowered)
-}
-
-/// The refusal of a `rflow materialize` selection the plan cannot meet.
-fn selection_refused(why: &str) -> Error {
-    Error::Engine(format!(
-        "ENGINE_ASSET_SELECTION: {why}; select declared, unpartitioned asset keys \
-         (partitions are selected with rflow run --partition); nothing was written"
-    ))
-}
-
-/// Narrow a lowered plan to `rflow materialize --asset KEY`: the tasks that
-/// produce the selected assets and every task they depend on, through data
-/// inputs and `after`. A subsettable producer records exactly the selected
-/// keys it declares, each required; any other producer records all of its
-/// assets, since its invocation is indivisible (selecting one member of a
-/// non-subsettable producer expands to the whole invocation). Tasks that
-/// only follow the producers do not run.
-fn select_assets(plan: &Plan, spec: &mut PlanSpec) -> Result<()> {
-    if !spec.partitions.is_empty() {
-        return Err(selection_refused("the plan has partitioned assets"));
-    }
-    let selected = &plan.selected_assets;
-    let mut keep: std::collections::BTreeSet<String> = Default::default();
-    for key in selected {
-        let Some(task) = plan.tasks.iter().find(|task| task.assets.contains(key)) else {
-            return Err(selection_refused(&format!("no task declares asset {key}")));
-        };
-        keep.insert(task.name.clone());
-    }
-    for producer in &keep {
-        let task = plan
-            .tasks
-            .iter()
-            .find(|task| &task.name == producer)
-            .ok_or(Error::Contract)?;
-        if !task.subsettable {
-            continue;
-        }
-        let requested = |asset: &str| selected.iter().any(|key| key == asset);
-        let narrowed = task_assets(task, &requested);
-        let slots: Vec<&String> = narrowed.outputs.values().collect();
-        let spec_task = spec
-            .tasks
-            .iter_mut()
-            .find(|spec_task| &spec_task.task == producer)
-            .ok_or(Error::Contract)?;
-        spec_task.outputs.retain(|slot| slots.contains(&&slot.slot));
-        for slot in &mut spec_task.outputs {
-            slot.required = true;
-        }
-        spec.assets.insert(producer.clone(), narrowed);
-    }
-    let mut pending: Vec<String> = keep.iter().cloned().collect();
-    while let Some(name) = pending.pop() {
-        let task = spec
-            .tasks
-            .iter()
-            .find(|task| task.task == name)
-            .ok_or(Error::Contract)?;
-        for edge in &task.after {
-            if keep.insert(edge.predecessor.clone()) {
-                pending.push(edge.predecessor.clone());
-            }
-        }
-    }
-    spec.tasks.retain(|task| keep.contains(&task.task));
-    spec.assets.retain(|task, _| keep.contains(task));
-    spec.requires.retain(|task, _| keep.contains(task));
-    spec.order.retain(|task, _| keep.contains(task));
-    spec.sources.retain(|task, _| keep.contains(task));
-    spec.structure
-        .bindings
-        .retain(|task, _| keep.contains(task));
-    let bound: Vec<String> = spec
-        .structure
-        .bindings
-        .values()
-        .flatten()
-        .map(|binding| binding.asset.clone())
-        .collect();
-    spec.structure
-        .assets
-        .retain(|asset, _| bound.contains(asset));
-    Ok(())
+    })
 }
 
 /// The run parameters of a run submitted without any.
@@ -1489,6 +1397,11 @@ fn linked_rerun_form<S: Store>(args: &[OsString], parent: &Path, engine: &mut En
                     command.push_str(&format!(" --from {}", task.to_string_lossy()));
                 }
             }
+            "--asset" => {
+                if let Some(key) = args.next() {
+                    command.push_str(&format!(" --asset {}", key.to_string_lossy()));
+                }
+            }
             "--include-downstream" => command.push_str(" --downstream"),
             "--include-upstream" => command.push_str(" --upstream"),
             "--dry-run" => dry_run = true,
@@ -2317,7 +2230,10 @@ fn execute(
         let request =
             partitions::with_selection(lowered.request, plan.partitions.as_ref(), &selection)?;
         let slices = dry_run(&target, &lowered.plan, &request)?;
-        return Ok(Outcome::Reply(partitions::dry_run_json(&slices), 0));
+        return Ok(Outcome::Reply(
+            partitions::dry_run_json(&lowered.plan, &request, &slices),
+            0,
+        ));
     }
     let slots = options.slots.unwrap_or(1);
     if slots > 0 && linked.is_none() {
@@ -2343,12 +2259,19 @@ fn execute(
                 .context
                 .clone()
                 .filter(|_| !selection.is_empty());
-            // Refuse an invalid plan before a new deployment is created.
-            let found = flow_engine::plan::validate(
+            // Refuse an invalid plan, or an `--asset` selection it cannot
+            // meet, before a new deployment is created.
+            let mut found = flow_engine::plan::validate(
                 &lowered.plan,
                 &lowered.request,
                 &flow_engine::Limits::default(),
             );
+            if found.is_empty()
+                && let Ok(Some(select)) = lowered.request.selected()
+                && let Err(more) = flow_engine::link::select(&lowered.plan, &select)
+            {
+                found = more;
+            }
             if !found.is_empty() {
                 return Err(engine_error(flow_engine::Error::Invalid(found)));
             }
@@ -2555,7 +2478,11 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
         let full = page.tasks.len() == MAX_DISCOVERY_PAGE as usize;
         for (invocation, attempt) in &page.tasks {
             *counts.entry(invocation.state.as_str()).or_default() += 1;
-            all_succeeded &= invocation.state == InvocationState::Succeeded;
+            // A task the run's selection leaves out is not an incomplete
+            // part of the run (`rflow run --asset`, `rflow materialize`).
+            all_succeeded &= invocation.state == InvocationState::Succeeded
+                || (invocation.state == InvocationState::Skipped
+                    && invocation.failure.as_deref() == Some(flow_engine::link::NOT_SELECTED));
             let mut task = task_json(engine, invocation, attempt.as_ref(), &mut json_codecs)?;
             if invocation.state == InvocationState::Ready
                 && let Some(inputs) = unavailable.get(&invocation.id.task)

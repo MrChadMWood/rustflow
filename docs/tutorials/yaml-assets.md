@@ -43,8 +43,8 @@ All four files, including `snapshot.yaml` below, are in the repository under
 
 `read_sales` returns a list of rows; `output_codec: json` tells RustFlow to store
 that list and pass it to `publish_totals` as its `sales` argument.
-`publish_totals` declares two assets with `record_assets` and returns bytes for
-each key. It also reports the `has_regions` check, which the YAML attaches to
+`publish_totals` declares two assets with `assets`, which records them with
+the task's success, and returns bytes for each key. It also reports the `has_regions` check, which the YAML attaches to
 `sales:totals/by_region`.
 
 ## Look at the plan
@@ -117,14 +117,14 @@ Validate it, then materialize the asset into its own database. `snapshot` in
 
 ```sh
 rflow validate-asset-yaml snapshot.yaml
-rflow materialize tasks.py --yaml snapshot.yaml --db snapshot.sqlite --artifact-root "$PWD/artifacts"
+rflow materialize tasks.py --yaml snapshot.yaml --db snapshot.sqlite
 rflow inspect-materialization sales:raw/daily --db snapshot.sqlite
 ```
 
 Validation prints the parsed manifest with `"status":"ASSET_MANIFEST_VALIDATED"`.
-Materialize and inspect print the same report: status `succeeded`, a
-materialization ID and a 106-byte artifact. This route materializes one task
-with no inputs and up to 2 KiB of output. The
+Materialize prints the engine run report, in which `snapshot` succeeded and
+recorded `sales:raw/daily`; inspect prints that newest materialization. The
+manifest form materializes one task with no inputs. The
 [`rflow materialize` reference](../reference/cli/materialize.md) lists its
 options.
 

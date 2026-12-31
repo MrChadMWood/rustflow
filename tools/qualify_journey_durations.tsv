@@ -5,9 +5,7 @@ daily_backfill_large_resume_4096	1418.449
 backend_parity	579.974
 workspace/flow-store: unittests src/lib.rs	375.757
 tools-tests/test_python_file_workflow.py	266.418
-ordinary_artifact_input_materialization	262.247
 tools-tests/test_source_cli.py	253.230
-postgres-ordinary_subset_materialization	250.012
 daily_backfill_large_resume	237.000
 tools-tests/test_prepared_projects.py	234.617
 engine_deferral	120.000
@@ -17,10 +15,7 @@ native-postgres/local_preview_ten_thousand_task_plan_pages_and_records_budgets	2
 tools-tests/test_publication_journey.py	200.093
 ordinary_environment_lifecycle	199.400
 guide_examples	160.000
-postgres-ordinary_scalar_batch_materialization	153.225
 tools-tests/test_source_finalization_repeat.py	170.708
-postgres-ordinary_mixed_materialization	143.822
-postgres-ordinary_two_scalar_materialization	140.354
 postgres-fault-backend-loss	129.358
 tools-tests/test_secret_worker.py	127.528
 tutorial_examples	120.000
@@ -35,15 +30,12 @@ ordinary_daily_schedule	119.000
 worked_case_sqlite	109.667
 tools-tests/test_credential_driver_workflow.py	100.167
 tools-tests/test_native_controls.py	99.195
-postgres-ordinary_materialization_staging_retry	99.000
 tools-tests/test_trusted_python_results.py	98.637
 tools-tests/test_trusted_builder.py	91.432
 shared_deployment_control	88.569
 shared_deployment_workers	86.000
 postgres-ordinary_environment_lifecycle	82.800
 workspace/flow-cli: unittests src/main.rs	81.872
-postgres-ordinary_scalar_materialization	81.086
-ordinary_materialization_staging_retry	81.000
 local-hij/postgres-history	80.913
 tools-tests/test_selected_provider_dependencies.py	171.645
 postgres-fault-paused-worker	77.621
@@ -52,12 +44,8 @@ postgres-engine_loss_policy	160.000
 postgres-engine_budgets	70.000
 fault-paused-worker	75.287
 daily_backfill_stage_restart	66.502
-postgres-ordinary_completed_empty	65.867
-postgres-ordinary_gated_materialization	65.544
 tools-tests/test_managed_output.py	63.983
 postgres-scalar-renewal	62.871
-postgres-ordinary_multi_materialization	62.144
-postgres-ordinary_materialization_dag	61.806
 plan_limit_boundary	61.000
 ordinary_rerun	59.514
 native-postgres/reuses_reserved_owners_for_scalar_attempts_and_resolves_only_exact_ack	57.186
@@ -71,7 +59,6 @@ postgres-ordinary_retry	49.003
 ordinary_postgres_approved_runs	49.000
 tools-tests/test_native_checks.py	48.914
 ordinary_retry	47.592
-postgres-ordinary_materialization	47.179
 tools-tests/test_blueprint_composition.py	46.518
 tools-tests/test_journey.py	45.665
 postgres-renewable-lifetimes	44.910
@@ -89,10 +76,8 @@ tools-tests/test_gate.py	40.016
 shared_deployment_isolated_nodes	40.000
 tools-tests/test_asset_authoring.py	38.729
 ordinary_renewal	38.233
-postgres-ordinary_materialization_artifact_restore	38.027
 ordinary_hold	37.988
 ordinary_tolerant_join	37.701
-ordinary_scalar_batch_materialization	37.220
 native-postgres/supervises_native_ack_loss_and_stale	37.218
 shared_deployment_modes	37.000
 tools-tests/test_reader_controls.py	36.812
@@ -105,10 +90,8 @@ tools-tests/test_candidate_slot.py	35.735
 manual_orders_capture_recovery	35.673
 postgres-ordinary_hooks	34.862
 tools-tests/test_task_failure_diagnostics.py	34.592
-ordinary_mixed_materialization	34.253
 ordinary_hooks	33.958
 tools-tests/test_ordinary_external_operations.py	33.778
-ordinary_two_scalar_materialization	33.506
 local-hij/ordered-pass-correction	33.244
 postgres-fault-run-cancel-race	32.828
 native-postgres/ordinary-object-postgres	32.734
@@ -124,8 +107,6 @@ ordinary_named_fanout	30.514
 tools-tests/test_local_engine_sdk.py	30.400
 postgres-paged-ordered-merge-sensor	30.302
 ordinary_postgres_preprovision	30.262
-ordinary_subset_materialization	29.817
-postgres-dependent_materialization	29.185
 tools-tests/test_builder_rejection_recovery.py	28.304
 tools-tests/test_partition_completeness.py	28.142
 tools-tests/test_output_sets.py	27.881
@@ -134,7 +115,6 @@ postgres-automation-independent-hosts	27.473
 postgres-fault-cancel-race	26.470
 ordinary_postgres_json	25.976
 ordinary_yaml_retry	25.700
-ordinary_materialization_artifact_restore	25.512
 incremental_capture	24.305
 ordinary_linked_json	24.197
 tools-tests/test_controls.py	24.136
@@ -166,7 +146,6 @@ yaml-sqlite-linked-json	18.214
 tools-tests/test_alias_declaration.py	18.028
 ordinary_durable_progress	18.000
 postgres-s3-restore-activation	18.000
-ordinary_scalar_materialization	17.820
 control_dag	17.576
 postgres-ordinary_yaml_json	17.471
 local-hij/workspace-sqlite-browser	17.395
@@ -180,14 +159,11 @@ local-hij/ordered-detached	16.822
 fault-cancel-race	16.731
 ordinary_postgres_s3_objects	16.506
 native-postgres/local_preview_thousand_task_plan_pages_and_records_budgets	16.418
-ordinary_gated_materialization	16.193
-ordinary_materialization_dag	15.969
 postgres-ordinary_cancel	15.956
 local-hij/independent-destinations-restored	15.868
 local-hij/ordinary-capture-consumers	15.766
 postgres-ordinary_resources	15.699
 postgres-control_dag	15.541
-ordinary_completed_empty	15.397
 tools-tests/test_task_groups.py	15.344
 native-postgres/postgres_exclusion_release_preserves_once_and_operation_admission	15.291
 ordinary_named_upstream	15.207
@@ -229,7 +205,6 @@ tools-tests/test_local_repair.py	11.570
 tools-tests/test_semantic_fence.py	11.524
 grouped_inbox_delivery	11.489
 local-hij/checked-ordered-archive	11.368
-ordinary_multi_materialization	11.193
 tools-tests/test_cold_refusals.py	11.010
 postgres-ordinary_asset_run	11.000
 postgres-ordinary_claim_race	11.000
@@ -238,7 +213,6 @@ local-hij/capture-recency	10.871
 tools-tests/test_control_sequences.py	10.806
 workspace/flow-runtime: tests/protected_consumption_sqlite.rs	10.636
 tools-tests/test_construction_members.py	10.544
-dependent_materialization	10.495
 ordinary_postgres_artifact	10.443
 tools-tests/test_checked_local_sql.py	10.427
 local-hij/named-ancestry-browser--postgres--inactive-linked	10.313
@@ -266,7 +240,6 @@ engine_values	8.938
 tools-tests/test_required_window_execution.py	8.912
 workspace/flow-runtime: tests/exec_memory.rs	8.821
 tools-tests/test_sdk_asset_client.py	8.781
-ordinary_materialization	8.753
 ordinary_artifact_restore	8.738
 local-hij/observed-transform-browser	8.731
 ordinary_failure_reexecution	8.661

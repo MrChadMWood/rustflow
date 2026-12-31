@@ -840,77 +840,49 @@ def build_parser():
         "materialize",
         help="materialize declared assets (all, or the selected keys and what they need)",
         description=(
-            "Without --artifact-root, --completed-empty, --empty-asset and --yaml, run the "
-            "plan on the execution engine like rflow run, which records every declared asset "
-            "with its task's accepted success; repeat --asset KEY to run only the producers "
-            "of those keys and the tasks they depend on. A subsettable producer materializes "
-            "exactly the selected keys it declares; any other producer materializes all of "
-            "its assets. The report is the engine run report. "
-            "With --artifact-root, materialize one to four assets from one producer with one worker. "
-            "SQLite and PostgreSQL support a root producer with up to three followers. "
-            "Both also support one root prerequisite directly before the producer "
-            "and up to two followers. On either backend, the producer may bind that "
-            "prerequisite's committed scalar result (None, bool, or signed 64-bit integer) "
-            "or up to 2 KiB of committed bytes verified against the same-host artifact store "
-            "reference, via one named input instead of after. "
-            "Followers must depend directly or transitively "
-            "on the producer via after and may also name the prerequisite. "
-            "Both backends also support two named producer inputs from two distinct roots. "
-            "Both roots must commit scalar results, not bytes, before the producer can run. "
-            "This shape allows no producer after and at most one "
-            "control-only follower. The follower must name the producer in after and "
-            "may also name either or both roots. "
-            "SQLite also supports exactly two scalar tasks in a named DATA chain "
-            "ending at a producer of one required asset, without after edges or followers. "
-            "Only the producer declares assets. No retries. "
-            "Return bytes for one asset or a dict of bytes for exactly the declared assets, "
-            "up to 2 KiB total, independent of the input limit. "
-            "On either backend, --asset KEY selects one output from a sole producer with "
-            "subsettable=True and two to four declared keys. It takes only requested_asset "
-            "and returns up to 2 KiB of bytes. On either backend, repeat --asset to select two "
-            "distinct keys from a sole subsettable producer declaring three or four keys. "
-            "It takes only requested_assets (a sorted list) and returns a dict of bytes "
-            "for exactly those two keys, up to 2 KiB total. With --dry-run, show the "
-            "static impact (every sibling of a non-subsettable producer) without a backend or artifact store."
-        ),
-        epilog=(
-            "Multi-task reports list all non-producer tasks in downstream, including the "
-            "prerequisites. A sole named prerequisite returning bytes reports a local artifact reference, "
-            "not the bytes. A failed prerequisite leaves the producer pending without evidence "
-            "and followers blocked (exit 1); independent roots still run. "
-            "An uncertain prerequisite outcome produces no execution report. "
-            "If prerequisite bytes are missing or corrupt, "
-            "the producer does not run and there is no execution report (exit 2); use "
-            "inspect-materialization to read the held producer state."
+            "Run the plan on the execution engine like rflow run, which records every "
+            "declared asset with its task's accepted success; repeat --asset KEY to run only "
+            "the producers of those keys and the tasks they need, and skip the rest "
+            "(not_selected). A subsettable producer materializes exactly the selected keys it "
+            "declares, each then required; any other producer materializes all of its assets. "
+            "A key's value is any value of the default codec; EMPTY records it as "
+            "intentionally empty. The report is the engine run report. With --dry-run, show "
+            "the run's dry run (each task that would run, the asset keys it would record and "
+            "the tasks the selection skips) and write nothing; a SQLite path that does not "
+            "exist is not created. --yaml ASSETS.yaml declares one required asset of one "
+            "no-input function of SOURCE (an AssetWorkflow manifest)."
         ),
         allow_abbrev=False,
     )
     materialize.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
-    materialize.add_argument("--yaml", metavar="ASSETS.yaml", help="one required asset on SQLite")
-    _add_backend(materialize, db_help="new SQLite database", required=False, postgres_help=_SOCKET_ONLY)
     materialize.add_argument(
-        "--artifact-root", metavar="ABS", help="existing private artifact store"
+        "--yaml", metavar="ASSETS.yaml", help="AssetWorkflow manifest of one required asset",
+    )
+    _add_backend(materialize, db_help="SQLite database", required=False, postgres_help=_SOCKET_ONLY)
+    _add_artifact_root(materialize)
+    materialize.add_argument(
+        "--object-store", metavar="FILE",
+        help="JSON configuration of an S3-compatible bucket for values above the inline limit",
     )
     materialize.add_argument(
-        "--completed-empty", action="store_true",
-        help=(
-            "record coverage on either backend when one standalone producer returns "
-            "COMPLETED_EMPTY for one asset; no artifact store"
-        ),
-    )
-    materialize.add_argument(
-        "--empty-asset", metavar="KEY", action="append",
-        help=(
-            "on either backend, pin COMPLETED_EMPTY for one key of a standalone "
-            "two-asset producer; the other key returns up to 2 KiB of local bytes"
-        ),
+        "--trust-codecs", action="store_true",
+        help="allow pickle and custom codecs to encode and decode this run's values",
     )
     materialize.add_argument(
         "--asset", metavar="KEY", action="append",
-        help="exact declared key (repeatable; with --artifact-root, repeat once to select a pair)",
+        help="materialize asset KEY and what it needs (repeatable); the rest are skipped",
     )
     materialize.add_argument(
-        "--dry-run", action="store_true", help="preview impact without execution"
+        "--partition", metavar="[DOMAIN=]KEY", action="append",
+        help="materialize the partition KEY of the plan's partitioned assets (repeatable)",
+    )
+    materialize.add_argument(
+        "--partitions", metavar="[DOMAIN=]FIRST..LAST|all", action="append",
+        help="materialize the partitions from FIRST to LAST (inclusive), or all of them",
+    )
+    materialize.add_argument(
+        "--dry-run", action="store_true",
+        help="show what the run would materialize and skip, and write nothing",
     )
     inspect_materialization = commands.add_parser(
         "inspect-materialization", help="read one asset's stored report", allow_abbrev=False,
@@ -1801,52 +1773,8 @@ def _main(argv, deployments):
             run.error("--new-run starts a run with a new name; omit --run-id")
     if options.command == "plan" and options.yaml is None and options.json:
         plan.error("--json requires --yaml")
-    if options.command == "materialize":
-        if options.yaml is not None and (
-            options.postgres or options.asset is not None or options.empty_asset is not None
-            or options.completed_empty or options.dry_run
-        ):
-            materialize.error("--yaml requires SQLite and no selection or alternate completion mode")
-        engine_form = (
-            options.artifact_root is None and options.yaml is None
-            and options.empty_asset is None and not options.completed_empty
-            and not options.dry_run
-        )
-        if options.asset is not None and len(options.asset) > 2 and not engine_form:
-            materialize.error("expected one key or two distinct keys")
-        if options.empty_asset is not None:
-            if (
-                len(options.empty_asset) != 1
-                or (options.db is None and not options.postgres)
-                or options.artifact_root is None
-                or options.asset is not None
-                or options.completed_empty
-                or options.dry_run
-            ):
-                materialize.error(
-                    "--empty-asset requires one key, a backend, and an artifact store, "
-                    "without selection, dry run, or --completed-empty"
-                )
-        elif options.completed_empty:
-            if (
-                (options.db is None and not options.postgres)
-                or options.artifact_root is not None
-                or options.asset is not None
-                or options.dry_run
-            ):
-                materialize.error(
-                    "completed-empty requires a backend and no selection, dry run, or artifact store"
-                )
-        elif options.dry_run:
-            if (
-                options.asset is None
-                or options.db is not None
-                or options.postgres
-                or options.artifact_root is not None
-            ):
-                materialize.error("dry-run requires an asset and no backend or store")
-        elif options.db is None and not options.postgres:
-            materialize.error("execution requires a backend")
+    if options.command == "materialize" and options.db is None and not options.postgres:
+        materialize.error("materialize requires --db or --postgres")
     if options.command == "rerun" and not (options.task or options.asset):
         rerun.print_usage(sys.stderr)
         rerun.exit(
@@ -1886,27 +1814,18 @@ def _main(argv, deployments):
             print(json.dumps(report, separators=(",", ":")))
             return 0
         if options.command == "materialize":
-            selection = {}
-            if options.asset is not None:
-                selection = (
-                    {"asset": options.asset[0]}
-                    if len(options.asset) == 1
-                    else {"assets": sorted(options.asset)}
-                )
-            if options.dry_run:
-                report = local.preview_materialization(options.source, **selection)
-                print(json.dumps(report, separators=(",", ":")))
-                return 0
             try:
                 report = local.materialize(
                     options.source,
                     options.db,
                     postgres=options.postgres,
+                    assets=options.asset,
+                    partitions=(options.partition or []) + (options.partitions or []) or None,
                     artifact_root=options.artifact_root,
+                    object_store=options.object_store,
+                    trust_codecs=options.trust_codecs,
                     yaml=options.yaml,
-                    completed_empty=options.completed_empty,
-                    empty_asset=None if options.empty_asset is None else options.empty_asset[0],
-                    **selection,
+                    dry_run=options.dry_run,
                 )
                 status = 0
             except local.LocalRunIncomplete as exc:

@@ -1828,11 +1828,7 @@ pub static RULES: &[Rule] = &[
         hint: "use rflow materialize",
         check: |i| {
             let plan = i.plan;
-            // The engine materializes a `selected_assets` selection, and
-            // runs subsettable tasks of any plan.
-            if !plan.selected_assets.is_empty() && !i.read.engine {
-                return at(true, "/selected_assets");
-            }
+            // The engine runs subsettable tasks of any plan.
             if i.read.materialization {
                 return None;
             }

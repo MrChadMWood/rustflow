@@ -306,8 +306,11 @@ def main():
             source.write_text('from rflow.local import task\n\n'
                               '@task(assets=["warehouse:target"])\ndef independent():\n    return b"native-only"\n')
             env = {key: val for key, val in os.environ.items() if key != "PYTHONPATH"}
-            accepted = subprocess.run([flow, "materialize", source, "--db", db, "--artifact-root", artifacts],
-                                      cwd=work, env=env, capture_output=True, timeout=40)
+            # An old-route materialization store, written by the frozen
+            # native command (`rflow materialize` runs on the engine).
+            fixture = Path(__file__).resolve().parents[2] / "tests/installed/fixtures/old_materialization_store.py"
+            accepted = subprocess.run([flow.with_name("python"), "-I", "-B", fixture, source, "--db", db, artifacts],
+                                      cwd=work, env=env, capture_output=True)
             assert accepted.returncode == 0, (accepted.stdout, accepted.stderr)
             assert json.loads(accepted.stdout)["status"] == "succeeded"
             roots = export_selections(flow, work, db, observation, snapshot, witnesses, obs, env)

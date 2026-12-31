@@ -509,16 +509,6 @@ _JOURNEY_GROUPS = (
             journey("ordinary_objects"),
             journey("ordinary_linked_json", "--yaml", name="yaml-sqlite-linked-json"),
             journey("ordinary_renewal"),
-            *(
-                item
-                for script in (
-                    "ordinary_materialization_artifact_restore",
-                    "ordinary_mixed_materialization",
-                    "ordinary_completed_empty",
-                    "ordinary_subset_materialization",
-                )
-                for item in (journey(script), postgres(script))
-            ),
         ),
     ),
     (
@@ -527,7 +517,6 @@ _JOURNEY_GROUPS = (
             map(
                 journey,
                 (
-                    "ordinary_materialization",
                     "incremental_capture",
                     "manual_orders_capture_recovery",
                     "grouped_inbox_delivery",
@@ -540,9 +529,6 @@ _JOURNEY_GROUPS = (
                     "ordinary_named_recovery",
                     "ordinary_named_slot_repair",
                     "ordinary_named_upstream",
-                    "ordinary_materialization_dag",
-                    "ordinary_gated_materialization",
-                    "ordinary_multi_materialization",
                     "ordinary_multi_repair",
                     "ordinary_recovery",
                     "ordinary_restore_activation",
@@ -578,18 +564,9 @@ _JOURNEY_GROUPS = (
     (
         "regressions-and-postgres",
         (
-            journey(
-                "ordinary_artifact_input_materialization", "--faults", "--postgres"
-            ),
-            journey("ordinary_two_scalar_materialization"),
-            postgres("ordinary_two_scalar_materialization"),
-            journey("dependent_materialization"),
-            postgres("dependent_materialization"),
             *map(
                 journey,
                 (
-                    "ordinary_scalar_batch_materialization",
-                    "ordinary_scalar_materialization",
                     "ordinary_retry",
                     "ordinary_cancel",
                     "ordinary_resume",
@@ -598,12 +575,6 @@ _JOURNEY_GROUPS = (
             *map(
                 postgres,
                 (
-                    "ordinary_scalar_batch_materialization",
-                    "ordinary_scalar_materialization",
-                    "ordinary_gated_materialization",
-                    "ordinary_materialization_dag",
-                    "ordinary_multi_materialization",
-                    "ordinary_materialization",
                     "ordinary_multi_repair",
                     "ordinary_recovery",
                     "ordinary_restore_activation",
@@ -861,8 +832,6 @@ _JOURNEY_GROUPS = (
             postgres("ordinary_claim_race"),
             journey("ordinary_durable_progress"),
             postgres("ordinary_durable_progress"),
-            journey("ordinary_materialization_staging_retry"),
-            postgres("ordinary_materialization_staging_retry"),
             journey("ordinary_postgres_approved_runs"),
             journey("ordinary_keyed_seal_loss"),
             journey("ordinary_renewal", "--runner-loss", name="ordinary_renewal_runner_loss"),
