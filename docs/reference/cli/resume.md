@@ -28,10 +28,10 @@ options:
                         without running
   --artifact-root PATH  existing private local artifact store for bytes or
                         declared task objects
-  --object-store FILE   owner-private (0600) JSON configuration of an
-                        S3-compatible bucket for task values above the inline
-                        limit (SQLite or PostgreSQL; with or without
-                        --artifact-root)
+  --object-store FILE   JSON configuration of an S3-compatible bucket for task
+                        values above the inline limit (SQLite or PostgreSQL;
+                        with or without --artifact-root); keep it mode 0600:
+                        one other users can read is used after a warning
   --trust-codecs        allow pickle and custom codecs to encode and decode
                         this run's values
   --keyed-child FUNCTION

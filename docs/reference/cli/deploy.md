@@ -456,8 +456,9 @@ resolve (--backend NAME | --profile FILE)`.
 
 --backend NAME reads $RUSTFLOW_PROFILE_DIR/NAME.json (default
 $XDG_CONFIG_HOME/rustflow/backends, else ~/.config/rustflow/backends).
---profile FILE reads that file. A profile is owner-private (0600) JSON,
-version 1, for example:
+--profile FILE reads that file. A profile is JSON, version 1; keep it and
+its password file mode 0600 (one other users can read is used after a
+FILE_NOT_PRIVATE warning). For example:
   {"version": 1, "backend": "sqlite", "path": "/abs/deployment.db"}
   {"version": 1, "backend": "postgres",
    "url": "postgresql://USER@HOST:5432/DB?sslrootcert=/ca.pem",

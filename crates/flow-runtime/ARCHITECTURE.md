@@ -247,9 +247,14 @@ most 1 MiB.
 ## Leases, deadlines, cancellation
 
 - One renewal mechanism: the coordinator renews every running attempt at a third of the
-  lease. A renewal answered `Stale` sets the attempt's stop reason to `LeaseLost`; so does
-  a lease the worker could not renew in time (it stops before the lease ends by its own
-  clock). A long task keeps its lease for as long as the worker lives.
+  lease. A renewal answered `Stale` or `Inactive` sets the attempt's stop reason to
+  `LeaseLost`; so does a lease the worker could not renew in time (it stops before the
+  lease ends by its own clock). A long task keeps its lease for as long as the worker lives.
+- `rflow restore deactivate` (and `recovery-deactivate` on an engine deployment) refuses
+  every later write as `Inactive`. The worker's next renewal stops the body as above; a
+  control step refused first ends the loop with `ExecError::Inactive`, which interrupts
+  it. Either way the body is killed and nothing is completed. The spec leaves physical
+  stop to the executor (PROTOCOLS 4.6); this one stops what it runs.
 - The body's `Stop` also carries the lease end on the worker's clock, moved by each
   renewal, so a body stops when its lease ends even while the coordinator is blocked (a
   store call that does not return). `ExecOptions::on_stall` names a hook a guard thread

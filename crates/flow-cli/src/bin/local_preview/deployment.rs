@@ -49,7 +49,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,14 +131,8 @@ fn private_file(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
             format!("the {what} is not a regular file"),
         ));
     }
-    if metadata.permissions().mode() & 0o077 != 0
-        || metadata.uid() != rustix::process::getuid().as_raw()
-    {
-        return Err(refused(
-            "DEPLOY_PROFILE",
-            format!("the {what} must be owned by this user and private (mode 0600)"),
-        ));
-    }
+    // No host hardening: a file other users may read is used after a warning.
+    flow_runtime::flow_artifacts::private::warn_unless_private(what, path, &metadata);
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))

@@ -19,7 +19,9 @@ and --target T [--project DIR].
 
 Check, copy and reactivate an execution-engine deployment:
   status      read the deployment namespace, incarnation and active state
-  deactivate  deactivate the expected deployment
+  deactivate  deactivate the expected deployment; a worker still running a
+              task stops its body at its next lease renewal or control
+              step, completes nothing and exits (effects so far remain)
   copy        copy the inactive SQLite deployment to a new database
   validate    validate the expected inactive deployment; external values
               are verified in the given stores (without one, every

@@ -416,8 +416,14 @@ next = "Name it with one of `--target T`, `--backend NAME` and `--profile FILE`.
 
 [codes.DEPLOY_PROFILE]
 section = "deployments"
-when = "The deployment profile, or a file it names such as a password file, cannot be used: it is not an absolute path, not a regular private file, too large, or not a valid profile."
+when = "The deployment profile, or a file it names such as a password file, cannot be used: it is not an absolute path, not a regular file, too large, or not a valid profile. A file that other users can read is used after a `FILE_NOT_PRIVATE` warning."
 next = "Fix the profile or the file that the message names."
+
+[codes.FILE_NOT_PRIVATE]
+section = "deployments"
+source = "crates/flow-artifacts/src/private.rs"
+when = "Warning: a backend profile, a password file or an S3 configuration or credentials file is open to other users or owned by another user. The message names the file and its mode; RustFlow reads it and continues."
+next = "Make the file private (`chmod 0600`, owned by the user that runs `rflow`), or ignore the warning."
 
 [codes.DEPLOY_EXISTS]
 section = "deployments"

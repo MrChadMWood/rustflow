@@ -18,6 +18,40 @@ class GeneratedReference(unittest.TestCase):
         public_docs.check_generated(public_docs.ROOT)
 
 
+class HiddenCommands(unittest.TestCase):
+    """Old command forms with a qualified engine equivalent still run but are
+    listed neither by `rflow --help` nor in the command reference."""
+
+    def test_hidden_commands_parse_and_are_not_listed(self):
+        import contextlib
+        import io
+        import sys
+
+        sys.path.insert(0, str(public_docs.ROOT / "python"))
+        try:
+            from rflow import _local_cli
+        finally:
+            sys.path.pop(0)
+        hidden = _local_cli.HIDDEN
+        self.assertTrue({"schedule", "backfill", "provision-postgres", "restore-postgres",
+                         "recovery-status", "recovery-deactivate"} <= hidden)
+        parser = _local_cli.build_parser()
+        listed = parser.format_help().split()
+        for name in hidden:
+            with self.subTest(name=name):
+                self.assertNotIn(name, listed)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exit:
+                    parser.parse_args([name, "--help"])
+                self.assertEqual(exit.exception.code, 0)
+                self.assertIn(f"usage: rflow {name}", out.getvalue())
+                self.assertFalse((public_docs.ROOT / "docs" / "reference" / "cli"
+                                  / f"{name}.md").exists())
+        index = (public_docs.ROOT / "docs" / "reference" / "cli" / "index.md").read_text()
+        for name in hidden:
+            self.assertNotIn(f"`rflow {name}`", index)
+
+
 class GeneratedRegions(unittest.TestCase):
     def test_declared_lanes_fill_their_interpreter_matrix_region(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -175,9 +175,9 @@ The report on standard output is the run report that `rflow inspect` prints.
   that run, or reports it with nothing to do once it has finished.
 
 On PostgreSQL, use `--postgres` in place of `--db orders.sqlite`; jobs on
-different machines share the deployment in the same way. RustFlow's
-[`rflow schedule`](../reference/cli/schedule.md) commands are a separate,
-SQLite-only preview and are not needed for this.
+different machines share the deployment in the same way. A project's
+[`schedules:` section](schedules.md) runs flows on a calendar without an
+outside scheduler.
 
 ## Pass a Python object between tasks
 

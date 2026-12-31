@@ -11,7 +11,8 @@
 //! 4 (header form, signed payload hash), one connection per request, bounded
 //! by a deadline around every socket operation. HTTPS uses rustls with the
 //! configured CA bundle (or the system bundle). The process holds the
-//! credentials (an owner-private configuration file; never argv or logs).
+//! credentials (a configuration file, which should be private to the user;
+//! never argv or logs).
 
 use crate::{
     ArtifactError, ArtifactRef, ArtifactStore, Result, StoredObject, copy_verified, digest_hex,
@@ -23,7 +24,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     net::{TcpStream, ToSocketAddrs},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -144,22 +145,20 @@ fn valid_prefix(prefix: &str) -> bool {
             })
 }
 
-/// The bytes of one owner-private file: mode 0600 or 0400, owned by this
-/// user, not a symlink, at most 16 KiB.
-fn read_private(path: &Path) -> Result<Vec<u8>> {
+/// The bytes of one credentials file: a regular file, not a symlink, at
+/// most 16 KiB. One that is not private to this user (mode 0600 or 0400,
+/// owned by this user) is read after one warning.
+fn read_private(path: &Path, what: &str) -> Result<Vec<u8>> {
     let file = File::options()
         .read(true)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(path)
         .map_err(|_| CONFIG)?;
     let meta = file.metadata().map_err(|_| CONFIG)?;
-    if !meta.is_file()
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o077 != 0
-        || meta.len() > MAX_CONFIG_BYTES
-    {
+    if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
         return Err(CONFIG);
     }
+    crate::private::warn_unless_private(what, path, &meta);
     let mut raw = Vec::new();
     file.take(MAX_CONFIG_BYTES + 1)
         .read_to_end(&mut raw)
@@ -167,7 +166,8 @@ fn read_private(path: &Path) -> Result<Vec<u8>> {
     Ok(raw)
 }
 
-/// The access key pair of an owner-private JSON file: its
+/// The access key pair of a JSON file (private to the user, or read after a
+/// warning): its
 /// `access_key_id` and `secret_access_key`. Other members (an object store
 /// configuration's endpoint, bucket and so on) are not read, so a store
 /// configuration file serves. The secret is never formatted.
@@ -198,7 +198,8 @@ impl S3Keys {
             access_key_id: String,
             secret_access_key: String,
         }
-        let keys: Keys = serde_json::from_slice(&read_private(path)?).map_err(|_| CONFIG)?;
+        let keys: Keys = serde_json::from_slice(&read_private(path, "S3 credentials file")?)
+            .map_err(|_| CONFIG)?;
         Ok(Self::new(keys.access_key_id, keys.secret_access_key))
     }
 
@@ -242,10 +243,14 @@ fn valid_name(name: &str) -> bool {
 }
 
 impl S3Store {
-    /// Read one owner-private JSON configuration file (mode 0600 or 0400,
-    /// owned by this user, not a symlink).
+    /// Read one JSON configuration file (a regular file, not a symlink; one
+    /// that is not mode 0600 or 0400 and owned by this user is read after a
+    /// warning).
     pub fn from_file(path: &Path) -> Result<Self> {
-        Self::new(serde_json::from_slice(&read_private(path)?).map_err(|_| CONFIG)?)
+        Self::new(
+            serde_json::from_slice(&read_private(path, "S3 configuration file")?)
+                .map_err(|_| CONFIG)?,
+        )
     }
 
     pub fn new(config: S3Config) -> Result<Self> {
@@ -1696,7 +1701,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_read_from_an_owner_private_file_only() {
+    fn keys_are_read_from_a_file_other_users_can_read_after_a_warning() {
         let dir = std::env::temp_dir().join(format!("rf-s3-keys-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("keys.json");
@@ -1707,7 +1712,12 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644))
             .unwrap();
-        assert_eq!(S3Keys::from_file(&path).unwrap_err(), CONFIG);
+        assert_eq!(S3Keys::from_file(&path).unwrap().access_key_id, "AK");
+        // A symlink is still refused.
+        let link = dir.join("link.json");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(S3Keys::from_file(&link).unwrap_err(), CONFIG);
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
             .unwrap();
         let keys = S3Keys::from_file(&path).unwrap();

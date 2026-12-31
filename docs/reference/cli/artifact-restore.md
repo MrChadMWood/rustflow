@@ -22,8 +22,9 @@ options:
                         RUSTFLOW_POSTGRES_DSN
   --artifact-root ROOT  the run's private local artifact store
   --object-store CONFIG
-                        the run's owner-private (0600) S3-compatible bucket
-                        configuration (execution-engine runs)
+                        the run's S3-compatible bucket configuration
+                        (execution-engine runs; keep it mode 0600: one other
+                        users can read is used after a warning)
   --run-id RUN          the execution-engine run, when the deployment holds
                         several
 ```

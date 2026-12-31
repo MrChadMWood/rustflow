@@ -66,6 +66,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
             late_deadline_report,
         ),
         ("cancellation_reaches_a_running_body", cancellation),
+        (
+            "deactivation_stops_a_running_body_and_completes_nothing",
+            deactivation,
+        ),
         ("one_worker_serves_several_runs_and_plans", several_runs),
         ("renewal_keeps_the_lease_of_a_long_task", renewal),
         (
@@ -745,6 +749,65 @@ fn cancellation<D: Deployment>(h: &Harness<D>) {
     assert_eq!(report.status.counts.succeeded, 0);
     assert_eq!(report.worker.lost, 1);
     assert_eq!(report.worker.succeeded + report.worker.failed, 0);
+}
+
+/// `rflow restore deactivate` while a body runs: the worker's next write is
+/// answered `Inactive`. A renewal stops the body as a lost lease; a control
+/// step that comes first ends the loop, which interrupts it. Either way the
+/// body stops, nothing is completed and the call is `ExecError::Inactive`.
+fn deactivation<D: Deployment>(h: &Harness<D>) {
+    const LEASE_MS: u32 = 600;
+    let mut engine = h.engine();
+    let run = submit(
+        &mut engine,
+        &plan(vec![task("first"), after("second", &["first"])]),
+        "deactivated",
+    );
+    // As in `cancellation`, the lease cannot end by itself; the renewal is
+    // made due after the deactivation.
+    h.controls.freeze_clock(engine.now_ms().unwrap());
+    let lease_clock = LeaseClock::manual();
+    let ledger = Ledger::default();
+    let seen = ledger.clone();
+    let reasons: Arc<Mutex<Vec<StopReason>>> = Arc::default();
+    let stopped = reasons.clone();
+    let programs = program(move |attempt, stop| {
+        seen.note(attempt);
+        let outcome = until_stopped(stop);
+        if let Outcome::Stopped(reason) = &outcome {
+            stopped.lock().unwrap().push(*reason);
+        }
+        outcome
+    });
+    let result = thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            let options = ExecOptions {
+                lease_ms: LEASE_MS,
+                lease_clock: lease_clock.clone(),
+                ..options(1)
+            };
+            execute(&mut h.engine(), &programs, &run.run, &options)
+        });
+        ledger.wait_for("deactivated/first", 1);
+        engine.deactivate().unwrap();
+        lease_clock.advance(Duration::from_millis(u64::from(LEASE_MS) / 3));
+        worker.join().unwrap()
+    });
+    assert!(matches!(result, Err(ExecError::Inactive)), "{result:?}");
+    let reasons = reasons.lock().unwrap().clone();
+    assert!(
+        matches!(
+            reasons[..],
+            [StopReason::LeaseLost] | [StopReason::Interrupted]
+        ),
+        "{reasons:?}"
+    );
+    assert_eq!(ledger.total(), 1);
+    // Nothing was completed: the attempt is still the one dispatch.
+    assert_eq!(
+        row(&mut engine, &run, "first").state,
+        InvocationState::Running
+    );
 }
 
 fn several_runs<D: Deployment>(h: &Harness<D>) {
