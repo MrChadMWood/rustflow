@@ -373,7 +373,12 @@ impl<S: Store> Engine<S> {
                     next.map_or_else(|| "none".to_owned(), |tick| tick::rfc3339(tick.at_s))
                 )));
             }
-            Err(error) => return Err(not_a_tick(format!("{at}: {error}"))),
+            Err(error) => {
+                return Err(not_a_tick(format!(
+                    "{at}: {}",
+                    schedule::tick_error(name, &definition.schedule, error)
+                )));
+            }
         };
         let previous = definition.schedule.before(at_s).ok().flatten();
         let mut document: Json =

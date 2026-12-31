@@ -228,6 +228,28 @@ class SqlitePartitionedFlows(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("SELECT_UNKNOWN_ASSET", err)
 
+    def test_an_early_extent_start_reaches_back_and_keeps_now_inside(self):
+        """W7: a time domain's pinned calendar reaches back to its assets'
+        earliest extent start and still ends fifteen years after the
+        current five-year period; an extent before 1970 is refused."""
+        import time
+        project = _project_dir(self, "", flows=("orders",))
+        flow = project / "flows" / "orders.py"
+        flow.write_text(_PARTITIONED.replace('start="2024-01-01"', 'start="2009-06-01"'),
+                        encoding="utf-8")
+        frame = _project._desired(_project.load(project, target="lite"), project, "lite")
+        calendar = {d["name"]: d for d in frame["partitions"]["domains"]}[
+            "daily.America.New_York"]["calendar"]
+        year = time.gmtime().tm_year
+        self.assertEqual(calendar["start_utc"], 1104537600, "2005-01-01")
+        self.assertEqual(time.gmtime(calendar["end_utc"]).tm_year, year - year % 5 + 15)
+        flow.write_text(_PARTITIONED.replace('start="2024-01-01"', 'start="1969-01-01"'),
+                        encoding="utf-8")
+        with self.assertRaisesRegex(_project.ProjectError,
+                                    "PARTITION_HORIZON: partition domain daily.America.New_York: "
+                                    "an asset's extent: start 1969-01-01.* is before 1970"):
+            _project._desired(_project.load(project, target="lite"), project, "lite")
+
     def test_flows_that_bind_an_asset_differently_are_refused(self):
         project = _project_dir(self, "", flows=("orders", "late"))
         (project / "flows" / "orders.py").write_text(_PARTITIONED, encoding="utf-8")

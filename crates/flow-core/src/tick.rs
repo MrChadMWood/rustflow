@@ -93,6 +93,15 @@ impl Offsets {
         Ok(Self::Table(intervals))
     }
 
+    /// The pinned `[start, end)` UTC seconds of a table; `None` for
+    /// `Fixed`, which has no horizon.
+    pub fn horizon(&self) -> Option<(i64, i64)> {
+        match self {
+            Self::Fixed => None,
+            Self::Table(intervals) => Some((intervals.first()?.0, intervals.last()?.1)),
+        }
+    }
+
     /// The offset in force at UTC second `at`.
     pub fn offset_at(&self, at: i64) -> Result<i32, TickError> {
         match self {
@@ -535,6 +544,15 @@ mod tests {
             spec: Spec::Cron(Cron::parse(text).unwrap()),
             offsets,
         }
+    }
+
+    #[test]
+    fn a_table_has_a_horizon_and_utc_none() {
+        assert_eq!(
+            berlin().horizon(),
+            Some((at("2027-01-01T00:00:00Z"), at("2028-01-01T00:00:00Z")))
+        );
+        assert_eq!(Offsets::Fixed.horizon(), None);
     }
 
     #[test]

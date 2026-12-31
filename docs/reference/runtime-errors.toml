@@ -662,8 +662,8 @@ next = "Name a schedule of the flow."
 
 [codes.SCHEDULE_NOT_A_TICK]
 section = "schedules"
-when = "The instant given to `--tick` or `--at` is not a UTC instant or a tick of the schedule."
-next = "Give a tick of the schedule as `YYYY-MM-DDTHH:MM:SSZ` or as a tick key `YYYYMMDDTHHMMSSZ`; `rflow schedules show` lists them."
+when = "The instant given to `--tick` or `--at` is not a UTC instant or a tick of the schedule, or lies outside the schedule's pinned calendar, whose range the message gives."
+next = "Give a tick of the schedule as `YYYY-MM-DDTHH:MM:SSZ` or as a tick key `YYYYMMDDTHHMMSSZ`; `rflow schedules show` lists them. For an older tick, set the schedule's `start` in the project file to the earliest tick you need and apply the project: the calendar then reaches back to it. `start` is also the schedule's first tick."
 
 [codes.SCHEDULE_SKIP]
 section = "schedules"
@@ -813,6 +813,11 @@ next = "Change the domain's definition in the project instead."
 section = "partitions"
 when = "A partition key is not 1 to 128 letters, digits, `_`, `.`, `:` or `-`, is given twice, or is both added and retired."
 next = "Correct the key that the message names."
+
+[codes.PARTITION_HORIZON]
+section = "partitions"
+when = "A time partition lies outside the domain's pinned calendar, or an asset's extent `start` is before 1970. The calendar reaches from the current five-year period, or back to the earliest extent `start` of the domain's assets, to fifteen years after the current period's start."
+next = "Give the asset an earlier `start` to reach older partitions, and apply the project again; a plan made in a later five-year period moves the end forward."
 
 [codes.PARTITION_KEY_UNKNOWN]
 section = "partitions"

@@ -152,7 +152,7 @@ Skipping the same tick again changes nothing. Refusals:
 
 | Code | Meaning |
 | --- | --- |
-| `SCHEDULE_NOT_A_TICK` | the instant is not one of the schedule's ticks; the message names the next one |
+| `SCHEDULE_NOT_A_TICK` | the instant is not one of the schedule's ticks (the message names the next one), or lies outside its pinned calendar (the message gives the range; see [run a schedule's history](#run-a-schedules-history)) |
 | `SCHEDULE_TICK_DISPATCHED` | the tick's run already started; cancel the run instead |
 | `SCHEDULE_TICK_REQUESTED` | the tick is requested and about to start; cancel its run once it exists, or pause the schedule |
 | `SCHEDULE_TICK_PASSED` | the schedule already decided the tick (coalesced, missed or skipped): it never runs |
@@ -174,6 +174,53 @@ its time as `missed_deadline` instead of running it, whatever the mode. With
 previous tick's run finished, and `on-failure` says what a failed one does
 to the ticks after it. Backfilling ranges a schedule never covered is a
 separate operation, not a catch-up mode.
+
+## Run a schedule's history
+
+A schedule's timezone offsets are pinned when the project is planned, from
+1 January of the current five-year period through fifteen years after it.
+An older tick is outside that calendar: a campaign of `rflow backfills
+create --schedule S` over it cannot compute its ticks (`rflow backfills
+show` reports the failed evaluation), and `rflow run FLOW --schedule S
+--tick` and `rflow schedules skip` refuse it with `SCHEDULE_NOT_A_TICK`,
+which gives the range:
+
+```text
+SCHEDULE_NOT_A_TICK: 2024-03-01T08:00:00Z: outside the pinned calendar horizon of schedule
+nightly (2025-01-01T00:00:00Z to 2040-01-01T00:00:00Z); set the schedule's start earlier ...
+```
+
+Set the schedule's `start` to the earliest tick you need, quoted, and
+apply. The calendar then reaches back to 1 January of that start's
+five-year period, and its end stays fifteen years after the current
+period's start:
+
+```yaml
+schedules:
+  nightly:
+    flow: orders
+    cron: "0 0 * * *"
+    timezone: America/Los_Angeles
+    start: "2024-01-01T00:00:00Z"
+```
+
+```sh
+rflow project plan --target prod --out plan.json && rflow project apply plan.json --target prod
+rflow backfills create orders --schedule nightly \
+    --from 2024-01-01T00:00:00Z --to 2024-04-01T00:00:00Z --target prod
+```
+
+`start` is also the schedule's first tick. A new schedule catches up
+from it: with `catchup: latest`,
+the default, only the latest missed tick runs, and with `all` every tick
+since `start` does, so choose the mode before applying an early start. An
+applied schedule keeps its cursor, so moving its `start` back only widens
+the calendar. A start before 1970 is refused.
+
+The end of the calendar moves when a plan made in a later five-year period
+is applied: the plan shows each schedule as an `update`, and until it is
+applied `rflow run --target` counts it as a pending change. Ticks within
+ten years of the last apply are always inside.
 
 ## Schedule partitioned flows
 

@@ -156,9 +156,72 @@ class Parsing(unittest.TestCase):
         self.assertIsNone(utc["calendar"]["tzif"])
         if _project._tzif("America/New_York") is not None:
             self.assertIsNotNone(nightly["calendar"]["tzif"])
+        self.assertEqual(utc["calendar"]["end_utc"], end, "the end follows the current period")
+        early = _project._automations(self.load(
+            "schedules:\n  old:\n    flow: orders\n    cron: '0 0 * * *'\n"
+            "    start: '2009-06-01T00:00:00Z'\n")["settings"])[0]["calendar"]
+        self.assertEqual((early["start_utc"], early["end_utc"]), (_utc(2005), end))
+        with self.assertRaisesRegex(_project.ProjectError,
+                                    r"rflow_project.yml:\d+: schedules.old.start must not be "
+                                    "before 1970"):
+            _project._automations(self.load(
+                "schedules:\n  old:\n    flow: orders\n    cron: '0 0 * * *'\n"
+                "    start: '1960-01-01T00:00:00Z'\n")["settings"])
         cron = next(entry for entry in nightly["values"] if entry["path"] == "cron")
         self.assertEqual((cron["value"], cron["origin"]), ("0 2 * * *", "explicit"))
         self.assertTrue(cron["source"].endswith("rflow_project.yml:9"))
+
+    def test_an_unquoted_instant_names_its_key_and_the_quoted_form(self):
+        with self.assertRaises(_project.ProjectError) as caught:
+            self.load("schedules:\n  nightly:\n    flow: orders\n    every: 1h\n"
+                      "    start: 2009-06-01T00:00:00Z  # history\n")
+        self.assertEqual(
+            str(caught.exception),
+            'rflow_project.yml:10: YAML_AMBIGUOUS_SCALAR: start: 2009-06-01T00:00:00Z reads '
+            'as a date in YAML; quote it as start: "2009-06-01T00:00:00Z"')
+        with self.assertRaises(_project.ProjectError) as caught:
+            self.load("schedules:\n  nightly: {flow: orders, every: 1h, paused: yes}\n")
+        self.assertEqual(
+            str(caught.exception),
+            'rflow_project.yml:7: YAML_AMBIGUOUS_SCALAR: paused: yes reads as a boolean in '
+            'YAML; quote it as paused: "yes"')
+
+
+def _utc(year):
+    import calendar
+    return calendar.timegm((year, 1, 1, 0, 0, 0))
+
+
+class Horizon(unittest.TestCase):
+    """The pinned calendar horizon at a fixed current year (W7, F10): an
+    early ``start`` widens it backwards only, so the current period and ten
+    years after it are always inside; a start before 1970 is refused."""
+
+    def horizon(self, start, year=2026):
+        return _project._horizon(start, "rflow_project.yml:9: AUTOMATION_START: schedule s", year)
+
+    def test_no_start_pins_the_current_period_and_fifteen_years(self):
+        self.assertEqual(self.horizon(None), (_utc(2025), _utc(2040)))
+        self.assertEqual(self.horizon(None, year=2030), (_utc(2030), _utc(2045)))
+
+    def test_an_early_start_reaches_back_and_keeps_now_inside(self):
+        import time
+        self.assertEqual(self.horizon("2009-06-01T00:00:00Z"), (_utc(2005), _utc(2040)))
+        self.assertEqual(self.horizon("2024-01-01T00:00:00Z"), (_utc(2020), _utc(2040)))
+        self.assertEqual(self.horizon("1970-01-01T00:00:00Z"), (_utc(1970), _utc(2040)))
+        start, end = _project._horizon("2009-06-01T00:00:00Z", "x")
+        self.assertTrue(start <= time.time() < end - 10 * 365 * 86400)
+
+    def test_a_current_or_future_start_does_not_move_it(self):
+        self.assertEqual(self.horizon("2026-12-31T00:00:00Z"), (_utc(2025), _utc(2040)))
+        self.assertEqual(self.horizon("2033-01-01T00:00:00Z"), (_utc(2025), _utc(2040)))
+
+    def test_a_start_before_1970_is_refused(self):
+        with self.assertRaisesRegex(
+                _project.ProjectError,
+                r"^rflow_project.yml:9: AUTOMATION_START: schedule s: start "
+                r"1969-12-31T00:00:00Z is before 1970"):
+            self.horizon("1969-12-31T00:00:00Z")
 
 
 class SqliteSchedules(unittest.TestCase):

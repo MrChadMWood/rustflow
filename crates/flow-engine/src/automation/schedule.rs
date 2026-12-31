@@ -365,7 +365,13 @@ pub(crate) fn evaluate<T: Tx>(
         Ok(Some((first, last)))
     })();
     let (first, last) = match ticks {
-        Err(error) => return Ok(failed(mutations, next, error.to_string())),
+        Err(error) => {
+            return Ok(failed(
+                mutations,
+                next,
+                tick_error(&row.name, &definition.schedule, error),
+            ));
+        }
         Ok(None) => {
             // Nothing due: only the due time moves.
             next.due_at_ms = match definition.schedule.next_after(after_s.max(through_s)) {
@@ -669,6 +675,23 @@ pub fn next_ticks(
     Ok(out)
 }
 
+/// Why a tick of schedule `name` cannot be computed, for people: the
+/// pinned calendar's range and how to move it. The horizon reaches back to
+/// the schedule's `start` (or the current five-year period) and forward
+/// fifteen years past the current period, as pinned at the last apply.
+pub fn tick_error(name: &str, schedule: &Schedule, error: TickError) -> String {
+    match (error, schedule.offsets.horizon()) {
+        (TickError::Horizon, Some((start, end))) => format!(
+            "{error} of schedule {name} ({} to {}); set the schedule's start earlier in the \
+             project file to reach further back (it is also the first tick), and apply the \
+             project again to move the end forward",
+            tick::rfc3339(start),
+            tick::rfc3339(end)
+        ),
+        (error, _) => error.to_string(),
+    }
+}
+
 /// The most ticks [`upcoming`], `rflow schedules show --next` and `rflow
 /// project show --next` list.
 pub const MAX_NEXT_TICKS: u32 = 100;
@@ -745,7 +768,12 @@ impl<S: Store> Engine<S> {
                     next.map_or_else(|| "none".to_owned(), |tick| tick::rfc3339(tick.at_s))
                 )));
             }
-            Err(error) => return Err(not_a_tick(format!("{at}: {error}"))),
+            Err(error) => {
+                return Err(not_a_tick(format!(
+                    "{at}: {}",
+                    tick_error(name, schedule, error)
+                )));
+            }
         };
         let key = tick::key(at_s);
         if let Some(request) = tx.load_request(name, &key)? {
@@ -855,4 +883,41 @@ pub(crate) fn skip_ahead(row: &AutomationRow, request: &AutomationRequestRow) ->
         && request.state == RequestState::Skipped
         && request.reason == Some(RequestReason::Operator)
         && tick::parse_key(&request.key).is_some_and(|at_s| at_s * 1000 > evaluated_through_ms(row))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tick_outside_the_horizon_names_the_range_and_the_start_that_extends_it() {
+        let at = |text: &str| tick::parse_rfc3339(text).unwrap();
+        let schedule = Schedule {
+            spec: Spec::Cron(Cron::parse("0 8 * * *").unwrap()),
+            offsets: Offsets::table(vec![(
+                at("2025-01-01T00:00:00Z"),
+                at("2040-01-01T00:00:00Z"),
+                0,
+            )])
+            .unwrap(),
+        };
+        let error = schedule
+            .next_after(at("2024-03-01T08:00:00Z") - 1)
+            .unwrap_err();
+        assert_eq!(
+            tick_error("nightly", &schedule, error),
+            "outside the pinned calendar horizon of schedule nightly (2025-01-01T00:00:00Z to \
+             2040-01-01T00:00:00Z); set the schedule's start earlier in the project file to \
+             reach further back (it is also the first tick), and apply the project again to \
+             move the end forward"
+        );
+        let fixed = Schedule {
+            offsets: Offsets::Fixed,
+            ..schedule
+        };
+        assert_eq!(
+            tick_error("nightly", &fixed, TickError::Horizon),
+            "outside the pinned calendar horizon"
+        );
+    }
 }
