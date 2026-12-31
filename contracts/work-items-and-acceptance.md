@@ -38,13 +38,24 @@ From the repository root:
 ```sh
 python3 -B tools/project.py task R32-M1-01 --tests
 python3 -B tools/project.py check-contracts
+python3 -B tools/project.py route-report
 ```
 
-The first command displays the static task and its joined acceptance specifications. It does not execute them. The second checks the adopted catalogs, source references, dependency graph and reciprocal case ownership. Neither command is a product test or release decision; reports retain `product_qualification: NOT_RUN`.
+The first command displays the static task and its joined acceptance specifications. It does not execute them. The second checks the adopted catalogs, source references, dependency graph, reciprocal case ownership, binding routes and the frozen case set. The third prints strict PASS counts by binding route and, for each `old` or `mixed` binding, what it uses of the old route, with the cases grouped by each use (the list of cases a facet move or command removal must rebind). None of these commands is a product test or release decision; reports retain `product_qualification: NOT_RUN`.
+
+The acceptance case set is frozen. [acceptance-ids.txt](acceptance-ids.txt) lists every `acceptance_id`, one per line, sorted. `check-contracts` refuses a catalog whose ids differ from the list, so adding or removing a case changes that file in the same commit.
 
 The schema version is `2`. Existing `STATIC_WORK_ITEM_CONTRACTS` and `STATIC_ACCEPTANCE_CONTRACTS` record types remain recognizable. IDs, stages, joins and authority paths are explicit. No validator may require an LF task, an old release-gate ID, a nonempty predecessor-reader selection or an original qualification/performance count in order to accept this scope.
 
-A case's `current_binding: null` means that this catalog does not advertise a verified executable command for the whole new oracle. It does not mean related code or tests are absent. A routine implementation change may add a binding object with nonempty `command`, `covers` and `limitations` strings, plus an optional nonempty `inputs` string. Lookup/validation displays this metadata and never executes the command or infers a pass. Adding a binding needs no new schema or approval task. Historical compatibility/reader campaigns are not current bindings; invented commands, renamed old passes and test enumeration cannot close a case.
+A case's `current_binding: null` means that this catalog does not advertise a verified executable command for the whole new oracle. It does not mean related code or tests are absent. A routine implementation change may add a binding object with nonempty `command`, `covers`, `limitations` and `route` strings, plus an optional nonempty `inputs` string. Lookup/validation displays this metadata and never executes the command or infers a pass. Adding a binding needs no new schema or approval task. Historical compatibility/reader campaigns are not current bindings; invented commands, renamed old passes and test enumeration cannot close a case.
+
+`route` records which execution path the binding's commands exercise, determined by reading what each step runs:
+
+- `engine`: every step runs on the execution-engine path: plans without legacy facets under `rflow run`/`resume`, project and deployment commands, `rflow worker`, the engine read, restore, rerun (`--parent`), history and lineage commands, and native tests of `flow-engine`, `flow-store-api`, the `v2` backends, `flow-runtime` `exec` and `flow-artifacts`. An old command form that a step only expects to be refused does not make it old.
+- `old`: every step runs on the frozen old route.
+- `mixed`: some steps or lanes run on each.
+
+An `old` or `mixed` binding also has `old_route`, a nonempty list of what it uses there. Each entry is either a facet name that `engine::legacy_facets` checks (read from `crates/flow-cli/src/bin/local_preview/engine.rs`, so a facet moved to the engine is refused until its bindings are reclassified) or one of these old-route journeys: `approved-runs`, `backfill` (the `rflow backfill` campaign), `capture` (capture, inboxes, delivery and confirmed consumption), `catalog` (catalog publication commands without an engine reader), `check`, `destination`, `history` (the old history operator and outbox), `mapped`, `materialize`, `observation`, `old-store` (old-store native tests), `recovery` (the `recovery-*` and protected recovery verbs), `schedule` and `sensor` (the old schedule and sensor operators). An `engine` binding has no `old_route`.
 
 ## Meaning of PASS and of a subset result
 
@@ -66,9 +77,10 @@ A subset result is not a case pass. Report it separately, and never add subset r
 - A PASS case has a binding and no subset result.
 - A PASS binding names no `cargo`, `tools.tests`, `tools/test-*.sh` or `orders_merge_operator` step.
 - A subset result appears only on a `NOT_RUN` case that has a binding.
-- The command reports `status_counts`, which counts PASS separately from `NOT_RUN_WITH_SUBSET_PASS`.
+- Every binding has a `route` of `engine`, `old` or `mixed`; an `old` or `mixed` binding names its `old_route` uses.
+- The command reports `status_counts`, which counts PASS by binding route (`PASS_ENGINE`, `PASS_OLD_ROUTE`, `PASS_MIXED_ROUTE`) and separately from `NOT_RUN_WITH_SUBSET_PASS`. An old-route or mixed PASS is never part of the engine PASS count.
 
-The validator does not check clause coverage, cargo steps run indirectly by scripts, or gate results. Those remain review obligations.
+The validator does not check clause coverage, cargo steps run indirectly by scripts, whether a recorded route matches what the commands run, or gate results. Those remain review obligations.
 
 `adjustments` holds only text adopted by the user. Binding descriptions, fixture notes and scope caveats belong in `current_binding`, never in `adjustments`.
 
