@@ -235,5 +235,7 @@ bundle or release a consumer. The execution engine's worker opens and closes
 a task's resources in the body's own process, on SQLite and PostgreSQL. A
 failed task's `failure_class` in `rflow inspect` is `resource_setup`,
 `resource_cleanup` or `resource_setup_and_cleanup`, with no message.
-YAML resource declarations, process-scoped resources, and checkpoint or asset
-plans with resources are not supported.
+A task that defers (`deferral="checkpoint_v1"`) opens its resources around
+each segment of its body and closes them before the deferral ends the
+attempt; a continuation opens them again. YAML resource declarations,
+process-scoped resources, and asset plans with resources are not supported.

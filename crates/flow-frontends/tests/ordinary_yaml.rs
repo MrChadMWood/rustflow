@@ -245,13 +245,28 @@ fn generated_fragments_apply_combined_limits_and_closed_shape() {
 }
 
 #[test]
-fn projects_checkpoint_only_on_an_ordinary_scalar_root() {
+fn projects_checkpoint_on_any_ordinary_producer() {
     let source = format!("{HEADER}  seed: {{callable: tasks.seed, deferral: checkpoint_v1}}\n");
     let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
     assert_eq!(
         report["tasks"],
         json!([{"name":"seed","inputs":{},"deferral":"checkpoint_v1"}])
     );
+    // A deferring producer may take inputs and `after`, beside another.
+    let chain = format!(
+        "{HEADER}  seed: {{callable: tasks.seed, deferral: checkpoint_v1}}\n\
+         \x20 step: {{callable: tasks.step, deferral: checkpoint_v1, after: [seed], \
+         inputs: {{value: {{task: seed, output: result}}}}}}\n"
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&chain).unwrap()).unwrap();
+    let deferring: Vec<_> = report["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|task| task["deferral"] == "checkpoint_v1")
+        .map(|task| task["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(deferring, ["seed", "step"]);
     assert!(validate_named_yaml(&source).is_err());
     assert_rejected(
         &source.replace("checkpoint_v1", "true"),

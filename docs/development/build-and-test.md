@@ -617,6 +617,7 @@ Journey families on both release-gate lanes (and every lane of the full matrix):
 - one S3 journey: `ordinary_postgres_s3_objects` exchanges JSON, pickle and custom-codec objects through S3, the one path where the lane's codecs meet the object store. `ordinary_postgres_s3_objects`.
 - recovery evaluators: the hold scan, one request per hold and the acceptance of an evaluator's action through the operator's resolution rules are native engine behaviour, but the evaluator body is the lane's SDK: the `@recovery` decorator, the `Recovery` reply and the refusal of any other reply run in the lane's Python, driven through the installed `rflow` on SQLite and PostgreSQL. `engine_recovery_evaluator`, `postgres-engine_recovery_evaluator`.
 <!-- generated: declared-lanes-release -->
+- deferral in a task graph: checkpoint deferral on any task: the engine's claim, defer and re-entry with pinned inputs, a named limit's slot held across a deferral, retry and loss policy beside it, and a deferring partitioned asset in a backfill, on SQLite and PostgreSQL; the lane's SDK lowers the declarations and its worker passes inputs and the checkpoint together. `engine_deferred_chains`, `postgres-engine_deferred_chains`.
 <!-- end generated: declared-lanes-release -->
 
 Journey families on 3.14 only in the release gate (every lane in the full matrix):

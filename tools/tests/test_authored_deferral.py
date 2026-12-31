@@ -64,13 +64,20 @@ class AuthoredDeferral(unittest.TestCase):
         for source in (
             _SOURCE.replace('deferral="checkpoint_v1"', "deferral=True"),
             _SOURCE.replace("*, checkpoint", "checkpoint"),
-            _SOURCE.replace("*, checkpoint", "*, checkpoint=None"),
             _SOURCE.replace("*, checkpoint", ""),
             _SOURCE.replace("@task(", '@task(assets=["ns:asset"], '),
+        ):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                _local_deferral_worker._declarations(source)
+        # Any task may defer: a checkpoint default, a codec and a second
+        # deferring task are declarations like any other (the wire rules
+        # still bound the old routes).
+        for source in (
+            _SOURCE.replace("*, checkpoint", "*, checkpoint=None"),
             _SOURCE.replace("@task(", '@task(output_codec="json", '),
             _SOURCE + '\n@task(deferral="checkpoint_v1")\ndef other(*, checkpoint): return 0\n',
         ):
-            with self.subTest(source=source), self.assertRaises(ValueError):
+            with self.subTest(source=source):
                 _local_deferral_worker._declarations(source)
 
     def test_declaration_frame_does_not_execute_and_requires_exact_binding(self):

@@ -970,6 +970,11 @@ fn every_code_is_unique_and_every_row_names_its_exit() {
         assert!(!rule.message.contains('\t') && !rule.message.contains('\n'));
         match rule.removal {
             rules::Removal::Stage(stage) => assert!((2..=9).contains(&stage), "{}", rule.code),
+            rules::Removal::Lifted(stage) => assert!(
+                (rules::COMPLETED_STAGE + 1..=9).contains(&stage),
+                "{}",
+                rule.code
+            ),
             rules::Removal::Semantic(reason) => assert!(!reason.is_empty()),
         }
     }
@@ -1365,6 +1370,40 @@ fn hooks_beside_assets_are_refused_only_off_the_engine() {
     );
 }
 
+/// Checkpoint deferral on any task: a deferring task with a data input, a
+/// control predecessor, a trigger rule, an asset, classified retry, a loss
+/// policy and a second deferring task is admitted for the engine on both
+/// backends, and still refused on an old route.
+#[test]
+fn deferral_anywhere_is_refused_only_off_the_engine() {
+    let frame = r#"{"version":1,"source":"...","tasks":[
+        {"name":"a","inputs":{}},
+        {"name":"b","inputs":{"value":"a"},"deferral":"checkpoint_v1","loss_policy":"retry_safe",
+         "retry":{"delay_ms":5}},
+        {"name":"c","inputs":{},"after":["b"],"deferral":"checkpoint_v1","assets":["s:c"]},
+        {"name":"d","inputs":{},"after":["c"],"trigger_rule":"all_done","loss_policy":"retry_safe"}]}"#;
+    let codes = |postgres: bool, engine: bool| -> Vec<&str> {
+        let mut request = requests()[0];
+        request.postgres = postgres;
+        Plan::check_request(frame.as_bytes(), &request, |_| None, |_| engine)
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect()
+    };
+    for postgres in [false, true] {
+        assert!(
+            codes(postgres, true).is_empty(),
+            "{:?}",
+            codes(postgres, true)
+        );
+        let old = codes(postgres, false);
+        assert!(
+            old.iter().any(|code| code.starts_with("DEFERRAL_")),
+            "{old:?}"
+        );
+    }
+}
+
 /// A task's `order` or `gate` is carried by the wire plan but admitted by no
 /// route until claim guard 9 evaluates it.
 #[test]
@@ -1592,7 +1631,7 @@ fn sdk_request_corpus_keeps_every_admission_decision() {
         by_request_rows += usize::from(request_rows > 0);
     }
     assert!(
-        checked > 900 && legacy_refused > 300 && by_request_rows > 300,
+        checked > 900 && legacy_refused > 300 && by_request_rows > 250,
         "{checked} checked, {legacy_refused} legacy refusals, {by_request_rows} by request rows"
     );
     assert!(

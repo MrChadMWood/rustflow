@@ -134,7 +134,7 @@ not authorize selected reexecution, replay of a prepared acceptance, or
 recovery of an uncertain protected destination apply. A plan that another
 option keeps off the execution engine is bounded to an unconfigured scalar
 run or resume without `retry`, assets, managed output codecs, artifacts,
-`all_done` or deferral (`LOSS_POLICY_ROUTE`). On a checkpoint root the same
+`all_done` or deferral (`LOSS_POLICY_ROUTE`). On a deferring task the same
 declaration permits
 [re-entry from its committed checkpoint](resume-details.md#re-enter-a-checkpoint-after-losing-its-continuation)
 after a lost continuation.

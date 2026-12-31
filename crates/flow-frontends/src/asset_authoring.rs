@@ -959,14 +959,12 @@ pub(crate) fn render(
         }
         if let Some(deferral) = properties.get("deferral") {
             let declaration = &deferral.node;
-            if text(declaration).ok() != Some("checkpoint_v1")
-                || scalar_deferral.is_some()
-                || !after.is_empty()
-                || !bindings.is_empty()
-            {
+            // Any producer may defer, with inputs, `after` and beside other
+            // deferring producers: the engine checkpoints each task.
+            if text(declaration).ok() != Some("checkpoint_v1") {
                 return Err(fail(declaration, "YAML_INVALID_DEFERRAL"));
             }
-            scalar_deferral = Some(declaration);
+            scalar_deferral.get_or_insert(declaration);
             producer["deferral"] = "checkpoint_v1".into();
         }
         if let Some(branch) = properties.get("branch") {
@@ -1031,15 +1029,6 @@ pub(crate) fn render(
     // The ordinary allowlists above checked the original clauses, including
     // empty declarations that the richer manifest may omit when normalized.
     if let Some(Projection::Ordinary(source)) = projection {
-        if let Some(declaration) = scalar_deferral
-            && (scalar_all_done
-                || scalar_loss_policy.is_some()
-                || lowered
-                    .iter()
-                    .any(|producer| producer.get("output_codec").is_some()))
-        {
-            return Err(fail(declaration, "YAML_INVALID_DEFERRAL"));
-        }
         // A managed-object graph may pin joins and cutoffs together; the
         // scalar profile keeps them apart.
         if scalar_all_done

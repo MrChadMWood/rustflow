@@ -138,9 +138,6 @@ class TypedConfig(unittest.TestCase):
              self.snapshot, "output_codec cannot share a plan with asset declarations"),
             (SOURCE + '\n@task(after=["consume"], trigger_rule="on_failure")\n'
              "def later():\n    return None\n", self.snapshot, "only the all_done trigger rule"),
-            (SOURCE + '\n@task(deferral="checkpoint_v1")\n'
-             "def poll(*, checkpoint):\n    return 1\n",
-              self.snapshot, "deferral requires"),
         )
         with patch.object(local, "_native") as native:
             for source, snapshot, reason in cases:

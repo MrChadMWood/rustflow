@@ -170,10 +170,9 @@ injected arguments are not inferred. Select a named output explicitly; the
 planner does not choose one of several slots. `rflow plan ... --yaml ... --json`
 shows the resolved bindings.
 
-### Defer one scalar root
+### Defer a task
 
-Declare `deferral: checkpoint_v1` on one producer with no `inputs` or `after`
-dependencies:
+Declare `deferral: checkpoint_v1` on a producer:
 
 ```yaml
 schema_version: 1
@@ -205,10 +204,12 @@ files), and resume with both exact original files goes on.
 For dedicated Unix-socket PostgreSQL, use `--postgres` instead of `--db`.
 
 This uses the [checkpoint contract](resume-details.md#resume-an-authored-checkpoint).
-The checkpoint root has no inputs or `after` dependencies, and the DAG
-cannot use `all_done`, object codecs or an artifact store. PostgreSQL also
-refuses classified retry. A linked rerun that selects the root starts it again
-without a checkpoint.
+Any producer may defer, and several may defer in one DAG. A deferring
+producer may also declare `inputs`, `after`, `trigger_rule`, `retry`,
+`loss_policy` and `output_codec` like any producer. Every call receives the
+producer's inputs and the latest checkpoint, for example
+`def step(value, *, checkpoint)`. A linked rerun that selects a deferring
+producer starts it again without a checkpoint.
 
 ### Pass a JSON result by name
 

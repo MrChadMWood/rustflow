@@ -33,16 +33,6 @@ def consume(config):
     return 0
 """
 
-CHECKPOINT_TASK = """\
-from rflow.local import defer, task
-
-@task(deferral="checkpoint_v1")
-def checkpoint_root(*, checkpoint):
-    if checkpoint is None:
-        return defer(delay_ms=1000, checkpoint=b'{"cursor":7}')
-    return 42
-"""
-
 VALUES = {"enabled": False, "count": -9007199254740993, "label": 'Line "1" \\\nCafe\u0301'}
 
 SCHEMA = {"enabled": "bool", "count": "int", "label": "str"}
@@ -140,14 +130,6 @@ def preflight(cwd, flow, env):
         refuse(flow, cwd, env, args, b"invalid command arguments")
         require(set(cwd.iterdir()) == original_paths and not list(cas.iterdir()),
                 "alternate command changed local state")
-    checkpoint = cwd / "checkpoint.py"
-    checkpoint.write_text(CHECKPOINT_TASK, encoding="utf-8")
-    config.write_bytes(encoded())
-    for verb in ("run", "resume"):
-        refuse(flow, cwd, env, [verb, checkpoint, *sqlite, *use_config],
-               b"deferral requires one scalar root")
-        require(set(cwd.iterdir()) == original_paths | {checkpoint} and not list(cas.iterdir()),
-                "checkpoint route refusal changed local state")
     print("Ambiguous, malformed, unsupported and nonregular inputs refused before effects.", flush=True)
 
 
