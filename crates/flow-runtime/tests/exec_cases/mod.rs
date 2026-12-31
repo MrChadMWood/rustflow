@@ -427,13 +427,18 @@ fn run_context<D: Deployment>(h: &Harness<D>) {
         )
         .unwrap();
     let without = submit(&mut engine, &tasks, "without");
-    type Seen = Vec<(String, i64, Option<String>)>;
+    // (run/task, retries used, epoch, flow, context): every attempt knows
+    // its run, task and dispatch epoch, with a context or without; a plan
+    // submitted directly names no flow.
+    type Seen = Vec<(String, i64, i64, Option<String>, Option<String>)>;
     let seen: Arc<Mutex<Seen>> = Arc::default();
     let record = seen.clone();
     let programs = program(move |attempt, _| {
         record.lock().unwrap().push((
             format!("{}/{}", attempt.run(), attempt.task()),
             attempt.retries_used,
+            attempt.fence.epoch,
+            attempt.flow.clone(),
             attempt.context.clone(),
         ));
         if attempt.task() == "flaky" && attempt.retries_used == 0 {
@@ -452,14 +457,14 @@ fn run_context<D: Deployment>(h: &Harness<D>) {
     assert_eq!(
         seen,
         [
-            ("with/first".to_owned(), 0, some.clone()),
-            ("with/flaky".to_owned(), 0, some.clone()),
-            ("with/flaky".to_owned(), 1, some.clone()),
-            ("with/second".to_owned(), 0, some),
-            ("without/first".to_owned(), 0, None),
-            ("without/flaky".to_owned(), 0, None),
-            ("without/flaky".to_owned(), 1, None),
-            ("without/second".to_owned(), 0, None),
+            ("with/first".to_owned(), 0, 1, None, some.clone()),
+            ("with/flaky".to_owned(), 0, 1, None, some.clone()),
+            ("with/flaky".to_owned(), 1, 2, None, some.clone()),
+            ("with/second".to_owned(), 0, 1, None, some),
+            ("without/first".to_owned(), 0, 1, None, None),
+            ("without/flaky".to_owned(), 0, 1, None, None),
+            ("without/flaky".to_owned(), 1, 2, None, None),
+            ("without/second".to_owned(), 0, 1, None, None),
         ]
     );
 }

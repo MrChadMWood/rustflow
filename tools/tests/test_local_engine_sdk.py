@@ -353,10 +353,10 @@ from rflow.local import run_context, task
 @task
 def report():
     context = run_context()
-    if context is None:
-        return None
-    return {"key": context.key, "kind": context.kind, "day": context.params["day"],
-            "missing": context.cursor, "whole": context.as_dict()}
+    return {"key": context.key, "kind": context.kind, "automation": context.automation,
+            "day": None if context.params is None else context.params["day"],
+            "missing": context.cursor, "whole": context.as_dict(),
+            "identity": [context.run, context.flow, context.task, context.attempt]}
 
 @task
 def plain():
@@ -388,17 +388,54 @@ def plain():
         self.assertEqual(reply, {"version": 1, "status": "succeeded"})
         return _values.decode((values / "out-0").read_bytes(), _values.DEFAULT)
 
-    def test_a_body_reads_the_run_context_and_a_run_without_one_reads_none(self):
-        document = {"automation": "nightly", "kind": "schedule", "key": "20261225T020000Z",
-                    "params": {"day": "2026-12-25"}, "interval": {"start": "a", "end": "b"}}
-        self.assertEqual(self.attempt("report", run=document), {
-            "key": "20261225T020000Z", "kind": "schedule", "day": "2026-12-25",
-            "missing": None, "whole": document,
+    def test_every_run_reads_its_identity_beside_the_context(self):
+        # A plain run: no stored context, but the run, flow, task and epoch.
+        identity = {"run": "run-1", "flow": "sales", "task": "report", "attempt": 1}
+        self.assertEqual(self.attempt("report", identity=identity), {
+            "key": None, "kind": None, "automation": None, "day": None, "missing": None,
+            "whole": {}, "identity": ["run-1", "sales", "report", 1],
         })
-        self.assertIsNone(self.attempt("report"))
+        # A scheduled run's tick, on a later dispatch of the task.
+        tick = {"automation": "nightly", "kind": "schedule", "key": "20261225T020000Z",
+                "params": {"day": "2026-12-25"}, "interval": {"start": "a", "end": "b"}}
+        identity = {"run": "nightly-20261225T020000Z", "flow": "sales", "task": "report",
+                    "attempt": 3}
+        self.assertEqual(self.attempt("report", run=tick, identity=identity), {
+            "key": "20261225T020000Z", "kind": "schedule", "automation": "nightly",
+            "day": "2026-12-25", "missing": None, "whole": tick,
+            "identity": ["nightly-20261225T020000Z", "sales", "report", 3],
+        })
+        # A backfill member, of a plan submitted directly (no flow).
+        member = {"automation": "fill", "kind": "backfill", "key": "2026-12-24",
+                  "params": {"day": "2026-12-24"}}
+        identity = {"run": "fill-2026-12-24", "flow": None, "task": "report", "attempt": 1}
+        self.assertEqual(self.attempt("report", run=member, identity=identity), {
+            "key": "2026-12-24", "kind": "backfill", "automation": "fill", "day": "2026-12-24",
+            "missing": None, "whole": member,
+            "identity": ["fill-2026-12-24", None, "report", 1],
+        })
+        # Without an identity (a request not from the engine) the fields are None.
+        self.assertEqual(self.attempt("report")["identity"], [None, None, None, None])
         # A task that never calls it is unaffected by a context.
-        self.assertEqual(self.attempt("plain", run=document), 7)
+        self.assertEqual(self.attempt("plain", run=tick, identity=identity), 7)
         self.assertEqual(self.attempt("plain"), 7)
+
+    def test_only_a_complete_identity_is_one(self):
+        from rflow import _engine_worker, _values
+
+        good = {"run": "r", "flow": None, "task": "plain", "attempt": 1}
+        for value in ([], None, {**good, "attempt": 0}, {**good, "attempt": True},
+                      {**good, "flow": 1}, {**good, "run": None}, {"run": "r"},
+                      {**good, "extra": 1}):
+            request = {
+                "version": 1, "task": "plain", "inputs": {}, "retry": False, "trusted": False,
+                "outputs": {"return": {"file": "out-0", "codec": _values.DEFAULT}},
+                "dir": str(self.directory),
+                "code": {"kind": "bundle", "path": str(self.directory), "module": "m"},
+                "identity": value,
+            }
+            with self.assertRaises(ValueError, msg=value):
+                _engine_worker._decode_request(local._encode(request))
 
     def test_only_an_object_is_a_run_context(self):
         from rflow import _engine_worker, _values
@@ -430,6 +467,13 @@ def plain():
         whole["params"]["a"].append(3)
         self.assertEqual(context.as_dict(), {"key": "k", "params": {"a": [1, {"b": 2}]}})
         self.assertEqual(context, local.RunContext({"params": {"a": [1, {"b": 2}]}, "key": "k"}))
+        self.assertIsNone(context.run)
+        named = local.RunContext({}, run="r", flow="f", task="t", attempt=2)
+        self.assertEqual((named.run, named.flow, named.task, named.attempt), ("r", "f", "t", 2))
+        self.assertEqual(named.as_dict(), {})
+        self.assertNotEqual(named, local.RunContext({}, run="r", flow="f", task="t", attempt=3))
+        with self.assertRaises(AttributeError):
+            named.run = "other"
 
     def test_partitions_is_a_field_holding_the_request(self):
         context = local.RunContext({"partitions": {"sources": "all"}})

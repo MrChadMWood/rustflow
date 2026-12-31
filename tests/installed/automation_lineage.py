@@ -154,7 +154,7 @@ from rflow.local import run_context, task
 @task
 def report():
     context = run_context()
-    return {"automation": None if context is None else context.automation}
+    return {"automation": context.automation}
 
 
 @task

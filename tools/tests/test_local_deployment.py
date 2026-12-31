@@ -38,7 +38,7 @@ def a(): return 1
 @task(inputs={"x": "a"})
 def b(x):
     context = run_context()
-    return context.params["day"] if context is not None else None
+    return context.params["day"] if context.params is not None else None
 @task(gate={"task": "a", "is": "materialized"})
 def held(): return 1
 @task(gate={"task": "a", "is": "materialized", "otherwise": "skip"})

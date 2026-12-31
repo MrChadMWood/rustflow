@@ -1096,10 +1096,21 @@ def _thawed(value):
 
 
 class RunContext:
-    """Why the current run started, as ``run_context()`` returns it.
+    """Which run, flow, task and attempt is running, and why the run
+    started, as ``run_context()`` returns it.
 
-    Each attribute is one field of the run's stored context, read-only, or
-    ``None`` when the context does not hold it: ``automation`` (the
+    Every attempt has four identity attributes, from the engine: ``run``
+    (the run id), ``flow`` (the registered flow the run was submitted as,
+    such as ``etl.orders``, or ``None`` for a run of a flow file given to
+    ``rflow run FILE``), ``task`` (the task's name) and ``attempt`` (this
+    dispatch's number in the task, from 1; each retry and each re-entry
+    after ``defer`` is a new dispatch). ``(run, task)`` names the task's
+    work in this run across all its dispatches, such as an idempotency key
+    for an external system.
+
+    Every other attribute is one field of the run's stored context,
+    read-only, or ``None`` when the context does not hold it:
+    ``automation`` (the
     automation's name), ``kind`` (``"schedule"``, ``"sensor"``,
     ``"condition"`` or ``"backfill"``), ``key`` (the request key, such as a
     tick instant or a backfill member), ``scheduled_at`` and ``interval``
@@ -1111,19 +1122,25 @@ class RunContext:
     ``partition_keys`` for the resolved keys) and, for a sensor
     evaluation, ``cursor`` and ``cursor_revision``. Objects are read-only
     mappings and arrays tuples;
-    ``as_dict()`` returns a fresh plain copy of the whole document.
+    ``as_dict()`` returns a fresh plain copy of the stored context
+    document, ``{}`` for a run without one; the identity is not part of it.
     """
 
-    __slots__ = ("_fields",)
+    __slots__ = ("_fields", "_identity")
     _NAMES = ("automation", "kind", "key", "scheduled_at", "interval", "upstream", "params",
               "partitions", "cursor", "cursor_revision")
+    _IDENTITY = ("run", "flow", "task", "attempt")
 
-    def __init__(self, document):
+    def __init__(self, document, *, run=None, flow=None, task=None, attempt=None):
         if type(document) is not dict:
             raise TypeError("a run context is a JSON object")
         object.__setattr__(self, "_fields", _frozen(document))
+        object.__setattr__(self, "_identity",
+                           {"run": run, "flow": flow, "task": task, "attempt": attempt})
 
     def __getattr__(self, name):
+        if name in RunContext._IDENTITY:
+            return self._identity[name]
         if name in RunContext._NAMES:
             return self._fields.get(name)
         raise AttributeError(name)
@@ -1132,16 +1149,19 @@ class RunContext:
         raise AttributeError("a run context is read-only")
 
     def as_dict(self):
-        """The whole context document as a new plain ``dict``."""
+        """The stored context document as a new plain ``dict`` (``{}`` for a
+        run without one)."""
         return _thawed(self._fields)
 
     def __eq__(self, other):
-        return type(other) is RunContext and self._fields == other._fields
+        return (type(other) is RunContext and self._fields == other._fields
+                and self._identity == other._identity)
 
     __hash__ = None
 
     def __repr__(self):
-        return f"RunContext({self.as_dict()!r})"
+        identity = ", ".join(f"{name}={value!r}" for name, value in self._identity.items())
+        return f"RunContext({self.as_dict()!r}, {identity})"
 
 
 # Set by the engine worker's child for the one attempt it runs.
@@ -1149,25 +1169,32 @@ _RUN_CONTEXT = None
 
 
 def run_context():
-    """Return why the current run started, or ``None``.
+    """Return the current attempt's ``RunContext``, or ``None`` outside one.
 
-    Call it in a task body: a run that an automation started (a schedule
-    tick, a sensor or condition request, a backfill member) or that was
-    submitted with ``--param KEY=VALUE`` or ``--partition(s)`` returns a
-    ``RunContext``; any other run, and a call outside a task attempt,
-    returns ``None``. Nothing is
-    declared for it, and a task that never calls it is unaffected. The
-    context is fixed when the run is created and every attempt of every
-    task of the run reads the same one.
+    Call it in a task body. Every attempt receives one, whatever started
+    the run, and nothing is declared for it; a task that never calls it is
+    unaffected. ``run``, ``flow``, ``task`` and ``attempt`` say which
+    dispatch this is: ``f"{ctx.run}.{ctx.task}"`` is the same in every
+    dispatch of the task in the run and differs in every other run, so it
+    serves as the idempotency key of work the task starts elsewhere; see
+    "Start an external job and wait for it" in the runbooks. ``attempt``
+    counts the task's dispatches from 1.
 
-    Its fields are read-only attributes, ``None`` when absent:
+    The other fields say why the run started; they are ``None`` when the
+    run has no such field, as in a plain ``rflow run`` without
+    ``--param``. A run that an automation started (a schedule tick, a
+    sensor or condition request, a backfill member) or that was submitted
+    with ``--param KEY=VALUE`` or ``--partition(s)`` has a stored context:
     ``automation``, ``kind`` (``schedule``, ``sensor``, ``condition`` or
     ``backfill``), ``key``, ``scheduled_at``, ``interval`` (``start`` and
     ``end``), ``upstream``, ``params``, ``partitions`` (the partition
     request, unresolved), ``cursor`` and ``cursor_revision``;
-    ``as_dict()`` returns a mutable copy of the whole document. A manual
-    submission's context holds only ``params`` (each value a string) and
-    ``partitions``.
+    ``as_dict()`` returns a mutable copy of that document (``{}`` without
+    one). A manual submission's context holds only ``params`` (each value
+    a string) and ``partitions``. The stored context is fixed when the run
+    is created and every attempt of every task of the run reads the same
+    one. Code that tested ``run_context() is None`` to detect a run without
+    a context tests ``not run_context().as_dict()`` instead.
     """
     return _RUN_CONTEXT
 

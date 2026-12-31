@@ -149,7 +149,7 @@ from rflow.local import run_context, task
 def push():
     context = run_context()
     marks = Path({marks!r})
-    if context is None:
+    if context.automation is None:
         return None  # a run of B started by hand (step 10)
     (marks / f"started-{{os.getpid()}}").write_text(json.dumps(context.as_dict()))
     # A barrier, not a time: the journey opens the gate.

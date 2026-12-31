@@ -184,12 +184,15 @@ from rflow.local import run_context, task
 @task
 def load():
     context = run_context()
-    day = context.params["day"] if context else "today"
+    day = context.params["day"] if context.params else "today"
     ...
 ```
 
-`run_context()` returns `None` in a run with no context; a task that never
-calls it declares nothing and is unaffected. Runs started by an automation
+In a run with no context, `context.params` and the other context fields are
+`None` and `context.as_dict()` is `{}`; a task that never calls it declares
+nothing and is unaffected. Every run's context also names the attempt:
+`run`, `flow`, `task` and `attempt` (see
+[Start an external job and wait for it](external-jobs.md)). Runs started by an automation
 carry its fields there too (`automation`, `kind`, `key`, `interval`, …; see
 the SDK reference). The context belongs to the run's identity: the same
 `--run-id` with the same parameters replays, and with other parameters, or
