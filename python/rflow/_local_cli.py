@@ -1880,7 +1880,10 @@ def _main(argv, deployments):
             request = ["mapped", "bind-window", options.profile], local._encode(graph)
         elif options.command == "mapped" and options.operation in ("run-window", "resume-window"):
             mode = "run" if options.operation == "run-window" else "resume"
-            checked = local._run_request(options.graph, options.db, 1, command=mode)
+            # monthly_window keeps the run on its old route: read the graph
+            # as bind-window does (declared assets are the window's
+            # publication, not engine-recorded), so the pins it bound match.
+            checked = local._run_request(options.graph, options.db, 1, command=mode, code=False)
             local._check_plan(local._NATIVE, checked)
             args, frame = checked
             prepare = ["mapped", "run-window", options.profile, options.window_pin, options.plan_revision]

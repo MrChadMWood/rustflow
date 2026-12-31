@@ -5137,9 +5137,12 @@ def _execution_request(
     run_id=None,
     assets=None,
     asset_yaml=None,
+    code=True,
 ):
     # Argument values only: every feature-combination rule is a native
     # admission-table row, checked before launch (`flow-local plan check`).
+    # Without ``code`` the source is read as the old routes read it (a
+    # mapped window run, which the monthly_window facet keeps there).
     # `slots` or `run_id` ask for the execution engine; `flow-local` refuses
     # them for a plan that a legacy facet keeps on an old route.
     engine = _engine_requested(slots, run_id)
@@ -5177,7 +5180,7 @@ def _execution_request(
     else:
         plan = _execution_plan(
             source, yaml=yaml, config=config, allow_deferral=True, locations_out=yaml_locations,
-            assets=assets, code=True,
+            assets=assets, code=code,
         )
     if keyed_child is not None:
         from ._local_keyed import declaration
@@ -5893,6 +5896,7 @@ def _run_request(
     select_assets=(),
     dry_run=False,
     asset_yaml=None,
+    code=True,
 ):
     if type(trust_codecs) is not bool:
         raise ValueError("trust_codecs must be True or False")
@@ -5918,6 +5922,7 @@ def _run_request(
         run_id=run_id,
         assets=assets,
         asset_yaml=asset_yaml,
+        code=code,
     )
     if expected_incarnation is not None:
         args.extend(("--expect-incarnation", expected_incarnation))
