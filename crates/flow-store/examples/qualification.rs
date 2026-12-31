@@ -89,14 +89,21 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
         "register-many" => {
             let summary = flow_store::inspect(path, &profile)?;
             let mut store = Store::open(path, &profile)?;
-            let start = Instant::now();
-            for index in 0..1000 {
+            // Finite by count, not by the wall clock: the external reader holds
+            // its snapshot, so no checkpoint can move these records out of the
+            // WAL, and every accepted record appends at least its 12000-byte
+            // parameter to it. More records than fit in the WAL limit must
+            // therefore reach the fail-closed boundary.
+            let payload_bytes = 12000;
+            let wal_limit = profile.limit("wal_growth_bytes")?;
+            for index in 0..=wal_limit / payload_bytes {
                 let mut record = definition(
                     &format!("item-{index}"),
                     &summary["genesis_policy_id"],
                     profile.limits,
                 )?;
-                record["payload"]["parameters"] = json!({"tag":"text","value":"x".repeat(12000)});
+                record["payload"]["parameters"] =
+                    json!({"tag":"text","value":"x".repeat(payload_bytes)});
                 record["record_id"] =
                     identity::content_id("definition", &record["payload"], profile.limits)?.into();
                 let intent = format!("command:r128:{index:032x}");
@@ -104,12 +111,9 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
                     Ok(_) => (),
                     Err(Error("RESOURCE_LIMIT")) => {
                         return Ok(json!({"blocked":"RESOURCE_LIMIT","registered":index,
-                        "wal_bytes":fs::metadata(path.join("metadata.sqlite-wal"))?.len(),"wal_limit":profile.limit("wal_growth_bytes")?}));
+                        "wal_bytes":fs::metadata(path.join("metadata.sqlite-wal"))?.len(),"wal_limit":wal_limit}));
                     }
                     Err(error) => return Err(error.into()),
-                }
-                if start.elapsed() > Duration::from_secs(10) {
-                    return Err("finite WAL-growth fixture deadline exceeded".into());
                 }
             }
             Err("WAL growth did not reach the expected fail-closed boundary".into())

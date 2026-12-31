@@ -3411,10 +3411,11 @@ def main(argv=None):
     } | {WORKSPACE.name: WORKSPACE}
     selectors = installed_selectors | native_selectors
     parser.add_argument(
-        "--rehearse", metavar="SELECTOR",
+        "--rehearse", metavar="SELECTOR", action="append",
         help="run gate lanes alone, as the gate runs them: 'all', or a comma-separated list of "
              "lanes and lane groups from --rehearse-list (for example python3.14/local-hij or "
-             "native-postgres); or one older selector from --list; yields focused evidence only",
+             "native-postgres); or one older selector from --list; yields focused evidence only. "
+             "Repeat it to rehearse every named lane together; an unknown name is refused",
     )
     parser.add_argument(
         "--rehearse-list", action="store_true",
@@ -3434,6 +3435,12 @@ def main(argv=None):
     parser.add_argument("--wheel-sha256")
     parser.add_argument("--rehearsal-python", default=sys.executable)
     args = parser.parse_args(argv)
+    if args.rehearse is not None:
+        # A repeated --rehearse adds its lanes to the same rehearsal; each
+        # name still has to resolve, so none is dropped or ignored.
+        if not all(args.rehearse):
+            parser.error("--rehearse takes a selector")
+        args.rehearse = ",".join(args.rehearse)
     if args.list:
         inventory(args.installed_supplements, args.tier)
         return 0

@@ -187,6 +187,11 @@ class QualificationTests(unittest.TestCase):
         lock = threading.Lock()
         active, peak, scratch = [0], [0], set()
         calls = {"ordinary_deadline": 0}
+        # The first --soak-jobs runs each wait here until all of them are
+        # running, so the overlap the soak promises is observed exactly
+        # rather than hoped for from a sleep on a loaded host.
+        first_wave = threading.Barrier(3)
+        entered = [0]
         burners = []
         real_popen = qualify.subprocess.Popen
 
@@ -201,9 +206,12 @@ class QualificationTests(unittest.TestCase):
                 scratch.add(gate.env["TMPDIR"])
                 failing = spec.name == "ordinary_deadline" and calls[spec.name] == 1
                 calls[spec.name] = calls.get(spec.name, 0) + 1
+                wave = entered[0] < first_wave.parties
+                entered[0] += 1
             self.assertEqual(run.parent.parent, self.root)
             self.assertEqual(wheel_digest, digest)
-            qualify.time.sleep(0.01)
+            if wave:
+                first_wave.wait()
             with lock:
                 active[0] -= 1
             if failing:
@@ -1782,6 +1790,11 @@ class QualificationTests(unittest.TestCase):
               "--python311", "/mock/python311"],
              ["python3.11/ordinary_retry", "python3.14/ordinary_retry"],
              (("3.11", "/mock/python311"), ("3.14", "/mock/python314")), False),
+            # A repeated --rehearse rehearses every named lane, not the last one.
+            (["--rehearse", "python3.14/supplements/paired-exact-resume",
+              "--rehearse", "python3.14/ordinary_retry", *retained],
+             ["python3.14/ordinary_retry", "python3.14/supplements/paired-exact-resume"],
+             (("3.14", "/mock/python314"),), True),
         ):
             with (
                 self.subTest(argv=argv),
@@ -1805,6 +1818,12 @@ class QualificationTests(unittest.TestCase):
             ["--rehearse", "native/format", *retained],
             ["--rehearse", "python3.14/nope", *retained],
             ["--rehearse", "python3.14/ordinary_retry", *retained, "--installed-supplements"],
+            # An unknown name among repeated selectors refuses the whole rehearsal.
+            ["--rehearse", "python3.14/ordinary_retry", "--rehearse", "python3.14/nope", *retained],
+            ["--rehearse", "python3.14/nope", "--rehearse", "python3.14/ordinary_retry", *retained],
+            ["--rehearse", "python3.14/ordinary_retry", "--rehearse", "", *retained],
+            # An older --list selector stands alone.
+            ["--rehearse", "ordinary_retry", "--rehearse", "ordinary_deadline", *retained],
         ):
             with self.subTest(argv=argv), self.assertRaises(SystemExit):
                 qualify.main([*base, *argv])

@@ -454,7 +454,9 @@ runs' lanes):
 `--rehearse` takes one selector, a comma-separated list, a group (any
 selector prefix ending before a `/`, such as `python3.14/local-hij`,
 `python3.11`, `native-postgres` or `source`) or `all`, every lane of the
-gate including local H/I/J and the supplements. A lane's interpreter is
+gate including local H/I/J and the supplements. Repeating `--rehearse`
+rehearses every named lane together, as one comma-separated list would; a
+name that matches no lane refuses the whole rehearsal. A lane's interpreter is
 the gate option for its minor (`--python311`, `--python314`, ...), and must be
 that CPython; the source lanes also use `--python313`. Installed lanes take
 `--wheel` and `--wheel-sha256` of a wheel built from the exact cut
