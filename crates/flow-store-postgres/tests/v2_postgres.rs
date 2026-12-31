@@ -684,7 +684,12 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
     assert!(PostgresStore::open(session(), "Robert'); DROP").is_err());
 
     let schema = fresh_schema("format");
+    // `schema_exists` reads the catalog only: false before, true after.
+    assert!(!flow_store_postgres::v2::schema_exists(&mut raw, &schema).unwrap());
+    assert!(flow_store_postgres::v2::schema_exists(&mut raw, &foreign).unwrap());
+    assert!(flow_store_postgres::v2::schema_exists(&mut raw, "Robert'); DROP").is_err());
     initialize(&schema);
+    assert!(flow_store_postgres::v2::schema_exists(&mut raw, &schema).unwrap());
     assert!(
         matches!(
             PostgresStore::initialize(session(), &schema, "deployment"),

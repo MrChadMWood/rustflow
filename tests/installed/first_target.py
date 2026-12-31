@@ -64,11 +64,11 @@ CREATED = "rflow: created PostgreSQL schema and the deployment of target shared 
 
 
 def blocks(kind):
-    """The page's fenced ``kind`` blocks, dedented (a tab indents its own)."""
+    """The page's fenced ``kind`` blocks, less their fence's indent (a tab's)."""
     text = PAGE.read_text(encoding="utf-8")
     found = re.findall(rf"^( *)```{kind}\n(.*?)^\1```$", text, re.MULTILINE | re.DOTALL)
-    return [textwrap.dedent("".join(f"{line}\n" for line in body.splitlines()))
-            for _indent, body in found]
+    return ["".join(f"{line[len(indent):]}\n" for line in body.splitlines())
+            for indent, body in found]
 
 
 def tab(name):
@@ -207,7 +207,7 @@ def postgres(case):
                  "CREATE on the database", "`create-schema: true`", "nothing was written"):
         require(text in stderr, f"the refusal does not say {text!r}: {stderr}")
     case.flow("plan", "project", "plan", "--target", "shared", "--out", "plan.json",
-              cwd=project, code=1, error="DEPLOY_SCHEMA_MISSING")
+              cwd=project, code=2, error="DEPLOY_SCHEMA_MISSING")
     require(case.schemas(DATABASE, "sales") == "0", "a refused run created the schema")
 
     # 2. The page's PostgreSQL tab.
