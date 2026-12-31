@@ -95,20 +95,19 @@ fn installed_history_restarts_the_original_bound_batch() {
     };
     let source = work.join("history-dag.py");
     // Old-route-only fixture: the PostgreSQL history operator, its archive
-    // and the archive-backed catalog read the old route's outbox. A no-op
-    // resource on one task keeps this plan there (the `resources` facet); a
-    // plain DAG runs on the execution engine, whose outbox `rflow history
-    // export-engine` exports. Stage 8 ports these readers to the engine; a
-    // move of the resources facet must re-seed this fixture or land that
-    // port first.
+    // and the archive-backed catalog read the old route's outbox. Every
+    // ordinary plan now runs on the execution engine (whose outbox `rflow
+    // history export-engine` exports), so the fixture uses the old command
+    // form that only the old route admits: a first run pinned to a
+    // `provision-postgres` deployment (`--expect-incarnation`), which needs
+    // the artifact root and a managed JSON object (`output_codec`) on one
+    // task. Stage 8 ports these readers
+    // to the engine.
     fs::write(
         &source,
-        "from contextlib import nullcontext\n\
-         from rflow.local import resource, task\n\
-         @resource\n\
-         def fixture():\n    return nullcontext()\n\
-         @task(resources={'unused': 'fixture'})\n\
-         def first(unused):\n    return False\n\
+        "from rflow.local import task\n\
+         @task(output_codec='json')\n\
+         def first():\n    return False\n\
          @task\n\
          def second():\n    return None\n\
          @task(after=['first', 'second'])\n\
@@ -120,12 +119,27 @@ fn installed_history_restarts_the_original_bound_batch() {
         command.env_clear().current_dir(work);
         command
     };
+    let dsn = format!("host='{}' dbname={DB} user=postgres", socket.display());
+    let cas = work.join("history-cas");
+    fs::create_dir(&cas).unwrap();
+    fs::set_permissions(&cas, fs::Permissions::from_mode(0o700)).unwrap();
+    let provisioned = command()
+        .env("RUSTFLOW_POSTGRES_DSN", &dsn)
+        .args(["provision-postgres", "--artifact-root"])
+        .arg(&cas)
+        .output()
+        .unwrap();
+    assert!(
+        provisioned.status.success() && provisioned.stderr.is_empty(),
+        "{provisioned:?}"
+    );
+    let provisioned: Value = serde_json::from_slice(&provisioned.stdout).unwrap();
     let seeded = command()
-        .env(
-            "RUSTFLOW_POSTGRES_DSN",
-            format!("host='{}' dbname={DB} user=postgres", socket.display()),
-        )
-        .args(["run", "--postgres"])
+        .env("RUSTFLOW_POSTGRES_DSN", &dsn)
+        .args(["run", "--postgres", "--artifact-root"])
+        .arg(&cas)
+        .arg("--expect-incarnation")
+        .arg(provisioned["incarnation"].as_str().unwrap())
         .arg(&source)
         .output()
         .unwrap();

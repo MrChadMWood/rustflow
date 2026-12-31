@@ -290,6 +290,9 @@ queries! {
         r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow, r.context
         FROM @run r WHERE r.run = $1";
     RUN_STATES = "SELECT state, count(*) FROM @invocation WHERE run = $1 GROUP BY state";
+    // `TriggerRule::FAILED_HOOK_SQL`: failed follow-up hooks.
+    RUN_FAILED_HOOKS = "SELECT count(*) FROM @invocation i WHERE i.run = $1
+        AND i.state = 'failed' AND i.trigger_rule IN ('on_success', 'on_failure')";
     SET_DEPLOYMENT = "UPDATE @deployment SET incarnation = $2, active = $3
         WHERE singleton = 1 AND incarnation = $1";
     INSERT_INCARNATION = "INSERT INTO @deployment_incarnation (incarnation, activated_at_ms)
@@ -2248,7 +2251,17 @@ impl Tx for PostgresTx<'_> {
             .map(|r| Ok((word(r, 0, InvocationState::parse)?, get(r, 1)?)))
             .collect::<StoreResult<Vec<(InvocationState, i64)>>>()?;
         states.sort_unstable();
-        Ok(Some(RunSummary { run: row, states }))
+        let failed_hooks = self
+            .query(Q::RUN_FAILED_HOOKS, &[&run])?
+            .first()
+            .map(|r| get(r, 0))
+            .transpose()?
+            .unwrap_or(0);
+        Ok(Some(RunSummary {
+            run: row,
+            states,
+            failed_hooks,
+        }))
     }
 
     fn load_tombstone(&mut self, run: &str) -> StoreResult<Option<RunTombstoneRow>> {

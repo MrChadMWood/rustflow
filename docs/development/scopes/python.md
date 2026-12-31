@@ -34,9 +34,12 @@ with `RUSTFLOW_LOCAL_ENGINE` set to a built `flow-local`, the SDK refusal tests 
 
 ### Ordinary resource failures
 
-Ordinary scalar and named runs on SQLite and PostgreSQL retain
-`resource_setup`, `resource_cleanup`, or `resource_setup_and_cleanup` as a
-failed task's `stage`. Only these fixed labels are retained; provider exception
+Ordinary scalar and named runs on the execution engine (SQLite and
+PostgreSQL) retain `resource_setup`, `resource_cleanup`, or
+`resource_setup_and_cleanup` as a failed task's `failure_class`. The engine
+worker's child (`rflow._engine_worker`) opens the task's resources around the
+body with the SDK's `_bind_resources` and replies with that status
+(`flow_runtime::exec::python`). Only these fixed labels are retained; provider exception
 text and live values are not part of the outcome. Already-open resources
 still close in reverse order when setup fails. Lifecycle failure does not
 honor a provider's `RetryTask` and does not release success dependents.
@@ -50,7 +53,7 @@ resource.
 
 A resource key selects a factory; it does not serialize claims. An ordinary
 compactor and an ingester can both declare the same resource while each runs
-under its own native claim. Returning a scalar from either task records an
+under its own engine claim. Returning a scalar from either task records an
 ordinary result without manufacturing asset or check evidence.
 
 ### Exact-key expansion discovery (S18 development boundary)

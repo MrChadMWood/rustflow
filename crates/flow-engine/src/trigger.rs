@@ -50,6 +50,12 @@ pub fn evaluate(rule: TriggerRule, states: impl IntoIterator<Item = InvocationSt
         TriggerRule::NoneFailedMinOneSuccess if failed > 0 => Readiness::UpstreamFailed,
         TriggerRule::NoneFailedMinOneSuccess if succeeded > 0 => pending_or(Readiness::Ready),
         TriggerRule::NoneFailedMinOneSuccess => pending_or(Readiness::Skip),
+        // Hooks decide only once every predecessor settled; the hook that
+        // does not apply is skipped, never upstream-failed.
+        TriggerRule::OnSuccess if succeeded == total => Readiness::Ready,
+        TriggerRule::OnSuccess => pending_or(Readiness::Skip),
+        TriggerRule::OnFailure if failed > 0 => pending_or(Readiness::Ready),
+        TriggerRule::OnFailure => pending_or(Readiness::Skip),
     }
 }
 
@@ -135,5 +141,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn hooks_wait_for_every_predecessor_and_skip_when_they_do_not_apply() {
+        // (states, [on_success, on_failure])
+        let table: &[(&[InvocationState], [Readiness; 2])] = &[
+            (&[Succeeded, Succeeded], [Ready, Skip]),
+            (&[Succeeded, Running], [Pending, Pending]),
+            (&[Failed, Running], [Pending, Pending]),
+            (&[Succeeded, Held], [Pending, Pending]),
+            (&[Succeeded, Failed], [Skip, Ready]),
+            (&[Cancelled], [Skip, Ready]),
+            (&[InvocationState::UpstreamFailed], [Skip, Ready]),
+            (&[Succeeded, Skipped], [Skip, Skip]),
+        ];
+        for (states, [success, failure]) in table {
+            assert_eq!(
+                evaluate(OnSuccess, states.iter().copied()),
+                *success,
+                "{states:?}"
+            );
+            assert_eq!(
+                evaluate(OnFailure, states.iter().copied()),
+                *failure,
+                "{states:?}"
+            );
+        }
+        assert!(OnSuccess.is_hook() && OnFailure.is_hook() && !AllDone.is_hook());
     }
 }

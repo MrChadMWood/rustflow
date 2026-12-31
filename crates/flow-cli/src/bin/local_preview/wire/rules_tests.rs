@@ -1338,6 +1338,25 @@ fn budgets_are_route_limited_only_off_the_engine() {
     assert!(codes(named, true).is_empty());
 }
 
+/// A hook beside an asset task is refused only on the old route: on the
+/// engine a hook is an ordinary follow-up task.
+#[test]
+fn hooks_beside_assets_are_refused_only_off_the_engine() {
+    let codes = |engine: bool| -> Vec<&str> {
+        let frame = r#"{"version":1,"source":"...","tasks":[{"name":"a","inputs":{},"assets":["s:a"]},{"name":"h","inputs":{},"after":["a"],"trigger_rule":"on_success"}]}"#;
+        Plan::check_request(frame.as_bytes(), &requests()[0], |_| None, |_| engine)
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect()
+    };
+    assert!(codes(false).contains(&"HOOK_WITH_ASSETS"));
+    assert!(
+        !codes(true).contains(&"HOOK_WITH_ASSETS"),
+        "{:?}",
+        codes(true)
+    );
+}
+
 /// A task's `order` or `gate` is carried by the wire plan but admitted by no
 /// route until claim guard 9 evaluates it.
 #[test]

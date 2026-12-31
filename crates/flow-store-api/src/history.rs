@@ -412,30 +412,38 @@ pub fn run_manifest(session: &mut dyn Session, run: &str) -> StoreResult<Option<
     let row = crate::read::run_row(row)?;
     let invocations = statement(
         session,
-        "SELECT \"task\", \"state\", \"epoch\", \"retries_used\" FROM @invocation
-         WHERE \"run\" = ?1 ORDER BY \"task\"",
-        vec![Type::Text, Type::Text, Type::Int, Type::Int],
+        "SELECT \"task\", \"state\", \"epoch\", \"retries_used\", \"trigger_rule\"
+         FROM @invocation WHERE \"run\" = ?1 ORDER BY \"task\"",
+        vec![Type::Text, Type::Text, Type::Int, Type::Int, Type::Text],
     );
-    let invocations = session
+    let rows = session
         .query(&invocations, &[Param::Text(run)])?
         .into_iter()
         .map(|row| {
             let mut c = Cells::new(row);
-            Ok(RunInvocation {
-                task: c.text()?,
-                state: c.word(InvocationState::parse)?,
-                epoch: c.int()?,
-                retries_used: c.int()?,
-            })
+            Ok((
+                RunInvocation {
+                    task: c.text()?,
+                    state: c.word(InvocationState::parse)?,
+                    epoch: c.int()?,
+                    retries_used: c.int()?,
+                },
+                c.word(TriggerRule::parse)?,
+            ))
         })
         .collect::<StoreResult<Vec<_>>>()?;
     let mut states: Vec<(InvocationState, i64)> = Vec::new();
-    for invocation in &invocations {
+    // A failed hook is not its run's failure.
+    for (invocation, _) in rows
+        .iter()
+        .filter(|(i, rule)| !(i.state == InvocationState::Failed && rule.is_hook()))
+    {
         match states.iter_mut().find(|(s, _)| *s == invocation.state) {
             Some((_, n)) => *n += 1,
             None => states.push((invocation.state, 1)),
         }
     }
+    let invocations: Vec<RunInvocation> = rows.into_iter().map(|(i, _)| i).collect();
     let Some(outcome) = RunOutcome::of(row.sealed, row.cancel_requested_at_ms.is_some(), &states)
     else {
         return Ok(None);

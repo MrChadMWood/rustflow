@@ -244,9 +244,13 @@ plan, wire and request limits and the effective `max_plan_tasks`.
 facet that a later migration stage moves. `flow-local plan route --json`
 reads a plan frame and writes `{"version":1,"route":"engine"|"legacy",
 "facets":[{"name","stage"}],"executor_linked":BOOL}`; each facet (artifact
-root, object store, managed objects, named outputs, once, loss policy, keyed children, assets, resources, follow-up
-hooks, plan size above the engine's task limit, ...) names the PLAN.md stage
-that moves it. A plan with any facet behaves exactly as before on its old,
+root, object store, managed objects, named outputs, once, loss policy, assets, resources,
+follow-up hooks, plan size above the engine's task limit, ...) once named the
+PLAN.md stage that moved it; only keyed children (`keyed_child`, stage 6)
+remain. A monthly window plan (bound only by `rflow mapped run-window` and
+`resume-window`) is an old command form rather than a facet: `run` hands it
+to the old route, `plan route` reports `legacy` with no facet, and every
+other engine command refuses it with `ENGINE_ROUTE_UNAVAILABLE`. A plan with any facet behaves exactly as before on its old,
 frozen route, which still runs one or two workers with at most one attempt per
 stop; `--slots` above 2, `--run` and `--max-attempts` above 1 refuse such a
 plan with `ENGINE_ROUTE_UNAVAILABLE`, listing its facets.
@@ -290,10 +294,14 @@ nothing to do: run RUN is STATE`); the report itself is the `inspect` report.
 deployment's only run. When several runs could match, they refuse with
 `ENGINE_RUN_REQUIRED`, which lists the most recent runs; name one with `--run`
 (`rflow runs list` lists them). `--max-attempts N` (any positive
-count) stops dispatching after N attempts. All seven trigger rules
+count) stops dispatching after N attempts. The five join trigger rules
 (`all_success`, `all_done`, `one_success`, `none_failed`,
 `none_failed_min_one_success`) combine with data inputs, `after`, the retry
-policy and `deadline_at_ms`. A data input from a predecessor that a tolerant
+policy and `deadline_at_ms`. The hooks `on_success` and `on_failure` are
+engine trigger rules too (store format 229 adds them to the `trigger_rule`
+vocabulary): a hook waits until every predecessor is decided, then is ready
+when all succeeded (`on_success`) or any failed or was `upstream_failed`
+(`on_failure`), and otherwise `skipped`. A data input from a predecessor that a tolerant
 trigger rule lets fail must be declared optional (`optional_inputs` in the
 frame; `x: T | None = None` in Python) and then receives None; otherwise
 `REQUIRED_INPUT_FROM_TOLERATED_FAILURE` refuses the plan (decision D6).
@@ -305,7 +313,11 @@ unchanged: stores are never converted (decision D7).
 The run report's `state` is `active` or `cancelling` while work can still
 start, `blocked` when only a hold keeps it open, and once settled `cancelled`
 (a run cancellation cancelled at least one task), `failed` or `succeeded`: a
-run cancellation that reached only settled tasks leaves the outcome alone.
+run cancellation that reached only settled tasks leaves the outcome alone. A
+failed hook is not its run's failure: the run's state (in the report,
+`rflow runs list`, retention, automation's finished-run triggers and the
+history manifest) and the command's exit status leave it out, and a skipped
+hook does not make the exit status 1. `counts` still counts it.
 `inspect-attempts` (`rflow inspect --attempts`) with only `--db PATH`,
 `--postgres` or a profile serves the attempt history of the deployment's only run through
 the shared reader (`rustflow.engine-inspect/1`, as `__engine_read inspect`);
@@ -329,7 +341,7 @@ shared reader `__engine_read` (`export-workspace`, `history`, `openlineage`,
 
 | Command | Reply |
 | --- | --- |
-| `run|resume ... --slots N [--run NAME]` (or `--workers N`) | run report: `{version, route:"engine", run, revision, created_at_ms, task_count, sealed, cancel_requested, state, counts, tasks:{T:{state, attempts, retries_used, trigger_rule, failure?, failure_class?, failure_message?, cancel_requested?, attempt_timeout_ms?, eligible_at_ms?, value?}}}` (`attempt_timeout_ms` is the plan's `budgets.task_ms`, each attempt's timeout; a timed-out attempt fails with `failure_class` `timeout`; `eligible_at_ms` is the persisted time a `retry_wait` task, or a `deferred` checkpoint task at its wake, becomes claimable; checkpoint bytes are never reported; `failure_message` is the current attempt's bounded, redacted failure message, as in [attempt lifecycle](attempt-lifecycle.md)); exit 1 when executed and not all succeeded |
+| `run|resume ... --slots N [--run NAME]` (or `--workers N`) | run report: `{version, route:"engine", run, revision, created_at_ms, task_count, sealed, cancel_requested, state, counts, tasks:{T:{state, attempts, retries_used, trigger_rule, failure?, failure_class?, failure_message?, cancel_requested?, attempt_timeout_ms?, eligible_at_ms?, value?}}}` (`attempt_timeout_ms` is the plan's `budgets.task_ms`, each attempt's timeout; a timed-out attempt fails with `failure_class` `timeout`; `eligible_at_ms` is the persisted time a `retry_wait` task, or a `deferred` checkpoint task at its wake, becomes claimable; checkpoint bytes are never reported; `failure_message` is the current attempt's bounded, redacted failure message, as in [attempt lifecycle](attempt-lifecycle.md)); exit 1 when executed and not all succeeded (a failed or skipped hook excepted) |
 | `runs list [--flow NAME] [--state STATE] [--newest] [--after RUN] [--limit N]` | `{version, route, runs:[{run, revision, created_at_ms, task_count, sealed, cancel_requested, flow, context, state}], next}` in run-key order, or with `--newest` by `created_at_ms` then run key, both descending; at most 256 per page. `next` is the last run when the page is full; with `--newest`, an `--after` run that no longer exists (not even as a tombstone) is refused with `ENGINE_RUN_NOT_FOUND` |
 | `inspect [--run NAME]` | the run report; exit 0 |
 | `cancel-run [--run NAME]` | the run cancel reply below with `tasks:{T: outcome}`; exit 0 |

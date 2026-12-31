@@ -417,8 +417,7 @@ producers:
 
 Omit `inputs` and `retry` on the hooks. The normal `rflow run` and `rflow resume`
 commands use the same [accepted-result semantics](control-dag-details.md#run-a-follow-up-after-accepted-parent-outcomes)
-as the Python form. PostgreSQL hooks use Python declarations on the
-dedicated socket-only scalar route.
+as the Python form, on the execution engine.
 
 ### Opt in to retry
 

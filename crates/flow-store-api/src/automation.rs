@@ -447,7 +447,8 @@ pub fn finished_runs(
             COALESCE((SELECT max(e.\"at_ms\") FROM @event_outbox e WHERE e.\"run\" = r.\"run\"),
                 r.\"created_at_ms\") AS \"finished_at\",
             (SELECT count(*) FROM @invocation i WHERE i.\"run\" = r.\"run\"
-                AND i.\"state\" IN ('failed', 'upstream_failed')) AS \"failed_n\",
+                AND i.\"state\" IN ('failed', 'upstream_failed')
+                AND NOT {failed_hook}) AS \"failed_n\",
             (SELECT count(*) FROM @invocation i WHERE i.\"run\" = r.\"run\"
                 AND i.\"state\" = 'cancelled') AS \"cancelled_n\"
          FROM @run r
@@ -459,7 +460,8 @@ pub fn finished_runs(
                            WHERE i.\"run\" = r.\"run\" AND i.\"state\" NOT IN ({}))
          ) x WHERE {wanted}
          ORDER BY x.\"run\" LIMIT ?4",
-        terminal_states()
+        terminal_states(),
+        failed_hook = TriggerRule::FAILED_HOOK_SQL,
     );
     types.extend([Type::Int, Type::Int, Type::Int]);
     let query = Statement {

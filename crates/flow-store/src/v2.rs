@@ -1686,7 +1686,22 @@ impl Tx for SqliteTx<'_> {
             })
             .map_err(db)?;
         states.sort_unstable();
-        Ok(Some(RunSummary { run: row, states }))
+        let failed_hooks = self
+            .tx
+            .query_row(
+                &format!(
+                    "SELECT count(*) FROM invocation i WHERE i.run = ?1 AND {}",
+                    TriggerRule::FAILED_HOOK_SQL
+                ),
+                [run],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        Ok(Some(RunSummary {
+            run: row,
+            states,
+            failed_hooks,
+        }))
     }
 
     fn load_project(&mut self) -> StoreResult<ProjectState> {

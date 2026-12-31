@@ -26,7 +26,12 @@
 //! {"file","codec"} | null},"outputs":{slot: {"file","codec"}},"dir":...,
 //! "trusted":bool,"retry":bool}`; the reply's status is `"succeeded"`,
 //! `"failed"`, `"retryable"`, `"unavailable"`, `"input_codec"`,
-//! `"output_codec"` or `"untrusted"`, followed by an optional report line.
+//! `"output_codec"`, `"untrusted"`, or one of the resource lifecycle
+//! failures `"resource_setup"`, `"resource_cleanup"` and
+//! `"resource_setup_and_cleanup"` (failure classes of the same names),
+//! followed by an optional report line. The child opens the resources a
+//! task binds (`@task(resources=...)`, read from the imported function)
+//! around the body.
 //! Codec descriptors come from the stored plan (`PlanSpec::codecs`, and
 //! [`DEFAULT_CODEC`]), so a reader never imports project code to know a
 //! value's codec. The task key is the function name, unless the task runs
@@ -1694,6 +1699,9 @@ impl Program for PythonTasks {
                     "the installed module is missing or is not the code the plan was submitted with",
                 ),
                 "retryable" => failed(class::RETRYABLE),
+                "resource_setup" => failed(class::RESOURCE_SETUP),
+                "resource_cleanup" => failed(class::RESOURCE_CLEANUP),
+                "resource_setup_and_cleanup" => failed(class::RESOURCE_SETUP_AND_CLEANUP),
                 _ => broken("the child replied outside the value protocol"),
             },
             _ => broken("the child reply is not a version 1 reply"),

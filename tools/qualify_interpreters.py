@@ -56,7 +56,7 @@ SDK_JOURNEYS = {
     "typed config": ("ordinary_typed_config_cli", "ordinary_typed_config_sdk"),
     "YAML": ("ordinary_yaml", "ordinary_yaml_json", "asset_yaml_fragments", "asset_yaml_materialization",
              "ordinary_yaml_retry"),
-    "hooks and resources": ("ordinary_hooks", "ordinary_resources"),
+    "hooks and resources": ("engine_hooks", "engine_resources"),
     "environment and relocation": ("ordinary_environment", "ordinary_environment_lifecycle"),
     "worker protocol under retry, kill and resume": (
         "ordinary_retry", "ordinary_retry_budget", "ordinary_cancel", "ordinary_resume",
@@ -84,7 +84,7 @@ LATEST_JOURNEYS = {
     "PostgreSQL store variants": (
         "postgres-ordinary_yaml", "postgres-ordinary_yaml_retry", "postgres-ordinary_upstream",
         "postgres-ordinary_environment_lifecycle", "postgres-control_all_done", "postgres-ordinary_object_schedule",
-        "postgres-ordinary_hooks", "postgres-ordinary_resources", "postgres-ordinary_provisional_yields",
+        "postgres-engine_hooks", "postgres-engine_resources", "postgres-ordinary_provisional_yields",
         "postgres-engine_values", "postgres-ordinary_yaml_json", "postgres-ordinary_familiar_tasks",
         "postgres-ordinary_failure_reexecution", "postgres-ordinary_hold", "postgres-ordinary_retry",
         "postgres-control_dag", "postgres-structural_columns", "postgres-ordinary_cancel",

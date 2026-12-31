@@ -46,10 +46,11 @@ The older route is frozen and pending deletion: `PreviewStore`
 route-based half of `flow-runtime`. Do not extend it. A plan still takes it only
 when `engine::legacy_facets` names one of its facets (every task that declares
 assets records them on the engine, and `rflow materialize` is an engine run of
-the plan in every form);
+the plan in every form; `rflow mapped run-window` and `resume-window`, and a
+first run pinned with `--expect-incarnation`, are the old command forms);
 `python3 tools/public_docs.py generate` lists them from that function:
 <!-- generated: legacy-facets -->
-`keyed_child`, `monthly_window`, `resources` and `hook_trigger_rule`.
+`keyed_child`.
 <!-- end generated: legacy-facets -->
 Moving a facet means lowering it onto the kernel and deleting its entry.
 

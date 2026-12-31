@@ -359,6 +359,25 @@ pub struct RunSummary {
     pub run: RunRow,
     /// States that occur, ascending by state, each with a positive count.
     pub states: Vec<(InvocationState, i64)>,
+    /// How many of the `failed` invocations are follow-up hooks
+    /// ([`crate::TriggerRule::is_hook`]), whose failure is not the run's.
+    pub failed_hooks: i64,
+}
+
+impl RunSummary {
+    /// `states` without the failed hooks: what decides the run's outcome
+    /// ([`crate::RunOutcome::of`], [`crate::RunState::of`]). A failed hook is
+    /// terminal, so leaving it out never makes unfinished work look settled.
+    pub fn outcome_states(&self) -> Vec<(InvocationState, i64)> {
+        self.states
+            .iter()
+            .map(|&(state, count)| match state {
+                InvocationState::Failed => (state, count - self.failed_hooks),
+                _ => (state, count),
+            })
+            .filter(|(_, count)| *count > 0)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

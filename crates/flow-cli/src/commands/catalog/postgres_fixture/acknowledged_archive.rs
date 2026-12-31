@@ -23,30 +23,13 @@ fn postgres_static_acknowledged_archive() {
     fs::create_dir(&archive).unwrap();
     fs::set_permissions(&archive, fs::Permissions::from_mode(0o700)).unwrap();
     let mut admin = connect(DB, "postgres");
-    let source = work.join("archive-tasks.py");
-    // Old-route-only fixture: the PostgreSQL history operator, its archive
-    // and the archive-backed catalog read the old route's outbox. A no-op
-    // resource on one task keeps this plan there (the `resources` facet); a
-    // plain DAG runs on the execution engine, whose outbox `rflow history
-    // export-engine` exports. Stage 8 ports these readers to the engine; a
-    // move of the resources facet must re-seed this fixture or land that
-    // port first.
-    fs::write(
-        &source,
-        "from contextlib import nullcontext\n\
-         from rflow.local import resource, task\n\
-         @resource\n\
-         def fixture():\n    return nullcontext()\n\
-         @task(resources={'unused': 'fixture'})\n\
-         def first(unused):\n    return False\n\
-         @task\n\
-         def second():\n    return None\n\
-         @task(after=['first', 'second'])\n\
-         def third():\n    return 42\n\
-         @task(after=['third'])\n\
-         def fourth():\n    return 43\n",
-    )
-    .unwrap();
+    // Old-route fixture: the PostgreSQL history operator, its archive and
+    // the archive-backed catalog read the old route's outbox (`flow_native_v1`);
+    // every ordinary plan now runs on the execution engine, whose outbox
+    // `rflow history export-engine` exports. The selected run's accepted
+    // outcomes are therefore seeded through the native task store, as the
+    // other run's members below are, in a `provision-postgres` deployment.
+    // Stage 8 ports these readers to the engine.
     let flow = || {
         let mut command = Command::new(&cli);
         command.current_dir(work).env_clear();
@@ -60,16 +43,18 @@ fn postgres_static_acknowledged_archive() {
         );
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
+    let cas = work.join("archive-cas");
+    fs::create_dir(&cas).unwrap();
+    fs::set_permissions(&cas, fs::Permissions::from_mode(0o700)).unwrap();
     checked(
         flow()
             .env(
                 "RUSTFLOW_POSTGRES_DSN",
                 format!("host='{}' dbname={DB} user=postgres", socket.display()),
             )
-            .args(["run", "--postgres"])
-            .arg(&source),
+            .args(["provision-postgres", "--artifact-root"])
+            .arg(&cas),
     );
-    fs::remove_file(source).unwrap();
     let row = admin
         .query_one(
             "SELECT namespace, incarnation FROM flow_native_v1.deployment WHERE active",
@@ -81,6 +66,36 @@ fn postgres_static_acknowledged_archive() {
         incarnation: row.get(1),
     };
     let mut native = PostgresTasks::attach(connect(DB, "postgres"), deployment.clone()).unwrap();
+    let worker = native.register_worker("archive-fixture").unwrap();
+    let accept = |native: &mut PostgresTasks, run: &str, task: &str, commit: &str| {
+        let id = InvocationId {
+            run: run.into(),
+            revision: identity::blob_digest(b"archive-fixture-plan"),
+            task: task.into(),
+        };
+        let digest = identity::blob_digest(b"archive-fixture");
+        native
+            .submit(&Invocation {
+                id: id.clone(),
+                definition: digest.clone(),
+                inputs: digest.clone(),
+                output_contract: digest.clone(),
+                loss_policy: LossPolicy::Hold,
+            })
+            .unwrap();
+        let fence = native.claim(&id, &worker, 60_000).unwrap().unwrap().fence;
+        native
+            .complete(&Completion {
+                fence,
+                commit: commit.into(),
+                status: OutcomeStatus::Succeeded,
+                outcome: digest,
+            })
+            .unwrap();
+    };
+    for task in ["first", "second", "third", "fourth"] {
+        accept(&mut native, RUN, task, &format!("{task}-commit"));
+    }
     let owner_profile = work.join("history-owner.json");
     let reader_profile = work.join("archive-reader.json");
     let private_json = |path: &Path, body: &Value| {
@@ -164,32 +179,8 @@ fn postgres_static_acknowledged_archive() {
 
     // Native-only fixture members distinguish a crossed batch from a mixed
     // one which also contains a genuine accepted outcome of the selected run.
-    let worker = native.register_worker("archive-fixture").unwrap();
     let accept_other = |native: &mut PostgresTasks, task: &str, commit: &str| {
-        let id = InvocationId {
-            run: "other-run".into(),
-            revision: "rev".into(),
-            task: task.into(),
-        };
-        let digest = identity::blob_digest(b"archive-fixture");
-        native
-            .submit(&Invocation {
-                id: id.clone(),
-                definition: digest.clone(),
-                inputs: digest.clone(),
-                output_contract: digest.clone(),
-                loss_policy: LossPolicy::Hold,
-            })
-            .unwrap();
-        let fence = native.claim(&id, &worker, 60_000).unwrap().unwrap().fence;
-        native
-            .complete(&Completion {
-                fence,
-                commit: commit.into(),
-                status: OutcomeStatus::Succeeded,
-                outcome: digest,
-            })
-            .unwrap();
+        accept(native, "other-run", task, commit)
     };
     accept_other(&mut native, "mixed", "mixed-commit");
     let mixed = selector(checked(&mut export("2")));
@@ -766,6 +757,8 @@ fn postgres_static_acknowledged_archive() {
         "retention":compact_retention, "groups":detached["groups"]})
     );
     fs::rename(&archive, work.join("archive-offline")).unwrap();
+    // The provisioned artifact root leaves with the server, before Chromium.
+    fs::remove_dir_all(&cas).unwrap();
     println!(
         "CATALOG_PG_ARCHIVE {}",
         json!({

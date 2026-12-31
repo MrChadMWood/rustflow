@@ -321,6 +321,10 @@ fn core_cases<B: Backend>() -> Vec<Case<B>> {
         ),
         ("trigger_rules_decide_from_durable_outcomes", trigger_rules),
         (
+            "hooks_follow_committed_outcomes_and_a_failed_hook_is_not_the_runs_failure",
+            hooks,
+        ),
+        (
             "lost_readiness_update_is_rebuilt_by_reconcile",
             reconcile_repairs,
         ),
@@ -1832,6 +1836,79 @@ fn trigger_rules<B: Backend>(h: &mut Harness<B>) {
         .map(|event| event.task)
         .collect();
     assert_eq!(kinds.len(), 5, "{kinds:?}");
+}
+
+/// Hooks (`on_success`, `on_failure`) are follow-up tasks of committed
+/// outcomes: one that does not apply is skipped, and a failed hook is its
+/// own history, not its run's failure, unless a task depends on it.
+fn hooks<B: Backend>(h: &mut Harness<B>) {
+    use InvocationState as S;
+    use TriggerRule::*;
+    let mut e = h.engine();
+    let plan = plan_of(vec![
+        task("load"),
+        after("loaded", OnSuccess, &["load"]),
+        after("alert", OnFailure, &["load"]),
+    ]);
+    let run = e.submit(&plan, &request("hooked")).unwrap();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let load = admit(&mut e, &worker, &id(&run, "load"));
+    e.complete(&succeed(&load, "load")).unwrap();
+    drain(&mut e);
+    assert_eq!(state(&mut e, &id(&run, "alert")), S::Skipped);
+    let loaded = admit(&mut e, &worker, &id(&run, "loaded"));
+    e.complete(&fail(&loaded, "loaded", "error")).unwrap();
+    drain(&mut e);
+    let outcome = |e: &mut E<B>, run: &Submitted| {
+        let summary = e.run_summary(&run.run).unwrap().unwrap();
+        RunOutcome::of(
+            summary.run.sealed,
+            summary.run.cancel_requested_at_ms.is_some(),
+            &summary.outcome_states(),
+        )
+    };
+    let listed = |e: &mut E<B>, wanted: RunState| -> Vec<String> {
+        e.list_runs(&RunListing {
+            state: Some(wanted),
+            limit: 16,
+            ..RunListing::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|listed| listed.run.run)
+        .collect()
+    };
+    assert_eq!(state(&mut e, &id(&run, "loaded")), S::Failed);
+    assert_eq!(outcome(&mut e, &run), Some(RunOutcome::Succeeded));
+    assert_eq!(listed(&mut e, RunState::Succeeded), ["hooked"]);
+
+    // A failed task decides the run; its failure hook runs.
+    let failing = e.submit(&plan, &request("unhooked")).unwrap();
+    let load = admit(&mut e, &worker, &id(&failing, "load"));
+    e.complete(&fail(&load, "load-2", "error")).unwrap();
+    drain(&mut e);
+    assert_eq!(state(&mut e, &id(&failing, "loaded")), S::Skipped);
+    let alert = admit(&mut e, &worker, &id(&failing, "alert"));
+    e.complete(&succeed(&alert, "alert-2")).unwrap();
+    drain(&mut e);
+    assert_eq!(outcome(&mut e, &failing), Some(RunOutcome::Failed));
+    assert_eq!(listed(&mut e, RunState::Failed), ["unhooked"]);
+
+    // A task after a hook makes the hook part of the run's success.
+    let gated = plan_of(vec![
+        task("load"),
+        after("loaded", OnSuccess, &["load"]),
+        after("publish", AllSuccess, &["loaded"]),
+    ]);
+    let gated_run = e.submit(&gated, &request("gated")).unwrap();
+    let load = admit(&mut e, &worker, &id(&gated_run, "load"));
+    e.complete(&succeed(&load, "load-3")).unwrap();
+    drain(&mut e);
+    let loaded = admit(&mut e, &worker, &id(&gated_run, "loaded"));
+    e.complete(&fail(&loaded, "loaded-3", "error")).unwrap();
+    drain(&mut e);
+    assert_eq!(state(&mut e, &id(&gated_run, "publish")), S::UpstreamFailed);
+    assert_eq!(outcome(&mut e, &gated_run), Some(RunOutcome::Failed));
 }
 
 fn reconcile_repairs<B: Backend>(h: &mut Harness<B>) {

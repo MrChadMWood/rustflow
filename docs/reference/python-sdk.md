@@ -87,7 +87,9 @@ keyword parameters can infer a producer with exactly the same name.
 Pass `resources={"parameter": "factory"}` to open resources for each
 attempt. Names refer to top-level `@resource` functions in the same
 source. Factory parameters name other resources. Resources close in
-reverse order before the attempt publishes an outcome.
+reverse order before the attempt publishes an outcome. A setup or cleanup
+failure fails the task with `failure_class` `resource_setup`,
+`resource_cleanup` or `resource_setup_and_cleanup`, and is not retried.
 
 To opt in to retrying an exact `RetryTask` failure, use a literal `retry`
 dict, written in the decorator, with integer `delay_ms` (1 to
@@ -173,10 +175,10 @@ subsettable. A parent that is waiting to retry, held, cancelled, or has
 never run does not satisfy the rule.
 
 Use `trigger_rule="on_success"` or `"on_failure"` with a nonempty
-`after` list for an independent follow-up task on that same route.
-After every parent has accepted a definitive outcome, a success hook runs
-if all succeeded and a failure hook runs if any failed. The other hook
-reports `not_applicable`. A failed hook does not change any parent receipt.
+`after` list for a follow-up task (a hook). After every parent has a
+committed outcome, a success hook runs if all succeeded and a failure hook
+runs if any failed. The other hook is `skipped`. A failed hook does not fail
+the run unless a task depends on it.
 
 For assets, use a literal list of keys of the form namespace:path\[/part...\],
 each written as a string in the decorator: declarations are read without

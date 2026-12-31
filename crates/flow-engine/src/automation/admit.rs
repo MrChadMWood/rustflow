@@ -292,7 +292,7 @@ pub(crate) fn run_outcome<T: Tx>(
         return Ok(RunOutcome::of(
             summary.run.sealed,
             summary.run.cancel_requested_at_ms.is_some(),
-            &summary.states,
+            &summary.outcome_states(),
         )
         .map(|outcome| (outcome, now_ms)));
     }

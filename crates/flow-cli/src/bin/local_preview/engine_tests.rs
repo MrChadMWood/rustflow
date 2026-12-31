@@ -12,6 +12,9 @@ fn frame(tasks: &[&str]) -> String {
     )
 }
 
+/// The one plan that still keeps its own route: keyed children.
+const KEYED: &str = r#"{"version":1,"source":"def discover():\n    return []\n\ndef leaf(id):\n    return id\n","keyed_child":{"task":"leaf","inputs":["id"]},"tasks":[{"name":"discover","inputs":{},"output_codec":{"id":"json","version":1,"max_bytes":1048576}}]}"#;
+
 fn parse(raw: &str) -> Plan {
     Plan::parse(raw.as_bytes()).unwrap_or_else(|_| panic!("parses: {raw}"))
 }
@@ -87,6 +90,13 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
             .to_owned(),
         frame(&[r#"{"name":"a","inputs":{},"assets":["s:a","s:b"],"subsettable":true}"#]),
         frame(&[r#"{"name":"a","inputs":{},"assets":["s:a"],"semantic_yield":"bytes_v1"}"#]),
+        // Hooks are the engine's `on_success`/`on_failure` rules.
+        frame(&[
+            r#"{"name":"a","inputs":{}}"#,
+            r#"{"name":"h","inputs":{},"after":["a"],"trigger_rule":"on_failure"}"#,
+        ]),
+        // Resources open in the engine worker around the body.
+        frame(&[r#"{"name":"a","inputs":{},"resources":{"db":"main"}}"#]),
     ] {
         assert_eq!(
             names(&legacy_facets(&parse(&raw), false)),
@@ -94,19 +104,7 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
             "{raw}"
         );
     }
-    let legacy: &[(String, &[&str])] = &[
-        (
-            frame(&[
-                r#"{"name":"a","inputs":{}}"#,
-                r#"{"name":"h","inputs":{},"after":["a"],"trigger_rule":"on_failure"}"#,
-            ]),
-            &["hook_trigger_rule"],
-        ),
-        (
-            frame(&[r#"{"name":"a","inputs":{},"resources":{"db":"main"}}"#]),
-            &["resources"],
-        ),
-    ];
+    let legacy: &[(String, &[&str])] = &[(KEYED.to_owned(), &["keyed_child"])];
     for (raw, expected) in legacy {
         assert_eq!(
             names(&legacy_facets(&parse(raw), false)),
@@ -931,12 +929,12 @@ fn submit_list_inspect_explain_and_cancel_many_runs_in_one_sqlite_deployment() {
         failure(dispatch(args(&words, &db), raw.as_bytes(), None)).starts_with("ENGINE_NOT_LINKED")
     );
     // A plan with legacy facets is never submitted to the engine.
-    let held = frame(&[r#"{"name":"a","inputs":{},"resources":{"db":"main"}}"#]);
+    let held = KEYED;
     let mut words = RUN.to_vec();
     words.extend(["--slots", "0"]);
     assert!(
         failure(dispatch(args(&words, &db), held.as_bytes(), None))
-            .starts_with("ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route because of resources (stage 6)")
+            .starts_with("ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route because of keyed_child (stage 6)")
     );
     // Without engine flags it goes back to the old route with the same bytes.
     match dispatch(args(RUN, &db), held.as_bytes(), None) {
@@ -2489,9 +2487,10 @@ fn a_partitioned_plan_lowers_selects_and_dry_runs() {
     let refused = failure(dispatch(args(&words, &db), chain.as_bytes(), None));
     assert!(refused.contains("has none"), "{refused}");
     // An old route would ignore the facet: a partitioned plan never goes there.
-    let legacy = raw.replace(
-        r#""record_assets":true"#,
-        r#""record_assets":true,"resources":{"db":"main"}"#,
+    let legacy = raw.replacen(
+        r#""version":1,"#,
+        r#""version":1,"keyed_child":{"task":"leaf","inputs":["id"]},"#,
+        1,
     );
     let refused = failure(dispatch(args(RUN, &db), legacy.as_bytes(), None));
     assert!(

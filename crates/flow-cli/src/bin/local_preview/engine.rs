@@ -143,28 +143,27 @@ pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
     )))
 }
 
+/// Whether this plan is the old `rflow mapped run-window`/`resume-window`
+/// command form: only that command binds a monthly window into a plan, and
+/// it runs on the old route. It is no ordinary-run facet; the engine
+/// refuses it everywhere else ([`lower`]).
+pub fn old_command_form(plan: &Plan) -> bool {
+    plan.monthly_window.is_some()
+}
+
 /// The inverse of `Plan::specialized_route` and of every other old-route
 /// facet: what keeps this plan off the execution engine. Empty means the
 /// engine takes it. Both backends are engine backends, so the backend adds
 /// no facet; it is a parameter because later stages add backend facets.
 pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
-    let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
     // Every task that declares assets records them on the engine (G-04),
     // with or without an artifact root: subsettable and yielding bodies
     // and empty assets included. `rflow materialize` is a run of the plan
     // (its `--asset` selection is the run context's `select`).
-    let checks: [(bool, Facet); 4] = [
-        (plan.keyed_child.is_some(), facet("keyed_child", 6)),
-        (plan.monthly_window.is_some(), facet("monthly_window", 6)),
-        (
-            any(|task| !task.resources.is_empty()),
-            facet("resources", 6),
-        ),
-        (
-            any(|task| task.trigger_rule.is_some_and(wire::TriggerRule::is_hook)),
-            facet("hook_trigger_rule", 9),
-        ),
-    ];
+    // Resources open in the engine worker's child around the body (stage
+    // 6); hooks are the engine's `on_success`/`on_failure` rules (stage 9).
+    // A monthly window is an old command form ([`old_command_form`]).
+    let checks: [(bool, Facet); 1] = [(plan.keyed_child.is_some(), facet("keyed_child", 6))];
     checks
         .into_iter()
         .filter_map(|(present, facet)| present.then_some(facet))
@@ -284,11 +283,18 @@ const REPAIR_SOURCE_REFUSED: &str = "ENGINE_REPAIR_SOURCE: the execution engine 
      --from TASK`), which re-executes every task whose function changed and its dependants; \
      nothing was written";
 
+/// A monthly window plan anywhere but `rflow mapped run-window`.
+const MONTHLY_WINDOW_REFUSED: &str = "ENGINE_ROUTE_UNAVAILABLE: a monthly window runs only \
+     through `rflow mapped run-window` or `resume-window`; nothing was written";
+
 /// Lower a plan with no legacy facets. The wire rows already admitted it on
 /// the engine route, so D6 holds here: a tolerant rule's inputs are optional.
 pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
     if plan.repair_source.is_some() {
         return Err(Error::Engine(REPAIR_SOURCE_REFUSED.to_owned()));
+    }
+    if old_command_form(plan) {
+        return Err(Error::Engine(MONTHLY_WINDOW_REFUSED.to_owned()));
     }
     let code = code_ref(plan);
     let identity = code.identity();
@@ -305,10 +311,10 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         }
     };
     for task in &plan.tasks {
-        let trigger_rule = match task.trigger_rule {
-            None => flow_store_api::TriggerRule::AllSuccess,
-            Some(rule) => rule.engine().ok_or(Error::Contract)?,
-        };
+        let trigger_rule = task.trigger_rule.map_or(
+            flow_store_api::TriggerRule::AllSuccess,
+            wire::TriggerRule::engine,
+        );
         let mut edges: BTreeMap<(&str, i64), EdgeSpec> = task
             .after
             .iter()
@@ -349,6 +355,13 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         if let Some(function) = &task.function {
             definition["function"] = json!(function);
             functions.insert(task.name.clone(), function.clone());
+        }
+        // The resources the body binds (parameter to factory): the worker's
+        // child opens them around the body from the imported function's
+        // own declaration. Their factories and settings are source text, so
+        // the code identity covers them; the bindings are named here too.
+        if !task.resources.is_empty() {
+            definition["resources"] = json!(task.resources);
         }
         tasks.push(TaskSpec {
             task: task.name.clone(),
@@ -2134,15 +2147,17 @@ fn execute(
                 .read_to_end(&mut raw)
                 .map_err(|_| Error::Contract)?;
             let mut facets = Vec::new();
+            let mut window = false;
             let _ = Plan::read_ordinary_routed(
                 &raw[..],
                 args.iter().any(|a| a == "--postgres"),
                 |plan| {
                     facets = legacy_facets(plan, false);
-                    facets.is_empty()
+                    window = old_command_form(plan);
+                    facets.is_empty() && !window
                 },
             );
-            return if facets.is_empty() {
+            return if facets.is_empty() && !window {
                 Err(Error::Usage)
             } else {
                 Ok(Outcome::Legacy(raw))
@@ -2158,10 +2173,12 @@ fn execute(
         .map_err(|_| Error::Contract)?;
     let mut facets = Vec::new();
     let mut partitioned = false;
+    let mut window = false;
     let routed = Plan::read_ordinary_routed(&raw[..], postgres, |plan| {
         facets = legacy_facets(plan, postgres);
         partitioned = plan.partitions.is_some();
-        facets.is_empty()
+        window = old_command_form(plan);
+        facets.is_empty() && !window
     });
     // Partitions run only on the execution engine: an old route would
     // ignore the facet and run the tasks unpartitioned.
@@ -2180,6 +2197,15 @@ fn execute(
         && options
             .stop_after_attempts
             .is_none_or(|attempts| attempts == 1);
+    // A monthly window plan is the old `rflow mapped run-window` form: the
+    // old route checks its own bindings and refuses a mismatched one.
+    if window {
+        return if !explicit && old_bounds {
+            Ok(Outcome::Legacy(raw))
+        } else {
+            Err(Error::Engine(MONTHLY_WINDOW_REFUSED.to_owned()))
+        };
+    }
     if old_route_only && routed.is_ok() {
         return if !explicit && old_bounds {
             Ok(Outcome::Legacy(raw))
@@ -2438,6 +2464,9 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     let mut row = None;
     let mut tasks = serde_json::Map::new();
     let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
+    // `counts` without failed hooks, which decide neither the run's state
+    // nor the command's exit status.
+    let mut outcome_counts: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut after: Option<String> = None;
     let mut all_succeeded = true;
     let unavailable = unavailable_inputs(engine, run)?;
@@ -2478,11 +2507,21 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
         let full = page.tasks.len() == MAX_DISCOVERY_PAGE as usize;
         for (invocation, attempt) in &page.tasks {
             *counts.entry(invocation.state.as_str()).or_default() += 1;
+            let hook = invocation.trigger_rule.is_hook();
+            if !(hook && invocation.state == InvocationState::Failed) {
+                *outcome_counts.entry(invocation.state.as_str()).or_default() += 1;
+            }
             // A task the run's selection leaves out is not an incomplete
-            // part of the run (`rflow run --asset`, `rflow materialize`).
+            // part of the run (`rflow run --asset`, `rflow materialize`),
+            // and a hook that failed or did not apply is its own history.
             all_succeeded &= invocation.state == InvocationState::Succeeded
                 || (invocation.state == InvocationState::Skipped
-                    && invocation.failure.as_deref() == Some(flow_engine::link::NOT_SELECTED));
+                    && invocation.failure.as_deref() == Some(flow_engine::link::NOT_SELECTED))
+                || (hook
+                    && matches!(
+                        invocation.state,
+                        InvocationState::Failed | InvocationState::Skipped
+                    ));
             let mut task = task_json(engine, invocation, attempt.as_ref(), &mut json_codecs)?;
             if invocation.state == InvocationState::Ready
                 && let Some(inputs) = unavailable.get(&invocation.id.task)
@@ -2521,7 +2560,12 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     json["route"] = "engine".into();
     // Ready work that only waits for input bytes to be put back is
     // blocked like work behind a hold: no worker moves it on.
-    json["state"] = run_state(&counts, ready_blocked, row.cancel_requested_at_ms.is_some()).into();
+    json["state"] = run_state(
+        &outcome_counts,
+        ready_blocked,
+        row.cancel_requested_at_ms.is_some(),
+    )
+    .into();
     json["counts"] = serde_json::to_value(&counts).map_err(|_| Error::Output)?;
     json["tasks"] = Value::Object(tasks);
     // Structural columns of the stored revision: what `inspect` shows of each
@@ -2639,8 +2683,9 @@ pub(super) fn current_run_state<S: Store>(
     if !summary.run.sealed {
         return Ok(Some(RunState::Active.as_str()));
     }
+    // A failed hook is not the run's failure.
     let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
-    for (state, count) in &summary.states {
+    for (state, count) in &summary.outcome_states() {
         *counts.entry(state.as_str()).or_default() += u64::try_from(*count).unwrap_or(0);
     }
     let ready_blocked = if counts.contains_key(InvocationState::Ready.as_str()) {
@@ -3421,7 +3466,7 @@ pub fn route_command(args: impl Iterator<Item = OsString>, stdin: impl Read) -> 
     let facets = legacy_facets(&plan, options.postgres);
     write_response(&json!({
         "version": 1,
-        "route": if facets.is_empty() { "engine" } else { "legacy" },
+        "route": if facets.is_empty() && !old_command_form(&plan) { "engine" } else { "legacy" },
         "facets": facets,
         "executor_linked": executor().is_some(),
     }))?;

@@ -497,10 +497,10 @@ UNBOUND_LANES = {
         'exercise an owner-issued capture as a retained ordinary SQLite DAG input',
     'installed/ordinary-sensor-multiple-targets':
         'rehearse the sensor race and restart using an exact installed wheel',
-    'installed/ordinary_hooks':
-        'run ordinary success/failure hooks with an installed wheel and native receipts',
-    'installed/postgres-ordinary_hooks':
-        'run ordinary success/failure hooks with an installed wheel and native receipts',
+    'installed/engine_hooks':
+        'run success and failure hooks on the execution engine from an installed wheel',
+    'installed/postgres-engine_hooks':
+        'run success and failure hooks on the execution engine from an installed wheel',
     'installed/ordinary_named_upstream':
         'read exact supplied named-slot ancestry of engine runs from an installed SQLite wheel',
     'installed/ordinary_hold':
