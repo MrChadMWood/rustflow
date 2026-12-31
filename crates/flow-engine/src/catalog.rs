@@ -58,6 +58,9 @@ pub struct CatalogExport {
     pub failure_messages: bool,
     /// `retention.catalog.keep-generations`; `None` keeps every generation.
     pub keep_generations: Option<u32>,
+    /// `generate.source-in-exports`: each declared task carries its source
+    /// text (a flow's `source-in-exports: false` still leaves it out).
+    pub source: bool,
     /// The project generation that last changed the `generation` resource.
     pub generation: i64,
 }
@@ -74,6 +77,9 @@ impl CatalogExport {
         ];
         if self.failure_messages {
             options.push("--failure-messages".to_owned());
+        }
+        if self.source {
+            options.push("--source".to_owned());
         }
         if let Some(keep) = self.keep_generations {
             options.push("--keep-generations".to_owned());
@@ -155,6 +161,7 @@ pub(crate) fn applied<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<Option<CatalogE
         failure_messages: get("failure-text.export").and_then(|value| value.value.as_str())
             == Some("message"),
         keep_generations,
+        source: get("source-in-exports").and_then(|value| value.value.as_bool()) == Some(true),
         generation: row.changed_generation,
     }))
 }

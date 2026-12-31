@@ -159,7 +159,6 @@ manages the routing policy, `rflow policy publish` is refused with
 | `PARTITION_DOMAIN_MISSING` | A partition domain this project applied is no longer in it, with `partitions.on-missing: warn` (the default) (`name`, `kind`); it stays active. |
 | `NAMESPACE_DIFFERS` | The deployment's namespace is not the target's. |
 | `ROUTE_QUEUES_NOT_ENFORCED` | A route names queues; they are recorded but not enforced yet. |
-| `GENERATION_NOT_APPLIED` | An explicit `generate` setting or override (`setting`, `source`) is recorded but not applied yet. |
 
 ## Apply
 

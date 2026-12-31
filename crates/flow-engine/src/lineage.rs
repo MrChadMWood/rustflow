@@ -65,6 +65,9 @@ pub struct LineageEmit {
     /// `generate.lineage.include-evaluations`: a sensor's evaluator runs
     /// are emitted too (by default they are not).
     pub include_evaluations: bool,
+    /// `generate.source-in-exports`: each declared task carries its source
+    /// text (a flow's `source-in-exports: false` still leaves it out).
+    pub source: bool,
     /// The project generation that last changed the `generation` resource.
     pub generation: i64,
 }
@@ -84,6 +87,9 @@ impl LineageEmit {
         }
         if self.include_evaluations {
             options.push("--include-evaluations".to_owned());
+        }
+        if self.source {
+            options.push("--source".to_owned());
         }
         options
     }
@@ -159,6 +165,7 @@ pub(crate) fn applied<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<Option<LineageE
         include_evaluations: get("lineage.include-evaluations")
             .and_then(|value| value.value.as_bool())
             .unwrap_or(false),
+        source: get("source-in-exports").and_then(|value| value.value.as_bool()) == Some(true),
         generation: row.changed_generation,
     }))
 }

@@ -76,12 +76,14 @@ pub(crate) struct Options {
     pub failure_messages: bool,
     /// `--include-evaluations`: sensor and recovery evaluator runs are emitted.
     pub include_evaluations: bool,
+    /// `--source`: declared task events carry their source text.
+    pub source: bool,
     pub limit: u32,
 }
 
 impl Options {
     /// Parse `--events run,job,dataset`, `--failure-messages`,
-    /// `--include-evaluations` and `--limit N`.
+    /// `--include-evaluations`, `--source` and `--limit N`.
     pub(crate) fn parse(args: &[std::ffi::OsString]) -> Result<Self, Error> {
         let usage = Error("INVALID_ARGUMENTS");
         let mut out = Self {
@@ -91,6 +93,7 @@ impl Options {
                 .collect(),
             failure_messages: false,
             include_evaluations: false,
+            source: false,
             limit: DEFAULT_LIMIT,
         };
         let mut rest = args.iter();
@@ -99,6 +102,7 @@ impl Options {
             match arg.to_str() {
                 Some("--failure-messages") => out.failure_messages = true,
                 Some("--include-evaluations") => out.include_evaluations = true,
+                Some("--source") => out.source = true,
                 Some("--events") => {
                     let listed: Vec<String> = value()?.split(',').map(str::to_owned).collect();
                     if listed.is_empty()
@@ -161,6 +165,7 @@ fn emission(
         &snapshot,
         options.failure_messages,
         options.include_evaluations,
+        options.source,
     )
 }
 

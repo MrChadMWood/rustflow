@@ -513,7 +513,12 @@ of every event. A `FAIL` event's
 text, cut to 1,024 bytes with a ` [truncated]` marker. A failure message can
 quote row data the redactor does not recognize, so the class-only default
 keeps it inside the deployment; `rflow inspect` still shows the message.
-`export-workspace` treats each attempt's `error.message` the same way.
+`export-workspace` treats each attempt's `error.message` the same way. Each
+registered flow's `generate.*` overrides apply: no run of a flow with
+`lineage.emit: false` (or `catalog.export: false` for `export-workspace`)
+is exported, a flow's `lineage.events` narrows its runs' event families,
+and `failure-text.export: class` exports its runs' failure class alone even
+with `--failure-messages`.
 
 Each event passes the standard OpenLineage parser before it is written,
 bounded by the export's own limit, `MAX_EVENT_BYTES` (256 KiB, in
@@ -573,6 +578,7 @@ or `observed` (the deployment recorded it).
 | `jobType` | every job | `JobTypeJobFacet` 2-0-3 | `processingType: BATCH`, `integration: RFLOW`, `jobType: DAG` or `TASK` | standard |
 | `parent` | every attempt run | `ParentRunFacet` 1-1-0 | the RustFlow run and its job `DAG`, and the same as `root` | standard |
 | `errorMessage` | `FAIL` attempt run | `ErrorMessageRunFacet` 1-0-1 | failure class, or with `--failure-messages` the redacted message; `programmingLanguage: python` | standard |
+| `sourceCode` | a declared task JobEvent, only with `--source` (`generate.source-in-exports: true`) and not for a plan revision a run of a flow with `source-in-exports: false` used | `SourceCodeJobFacet` 1-0-1 | `language: python` and `sourceCode`: the function's source text from the plan's source bundle, decorators through body, at most 32 KiB with a `# [truncated]` line | standard (declared) |
 | `version` | every value dataset with a recorded value, and every materialized asset output | `DatasetVersionDatasetFacet` 1-0-1 | `datasetVersion`: the value's keyed version ID (below), never its content digest | standard |
 | `outputStatistics` | every materialized asset output, and every output with an observed `arrow/1` schema (`outputFacets`) | `OutputStatisticsOutputDatasetFacet` 1-0-2 | `size`: the stored value's bytes; `rowCount` when the worker observed an `arrow/1` value's rows (below); never `fileCount` | standard (accepted; `rowCount` observed) |
 | `schema` | every `COMPLETE` output with an observed `arrow/1` schema | `SchemaDatasetFacet` 1-2-0 | `fields`: each observed field's `name` and `type` (nested `fields` for struct, list and map children), as the worker read them from the encoded stream | standard (observed) |
@@ -796,7 +802,7 @@ output.
   stored schema, the lineage events or any file of the read-model export.
 - R32-G05-6 Setting: `generate.observed-schema: false` (deployment or flow
   override) records no schema for later attempts and keeps the earlier
-  ones; it is applied, with no `GENERATION_NOT_APPLIED` warning.
+  ones; it is applied.
 
 ### Durable OpenLineage emission
 

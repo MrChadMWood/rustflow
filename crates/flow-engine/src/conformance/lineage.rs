@@ -170,6 +170,7 @@ fn due_and_claim<B: Backend>(h: &mut Harness<B>) {
         events: vec!["run".into(), "job".into()],
         failure_messages: true,
         include_evaluations: false,
+        source: false,
         generation: 2,
     };
     let (status, job) = lineage_job(&mut e);

@@ -163,6 +163,7 @@ fn due_and_claim<B: Backend>(h: &mut Harness<B>) {
         days: 7,
         failure_messages: true,
         keep_generations: Some(2),
+        source: false,
         generation: 2,
     };
     let (status, job) = catalog_job(&mut e);

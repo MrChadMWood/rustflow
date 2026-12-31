@@ -99,12 +99,10 @@ SETTINGS = (
     ("generate.history.export", "auto|bool", "auto", "history export; auto is on when a history destination exists"),
     ("generate.lineage.emit", "auto|bool", "auto", "lineage emission; auto is on when a lineage destination exists"),
     ("generate.lineage.events", "run|job|dataset list", ["run", "job", "dataset"], "lineage event families"),
-    ("generate.lineage.include-maintenance", "bool", False, "lineage for RustFlow's own maintenance"),
     ("generate.lineage.include-evaluations", "bool", False, "lineage for sensor and recovery evaluator runs"),
     ("generate.catalog.export", "auto|bool", "auto", "catalog export; auto is on when a catalog destination exists"),
     ("generate.catalog.window.runs-per-flow", "int", 200, "runs per flow in one catalog export"),
     ("generate.catalog.window.days", "int", 30, "days of runs in one catalog export"),
-    ("generate.catalog.contracts", "bool", True, "generated data contracts with the catalog"),
     *(
         row
         for name, noun in _RETENTION_CLASSES.items()
@@ -325,17 +323,17 @@ _OVERRIDE_VALUES = {
     "source-in-exports": (False,),
     "history.export": (False,),
     "lineage.emit": (False,),
-    "lineage.include-maintenance": (False,),
     "catalog.export": (False,),
-    "catalog.contracts": (False,),
 }
-# What workers enforce for each flow (PC-09); every other override is stored
-# and shown but not yet applied per flow.
-_OVERRIDES_APPLIED = ("failure-text.store", "attempt-report.resources", "observed-schema")
-# Settings this build stores and shows but does not yet apply: what they
-# govern is not generated yet (generated contracts need G-09, source and
-# maintenance lineage are never exported).
-_NOT_APPLIED = ("source-in-exports", "lineage.include-maintenance", "catalog.contracts")
+# Generate keys the beta does not promise: a project that sets one, at the
+# deployment or in an override, is refused with GENERATION_UNSUPPORTED rather
+# than stored and ignored (PC-09).
+_UNSUPPORTED = {
+    "catalog.contracts": "RustFlow does not generate data contracts: a contract is an agreement "
+                         "its authors state in advance",
+    "lineage.include-maintenance": "maintenance is never emitted as lineage: it is RustFlow's own "
+                                   "housekeeping, not data lineage",
+}
 _AUTO_DESTINATION = {
     "generate.history.export": "history",
     "generate.lineage.emit": "lineage",
@@ -451,6 +449,11 @@ def _read_yaml(root, path):
 
 def _fail(node, message):
     raise ProjectError(f"{node.where}: {message}")
+
+
+def _unsupported(node, path, reason):
+    """``GENERATION_UNSUPPORTED``: a generate key the beta does not promise."""
+    _fail(node, f"GENERATION_UNSUPPORTED: {path} is not supported; {reason}")
 
 
 def _map(node, path, keys=None):
@@ -676,6 +679,10 @@ def _check_shape(document):
              "recovery.settings",
              # PT-05.
              "partitions", "limits"}
+    for path, reason in _UNSUPPORTED.items():
+        node = _lookup(document, f"generate.{path}")
+        if node is not None:
+            _unsupported(node, f"generate.{path}", reason)
     for path in (*(row[0] for row in SETTINGS), *named):
         parts = path.split(".")
         for depth in range(len(parts)):
@@ -2278,7 +2285,7 @@ def _catchup(node, path, fields, put):
         _fail(given["on-failure"], f"{path}.on-failure applies only with order sequential")
 
 
-def _overrides(document, flows):
+def _overrides(document, flows, families):
     node = _lookup(document, "generate.overrides")
     if node is None:
         return {}
@@ -2293,8 +2300,14 @@ def _overrides(document, flows):
                     walk(grand, f"{prefix}.{key}")
                     continue
                 full = f"generate.overrides.{pattern}.{sub}"
-                if sub == "lineage.events":
-                    values[sub] = (_value(grand, full, "run|job|dataset list"), grand)
+                if sub in _UNSUPPORTED:
+                    _unsupported(grand, full, _UNSUPPORTED[sub])
+                elif sub == "lineage.events":
+                    listed = _value(grand, full, "run|job|dataset list")
+                    if not set(listed) <= set(families):
+                        _fail(grand, f"{full} may only reduce what is generated "
+                              f"(families of generate.lineage.events: {', '.join(families)})")
+                    values[sub] = (listed, grand)
                 elif sub not in _OVERRIDE_VALUES:
                     _fail(grand, f"unknown key {full}")
                 elif grand.value not in _OVERRIDE_VALUES[sub] or grand.kind == "int":
@@ -2359,24 +2372,6 @@ def _maintenance_warnings(settings, name, entry, warnings):
                    "its workers do it"})
 
 
-def _generation_warnings(generate, patterns, warnings):
-    """``GENERATION_NOT_APPLIED`` for each explicit setting this build stores
-    but does not apply."""
-    for path in _NOT_APPLIED:
-        leaf = generate
-        for part in path.split("."):
-            leaf = leaf[part]
-        if leaf["origin"] == "explicit":
-            warnings.append({"code": "GENERATION_NOT_APPLIED", "setting": f"generate.{path}",
-                             "source": leaf["source"]})
-    for pattern in sorted(patterns):
-        for sub, (_value, grand) in sorted(patterns[pattern].items()):
-            if sub not in _OVERRIDES_APPLIED:
-                warnings.append({"code": "GENERATION_NOT_APPLIED",
-                                 "setting": f"generate.overrides.{pattern}.{sub}",
-                                 "source": grand.where})
-
-
 def load(path=None, *, target=None):
     """The ``rflow.project/1`` document of the project at or above ``path``."""
     root = find_root(path if path is not None else os.getcwd())
@@ -2403,8 +2398,7 @@ def load(path=None, *, target=None):
     settings["partitions"].update(_partitions(merged))
     settings["limits"] = _limits(merged, tasks, settings["workers"]["groups"].keys() | code_groups)
     _limit_checks(limit_calls, settings["limits"], settings["workers"]["groups"])
-    patterns = _overrides(merged, flows)
-    _generation_warnings(settings["generate"], patterns, warnings)
+    _overrides(merged, flows, settings["generate"]["lineage"]["events"]["value"])
     _history_warnings(settings, warnings)
     settings["flows"]["settings"] = {
         name: {field: flow[field] for field, *_ in FLOW_FIELDS} for name, flow in flows.items()

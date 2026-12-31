@@ -2,7 +2,10 @@
 //! export-engine`, the `history.export` maintenance job): accepted outcomes
 //! as Parquet batches with their manifests ([`HistoryArchive`]), then the
 //! manifests of finished runs ([`flow_store_api::history`]), one file per
-//! batch, each acknowledged in the store once in place.
+//! batch, each acknowledged in the store once in place. A registered flow
+//! with `generate.history.export: false` has none of its outcomes or runs
+//! reserved; the flows are read just before the reservation, so an apply
+//! between the two takes effect at the next export.
 //!
 //! ```text
 //! DIR/batch-<hex>.json, DIR/outcomes-<hex>.parquet   outcome batches
@@ -37,6 +40,7 @@
 //! ([`archived_run`]).
 
 use super::destination::{self, Batches, Failure, Target};
+use flow_engine::generation::{Export as GeneratedExport, FlowExports};
 use flow_model::Error;
 use flow_model::identity::blob_digest;
 use flow_store::native_history::{
@@ -307,13 +311,21 @@ fn render(store: &mut dyn Sessions, batch: &RunsBatch) -> Result<Vec<u8>, Error>
     Ok(bytes)
 }
 
+/// The flows whose `generate.history.export: false` override leaves their
+/// runs out of history: their outcomes and manifests are never exported
+/// ([`flow_engine::generation::FlowExports`]).
+fn excluded(session: &mut dyn read::Session) -> Result<Vec<String>, StoreError> {
+    Ok(FlowExports::of_documents(&read::flows(session)?)?.excluded(GeneratedExport::History))
+}
+
 /// Whether an export would write: an outcome, run or evaluation batch is
 /// open, an outcome is not reserved, a finished run's manifest is not, or
 /// an automation has an evaluation batch due. Reads only.
 pub(crate) fn pending(store: &mut dyn Sessions) -> Result<bool, Error> {
     read::session(store, Intent::Read, |session| {
-        Ok(history::pending_outcomes(session)?
-            || history::pending_runs(session)?
+        let excluded = excluded(session)?;
+        Ok(history::pending_outcomes(session, &excluded)?
+            || history::pending_runs(session, &excluded)?
             || history::pending_evaluations(session, MAX_EVALUATION_BATCH)?)
     })
     .map_err(store_error)
@@ -327,9 +339,10 @@ pub(crate) fn export(
     archive: &Target,
     limit: u32,
 ) -> Result<Value, Error> {
+    let excluded = read::session(store, Intent::Read, excluded).map_err(store_error)?;
     let mut batches = Vec::new();
     {
-        let mut outbox = EngineOutbox::new(&mut *store);
+        let mut outbox = EngineOutbox::new(&mut *store).excluding(excluded.clone());
         let opened = match archive {
             Target::Directory(path) => {
                 directory(path)?;
@@ -363,7 +376,7 @@ pub(crate) fn export(
     let mut runs = Vec::new();
     while runs.len() < MAX_BATCHES {
         let Some(batch) = read::session(store, Intent::Write, |session| {
-            history::reserve_runs(session, MAX_RUNS_BATCH)
+            history::reserve_runs(session, MAX_RUNS_BATCH, &excluded)
         })
         .map_err(store_error)?
         else {
@@ -391,7 +404,10 @@ pub(crate) fn export(
     }
     let evaluations = export_evaluations(store, archive, limit.min(MAX_EVALUATION_BATCH))?;
     let (pending, counts) = read::session(store, Intent::Read, |session| {
-        Ok((read::pending_history(session)?, runs_counts(session)?))
+        Ok((
+            read::pending_history(session, &excluded)?,
+            runs_counts(session)?,
+        ))
     })
     .map_err(store_error)?;
     Ok(json!({

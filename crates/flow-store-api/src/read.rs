@@ -149,6 +149,22 @@ fn corrupt(what: &str) -> StoreError {
     StoreError::Corrupt(what.to_owned())
 }
 
+/// ` AND <run> is not a run of one of `flows``, its parameters numbered
+/// from `first`: what history export leaves out of a flow whose override
+/// turns it off (`flow_engine::generation`). Empty when `flows` is.
+pub(crate) fn not_of_flows(run: &str, flows: &[String], first: usize) -> String {
+    if flows.is_empty() {
+        return String::new();
+    }
+    let listed = (first..first + flows.len())
+        .map(|n| format!("?{n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        " AND NOT EXISTS (SELECT 1 FROM @run x WHERE x.\"run\" = {run} AND x.\"flow\" IN ({listed}))"
+    )
+}
+
 /// Typed access to one result row.
 pub(crate) struct Cells(std::vec::IntoIter<Cell>);
 
@@ -447,9 +463,91 @@ pub struct Snapshot {
     /// Asset bindings to domains, by asset: every binding, or in a run
     /// scope those of the assets its records and inputs name.
     pub asset_partitions: Vec<crate::partitions::AssetPartitionRow>,
+    /// Every registered flow's stored document, by name: the effective
+    /// values `rflow project apply` stored, opaque here. An export reads
+    /// the flow's `generate.*` overrides from it
+    /// (`flow_engine::generation::FlowExports`).
+    pub flows: Vec<FlowDocument>,
+}
+
+/// One registered flow and its stored document (`flow.document`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlowDocument {
+    pub name: String,
+    pub document: String,
+}
+
+/// Every registered flow's stored document, by name. Reads only.
+pub fn flows(session: &mut dyn Session) -> StoreResult<Vec<FlowDocument>> {
+    let statement = Statement {
+        sql: render(
+            &session.dialect(),
+            "SELECT \"name\", \"document\" FROM @flow ORDER BY \"name\"",
+        ),
+        columns: vec![Type::Text, Type::Text],
+    };
+    session
+        .query(&statement, &[])?
+        .into_iter()
+        .map(|row| {
+            let mut c = Cells::new(row);
+            Ok(FlowDocument {
+                name: c.text()?,
+                document: c.text()?,
+            })
+        })
+        .collect()
 }
 
 impl Snapshot {
+    /// Leave out every run `keep` refuses, with every row that is a part
+    /// of it, and the plans and observed schemas no remaining row names.
+    /// `keep` is given the run and its registered flow. A tombstone or
+    /// automation request is kept when `keep` keeps its run.
+    pub fn retain_runs(&mut self, keep: impl Fn(&str, Option<&str>) -> bool) {
+        let gone: std::collections::BTreeSet<String> = self
+            .runs
+            .iter()
+            .filter(|row| !keep(&row.run, row.flow.as_deref()))
+            .map(|row| row.run.clone())
+            .collect();
+        self.tombstones
+            .retain(|row| keep(&row.run, row.flow.as_deref()));
+        self.automation_requests.retain(|row| {
+            row.run.as_deref().is_none_or(|run| !gone.contains(run))
+                && keep(row.run.as_deref().unwrap_or_default(), Some(&row.flow))
+        });
+        if gone.is_empty() {
+            return;
+        }
+        let gone = |run: &str| gone.contains(run);
+        self.runs.retain(|row| !gone(&row.run));
+        self.invocations.retain(|row| !gone(&row.id.run));
+        self.edges.retain(|row| !gone(&row.run));
+        self.attempts.retain(|row| !gone(&row.invocation.run));
+        self.acceptances.retain(|row| !gone(&row.invocation.run));
+        self.events.retain(|row| !gone(&row.event.run));
+        self.materializations.retain(|row| !gone(&row.run));
+        self.check_results.retain(|row| !gone(&row.run));
+        self.output_schemas.retain(|row| !gone(&row.run));
+        self.order_members.retain(|row| !gone(&row.run));
+        self.order_decisions.retain(|row| !gone(&row.run));
+        self.run_partitions.retain(|row| !gone(&row.run));
+        self.asset_inputs.retain(|row| !gone(&row.run));
+        let acceptances = &self.acceptances;
+        self.outputs.retain(|row| {
+            acceptances
+                .iter()
+                .any(|acceptance| acceptance.commit == row.commit)
+        });
+        let runs = &self.runs;
+        self.plans
+            .retain(|revision, _| runs.iter().any(|run| &run.revision == revision));
+        let output_schemas = &self.output_schemas;
+        self.schemas
+            .retain(|digest, _| output_schemas.iter().any(|row| &row.schema == digest));
+    }
+
     pub fn invocation(&self, run: &str, task: &str) -> Option<&InvocationRow> {
         self.invocations
             .binary_search_by(|row| (row.id.run.as_str(), row.id.task.as_str()).cmp(&(run, task)))
@@ -1050,6 +1148,7 @@ pub fn snapshot(
         asset_inputs,
         partition_domains,
         asset_partitions,
+        flows: self::flows(session)?,
     }))
 }
 
@@ -1311,11 +1410,15 @@ fn outcome_events(
     session: &mut dyn Session,
     batch: Option<&str>,
     limit: u32,
+    excluded: &[String],
 ) -> StoreResult<Vec<OutcomeEvent>> {
     let dialect = session.dialect();
     let filter = match batch {
-        Some(_) => "e.\"batch\" = ?2",
-        None => "e.\"batch\" IS NULL",
+        Some(_) => "e.\"batch\" = ?2".to_owned(),
+        None => format!(
+            "e.\"batch\" IS NULL{}",
+            not_of_flows("a.\"run\"", excluded, 2)
+        ),
     };
     let statement = Statement {
         sql: render(
@@ -1333,8 +1436,9 @@ fn outcome_events(
         ],
     };
     let mut params = vec![Param::Int(i64::from(limit))];
-    if let Some(batch) = batch {
-        params.push(Param::Text(batch));
+    match batch {
+        Some(batch) => params.push(Param::Text(batch)),
+        None => params.extend(excluded.iter().map(|flow| Param::Text(flow))),
     }
     session
         .query(&statement, &params)?
@@ -1388,7 +1492,7 @@ fn load_batch(
         (None, None) => None,
         _ => return Err(corrupt("half-recorded manifest pin")),
     };
-    let events = outcome_events(session, Some(batch), MAX_DISCOVERY_PAGE + 1)?;
+    let events = outcome_events(session, Some(batch), MAX_DISCOVERY_PAGE + 1, &[])?;
     let batch = OutcomeBatch {
         batch_id: batch.to_owned(),
         source: Deployment {
@@ -1405,9 +1509,14 @@ fn load_batch(
 }
 
 /// In a write session: resume the one unacknowledged reservation, or
-/// reserve at most `limit` unreserved outcome events under a new batch.
+/// reserve at most `limit` unreserved outcome events under a new batch,
+/// leaving out the outcomes of runs of the `excluded` flows.
 /// `Ok(None)` when there is nothing to export.
-pub fn reserve_history(session: &mut dyn Session, limit: u32) -> StoreResult<Option<OutcomeBatch>> {
+pub fn reserve_history(
+    session: &mut dyn Session,
+    limit: u32,
+    excluded: &[String],
+) -> StoreResult<Option<OutcomeBatch>> {
     if !(1..=MAX_DISCOVERY_PAGE).contains(&limit) {
         return Err(corrupt("history page limit out of range"));
     }
@@ -1427,7 +1536,7 @@ pub fn reserve_history(session: &mut dyn Session, limit: u32) -> StoreResult<Opt
         }
         _ => return Err(corrupt("more than one open history reservation")),
     }
-    let events = outcome_events(session, None, limit)?;
+    let events = outcome_events(session, None, limit, excluded)?;
     if events.is_empty() {
         return Ok(None);
     }
@@ -1523,20 +1632,25 @@ pub fn acknowledge_history(session: &mut dyn Session, published: &OutcomeBatch) 
     Ok(())
 }
 
-/// Number of outcome events not yet reserved by any batch.
-pub fn pending_history(session: &mut dyn Session) -> StoreResult<i64> {
+/// Number of outcome events not yet reserved by any batch, leaving out
+/// those of runs of the `excluded` flows (which history never exports).
+pub fn pending_history(session: &mut dyn Session, excluded: &[String]) -> StoreResult<i64> {
     deployment(session)?;
     let statement = Statement {
         sql: render(
             &session.dialect(),
-            "SELECT count(*) FROM @event_outbox
-             WHERE \"kind\" IN ('succeeded', 'failed') AND \"commit_id\" IS NOT NULL
-               AND \"batch\" IS NULL",
+            &format!(
+                "SELECT count(*) FROM @event_outbox e
+                 WHERE e.\"kind\" IN ('succeeded', 'failed') AND e.\"commit_id\" IS NOT NULL
+                   AND e.\"batch\" IS NULL{}",
+                not_of_flows("e.\"run\"", excluded, 1)
+            ),
         ),
         columns: vec![Type::Int],
     };
+    let params: Vec<Param<'_>> = excluded.iter().map(|flow| Param::Text(flow)).collect();
     let row = session
-        .query(&statement, &[])?
+        .query(&statement, &params)?
         .pop()
         .ok_or_else(|| corrupt("count"))?;
     Cells::new(row).int()

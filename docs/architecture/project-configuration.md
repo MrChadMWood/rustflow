@@ -563,15 +563,45 @@ overrides that apply to it; the plan shows each as a value of the
 `generation` resource or of the flow, with `before` and `after` when it
 changes.
 
-Not yet applied, and accepted rather than refused: settings whose subject
-this build does not generate are stored and shown, and an explicit one
-carries the warning `GENERATION_NOT_APPLIED` (with the setting and its
-source) in `project show` and the plan. These are `catalog.contracts` (generated contracts,
-G-09), `source-in-exports` (no export carries task source) and
-`lineage.include-maintenance` (maintenance is never emitted as lineage), and
-every override other than `failure-text.store`,
-`attempt-report.resources` and `observed-schema`: the lineage, catalog and history jobs and
-`failure-text.export` apply the deployment's values to every flow.
+Exports apply the flows' overrides too. The history, lineage and catalog
+exports (each as a maintenance job and as its command) read the
+`generate.*` values stored with each registered flow through one rule,
+`flow_engine::generation::FlowExports`, so a flow's exports never keep more
+than the deployment's:
+
+- `history.export: false`: its runs are never archived; history export
+  reserves and archives only the other runs, and retention removes the
+  flow's finished runs without waiting for an archive (the
+  unexported-history guard does not hold them).
+- `lineage.emit: false`: none of its runs is exported as lineage, and the
+  unemitted-lineage guard does not hold them. `lineage.events` narrows the
+  families of its runs' events to a subset of the deployment's (the loader
+  refuses a family the deployment does not emit); a declared JobEvent or
+  DatasetEvent of a plan revision is exported while some exported run of
+  that revision keeps its family.
+- `catalog.export: false`: none of its runs is in a catalog generation.
+- `failure-text.export: class`: lineage and catalog carry its runs'
+  failure class alone, even when the deployment exports messages.
+- `generate.source-in-exports: true` (deployment): each declared task in
+  lineage (the standard `sourceCode` job facet, `language: python`) and in
+  the catalog (`code.source` of a task) carries the function's source text
+  from the plan's source bundle, decorators through body, cut at 32 KiB
+  with a `# [truncated]` line. An override `source-in-exports: false`
+  leaves out the source of every plan revision one of the flow's runs used.
+  A task from an installed module has no source to export.
+
+The values are read from the snapshot each export already takes, so an
+export applies the overrides stored when it read; history export reads them
+just before it reserves.
+
+Refused rather than stored: a project that sets `catalog.contracts` or
+`lineage.include-maintenance`, at the deployment or in an override, is
+refused by `rflow project show`, `plan` and `apply` with
+`GENERATION_UNSUPPORTED` (file and line). RustFlow does not generate data
+contracts: a contract is an agreement its authors state in advance
+([REVISED-PLAN.md §9](r3.2/REVISED-PLAN.md)); maintenance is RustFlow's own
+housekeeping, never data lineage, so there is no maintenance lineage to
+include.
 
 ## PC-05 run retention
 
@@ -1632,7 +1662,7 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC06-8 defaults | `rflow project show` lists `retention.values.*`, `retention.orphans.grace` (`7d`) and `retention.orphans.sweep` (`false`); without rules nothing expires and no object is removed |
 | PC09-1 class only | With `failure-text.store: class`, a failing task's stored report has the class and none of the message: the message's marker is in no database file (SQLite) and nowhere in the PostgreSQL data directory, nor in a catalog or lineage export with `--failure-messages` |
 | PC09-2 overrides reduce | An override applies to matching flows only, and cannot enable what the deployment disables: with `attempt-report.resources: false` no flow keeps a measurement, an `hr.*` override keeps only the class for `hr.payroll`, and an override that would widen is refused |
-| PC09-3 recorded settings | Every attempt records the settings it ran under and their project generations, shown by `rflow inspect --attempts`; `project show` and the plan list every `generate` setting with its origin, and an explicit setting this build does not apply carries `GENERATION_NOT_APPLIED` |
+| PC09-3 recorded settings | Every attempt records the settings it ran under and their project generations, shown by `rflow inspect --attempts`; `project show` and the plan list every `generate` setting with its origin, and a key the beta does not support (`catalog.contracts`, `lineage.include-maintenance`) is refused with `GENERATION_UNSUPPORTED` |
 | PC07-1 export off | Without a history destination no `history.export` job is due or claimed and nothing is written; with `retention.runs` set and export off, `rflow project show` and the plan carry `HISTORY_NOT_ARCHIVED`, and a removed run's tombstone names no batch |
 | PC07-2 export before delete | With a history destination, a finished run is kept (`unexported_history`) and `rflow maintenance run` removes nothing until a batch holding its manifest is acknowledged; then it is removed and its tombstone names that batch |
 | PC07-3 inspect from the archive | After removal, `rflow deploy inspect` of the run answers from its tombstone and its batch's one file, with every task's final state and outcome, while every other batch file is absent |

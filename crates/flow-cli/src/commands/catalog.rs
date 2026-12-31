@@ -354,6 +354,10 @@ pub(crate) fn export_options(args: &[OsString]) -> Result<(ExportOptions, &[OsSt
                 options.failure_messages = true;
                 1
             }
+            "--source" => {
+                options.source = true;
+                1
+            }
             "--runs-per-flow" => {
                 options.window.runs_per_flow = number(rest.get(1), workspace::MAX_WINDOW_RUNS)?;
                 2
@@ -398,7 +402,7 @@ pub(crate) fn publish_engine_workspace(
     };
     let sources = snapshots
         .iter()
-        .map(|(snapshot, backend)| engine_source::source(snapshot, backend))
+        .map(|(snapshot, backend)| engine_source::export(snapshot, backend, options.source))
         .collect::<Result<Vec<_>, _>>()?;
     workspace::publish(destination, sources, &options)
 }
@@ -417,7 +421,7 @@ pub(crate) fn pending_engine_workspace(
     };
     let sources = snapshots
         .iter()
-        .map(|(snapshot, backend)| engine_source::source(snapshot, backend))
+        .map(|(snapshot, backend)| engine_source::export(snapshot, backend, options.source))
         .collect::<Result<Vec<_>, _>>()?;
     workspace::pending(destination, sources, &options)
 }

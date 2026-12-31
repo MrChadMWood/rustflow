@@ -24,7 +24,7 @@ Write every pending OpenLineage batch as one immutable segment and manifest.
 usage: rflow lineage emit [-h] --to DEST [--object-store FILE] (--db PATH |
                           --postgres | --target T) [--project DIR]
                           [--events FAMILIES] [--limit N] [--failure-messages]
-                          [--include-evaluations]
+                          [--include-evaluations] [--source]
 
 options:
   -h, --help            show this help message and exit
@@ -46,4 +46,7 @@ options:
   --include-evaluations
                         also publish sensor and recovery evaluator runs (by
                         default they are left out)
+  --source              also publish each task's source text from the plan's
+                        source bundle (generate.source-in-exports; by default
+                        no source)
 ```

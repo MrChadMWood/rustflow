@@ -1,6 +1,7 @@
 //! A passive reading of Python source: where a top-level function is
-//! defined and its docstring, and the module's docstring. Nothing is imported, compiled or run, and no
-//! other text of the file is kept.
+//! defined, its docstring and its source text, and the module's docstring.
+//! Nothing is imported, compiled or run, and no other text of the file is
+//! kept.
 //!
 //! The scanner follows Python's tokenization only as far as it must to find
 //! logical lines at column 0: it skips comments, string literals (single,
@@ -12,13 +13,57 @@
 /// character boundary and marked.
 pub(super) const MAX_DOCSTRING_BYTES: usize = 4096;
 const TRUNCATED: &str = " [truncated]";
+/// Most bytes of a function's source text an export carries
+/// (`generate.source-in-exports`); a longer one is cut at a character
+/// boundary and marked.
+pub(super) const MAX_SOURCE_BYTES: usize = 32 * 1024;
+const SOURCE_TRUNCATED: &str = "\n# [truncated]\n";
 
 /// The last top-level `def NAME` / `async def NAME` of `source`, as Python
 /// binds the name: its 1-based line and its docstring.
 pub(super) fn function(source: &str, name: &str) -> Option<(u32, Option<String>)> {
+    let starts = logical_lines(source.as_bytes());
+    let (at, line) = definition(source, &starts, name)?;
+    Some((line, docstring(source.as_bytes(), starts[at])))
+}
+
+/// The source text of the last top-level `def NAME` / `async def NAME` of
+/// `source`: its decorators, header and body, up to the next statement at
+/// column 0, without the blank and comment lines that end it; at most
+/// [`MAX_SOURCE_BYTES`].
+pub(super) fn function_source(source: &str, name: &str) -> Option<String> {
+    let starts = logical_lines(source.as_bytes());
+    let (at, _) = definition(source, &starts, name)?;
+    let mut first = at;
+    while first > 0 && source[starts[first - 1]..].starts_with('@') {
+        first -= 1;
+    }
+    let end = starts.get(at + 1).copied().unwrap_or(source.len());
+    let mut lines: Vec<&str> = source[starts[first]..end].split_inclusive('\n').collect();
+    while lines.last().is_some_and(|line| {
+        let text = line.trim_end();
+        text.is_empty() || text.starts_with('#')
+    }) {
+        lines.pop();
+    }
+    let mut text: String = lines.concat();
+    if text.len() > MAX_SOURCE_BYTES {
+        let mut cut = MAX_SOURCE_BYTES - SOURCE_TRUNCATED.len();
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        text.push_str(SOURCE_TRUNCATED);
+    }
+    Some(text)
+}
+
+/// The index in `starts` of the last top-level definition of `name`, and
+/// its 1-based line.
+fn definition(source: &str, starts: &[usize], name: &str) -> Option<(usize, u32)> {
     let bytes = source.as_bytes();
     let mut found = None;
-    for start in logical_lines(bytes) {
+    for (at, &start) in starts.iter().enumerate() {
         let rest = &source[start..];
         let after = rest
             .strip_prefix("async")
@@ -39,10 +84,9 @@ pub(super) fn function(source: &str, name: &str) -> Option<(u32, Option<String>)
         }
         let line =
             u32::try_from(bytes[..start].iter().filter(|b| **b == b'\n').count() + 1).ok()?;
-        found = Some((start, line));
+        found = Some((at, line));
     }
-    let (start, line) = found?;
-    Some((line, docstring(bytes, start)))
+    found
 }
 
 /// The docstring of the module `source`: its first statement, when that is
@@ -343,6 +387,27 @@ mod tests {
         assert_eq!(function(twice, "a"), Some((4, Some("Second.".into()))));
         // An unterminated string stops the scan instead of guessing.
         assert_eq!(function("x = '\ndef a():\n    pass\n", "a"), None);
+    }
+
+    #[test]
+    fn a_function_source_runs_from_its_decorators_to_the_next_statement() {
+        let source = "import x\n\n@task(\n    retry=1,\n)\n@other\ndef load(rows):\n    \"\"\"Load.\"\"\"\n\n\
+            # a comment in the body\n    return [\n1]\n\n# before the next one\n\ndef next(): pass\n";
+        assert_eq!(
+            function_source(source, "load").as_deref(),
+            Some(
+                "@task(\n    retry=1,\n)\n@other\ndef load(rows):\n    \"\"\"Load.\"\"\"\n\n\
+                 # a comment in the body\n    return [\n1]\n"
+            )
+        );
+        assert_eq!(
+            function_source(source, "next").as_deref(),
+            Some("def next(): pass\n")
+        );
+        assert_eq!(function_source(source, "missing"), None);
+        let long = format!("def a():\n    return '{}'\n", "é".repeat(MAX_SOURCE_BYTES));
+        let text = function_source(&long, "a").unwrap();
+        assert!(text.len() <= MAX_SOURCE_BYTES && text.ends_with(SOURCE_TRUNCATED));
     }
 
     #[test]

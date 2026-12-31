@@ -6,8 +6,11 @@
 //! ([`flow_store_api::read::reserve_history`]), then reserves the manifests
 //! of finished runs whose outcomes are all exported and writes each batch of
 //! them as one file ([`flow_store_api::history`]), acknowledging every
-//! batch once its files are in place. The engine decides whether the job
-//! exists, who may claim it and where it writes:
+//! batch once its files are in place. The runs of a registered flow with
+//! `generate.history.export: false` are left out of every reservation and
+//! probe ([`crate::generation::FlowExports`]), and run retention does not
+//! wait for their archive. The engine decides whether the job exists, who
+//! may claim it and where it writes:
 //!
 //! - it is due only while the applied project declares a history
 //!   destination and `generate.history.export` resolves on ([`applied`]);

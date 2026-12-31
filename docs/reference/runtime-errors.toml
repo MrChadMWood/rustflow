@@ -545,6 +545,11 @@ section = "projects"
 when = "`rflow run --target` or another project command found that the project file differs from what was applied to the target."
 next = "Apply it with `rflow project apply --target T`, or pass `--apply` to apply it as part of the command."
 
+[codes.GENERATION_UNSUPPORTED]
+section = "projects"
+when = "The project sets a `generate` key that RustFlow does not support, at the deployment or in `generate.overrides`: `catalog.contracts` (RustFlow does not generate data contracts) or `lineage.include-maintenance` (maintenance is never emitted as lineage)."
+next = "Remove the key from the project file and plan again."
+
 [codes.FLOW_NOT_REGISTERED]
 section = "projects"
 when = "No applied project registers the flow that `--flow` names."

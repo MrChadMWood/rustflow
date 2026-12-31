@@ -370,10 +370,14 @@ fn terminal_states() -> String {
 /// reserve: retained, finished (sealed, every invocation terminal), without
 /// a manifest yet, and with every accepted outcome in an acknowledged
 /// outcome batch. With their declared task counts.
-fn archivable(session: &mut dyn Session, limit: u32) -> StoreResult<Vec<(String, i64)>> {
+fn archivable(
+    session: &mut dyn Session,
+    limit: u32,
+    excluded: &[String],
+) -> StoreResult<Vec<(String, i64)>> {
     let sql = format!(
         "SELECT r.\"run\", r.\"tasks\" FROM @run r
-         WHERE r.\"sealed\"
+         WHERE r.\"sealed\"{}
            AND NOT EXISTS (SELECT 1 FROM @run_tombstone t WHERE t.\"run\" = r.\"run\")
            AND NOT EXISTS (SELECT 1 FROM @history_run h WHERE h.\"run\" = r.\"run\")
            AND NOT EXISTS (SELECT 1 FROM @invocation i
@@ -382,11 +386,14 @@ fn archivable(session: &mut dyn Session, limit: u32) -> StoreResult<Vec<(String,
                            WHERE e.\"run\" = r.\"run\" AND e.\"kind\" IN ('succeeded', 'failed')
                              AND e.\"commit_id\" IS NOT NULL AND NOT e.\"exported\")
          ORDER BY r.\"run\" LIMIT ?1",
+        crate::read::not_of_flows("r.\"run\"", excluded, 2),
         terminal_states()
     );
     let query = statement(session, &sql, vec![Type::Text, Type::Int]);
+    let mut params = vec![Param::Int(i64::from(limit))];
+    params.extend(excluded.iter().map(|flow| Param::Text(flow)));
     session
-        .query(&query, &[Param::Int(i64::from(limit))])?
+        .query(&query, &params)?
         .into_iter()
         .map(|row| {
             let mut c = Cells::new(row);
@@ -719,16 +726,23 @@ fn load_batch(session: &mut dyn Session, batch: &str) -> StoreResult<Option<Runs
 }
 
 /// Whether a [`reserve_runs`] would return a batch: one is open, or a
-/// finished run's manifest is not reserved yet. Reads only.
-pub fn pending_runs(session: &mut dyn Session) -> StoreResult<bool> {
+/// finished run's manifest, other than of a run of the `excluded` flows,
+/// is not reserved yet. Reads only.
+pub fn pending_runs(session: &mut dyn Session, excluded: &[String]) -> StoreResult<bool> {
     deployment(session)?;
-    Ok(open_batch(session)?.is_some() || !archivable(session, 1)?.is_empty())
+    Ok(open_batch(session)?.is_some() || !archivable(session, 1, excluded)?.is_empty())
 }
 
 /// In a write session: resume the one unacknowledged batch, or reserve the
 /// manifests of at most `limit` archivable runs, in key order, under a new
-/// batch (stopping once the batch holds [`RUNS_BATCH_ROWS`] rows). `Ok(None)` when there is nothing to reserve.
-pub fn reserve_runs(session: &mut dyn Session, limit: u32) -> StoreResult<Option<RunsBatch>> {
+/// batch (stopping once the batch holds [`RUNS_BATCH_ROWS`] rows); the runs
+/// of the `excluded` flows are never archived. `Ok(None)` when there is
+/// nothing to reserve.
+pub fn reserve_runs(
+    session: &mut dyn Session,
+    limit: u32,
+    excluded: &[String],
+) -> StoreResult<Option<RunsBatch>> {
     if !(1..=MAX_RUNS_BATCH).contains(&limit) {
         return Err(corrupt("batch limit out of range"));
     }
@@ -739,7 +753,7 @@ pub fn reserve_runs(session: &mut dyn Session, limit: u32) -> StoreResult<Option
     }
     let mut members = Vec::new();
     let mut rows = 0;
-    for (run, tasks) in archivable(session, limit)? {
+    for (run, tasks) in archivable(session, limit, excluded)? {
         if !members.is_empty() && rows + tasks > RUNS_BATCH_ROWS {
             break;
         }
@@ -911,18 +925,22 @@ pub fn runs_counts(session: &mut dyn Session) -> StoreResult<RunsCounts> {
 /// Whether an outcome batch is reserved and not yet acknowledged, or an
 /// outcome event is not yet reserved: the outcome half of
 /// [`pending_runs`]. Reads only.
-pub fn pending_outcomes(session: &mut dyn Session) -> StoreResult<bool> {
+pub fn pending_outcomes(session: &mut dyn Session, excluded: &[String]) -> StoreResult<bool> {
     deployment(session)?;
     let query = statement(
         session,
-        "SELECT (SELECT count(*) FROM @history_batch WHERE \"manifest_sha256\" IS NULL)
-            + (SELECT count(*) FROM @event_outbox
-               WHERE \"kind\" IN ('succeeded', 'failed') AND \"commit_id\" IS NOT NULL
-                 AND \"batch\" IS NULL)",
+        &format!(
+            "SELECT (SELECT count(*) FROM @history_batch WHERE \"manifest_sha256\" IS NULL)
+                + (SELECT count(*) FROM @event_outbox e
+                   WHERE e.\"kind\" IN ('succeeded', 'failed') AND e.\"commit_id\" IS NOT NULL
+                     AND e.\"batch\" IS NULL{})",
+            crate::read::not_of_flows("e.\"run\"", excluded, 1)
+        ),
         vec![Type::Int],
     );
+    let params: Vec<Param<'_>> = excluded.iter().map(|flow| Param::Text(flow)).collect();
     let row = session
-        .query(&query, &[])?
+        .query(&query, &params)?
         .pop()
         .ok_or_else(|| corrupt("count"))?;
     Ok(Cells::new(row).int()? > 0)

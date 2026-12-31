@@ -23,6 +23,7 @@
 //! deployment beside old-route sources: `export-workspace` takes each file in
 //! the format it has, and `export-workspace-postgres` reads the deployment a
 //! profile pins from whichever schema holds it.
+use flow_engine::generation::{Export as GeneratedExport, FlowExports};
 use flow_model::native_lifecycle::AttemptReport;
 use flow_model::native_task::{Deployment, OutcomeStatus};
 use flow_store::native_task::{
@@ -116,8 +117,52 @@ pub(crate) fn postgres(
 /// Rows per table one source may hold; the reader refuses beyond it.
 pub(crate) const MAX_ROWS: usize = 1 << 21;
 
-/// Map one deployment snapshot; `backend` is `sqlite` or `postgres`.
+/// What a catalog export of `snapshot` publishes: the runs the flows'
+/// `generate.*` overrides leave in the catalog, with the failure class
+/// alone for a flow with `failure-text.export: class`
+/// ([`flow_engine::generation::FlowExports::view`]), mapped as by
+/// [`source`]. With `with_source` (`generate.source-in-exports`) each task
+/// keeps its source text, except in a plan revision a run of a flow with
+/// `source-in-exports: false` used; without it no task does.
+pub(crate) fn export(
+    snapshot: &Snapshot,
+    backend: &'static str,
+    with_source: bool,
+) -> Result<CatalogWorkspaceSource, flow_model::Error> {
+    let flows = FlowExports::of_documents(&snapshot.flows).map_err(|_| UNAVAILABLE)?;
+    let view = flows.view(snapshot, GeneratedExport::Catalog);
+    let hidden: std::collections::BTreeSet<&str> = view
+        .runs
+        .iter()
+        .filter(|run| !with_source || flows.of(run.flow.as_deref()).no_source)
+        .map(|run| run.revision.as_str())
+        .collect();
+    let mut source = map(&view, backend)?;
+    for task in &mut source.facts.tasks {
+        if hidden.contains(task.revision.as_str()) {
+            task.source = None;
+        }
+    }
+    Ok(source)
+}
+
+/// Map one deployment snapshot; `backend` is `sqlite` or `postgres`. Every
+/// run is mapped and no task keeps its source text: the workspace exports
+/// that read an engine deployment beside old-route sources apply no flow
+/// override ([`export`] does).
 pub(crate) fn source(
+    snapshot: &Snapshot,
+    backend: &'static str,
+) -> Result<CatalogWorkspaceSource, flow_model::Error> {
+    let mut source = map(snapshot, backend)?;
+    for task in &mut source.facts.tasks {
+        task.source = None;
+    }
+    Ok(source)
+}
+
+/// Map one deployment snapshot, each task with its source text.
+fn map(
     snapshot: &Snapshot,
     backend: &'static str,
 ) -> Result<CatalogWorkspaceSource, flow_model::Error> {

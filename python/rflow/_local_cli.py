@@ -228,6 +228,18 @@ def _include_evaluations(options):
     return ["--include-evaluations"] if options.include_evaluations else []
 
 
+def _add_source(parser):
+    parser.add_argument(
+        "--source", action="store_true",
+        help="also publish each task's source text from the plan's source bundle "
+        "(generate.source-in-exports; by default no source)",
+    )
+
+
+def _source(options):
+    return ["--source"] if options.source else []
+
+
 def _add_catalog_export(parser):
     _add_failure_messages(parser)
     parser.add_argument(
@@ -589,6 +601,7 @@ def build_parser():
     )
     _add_target(engine_sources, export_engine)
     _add_catalog_export(export_engine)
+    _add_source(export_engine)
     openlineage_engine = catalog_commands.add_parser(
         "openlineage-engine",
         help="write execution-engine plans and runs as replayable OpenLineage events",
@@ -601,6 +614,7 @@ def build_parser():
     openlineage_engine.add_argument("--run-id", metavar="RUN", help="one execution-engine run")
     _add_failure_messages(openlineage_engine)
     _add_include_evaluations(openlineage_engine)
+    _add_source(openlineage_engine)
     check_sqlite = catalog_commands.add_parser(
         "check-sqlite", help="inspect one exact SQLite version and check", allow_abbrev=False
     )
@@ -1464,6 +1478,7 @@ def build_parser():
     )
     _add_failure_messages(lineage_emit)
     _add_include_evaluations(lineage_emit)
+    _add_source(lineage_emit)
     inspect_batch = history_commands.add_parser(
         "inspect-batch", help="verify and read one pinned Parquet batch offline", allow_abbrev=False
     )
@@ -2015,6 +2030,7 @@ def _main(argv, deployments):
                 *(["--limit", str(options.limit)] if options.limit is not None else []),
                 *_failure_messages(options),
                 *_include_evaluations(options),
+                *_source(options),
                 *_deployment(deployments, lineage_emit, options,
                              os.path.abspath(options.db) if options.db else None),
             ], None
@@ -2222,7 +2238,7 @@ def _main(argv, deployments):
             )
             request = [
                 "__engine_read", "export-workspace", os.path.abspath(options.directory), *sources,
-                *_catalog_export(options),
+                *_catalog_export(options), *_source(options),
             ], None
         elif options.command == "catalog" and options.operation == "openlineage-engine":
             request = [
@@ -2230,6 +2246,7 @@ def _main(argv, deployments):
                 *(["--run", options.run_id] if options.run_id is not None else []),
                 *_failure_messages(options),
                 *_include_evaluations(options),
+                *_source(options),
                 *_deployment(deployments, _subparser(parser, "catalog", "openlineage-engine"),
                              options, os.path.abspath(options.db) if options.db else None),
             ], None

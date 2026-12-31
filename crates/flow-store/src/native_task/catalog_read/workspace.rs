@@ -707,6 +707,11 @@ pub struct CatalogWorkspaceTask {
     pub code: Option<CatalogWorkspaceCode>,
     /// The function's docstring, cleaned as `inspect.cleandoc` does.
     pub description: Option<String>,
+    /// The function's source text, bounded; a catalog export keeps it only
+    /// with `generate.source-in-exports` (`--source`), and a source without
+    /// it serializes as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// The declared retry policy as stored; `None` means none (no retries).
     pub retry_policy: Option<serde_json::Value>,
     /// DATA inputs, in plan order.
