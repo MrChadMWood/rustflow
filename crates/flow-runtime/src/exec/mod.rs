@@ -54,6 +54,15 @@ pub struct ExecOptions {
     /// limits in [`WorkerReport::awaited_paused`] and
     /// [`WorkerReport::awaited_held`].
     pub await_run: Option<String>,
+    /// [`serve`] only: do not return [`Exit::Idle`] while backfill
+    /// campaign NAME is running and something of it waits for a stored
+    /// time ([`flow_engine::Engine::backfill_due`]: its own due time with
+    /// no member outstanding, a member's dispatch time, a member run's
+    /// timed wait or a running attempt's lease end): the worker sleeps
+    /// until the earliest and goes on. A campaign that ended, is paused or
+    /// waits for an operator, or whose open members wait for nothing timed,
+    /// lets the worker exit idle (`rflow backfills wait`).
+    pub await_backfill: Option<String>,
     /// Set it to interrupt the worker: bodies are stopped, their attempts
     /// are abandoned to the loss policy, and the call returns
     /// [`Exit::Interrupted`].
@@ -296,6 +305,7 @@ impl Default for ExecOptions {
             max_attempts: None,
             idle_exit: None,
             await_run: None,
+            await_backfill: None,
             stop: None,
             queues: Vec::new(),
             worker: "local".into(),
@@ -458,6 +468,10 @@ pub struct WorkerReport {
     pub awaited_paused: Vec<String>,
     /// Likewise: the limits whose every slot a recovery hold retains.
     pub awaited_held: Vec<String>,
+    /// Times this worker, idle, slept until a stored time of the run
+    /// ([`ExecOptions::await_run`]) or campaign
+    /// ([`ExecOptions::await_backfill`]) it awaits instead of exiting.
+    pub awaits: u64,
     pub claimed: u64,
     /// Completions accepted as a success.
     pub succeeded: u64,

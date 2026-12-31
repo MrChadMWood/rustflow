@@ -12,6 +12,7 @@
 //!                             [--chunk N] [--asset K]... [--reprocess missing|failed|stale|all] [...]
 //! rflow backfills list [--after NAME] [--limit N]
 //! rflow backfills show NAME [--after KEY] [--limit N]
+//! rflow backfills wait NAME [worker options]    (the Python CLI runs a worker)
 //! rflow backfills pause|resume NAME
 //! rflow backfills cancel NAME --reason TEXT [--runs]
 //! rflow backfills repair NAME KEY
@@ -23,7 +24,7 @@ use flow_core::slices::Selection;
 use flow_engine::Engine;
 use flow_engine::automation::admit::{Coverage, OnFailure, Order};
 use flow_engine::automation::backfill::{
-    self, BACKFILL_INVALID, BACKFILL_NOT_FOUND, BackfillSpec, Membership, Reprocess,
+    self, BACKFILL_INVALID, BACKFILL_NOT_FOUND, BackfillSpec, Membership, Outcome, Reprocess,
 };
 use flow_engine::automation::slices::SliceCoverage;
 use flow_model::native_task::{MAX_DISCOVERY_PAGE, valid_key};
@@ -387,6 +388,21 @@ fn slice_coverage(slices: &SliceCoverage) -> Json {
     })
 }
 
+/// Where the campaign stands: `{"result": R, "waiting_on": KEY|null}`,
+/// `R` one of `running`, `waiting` (behind the failed member `waiting_on`,
+/// `on-failure: wait`), `unsealed`, `paused`, `succeeded`, `failed` or
+/// `cancelled`.
+fn outcome(outcome: &Outcome) -> Json {
+    json!({
+        "result": outcome.as_str(),
+        "ended": outcome.ended(),
+        "waiting_on": match outcome {
+            Outcome::Waiting { key } => Some(key.clone()),
+            _ => None,
+        },
+    })
+}
+
 fn not_found(name: &str) -> Error {
     refused(
         BACKFILL_NOT_FOUND,
@@ -473,6 +489,7 @@ pub(super) fn command(args: Vec<OsString>) -> Result<u8> {
             object.remove("schedule");
             object.insert("backfill".into(), summary(&view.view.row));
             object.insert("coverage".into(), coverage(&view.coverage));
+            object.insert("outcome".into(), outcome(&view.outcome));
             if let Some(slices) = &view.slices {
                 object.insert("slices".into(), slice_coverage(slices));
             }

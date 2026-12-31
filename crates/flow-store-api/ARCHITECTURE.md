@@ -109,7 +109,10 @@ second evaluator passes over a row the first holds), then that automation's
 `automation_request` rows in key order (`load_open_requests`, `load_request`, `FOR
 UPDATE`). It never locks an invocation or attempt. The one transaction that takes both is
 a sensor's completion: its invocation (4) and attempt (5), then its automation row and
-requests. No automation transaction takes 4 or 5, so the order cannot invert. Pending
+requests; likewise a transaction that ends a backfill member run (a completion,
+propagation, cancellation, expiry, resolution or claim settle) takes its locks 1 to 9,
+then the backfill's automation row (before 10 and 11) to make the campaign due. No
+automation transaction takes 4 or 5, so the order cannot invert. Pending
 requests are found without a lock (`load_pending_requests`); a dispatch marks a request
 with an `UpdateRequest` that expects it still `pending`, and the run key lock of
 `load_submit_context` (2) orders two dispatches of one request. Run removal never

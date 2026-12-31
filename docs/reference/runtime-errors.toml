@@ -762,6 +762,30 @@ section = "backfills"
 when = "The schedule that `--schedule` names does not exist, or does not start this flow."
 next = "Name one of the flow's schedules, or give the interval with `--every`."
 
+[codes.BACKFILL_FAILED]
+section = "backfills"
+source = "python/rflow/_local_deployment.py"
+when = "`rflow backfills wait` found the campaign completed with a member that failed or was cancelled, or with members recorded skipped behind a failure (`--on-failure fail`). The command exits with status 1."
+next = "Read the failed member's run with `rflow backfills show NAME` and `rflow deploy inspect --run-id RUN`; fix it and create a campaign of the failed members with `--reprocess failed`."
+
+[codes.BACKFILL_BLOCKED]
+section = "backfills"
+source = "python/rflow/_local_deployment.py"
+when = "`rflow backfills wait` found the campaign waiting for an operator: behind a failed member (`--on-failure wait`), paused, still being created, or with a member run blocked by held work. The command exits with status 4 and leaves the campaign as it is."
+next = "Run the command the message names: `rflow backfills repair NAME KEY`, `rflow backfills resume NAME`, the campaign's `rflow backfills create` again, or resolve the holds `rflow recovery list` shows; then wait again."
+
+[codes.BACKFILL_CANCELLED]
+section = "backfills"
+source = "python/rflow/_local_deployment.py"
+when = "`rflow backfills wait` found the campaign cancelled. The command exits with status 5."
+next = "Create a new backfill if the work is still needed."
+
+[codes.BACKFILL_ACTIVE]
+section = "backfills"
+source = "python/rflow/_local_deployment.py"
+when = "`rflow backfills wait` stopped while the campaign was still running: its `--max-wall` passed, it was drained, or the remaining member work is not this worker's to take (its queues, roles or allow lists). The command exits with status 6; the campaign goes on."
+next = "Run `rflow backfills wait NAME` again, with worker options that may take the members' tasks, or leave the campaign to the deployment's workers."
+
 [codes.BACKFILL_KEY_UNORDERED]
 section = "backfills"
 when = "A listed key gives an ordered task of the flow no position in its stream."

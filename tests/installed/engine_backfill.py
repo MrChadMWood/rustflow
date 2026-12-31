@@ -3,7 +3,7 @@
     python3 -B tests/installed/engine_backfill.py WHEEL [--postgres]
 
 A fresh venv installs only the wheel. The journey applies a project with
-the flows ``orders``, ``fill`` and ``fragile`` to a SQLite deployment or
+the flows ``orders``, ``fill`` and ``fragile`` (and later others) to a SQLite deployment or
 (``--postgres``) a disposable socket-only PostgreSQL 16.4 deployment, and
 drives backfills only through the installed ``rflow`` and ``rflow worker``:
 
@@ -25,9 +25,11 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    keeping every admitted member;
 3. (R32-AU07-3, R32-W21 and R32-W24 inside one campaign) a listed campaign
    ``--keys FILE --order sequential --on-failure wait``: a failed member
-   holds the members after it back; ``rflow backfills repair`` reruns only
-   that member as a linked rerun of its failed run; the members behind it
-   then run and the campaign completes.
+   holds the members after it back (``rflow backfills wait`` exits 4,
+   ``BACKFILL_BLOCKED``, naming the repair); ``rflow backfills repair``
+   reruns only that member as a linked rerun of its failed run; the
+   members behind it then run and ``rflow backfills wait`` exits 0 with
+   the campaign completed.
 4. (PT-09: the S10 and S12 campaign clauses, R32-M4-01 section 6.3)
    partition campaigns: ``rflow backfills create stores --partitions all``
    over a dynamic domain pins its revision; while its first member's body
@@ -84,6 +86,15 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    recorded on the domain with ``BACKFILL_INVALID``; a key that is no day
    of the daily domain and a multi key whose month is no month with
    ``PARTITION_KEY_INVALID``.
+9. (F7, F8) ``rflow backfills wait`` on a seven-member ``--order
+   sequential`` campaign: one worker drains it with no idle gap: each
+   member's end made the campaign due in the same commit, so the worker
+   requested the next member in the same pass and never slept to a stored
+   time (``awaits: 0``, seven requests, each dispatched after the one
+   before it finished); it reports ``succeeded`` and exits 0, and a repeat
+   works nothing. A campaign of a failing flow with ``--on-failure fail``
+   reports ``failed`` (the rest skipped behind it) and exits 1,
+   ``BACKFILL_FAILED``; a cancelled one exits 5.
 """
 
 import argparse
@@ -156,6 +167,14 @@ def load():
     if run_context().key == "bad" and not FIXED.exists():
         raise ValueError("the bad day is broken")
     return 1
+"""
+BROKEN = """\
+from rflow.local import task
+
+
+@task
+def load():
+    raise ValueError("always broken")
 """
 # A dynamic domain; the body of acme waits, the first time only, until
 # the journey has changed the membership.
@@ -408,6 +427,15 @@ class Case:
     def show(self, name, limit=256):
         return self.backfills("show", name, "--limit", str(limit))
 
+    def await_campaign(self, name, code=0, error=None):
+        """``rflow backfills wait NAME``: its JSON lines."""
+        stdout = self.journey.command(
+            f"rflow backfills wait {name}",
+            [self.journey.flow, "backfills", "wait", name, "--profile", self.profile,
+             "--logical-id", f"wait-{name}", "--no-maintenance"],
+            cwd=self.empty, env=self.env, code=code, error=error)
+        return [json.loads(line) for line in stdout.splitlines() if line.strip()]
+
     def wait(self, what, predicate, *processes):
         """Poll `predicate`; fail once every named process has exited."""
         while True:
@@ -499,7 +527,12 @@ def resumed(case):
     case.wait("the stalled body", stalled.exists, doomed)
     doomed.kill()
     before = case.show("big")["requests"]
-    require(len(before) == 4, f"admitted before the kill: {before}")
+    # Each finished member woke the campaign at once, so more than the
+    # first four may be admitted, but never more than four open.
+    open_before = [r for r in before if r["outcome"] is None]
+    require(len(before) >= 4 and 1 <= len(open_before) <= 4
+            and [r["key"] for r in before] == [key(DAY_S + n * 60) for n in range(len(before))],
+            f"admitted before the kill: {before}")
     survivor = Worker(case, "survivor", "--idle-exit", "15")
     case.wait("eight more members",
               lambda: case.show("big")["backfill"]["consumed"] >= 12, survivor)
@@ -539,7 +572,9 @@ def repaired(case):
     case.backfills("create", "fragile", "--keys", keys.name, "--order", "sequential",
                    "--on-failure", "wait", "--reprocess", "all", "--name", "listed",
                    cwd=case.root)
-    Worker(case, "listed-1", "--idle-exit", "15").exited()
+    blocked = case.await_campaign("listed", code=4, error="BACKFILL_BLOCKED")[-1]
+    require(blocked["outcome"] == {"result": "waiting", "ended": False, "waiting_on": "bad"},
+            f"wait: {blocked}")
     shown = case.show("listed")
     # Requests are listed by key.
     require(sorted((r["key"], r["outcome"]) for r in shown["requests"])
@@ -550,7 +585,9 @@ def repaired(case):
     require(repair["parent"] == "listed:bad" and repair["run"] == "listed:bad.r1"
             and not repair["replayed"], f"repair: {repair}")
     require(case.backfills("repair", "listed", "bad")["replayed"], "a repeated repair")
-    Worker(case, "listed-2", "--idle-exit", "15").exited()
+    done = case.await_campaign("listed")[-1]
+    require(done["outcome"]["result"] == "succeeded" and done["state"] == "completed",
+            f"wait after the repair: {done}")
     shown = case.show("listed")
     require(sorted((r["key"], r["run"], r["outcome"]) for r in shown["requests"])
             == [("bad", "listed:bad.r1", "succeeded"), ("good", "listed:good", "succeeded"),
@@ -561,6 +598,48 @@ def repaired(case):
     require(failed["tasks"]["load"]["state"] == "failed", f"the failed run changed: {failed}")
     print("repaired: a failed member held the rest back; the repair re-ran only it and the "
           "campaign completed")
+
+
+def drained(case):
+    # 9. A sequential campaign drains with no idle gap; wait reports outcomes.
+    case.flow_file("broken", BROKEN)
+    case.apply()
+    keys = case.root / "seven.txt"
+    days = [f"2026-11-{day:02d}" for day in range(1, 8)]
+    keys.write_text("\n".join(days) + "\n")
+    case.backfills("create", "orders", "--keys", keys.name, "--order", "sequential",
+                   "--reprocess", "all", "--name", "seven", cwd=case.root)
+    events = case.await_campaign("seven")
+    exited = next(e for e in events if e.get("event") == "exited")
+    # Each member's end made the campaign due in its own commit: the worker
+    # requested the next member at once and never slept to a stored time.
+    require(exited["awaits"] == 0 and exited["automation"]["requested"] == 7,
+            f"idle gaps: {exited}")
+    last = events[-1]
+    require(last["event"] == "backfill" and last["state"] == "completed"
+            and last["outcome"]["result"] == "succeeded"
+            and last["coverage"]["succeeded"] == 7, f"seven: {last}")
+    requests = sorted(case.show("seven")["requests"], key=lambda r: r["dispatched_at_ms"])
+    require([r["key"] for r in requests] == days, f"order: {requests}")
+    for before, after in zip(requests, requests[1:]):
+        require(after["dispatched_at_ms"] >= before["finished_at_ms"],
+                f"{after['key']} was dispatched before {before['key']} finished")
+    again = case.await_campaign("seven")
+    require([e["event"] for e in again] == ["backfill"], f"a repeat worked: {again}")
+    case.backfills("create", "broken", "--keys", keys.name, "--order", "sequential",
+                   "--on-failure", "fail", "--reprocess", "all", "--name", "doomed",
+                   cwd=case.root)
+    failed = case.await_campaign("doomed", code=1, error="BACKFILL_FAILED")[-1]
+    require(failed["outcome"]["result"] == "failed" and failed["coverage"]["failed"] == 1
+            and failed["coverage"]["skipped"] == {"predecessor_failed": 6},
+            f"doomed: {failed}")
+    case.backfills("create", "broken", "--keys", keys.name, "--order", "sequential",
+                   "--on-failure", "wait", "--reprocess", "all", "--name", "dropped",
+                   cwd=case.root)
+    case.backfills("cancel", "dropped", "--reason", "not wanted")
+    case.await_campaign("dropped", code=5, error="BACKFILL_CANCELLED")
+    print("drained: seven sequential members ran with no idle gap under rflow backfills "
+          "wait (exit 0); a failed campaign exited 1 and a cancelled one 5")
 
 
 def lines(path):
@@ -955,6 +1034,7 @@ def run(journey, postgres):
         judged(case)
         multied(case)
         invalid(case)
+        drained(case)
     finally:
         case.stop_all()
 

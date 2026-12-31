@@ -725,6 +725,9 @@ struct Options {
     /// `rflow run --target T FLOW`: the run it started, whose state the
     /// worker's `exited` event reports with the runs it worked on.
     report_run: Option<String>,
+    /// `rflow backfills wait NAME`: the campaign the worker works on until
+    /// it ends or waits for nothing timed.
+    await_backfill: Option<String>,
     after: Option<String>,
     limit: Option<u32>,
     /// `triggers resume --catch-up latest|all|none`.
@@ -865,6 +868,7 @@ fn parse(
             }
             "--run" => options.run = Some(key(value)?),
             "--report-run" => options.report_run = Some(key(value)?),
+            "--await-backfill" => options.await_backfill = Some(key(value)?),
             "--flow" => options.flow = Some(key(value)?),
             "--as-flow" => options.as_flow = Some(key(value)?),
             "--schedule" => options.schedule = Some(key(value)?),
@@ -1355,6 +1359,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 "--profile-name",
                 "--once",
                 "--report-run",
+                "--await-backfill",
             ]),
             false,
         )?),
@@ -2997,6 +3002,7 @@ fn worker(options: Options) -> Result<u8> {
             "registered": false,
             "claimed": 0,
             "maintenance": [],
+            "awaits": 0,
             "runs": runs,
             "pending": pending,
         }))?;
@@ -3032,6 +3038,7 @@ fn worker(options: Options) -> Result<u8> {
             "skipped": report.automation_skipped,
         },
         "next_due_at_ms": report.next_automation_ms,
+        "awaits": report.awaits,
         "runs": runs,
         "pending": pending,
         "maintenance": report.maintenance.iter().map(|step| json!({
@@ -3173,6 +3180,8 @@ fn serve_worker(mut options: Options, mode: &Mode) -> Result<Served> {
         // `rflow run --target T FLOW` works until the run it started has
         // nothing left that waits for a stored time.
         await_run: options.report_run.take(),
+        // `rflow backfills wait NAME` works until the campaign ends.
+        await_backfill: options.await_backfill.take(),
         stop: Some(stop),
         drain: Some(drain),
         queues: options.queues.clone(),
@@ -3757,9 +3766,16 @@ fn serve_profile<S: Store>(
             Some(run) => engine.run_due(run).map_err(engine_error)?,
             None => None,
         };
+        // A worker that awaits a campaign serves it while something of it
+        // waits for a stored time.
+        let campaign = match &options.await_backfill {
+            Some(name) => engine.backfill_due(name).map_err(engine_error)?,
+            None => None,
+        };
         if !waits.is_some_and(|waits| {
             waits.due_ms.is_some() || !waits.paused.is_empty() || !waits.held.is_empty()
-        }) {
+        }) && !campaign.is_some_and(|due| due.due_ms.is_some())
+        {
             return Ok(None);
         }
     }

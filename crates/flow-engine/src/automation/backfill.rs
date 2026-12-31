@@ -52,7 +52,11 @@ pub const MAX_KEYS: usize = 1_000_000;
 pub const MEMBER_PAGE: usize = 256;
 /// Members one evaluation examines at most.
 pub const SCAN: usize = 64;
-/// How long an evaluation that found no room, or waits for outcomes, waits.
+/// The fallback due time of an evaluation that found no room or waits for
+/// its members' outcomes. It is not the normal path: the transaction that
+/// ends a member run makes the backfill due at once ([`super::wake`]), so
+/// this only bounds a wait no member run ends (a key passed over while
+/// another run of it is open, a run ended by a path that reports nothing).
 pub const RETRY_MS: i64 = 10_000;
 /// How long a backfill whose target flow is retired or missing waits.
 pub const TARGET_RETRY_MS: i64 = 60_000;
@@ -937,8 +941,17 @@ impl<T: Tx> Iterator for Source<'_, T> {
     }
 }
 
-fn tick_error(error: TickError) -> String {
-    format!("a backfill tick cannot be computed: {error}")
+/// Why a member tick cannot be computed, for people: for a schedule
+/// membership outside the pinned calendar, the horizon's range and how to
+/// move it ([`super::schedule::tick_error`]).
+fn tick_error(definition: &Definition, error: TickError) -> String {
+    let why = match (&definition.pinned, &definition.schedule) {
+        (Pinned::Ticks { schedule, .. }, Some(name)) => {
+            super::schedule::tick_error(name, schedule, error)
+        }
+        _ => error.to_string(),
+    };
+    format!("a backfill tick cannot be computed: {why}")
 }
 
 /// Evaluate the locked, due, active backfill `row` at `now_ms`, admitting
@@ -1086,8 +1099,8 @@ pub(crate) fn evaluate<T: Tx>(
                     Err(Pulled::Tick(error)) => {
                         next.due_at_ms = Some(now_ms + FAILURE_RETRY_MS);
                         let result = EvaluationResult::Failed;
-                        let explanation =
-                            changed(result).then(|| (json!({"failed": tick_error(error)}), 0));
+                        let explanation = changed(result)
+                            .then(|| (json!({"failed": tick_error(&definition, error)}), 0));
                         return Ok(finish(mutations, next, Some(result), explanation, 0));
                     }
                     Err(Pulled::Engine(error)) => return Err(error),
@@ -1230,6 +1243,137 @@ pub struct BackfillView {
     pub coverage: admit::Coverage,
     /// A partition campaign's coverage by slice.
     pub slices: Option<super::slices::SliceCoverage>,
+    /// Where the campaign stands.
+    pub outcome: Outcome,
+}
+
+/// Where a campaign stands (`rflow backfills show` `outcome`, and what
+/// `rflow backfills wait` reports).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Active: members are admitted, running or due.
+    Running,
+    /// Active, `order: sequential` with `on-failure: wait`, nothing
+    /// outstanding and the latest member (`key`) failed or was cancelled:
+    /// only `rflow backfills repair` or `cancel` moves it.
+    Waiting {
+        key: String,
+    },
+    /// Created, but its creation stopped before the last member page: a
+    /// repeated `create` seals it.
+    Unsealed,
+    Paused,
+    /// Completed, and no member failed, was cancelled or was recorded
+    /// skipped behind a failure.
+    Succeeded,
+    /// Completed with a member that failed, was cancelled, or was recorded
+    /// skipped behind a failure (`on-failure: fail`).
+    Failed,
+    Cancelled,
+}
+
+impl Outcome {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Waiting { .. } => "waiting",
+            Self::Unsealed => "unsealed",
+            Self::Paused => "paused",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// Whether the campaign has ended.
+    pub fn ended(&self) -> bool {
+        matches!(self, Self::Succeeded | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// What a campaign waits for by a stored time
+/// ([`Engine::backfill_due`]): what keeps `rflow backfills wait` working.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackfillDue {
+    /// Store time of the read.
+    pub now_ms: i64,
+    /// [`Outcome`] without the coverage: `Succeeded` stands for any end
+    /// other than `Cancelled` (completed).
+    pub outcome: Outcome,
+    /// The earliest stored time after which something of the campaign may
+    /// move: the backfill's own due time when no member is outstanding (or
+    /// it is due now), a pending member's dispatch time, and, of each open
+    /// member run, its earliest timed wait ([`Engine::run_due`]) and the
+    /// lease end of each running attempt. `None` while the campaign has
+    /// ended, is paused, unsealed or waiting, or nothing of it waits for a
+    /// time (held work, a limit only an operator moves, or work no worker
+    /// may take now).
+    pub due_ms: Option<i64>,
+    /// Limits paused with no end, and limits whose every slot a recovery
+    /// hold retains, that open member runs are parked for.
+    pub paused: Vec<String>,
+    pub held: Vec<String>,
+}
+
+/// The outcome of a campaign whose coverage was read, with its latest
+/// member's standing (for `Waiting`).
+fn outcome_of(
+    row: &AutomationRow,
+    coverage: Option<&admit::Coverage>,
+    waiting: Option<String>,
+) -> Outcome {
+    match row.state {
+        AutomationState::Cancelled => Outcome::Cancelled,
+        AutomationState::Paused => Outcome::Paused,
+        AutomationState::Completed => match coverage {
+            Some(coverage)
+                if coverage.failed > 0
+                    || coverage.cancelled > 0
+                    || coverage
+                        .skipped
+                        .get(RequestReason::PredecessorFailed.as_str())
+                        .is_some_and(|n| *n > 0) =>
+            {
+                Outcome::Failed
+            }
+            _ => Outcome::Succeeded,
+        },
+        _ if row.cursor.is_none() => Outcome::Unsealed,
+        _ => match waiting {
+            Some(key) => Outcome::Waiting { key },
+            None => Outcome::Running,
+        },
+    }
+}
+
+/// The latest member's key when an active, sealed campaign waits behind
+/// it (`order: sequential`, `on-failure: wait`, nothing outstanding, and
+/// it failed or was cancelled), with the campaign's outstanding count.
+/// Reads only; locks nothing under a read transaction.
+fn standing<T: Tx>(tx: &mut T, row: &AutomationRow, now_ms: i64) -> Result<(Option<String>, u32)> {
+    let (Ok(definition), Some(cursor)) = (
+        definition(&row.document),
+        row.cursor.as_deref().and_then(Cursor::parse),
+    ) else {
+        return Ok((None, 0));
+    };
+    let (_, standing) = admit::track(
+        tx,
+        &row.name,
+        now_ms,
+        definition.max_active,
+        cursor.last.as_deref(),
+    )?;
+    let waiting = (definition.order == Order::Sequential
+        && definition.on_failure == OnFailure::Wait
+        && standing.outstanding == 0
+        && matches!(
+            standing.previous,
+            Some(RunOutcome::Failed | RunOutcome::Cancelled)
+        ))
+    .then(|| cursor.last.clone())
+    .flatten();
+    Ok((waiting, standing.outstanding))
 }
 
 /// The run id of the repair after `run` of member `key`: `NAME:KEY.rN`
@@ -1938,12 +2082,104 @@ impl<S: Store> Engine<S> {
             }
             _ => None,
         };
+        let waiting = if view.row.state == AutomationState::Active {
+            standing(&mut tx, &view.row, view.now_ms)?.0
+        } else {
+            None
+        };
+        let outcome = outcome_of(&view.row, Some(&coverage), waiting);
         Ok(Some(BackfillView {
             view,
             cursor,
             coverage,
             slices,
+            outcome,
         }))
+    }
+
+    /// What backfill `name` waits for by a stored time, for a worker that
+    /// works until the campaign ends (`rflow backfills wait`). `None`: no
+    /// such backfill. Read-only.
+    pub fn backfill_due(&mut self, name: &str) -> Result<Option<BackfillDue>> {
+        require(valid_key(name))?;
+        let (row, now_ms, waiting, outstanding, open) = {
+            let mut tx = self.store.begin(Intent::Read)?;
+            let (_, now_ms) = tx.load_deployment()?;
+            let Some(row) = tx
+                .load_automation(name)?
+                .filter(|row| row.kind == AutomationKind::Backfill)
+            else {
+                return Ok(None);
+            };
+            let (waiting, outstanding) = if row.state == AutomationState::Active {
+                standing(&mut tx, &row, now_ms)?
+            } else {
+                (None, 0)
+            };
+            let open = tx.load_open_requests(name, MAX_DISCOVERY_PAGE)?;
+            (row, now_ms, waiting, outstanding, open)
+        };
+        let outcome = outcome_of(&row, None, waiting);
+        let mut due = BackfillDue {
+            now_ms,
+            outcome,
+            due_ms: None,
+            paused: Vec::new(),
+            held: Vec::new(),
+        };
+        if due.outcome != Outcome::Running {
+            return Ok(Some(due));
+        }
+        let mut earliest = |at: i64| {
+            due.due_ms = Some(due.due_ms.map_or(at, |due| due.min(at)));
+        };
+        // Its own due time is what it waits for only with nothing
+        // outstanding: otherwise a member's end wakes it.
+        if let Some(at) = row.due_at_ms
+            && (outstanding == 0 || at <= now_ms)
+        {
+            earliest(at);
+        }
+        let mut paused = std::collections::BTreeSet::new();
+        let mut held = std::collections::BTreeSet::new();
+        for request in open {
+            let run = match (request.state, request.run) {
+                (RequestState::Pending, _) => {
+                    earliest(request.not_before_ms);
+                    continue;
+                }
+                (RequestState::Dispatched, Some(run)) => run,
+                _ => continue,
+            };
+            if let Some(waits) = self.run_due(&run)? {
+                if let Some(at) = waits.due_ms {
+                    earliest(at);
+                }
+                paused.extend(waits.paused);
+                held.extend(waits.held);
+            }
+            let mut tx = self.store.begin(Intent::Read)?;
+            let mut after: Option<String> = None;
+            loop {
+                let page = tx.load_run_page(&run, after.as_deref(), MAX_DISCOVERY_PAGE)?;
+                for (row, attempt) in &page.tasks {
+                    if row.state == InvocationState::Running
+                        && let Some(attempt) = attempt
+                    {
+                        earliest(attempt.lease_until_ms);
+                    }
+                }
+                match page.tasks.last() {
+                    Some((last, _)) if page.tasks.len() == MAX_DISCOVERY_PAGE as usize => {
+                        after = Some(last.id.task.clone());
+                    }
+                    _ => break,
+                }
+            }
+        }
+        due.paused = paused.into_iter().collect();
+        due.held = held.into_iter().collect();
+        Ok(Some(due))
     }
 
     /// Submit a request's run: of the pinned revision for a backfill's
@@ -2045,6 +2281,52 @@ mod tests {
             kept: BTreeMap::new(),
         };
         assert_eq!(Cursor::parse(&cursor.text()), Some(cursor));
+    }
+
+    #[test]
+    fn a_member_tick_outside_the_horizon_names_the_schedules_range_and_its_remedy() {
+        let at = |text: &str| tick::parse_rfc3339(text).unwrap();
+        let schedule = Schedule {
+            spec: Spec::Cron(flow_core::tick::Cron::parse("0 8 * * *").unwrap()),
+            offsets: Offsets::table(vec![(
+                at("2025-01-01T00:00:00Z"),
+                at("2040-01-01T00:00:00Z"),
+                0,
+            )])
+            .unwrap(),
+        };
+        let mut definition = Definition {
+            flow: "f".into(),
+            pinned: Pinned::Ticks {
+                schedule,
+                from_s: at("2024-03-01T00:00:00Z"),
+                to_s: at("2024-04-01T00:00:00Z"),
+            },
+            reprocess: Reprocess::Missing,
+            order: Order::Any,
+            on_failure: OnFailure::Wait,
+            max_active: 4,
+            batch: 4,
+            schedule: Some("nightly".into()),
+            prior: Vec::new(),
+            started_by: "operator".into(),
+            spec_digest: String::new(),
+            exclude: Vec::new(),
+            interval_keys: false,
+        };
+        assert_eq!(
+            tick_error(&definition, TickError::Horizon),
+            "a backfill tick cannot be computed: outside the pinned calendar horizon of \
+             schedule nightly (2025-01-01T00:00:00Z to 2040-01-01T00:00:00Z); set the \
+             schedule's start earlier in the project file to reach further back (it is also \
+             the first tick), and apply the project again to move the end forward"
+        );
+        // An `--every` range has no schedule to name.
+        definition.schedule = None;
+        assert_eq!(
+            tick_error(&definition, TickError::Horizon),
+            "a backfill tick cannot be computed: outside the pinned calendar horizon"
+        );
     }
 
     #[test]

@@ -32,6 +32,7 @@ pub mod slice_condition;
 pub mod slices;
 pub mod started;
 pub mod stop;
+pub mod wake;
 
 use crate::*;
 
@@ -330,7 +331,7 @@ impl<S: Store> Engine<S> {
         let (deployment, now_ms) = tx.load_deployment()?;
         Self::active(&self.deployment, &deployment)?;
         // Lock order: the automation row, then its request.
-        tx.load_automation(&request.automation)?;
+        let row = tx.load_automation(&request.automation)?;
         let Some(stored) = tx.load_request(&request.automation, &request.key)? else {
             return Ok(Marked::Gone);
         };
@@ -338,8 +339,16 @@ impl<S: Store> Engine<S> {
             return Ok(Marked::Gone);
         }
         let mut set = stored.update();
+        let mut mutations = Vec::new();
         let marked = match mark {
             Mark::Dispatched(submitted) => {
+                // A member run that already ended (another worker ran it
+                // between the submission and this mark) wakes its backfill
+                // here: its own end found the request still pending.
+                if let Some(wake) = wake::dispatched(&mut tx, row, &submitted.run, now_ms)? {
+                    mutations.push(wake);
+                    self.woken = true;
+                }
                 set.state = RequestState::Dispatched;
                 set.run = Some(submitted.run);
                 set.revision = Some(submitted.revision);
@@ -358,12 +367,14 @@ impl<S: Store> Engine<S> {
                 Marked::Later
             }
         };
-        tx.apply(vec![Mutation::UpdateRequest {
+        // The automation row before its request (the wake's lock is held).
+        mutations.push(Mutation::UpdateRequest {
             automation: request.automation.clone(),
             key: request.key.clone(),
             expect_state: RequestState::Pending,
             set,
-        }])?;
+        });
+        tx.apply(mutations)?;
         stop::at(stop::DISPATCH_MARK, &request.automation);
         committed(tx)?;
         Ok(marked)
