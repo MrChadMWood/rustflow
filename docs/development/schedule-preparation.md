@@ -53,10 +53,7 @@ it never creates a successful capture for a cancelled request. The original
 predecessor still applies when an owner provisions the input under a fresh
 trigger.
 
-```sh
-RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
-  -p flow-cli --test schedule_operator wheel_installed_schedule_backfill_capture_cancel_and_restore -- --ignored
-```
+The installed capture-backfill check is `tests/installed/engine_capture_automation.py`.
 
 The installed civil-backfill regression uses the repository's retained
 `America/Havana` TZif fixture at 00:30 local time in short March and November

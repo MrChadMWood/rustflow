@@ -70,17 +70,6 @@ def main():
                     "wheel_installed_ordinary_hourly_civil_backfill_cancel_preserves_unselected_hour",
                 ),
             ),
-            (
-                "wheel_installed_public_schedule_batch_then_empty",
-                ("wheel_installed_public_schedule_batch_then_empty",),
-            ),
-            (
-                "wheel_installed_schedule_backfill_",
-                (
-                    "wheel_installed_schedule_backfill_batch_then_empty",
-                    "wheel_installed_schedule_backfill_capture_cancel_and_restore",
-                ),
-            ),
         ):
             result = subprocess.run(
                 [*cargo, selector, "--", "--ignored"],

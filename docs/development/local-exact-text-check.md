@@ -210,8 +210,6 @@ ordered workspaces; passive copy does not transfer owner destination authority.
 
 ```sh
 cargo test --offline --locked -p flow-cli --test exact_local_text_check
-cargo test --offline --locked -p flow-cli --test schedule_operator native_schedule_batch_then_empty_uses_ordinary_capture_workspace
-cargo test --offline --locked -p flow-cli --test schedule_operator native_scheduled_capture_named_check
 cargo test --offline --locked -p flow-store --lib scheduled_capture_check
 cargo test --offline --locked -p flow-store --lib settled_stock_batch_and_later_empty_restore_as_original_history
 cargo test --offline --locked -p flow-cli --bin rflow exact_version_check_uses_only_the_selected_acceptance
@@ -233,5 +231,3 @@ To run the selector test through the installed Python console, install the
 wheel in a fresh disposable virtual environment and set `RF_M402_INSTALLED_FLOW`
 to its absolute `bin/rflow` path when running `approved_check_publishes_and_recovers_both_artifacts_without_repeating`.
 The fixture provisions `.check/reference.json` inside that installation.
-Use `RF_M405_INSTALLED_FLOW` for the matching wheel's console when running
-`wheel_installed_scheduled_capture_named_check -- --ignored`.
