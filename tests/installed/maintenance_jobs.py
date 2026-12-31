@@ -5,15 +5,23 @@
 
 From a fresh venv with the wheel installed, through the installed ``rflow``,
 on a SQLite profile or (``--postgres``) a disposable socket-only PostgreSQL
-16.4 profile (the SQLite deployment applies ``auto-maintenance: true``, as a
-SQLite target's workers delete nothing on their own):
+16.4 profile. ``rflow project plan`` and ``apply`` give the deployment its
+maintenance settings: ``retention.workers.idle: 2s`` (the ``workers.reap``
+idle age), ``maintenance.max-items: 5`` (the rows one step examines) and, on
+SQLite, ``auto-maintenance: true`` (a SQLite target's workers delete nothing
+on their own). The workers that set the scene start with
+``--no-maintenance``, so the job stays due for the one that reaps:
 
-1. after 20 idle worker starts and a database clock past the idle age (the
-   test-only ``rflow worker --reap-idle-ms`` option shortens it), one further
-   worker start leaves only the workers that have attempts or are live, and
-   ``workers list`` shows the same;
-2. a worker with an attempt is never reaped, and the schema refuses to
-   delete it (or any attempt) directly;
+1. after 20 idle worker starts and a database clock past the applied idle
+   age, one further worker start removes them in steps of at most five
+   items, and leaves only the workers that have attempts, own a domain or
+   are live; ``workers list`` shows the same;
+2. a worker with an attempt and a worker that owns a domain (``rflow policy
+   publish``, ``rflow domains assign``) are never reaped, past any idle
+   age, and the schema refuses to delete them directly; a ``DELETE`` on
+   every other non-empty table (listed read-only from ``sqlite_master`` or
+   ``information_schema``) is refused too, and every table but the
+   rebuildable hint tables has a delete guard (read from the same catalog);
 3. of two workers started together exactly one claims the job; while it
    holds the job, ``maintenance status`` shows it leased to that worker and
    the other worker exits without a claim;
@@ -24,7 +32,11 @@ SQLite target's workers delete nothing on their own):
 5. ``rflow maintenance status --json`` reports the last success, the items
    removed (the sum of what the workers report) and the next due time, and
    lists every maintenance kind, the kinds without a step never claimed;
-6. a worker started with ``--no-maintenance`` claims no job.
+6. a worker started with ``--no-maintenance`` claims no job;
+7. with ``retention.workers.idle: forever`` applied, a worker drained with
+   ``rflow workers drain`` is reaped by ``rflow maintenance run --job
+   workers.reap`` while every other registration, though unseen past the
+   earlier idle age, stays.
 
 The pause of case 3 and 4 is the test-only ordering hook
 ``--maintenance-hold-file``; every wait polls a condition, bounded by the
@@ -47,7 +59,15 @@ from urllib.parse import quote
 from local_preview import ROOT, require
 from postgres_preview import Journey
 
-REAP_IDLE_MS = 8_000
+# The applied `retention.workers.idle` and `maintenance.max-items`.
+IDLE = "2s"
+IDLE_MS = 2_000
+MAX_ITEMS = 5
+# Rebuildable hints: the only tables without a delete guard.
+HINTS = {"artifact_condemned", "limit_waiter", "propagation", "retention_pin"}
+# Tables a delete is tried on in every run of this journey.
+GUARDED = {"attempt", "deployment", "deployment_incarnation", "domain", "invocation",
+           "maintenance_job", "plan", "resource", "run", "worker"}
 # Every maintenance kind has its job from init; these have a step.
 KINDS = ["artifacts.sweep", "catalog.export", "contracts.generate", "history.compact",
          "history.export", "lineage.emit", "retention.automation", "retention.runs",
@@ -56,17 +76,21 @@ STEPS = {"artifacts.sweep", "catalog.export", "history.export", "lineage.emit",
          "retention.automation", "retention.runs", "retention.values", "workers.reap"}
 # Steps with no work here: no catalog, history or lineage destination, no
 # value or automation retention rule and no orphan sweep is applied.
-IDLE = {"artifacts.sweep", "catalog.export", "history.export", "lineage.emit",
-        "retention.automation", "retention.values"}
-AUTOMATIC = """\
+WITHOUT_WORK = {"artifacts.sweep", "catalog.export", "history.export", "lineage.emit",
+                "retention.automation", "retention.values"}
+PROJECT = """\
 version: 1
 name: maint
 default-target: dev
 targets:
   dev:
-    backend: {{sqlite: {db}}}
-    auto-maintenance: true
+    backend: {backend}
+{auto}maintenance:
+  max-items: {items}
+retention:
+  workers: {{idle: {idle}}}
 """
+POLICY = {"domains": {"ledger": {"members": {"tasks": ["post"]}}}}
 SOURCE = """\
 from rflow.local import task
 
@@ -80,7 +104,7 @@ def only():
 class Worker:
     """One ``rflow worker`` process; its JSON events go to its own file."""
 
-    def __init__(self, case, name, *extra, maintenance=True, reap=True, wait=True):
+    def __init__(self, case, name, *extra, maintenance=True, wait=True):
         self.case, self.name = case, name
         directory = case.root / "workers" / name
         directory.mkdir(parents=True)
@@ -88,8 +112,6 @@ class Worker:
         options = ["--idle-exit", "1"]
         if not maintenance:
             options += ["--no-maintenance"]
-        elif reap:
-            options += ["--reap-idle-ms", str(REAP_IDLE_MS)]
         self.process = subprocess.Popen(
             [case.journey.flow, "worker", "--profile", case.profile, "--logical-id", name,
              *options, *extra],
@@ -145,30 +167,38 @@ class Case:
         self.journey, self.postgres = journey, postgres
         self.root = journey.root / "maintenance"
         self.root.mkdir()
-        self.started, self.removed = [], 0
+        self.started, self.removed, self.applied = [], 0, 0
         self.profile = self.root / "profile.json"
         if postgres:
             journey.sql("postgres", "CREATE DATABASE maintenance")
             url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/maintenance"
             fields = {"backend": "postgres", "url": url, "schema": "rf_maint",
                       "namespace": "maint"}
+            self.backend = f"{{postgres: {{url: {json.dumps(url)}, schema: rf_maint}}}}"
         else:
             fields = {"backend": "sqlite", "path": str(self.root / "deployment.db"),
                       "namespace": "maint"}
+            self.backend = f"{{sqlite: {json.dumps(str(self.root / 'deployment.db'))}}}"
         self.profile.write_text(json.dumps({"version": 1, **fields}))
         self.profile.chmod(0o600)
 
-    def automatic(self):
-        """A SQLite target's workers delete only when it says so: apply
+    def apply(self, idle):
+        """Plan and apply the project with the idle age `idle`. A SQLite
+        target's workers delete only when it says so: it applies
         ``auto-maintenance: true`` (a PostgreSQL target does by default)."""
         project = self.root / "project"
-        project.mkdir()
-        (project / "rflow_project.yml").write_text(AUTOMATIC.format(
-            db=json.dumps(str(self.root / "deployment.db"))))
-        plan = self.root / "plan.json"
+        project.mkdir(exist_ok=True)
+        auto = "" if self.postgres else "    auto-maintenance: true\n"
+        (project / "rflow_project.yml").write_text(PROJECT.format(
+            backend=self.backend, auto=auto, items=MAX_ITEMS, idle=idle))
+        self.applied += 1
+        plan = self.root / f"plan-{self.applied}.json"
         for args in (("plan", "--out", plan), ("apply", plan)):
             self.journey.command(f"project {args[0]}",
                                  [self.journey.flow, "project", *args, "--json"], cwd=project)
+        shown = json.loads(self.journey.command(
+            "project show", [self.journey.flow, "project", "show", "--json"], cwd=project))
+        require(idle in json.dumps(shown), f"project show: no idle age {idle}: {shown}")
 
     def flow(self, *args, code=0):
         stdout = self.journey.command(
@@ -184,7 +214,7 @@ class Case:
         # A kind without a step, or without work, is listed and never claimed.
         for other in status["jobs"]:
             require(other["implemented"] == (other["kind"] in STEPS)
-                    and (other["kind"] in STEPS - IDLE
+                    and (other["kind"] in STEPS - WITHOUT_WORK
                          or (other["epoch"] == 0 and not other["due"])),
                     f"job {other}")
         job = next(job for job in status["jobs"] if job["kind"] == "workers.reap")
@@ -210,35 +240,92 @@ class Case:
         return self.wait("the job is due", lambda: self.status()[1]["due"]
                          and self.status()[1]["state"] == "idle")
 
-    def forbidden_delete(self, table, column, value):
-        """A direct delete the schema must refuse."""
-        statement = f"DELETE FROM {table} WHERE {column} = '{value}'"
+    def psql(self, statement, code=0, error=None):
+        return self.journey.command(
+            f"psql {statement[:40]}",
+            [*self.journey.docker, "exec", self.journey.name, "psql", "-h", "/run/rustflow",
+             "-U", "postgres", "-d", "maintenance", "-XAt", "-v", "ON_ERROR_STOP=1",
+             "-c", statement],
+            code=code, error=error,
+        )
+
+    def tables(self):
+        """Every engine table and its row count, read only."""
         if self.postgres:
-            self.journey.command(
-                f"delete from {table}",
-                [*self.journey.docker, "exec", self.journey.name, "psql", "-h", "/run/rustflow",
-                 "-U", "postgres", "-d", "maintenance", "-XAt", "-v", "ON_ERROR_STOP=1",
-                 "-c", statement.replace("FROM ", "FROM rf_maint.")],
-                code=1, error="rejected",
-            )
+            names = self.psql("SELECT table_name FROM information_schema.tables WHERE "
+                              "table_schema = 'rf_maint' AND table_type = 'BASE TABLE' "
+                              "ORDER BY table_name").split()
+            return {name: int(self.psql(f'SELECT count(*) FROM rf_maint."{name}"'))
+                    for name in names}
+        uri = (self.root / "deployment.db").as_uri() + "?mode=ro"
+        with sqlite3.connect(uri, uri=True) as connection:
+            names = [row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+            return {name: connection.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
+                    for name in names}
+
+    def forbidden_delete(self, table, where=""):
+        """A direct delete the schema must refuse; tried in a transaction
+        that is rolled back, so an allowed delete changes nothing either."""
+        statement = f'DELETE FROM "{table}"{where}'
+        if self.postgres:
+            self.psql(f"BEGIN; {statement.replace('FROM ', 'FROM rf_maint.')}; ROLLBACK",
+                      code=1, error="rejected")
             return
-        connection = sqlite3.connect(self.root / "deployment.db")
+        connection = sqlite3.connect(self.root / "deployment.db", isolation_level=None)
         try:
             connection.execute("PRAGMA busy_timeout = 30000")
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute(statement)
         except sqlite3.DatabaseError as error:
             require("rejected" in str(error), f"delete from {table}: {error}")
         else:
-            raise AssertionError(f"the schema allowed DELETE FROM {table}")
+            raise AssertionError(f"the schema allowed {statement}")
         finally:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             connection.close()
+
+    def guarded(self):
+        """The tables with a delete guard in the schema, read only."""
+        if self.postgres:
+            return set(self.psql(
+                "SELECT DISTINCT event_object_table FROM information_schema.triggers WHERE "
+                "trigger_schema = 'rf_maint' AND event_manipulation = 'DELETE'").split())
+        uri = (self.root / "deployment.db").as_uri() + "?mode=ro"
+        with sqlite3.connect(uri, uri=True) as connection:
+            return {row[0] for row in connection.execute(
+                "SELECT tbl_name FROM sqlite_master WHERE type = 'trigger' "
+                "AND name = tbl_name || '_no_delete'")}
+
+    def every_delete_refused(self, referenced):
+        """A delete on every non-empty table but the hints is refused; on
+        `worker`, of the referenced registrations."""
+        counts = self.tables()
+        # Every table but the hints has a guard, also the empty ones no
+        # delete is tried on here.
+        require(self.guarded() == set(counts) - HINTS,
+                f"guards: {sorted(self.guarded() ^ (set(counts) - HINTS))}")
+        exercised = []
+        for table, rows in counts.items():
+            if rows == 0 or table in HINTS:
+                continue
+            where = ""
+            if table == "worker":
+                where = " WHERE incarnation IN ({})".format(
+                    ", ".join(f"'{incarnation}'" for incarnation in referenced))
+            self.forbidden_delete(table, where)
+            exercised.append(table)
+        require(GUARDED <= set(exercised), f"not tried: {sorted(GUARDED - set(exercised))}")
+        require(self.tables() == counts, "a refused delete changed a table")
+        return exercised
 
 
 def run(journey, postgres):
     case = Case(journey, postgres)
     case.flow("deploy", "init")
-    if not postgres:
-        case.automatic()
+    case.apply(IDLE)
     now, job = case.status()
     # The job exists from init, due, never claimed.
     require(job["state"] == "idle" and job["epoch"] == 0 and job["lease"] is None
@@ -253,43 +340,62 @@ def run(journey, postgres):
     _, job = case.status()
     require(job["epoch"] == 0 and job["due"], f"--no-maintenance changed the job: {job}")
 
-    # 2. A worker with an attempt.
+    # 2. A worker with an attempt, and a worker that owns a domain.
     source = case.root / "flow.py"
     source.write_text(SOURCE)
     case.journey.command("deploy submit", [
         case.journey.flow, "deploy", "submit", source, "--run-id", "r1",
         "--profile", case.profile])
-    ran = Worker(case, "ran")
+    ran = Worker(case, "ran", maintenance=False)
     event = ran.exited()
     require(event["claimed"] == event["succeeded"] == 1, f"the attempt worker: {event}")
+    owner = Worker(case, "owner", maintenance=False)
+    owner.exited()
+    policy = case.root / "policy.json"
+    policy.write_text(json.dumps(POLICY))
+    published = case.flow("policy", "publish", str(policy), "--override-project")
+    require(not published["replayed"], f"policy publish: {published}")
+    assigned = case.flow("domains", "assign", "ledger", "--owner", owner.incarnation)
+    require(assigned["owner"] == owner.incarnation, f"domains assign: {assigned}")
 
-    # 1. Twenty idle starts, five at a time.
+    # 1. Twenty idle starts, five at a time; none of them claims the job.
     idle = []
     for batch in range(4):
-        group = [Worker(case, f"idle{batch * 5 + n}") for n in range(5)]
+        group = [Worker(case, f"idle{batch * 5 + n}", maintenance=False) for n in range(5)]
         for worker in group:
             require(worker.exited()["exit"] == "idle", f"{worker.name}: not idle")
         idle += group
-    # Past the idle age of every registration on the database clock.
+    _, job = case.status()
+    require(job["epoch"] == 0, f"a --no-maintenance worker claimed: {job}")
+    # Past the applied idle age of every registration on the database clock.
     seen = max(row["last_seen_at_ms"] for row in case.workers().values())
-    case.wait("the idle age", lambda: case.status()[0] >= seen + REAP_IDLE_MS)
-    case.wait_due()
+    case.wait("the idle age", lambda: case.status()[0] >= seen + IDLE_MS)
     reaper = Worker(case, "reaper")
     event = reaper.exited()
-    require(any(step["items"] for step in event["maintenance"]),
-            f"the further worker reaped nothing: {event}")
+    steps = [step for step in event["maintenance"] if step["kind"] == "workers.reap"]
+    sizes = [len(step["items"]) for step in steps]
+    # 21 registrations, at most five a step: at least five steps.
+    require(not any(step["refused"] for step in steps) and sum(sizes) == 21
+            and max(sizes) <= MAX_ITEMS and len(steps) >= 5,
+            f"the reap was not in bounded batches: {sizes} {event}")
+    print(f"reaped in steps of {sizes} items")
     remaining = case.workers()
-    require(set(remaining) == {ran.incarnation, reaper.incarnation},
+    require(set(remaining) == {ran.incarnation, owner.incarnation, reaper.incarnation},
             f"left after the reap: {sorted(row['logical_id'] for row in remaining.values())}")
     require(all(w.incarnation not in remaining for w in [plain, *idle]),
             "an idle registration survived")
     now, job = case.status()
     require(job["items_removed"] == case.removed == 21, f"items removed: {job} {case.removed}")
 
-    # 2. The attempt holder stays past any idle age, and no direct delete works.
-    case.forbidden_delete("worker", "incarnation", ran.incarnation)
-    case.forbidden_delete("attempt", "worker_incarnation", ran.incarnation)
-    require(ran.incarnation in case.workers(), "the attempt holder was deleted")
+    # 2. The attempt holder and the domain owner stay past any idle age, and
+    # no direct delete works, on them or on any other table.
+    case.forbidden_delete("worker", f" WHERE incarnation = '{ran.incarnation}'")
+    case.forbidden_delete("worker", f" WHERE incarnation = '{owner.incarnation}'")
+    case.forbidden_delete("attempt", f" WHERE worker_incarnation = '{ran.incarnation}'")
+    exercised = case.every_delete_refused([ran.incarnation, owner.incarnation])
+    print(f"delete refused on {len(exercised)} tables: {' '.join(exercised)}")
+    require({ran.incarnation, owner.incarnation} <= set(case.workers()),
+            "a referenced registration was deleted")
 
     # 3. Two workers together: exactly one claims, the other sees it leased.
     case.wait_due()
@@ -320,19 +426,24 @@ def run(journey, postgres):
     require(job["state"] == "idle" and job["lease"] is None
             and job["epoch"] >= claim["epoch"], f"after the hold: {job}")
 
-    # 4. A claim whose worker stops past its lease.
+    # 4. A claim whose worker stops past its lease. From here no
+    # registration is unseen for long enough: the idle age is `forever`.
     case.wait_due()
+    case.apply("forever")
+    domains = case.flow("domains", "list")["domains"]
+    require([(d["name"], d["owner"]) for d in domains] == [("ledger", owner.incarnation)],
+            f"the domain after the apply: {domains}")
     hold = case.root / "hold-stopped"
     stopped = Worker(case, "stopped", "--lease-ms", "1000", "--maintenance-hold-file", hold)
     first = json.loads(case.wait("the claim", lambda: Path(f"{hold}.claimed").exists()
                                  and Path(f"{hold}.claimed").read_text(), stopped))
     case.wait("the lease to end", lambda: case.status()[1]["lease"]["expired"])
-    # The default idle age: this step reaps nothing, so `stopped` stays.
-    late = Worker(case, "late", reap=False)
+    late = Worker(case, "late")
     event = late.exited()
     steps = event["maintenance"]
     require(len(steps) >= 1 and steps[0]["epoch"] == first["epoch"] + 1
-            and not steps[0]["refused"], f"the next worker: {event}")
+            and not steps[0]["refused"] and steps[0]["items"] == [],
+            f"the next worker: {event}")
     _, after = case.status()
     hold.touch()
     event = stopped.exited()
@@ -350,6 +461,32 @@ def run(journey, postgres):
     inspected = case.flow("workers", "inspect", ran.incarnation)
     require(inspected["maintenance"] == [] and inspected["last_seen_at_ms"] > 0,
             f"workers inspect: {inspected}")
+
+    # 7. A drained registration goes while the idle age keeps the others.
+    drained = Worker(case, "drained", maintenance=False)
+    drained.exited()
+    request = case.flow("workers", "drain", drained.incarnation)
+    require(request["found"] and request["drain_requested_at_ms"], f"drain: {request}")
+    referenced = {ran.incarnation, owner.incarnation, drained.incarnation}
+
+    def unseen():
+        clock = case.status()[0]
+        return [row["logical_id"] for row in case.workers().values()
+                if row["incarnation"] not in referenced
+                and clock - row["last_seen_at_ms"] >= IDLE_MS]
+
+    stale = case.wait(f"an unreferenced registration unseen past {IDLE}", unseen)
+    before = case.workers()
+    reaped = case.flow("maintenance", "run", "--job", "workers.reap", "--json")
+    jobs = {entry["kind"]: entry for entry in reaped["jobs"]}
+    require(jobs["workers.reap"]["removed"] == [drained.incarnation]
+            and not jobs["workers.reap"]["more"], f"maintenance run: {reaped}")
+    left = case.workers()
+    require(set(left) == (set(before) - {drained.incarnation}) | {reaped["worker"]},
+            f"after the drained reap: {sorted(row['logical_id'] for row in left.values())}")
+    print(f"drained reaped; kept though unseen past {IDLE}: {' '.join(sorted(stale))}")
+    _, job = case.status()
+    require(job["items_removed"] == case.removed + 1, f"items after maintenance run: {job}")
 
 
 def main():
