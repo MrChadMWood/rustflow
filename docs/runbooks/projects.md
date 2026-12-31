@@ -586,9 +586,8 @@ one is allowed now), and `waiters` are in the order they will start.
 - `slots` and `rate` together bound both: a member needs a free slot and a
   unit. A member that waits for a slot spends no unit.
 - A unit is spent by every start: a retry and the re-entry of a deferred
-  task each spend one. A limit bounds starts of tasks, not the calls a
-  task makes inside its body; give a task that makes many calls its own
-  pacing.
+  task each spend one. A task that makes many calls inside its body paces
+  them with `limit`, below.
 
 ### Pause a limit
 
@@ -617,6 +616,69 @@ limits resume`, it says so on standard error with the resume command and
 exits 4 (`RUN_BLOCKED`), leaving the run active. After the resume, the
 next `rflow run --target dev` or a running worker finishes the run. A
 pause with `--for` is waited for like any other time.
+
+### Pace the calls inside one task
+
+A task that pages through a service makes many calls in one start. Give
+the limit one slot, so the running task is its only holder, and call
+`limit` before each call:
+
+```yaml
+limits:
+  youtube:
+    slots: 1
+    rate: 1/1s
+    tasks: [playlists.watch.watch, tracks.fetch]
+```
+
+```python
+from urllib.request import urlopen
+
+from rflow.local import limit, task
+
+
+@task
+def fetch():
+    pages = []
+    for page in range(20):
+        limit("youtube")
+        with urlopen(f"https://service.example/tracks?page={page}") as reply:
+            pages.append(reply.read().decode())
+    return pages
+```
+
+`limit("youtube")` returns when the rate allows one more call: the first
+at once (the task's start spent that unit), each later one an interval
+after the call before it. The wait is inside the task's process and
+writes nothing to the store, so write no limiter, sleep or lock file of
+your own. `burst` and `jitter` apply to these calls as they do to starts,
+and calls from several threads of the task take their turns.
+
+The limit is still one limit for the whole target. A sensor is the task
+of its own flow, `FILE.FUNCTION.FUNCTION` in `tasks:`, so the sensor
+`watch` in `flows/playlists.py` above shares `youtube` with `fetch`: one
+of them runs at a time, and when it ends the other starts no sooner than
+one interval after its last call, on whichever worker takes it. `rflow
+inspect` reports what a task spent:
+
+```json
+{"tasks": {"fetch": {"state": "succeeded", "attempts": 1,
+                     "limits": {"youtube": {"units": 20, "waited_ms": 18874}}}}}
+```
+
+- The task must be a member of the limit and the limit must have `slots:
+  1`. `rflow project plan` refuses a `limit("NAME")` that no run could
+  make, with the file and line: `LIMIT_NOT_HELD` when the task is not a
+  member, `LIMIT_SHARED` when the limit admits several tasks at once.
+  A name computed at run time is refused the same way by the call.
+- A task that never calls `limit` spends the one unit of its start.
+- A task whose worker ended is stopped by its next `limit` call
+  (`SystemExit`, `LIMIT_WORKER_GONE`): it no longer holds the limit, and
+  another task may. A task that was stopped or lost leaves the limit one
+  interval after its end was recorded.
+- After a task's last call the next start waits `burst` intervals.
+- `limit` works in the task's own process; a process the task starts
+  does not hold the limit.
 
 ### When the service says slow down
 

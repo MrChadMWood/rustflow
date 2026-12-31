@@ -905,6 +905,33 @@ Rules:
 - A task under no limit that raises `Throttled` is retried by its own
   `retry`, as for `RetryTask`, no earlier than its `retry_after`; without
   `retry` it fails.
+- A member of a limit with `slots: 1` may pace the calls it makes inside
+  its body: `rflow.local.limit("NAME")` before each call waits, in the
+  task's own process, until the limit's `rate`, `burst` and `jitter` allow
+  one more. The running task is the limit's only holder, so nothing else
+  spends its units meanwhile. The first call returns at once: it is the
+  unit the task's start spent. A task that never calls `limit` spends
+  that one unit, as before.
+- The waits of `limit` are local: no call reaches the store, and a run
+  commits what it would without them. When the task ends, however it
+  ends, the transaction that records its end moves the limit's stored
+  time to the task's last call, so the next member starts no sooner than
+  the rate allows after that call, on any worker. After a last call the
+  next start waits `burst` intervals, since the store is not told how
+  much of a burst the task had left.
+- A task that was stopped or lost while it paced itself (a timeout, its
+  deadline, a worker that died) leaves the limit one interval after the
+  time its end is recorded: the time its worker reports it, the recovery
+  of a `retry_safe` task, or the resolution of a hold.
+- `limit("NAME")` in a task that is not a member of `NAME` is refused with
+  `LIMIT_NOT_HELD`, and under a limit whose `slots` is not 1 with
+  `LIMIT_SHARED`: a limit several tasks hold at once cannot be paced by
+  one of them. `rflow project show`, `plan` and `apply`, and `rflow run
+  --target`, refuse a call with a literal name before anything runs,
+  naming the file and line; a call whose name is computed fails its task
+  when it is made. `rflow inspect` reports what the latest attempt of a
+  task spent as `limits.NAME.units`, with `waited_ms`, the time it waited
+  in `limit`.
 - Only the fields above are accepted.
 
 `rflow limits list|show --target T` read the applied limits with who holds

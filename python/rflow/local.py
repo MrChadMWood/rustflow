@@ -407,8 +407,8 @@ def limit(name):
     Raises ``RuntimeError`` whose message starts with ``LIMIT_NOT_HELD``
     when this task is not running as a member of ``name`` (or the call is
     made in a process the task started, not in the task itself), and with
-    ``LIMIT_SHARED`` when the limit's ``slots`` is not 1. `rflow project
-    plan` reports both for a literal name before anything runs. Raises
+    ``LIMIT_SHARED`` when the limit's ``slots`` is not 1. ``rflow project
+    plan`` reports both for a literal name before anything runs. Raises
     ``SystemExit`` (``LIMIT_WORKER_GONE``) when the worker that started
     the task has ended: the task then holds no limit and must stop.
     """

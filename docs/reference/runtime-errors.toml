@@ -931,6 +931,21 @@ section = "operations"
 when = "The deployment has no limit of that name."
 next = "List the limits with `rflow limits list` and use an existing name."
 
+[codes.LIMIT_NOT_HELD]
+section = "operations"
+when = "A task calls `rflow.local.limit(\"NAME\")` but is not running as a member of the limit `NAME`: the project file's `limits.NAME` does not list the task or one of its groups, the run is not on a project target, or the call is made in a process the task started."
+next = "Add the task to `limits.NAME.tasks`, or one of its groups to `limits.NAME.groups`, and apply the project. `rflow project plan` names the file and line of a call with a literal name."
+
+[codes.LIMIT_SHARED]
+section = "operations"
+when = "A task calls `rflow.local.limit(\"NAME\")` under a limit whose `slots` is not 1. Several tasks may hold such a limit at once, so one of them cannot pace its own calls by it."
+next = "Set `limits.NAME.slots` to 1, or remove the call and let the limit's `rate` space the starts of its members."
+
+[codes.LIMIT_WORKER_GONE]
+section = "operations"
+when = "A task called `rflow.local.limit` after the worker that started it ended. The task no longer holds its limits; the call raises `SystemExit` and the task stops."
+next = "Nothing to correct in the task. The deployment recovers the attempt as for any lost worker: a `retry_safe` task runs again, another is held for `rflow recovery`."
+
 [codes.INVALID_POLICY]
 section = "operations"
 when = "The eligibility policy document given to `rflow policy publish` is not valid."

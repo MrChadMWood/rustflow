@@ -250,6 +250,20 @@ failure of a dispatch that held no limit follows the task's own retry policy (th
 lowers an authored `retry` to the classes `retryable` and `throttled`), with
 `retry_after_ms` as a floor on the wait, and spends a retry.
 
+An `Admission` names the limits its dispatch holds (`Admission.limits`, `limits::Held`):
+a limit with `slots` 1 with the `Pace` (interval, jitter, burst) by which its one holder
+may spend further units itself, any other as shared. The body does that on its own
+monotonic clock (`rflow.local.limit`), with no store traffic. `Envelope.paced` and
+`Deferral.paced` say how long before the report the body spent its last unit of each such
+limit (`Paced`, digested only when not empty), and the completion or deferral transaction
+moves the limit's stored time from `now - age + 1 ms` (`limits::paced`,
+`LimitMutation::Pace`, a blind write under lock 11 ordered before the limit's pause and
+wake by `limits::last`). A worker that stopped the body, or got no reply, reports age 0. A
+`retry_safe` loss and the resolution of a hold write the same from their own time
+(`limits::unknown`, `unknown_held`), since nothing says what the lost body spent. An
+envelope without `paced` writes nothing more than before, and a deployment without limits
+reads and writes nothing.
+
 `Engine::run_due` is what a worker that awaits one run (`ExecOptions::await_run`, set by
 `rflow run --target T FLOW`) reads before an idle exit: the earliest `not_before_ms` after
 now of the run's `retry_wait` and `deferred` invocations and of its `ready` ones that have
