@@ -1531,10 +1531,12 @@ impl<S: Store> Worker<'_, S> {
             return Ok(None);
         }
         if status.counts.active() > 0 {
-            // Ready work behind input bytes recorded unavailable (guard 8)
-            // waits for an operator who puts the bytes back; no worker
-            // moves it, so the run is blocked rather than followed forever.
-            if !self.running.is_empty() || !self.inputs_block(run, &status.counts)? {
+            // Ready work behind input bytes recorded unavailable (guard 8),
+            // a retained once-only admission or a held write scope of
+            // another invocation waits for an operator (who puts the bytes
+            // back or resolves the hold); no worker moves it, so the run is
+            // blocked rather than followed forever.
+            if !self.running.is_empty() || !self.operator_blocks(run, &status.counts)? {
                 return Ok(None);
             }
             status.state = RunState::Blocked;
@@ -1568,14 +1570,14 @@ impl<S: Store> Worker<'_, S> {
         Ok(Some(status))
     }
 
-    /// Whether every active invocation of `run` is ready and waits behind an
-    /// open input-unavailability record. Read only while nothing runs here,
-    /// and only when such a record exists at all.
-    fn inputs_block(&mut self, run: &str, counts: &super::Counts) -> Result<bool, ExecError> {
+    /// Whether every active invocation of `run` is ready and waits for
+    /// an operator: behind an open input-unavailability record, a retained
+    /// once-only admission or another invocation's held write scope. Read
+    /// only while nothing runs here; the first ready invocation that waits
+    /// for anything else ends the reading.
+    fn operator_blocks(&mut self, run: &str, counts: &super::Counts) -> Result<bool, ExecError> {
+        use flow_engine::{Verdict, Wait};
         if counts.ready == 0 || counts.active() != counts.ready {
-            return Ok(false);
-        }
-        if patient(|| self.engine.unavailable_inputs(None, 1))?.is_empty() {
             return Ok(false);
         }
         let mut after: Option<String> = None;
@@ -1594,9 +1596,11 @@ impl<S: Store> Worker<'_, S> {
                         .explain(&invocation.id, &self.report.incarnation)
                 })?;
                 match explained.as_ref().map(flow_engine::Explanation::verdict) {
-                    Some(flow_engine::Verdict::Wait(flow_engine::Wait::InputUnavailable {
-                        ..
-                    })) => blocked += 1,
+                    Some(Verdict::Wait(
+                        Wait::InputUnavailable { .. }
+                        | Wait::OnceAdmitted { .. }
+                        | Wait::ScopeReserved { held: true, .. },
+                    )) => blocked += 1,
                     _ => return Ok(false),
                 }
             }
