@@ -12,7 +12,11 @@ installed ``rflow``:
 
 1. (R32-PC04-7) ``rflow project show`` reports ``max-active-runs`` as
    ``null`` and ``on-limit`` as ``wait`` (default) for ``free``, and the
-   explicit values for the others; ``rflow project plan`` carries them;
+   explicit values for the others; ``rflow project plan`` carries them.
+   With ``on-limit: skip`` set on ``free`` without ``max-active-runs``,
+   ``rflow project show`` and ``rflow project plan`` are refused (exit 2,
+   naming the line and ``flows.settings.free.on-limit``), the plan writes no
+   file and the deployment is unchanged;
 2. (R32-PC04-9) before the project and its limit are applied, ``rflow run
    --target T guarded`` is refused with ``PROJECT_NOT_APPLIED`` and writes
    nothing; then ``rflow project apply``;
@@ -90,6 +94,11 @@ flows:
       max-active-runs: 1
 {queue}    wide:
       max-active-runs: 1
+"""
+# `free` with on-limit and no max-active-runs, appended under flows.settings.
+ALONE = """\
+    free:
+      on-limit: skip
 """
 QUEUE = """\
     queue:
@@ -301,10 +310,10 @@ class Case:
         finally:
             connection.close()
 
-    def write(self, queue_limit=2):
+    def write(self, queue_limit=2, extra=""):
         queue = QUEUE.format(limit=queue_limit) if queue_limit else ""
         (self.project / "rflow_project.yml").write_text(
-            PROJECT.format(backend=self.backend, queue=queue))
+            PROJECT.format(backend=self.backend, queue=queue) + extra)
 
     def apply(self, label):
         out = self.root / f"{label}.json"
@@ -340,6 +349,22 @@ def show(case):
     plan = json.loads(out.read_text())
     text = json.dumps(plan)
     require('"max-active-runs"' in text and '"on-limit"' in text, "the plan omits the limit")
+
+    # on-limit without max-active-runs is refused, and nothing is written.
+    before = case.dump()
+    case.write(extra=ALONE)
+    # ALONE's on-limit is the file's last line.
+    line = len((case.project / "rflow_project.yml").read_text().splitlines())
+    refusal = (f"rflow_project.yml:{line}: flows.settings.free.on-limit applies only with "
+               "max-active-runs")
+    case.command("project show, on-limit alone", "project", "show", "--json",
+                 code=2, error=refusal)
+    alone = case.root / "alone.json"
+    case.command("project plan, on-limit alone", "project", "plan", "--out", alone, "--json",
+                 code=2, error=refusal)
+    require(not alone.exists(), "a refused plan wrote its file")
+    require(case.dump() == before, "a refused project wrote rows")
+    case.write()
     return out
 
 

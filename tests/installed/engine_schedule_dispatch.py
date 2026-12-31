@@ -1,5 +1,5 @@
 """Schedule evaluation and dispatch across processes, crashes and refusals,
-from an exact installed wheel (AU-02, AU-04; R32-PC11-8 to PC11-13).
+from an exact installed wheel (AU-02, AU-04; R32-PC11-6, PC11-8 to PC11-13).
 
     python3 -B tests/installed/engine_schedule_dispatch.py WHEEL [--postgres]
 
@@ -69,7 +69,17 @@ process writes ``DIR/POINT.PID.stopped`` and waits for ``DIR/POINT.go``.
    flow_retired``, the schedule's evaluations are ``target_retired`` with the
    cursor moved to the database time, recorded once over two evaluations;
 9. (PC11-12) once ``p12`` is retired by the project, ``pause``, ``resume``
-   and ``skip`` are refused with ``AUTOMATION_ENDED``.
+   and ``skip`` are refused with ``AUTOMATION_ENDED``;
+10. (PC11-6) ``deploy submit --flow ctx --param a=1 --param b=x`` stores the
+   canonical context ``{"params": {"a": "1", "b": "x"}}``; the same
+   parameters in another order replay the run and write nothing; other
+   parameters or none under that run id, and parameters under a context-free
+   run's id, are ``DEPLOY_RUN_CONFLICT`` with the dump unchanged; a context
+   over 4096 bytes is ``RUN_CONTEXT_TOO_LARGE`` and writes nothing;
+   ``--schedule p8 --tick T`` stores the tick (key, time, interval) p8's
+   dispatched run carries, replays with nothing written and conflicts with plain parameters; both
+   attempts of ``ctx``'s task (the first fails, one retry) read the same
+   context.
 """
 
 import argparse
@@ -117,6 +127,24 @@ GATE = Path({gate!r})
 def step():
     while not GATE.exists():
         time.sleep(0.05)
+    return 1
+"""
+# Every attempt appends the run's context; the first one asks for its retry.
+CONTEXT = """\
+import json
+from pathlib import Path
+
+from rflow.local import RetryTask, run_context, task
+
+MARKS = Path({marks!r})
+
+
+@task(retry={{"delay_ms": 1}})
+def step():
+    with MARKS.open("a") as marks:
+        marks.write(json.dumps(run_context().as_dict(), sort_keys=True) + "\\n")
+    if len(MARKS.read_text().splitlines()) == 1:
+        raise RetryTask()
     return 1
 """
 PROJECT = """\
@@ -238,6 +266,9 @@ class Case:
         for flow in ("orders", "limited", "other"):
             (self.project / "flows" / f"{flow}.py").write_text(SIMPLE)
         (self.project / "flows" / "gated.py").write_text(GATED.format(gate=str(self.gate)))
+        self.context_marks = self.root / "ctx.marks"
+        (self.project / "flows" / "ctx.py").write_text(
+            CONTEXT.format(marks=str(self.context_marks)))
         if postgres:
             journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
             url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{DATABASE}"
@@ -741,6 +772,59 @@ def ended(case):
         case.schedules_(*action, code=2, error="AUTOMATION_ENDED")
 
 
+def contexts(case):
+    # 10. A run's context: stored canonical, replayed, conflicting, bounded.
+    def submit(label, run, *options, code=0, error=None, flow="ctx"):
+        stdout = case.command(label, "deploy", "submit", "--flow", flow, "--run-id", run,
+                              *options, "--target", "shared", code=code, error=error)
+        return json.loads(stdout) if code == 0 else None
+
+    stored = {"params": {"a": "1", "b": "x"}}
+    first = submit("submit c1", "c1", "--param", "b=x", "--param", "a=1")
+    require(first["run"] == "c1" and first["context"] == stored, f"c1: {first}")
+    before = case.dump()
+    again = submit("replay c1", "c1", "--param", "a=1", "--param", "b=x")
+    require(again == first, f"replayed c1: {again}")
+    require(case.dump() == before, "a replay wrote rows")
+    for label, options in (("other parameters", ("--param", "a=2", "--param", "b=x")),
+                           ("no parameters", ())):
+        submit(f"c1 with {label}", "c1", *options, code=2, error="DEPLOY_RUN_CONFLICT")
+        require(case.dump() == before, f"c1 with {label} wrote rows")
+    plain = submit("submit c0", "c0", flow="orders")
+    require(plain["context"] is None, f"c0: {plain}")
+    before = case.dump()
+    submit("c0 with parameters", "c0", "--param", "a=1", flow="orders", code=2,
+           error="DEPLOY_RUN_CONFLICT")
+    require(case.dump() == before, "c0 with parameters wrote rows")
+    submit("an oversized context", "c9", "--param", "big=" + "x" * 5000, code=2,
+           error="RUN_CONTEXT_TOO_LARGE")
+    require(case.dump() == before, "an oversized context wrote rows")
+    case.inspect("c9", code=2)
+
+    # A schedule's tick context: the tick its dispatched run carries.
+    tick = ("--schedule", "p8", "--tick", rfc3339(case.last))
+    dispatched = case.inspect(f"p8:{key(case.last)}")["context"]
+    fresh = submit("p8's tick as c8", "c8", *tick, flow="orders")
+    require(fresh["context"]["schedule"] == "p8"
+            and all(fresh["context"][field] == dispatched[field]
+                    for field in ("key", "scheduled_at", "interval")), f"c8: {fresh}")
+    before = case.dump()
+    replayed = submit("replay c8", "c8", *tick, flow="orders")
+    require(replayed == fresh, f"replayed c8: {replayed}")
+    require(case.dump() == before, "c8's replay wrote rows")
+    submit("c8 with a plain context", "c8", "--param", "a=1", flow="orders", code=2,
+           error="DEPLOY_RUN_CONFLICT")
+    require(case.dump() == before, "c8 with a plain context wrote rows")
+
+    # Every attempt of the run reads its context, the retry included.
+    case.drain("run the context runs")
+    state = case.inspect("c1")
+    require(state["state"] == "succeeded" and state["tasks"]["step"]["attempts"] == 2,
+            f"c1 ran: {state}")
+    seen = [json.loads(line) for line in case.context_marks.read_text().splitlines()]
+    require(seen == [stored, stored], f"the attempts' contexts: {seen}")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres)
     try:
@@ -754,6 +838,7 @@ def run(journey, postgres):
         catchup(case)
         retired_target(case)
         ended(case)
+        contexts(case)
     finally:
         for process in case.started:
             if process.alive():
