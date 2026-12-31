@@ -17,10 +17,18 @@ Usage: python3.14 -E -s -B tests/installed/engine_rerun_restore.py /abs/path/to/
    C, whose code names B (``_task_changes``); an edit to the shared module
    bytes changes every task, so all four run. No result is bound across a
    change to the code that made it.
-5. ``rflow restore``: deactivate the deployment, copy it, validate the
-   inactive copy, refuse writes until activation, activate under a new
-   incarnation, refuse a second activation with the old expectation, and
-   rerun on the restored copy. The source stays inactive (R32-I).
+5. ``rflow restore``: three more runs, ``resume`` pinned (``rflow retention
+   pin``) and a project applied to the deployment that keeps the last two
+   runs and the values of the last one; ``rflow maintenance run`` removes
+   ``x1`` (a ``keep_last`` tombstone) and expires ``x2``'s values. Then
+   deactivate the deployment, copy it, validate the inactive copy (the
+   tombstone and the four expired values are no problem), refuse writes until
+   activation, activate under a new incarnation, refuse a second activation
+   with the old expectation, and rerun on the restored copy. On the copy
+   ``x1`` is still ``RUN_EXPIRED``, a rerun from ``x2`` still
+   ``RERUN_INPUT_EXPIRED`` with the policy generation, and the applied
+   policy goes on: ``maintenance run`` removes ``x2`` and expires ``x3``'s
+   values while the source keeps them. The source stays inactive (R32-I).
 """
 
 import argparse
@@ -42,7 +50,8 @@ GATE_LANES = {
     "summary": (
         "the rerun decision (bind, run, skip and their reasons), receipt binding, the "
         "missing-prerequisite refusal, per-task code identity of an edited source and "
-        "restore copy, validation and activation are native engine and store behaviour, "
+        "restore copy, validation and activation, with run and value retention carried "
+        "across the restore, are native engine and store behaviour, "
         "driven through the installed `rflow rerun --parent` and `rflow restore` on SQLite; "
         "the task bodies are plain SDK tasks."
     ),
@@ -72,6 +81,19 @@ def c(y: int = b.output) -> int:
 @task
 def d() -> int:
     return 7
+"""
+
+
+RETAINED = """\
+version: 1
+name: pipeline
+default-target: dev
+targets:
+  dev:
+    backend: {{sqlite: {db}}}
+retention:
+  runs: {{keep-last: 2}}
+  values: {{keep-last: 1}}
 """
 
 
@@ -169,6 +191,55 @@ def journey(root, wheel, env):
                                 root, env))
     source = status["incarnation"]
     require(status["active"], f"status: {status}")
+
+    # Retention before the copy: three more runs, `resume` pinned, and a
+    # project that keeps the last two runs and the values of the last one.
+    def profile(path, name):
+        file = root / f"{name}.json"
+        file.write_text(json.dumps({"version": 1, "backend": "sqlite", "path": str(path),
+                                    "namespace": status["namespace"]}), encoding="utf-8")
+        file.chmod(0o600)
+        return file
+
+    def retain(deployment, label):
+        report = json.loads(command(
+            f"rflow maintenance run ({label})",
+            [flow, "maintenance", "run", "--profile", deployment, "--job", "retention.runs",
+             "--job", "retention.values", "--json"], root, env,
+        ))
+        return {job["kind"]: job["removed"] for job in report["jobs"]}
+
+    def expired_input(deployment, parent):
+        command(f"rflow rerun --parent {parent} (expired input)",
+                [flow, "rerun", "pipeline.py", "--parent", parent, "--db", deployment,
+                 "--from", "b", "--dry-run"], root, env, code=2,
+                error=f"[RERUN_INPUT_EXPIRED] b: the value of predecessor a in run {parent} is "
+                      f"expired (fault expired, value retention policy generation {generation})")
+
+    for run_id in ("x1", "x2", "x3"):
+        command(f"rflow run ({run_id})", [flow, "run", "pipeline.py", "--db", db, "--slots", "1",
+                                          "--run-id", run_id], root, env)
+    held = profile(db, "source")
+    command("rflow retention pin", [flow, "retention", "pin", "resume", "--reason", "restore",
+                                    "--profile", held], root, env)
+    project = root / "project"
+    project.mkdir()
+    (project / "rflow_project.yml").write_text(RETAINED.format(db=json.dumps(str(db))),
+                                               encoding="utf-8")
+    command("rflow project plan", [flow, "project", "plan", "--out", root / "plan.json"],
+            project, env)
+    applied = json.loads(command("rflow project apply",
+                                 [flow, "project", "apply", root / "plan.json", "--json"],
+                                 project, env))
+    generation = applied["generation"]
+    removed = retain(held, "source")
+    require(removed["retention.runs"] == ["x1"] and len(removed["retention.values"]) == 4,
+            f"retention on the source: {removed}")
+    gone = json.loads(command("rflow inspect x1", [flow, "inspect", "--db", db, "--run-id", "x1"],
+                              root, env))
+    require(gone["state"] == "removed" and gone["tombstone"]["rule"] == "keep_last",
+            f"x1: {gone}")
+    expired_input(db, "x2")
     command("rflow restore deactivate", [flow, "restore", "deactivate", "--db", db,
                                         "--expect-incarnation", source], root, env)
     copy = root / "restored.sqlite"
@@ -182,8 +253,11 @@ def journey(root, wheel, env):
         "rflow restore validate",
         [flow, "restore", "validate", "--db", copy, "--expect-incarnation", source], root, env,
     ))
-    require((report["runs"], report["invocations"], report["bindings"], report["problems"],
-             report["active"]) == (2, 8, 2, [], False), f"validate: {report}")
+    # The copy keeps x1's tombstone and x2's four expired values: neither is
+    # a problem.
+    require((report["runs"], report["invocations"], report["bindings"], report["expired"],
+             report["problems"], report["active"]) == (4, 16, 2, 4, [], False),
+            f"validate: {report}")
     command(
         "rflow run on the inactive copy",
         [flow, "run", "pipeline.py", "--db", copy, "--slots", "1", "--run-id", "early"],
@@ -193,7 +267,8 @@ def journey(root, wheel, env):
         "rflow restore activate",
         [flow, "restore", "activate", "--db", copy, "--expect-incarnation", source], root, env,
     ))
-    require(activated["active"] and activated["incarnation"] != source, f"{activated}")
+    require(activated["active"] and activated["incarnation"] != source
+            and activated["expired"] == 4, f"{activated}")
     command(
         "rflow restore activate (repeat)",
         [flow, "restore", "activate", "--db", copy, "--expect-incarnation", source],
@@ -209,12 +284,26 @@ def journey(root, wheel, env):
                 "d": ("succeeded", 7)}, f"restored rerun: {restored}")
     require(next(t for t in restored["decision"]["tasks"] if t["task"] == "a")["commit"]
             == a_commit, "the restored copy did not bind the original receipt")
+    # Retention state carries over: a removed run id stays expired, an
+    # expired value names its generation, and the applied policy goes on.
+    command("rflow run x1 on the restored copy",
+            [flow, "run", "pipeline.py", "--db", copy, "--slots", "1", "--run-id", "x1"],
+            root, env, code=2, error="RUN_EXPIRED")
+    expired_input(copy, "x2")
+    removed = retain(profile(copy, "restored"), "restored copy")
+    require(removed["retention.runs"] == ["x2"] and len(removed["retention.values"]) == 4,
+            f"retention on the restored copy: {removed}")
+    expired_input(copy, "x3")
+    kept = json.loads(command("rflow inspect x2 (source)",
+                              [flow, "inspect", "--db", db, "--run-id", "x2"], root, env))
+    require(kept["state"] == "succeeded", f"the source changed: {kept}")
     command(
         "rflow run on the deactivated source",
         [flow, "run", "pipeline.py", "--db", db, "--slots", "1", "--run-id", "late"],
         root, env, code=2, error="the deployment is inactive",
     )
-    return {"parent": states, "rerun": "b+downstream", "restored": activated["incarnation"] != source}
+    return {"parent": states, "rerun": "b+downstream", "restored": activated["incarnation"] != source,
+            "retained": {"expired": activated["expired"], "removed_after_restore": ["x2"]}}
 
 
 def main():
