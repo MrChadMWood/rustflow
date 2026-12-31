@@ -165,7 +165,10 @@ A recovery evaluator (`@recovery` in a flow file) takes these same
 decisions for holds that code can judge, as the actor `evaluator:NAME`, and
 is refused for the same reasons you would be; whatever it does not resolve
 stays for you. See "Recovery evaluators" in
-[Run workers on a shared deployment](shared-deployments.md).
+[Run workers on a shared deployment](shared-deployments.md), and
+[Start an external job and wait for it](external-jobs.md) for a task that
+starts a job in another system, repeats only lookups and polls after a lost
+worker, and leaves one kind of hold, which an evaluator decides.
 
 ## Protect a write that must happen once
 

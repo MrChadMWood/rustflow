@@ -151,7 +151,9 @@ Any task can defer this way, also one with inputs, such as
 `def step(rows, *, checkpoint)`: every call receives the same inputs and the
 latest checkpoint. Several tasks of one run can wait at once, and a task
 after a waiting task starts when that task finishes. A task declared with
-`once=` cannot defer.
+`once=` cannot defer. To start a job in another system and wait for it this
+way, without submitting it twice after a lost runner, see
+[Start an external job and wait for it](external-jobs.md).
 
 ## What resume does not do
 
