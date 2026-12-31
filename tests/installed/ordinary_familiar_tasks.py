@@ -11,7 +11,6 @@ PostgreSQL 16.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -227,41 +226,33 @@ def check_story(backend):
     require((backend.root / "tolerant" / "summarized").exists(), "join did not run")
 
     # A declared asset task materializes with its ordinary return; no other command.
-    cas = backend.root / "asset" / "cas"
-    cas.mkdir(mode=0o700)
     store = backend.store("asset")
     produced = json.loads(backend.invoke(
-        "declared asset task",
-        [flow, "materialize", "dag.py", *store, "--artifact-root", cas], "asset",
+        "declared asset task", [flow, "materialize", "dag.py", *store], "asset",
     ))
-    payload = b"total=12\n"
-    digest = hashlib.sha256(payload).hexdigest()
-    producer = produced["producer"]
-    artifact = producer["materialization"]["artifact"]
+    tasks = produced["tasks"]
+    recorded = tasks["totals"].get("materializations", {})
     require(
         produced["version"] == 1
-        and producer["task"] == "totals"
-        and producer["asset"] == "sales:daily/totals"
-        and producer["status"] == "succeeded"
-        and artifact["blob_digest"] == f"sha256:{digest}"
-        and artifact["byte_count"] == str(len(payload))
-        and produced["downstream"] == {"notify": {"status": "succeeded", "value": False}},
+        and produced["route"] == "engine"
+        and produced["state"] == "succeeded"
+        and tasks["totals"]["state"] == "succeeded"
+        and recorded.keys() == {"sales:daily/totals"}
+        and recorded["sales:daily/totals"]["coverage"] == "value"
+        and tasks["notify"]["state"] == "succeeded"
+        and tasks["notify"]["value"] is False,
         f"unexpected materialization report: {produced}",
-    )
-    require(
-        (cas / artifact["workspace_id"] / f"blob-{digest}").read_bytes() == payload,
-        "materialized bytes are not in the artifact store",
     )
     inspected = json.loads(backend.invoke(
         "inspect materialization",
         [flow, "inspect-materialization", "sales:daily/totals", *store], "asset",
     ))
     require(
-        {key: inspected[key] for key in ("task", "asset", "status", "materialization")}
-        == {key: producer[key] for key in ("task", "asset", "status", "materialization")},
-        "retained materialization differs from the producer report",
+        inspected["materialization"]["digest"] == recorded["sales:daily/totals"]["digest"]
+        and inspected["materialization"]["run"] == produced["run"],
+        f"retained materialization differs from the producer report: {inspected}",
     )
-    require(backend.declared_writes("asset") == 1, "asset task did not declare one write")
+    require(backend.declared_writes("asset") == 0, "the engine declared an asset write")
 
 
 def install(root, wheel, env):

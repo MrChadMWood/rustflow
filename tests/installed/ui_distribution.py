@@ -11,7 +11,7 @@ The cut's wheel directory holds the platform's ``rflow`` wheel and the
     Read both wheels' metadata (one version, one Python range, the ``ui`` and
     ``all`` extras pinning ``rflow-ui`` exactly), install ``rflow[ui]`` and
     ``rflow[all]`` from a wheelhouse holding only these two files, export the
-    web app and the single-run reader, then refuse a ``rflow-ui`` of another
+    web app, then refuse a ``rflow-ui`` of another
     version at install and, when forced, in every catalog export that writes
     browser files while other commands run, and refuse a changed web file in
     the engine.
@@ -43,8 +43,6 @@ UI_FILES = ("catalog/index.html", "catalog/catalog.js", "catalog/source.js", "ca
 # The browser files an export writes beside its data: the app, or the single-run reader.
 SERVED = {"index.html", "app.js", "app.css", "app-layout.js", "catalog.js", "source.js", "catalog.css"}
 CHOOSE = ROOT / "docs/get-started/choose-what-to-install.md"
-# An old-route materialization whose single-run catalog serves the reader.
-MATERIALIZE = ROOT / "tests/fixtures/store/dependent_scalar_materialization.py"
 FOUND = "import importlib.util as u; print(u.find_spec('rflow_ui') is not None)"
 
 
@@ -292,14 +290,9 @@ def catalog_exports(venv, work):
     """Each ``rflow catalog`` command that writes browser files: its operands
     after the destination placeholder, whether this journey has a real source
     for it, and the browser files a successful export writes."""
-    old = work / "old-route"
-    old.mkdir(mode=0o700)
-    (old / "cas").mkdir(mode=0o700)
-    (old / "tasks.py").write_text(MATERIALIZE.read_text(encoding="utf-8"), encoding="utf-8")
-    run([venv.dir / "bin/rflow", "materialize", old / "tasks.py", "--db", old / "native.sqlite",
-         "--artifact-root", old / "cas"], venv.env, old)
     # Owner-private placeholder inputs for the exports whose sources need a
-    # PostgreSQL reader, a capture cut or an enrolled history scope.
+    # PostgreSQL reader, a capture cut, an enrolled history scope or an old
+    # local materialization store (which no installed command writes now).
     placeholder = work / "placeholder.json"
     placeholder.write_text("{}\n", encoding="utf-8")
     placeholder.chmod(0o600)
@@ -309,7 +302,7 @@ def catalog_exports(venv, work):
     return {
         "export-workspace": (["{dest}", engine], True, app),
         "export-engine": (["{dest}", "--db", engine], True, app),
-        "export-sqlite": ([old / "native.sqlite", "{dest}", "local-materialization-v1"], True, reader),
+        "export-sqlite": ([placeholder, "{dest}", "local-materialization-v1"], False, reader),
         "export-workspace-postgres": (["{dest}", placeholder], False, app),
         "export-postgres": ([placeholder, "{dest}"], False, reader),
         "export-capture": ([engine, "{dest}", "run", "--pins", placeholder], False, reader),

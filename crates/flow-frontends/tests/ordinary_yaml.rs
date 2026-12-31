@@ -698,8 +698,15 @@ fn refuses_richer_clauses_before_normalization_can_erase_them() {
             field,
         );
     }
+    // A producer's recorded keys are `assets:`; `record_assets` is not a field.
+    assert_rejected(
+        &format!("{HEADER}  seed: {{callable: tasks.seed, assets: {{}}}}\n"),
+        "YAML_INVALID_RECORDED_ASSETS",
+        "/producers/seed/assets",
+        "assets",
+    );
     for (field, value) in [
-        ("assets", "{}"),
+        ("record_assets", "[]"),
         ("branch", "false"),
         ("input_windows", "{}"),
         (

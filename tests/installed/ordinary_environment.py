@@ -242,12 +242,17 @@ def check_untracked_materialization(root, flow, env):
     report = json.loads(
         command(
             "materialize without launch diagnostics",
-            [flow, "materialize", source, "--db", db, "--completed-empty"],
+            [flow, "materialize", source, "--db", db],
             cwd,
             env,
         )
     )
-    require(report.get("status") == "succeeded", "untracked control did not materialize")
+    producer = report["tasks"]["producer"]
+    require(
+        producer["state"] == "succeeded"
+        and producer["materializations"]["namespace:key"]["coverage"] == "empty",
+        f"untracked control did not record empty coverage: {report}",
+    )
     source.unlink()
     check_retained("untracked materialization", flow, env, db)
 

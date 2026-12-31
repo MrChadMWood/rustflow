@@ -42,7 +42,8 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "installed"))
 import browser_test  # noqa: E402
 import ordinary_weekly_window  # noqa: E402
-from dependent_materialization import ASSET, SOURCE as CHAIN  # noqa: E402
+import old_materialization  # noqa: E402
+from old_materialization import ASSET, SOURCE as CHAIN  # noqa: E402
 from read_model import HEAD, Export, invocation_ref as inv  # noqa: E402
 
 DAG = """\
@@ -171,8 +172,15 @@ def build_sources(flow, work):
         db = state / "native.sqlite"
         args = [verb, source, "--db", db]
         if verb == "materialize":
+            # An old-route materialization store, for the old-store reader.
             (state / "cas").mkdir(mode=0o700)
-            args += ["--artifact-root", state / "cas"]
+            written = subprocess.run(
+                old_materialization.command(flow, source, state / "cas", db=db),
+                cwd=work, env=env, capture_output=True)
+            assert written.returncode == 0, written
+            source.rename(state / "offline.py")
+            sources[name] = db
+            continue
         if name == "regions":
             args += ["--partition", "eu", "--partition", "us"]
         if name == "regions":

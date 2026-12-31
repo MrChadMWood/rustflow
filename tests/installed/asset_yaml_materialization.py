@@ -1,13 +1,11 @@
-"""Exercise AssetWorkflow authoring and whole-asset admission on an installed wheel."""
+"""Exercise AssetWorkflow authoring and its engine materialization on an installed wheel."""
 
 import argparse
 import hashlib
 import json
 import os
-import sqlite3
 import subprocess
 import tempfile
-from contextlib import closing
 from pathlib import Path
 
 from asset_yaml_fragments import AXIS, FIRST, SECOND, span
@@ -122,60 +120,27 @@ def check_installed(flow, python, root):
 
     write(MANIFEST)
     source.write_text(PROGRAM, encoding="utf-8")
-    # A caller cannot replace the checked YAML asset without changing the
-    # admitted plan. Exercise the native boundary without relying on the SDK.
-    altered = call([
-        python, "-IB", "-c", """
-import sys
-from rflow import local
-source, yaml, db, cas = sys.argv[1:]
-raw, plan = local._asset_yaml_plan(source, yaml)
-raw = raw.replace(b"[Europe, totals]", b"[Europe, forged]")
-plan["artifacts"] = True
-args = local._execution_args("materialize", ["--asset-yaml-frame", "--db", db, "--artifact-root", cas], 1)
-result = local._native((args, len(raw).to_bytes(4, "big") + raw + local._encode(plan)), capture=True)
-assert result.returncode == 2 and not result.stdout, result
-""",
-        source, yaml, db, cas,
-    ])
-    require(altered.returncode == 0, str(altered))
-    require(not list(root.glob("native.sqlite*")) and not marker.exists() and not list(cas.iterdir()),
-            "substituted asset frame reached effects")
-
+    # The manifest's plan runs on the execution engine like any other.
     result = call(invocation)
     require(result.returncode == 0 and not result.stderr, str(result))
     report = json.loads(result.stdout)
-    evidence = report["materialization"]
-    require(report["asset"] == ASSET and report["task"] == "producer"
-            and report["status"] == "succeeded", str(report))
+    require(report["route"] == "engine" and report["state"] == "succeeded"
+            and report["tasks"].keys() == {"producer"}, str(report))
+    recorded = report["tasks"]["producer"]["materializations"]
+    require(recorded.keys() == {ASSET} and recorded[ASSET]["coverage"] == "value", str(report))
     require(marker.read_bytes() == b"one\n", "producer did not run exactly once")
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
-        [(task, commit, succeeded, body)] = connection.execute(
-            "SELECT task, commit_id, succeeded, bundle FROM accepted"
-        ).fetchall()
-        require(connection.execute("SELECT count(*) FROM attempt").fetchone() == (1,), "wrong attempt count")
-    require((task, commit, succeeded) == ("producer", evidence["commit"], 1), "wrong native receipt")
-    bundle = json.loads(body)
-    [output] = bundle["outputs"]
-    require(output["kind"] == "materialized" and output["artifact"] == evidence["artifact"], "wrong output")
-    receipt_id = hashlib.sha256(
-        f"rustflow/native-materialization/v1\0{bundle['workspace']}\0{commit}\0{output['coordinate']}".encode()
-    ).hexdigest()
-    require(evidence["id"] == "materialization:sha256:" + receipt_id, "wrong materialization identity")
-    digest = hashlib.sha256(PAYLOAD).hexdigest()
-    ref = evidence["artifact"]
-    blob = cas / ref["workspace_id"] / ("blob-" + digest)
-    require(ref["blob_digest"] == "sha256:" + digest and blob.read_bytes() == PAYLOAD, "wrong retained bytes")
 
     before = db_snapshot(db, ignore_empty_wal=True)
     source.unlink()
     yaml.unlink()
     cas.rename(root / "offline-cas")
     inspected = call([flow, "inspect-materialization", ASSET, "--db", db])
-    require(inspected.returncode == 0 and json.loads(inspected.stdout) == report, str(inspected))
+    require(inspected.returncode == 0, str(inspected))
+    found = json.loads(inspected.stdout)["materialization"]
+    require(found["run"] == report["run"] and found["digest"] == recorded[ASSET]["digest"],
+            str(inspected))
     require(db_snapshot(db, ignore_empty_wal=True) == before, "stopped read changed native state")
     require(marker.read_bytes() == b"one\n" and not cas.exists(), "stopped read executed or staged work")
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

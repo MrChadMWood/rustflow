@@ -113,14 +113,11 @@ def main():
                           '@task(assets=["sales:Daily"])\ndef producer():\n    return b"not-in-the-catalog"\n')
         env = dict(os.environ)
         env.pop("PYTHONPATH", None)
-        if installed:
-            materialize = [flow, "materialize", source, "--db", db, "--artifact-root", artifacts]
-        else:
-            materialize = [python, "-I", "-B", "-c", (
-                "import json,sys; from rflow.local import materialize; "
-                "print(json.dumps(materialize(sys.argv[1],sys.argv[2],artifact_root=sys.argv[3])))"
-            ), source, db, artifacts]
-        result = subprocess.check_output(materialize, cwd=work, env=env, timeout=40)
+        # An old-route materialization store: `rflow materialize` runs on the
+        # execution engine, so the frozen native command writes it.
+        fixture = source_root / "tests/installed/fixtures/old_materialization_store.py"
+        materialize = [python, "-I", "-B", fixture, source, "--db", db, artifacts]
+        result = subprocess.check_output(materialize, cwd=work, env=env)
         accepted = json.loads(result)
         materialization = accepted["materialization"]["id"]
         assert accepted["status"] == "succeeded" and accepted["asset"] == "sales:Daily"

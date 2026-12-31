@@ -302,16 +302,18 @@ def yaml_assets(work, env):
 
     manifest = json.loads(page.run("rflow validate-asset-yaml snapshot.yaml"))
     require(manifest["status"] == "ASSET_MANIFEST_VALIDATED", f"{manifest}")
-    materialized = json.loads(page.run(
+    materialized = tasks(page.run(
         "rflow materialize tasks.py --yaml snapshot.yaml --db snapshot.sqlite"
-        ' --artifact-root "$PWD/artifacts"'
     ))
-    require(materialized["status"] == "succeeded", f"{materialized}")
-    require(materialized["materialization"]["artifact"]["byte_count"] == "106", f"{materialized}")
+    status(materialized, {"snapshot": "succeeded"})
+    snapshot = materialized["snapshot"]["materializations"]
+    require(snapshot.keys() == {"sales:raw/daily"}
+            and snapshot["sales:raw/daily"]["coverage"] == "value", f"{materialized}")
     inspected = json.loads(
         page.run("rflow inspect-materialization sales:raw/daily --db snapshot.sqlite")
     )
-    require(inspected == materialized, f"inspect-materialization: {inspected}")
+    require(inspected["materialization"]["digest"] == snapshot["sales:raw/daily"]["digest"],
+            f"inspect-materialization: {inspected}")
 
     page.run("mkdir -m 700 catalog")
     summary = json.loads(page.run(

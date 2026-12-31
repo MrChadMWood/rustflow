@@ -785,6 +785,82 @@ pub fn select(plan: &PlanSpec, select: &Select) -> Result<Vec<TaskDecision>, Vec
         .collect())
 }
 
+/// What a fresh run's selection narrows a subsettable producer to: for
+/// each task whose asset slots are optional (it returns any nonempty
+/// subset of its assets) and that produces a selected asset, the selected
+/// keys it declares. Its invocation then has only those asset slots, each
+/// required, and only the checks over them ([`narrow`]). Any other
+/// producer of a selected asset records all of its assets: its invocation
+/// is indivisible. Pure, like [`select`].
+pub fn narrowed(plan: &PlanSpec, select: &Select) -> BTreeMap<String, BTreeSet<String>> {
+    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for spec in &plan.tasks {
+        let Some(assets) = plan.assets.get(&spec.task) else {
+            continue;
+        };
+        let optional = |slot: &str| {
+            spec.outputs
+                .iter()
+                .any(|contract| contract.slot == slot && !contract.required)
+        };
+        let subsettable =
+            !assets.outputs.is_empty() && assets.outputs.values().all(|slot| optional(slot));
+        if !subsettable {
+            continue;
+        }
+        let keys: BTreeSet<String> = select
+            .assets
+            .iter()
+            .filter(|key| assets.outputs.contains_key(*key))
+            .cloned()
+            .collect();
+        if !keys.is_empty() {
+            found.insert(spec.task.clone(), keys);
+        }
+    }
+    found
+}
+
+/// A subsettable producer's stored slots and asset declaration narrowed to
+/// `keys` ([`narrowed`]): its other asset slots and the checks over them
+/// are left out, and each kept asset slot is required.
+pub fn narrow(
+    slots: Vec<plan::SlotContract>,
+    assets: &crate::assets::TaskAssets,
+    keys: &BTreeSet<String>,
+) -> (Vec<plan::SlotContract>, crate::assets::TaskAssets) {
+    let kept: BTreeSet<&str> = assets
+        .outputs
+        .iter()
+        .filter(|(asset, _)| keys.contains(*asset))
+        .map(|(_, slot)| slot.as_str())
+        .collect();
+    let slots = slots
+        .into_iter()
+        .filter(|slot| assets.asset_of(&slot.slot).is_none() || kept.contains(slot.slot.as_str()))
+        .map(|slot| plan::SlotContract {
+            required: slot.required || kept.contains(slot.slot.as_str()),
+            ..slot
+        })
+        .collect();
+    let narrowed = crate::assets::TaskAssets {
+        outputs: assets
+            .outputs
+            .iter()
+            .filter(|(asset, _)| keys.contains(*asset))
+            .map(|(asset, slot)| (asset.clone(), slot.clone()))
+            .collect(),
+        checks: assets
+            .checks
+            .iter()
+            .filter(|(_, check)| keys.contains(&check.asset))
+            .map(|(name, check)| (name.clone(), check.clone()))
+            .collect(),
+        partitions: assets.partitions.clone(),
+    };
+    (slots, narrowed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -823,6 +899,69 @@ mod tests {
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
+    }
+
+    fn slot(name: &str, required: bool) -> plan::SlotContract {
+        plan::SlotContract {
+            slot: name.into(),
+            codec_contract: "plain".into(),
+            required,
+            keyed: false,
+        }
+    }
+
+    #[test]
+    fn a_selection_narrows_only_a_subsettable_producer_to_its_keys() {
+        use crate::assets::{CheckSpec, TaskAssets};
+        let mut subset = task("a", &[]);
+        subset.outputs = vec![
+            slot("east", false),
+            slot("west", false),
+            slot("result", true),
+        ];
+        let mut whole = task("d", &[]);
+        whole.outputs = vec![slot("only", true), slot("more", false)];
+        let mut plan = PlanSpec::new(vec![subset.clone(), whole, task("b", &["a"])]);
+        let declared = |pairs: &[(&str, &str)]| TaskAssets {
+            outputs: pairs
+                .iter()
+                .map(|(key, slot)| (key.to_string(), slot.to_string()))
+                .collect(),
+            ..TaskAssets::default()
+        };
+        let mut regions = declared(&[("s:east", "east"), ("s:west", "west")]);
+        for (name, key) in [("east_ok", "s:east"), ("west_ok", "s:west")] {
+            regions.checks.insert(
+                name.into(),
+                CheckSpec {
+                    asset: key.into(),
+                    severity: flow_store_api::CheckSeverity::Error,
+                },
+            );
+        }
+        plan.assets.insert("a".into(), regions.clone());
+        plan.assets.insert(
+            "d".into(),
+            declared(&[("s:only", "only"), ("s:more", "more")]),
+        );
+        let select = Select {
+            tasks: Vec::new(),
+            assets: names(&["s:west", "s:only"]),
+        };
+        // `d` has a required asset slot: its invocation is indivisible.
+        let found = narrowed(&plan, &select);
+        assert_eq!(
+            found,
+            BTreeMap::from([("a".to_owned(), BTreeSet::from(["s:west".to_owned()]))])
+        );
+        let (slots, assets) = narrow(subset.outputs, &regions, &found["a"]);
+        assert_eq!(slots, vec![slot("west", true), slot("result", true)]);
+        assert_eq!(
+            assets.outputs,
+            BTreeMap::from([("s:west".to_owned(), "west".to_owned())])
+        );
+        assert_eq!(assets.checks.keys().collect::<Vec<_>>(), ["west_ok"]);
+        assert!(narrowed(&plan, &Select::default()).is_empty());
     }
 
     #[test]

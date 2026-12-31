@@ -6,12 +6,12 @@ RustFlow refuses a plan or request that exceeds one of these bounds. `rflow limi
 
 | Name | Value | Meaning |
 | --- | --- | --- |
-| `artifact_bytes` | 2,048 (2 KiB) | Largest inline materialization output, in bytes (`rflow materialize` and mapped windows). |
+| `artifact_bytes` | 2,048 (2 KiB) | Largest byte artifact of the older route (mapped windows and `--artifact-root` byte results), in bytes. |
 | `asset_checks` | 16 | Declared asset checks of one task. |
-| `assets_per_task` | 16 | Declared assets of one `rflow run` task. |
+| `assets_per_task` | 16 | Declared assets of one `rflow run` or `rflow materialize` task. |
 | `codec_source_files` | 4,096 | Source files hashed for one pinned custom-codec package. |
 | `keyed_child_bytes` | 1,048,576 (1 MiB) | Largest keyed-children result of one task, in bytes. |
-| `materialization_assets` | 4 | Declared assets of one task materialized with `rflow materialize`. |
+| `materialization_assets` | 4 | Declared assets of one task materialized on the older route (mapped windows). |
 | `once_scopes` | 8 | Once-only write scopes (`once=`) of one task. |
 | `plan_assets` | 64 | Declared assets of one plan. |
 | `plan_source_bytes` | 8,388,608 (8 MiB) | Bytes of one plan's source file. Every attempt imports the plan's module and runs its top level. |

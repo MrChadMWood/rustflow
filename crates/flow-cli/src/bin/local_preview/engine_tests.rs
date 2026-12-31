@@ -81,14 +81,12 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
             r#"{"name":"b","inputs":{"x":"a"},"trigger_rule":"all_done"}"#,
         ]),
         // Every asset declaration records on the engine (stage 6): plain,
-        // with an artifact root, subsettable, yielding and selected.
+        // with an artifact root, subsettable and yielding.
         frame(&[r#"{"name":"a","inputs":{},"assets":["s:a"]}"#]),
         r#"{"version":1,"source":"...","artifacts":true,"tasks":[{"name":"a","inputs":{},"assets":["s:a"],"record_assets":true}]}"#
             .to_owned(),
         frame(&[r#"{"name":"a","inputs":{},"assets":["s:a","s:b"],"subsettable":true}"#]),
         frame(&[r#"{"name":"a","inputs":{},"assets":["s:a"],"semantic_yield":"bytes_v1"}"#]),
-        r#"{"version":1,"source":"...","selected_assets":["s:a"],"tasks":[{"name":"a","inputs":{},"assets":["s:a"]}]}"#
-            .to_owned(),
     ] {
         assert_eq!(
             names(&legacy_facets(&parse(&raw), false)),
@@ -2504,9 +2502,11 @@ fn a_partitioned_plan_lowers_selects_and_dry_runs() {
 
 /// Every asset declaration records on the engine, without `record_assets`:
 /// a plain declaration, a subsettable task (optional slots) and a yielding
-/// body are admitted and lowered; `selected_assets` (`rflow materialize
-/// --asset`) narrows the run to the producers of the selected keys and
-/// their upstream, a subsettable producer to exactly the selected keys.
+/// body are admitted and lowered. A run's `--asset` selection (the run
+/// context's `select`, as `rflow run --asset` and `rflow materialize
+/// --asset` send it) runs the producers of the selected keys and their
+/// upstream, skips the rest, and narrows a subsettable producer to exactly
+/// the selected keys (its invocation's slots and checks).
 #[test]
 fn asset_declarations_record_on_the_engine_and_a_selection_narrows_the_run() {
     let tasks = [
@@ -2541,48 +2541,65 @@ fn asset_declarations_record_on_the_engine_and_a_selection_narrows_the_run() {
     let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
     engine.submit(&whole.plan, &whole.request).unwrap();
 
-    let selected = raw.replacen(
-        r#""tasks""#,
-        r#""selected_assets":["s:audit","s:west"],"tasks""#,
-        1,
-    );
-    let lowered = lower(&routed(&selected, true).unwrap(), Some("selected")).unwrap();
-    let names: Vec<&str> = lowered.plan.tasks.iter().map(|t| t.task.as_str()).collect();
-    assert_eq!(names, ["load", "regions", "totals"]);
-    let regions = &lowered.plan.tasks[1];
-    assert_eq!(regions.outputs.len(), 1);
-    assert!(regions.outputs[0].required);
+    let select = |run: &str, keys: &[&str]| {
+        let mut args: Vec<OsString> = Vec::new();
+        for key in keys {
+            args.extend([OsString::from("--asset"), OsString::from(*key)]);
+        }
+        let (selection, _) = partitions::Selection::take(args).unwrap();
+        let lowered = lower(&plan, Some(run)).unwrap();
+        // The plan is the same: the selection is the run's.
+        assert_eq!(lowered.plan.revision(), whole.plan.revision());
+        let request = partitions::with_selection(lowered.request, None, &selection).unwrap();
+        (lowered.plan, request)
+    };
+    let (spec, request) = select("selected", &["s:west", "s:audit"]);
+    engine.submit(&spec, &request).unwrap();
+    let page = engine.run_page("selected", None, 10).unwrap();
+    let row = |task: &str| {
+        page.tasks
+            .iter()
+            .map(|(row, _)| row)
+            .find(|row| row.id.task == task)
+            .unwrap()
+            .clone()
+    };
+    for (task, skipped) in [
+        ("load", false),
+        ("regions", false),
+        ("totals", false),
+        ("yielded", true),
+        ("notify", true),
+    ] {
+        assert_eq!(
+            row(task).failure.as_deref() == Some(flow_engine::link::NOT_SELECTED),
+            skipped,
+            "{task}"
+        );
+    }
+    let slots: Vec<flow_engine::SlotContract> =
+        serde_json::from_str(&row("regions").output_slots).unwrap();
+    assert_eq!(slots.len(), 1);
+    assert!(slots[0].required);
+    let narrowed = flow_engine::TaskAssets::parse(&row("regions").assets).unwrap();
     assert_eq!(
-        lowered.plan.assets["regions"].outputs,
+        narrowed.outputs,
         BTreeMap::from([("s:west".to_owned(), "asset_02".to_owned())])
     );
-    assert_eq!(
-        lowered.plan.assets["regions"]
-            .checks
-            .keys()
-            .collect::<Vec<_>>(),
-        ["west_ok"]
-    );
+    assert_eq!(narrowed.checks.keys().collect::<Vec<_>>(), ["west_ok"]);
     // A non-subsettable producer is indivisible: both of its assets.
-    assert_eq!(lowered.plan.assets["totals"].outputs.len(), 2);
-    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
-    engine.submit(&lowered.plan, &lowered.request).unwrap();
+    let totals = flow_engine::TaskAssets::parse(&row("totals").assets).unwrap();
+    assert_eq!(totals.outputs.len(), 2);
 
-    let unknown = raw.replacen(r#""tasks""#, r#""selected_assets":["s:none"],"tasks""#, 1);
-    match lower(&routed(&unknown, true).unwrap(), Some("unknown")) {
-        Err(Error::Engine(message)) => {
-            assert!(message.starts_with("ENGINE_ASSET_SELECTION:"), "{message}");
-            assert!(message.contains("s:none"), "{message}");
+    // An undeclared key is refused before anything is written.
+    let (spec, request) = select("unknown", &["s:none"]);
+    match engine.submit(&spec, &request) {
+        Err(flow_engine::Error::Invalid(found)) => {
+            assert_eq!(found[0].code, flow_engine::link::SELECT_UNKNOWN_ASSET)
         }
-        _ => panic!("an undeclared selection was lowered"),
+        other => panic!("an undeclared selection was submitted: {other:?}"),
     }
-    // A selection off the engine is refused before any state.
-    assert!(
-        routed(&selected, false)
-            .err()
-            .unwrap()
-            .contains(&"ASSET_SELECTION_OUTSIDE_MATERIALIZATION")
-    );
+    assert!(engine.run_page("unknown", None, 1).unwrap().run.is_none());
 }
 
 /// On the engine a task that records one asset passes the asset's value to

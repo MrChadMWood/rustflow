@@ -26,7 +26,7 @@ def total():
 The planner reads these calls without running the file, so their
 arguments are literal values. A task that produces a partitioned asset
 records it: declaring the asset is enough (`record_assets=True` restates
-it), and YAML lists it under `record_assets`. An asset no task records adds
+it), and YAML lists it under the producer's `assets`. An asset no task records adds
 nothing to the plan.
 
 | Domain | Keys | Example key |
@@ -68,7 +68,7 @@ assets:
 producers:
   load:
     callable: tasks.load
-    record_assets: [sales:daily, sales:regional]
+    assets: [sales:daily, sales:regional]
 ```
 
 A domain is `hourly`, `daily` or `monthly`, or one of `{hourly: {...}}`,
@@ -295,7 +295,7 @@ assets:
 producers:
   total:
     callable: tasks.total
-    record_assets: [sales:daily, sales:summary]
+    assets: [sales:daily, sales:summary]
     inputs:
       hourly: {asset: sales:hourly}
       rates: {asset: fx:rates, missing: allow}

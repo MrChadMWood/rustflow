@@ -930,6 +930,12 @@ impl<S: Store> Engine<S> {
             Some(_) => None,
         };
         let mut decision: Option<RerunDecision> = fresh.clone();
+        // A fresh run's selection narrows a subsettable producer of a
+        // selected asset to the selected keys it declares.
+        let narrowed = match (rerun, request.selected()) {
+            (None, Ok(Some(select))) => link::narrowed(plan, &select),
+            _ => BTreeMap::new(),
+        };
         // A fresh run's skipped tasks are not planned: a domain only they
         // use needs no selection.
         let skipped = skipped_tasks(fresh.as_ref());
@@ -1195,16 +1201,16 @@ impl<S: Store> Engine<S> {
                 } else {
                     partition::merge_scopes(&writes, targets)
                 };
-                let assets = match task_planned {
-                    Some(found) => {
-                        let mut assets = plan.assets.get(&task.task).cloned().unwrap_or_default();
-                        assets.partitions = Some(found.partitions.clone());
-                        assets.text()
-                    }
-                    None => plan.assets_text(&task.task),
+                let declared = plan.assets.get(&task.task).cloned().unwrap_or_default();
+                let (slots, mut declared) = match narrowed.get(&task.task) {
+                    Some(keys) => link::narrow(plan.stored_slots(task), &declared, keys),
+                    None => (plan.stored_slots(task), declared),
                 };
-                let (output_slots, output_contract) =
-                    plan::output_contract(&plan.stored_slots(task));
+                if let Some(found) = task_planned {
+                    declared.partitions = Some(found.partitions.clone());
+                }
+                let assets = declared.text();
+                let (output_slots, output_contract) = plan::output_contract(&slots);
                 let deadline_at_ms = match (task.deadline_at_ms, run_deadline) {
                     (Some(task), Some(run)) => Some(task.min(run)),
                     (task, run) => task.or(run),

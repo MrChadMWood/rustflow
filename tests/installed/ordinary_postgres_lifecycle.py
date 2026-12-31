@@ -26,7 +26,7 @@ from ordinary_rerun import (
     engine_rerun,
     install,
 )
-from postgres_preview import Journey, _hold_worker_commit_ready
+from postgres_preview import Journey
 
 OLD_TAIL = b'    raise ValueError("original B deliberately fails")\n'
 NEW_TAIL = b"    return 73\n"
@@ -291,10 +291,10 @@ def producer():
     journey.sql("postgres", f"CREATE DATABASE {db}")
     env = journey.flow_env(db)
     if materialization:
-        # Asset materialization keeps its own route (stage 6) and schema.
-        args = [journey.flow, "materialize", source, *storage]
-        sql = "SELECT id, epoch, deadline_ms FROM flow_native_v1.attempt WHERE task='producer'"
+        # rflow materialize is an execution-engine run of the plan: the
+        # same lease, renewal and acceptance as rflow run.
         run = None
+        args = [journey.flow, "materialize", source, *storage]
     else:
         # A JSON value with --artifact-root is an execution-engine run
         # (stage 3); a selected rerun is a new linked run of the same
@@ -313,8 +313,8 @@ def producer():
             (cwd / "body").unlink()
             args = [journey.flow, "rerun", source, *storage, "--parent", "parent",
                     "--from", "producer", "--run-id", run]
-        sql = ("SELECT id, epoch, lease_until_ms FROM flow_native_v2.attempt "
-               f"WHERE task='producer' AND run='{run}'")
+    sql = ("SELECT id, epoch, lease_until_ms FROM flow_native_v2.attempt WHERE task='producer'"
+           + (f" AND run='{run}'" if run else ""))
 
     def dispatch():
         return journey.sql(db, sql).strip().split("|")
@@ -341,36 +341,32 @@ def producer():
                 process.communicate()
     result = json.loads(raw)
     require((cwd / "body").read_text() == "once\n", "producer body repeated")
+    run = run or result["run"]
+    archived = journey.sql(db, f"""
+        SELECT json_build_array(t.id, t.epoch, t.commit_id, a.commit_id, a.status)
+        FROM flow_native_v2.attempt t JOIN flow_native_v2.acceptance a ON a.attempt = t.id
+        WHERE a.run = '{run}'
+    """).strip()
+    attempt, epoch, fenced, commit, status = json.loads(archived)
+    require([attempt, str(epoch)] == original[:2] and fenced == commit and status == "succeeded",
+            "acceptance did not keep the original attempt, fence and commit")
+    if route == "linked":
+        decided = {row["task"]: row for row in result["decision"]["tasks"]}
+        require(decided["producer"]["action"] == "run", f"rerun decision: {result}")
+        result = result["report"]
+    producer = result["tasks"]["producer"]
     if materialization:
-        archived = journey.sql(db, """
-            SELECT json_build_array(t.id, t.epoch, a.commit_id, convert_from(t.preview_completion, 'UTF8'))
-            FROM flow_native_v1.attempt t JOIN flow_native_v1.acceptance a ON a.attempt = t.id
-        """).strip()
-        attempt, epoch, commit, prepared = json.loads(archived)
-        require([attempt, str(epoch)] == original[:2]
-                and json.loads(prepared)["completion"]["commit"] == commit,
-                "acceptance did not keep the original prepared fence and commit")
-        inspect = ["inspect-materialization", "example:rows"]
+        recorded = producer.get("materializations", {}).get("example:rows", {})
+        require(recorded.get("coverage") == "value" and producer["attempts"] == 1,
+                f"{route} result: {result}")
     else:
-        archived = journey.sql(db, f"""
-            SELECT json_build_array(t.id, t.epoch, t.commit_id, a.commit_id, a.status)
-            FROM flow_native_v2.attempt t JOIN flow_native_v2.acceptance a ON a.attempt = t.id
-            WHERE a.run = '{run}'
-        """).strip()
-        attempt, epoch, fenced, commit, status = json.loads(archived)
-        require([attempt, str(epoch)] == original[:2] and fenced == commit and status == "succeeded",
-                "acceptance did not keep the original attempt, fence and commit")
-        if route == "linked":
-            decided = {row["task"]: row for row in result["decision"]["tasks"]}
-            require(decided["producer"]["action"] == "run", f"rerun decision: {result}")
-            result = result["report"]
         # A JSON-codec value is reported by its encoded bytes' identity.
         encoded = b'{"answer":42}'
-        output = result["tasks"]["producer"].get("outputs", {}).get("return", {})
+        output = producer.get("outputs", {}).get("return", {})
         require(output.get("representation") == "inline" and output.get("size") == len(encoded)
                 and output.get("digest") == "sha256:" + hashlib.sha256(encoded).hexdigest()
-                and result["tasks"]["producer"]["attempts"] == 1, f"{route} result: {result}")
-        inspect = ["inspect", "--run-id", run]
+                and producer["attempts"] == 1, f"{route} result: {result}")
+    inspect = ["inspect", "--run-id", run]
     before = journey.snapshot(db)
     source.unlink()
     reopened = journey.command("read original receipt without source", [journey.flow, *inspect, "--postgres"],
@@ -381,53 +377,6 @@ def producer():
                             "WHERE run = 'parent' ORDER BY task") == parent_rows,
                 "selected execution changed the original run")
     print(f"{route}: retained the original attempt, fence and acceptance after {monotonic() - started:.2f}s")
-
-
-def check_materialization_ack(journey):
-    db = "materialization_ack"
-    journey.sql("postgres", f"CREATE DATABASE {db}")
-    cwd = journey.root / db
-    cwd.mkdir()
-    source = cwd / "dag.py"
-    source.write_text("""\
-from pathlib import Path
-from rflow.local import task
-
-@task(assets=["example:rows"])
-def producer():
-    with Path("body").open("a", encoding="utf-8") as effect:
-        effect.write("once\\n")
-    return b"exact rows"
-""", encoding="utf-8")
-    cas = cwd / "cas"
-    cas.mkdir(mode=0o700)
-    offline = cwd / "offline"
-    with _hold_worker_commit_ready(
-        journey, "acceptance", route="materialization", commit_number=4,
-        before_reply=lambda: cas.rename(offline),
-    ) as (address, ready, retired):
-        raw = journey.command(
-            "materialize after final acceptance acknowledgment loss",
-            [journey.flow, "materialize", source, "--postgres", "--artifact-root", cas],
-            cwd=cwd, env=journey.flow_env(db, address=f"host='{address}'"),
-        )
-        require(ready.is_set() and retired.wait() and offline.is_dir(), "final ACK was not withheld")
-    result = json.loads(raw)
-    pin, receipt = json.loads(journey.sql(db, """
-        SELECT json_build_array(convert_from(t.preview_completion,'UTF8'), a.commit_id)
-        FROM flow_native_v1.attempt t JOIN flow_native_v1.acceptance a ON a.attempt = t.id
-    """))
-    require(json.loads(pin)["completion"]["commit"] == receipt
-            and result["materialization"]["commit"] == receipt, "report replaced the original receipt")
-    source.unlink()
-    reopened = journey.command(
-        "inspect accepted materialization with source and CAS offline",
-        [journey.flow, "inspect-materialization", "example:rows", "--postgres"],
-        cwd=cwd, env=journey.flow_env(db),
-    )
-    require(json.loads(reopened) == result and (cwd / "body").read_text() == "once\n",
-            "offline inspection changed the receipt or repeated execution")
-    print("Materialization resolved a lost final acknowledgment without reopening its CAS.")
 
 
 def main():
@@ -462,7 +411,6 @@ def main():
                     with ThreadPoolExecutor(max_workers=3) as pool:
                         list(pool.map(lambda route: check_renewable_route(journey, route),
                                       ("fresh", "linked", "materialization")))
-                    check_materialization_ack(journey)
                 else:
                     check_lifecycle(journey)
     except (AssertionError, KeyError, OSError, ValueError) as error:

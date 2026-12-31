@@ -32,7 +32,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "installed"))
 import browser_test  # noqa: E402
-from dependent_materialization import ASSET, SOURCE as CHAIN  # noqa: E402
+import old_materialization  # noqa: E402
+from old_materialization import ASSET, SOURCE as CHAIN  # noqa: E402
 from local_preview import require  # noqa: E402
 from postgres_preview import Journey  # noqa: E402
 from preview_matrix import POSTGRES_IMAGE  # noqa: E402
@@ -85,7 +86,9 @@ def produce(pg):
 
     for db in DATABASES:
         pg.sql("postgres", f"CREATE DATABASE {db}")
-    flow("ws_chain", "materialize", chain, "--artifact-root", cas, "--postgres")
+    # An old-route materialization store, for the old-store reader.
+    pg.command("old-route materialization", old_materialization.command(pg.flow, chain, cas),
+               cwd=cwd, env=pg.flow_env("ws_chain"))
     # A plain run takes the execution engine, with two concurrent task bodies.
     report = flow("ws_stock", "run", dag, "--postgres", "--workers", "2")
     require(report["route"] == "engine" and report["state"] == "succeeded", f"ws_stock: {report}")

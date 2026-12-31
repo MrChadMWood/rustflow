@@ -617,6 +617,25 @@ def check_artifact_backed(journey):
     check_effects(cwd, 1, joined=True)
 
 
+def check_materialize(journey):
+    """rflow materialize runs an all_done follower of an asset producer on the engine."""
+    cwd, source = case(journey, "materialize")
+    storage, env, _ = storage_for(journey, cwd, False)
+    artifact_root = cwd / "artifact-root"
+    artifact_root.mkdir(mode=0o700)
+    source.write_text(MATERIALIZE, encoding="utf-8")
+    report = json.loads(journey.command(
+        "materialize with an all_done follower",
+        [journey.flow, "materialize", source, *storage, "--artifact-root", artifact_root],
+        cwd=cwd, env=env,
+    ))
+    tasks = report["tasks"]
+    require(report["route"] == "engine" and report["state"] == "succeeded"
+            and tasks["producer"]["materializations"]["example:result"]["coverage"] == "value"
+            and tasks["cleanup"]["state"] == "succeeded",
+            f"unexpected materialization report: {report}")
+
+
 def check_preflight(journey, site_packages):
     cwd, source = case(journey, "refusals")
     storage, env, snapshot = storage_for(journey, cwd, False)
@@ -668,13 +687,6 @@ def check_preflight(journey, site_packages):
             refuse(label + " plan", invalid, "plan", source, error=reason)
             refuse(label + " run", invalid, "run", source, *storage, error=reason)
 
-        for args in (
-            [*storage, "--artifact-root", artifact_root],
-            ["--dry-run", "--asset", "example:result"],
-        ):
-            refuse("materialize", MATERIALIZE, "materialize", source, *args,
-                   error="all_done execution requires unconfigured scalar run or resume")
-
     # Plain runs take the execution engine (stage 2): a join with retry is
     # admitted there, and a required data input from a predecessor the
     # tolerant rule lets fail is refused by decision D6 before any state.
@@ -686,6 +698,7 @@ def check_preflight(journey, site_packages):
     # (stage 3): the engine runs the join with --artifact-root exactly as
     # without it, small values stay inline and the store stays empty.
     check_artifact_backed(journey)
+    check_materialize(journey)
     pg = {
         **env,
         DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",

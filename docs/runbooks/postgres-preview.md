@@ -1062,144 +1062,14 @@ preceding nonempty capture as `--prior-plan` when the request has a
 request or outcome; it does not grant a second dispatch. Audit retains its
 own scope and can progress while the merge is held.
 
-## Record completed-empty coverage
+## Materialize assets
 
-Reuse the [standalone no-input producer](local-materialize.md#record-completed-empty-coverage)
-that declares one unpartitioned asset and returns `COMPLETED_EMPTY`. Point
-`RUSTFLOW_POSTGRES_DSN` at a new, precreated empty dedicated database on the
-[trusted local Unix socket](#install-run-and-inspect). Do not pass
-`--artifact-root`, `--asset`, or `--dry-run`.
-
-```sh
-rflow materialize totals.py --postgres --completed-empty
-mv totals.py saved-totals.py
-rflow inspect-materialization sales:daily/totals --postgres
-```
-
-The SDK calls are `local.materialize(source, postgres=True, completed_empty=True)`
-and `local.inspect_materialization("sales:daily/totals", postgres=True)`.
-Success reports `status: "succeeded"` with `completed_empty: {"commit": ...}`
-for the exact asset, not a materialization or artifact. After PostgreSQL
-restarts, inspect the same database without the source, a worker, or an
-artifact store. A task exception, `None`, or any bytes return (including `b""`)
-does not assert coverage. If the worker is lost or no usable acknowledgement
-arrives, inspect instead of retrying. A hold does not prove the task stopped
-or authorize another attempt.
-
-## Materialize one asset and record completed-empty coverage for its sibling
-
-Reuse [`daily.py` from the SQLite walkthrough](local-materialize.md#materialize-one-asset-and-record-completed-empty-coverage-for-its-sibling).
-Point `RUSTFLOW_POSTGRES_DSN` at a precreated empty dedicated database on the
-[trusted local Unix socket](#install-run-and-inspect). Use an existing private
-artifact store on the same host:
-
-```sh
-rflow materialize daily.py --postgres \
-  --artifact-root /absolute/path/to/private-store --empty-asset sales:daily/adjustments
-mv daily.py saved-daily.py
-rflow inspect-materialization sales:daily/totals --postgres
-rflow inspect-materialization sales:daily/adjustments --postgres
-```
-
-The SDK calls are `local.materialize(source, postgres=True, artifact_root=root,
-empty_asset="sales:daily/adjustments")` and `local.inspect_materialization(key,
-postgres=True)`. The one standalone task declares exactly two unpartitioned
-keys and returns an exact dict: `COMPLETED_EMPTY` for the pinned key and up to
-2 KiB of bytes for the other. Empty bytes are a zero-byte artifact, not a marker.
-
-Both scopes are reserved before running the task. The artifact is written and
-verified before PostgreSQL accepts both outputs, the receipt, and the outbox
-event together. Success reports `mixed_outputs` with one entry in `materialized`
-and one in `completed_empty`, sharing the same commit. After PostgreSQL
-restarts, inspect by either key for the same complete batch, with only `asset`
-naming the inspected key. Inspection needs no source, worker, or artifact
-store and does not verify current byte availability.
-
-Invalid results, task failure, and rolled-back acceptance publish neither
-output; this does not roll back the task's external effects. If the worker is
-lost or an acknowledgement is missing, inspect the same database instead of
-retrying. A hold on both scopes does not prove the task stopped or authorize
-another attempt. As on SQLite, there is no selection (`--asset`),
-`--completed-empty`, dry run, subsettable producer, larger batch, additional
-task, dependency, retry, continuation or restore, partition,
-check, logical version, historical satisfaction, distributed storage, or
-protected operation in this mode.
-
-## Materialize assets from committed scalars
-
-Use `rflow materialize SOURCE --postgres --artifact-root /absolute/private/cas`
-with a fresh dedicated database. The [bounded materialization graphs](local-materialize.md#materialize-declared-assets-from-one-task)
-include a single producer that binds two named inputs to two distinct
-roots. Both roots must commit scalar results (`None`, booleans, or signed
-64-bit integers) before the producer can be claimed or reserve its assets.
-Only the one-input graph accepts bytes from a prerequisite. The two-input graph
-allows at most one control-only follower and publishes one to four exact assets,
-up to 2 KiB total, on producer success. Run
-`rflow inspect-materialization ASSET --postgres` to read the retained batch by any
-of its keys without the source or artifact root.
-
-## Materialize one selected asset
-
-Use the [same subsettable producer as on SQLite](local-asset-records.md#select-one-declared-key).
-Point `RUSTFLOW_POSTGRES_DSN` at a fresh dedicated database on the trusted local
-Unix socket, and use an existing private artifact store on the runner host:
-
-```sh
-rflow materialize producer.py --asset warehouse:monthly --dry-run
-rflow materialize producer.py --postgres --artifact-root /absolute/private/cas \
-  --asset warehouse:monthly
-rflow inspect-materialization warehouse:monthly --postgres
-rflow inspect-materialization warehouse:daily --postgres
-```
-
-In the SDK, use `local.materialize(source, postgres=True, artifact_root=..., asset=key)`
-and `local.inspect_materialization(key, postgres=True)`. Preview needs no backend
-or artifact store. A producer still previews all sibling keys and
-executes only without `--asset`, when every declared output is required.
-
-Selected execution is limited to one standalone `subsettable=True` task with
-two to four unpartitioned declared keys. RustFlow passes the one exact
-`requested_asset`, reserves only that key, and accepts up to 2 KiB of bytes for
-it. As on SQLite, passive inspection uses the same version-1 `selection` and
-reports `unrequested` without evidence for each sibling. It needs neither the
-source nor artifact access. If execution returns no usable report, inspect rather
-than retrying; the read is not permission to repeat the task.
-
-## Materialize two selected assets
-
-Use the [same pair producer as on SQLite](local-asset-records.md#select-two-declared-keys)
-with a fresh dedicated database on the trusted local Unix socket and an existing
-private CAS directory on the runner host:
-
-```sh
-rflow materialize pair.py --asset warehouse:monthly --asset warehouse:daily --dry-run
-rflow materialize pair.py --postgres --artifact-root /absolute/private/cas \
-  --asset warehouse:monthly --asset warehouse:daily
-rflow inspect-materialization warehouse:daily --postgres
-rflow inspect-materialization warehouse:monthly --postgres
-rflow inspect-materialization warehouse:annual --postgres
-```
-
-In the SDK, use `local.materialize(source, postgres=True, artifact_root=..., assets=[key_a, key_b])`
-instead of `asset=key`. The producer is one standalone `subsettable=True` task
-declaring three or four unpartitioned keys. It takes only `requested_assets`, a
-sorted list of the two distinct selected keys, and returns a dict with exactly
-those keys and `bytes` values, up to 2 KiB total.
-
-RustFlow reserves only the selected scopes and accepts both outputs in one
-native commit or neither. The version-1 execution report names the first
-selected key in `asset`; passive inspection by either selected key returns
-the same complete `materializations` map with the inspected key in `asset`.
-The unrequested sibling report retains the selection, but has status
-`unrequested` and no materialization evidence. After PostgreSQL restarts,
-these reads need neither the source nor CAS. If no usable execution report
-arrives, inspect rather than retrying. The read does not authorize repeat,
-and atomic acceptance cannot roll back effects of user code.
-
-Selected execution does not support more than two keys, dependencies,
-retries, continuation or restore, partitions, checks, logical
-versions, historical asset satisfaction, distributed storage, or protected
-operations.
+`rflow materialize SOURCE --postgres` is an execution-engine run of the
+plan on the configured database, as on SQLite: every declared asset is
+recorded with its task's accepted success, `EMPTY` (or `COMPLETED_EMPTY`)
+records a key as intentionally empty and `--asset KEY` selects what runs.
+See [Materialize assets](local-materialize.md). Read a record with
+`rflow inspect-materialization KEY --postgres`.
 
 ## Verify a composed wheel
 
@@ -1221,7 +1091,7 @@ python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel" --lifetime
 python3 -B tests/installed/ordinary_postgres_named_json.py "$wheel" --acceptance-ack
 python3 -B tests/installed/ordinary_postgres_artifact.py "$wheel"
-python3 -B tests/installed/ordinary_subset_materialization.py "$wheel" --postgres
+python3 -B tests/installed/engine_assets.py "$wheel" --postgres --image postgres:16.4
 python3 -B tests/installed/ordinary_fault_boundaries.py "$wheel" --backend-loss --postgres
 ```
 

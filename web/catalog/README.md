@@ -136,8 +136,9 @@ The stock Linux wheel accepts an owner-private native SQLite database and a
 dedicated, existing local directory outside the database, artifact and code trees.
 Use the unregistered export command below or
 [export an exact delivery cut](#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold).
-A materialization run
-created with the local SDK's `materialize` uses the run ID below:
+A store of the frozen old materialization route (written only by the frozen
+native `materialize` command, as `tests/installed/fixtures/old_materialization_store.py`
+does; `rflow materialize` runs on the execution engine) uses the run ID below:
 
 ```sh
 mkdir snapshot

@@ -630,7 +630,7 @@ callables name unadorned top-level functions in the Python source.
 With `assets=PATH`, it also reads asset roles from that file (an
 `assets:` mapping, as in the YAML DAG). A plan whose tasks bind assets
 also has `assets`: the roles of each bound asset.
-Use preview_materialization() to inspect a subsettable declaration.
+Use materialize(..., dry_run=True) to see what a selection would record.
 
 ### list_tasks
 
@@ -1199,8 +1199,7 @@ found from `project`, default the current directory).
 
 | Name | Summary |
 | --- | --- |
-| [`materialize`](#materialize) | Materialize a producer's declared assets in a fresh local database. |
-| [`preview_materialization`](#preview_materialization) | Explain impact for one asset or an exact selected pair, without execution. |
+| [`materialize`](#materialize) | Materialize declared assets: run `source` on the execution engine like run(), which records every declared asset with its task's accepted success. |
 | [`inspect_materialization`](#inspect_materialization) | Passively read a version-1 report for an exact asset key. |
 | [`restore_materialization_artifact`](#restore_materialization_artifact) | Restore exact bytes for one accepted materialization output. |
 
@@ -1212,131 +1211,53 @@ def materialize(
     db=None,
     *,
     postgres=False,
-    artifact_root=None,
     asset=None,
     assets=None,
-    completed_empty=False,
-    empty_asset=None,
+    partitions=None,
+    artifact_root=None,
+    object_store=None,
     yaml=None,
+    dry_run=False,
+    trust_codecs=False,
 )
 ```
 
-Materialize a producer's declared assets in a fresh local database.
+Materialize declared assets: run `source` on the execution engine
+like run(), which records every declared asset with its task's accepted
+success.
 
 Select a SQLite path or postgres=True (trusted Unix socket via
-RUSTFLOW_POSTGRES_DSN).
-A root producer may have up to three followers on either backend.
-Either backend also allows one root prerequisite directly before
-the producer and up to two followers. Only committed prerequisite
-success lets the producer run. The producer declares one to four asset keys;
-other tasks declare none. On either backend, the producer may bind
-the root prerequisite via inputs={"parameter": "prerequisite"} instead of
-after. This passes the exact committed None, bool, signed 64-bit integer,
-or up to 2 KiB of committed bytes verified against the same-host artifact
-store reference. Both backends also support two named producer inputs from
-two distinct roots. Both roots must return scalars, not bytes,
-and both receipts must commit before the producer can claim or reserve
-assets. The producer cannot declare after. An optional control-only follower
-must name the producer in after and may also name either or both roots.
-SQLite also supports two scalar tasks chained by named DATA
-inputs to a producer of one required asset, with no after edges or followers.
-The accepted producer report retains both supplied-input receipt pins.
-In the other shapes, followers must depend on the producer directly or
-transitively through after and may also name the prerequisite. One worker
-runs the graph.
+RUSTFLOW_POSTGRES_DSN). `asset` (one key) or `assets` (a list of
+keys) selects what the run materializes: the producers of those keys
+and every task they need run, and the other tasks are skipped
+(`not_selected`), as `rflow run --asset KEY` selects them. A
+subsettable producer materializes exactly the selected keys it declares,
+each then required (its `requested_asset` or `requested_assets`
+parameter receives them); any other producer materializes all of its
+assets, since its invocation is indivisible. `partitions` names the
+partitions of partitioned assets, as run() takes it. Without a selection
+every task runs.
 
-Only a standalone all-required producer of two to four assets may declare
-`retry={"delay_ms": N}` (one fixed retry; no other fields). It applies
-only to a failure to install the returned bytes in the local artifact
-store on the live attempt. That attempt ends with its retained failure
-history, and after the delay a new attempt with a new fence runs the
-producer again under the same output reservation. A definitive producer
-failure, invalid output or lost lease never retries; a lost lease is held.
-If the retry also fails to stage, the usual staging error is raised.
-The producer returns bytes for one key or a dict from every declared key to
-bytes for multiple keys (at most 2 KiB total, independent of the input
-limit). Pass an absolute path to an existing private local artifact store.
-On either local backend, a no-input producer can instead declare
-`semantic_yield="bytes_v1"` and yield each required `(asset, bytes)`
-pair. The complete batch is published only after the generator exhausts
-normally. Effects performed by the user function are not rolled back.
+A key's value is any value of the default codec; `EMPTY` (or
+`COMPLETED_EMPTY`) records the key as intentionally empty. Pass
+`artifact_root` (an existing private local directory) or
+`object_store` (an S3-compatible bucket configuration, as run() takes
+it) to keep values above the inline limit there, and
+`trust_codecs=True` when the plan declares a pickle or custom codec.
 
-With `yaml=path`, use SQLite and one unadorned no-input function with
-one required unpartitioned `result` asset in the AssetWorkflow manifest.
-Fragment conflicts raise `AssetYamlError` before worker or store setup.
+`yaml` is an AssetWorkflow manifest that declares one required
+unpartitioned `result` asset of one unadorned no-input function of
+`source`; fragment conflicts raise `AssetYamlError` before any
+worker or store is set up.
 
-With `completed_empty=True`, use a fresh SQLite path or a precreated empty
-PostgreSQL database on the trusted local Unix socket. Omit the artifact root
-and any selection. The source must have one standalone task declaring
-exactly one unpartitioned key, with no inputs, after, retry, or subsettable
-option. Return the exact `COMPLETED_EMPTY` marker. Success records coverage
-with a `completed_empty` commit and no materialization or artifact.
-`None` and all byte returns, including empty bytes, fail this contract.
+With `dry_run=True` nothing runs and nothing is written: the reply is
+the run's dry run (`rflow run --dry-run`), whose `assets` maps each
+task that would run to the keys it would record (every sibling key of a
+non-subsettable producer) and whose `not_selected` lists the tasks the
+selection skips.
 
-With `empty_asset=key`, use a fresh SQLite path or a precreated empty
-PostgreSQL database on the trusted local Unix socket. Pass an absolute path
-to an existing private artifact store on the same host. Omit selection and
-`completed_empty=True`. One standalone task declares exactly two
-unpartitioned keys, with no inputs, after, retry, or subsettable option.
-Return an exact dict from both keys to the
-`COMPLETED_EMPTY` marker for the pinned key and up to 2 KiB of bytes for
-the other. Either both outputs commit or neither does. Success includes
-`mixed_outputs` with one key each in `materialized` (the usual evidence)
-and `completed_empty` (only the same commit).
-
-With `asset=key`, either backend supports one selected key. The source must
-contain one task declaring two to four unpartitioned assets with subsettable=True
-and taking only requested_asset, not a bound input. It returns up to 2 KiB of
-bytes for the requested key. No other task, input, after, or retry is supported.
-A subsettable producer requires an explicit selection; a
-non-subsettable producer does not accept one. Use preview_materialization() to see impact.
-Either backend also supports `assets=[key_a, key_b]` instead of `asset` for a
-standalone subsettable producer declaring three or four unpartitioned keys.
-It takes only `requested_assets` (a sorted list) and must return a dict
-of bytes for exactly those two keys (at most 2 KiB total).
-
-The version-1 producer report names the first key in lexical order as
-"asset", or the first requested key in selected execution. Selected execution
-also reports "selection" with declared_assets and requested_assets.
-Producer success includes "materialization" for one key or a
-"materializations" map for multiple keys accepted together. A multi-task
-run wraps this report under "producer" and adds a "downstream" map of all
-non-producer tasks, including all prerequisites despite the name. Entries
-contain statuses and scalar values (only on success, including False and None).
-Only a sole named prerequisite can succeed with bytes; its report contains
-the local reference in "artifact", never the bytes themselves.
-A three-task chain of two scalar prerequisites and one required asset
-reports both exact named inputs in "supplied_inputs" on either backend.
-A definitive failure raises LocalRunIncomplete with the report. If any
-prerequisite definitively failed, other independent roots still run, the
-producer is pending without evidence and all followers are blocked.
-If a follower failed after producer success, the report retains the producer's
-evidence. An uncertain prerequisite outcome yields no execution report. If
-prerequisite artifact bytes are missing or corrupt, the producer does not run
-and there is no execution report; inspect_materialization() can passively
-report the producer as held.
-If a submitted command has no usable report, inspect before taking further
-action. The SDK never retries.
-
-Without `artifact_root`, `completed_empty`, `empty_asset` and
-`yaml`, the plan runs on the execution engine like run(), which
-records every declared asset with its task's accepted success. `asset`
-(one key) or `assets` (a list of keys) then selects what the run
-materializes: the producers of those keys and every task they depend on
-run, other tasks do not. A subsettable producer materializes exactly the
-selected keys it declares (its `requested_asset` or
-`requested_assets` parameter receives them); any other producer
-materializes all of its assets. Partitioned assets are selected with
-run(partitions=...). The engine run report is returned, or raised with
-LocalRunIncomplete; inspect_materialization() reads the records.
-
-### preview_materialization
-
-```python
-def preview_materialization(source, *, asset=None, assets=None)
-```
-
-Explain impact for one asset or an exact selected pair, without execution.
+Return the engine run report, or raise LocalRunIncomplete with it when a
+task did not succeed; inspect_materialization() reads the records.
 
 ### inspect_materialization
 

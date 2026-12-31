@@ -153,29 +153,47 @@ children, monthly windows, resources or hooks) keeps an older route, which
 records assets only with an artifact root and refuses the rest
 (`RECORDED_ASSETS_ROUTE`); so do `rflow resume-linked` and `rflow rerun
 --from-db`. An [YAML DAG](yaml-dag-details.md#record-declared-assets)
-declares the same tasks with `record_assets`, `subsettable` and `checks`.
+declares the same tasks with `assets`, `subsettable` and `checks`.
 
 ### Materialize selected assets
 
-`rflow materialize` without `--artifact-root` runs the plan on the
-execution engine like `rflow run`. Repeat `--asset KEY` to run only the
-producers of those keys and every task they depend on; other tasks do not
-run. A subsettable producer materializes exactly the selected keys it
-declares, and its body learns them through a `requested_asset` (one key) or
-`requested_assets` (sorted keys) parameter; any other producer's invocation
-is indivisible and materializes all of its assets. The report is the engine
-run report, and `rflow inspect-materialization` reads the records:
+`rflow materialize` runs the plan on the execution engine like `rflow run`,
+with the same `--db`/`--postgres`, `--artifact-root`, `--object-store`,
+`--trust-codecs`, `--partition` and `--partitions` options. Repeat
+`--asset KEY` to run only the producers of those keys and every task they
+depend on; the other tasks are skipped (`not_selected`), as
+`rflow run --asset KEY` skips them. A subsettable producer materializes
+exactly the selected keys it declares, each then required, and its body
+learns them through a `requested_asset` (one key) or `requested_assets`
+(sorted keys) parameter; any other producer's invocation is indivisible and
+materializes all of its assets. A key's value is any value of the default
+codec, and `EMPTY` (or `COMPLETED_EMPTY`) records the key as intentionally
+empty. The report is the engine run report, and
+`rflow inspect-materialization` reads the records:
 
 ```sh
+rflow materialize dag.py --db dag.sqlite --asset sales:region/west --dry-run
 rflow materialize dag.py --db dag.sqlite --asset sales:region/west
 rflow inspect-materialization sales:region/west --db dag.sqlite
 ```
 
-A key no task declares, or a plan with partitioned assets (select those with
-`rflow run --partition`), is refused with `ENGINE_ASSET_SELECTION` before
-anything is written. The SDK equivalent is
+`--dry-run` writes nothing (a SQLite path that does not exist is not
+created). It prints the run's dry run: the partitions each task would run,
+`assets`, the keys each task that would run records (every sibling of a
+non-subsettable producer), and `not_selected`, the tasks the selection
+skips. A key no task declares is refused with `SELECT_UNKNOWN_ASSET` before
+anything is written. `--yaml ASSETS.yaml` names an AssetWorkflow manifest
+that declares one required asset of one no-input function of the source
+file. The SDK equivalent is
 `local.materialize("dag.py", "dag.sqlite", asset="sales:region/west")`
-(or `assets=[...]`).
+(or `assets=[...]`, `dry_run=True`).
+
+To re-execute the producer of a key in a new run linked to an earlier one,
+name the key in place of the task:
+`rflow rerun dag.py --db dag.sqlite --parent RUN --run-id NEW --asset KEY`
+re-executes each task that declares `KEY`, whole, and binds the parent's
+retained successes for the rest. A key no task declares is refused with
+`ENGINE_RERUN_REFUSED: [RERUN_UNKNOWN_ASSET]` and nothing is written.
 
 ## Restore missing bytes for one materialization
 
@@ -229,98 +247,6 @@ This is not database recovery or activation. It does not support other graph
 shapes, unrequested or completed-empty slots, or distributed storage. Use
 [`artifact-restore`](rerun-details.md#restore-missing-bytes-from-an-exact-backup)
 instead for a task's own accepted artifact result, not a materialized asset.
-
-## Select one declared key
-
-For a source with exactly one task and no inputs, `after` or retry,
-declare two to four unpartitioned keys and opt in with `subsettable=True`:
-
-```python
-from rflow.local import task
-
-@task(assets=["warehouse:daily", "warehouse:monthly"], subsettable=True)
-def produce(requested_asset):
-    return requested_asset.encode("ascii")
-```
-
-RustFlow supplies `requested_asset`; do not declare it in `inputs`. Return
-`bytes` of at most 2 KiB for that key, not a map. With an existing private CAS
-directory and a fresh SQLite database, request exactly one declared key:
-
-```sh
-rflow local materialize producer.py --asset warehouse:monthly --dry-run
-rflow local materialize producer.py --db subset.sqlite --artifact-root "$PWD/cas" --asset warehouse:monthly
-rflow inspect-materialization warehouse:monthly --db subset.sqlite
-rflow inspect-materialization warehouse:daily --db subset.sqlite
-```
-
-The `local` prefix is optional for `materialize`. The SDK equivalents are
-`local.preview_materialization(source, asset=key)` and
-`local.materialize(source, db, artifact_root=..., asset=key)`.
-For PostgreSQL, replace `--db subset.sqlite` with `--postgres` (or omit `db`
-and pass `postgres=True` in the SDK). Provision a fresh dedicated database and
-use the [trusted local Unix socket](postgres-preview.md#install-run-and-inspect).
-
-The static preview returns `version`, `task`, `declared_assets` (sorted),
-`requested_assets` (one key), and `impacted_assets`. It does not execute or import
-the source or touch a database or artifact store; do not pass backend or store
-flags with `--dry-run`. For a producer it
-shows all declared siblings as impacted, not permission to execute a subset:
-omit `--asset` in that case to materialize all required keys. A subsettable
-producer without an explicit selection is refused. Selected execution does not
-support graphs with prerequisites or followers on either backend.
-
-Both backends reserve only the requested key and use the same version-1 report.
-It adds `selection` with `declared_assets` and `requested_assets`. On success
-the requested key has one `materialization` receipt. Each unrequested sibling
-has status `unrequested` with no evidence. Inspect any declared key after reopening
-the database, even with the source and artifact store offline. If an execution
-report is missing or unusable, inspect the retained status rather than retrying;
-passive inspection does not authorize continuation or repeat.
-
-## Select two declared keys
-
-To publish an exact pair together, declare three or four unpartitioned keys in
-one standalone `subsettable=True` task. Take only `requested_assets`, not
-`requested_asset` and not a bound input. RustFlow passes a sorted list of the
-two distinct selected keys. Return a `dict` with exactly those keys and `bytes`
-values, totaling at most 2 KiB:
-
-```python
-from rflow.local import task
-
-@task(assets=["warehouse:daily", "warehouse:monthly", "warehouse:annual"], subsettable=True)
-def produce(requested_assets):
-    return {key: key.encode("ascii") for key in requested_assets}
-```
-
-```sh
-rflow materialize pair.py --asset warehouse:monthly --asset warehouse:daily --dry-run
-rflow materialize pair.py --db pair.sqlite --artifact-root "$PWD/cas" \
-  --asset warehouse:monthly --asset warehouse:daily
-rflow inspect-materialization warehouse:daily --db pair.sqlite
-rflow inspect-materialization warehouse:monthly --db pair.sqlite
-rflow inspect-materialization warehouse:annual --db pair.sqlite
-```
-
-In the SDK, use `local.preview_materialization(source, assets=[key_a, key_b])`
-or `local.materialize(source, db, artifact_root=..., assets=[key_a, key_b])`.
-Do not combine `asset=` with `assets=`. The static preview lists only the two
-selected keys as impacted and needs neither database nor CAS. The same pair
-works on [trusted local PostgreSQL](postgres-preview.md#materialize-two-selected-assets)
-with `--postgres` instead of `--db pair.sqlite` (or omit `db` and pass
-`postgres=True` in the SDK). Single-key selection still uses a `requested_asset`
-producer on either backend.
-
-Only the selected keys are reserved. On success the execution report names the
-first selected key in `asset` and records both receipts together under
-`materializations` with one commit. Inspecting either selected key returns the
-same complete map, with the inspected key in `asset`. Inspecting an unrequested
-sibling returns `unrequested` and the selection, with no materialization
-evidence. Inspection after reopening needs neither the source nor CAS. Failure
-to publish either output leaves both uncredited. If the execution report is
-missing or unusable, inspect rather than retrying; this is not authorization to
-repeat or continue. Atomic publication does not roll back side effects of user code.
 
 This build uses SQLite native database format 59. It does not open or migrate
 older formats; use a fresh database for the new preview.

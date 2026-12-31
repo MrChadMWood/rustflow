@@ -45,8 +45,8 @@ The older route is frozen and pending deletion: `PreviewStore`
 `wire::Plan`, the `flow-store`/`flow-store-postgres` modules outside `v2`, and the
 route-based half of `flow-runtime`. Do not extend it. A plan still takes it only
 when `engine::legacy_facets` names one of its facets (every task that declares
-assets records them on the engine; `rflow materialize --artifact-root` and its
-`--completed-empty`, `--empty-asset` and `--yaml` forms are the old command);
+assets records them on the engine, and `rflow materialize` is an engine run of
+the plan in every form);
 `python3 tools/public_docs.py generate` lists them from that function:
 <!-- generated: legacy-facets -->
 `keyed_child`, `monthly_window`, `resources` and `hook_trigger_rule`.

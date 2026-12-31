@@ -56,7 +56,6 @@ ALLOWED = {
     ("local.py", "_materialization_report"): (2, "stage 6: materialization reports"),
     ("local.py", "_mixed_producer"): (1, "stage 6: materialization"),
     ("local.py", "_materialization_graph"): (11, "stage 6: materialization graph shapes"),
-    ("local.py", "materialize"): (4, "stage 6: materialization"),
     ("local.py", "restore_materialization_artifact"): (2, "stage 6: materialization restore"),
     ("local.py", "_recovery"): (2, "stage 5: restore and recovery"),
     ("local.py", "provision_postgres"): (1, "stage 4: shared deployments"),

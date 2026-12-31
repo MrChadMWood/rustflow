@@ -203,7 +203,7 @@ assets:
 producers:
   load:
     callable: tasks.load
-    record_assets: [sales:daily, sales:regional]
+    assets: [sales:daily, sales:regional]
 """
 
 
@@ -381,7 +381,7 @@ assets:
 producers:
   total:
     callable: tasks.total
-    record_assets: [sales:daily]
+    assets: [sales:daily]
     inputs:
       hours: {asset: "sales:hourly"}
       rates: {asset: "fx:rates", missing: allow}

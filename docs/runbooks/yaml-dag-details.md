@@ -119,7 +119,7 @@ conflict the command exits nonzero, prints the diagnostic on stderr and
 emits no manifest. Locations are offsets into the original file, including
 its original line endings.
 
-### Materialize one required asset from YAML on SQLite
+### Materialize one required asset from an asset manifest
 
 Use the AssetWorkflow form to bind the required `result` of one unadorned,
 top-level Python function to an unpartitioned asset. For example, save
@@ -136,32 +136,27 @@ fragments:
           result: {namespace: sales, path: [daily, totals]}
 ```
 
-With a fresh SQLite database path and an existing private artifact directory:
-
 ```sh
-rflow materialize tasks.py --yaml assets.yaml --db totals.sqlite --artifact-root /absolute/private/cas
+rflow materialize tasks.py --yaml assets.yaml --db totals.sqlite
 rflow inspect-materialization sales:daily/totals --db totals.sqlite
 ```
 
 The equivalent SDK call is `local.materialize("tasks.py", "totals.sqlite",
-yaml="assets.yaml", artifact_root="/absolute/private/cas")`. The task returns up
-to 2 KiB of bytes under the existing materialization contract. The accepted
-receipt identifies the exact output and artifact. Inspection needs only the
-SQLite database and returns the same report.
+yaml="assets.yaml")`. The manifest's one producer is lowered onto the
+execution engine, as a YAML DAG producer is, and the run records the asset
+with the task's accepted success, on SQLite or PostgreSQL (`--postgres`) and
+with the run's storage options. The report is the engine run report.
 
-The engine checks the native Definition before opening the store. Its launch
-revision binds the exact YAML bytes, executable source, and checked output.
-Task-key, asset-producer and conflicting predecessor-group mapping declarations
-refuse before opening the database, creating artifact contents, or entering the
-task body. On a YAML refusal the command returns exit 2 and writes a JSON
-diagnostic to stderr; `local.AssetYamlError.diagnostic` carries the same data,
-including both original spans when the parser reports a conflict.
+Task-key, asset-producer and conflicting predecessor-group mapping
+declarations refuse before opening the database or entering the task body.
+On a YAML refusal the command returns exit 2 and writes a JSON diagnostic to
+stderr; `local.AssetYamlError.diagnostic` carries the same data, including
+both original spans when the parser reports a conflict.
 
-This route supports one no-input producer on local SQLite with no explicit
-scope override, partition mapping, selection, or alternate completion mode.
-Mapping conflicts are reported during fragment merging, before the fixed
-unpartitioned shape is checked. A coherent mapped manifest is still outside
-this execution route.
+The manifest names one no-input producer with no explicit scope override or
+partition mapping. Mapping conflicts are reported during fragment merging,
+before the fixed unpartitioned shape is checked. A coherent mapped manifest
+is still outside this form; declare such assets in a YAML DAG instead.
 
 ### Infer input bindings by name
 
@@ -251,27 +246,27 @@ YAML does not support body repair.
 
 ### Record declared assets
 
-A producer can record declared asset keys as its outputs on `run` and
-`resume`, beside JSON results passed by name. Use the same key strings, checks
-and subset rule as the Python
-[`record_assets=True` declaration](local-asset-records.md#record-declared-assets-in-a-run):
+A producer's `assets` declares the asset keys it records as its outputs on
+`run`, `resume` and `materialize`, beside JSON results passed by name. Use the
+same key strings, checks and subset rule as the Python
+[`assets=[...]` declaration](local-asset-records.md#record-declared-assets-in-a-run):
 
 ```yaml
   publish:
     callable: tasks.publish
     inputs:
       table: {task: load, output: result}
-    record_assets: ["sales:daily/totals", "sales:daily/summary"]
+    assets: ["sales:daily/totals", "sales:daily/summary"]
     checks:
       positive: "sales:daily/totals"
       labelled: {asset: "sales:daily/summary", severity: warn}
   regions:
     callable: tasks.regions
-    record_assets: ["sales:region/east", "sales:region/west"]
+    assets: ["sales:region/east", "sales:region/west"]
     subsettable: true
 ```
 
-`record_assets` lists one to sixteen distinct keys; `subsettable: true` (two or
+`assets` lists one to sixteen distinct keys; `subsettable: true` (two or
 more keys) accepts any nonempty subset; each check names one declared key,
 with `severity` `error` (the default) or `warn`. The plain Python function
 returns `bytes`, a dictionary of keys to `bytes`, or

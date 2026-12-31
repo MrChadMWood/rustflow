@@ -162,15 +162,15 @@ REFUSALS = "docs/reference/refusals.tsv"
 # minor versions. One pinned interpreter keeps the committed text stable.
 CLI_PYTHON = "python3.14"
 LIMIT_MEANINGS = {
-    "artifact_bytes": "Largest inline materialization output, in bytes "
-    "(`rflow materialize` and mapped windows).",
+    "artifact_bytes": "Largest byte artifact of the older route (mapped "
+    "windows and `--artifact-root` byte results), in bytes.",
     "asset_checks": "Declared asset checks of one task.",
-    "assets_per_task": "Declared assets of one `rflow run` task.",
+    "assets_per_task": "Declared assets of one `rflow run` or `rflow materialize` task.",
     "codec_source_files": "Source files hashed for one pinned "
     "custom-codec package.",
     "keyed_child_bytes": "Largest keyed-children result of one task, in bytes.",
-    "materialization_assets": "Declared assets of one task materialized with "
-    "`rflow materialize`.",
+    "materialization_assets": "Declared assets of one task materialized on "
+    "the older route (mapped windows).",
     "once_scopes": "Once-only write scopes (`once=`) of one task.",
     "plan_assets": "Declared assets of one plan.",
     "plan_source_bytes": "Bytes of one plan's source file. Every attempt "
@@ -351,7 +351,6 @@ SDK_GROUPS = (
         "Materialize assets",
         (
             "materialize",
-            "preview_materialization",
             "inspect_materialization",
             "restore_materialization_artifact",
         ),

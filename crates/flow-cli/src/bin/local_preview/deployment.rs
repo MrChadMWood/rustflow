@@ -1985,7 +1985,9 @@ fn submit_flow(
                 engine::partitions::with_selection(request, Some(&plan.partitions), selection)?;
             if selection.dry_run {
                 let slices = engine.plan_slices(&plan, &request).map_err(project_error)?;
-                return Ok(Ok(engine::partitions::dry_run_json(&slices)));
+                return Ok(Ok(engine::partitions::dry_run_json(
+                    &plan, &request, &slices,
+                )));
             }
             request
         };
@@ -2126,7 +2128,7 @@ fn dry_run(
     let slices = with_profile!(profile, |engine| engine
         .plan_slices(plan, request)
         .map_err(project_error))?;
-    write_response(&engine::partitions::dry_run_json(&slices))?;
+    write_response(&engine::partitions::dry_run_json(plan, request, &slices))?;
     Ok(0)
 }
 

@@ -475,7 +475,7 @@ pub(crate) fn render(
                     "deferral",
                     "infer_inputs",
                     "once",
-                    "record_assets",
+                    "assets",
                     "subsettable",
                     "checks",
                     "bind",
@@ -793,7 +793,8 @@ pub(crate) fn render(
         identifier(&entry.node, &checked_scope.account_scope, false)?;
         identifier(&entry.node, &checked_scope.resource_scope, false)?;
         let mut assets = serde_json::Map::new();
-        if let Some(declarations) = properties.get("assets") {
+        // An ordinary producer's `assets` is its recorded key list (below).
+        if let Some(declarations) = properties.get("assets").filter(|_| !ordinary) {
             let Kind::Map(declarations) = &declarations.node.kind else {
                 return Err(fail(&declarations.node, "YAML_EXPECTED_MAPPING"));
             };
@@ -926,7 +927,9 @@ pub(crate) fn render(
                 producer[field] = crate::structure_yaml::plain(&entry.node);
             }
         }
-        if let Some(recorded) = properties.get("record_assets") {
+        // A producer's `assets:` declares the keys it records with its
+        // accepted success, as `@task(assets=[...])` does.
+        if let Some(recorded) = properties.get("assets").filter(|_| ordinary) {
             let (assets, checks) = crate::ordinary_yaml::recorded_assets(
                 &recorded.node,
                 properties.get("checks").map(|entry| &entry.node),
@@ -939,7 +942,7 @@ pub(crate) fn render(
             return Err(fail(&entry.node, "YAML_INVALID_RECORDED_ASSETS"));
         }
         if let Some(subset) = properties.get("subsettable") {
-            if !properties.contains_key("record_assets")
+            if !properties.contains_key("assets")
                 || !matches!(subset.node.kind, Kind::Scalar(Scalar::Bool(true)))
             {
                 return Err(fail(&subset.node, "YAML_INVALID_RECORDED_ASSETS"));

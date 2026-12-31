@@ -533,6 +533,7 @@ def check_preflight(journey, site_packages, parent):
             "materialize dry-run",
             materialize,
             "materialize",
+            *storage,
             "--dry-run",
             "--asset",
             "example:result",

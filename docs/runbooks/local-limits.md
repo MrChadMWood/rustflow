@@ -238,21 +238,6 @@ python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_environment.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_renewal.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_artifact.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl --postgres
-python3 -B tests/installed/ordinary_subset_materialization.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_subset_materialization.py /absolute/path/to/preview.whl --postgres
-python3 -B tests/installed/ordinary_materialization_dag.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_materialization_dag.py /absolute/path/to/preview.whl --postgres
-python3 -B tests/installed/ordinary_gated_materialization.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_gated_materialization.py /absolute/path/to/preview.whl --postgres
-python3 -B tests/installed/ordinary_scalar_materialization.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_scalar_materialization.py /absolute/path/to/preview.whl --postgres
-python3 -B tests/installed/ordinary_scalar_batch_materialization.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_scalar_batch_materialization.py /absolute/path/to/preview.whl --postgres
-python3 -B tests/installed/ordinary_artifact_input_materialization.py /absolute/path/to/preview.whl --faults --postgres
-python3 -B tests/installed/ordinary_two_scalar_materialization.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_two_scalar_materialization.py /absolute/path/to/preview.whl --postgres
 ```
 
 For the PostgreSQL `cli-bytes-root` and `cli-mapping` cases, an unexpected

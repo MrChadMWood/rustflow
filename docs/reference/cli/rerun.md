@@ -56,7 +56,7 @@ Rerun selected tasks of an execution-engine run as a new linked run.
 
 ```text
 usage: rflow rerun SOURCE --parent RUN (--run-id NEW | --dry-run)
-                  --from TASK [--from TASK ...] [--downstream] [--upstream]
+                  (--from TASK | --asset KEY) ... [--downstream] [--upstream]
                   [--partition [DOMAIN=]KEY ... | --partitions [DOMAIN=]FIRST..LAST]
                   (--db PATH | --postgres | --target T [--project DIR])
                   [--slots N] [--yaml DAG.yaml] [--assets FILE]
@@ -74,6 +74,8 @@ options:
   --parent RUN          the run to rerun from
   --run-id NEW          name of the new linked run
   --from TASK           a task to re-execute (repeat for more)
+  --asset KEY           re-execute the task that declares asset KEY (repeat
+                        for more)
   --downstream          also re-execute the selected tasks' dependants
   --upstream            also re-execute the selected tasks' predecessors
   --partition [DOMAIN=]KEY
