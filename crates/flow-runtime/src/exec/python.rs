@@ -945,7 +945,8 @@ struct WireEvaluation {
 }
 
 // AU-11 recovery evaluators: `{"action": NAME | null, "reason": TEXT,
-// "evidence": TEXT | null, "risk": TEXT | null}`. Evidence that is not
+// "evidence": TEXT | null, "risk": TEXT | null}`, and for a consumer's
+// `reconcile_completion` (CAP-04) `"receipt": TEXT, "changed_rows": N | null`. Evidence that is not
 // already a digest is recorded as the digest of its UTF-8 text, the form
 // every resolution's evidence takes; an unknown action name is passed on
 // as an invalid decision for the engine to refuse.
@@ -959,6 +960,11 @@ struct WireRecovery {
     evidence: Option<String>,
     #[serde(default)]
     risk: Option<String>,
+    /// CAP-04: `reconcile_completion`'s consumption result.
+    #[serde(default)]
+    receipt: Option<String>,
+    #[serde(default)]
+    changed_rows: Option<i64>,
 }
 
 impl WireRecovery {
@@ -979,6 +985,8 @@ impl WireRecovery {
             reason: self.reason,
             evidence,
             risk: self.risk,
+            receipt: self.receipt,
+            changed_rows: self.changed_rows,
         })
     }
 }

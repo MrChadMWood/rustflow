@@ -964,6 +964,11 @@ section = "consumers"
 when = "The deployment has no consumer of that name."
 next = "List the consumers with `rflow consumers list --target T` and use an existing name."
 
+[codes.ONCE_CONSUMER_TARGETS]
+section = "consumers"
+when = "A task with an `ASSET.unconsumed()` port declares once scopes (`once={\"asset\": ...}`). Its once targets are the versions each run is given."
+next = "Declare `once=True` on the consumer task, without asset scopes."
+
 [codes.CONSUMER_BUSY]
 section = "consumers"
 when = "`rflow consumers reprocess` while a run's task holds versions it was given and has not finished: they are admitted to it and still count in the current generation."

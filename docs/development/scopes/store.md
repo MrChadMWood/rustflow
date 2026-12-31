@@ -841,8 +841,8 @@ disposable PostgreSQL 16 superuser keyword DSN over a private Unix socket
 (trust authentication). The ignored case drops the COMMIT reply through an
 in-test TCP proxy, reattaches by operation, refuses a second submission and
 an unavailable, denied or writable lookup role, and detects changed effect
-bytes. The installed journey is
-`tests/installed/ordinary_postgres_remote_destination.py WHEEL`.
+bytes. Its installed journey was retired with CAP-04: R32-F and R32-P05 bind
+the execution engine's `tests/installed/engine_protected_consumers.py`.
 
 #### Retained capture freshness evidence
 
@@ -1796,9 +1796,7 @@ The public `rflow recovery release-without-repeat` command and the SDK
 owner-private SQLite path, or `--postgres-socket DIR PORT DB ROLE` for a local
 PostgreSQL socket in an owner-private (mode 0700) directory owned by the
 caller. `flow-cli/tests/exclusion_release.rs` runs one journey on both
-backends through the native CLI, and with
-`tests/installed/protected_exclusion_release.sh WHEEL` through the exact
-installed console script and SDK. It queues a gated replacement or a rerun of
+backends through the native CLI. It queues a gated replacement or a rerun of
 the same operation before release and checks after release that neither is
 offered or admitted while independent work on the released resource completes.
 On the gated route a risk-labelled once-recovery decision recorded before the
@@ -1827,8 +1825,7 @@ the spent hold is denied.
 #### Regrouping checks (R32-P33/W25)
 
 `flow-runtime/tests/regroup_cases_sqlite.rs` and
-`flow-store-postgres/tests/regroup_cases_postgres.rs` (run both with
-`tools/test-regroup-cases.sh`) use the ungated protected operation-binding
+`flow-store-postgres/tests/regroup_cases_postgres.rs` use the ungated protected operation-binding
 route, `submit_protected` and `claim_protected`. The original loads B1 into
 the production target under one operation. Each candidate is a fresh run with
 its own definition, revision, task, group and operation. The candidates are B1
@@ -1863,52 +1860,23 @@ replacement, as described in the model scope.
 
 #### Resource expiry and no-repeat recovery checks (R32-P16/WP11)
 
-`tools/test-resource-expiry-cases.sh` runs the SQLite P39 policy-edit check
-and, on a disposable PostgreSQL 16.4 container, the live-worker resource
-expiry regression in `protected_postgres` (see
+The SQLite P39 policy-edit check and, on a disposable PostgreSQL 16.4
+container, the live-worker resource expiry regression in `protected_postgres`
+(see
 [native-task-postgres.md](../native-task-postgres.md#declared-write-reservations))
 and `no_repeat_recovery_postgres` (see
-[worker-policy.md](../worker-policy.md)). The installed counterpart for a
-paused original that outlives its claim is the `postgres-ordered-hold-paused`
-journey in the PostgreSQL preview runbook.
+[worker-policy.md](../worker-policy.md)) are the native checks. R32-P16,
+R32-WP11 and R32-P39 bind the execution engine's
+`tests/installed/engine_protected_consumers.py`.
 
 #### Installed once-only checks (R32-P29/P30/P31/W19)
 
-The stock wheel has no public once-only task policy, run ID or operation
-override. Its public protected routes derive the invocation and operation
-from the destination scope and the exact accepted landing. The application
-key omits target incarnation, so a freshly bound target cannot reuse an input.
-Two installed journeys exercise these routes with the exact wheel:
-
-```sh
-python3 -B tests/installed/protected_once_inbox.py "$wheel"
-python3 -EBs tests/installed/ordinary_postgres_orders_merge.py "$wheel" --once-cases
-```
-
-- SQLite, `rflow capture append-inbox-record`: completed B1 requested again in
-  a fresh process, or with the inbox and CAS offline, returns the original
-  receipt. No attempt, reservation or append is added. A fresh target
-  incarnation refuses B1. A distinct landing B2 is admitted once on the same
-  scope (W19). The B3 delivery is admitted while its destination write is
-  blocked, and then its process group is killed. Before and after the
-  60-second lease expires, these are refused: B3 again, never-consumed B4 on
-  the same write scope, and B3 through another target incarnation. The
-  original attempt keeps epoch 1 and its unreleased reservation. Before
-  expiry, `rflow capture append-inbox-recover` reports `unconfirmed` and
-  changes nothing. After expiry it holds the original attempt as
-  `PriorDispatchUnresolved` with epoch 1 and the reservation retained.
-  Repeating it returns the same hold. `rflow recovery hold` and
-  `rflow recovery list` report that hold, and the same three requests stay
-  refused. Independent B5 is admitted on a nonoverlapping target. An empty
-  store lists no holds.
-- PostgreSQL 16.4, `rflow capture ordered-deliver --merge-orders`: the
-  existing `--restart-held` journey also checks that completed B1 requested
-  again replays its receipt, and that a fresh target incarnation returns
-  `not_admitted` without an attempt or effect. After lease loss and
-  `ordered-recover`, repeat delivery returns the original hold, including
-  after a SIGKILL server restart. The ordered successor is not admitted, and
-  no attempt is added. After reconciliation, B1, B3 and the admitted
-  successor B4 all replay their original receipts.
+The installed journeys of this route (`protected_once_inbox.py` and the
+`--once-cases` and `--restart-held` lanes of `ordinary_postgres_orders_merge.py`)
+were retired with CAP-04: these cases bind the execution engine's
+`tests/installed/engine_protected_consumers.py`, a `once=True` consumer task.
+The worked case still runs `ordinary_postgres_orders_merge.py --scheduled
+--once-cases` (R32-J).
 
 `append-inbox-recover` mirrors PostgreSQL `ordered-recover`. It derives the
 invocation from the same pins as the record command, checks the retained
@@ -1936,16 +1904,8 @@ The installed wheel's `rflow recovery` console exposes the reconciliation and
 seal services and reads unchanged, and `rflow` ships the matching calls
 (see [settling a held inbox delivery](../../runbooks/local-captures.md#settle-a-held-inbox-delivery)).
 `append-inbox-init` and a `held` `append-inbox-recover` report include the
-`destination_scope` that a grant pins. `tests/installed/protected_once_inbox.py`
-kills a second delivery after its inbox append commits but before native
-completion (it holds the native write lock while the delivery waits on the
-inbox). After lease expiry and recovery, a stale selector is refused and the
-SDK reconciles the hold. `rflow recovery reconciliation` reads the same audit;
-the record command replays the original attempt's receipt (epoch 1, one
-append). A distinct landing is then admitted once on that inbox, and the
-reconciled landing through a fresh target incarnation is refused. On the
-authorized, undelivered B3 hold, the installed `seal-non-start` (console and
-SDK) reports the definite `DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED` (the
+`destination_scope` that a grant pins. On an authorized, undelivered hold
+`seal-non-start` reports the definite `DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED` (the
 native seal command refuses an authorized gate before any write) and
 `rflow recovery seal` shows no seal; `reconcile-inbox` reports
 `UNRESOLVED_DESTINATION`. Neither writes a
@@ -1962,63 +1922,14 @@ the held write scope.
 
 #### Installed lost acknowledgement, no-op merge and competing writers (R32-W10/W11/W13/P05)
 
-Each check below runs the exact wheel and injects faults at the process
-level. None of them adds a product hook.
-
-- Lost acknowledgement after destination commit (W10). On SQLite,
-  `protected_once_inbox.py` holds the native write lock and SIGKILLs an
-  append delivery after its inbox commit. `daily_backfill_campaign.py`
-  does the same to a `rflow backfill apply` merge. After lease expiry, each
-  original is held. Repeating the append delivery is refused, and the
-  campaign's next day waits. `reconcile-inbox` or `rflow backfill recover` then reads the
-  original destination receipt and settles the same attempt. An
-  undelivered authorized original stays held (`UNRESOLVED_DESTINATION`).
-  On PostgreSQL 16.4, `ordinary_postgres_ordered_inbox.py --reconcile`
-  and `ordinary_postgres_orders_merge.py [--restart-held]` block native
-  acceptance and SIGKILL `ordered-deliver` after its destination commit.
-  `ordered-recover` holds the original fence. In these cases, repeat
-  delivery returns the hold without an attempt, and an unavailable or
-  damaged destination does not settle the hold. Only `ordered-reconcile`
-  with the original receipt settles the same attempt and releases the
-  successor. A hold does not prove that the old process stopped.
-- No-op merge (W11). `noop_merge_consumption.py` runs the stock
-  `rflow backfill` campaign. Its day 3 is a nonempty input that equals the
-  target rows. It then reads the native store and checks the following.
-  The confirmation reports `changed_rows: 0`. Its acceptance consumed
-  exactly that input in the campaign scope, with no capture, bundle or
-  materialization. Each destination receipt is one confirmed consumption.
-  On PostgreSQL, `ordinary_postgres_orders_merge.py` commits a zero-row
-  merge, loses its reply, and reconciles it. This advances consumption
-  without a new target materialization.
-- Competing writers of one target (W13). `competing_target_writers.py`
-  admits an append delivery of window B1, then stops its process (SIGSTOP)
-  after dispatch authorization and before its inbox write. While it is
-  stopped, deliveries of other windows (B2, B3) to the same target
-  incarnation are refused at epoch zero. They get no attempt, reservation
-  or append, in a fresh process too. B4 on another target incarnation is
-  admitted. After the original continues and completes, B2 and B3 are
-  admitted once each with later reservation generations. The installed
-  PostgreSQL stock targets do not reach this case. They reserve one fixed
-  resource per destination kind. Strict source order and the
-  per-consumer application key already serialize every writer of a kind,
-  so the PostgreSQL write-scope race is covered natively.
-- Remote submission with a lost reply (native). `run-ordered-s3-handoff.sh`
-  runs the native case (see
-  [the fixture note](../../../crates/flow-store-postgres/tests/support/ordered-s3-handoff-fixture.md)).
-  The destination is a separate PostgreSQL database reached over TCP. The
-  private adapter hides the reply after the destination commits.
-  Dispatch returns `Uncertain`, recovery holds the attempt, and a
-  read-only observer looks up the original operation. A repeat or an
-  alternate run spends no attempt and makes no destination call.
-
-```sh
-python3 -B tests/installed/protected_once_inbox.py "$wheel"
-python3 -B tests/installed/noop_merge_consumption.py "$wheel"
-python3 -B tests/installed/competing_target_writers.py "$wheel"
-python3 -B tests/installed/ordinary_postgres_ordered_inbox.py "$wheel" --reconcile
-python3 -B tests/installed/ordinary_postgres_orders_merge.py "$wheel"
-python3 -B tests/installed/ordinary_postgres_orders_merge.py "$wheel" --restart-held
-```
+Retired with CAP-04 (`protected_once_inbox.py`, `competing_target_writers.py`
+and the `noop_merge_consumption` lane; the module stays for `worked_case_sqlite.py`):
+R32-W10, W13 and P05 bind the execution engine's
+`tests/installed/engine_protected_consumers.py`, and W11 binds
+`tests/installed/engine_consumers.py`. The remote-submission native case
+(`run-ordered-s3-handoff.sh`, see
+[the fixture note](../../../crates/flow-store-postgres/tests/support/ordered-s3-handoff-fixture.md))
+is unchanged.
 
 ### Protected required materializations
 

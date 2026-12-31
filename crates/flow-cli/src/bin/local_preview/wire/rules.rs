@@ -1423,7 +1423,12 @@ pub static RULES: &[Rule] = &[
                             || task.deadline_at_ms.is_some()
                             || task.trigger_rule.is_some()
                             || task.semantic_yield.is_some()
-                            || task.once.is_some()
+                            // A consumer task's `once: true` (CAP-04) is
+                            // the engine's: its applications are its
+                            // once targets.
+                            || (task.once.is_some()
+                                && !(i.read.engine
+                                    && task.once.as_ref().is_some_and(Vec::is_empty)))
                             || !task.named_outputs.is_empty()))
             })
         },

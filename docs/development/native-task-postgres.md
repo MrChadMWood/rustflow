@@ -613,10 +613,9 @@ installed protected CLI route. The forced deadline is not a heartbeat or
 network-partition test; the fresh session is not a server restart or failover.
 Neither the stale result nor process exit proves physical stop, external
 effect rollback, or exclusion of nonparticipating clients. The installed
-counterpart is the `postgres-ordered-hold-paused` journey in the
-[PostgreSQL preview runbook](../runbooks/postgres-preview.md), where the
-paused original's destination write lands after its hold and its native
-confirmation is refused.
+counterpart on the execution engine is `tests/installed/engine_protected_consumers.py`,
+where a stopped consumer worker's destination write precedes its hold and its
+late completion is refused as stale.
 
 ### Protected exact consumption
 

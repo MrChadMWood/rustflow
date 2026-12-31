@@ -184,8 +184,9 @@ asset. An **application** binds one consumer to one landed version.
   indexes on the `admitted` rows by owner `(run, task)` and by `(consumer,
   generation, admitted_at_ms)`. Rows are never deleted: they outlive their
   run's tombstone. The SQL lives in `flow-store-api/src/consumers.rs`
-  (`application` is not a protection row: once targets and holds of
-  consumer tasks are CAP-04's).
+  (`application` is not a protection row: the `admitted` applications of a
+  `once=True` consumer task are its once targets, section 3.3 "Lost
+  acknowledgement").
 - **Selection** happens once, at the first admission of the invocation, in
   guard 8 next to asset-input pinning: the versions of the asset with
   coverage `value` that have no application in the consumer's generation in
@@ -231,18 +232,25 @@ asset. An **application** binds one consumer to one landed version.
   and pending). A retry wait, a deferral, a lease loss under `retry_safe`
   and a hold keep them with the invocation: cancelling a dispatched
   invocation holds it for recovery and its versions stay admitted to it.
-  Holds of a task with `once=True` (each application a once target, W25,
-  P33) are CAP-04's.
+  A task with `once=True` (each application a once target) is held for any
+  lost or failed-after-start attempt instead of retried.
 - **Lost acknowledgement** (W10, P05, R32-F). Without `once`, the attempt
   expires and the retry receives the same selection and operation identity;
   the body's lookup in the destination makes the repeat a no-op. With
-  `once=True` the invocation is held: `reconcile_completion` accepts a
-  consumption result (receipt digest, changed rows) for a task with no
-  required value outputs, and is offered to recovery evaluators for such a
-  task, so user code can look the operation up in the destination;
-  `established_non_start` voids; `authorise_repeat` keeps the selection and
-  the operation identity; `release_exclusion` without retry permission
+  `once=True` (no asset scopes: `ONCE_CONSUMER_TARGETS`) the invocation is
+  held: `reconcile_completion` accepts a consumption result (the target's
+  receipt and changed rows: `--consumed RECEIPT [--changed-rows N]`),
+  confirming every application of the hold with it and accepting each plain
+  output unchanged, and is offered to recovery evaluators for such a task,
+  so user code can look the operation up in the destination;
+  `established_non_start` voids (`not_started`); `abandon` records the
+  versions `skipped` (`abandoned`); `authorise_repeat` keeps the selection
+  and the operation identity; `release_exclusion` without retry permission
   leaves the applications `admitted` and unselectable (W20, P32).
+- **Target write scope.** Every task with a consumer port reserves the
+  whole of each unpartitioned asset it records for its invocation (guard
+  10), so one load at a time writes the target, and a held one keeps it
+  until a resolution releases it.
 - **Reprocess.** `rflow consumers reprocess NAME` increments the generation
   (target rebuild): every retained version is pending again and earlier
   applications remain as history. It is refused (`CONSUMER_BUSY`) while an
@@ -458,6 +466,65 @@ fixtures read), the `rflow capture scheduled-*` forms (R32-E's
 `automation_independent_hosts`, R32-J's `worked_case_sqlite`,
 `ordinary_postgres_orders_merge.py`), `run-linked` (`ordinary_capture_link`)
 and the singular `schedule` and `backfill` forms.
+
+**CAP-04 as delivered.** No store change (format 229 is unused): an
+application's reason is free text, and `not_started` (a `void` row after
+`established_non_start`) and `abandoned` (a `skipped` row after `abandon`)
+are new reasons. `@task(once=True)` on a task with a
+consumer port makes its `admitted` applications its once targets: the
+engine plan refuses asset scopes beside a consumer port
+(`ONCE_CONSUMER_TARGETS`) and `once=True` without one
+(`ONCE_WITHOUT_TARGET`), and `protect::once_rows` writes no once admission
+for it. Submission gives every consumer task a whole-asset write scope on
+each unpartitioned asset it records (`consumers::target_scopes`). A lost or
+failed-after-start dispatch is held with its applications `admitted`;
+`consumers::follow` maps the resolutions to the applications as section 3.3
+says. `reconcile_completion` takes a consumption result,
+`rflow recovery resolve --consumed RECEIPT [--changed-rows N]`, or from a
+recovery evaluator `Recovery.reconcile_completion(reason, receipt=...,
+evidence=..., changed_rows=...)`: `consumers::reconciliation` builds the
+envelope (each port confirmed whole with the receipt, each plain slot
+`unchanged`, a commit digest over the fence and the result), and the hold
+context gains `consumption` (per consumer: generation, sequence, operation,
+count, versions; `Hold.consumption`). `allow: [reconcile_completion]` is
+accepted; acceptance refuses it `not_offered` for a task with no consumer
+port. Bound to `tests/installed/engine_protected_consumers.py` (SQLite and
+PostgreSQL) and the `protected_consumers` conformance cases: R32-F, W10,
+W13, W14, W19, W20, W25, WP11, P05, P16, P29 to P33 and P39, route
+`engine`. Not met: S03 (a missing retained artifact before selection; it
+keeps its mixed binding with `manual_orders_capture_recovery.py`, which
+R32-I also binds), and W26 and P34 (ordered units inside one load group: an
+engine consumer has no ordered-unit splitting or explicitly grouped
+operation policy; their bindings to the grouped inbox journeys are
+unchanged). P30's backfill clause is not exercised (the load task is not
+partitioned). Deleted: `protected_once_inbox.py`,
+`competing_target_writers.py`, `ordinary_postgres_remote_destination.py`
+(its proxy moved to `tests/installed/postgres_proxy.py` for the journeys
+that import it), `tools/test-once-only-cases.sh`, `test-regroup-cases.sh`,
+`test-resource-expiry-cases.sh`, `test-target-writer-cases.sh`,
+`tests/installed/protected_exclusion_release.sh`, the
+`--paused-held` and `--restart-held` modes of
+`ordinary_postgres_orders_merge.py`, and the gate lanes
+`protected_once_inbox`, `competing_target_writers`,
+`noop_merge_consumption`, `ordinary_postgres_orders_merge`,
+`postgres-ordered-hold-restart`, `postgres-ordered-hold-paused`,
+`postgres-once-only-repeat-refusal` and `postgres-remote-destination`.
+Kept while bound: `manual_orders_capture_recovery.py` (R32-I, S03),
+`ordinary_postgres_ordered_inbox.py` (W07, WP13),
+`ordinary_postgres_orders_merge.py` (R32-J's worked-case lanes and
+`web/catalog/postgres_ordered_browser_test.py`, R32-J and W17),
+`noop_merge_consumption.py` (a module `worked_case_sqlite.py` imports,
+R32-J), `historical_capture_window.py` (`grouped_inbox_delivery.py`), and
+with them `flow_store::destination_inbox`,
+`flow_runtime::{protected_consumption, combined_consumption, capture_inbox}`,
+`orders_merge_operator`, `flow_store_postgres::{consumption,
+ordered_consumption}` and the `rflow capture ordered-*` forms. The inbox
+recovery subcommands (`serve-inbox-once`, `reconcile-inbox`,
+`serve-seal-once`, `seal-non-start`) and `python/rflow/_inbox_resolution.py`
+are no longer used by any binding or installed journey but are not yet
+deleted: they share `commands/recovery/inbox_service.rs` with the stop,
+eligibility and repeat services and are exercised by the native
+`flow-cli/tests/inbox_recovery.rs` and `local_capture_inbox` suites.
 
 **CAP-05 as delivered.** Store format **228** adds `lineage_import` (one
 row per import and object: location, bytes consumed, their SHA-256 and the

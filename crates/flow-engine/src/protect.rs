@@ -85,7 +85,9 @@ pub(crate) fn once_rows(
     repeat_authorised: bool,
     admitted_at_ms: i64,
 ) -> Vec<Mutation> {
-    if !row.once {
+    // A consumer task's once targets are its applications (CAP-04): its
+    // scopes, the derived target scope among them, only exclude.
+    if !row.once || !crate::consumers::ports_of(row).is_empty() {
         return Vec::new();
     }
     scopes

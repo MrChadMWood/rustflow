@@ -419,6 +419,11 @@ pub struct RecoveryDecision {
     pub evidence: Option<String>,
     /// `authorise_repeat`'s acknowledgement, as an operator gives it.
     pub risk: Option<String>,
+    /// `reconcile_completion`'s consumption result (CAP-04): the target's
+    /// own receipt of the held operation, which the evaluator looked up.
+    pub receipt: Option<String>,
+    /// The rows the reconciled operation changed, when the target knows.
+    pub changed_rows: Option<i64>,
 }
 
 impl RecoveryDecision {
@@ -429,6 +434,11 @@ impl RecoveryDecision {
                 .risk
                 .as_ref()
                 .is_none_or(|risk| risk.len() <= RECOVERY_TEXT_BYTES)
+            && self.receipt.as_ref().is_none_or(|receipt| {
+                !receipt.is_empty()
+                    && receipt.len() <= flow_model::native_lifecycle::MAX_RECEIPT_BYTES
+            })
+            && self.changed_rows.is_none_or(|rows| rows >= 0)
     }
 
     fn digest_text(&self, text: &mut String) {
@@ -439,6 +449,14 @@ impl RecoveryDecision {
             self.evidence.as_deref().unwrap_or_default(),
             self.risk.as_deref().unwrap_or_default(),
         ));
+        if self.receipt.is_some() || self.changed_rows.is_some() {
+            text.push_str(&format!(
+                "\0consumed\0{}\0{}",
+                self.receipt.as_deref().unwrap_or_default(),
+                self.changed_rows
+                    .map_or_else(String::new, |rows| rows.to_string()),
+            ));
+        }
     }
 }
 // AU-11 recovery evaluators: end

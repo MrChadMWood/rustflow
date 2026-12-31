@@ -277,9 +277,11 @@ RECOVERY_FIELDS = (
     ("every", "recovery age", "30s", "how often the open holds are scanned, at most, and at least 1s apart"),
     ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
 )
-# The actions an evaluator may be allowed: reconcile_completion needs the
-# held attempt's retained result, which only an operator can supply.
-_RECOVERY_ACTIONS = ("established_non_start", "release_exclusion", "authorise_repeat", "abandon")
+# The actions an evaluator may be allowed. reconcile_completion takes a
+# consumer task's consumption result (CAP-04); any other task's retained
+# result only an operator can supply.
+_RECOVERY_ACTIONS = ("reconcile_completion", "established_non_start", "release_exclusion",
+                     "authorise_repeat", "abandon")
 _HOLD_REASONS = ("prior_dispatch_unresolved", "cancelled_after_admission", "accepted_failure")
 _RECOVERY_MAX_ACTIONS = 100
 _TASK_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
@@ -1443,10 +1445,6 @@ def _recoveries(document, flows):
             allow = [child.value]
         else:
             allow = _names(child, f"{path}.allow", re.compile(r"[a-z_]{1,64}"))
-        if "reconcile_completion" in allow:
-            _fail(child, f"{path}.allow may not list reconcile_completion: the held attempt's "
-                         "result is retained by no store or host, so only an operator can "
-                         "supply it (rflow recovery resolve --result PATH)")
         if not allow or any(action not in _RECOVERY_ACTIONS for action in allow):
             _fail(child, f"{path}.allow accepts {', '.join(_RECOVERY_ACTIONS)}")
         resolved = {"flow": _leaf(name, "derived", flow["where"]),

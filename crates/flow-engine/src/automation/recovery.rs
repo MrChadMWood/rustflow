@@ -76,6 +76,7 @@ const EXPLAINED: usize = 32;
 
 /// The actions an evaluator may list in `allow` and return.
 pub const OFFERED: &[ResolutionAction] = &[
+    ResolutionAction::ReconcileCompletion,
     ResolutionAction::EstablishedNonStart,
     ResolutionAction::ReleaseExclusion,
     ResolutionAction::AuthoriseRepeat,
@@ -201,20 +202,12 @@ pub fn settings_of(values: &[Setting]) -> std::result::Result<Settings, String> 
     }
     let mut allow = Vec::new();
     for word in words("allow")? {
-        if word == ResolutionAction::ReconcileCompletion.as_str() {
-            return Err(
-                "allow may not list reconcile_completion: the held attempt's result is retained \
-                 by no store or host on this route, so only an operator can supply it \
-                 (rflow recovery resolve --result PATH)"
-                    .to_owned(),
-            );
-        }
         let action = ResolutionAction::parse(&word)
             .filter(|action| OFFERED.contains(action))
             .ok_or_else(|| {
                 format!(
-                    "allow {word} is not an action (established_non_start, release_exclusion, \
-                     authorise_repeat or abandon)"
+                    "allow {word} is not an action (reconcile_completion, \
+                     established_non_start, release_exclusion, authorise_repeat or abandon)"
                 )
             })?;
         if !allow.contains(&action) {
@@ -295,6 +288,50 @@ pub(crate) struct Facts {
     /// The held task's order, `{stream, position, waiting}`
     /// ([`crate::order::hold_order`]), when it is ordered.
     order: Option<Json>,
+    /// What the held invocation was given of its consumer ports (CAP-04):
+    /// one entry per consumer, with the operation identity the target
+    /// records it by.
+    consumption: Vec<Json>,
+}
+
+/// Versions listed per consumer in a recovery context, at most.
+const CONTEXT_VERSIONS: usize = 32;
+
+/// The consumption entries of a held invocation: its `admitted`
+/// applications by consumer, in delivery order.
+fn held_consumption<T: Tx>(tx: &mut T, id: &InvocationId) -> Result<Vec<Json>> {
+    let mut rows = tx.load_owned_applications(&id.run, Some(&id.task))?;
+    rows.sort_by(|a, b| {
+        (a.consumer.as_str(), a.version()).cmp(&(b.consumer.as_str(), b.version()))
+    });
+    let mut out: Vec<Json> = Vec::new();
+    for row in rows {
+        if out
+            .last()
+            .is_none_or(|entry| entry["consumer"] != row.consumer.as_str())
+        {
+            out.push(json!({
+                "consumer": row.consumer,
+                "generation": row.generation,
+                "sequence": row.sequence,
+                "operation": row.operation,
+                "count": 0,
+                "versions": [],
+            }));
+        }
+        let entry = out.last_mut().expect("pushed above");
+        entry["count"] = json!(entry["count"].as_u64().unwrap_or(0) + 1);
+        if let Some(versions) = entry["versions"].as_array_mut()
+            && versions.len() < CONTEXT_VERSIONS
+        {
+            versions.push(json!({
+                "asset": row.asset,
+                "partition": row.partition,
+                "commit": row.commit,
+            }));
+        }
+    }
+    Ok(out)
 }
 
 /// Automatic actions already recorded on `(run, task)`, at every epoch up
@@ -338,8 +375,10 @@ fn facts<T: Tx>(tx: &mut T, hold: &HoldRow) -> Result<Option<Facts>> {
     };
     let automatic = automatic_actions(tx, &hold.run, &hold.task, hold.epoch)?;
     let order = crate::order::hold_order(tx, &invocation)?;
+    let consumption = held_consumption(tx, &id)?;
     Ok(Some(Facts {
         order,
+        consumption,
         hold: detail.hold,
         run: summary.run,
         invocation,
@@ -439,13 +478,20 @@ pub(crate) fn context(name: &str, key: &str, facts: &Facts) -> String {
         "resolution_count": facts.resolutions.len(),
         "automatic_actions": facts.automatic,
         "order": facts.order,
+        "consumption": facts.consumption,
         "run_context": run_context,
     });
-    for drop in ["run_context", "resolutions", "scopes"] {
+    for drop in ["run_context", "resolutions", "versions", "scopes"] {
         if let Ok(text) = crate::context_document(&document) {
             return text;
         }
-        if drop == "scopes" {
+        if drop == "versions" {
+            if let Some(entries) = document["consumption"].as_array_mut() {
+                for entry in entries {
+                    entry["versions"] = json!([]);
+                }
+            }
+        } else if drop == "scopes" {
             document["task"]["scopes"] = json!([]);
         } else {
             document[drop] = if drop == "resolutions" {
@@ -812,39 +858,57 @@ impl<S: Store> Engine<S> {
 /// Apply the decision of an accepted recovery evaluator outcome, in the
 /// completion transaction: the mutations to add to the accepted outcome's.
 /// A run that is not a request of a recovery evaluator applies nothing.
+/// What accepting a recovery evaluator's result writes, and the
+/// consumption a `reconcile_completion` it applied reports for the held
+/// invocation (CAP-04).
+#[derive(Default)]
+pub(crate) struct Accepted {
+    pub mutations: Vec<Mutation>,
+    pub reconciled: Option<(InvocationId, flow_model::native_lifecycle::Consumption)>,
+}
+
+impl Accepted {
+    fn of(mutations: Vec<Mutation>) -> Self {
+        Self {
+            mutations,
+            reconciled: None,
+        }
+    }
+}
+
 pub(crate) fn accept<T: Tx>(
     tx: &mut T,
     pinned: &Deployment,
     run: &RunRow,
     evaluation: Option<&Evaluation>,
     now_ms: i64,
-) -> Result<Vec<Mutation>> {
+) -> Result<Accepted> {
     let Some(context) = run
         .context
         .as_deref()
         .and_then(|context| serde_json::from_str::<Json>(context).ok())
     else {
-        return Ok(Vec::new());
+        return Ok(Accepted::default());
     };
     let (Some(name), Some(key)) = (context["automation"].as_str(), context["key"].as_str()) else {
-        return Ok(Vec::new());
+        return Ok(Accepted::default());
     };
     if context["kind"] != "recovery"
         || !key.starts_with(KEY_PREFIX)
         || run.run != format!("{name}:{key}")
     {
-        return Ok(Vec::new());
+        return Ok(Accepted::default());
     }
     let Some((id, epoch)) = context_hold(&context) else {
-        return Ok(Vec::new());
+        return Ok(Accepted::default());
     };
     // Lock order: after the evaluator's invocation and attempt, the
     // automation row and its request row.
     let Some(row) = tx.load_automation(name)? else {
-        return Ok(Vec::new());
+        return Ok(Accepted::default());
     };
     if row.kind != AutomationKind::Recovery || tx.load_request(name, key)?.is_none() {
-        return Ok(Vec::new());
+        return Ok(Accepted::default());
     }
     let n = row.evaluation + 1;
     let mut next = row.clone();
@@ -880,6 +944,8 @@ pub(crate) fn accept<T: Tx>(
         reason: String::new(),
         evidence: None,
         risk: None,
+        receipt: None,
+        changed_rows: None,
     };
     let sensor_shaped = evaluation.is_some_and(|e| !e.requests.is_empty() || e.cursor.is_some());
     let decision = evaluation
@@ -905,7 +971,7 @@ pub(crate) fn accept<T: Tx>(
             let explanation = json!({"hold": hold_json, "reason": decision.reason});
             finish(&mut out, EvaluationResult::NoAction, explanation);
         }
-        return Ok(out);
+        return Ok(Accepted::of(out));
     };
     // The evaluator's own rules, narrower than an operator's.
     let settings = settings(&row.document);
@@ -936,7 +1002,7 @@ pub(crate) fn accept<T: Tx>(
     };
     if let Some(explanation) = own {
         finish(&mut out, EvaluationResult::ResolutionRefused, explanation);
-        return Ok(out);
+        return Ok(Accepted::of(out));
     }
     let settings = settings.expect("checked above");
     // Then the held invocation, its hold and its scopes, as `resolve`
@@ -948,7 +1014,7 @@ pub(crate) fn accept<T: Tx>(
             EvaluationResult::ResolutionRefused,
             refused("stale", json!("the hold no longer exists")),
         );
-        return Ok(out);
+        return Ok(Accepted::of(out));
     };
     let read = context["resolution_count"].as_u64().unwrap_or(0) as usize;
     if detail.resolutions.len() > read {
@@ -960,7 +1026,7 @@ pub(crate) fn accept<T: Tx>(
                 json!({"read": read, "recorded": detail.resolutions.len()}),
             ),
         );
-        return Ok(out);
+        return Ok(Accepted::of(out));
     }
     let automatic = automatic_actions(tx, &id.run, &id.task, epoch)?;
     if automatic >= settings.max_actions {
@@ -972,8 +1038,9 @@ pub(crate) fn accept<T: Tx>(
                 json!({"taken": automatic, "max_actions": settings.max_actions}),
             ),
         );
-        return Ok(out);
+        return Ok(Accepted::of(out));
     }
+    let mut reconciled = None;
     let resolve = match action {
         ResolutionAction::EstablishedNonStart => Resolve::EstablishedNonStart,
         ResolutionAction::ReleaseExclusion => Resolve::ReleaseExclusion,
@@ -981,18 +1048,44 @@ pub(crate) fn accept<T: Tx>(
             risk: decision.risk.clone().unwrap_or_default(),
         },
         ResolutionAction::Abandon => Resolve::Abandon,
+        // CAP-04: a consumer task's held dispatch is reconciled from the
+        // consumption result the evaluator looked up in the target; any
+        // other task's needs its retained result, which only an operator
+        // supplies.
         ResolutionAction::ReconcileCompletion => {
-            finish(
-                &mut out,
-                EvaluationResult::ResolutionRefused,
-                refused(
-                    "not_offered",
-                    json!(
-                        "reconcile_completion needs the retained result; an operator supplies it"
-                    ),
-                ),
+            let held = settle.invocation.as_ref().zip(
+                settle
+                    .attempt
+                    .as_ref()
+                    .filter(|attempt| attempt.epoch == epoch),
             );
-            return Ok(out);
+            let built = match (held, decision.receipt.as_deref()) {
+                (Some((invocation, attempt)), Some(receipt)) => consumers::reconciliation(
+                    attempt.fence(&pinned.namespace),
+                    invocation,
+                    receipt,
+                    decision.changed_rows,
+                ),
+                (Some(_), None) => Err(
+                    "reconcile_completion of a consumer task names the receipt the target \
+                     recorded",
+                ),
+                (None, _) => Err("the held dispatch has no attempt to reconcile"),
+            };
+            match built {
+                Ok(envelope) => {
+                    reconciled = envelope.consumption.clone().map(|c| (id.clone(), c));
+                    Resolve::ReconcileCompletion(Box::new(envelope))
+                }
+                Err(why) => {
+                    finish(
+                        &mut out,
+                        EvaluationResult::ResolutionRefused,
+                        refused("not_offered", json!(why)),
+                    );
+                    return Ok(Accepted::of(out));
+                }
+            }
         }
     };
     let request = ResolveRequest {
@@ -1012,8 +1105,9 @@ pub(crate) fn accept<T: Tx>(
     } else {
         tx.load_scopes(&declared, true)?
     };
+    // A reconciled consumption records no partitioned slice, and its
+    // commit is derived from the held fence, which no other attempt owns.
     let ctx = protect::ResolveContext {
-        // A recovery evaluator never reconciles a completion.
         recording: None,
         pinned,
         settle: &settle,
@@ -1037,6 +1131,7 @@ pub(crate) fn accept<T: Tx>(
             );
         }
         Ok(protect::ResolveDecision::Replay(record)) => {
+            reconciled = None;
             finish(
                 &mut out,
                 EvaluationResult::Resolved,
@@ -1051,6 +1146,7 @@ pub(crate) fn accept<T: Tx>(
             );
         }
         Err(Error::Rejected(rejection)) => {
+            reconciled = None;
             finish(
                 &mut out,
                 EvaluationResult::ResolutionRefused,
@@ -1059,7 +1155,10 @@ pub(crate) fn accept<T: Tx>(
         }
         Err(error) => return Err(error),
     }
-    Ok(out)
+    Ok(Accepted {
+        mutations: out,
+        reconciled,
+    })
 }
 
 /// Whether `request` is a run of a request of recovery evaluator `flow`:

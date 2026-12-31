@@ -102,6 +102,9 @@ fn hold() -> LossPolicy {
 }
 
 pub const DEFAULT_QUEUE: &str = "default";
+/// A once-only consumer task that also declares once asset scopes: its
+/// once targets are the versions it is given (CAP-04).
+pub const ONCE_CONSUMER_TARGETS: &str = "ONCE_CONSUMER_TARGETS";
 /// Most codec descriptors one plan names, and the longest descriptor text.
 pub const MAX_PLAN_CODECS: usize = 1024;
 pub const MAX_CODEC_TEXT: usize = 1024;
@@ -812,15 +815,30 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             }
         }
         if task.once {
-            if !task
+            // A consumer task's once targets are its applications (CAP-04):
+            // each version it is given is admitted to it at most once.
+            let consumes = plan
+                .partitions
+                .ports
+                .get(&task.task)
+                .is_some_and(|ports| !ports.consumes.is_empty());
+            let targets = task
                 .writes
                 .iter()
-                .any(|scope| scope.kind == ScopeKind::Asset)
-            {
+                .any(|scope| scope.kind == ScopeKind::Asset);
+            if consumes && targets {
+                found.push(diagnostic(
+                    ONCE_CONSUMER_TARGETS,
+                    name,
+                    "a consumer task's once targets are the versions it is given; declare \
+                     once=True without asset scopes",
+                ));
+            } else if !consumes && !targets {
                 found.push(diagnostic(
                     "ONCE_WITHOUT_TARGET",
                     name,
-                    "a once-only task must declare at least one asset write scope",
+                    "a once-only task must declare at least one asset write scope or read a \
+                     consumer port",
                 ));
             }
             if task.loss_policy == LossPolicy::RetrySafe {

@@ -213,6 +213,9 @@ The task is now `succeeded` with that value, and `resume` runs the tasks that
 were waiting for it. The value must be plain JSON (no `"$"` keys, no integer
 beyond 64 bits) and the task must return the default codec; for any other
 result, pass the retained result document with `--result PATH` instead.
+For a `once=True` consumer task, pass the destination's record of the held
+operation instead: `--consumed RECEIPT [--changed-rows N]` (see
+[Never apply a version twice](consumers.md#never-apply-a-version-twice)).
 
 ### The write did not happen: run it once more
 

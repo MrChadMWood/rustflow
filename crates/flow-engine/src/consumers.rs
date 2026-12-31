@@ -22,14 +22,15 @@
 //!   oldest pending versions `skipped` (`operator`), the only way a
 //!   pending version stops being kept.
 //!
-//! Once-only targets and holds of consumer tasks are CAP-04's.
+//! Once-only targets and holds of consumer tasks (CAP-04): `target_scopes`,
+//! `reconciliation` and the resolution endings in `follow`.
 
 use crate::assets::TaskAssets;
 use crate::decide::{AssetInput, Settlement, Verdict, Wait};
 use crate::partition::ports::{ConsumerPort, TaskPorts};
 use crate::plan::{Diagnostic, PlanSpec, TaskSpec};
 use flow_model::native_lifecycle::Consumption;
-use flow_model::native_task::valid_key;
+use flow_model::native_task::{InvocationId, valid_key};
 use flow_store_api::consumers::*;
 use flow_store_api::partitions::AssetInputState;
 use flow_store_api::*;
@@ -212,6 +213,106 @@ pub fn validate(spec: &TaskSpec, ports: &TaskPorts, produced: &[&str]) -> Vec<Di
 }
 
 /// The consumer ports of a stored invocation, ascending by parameter.
+/// The completion a consumption result reconciles (CAP-04): the held
+/// dispatch of consumer task `row`, fenced `fence`, applied what it was
+/// given and the target's own receipt (`receipt`, with `changed_rows`
+/// when known) records it. Every consumer port is confirmed whole with
+/// that receipt and every plain output slot is left unchanged: the
+/// engine retains no value, the target holds the work. Its commit is
+/// derived from the fence and the result, so the identical
+/// reconciliation replays and a different one conflicts. `Err` names why
+/// the task cannot be reconciled this way.
+pub fn reconciliation(
+    fence: flow_model::native_task::Fence,
+    row: &InvocationRow,
+    receipt: &str,
+    changed_rows: Option<i64>,
+) -> Result<crate::envelope::Envelope, &'static str> {
+    let ports = ports_of(row);
+    if ports.is_empty() {
+        return Err("the held task reads no consumer port; reconcile it with its retained result");
+    }
+    if receipt.trim().is_empty()
+        || receipt.len() > flow_model::native_lifecycle::MAX_RECEIPT_BYTES
+        || receipt.contains(['\n', '\r'])
+    {
+        return Err("the receipt must be one line of 1 to 512 bytes");
+    }
+    if changed_rows.is_some_and(|rows| rows < 0) {
+        return Err("changed rows must not be negative");
+    }
+    let slots: Vec<crate::plan::SlotContract> = serde_json::from_str(&row.output_slots)
+        .map_err(|_| "the held task's stored output slots do not parse")?;
+    if slots.iter().any(|slot| slot.keyed) {
+        return Err(
+            "the held task records partitioned outputs; reconcile it with its retained result",
+        );
+    }
+    let mut parameters: Vec<String> = ports.into_iter().map(|port| port.parameter).collect();
+    parameters.sort();
+    parameters.dedup();
+    let consumption = Consumption {
+        ports: parameters
+            .into_iter()
+            .map(|parameter| flow_model::native_lifecycle::PortConsumption {
+                parameter,
+                count: None,
+                changed_rows,
+                receipt: Some(receipt.to_owned()),
+            })
+            .collect(),
+        unchanged: slots.into_iter().map(|slot| slot.slot).collect(),
+    };
+    let fence_text = serde_json::to_string(&fence).map_err(|_| "the fence does not encode")?;
+    let commit = flow_model::identity::blob_digest(
+        format!(
+            "rustflow/consumption-reconcile/v1\0{fence_text}\0{receipt}\0{}",
+            changed_rows.map_or_else(String::new, |rows| rows.to_string())
+        )
+        .as_bytes(),
+    );
+    Ok(crate::envelope::Envelope {
+        fence,
+        commit,
+        status: crate::envelope::Status::Succeeded,
+        outputs: Vec::new(),
+        report: Vec::new(),
+        checks: Vec::new(),
+        evaluation: None,
+        empty: Vec::new(),
+        paced: Vec::new(),
+        capture: None,
+        consumption: Some(consumption),
+    })
+}
+
+/// The target write scopes of `task` when it reads a consumer port
+/// (CAP-04): the whole of each unpartitioned asset it records, so that
+/// every writer of a target is serialized on it whatever versions each
+/// was given. A partitioned output's slices are derived with the
+/// recording's own scopes.
+pub(crate) fn target_scopes(plan: &PlanSpec, task: &str) -> Vec<crate::plan::WriteScope> {
+    let consumes = plan
+        .partitions
+        .ports
+        .get(task)
+        .is_some_and(|ports| !ports.consumes.is_empty());
+    if !consumes {
+        return Vec::new();
+    }
+    plan.assets
+        .get(task)
+        .map(|assets| {
+            assets
+                .outputs
+                .keys()
+                .filter(|asset| !plan.partitions.assets.contains_key(*asset))
+                .map(|asset| crate::plan::WriteScope::asset(asset, None))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn ports_of(row: &InvocationRow) -> Vec<ConsumerPort> {
     if !row.assets.contains("\"consumes\"") {
         return Vec::new();
@@ -529,9 +630,22 @@ pub(crate) fn admit(
 
 /// How one invocation's transition ends its admitted applications.
 enum Ending<'a> {
-    Confirm { commit: &'a str },
+    Confirm {
+        commit: &'a str,
+    },
     Void(&'static str),
+    /// Recorded `skipped`: never given to the consumer again in this
+    /// generation, and the rows are the record of the gap.
+    Skip(&'static str),
 }
+
+/// `reason` of the applications an `established_non_start` resolution
+/// gives back: the held dispatch never started its body.
+pub const VOID_NOT_STARTED: &str = "not_started";
+/// `reason` of the applications of a once-only consumer whose held
+/// dispatch was abandoned: whether the target applied them is unknown,
+/// so they are recorded `skipped` instead of delivered again.
+pub const SKIP_ABANDONED: &str = "abandoned";
 
 fn ending(state: InvocationState) -> Option<Ending<'static>> {
     match state {
@@ -543,19 +657,37 @@ fn ending(state: InvocationState) -> Option<Ending<'static>> {
     }
 }
 
+/// The resolution a transaction records on `id`'s hold, if any.
+fn resolution<'a>(mutations: &'a [Mutation], id: &InvocationId) -> Option<&'a ResolutionRow> {
+    mutations.iter().find_map(|mutation| match mutation {
+        Mutation::InsertResolution(record) if record.run == id.run && record.task == id.task => {
+            Some(record)
+        }
+        _ => None,
+    })
+}
+
+/// What one accepted success reported of its consumer ports: the
+/// invocation and its `Consumption` (a body's, or a reconciled one).
+pub(crate) type Reported<'a> = (&'a InvocationId, &'a Consumption);
+
 /// The application writes of a transaction's invocation transitions: an
 /// accepted success confirms what the invocation was given (a prefix
 /// when the body confirmed fewer; the rest `void`), a terminal outcome
 /// without success voids it, and any other transition (a retry wait, a
-/// deferral, a hold, a recovery) keeps it for the next dispatch.
+/// deferral, a hold, a recovery) keeps it for the next dispatch. A hold's
+/// resolution decides for itself (CAP-04): `established_non_start` gives
+/// the versions back (`void`, `not_started`), `abandon` of a once-only
+/// consumer records them `skipped` (`abandoned`), and `authorise_repeat`
+/// and `release_exclusion` keep them admitted to the held invocation.
 /// `known` is the invocation the transaction is about, when the caller
-/// has it: one without consumer ports reads nothing. `consumption` is
-/// what an accepted success's body reported.
+/// has it: one without consumer ports reads nothing. `reported` is what
+/// accepted successes reported, by invocation.
 pub(crate) fn follow<T: Tx + ?Sized>(
     tx: &mut T,
     mutations: &[Mutation],
     known: Option<&InvocationRow>,
-    consumption: Option<&Consumption>,
+    reported: &[Reported<'_>],
     now_ms: i64,
 ) -> Result<Vec<Mutation>, StoreError> {
     let mut endings: BTreeMap<(String, String), Ending> = BTreeMap::new();
@@ -566,7 +698,12 @@ pub(crate) fn follow<T: Tx + ?Sized>(
         if known.is_some_and(|row| row.id == *id && ports_of(row).is_empty()) {
             continue;
         }
-        let end = if set.state == InvocationState::Succeeded {
+        let resolved = resolution(mutations, id).map(|record| record.action);
+        let end = if resolved == Some(ResolutionAction::EstablishedNonStart) {
+            Some(Ending::Void(VOID_NOT_STARTED))
+        } else if resolved == Some(ResolutionAction::Abandon) && once(tx, known, id)? {
+            Some(Ending::Skip(SKIP_ABANDONED))
+        } else if set.state == InvocationState::Succeeded {
             mutations.iter().find_map(|mutation| match mutation {
                 Mutation::InsertAcceptance(accepted)
                     if accepted.invocation == *id
@@ -614,23 +751,26 @@ pub(crate) fn follow<T: Tx + ?Sized>(
             .push(row);
     }
     for ((run, task, consumer), mut rows) in groups {
-        let Some(end) = endings.get(&(run, task)) else {
+        let Some(end) = endings.get(&(run.clone(), task.clone())) else {
             continue;
         };
         rows.sort_by(|a, b| a.version().cmp(&b.version()));
         let parameter = consumer_parameter(tx, &consumer)?;
-        let confirmed = consumption.and_then(|consumption| {
-            consumption
-                .ports
-                .iter()
-                .find(|port| Some(&port.parameter) == parameter.as_ref())
-        });
+        let confirmed = reported
+            .iter()
+            .find(|(id, _)| id.run == run && id.task == task)
+            .and_then(|(_, consumption)| {
+                consumption
+                    .ports
+                    .iter()
+                    .find(|port| Some(&port.parameter) == parameter.as_ref())
+            });
         let count = match (end, confirmed) {
             (Ending::Confirm { .. }, Some(port)) => {
                 port.count.map_or(rows.len(), |count| count as usize)
             }
             (Ending::Confirm { .. }, None) => rows.len(),
-            (Ending::Void(_), _) => 0,
+            (Ending::Void(_) | Ending::Skip(_), _) => 0,
         };
         for (at, row) in rows.into_iter().enumerate() {
             let set = match end {
@@ -655,6 +795,12 @@ pub(crate) fn follow<T: Tx + ?Sized>(
                     decided_at_ms: Some(now_ms),
                     ..row
                 },
+                Ending::Skip(reason) => ApplicationRow {
+                    state: ApplicationState::Skipped,
+                    reason: Some((*reason).into()),
+                    decided_at_ms: Some(now_ms),
+                    ..row
+                },
             };
             out.push(Mutation::Consumers(ConsumerMutation::PutApplication {
                 expect_state: Some(ApplicationState::Admitted),
@@ -663,6 +809,22 @@ pub(crate) fn follow<T: Tx + ?Sized>(
         }
     }
     Ok(out)
+}
+
+/// Whether the invocation `id` is once-only: from `known` when it is that
+/// invocation, else read.
+fn once<T: Tx + ?Sized>(
+    tx: &mut T,
+    known: Option<&InvocationRow>,
+    id: &InvocationId,
+) -> Result<bool, StoreError> {
+    if let Some(row) = known.filter(|row| row.id == *id) {
+        return Ok(row.once);
+    }
+    Ok(tx
+        .load_settle_context(id)?
+        .invocation
+        .is_some_and(|row| row.once))
 }
 
 fn consumer_parameter<T: Tx + ?Sized>(

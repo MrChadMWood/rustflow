@@ -79,6 +79,53 @@ nothing downstream sees a change.
     return UNCHANGED if changed == 0 else rows
 ```
 
+## Never apply a version twice
+
+When the destination cannot tell a repeated write from a new one, declare
+the task `once=True`. The versions each run is given are then its *once
+targets*:
+
+```python
+@task(assets=["dest:orders"], record_assets=True, once=True)
+def apply(batches=landing.unconsumed(versions="all")):
+    ...
+```
+
+`once=True` needs a consumer port and takes no asset scopes: a consumer
+task with `once={"asset": ...}` is refused with `ONCE_CONSUMER_TARGETS`.
+Every unpartitioned asset the task records is its *target*: one run at a
+time writes it, whatever versions each was given, and a partitioned output
+reserves only its partitions.
+
+If the worker is lost, or the body fails after it started, the task is held
+(`rflow recovery list`) instead of retried, and stays held across lease
+expiry, restarts, new runs, a new revision of the flow and other workers:
+
+- its versions stay `admitted` to the held run, so no other run is given
+  them, and the target stays reserved, so other runs of the task wait;
+- a late completion from the lost worker is refused as stale;
+- unrelated work continues.
+
+Decide with [`rflow recovery resolve`](held-task.md):
+
+| Action | What happens to the versions |
+| --- | --- |
+| `reconcile-completion --consumed RECEIPT [--changed-rows N]` | The destination shows the operation was applied: they are confirmed with that receipt, without running the task again |
+| `release-exclusion` | Other runs may write the target; the versions stay admitted to the held run, which is not run again |
+| `authorise-repeat` | The held run runs once more with the same versions and the same `operation_id` |
+| `established-non-start` | The body never started: they are pending again (`void`, reason `not_started`) |
+| `abandon` | They are recorded `skipped` (reason `abandoned`), not given to another run; `rflow consumers reprocess` rebuilds |
+
+Write `batches.operation_id` to the destination with the data, so you can
+look it up: `rflow consumers show` lists the operation identity of every
+application. A [recovery evaluator](shared-deployments.md#recovery-evaluators)
+allowed `reconcile_completion` can do the lookup for you: `hold.consumption`
+lists each consumer's `operation`, and
+`Recovery.reconcile_completion(reason, receipt=..., evidence=...,
+changed_rows=...)` reconciles the hold. When it cannot read the
+destination it returns `Recovery.no_action(...)` and the hold stays for
+you.
+
 ## Operate consumers
 
 On a project target, `rflow project apply` registers every consumer port,

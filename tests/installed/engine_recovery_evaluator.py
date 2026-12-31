@@ -36,14 +36,15 @@ installed ``rflow`` and ``rflow worker`` processes with separate roles:
 
 0. (R32-AU11-1, R32-AU11-5) before anything is applied, ``rflow project
    plan`` refuses, with the file and line, an evaluator without ``allow``,
-   an unknown action, ``reconcile_completion``, settings that name no
+   an unknown action, settings that name no
    ``@recovery`` function, and an evaluator selecting another evaluator's
    flow (``RECOVERY_INVALID``: holds of evaluator runs are never evaluated).
 5. (R32-AU11-4) ``max-actions`` (default 1): ``r7``'s evaluator resolves
    its hold, the released ``load`` is lost again (its worker SIGKILLed in
    the body) and the new hold, at a later epoch, is refused ``max_actions``.
 6. (R32-AU11-2, R32-AU11-3, R32-AU11-5) the flow ``audit`` and a second
-   evaluator ``wide.unlock`` allowed every offered action, whose flow admits
+   evaluator ``wide.unlock`` allowed every action but ``reconcile_completion``
+   (a consumer task's, CAP-04), whose flow admits
    one active run (``max-active-runs: 1``, ``on-limit: skip``), so its
    evaluations are dispatched one at a time. An operator actor
    ``evaluator:...`` is refused ``RESOLUTION_ACTOR_RESERVED``. Every
@@ -130,9 +131,7 @@ WIDE_SETTINGS = """\
 REFUSED = (
     ("", None, "flows/fix.py:", "needs recovery.settings.fix.unlock.allow"),
     ("recovery:\n  settings:\n    fix.unlock:\n      allow: [repeat]\n", None,
-     "rflow_project.yml:", "allow accepts established_non_start"),
-    ("recovery:\n  settings:\n    fix.unlock:\n      allow: [reconcile_completion]\n", None,
-     "rflow_project.yml:", "may not list reconcile_completion"),
+     "rflow_project.yml:", "allow accepts reconcile_completion, established_non_start"),
     (SETTINGS + "    fix.absent:\n      allow: [abandon]\n", None, "rflow_project.yml:",
      "fix.absent names no @recovery function"),
     (SETTINGS + "    guard.watch:\n      allow: [abandon]\n", "guard", None,
@@ -435,7 +434,7 @@ def refusals(journey):
             (case.project / "flows" / f"{extra}.py").unlink()
         require(not out.exists(), f"a refused plan was written: {message}")
     journey.project.write_text(journey.base + SETTINGS)
-    print("refusals: a missing allow, an unknown action, reconcile_completion, settings for "
+    print("refusals: a missing allow, an unknown action, settings for "
           "no evaluator and an evaluator of an evaluator flow were refused at plan")
 
 

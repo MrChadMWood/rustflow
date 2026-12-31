@@ -646,7 +646,9 @@ def _recover(function, context):
         "version": 1, "status": "succeeded",
         "evaluation": {
             "recovery": {"action": value.action, "reason": value.reason,
-                         "evidence": value.evidence, "risk": value.risk},
+                         "evidence": value.evidence, "risk": value.risk,
+                         **({"receipt": value.receipt, "changed_rows": value.changed_rows}
+                            if value.receipt is not None else {})},
         },
     }
 # End AU-11.

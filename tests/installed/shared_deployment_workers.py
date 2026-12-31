@@ -21,7 +21,7 @@ From a fresh venv with the wheel installed, through the installed ``rflow``:
   finishes what it holds, admits nothing new and exits ``drained``; SIGTERM
   does the same;
 - a worker that reaches the database over plain TCP through the R32-F fault
-  proxy (``ordinary_postgres_remote_destination.Proxy``; it parses plaintext
+  proxy (``postgres_proxy.Proxy``; it parses plaintext
   protocol, so this lane is not TLS) loses the COMMIT reply of a completion and decides it by
   commit identity on a new session without running the task again; while the
   database is unreachable it publishes nothing and resumes once it is back.
@@ -41,7 +41,7 @@ import time
 from pathlib import Path
 
 from local_preview import ROOT, require
-from ordinary_postgres_remote_destination import Proxy, _exact
+from postgres_proxy import Proxy, _exact
 
 SOURCE = """\
 import os

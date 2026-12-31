@@ -602,7 +602,9 @@ old is offered once, as the run `orders.unlock:hold-…` of the evaluator's
 own flow, and a worker holding `tasks` runs the body with the hold (its
 run, task, epoch, reason, loss policy, scopes, latest attempt and worker,
 the resolutions so far and the run's context). The body returns one
-`Recovery`: `established_non_start(reason, evidence=...)`,
+`Recovery`: `reconcile_completion(reason, receipt=..., evidence=..., changed_rows=...)`
+(a [consumer task](consumers.md#never-apply-a-version-twice) only),
+`established_non_start(reason, evidence=...)`,
 `release_exclusion(reason)`, `authorise_repeat(reason, risk=..., evidence=...)`,
 `abandon(reason)` or `no_action(reason)`.
 
@@ -613,9 +615,11 @@ repeat without its risk, a non-start without evidence). It refuses
 further an action outside `allow` (`not_allowed`), a hold an operator or
 another evaluator resolved in the meantime (`superseded`: the first writer
 wins), and a task that already had `max-actions` (default 1) automatic
-actions. An evaluator never takes `reconcile_completion`: no store or host
-keeps the held attempt's result, so only you can supply it with
-`--result PATH`. A worker killed in the body applies nothing, the body runs
+actions. An evaluator takes `reconcile_completion` only for a consumer
+task, whose result is the target's receipt of the held operation
+(`hold.consumption` names the operation); for any other task no store or
+host keeps the held attempt's result, so only you can supply it with
+`--result PATH`, and the action is refused `not_offered`. A worker killed in the body applies nothing, the body runs
 again after its lease, and a body that fails or is refused leaves the hold
 for you; it is never offered to that evaluator again. A held task leaves
 `held` only through a resolution: no evaluator, run or backfill passes it.
