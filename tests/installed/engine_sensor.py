@@ -446,7 +446,11 @@ def manual_repeat(case, evaluate, n, revision):
     # nothing new it is recorded no_action, requests nothing and leaves the
     # cursor; after a reset to an earlier cursor the key already requested
     # replays and no second run starts. A missing sensor is refused.
-    requests = [r for r in case.show()["requests"] if not r["key"].startswith("eval-")]
+    def requests(shown):
+        return [(r["key"], r["run"], r["evaluation"]) for r in shown["requests"]
+                if not r["key"].startswith("eval-")]
+
+    made = requests(case.show())
     again = json.loads(case.command(*evaluate))
     require((again["evaluation"], again["manual"]["actor"]) == (n, "ops"), f"repeat: {again}")
     case.run("manual repeat work")
@@ -457,8 +461,8 @@ def manual_repeat(case, evaluate, n, revision):
             f"empty manual evaluation: {explained}")
     require((shown["sensor"]["cursor"], shown["sensor"]["revision"]) == ('"a4"', revision),
             f"an empty manual evaluation moved the cursor: {shown['sensor']}")
-    require([r for r in shown["requests"] if not r["key"].startswith("eval-")] == requests,
-            "an empty manual evaluation changed the requests")
+    require(requests(shown) == made, f"an empty manual evaluation changed the requests: "
+            f"{made} -> {requests(shown)}")
     reset = case.sensors("reset", SENSOR, "--cursor", '"a3"')["sensor"]
     require((reset["cursor"], reset["revision"]) == ('"a3"', revision + 1), f"reset: {reset}")
     replay = json.loads(case.command(*evaluate))
@@ -470,8 +474,8 @@ def manual_repeat(case, evaluate, n, revision):
             and explained["manual"] == replay["manual"], f"manual replay: {explained}")
     require((shown["sensor"]["cursor"], shown["sensor"]["revision"]) == ('"a4"', revision + 2),
             f"after the manual replay: {shown['sensor']}")
-    require([r for r in shown["requests"] if not r["key"].startswith("eval-")] == requests,
-            "a replayed key changed the requests")
+    require(requests(shown) == made, f"a replayed key changed the requests: "
+            f"{made} -> {requests(shown)}")
     require(sorted(case.lines(case.loads)) == ["a1", "a2", "a3", "a4"],
             f"a replayed key ran again: {case.lines(case.loads)}")
     before = case.dump()
