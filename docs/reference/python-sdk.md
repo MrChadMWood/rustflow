@@ -114,12 +114,19 @@ engine is bounded to an unconfigured scalar run or resume without
 Set `once={"asset": "warehouse:orders", "partition": "2026-11-29"}` (or a
 list of up to eight such scopes; omit `partition` for the whole asset) to
 declare the write scope this task's effect covers and require manual
-recovery for it. RustFlow admits that scope at most once: the admission is
-retained after success or failure, a lost attempt is held until an operator
-resolves it with `rflow recovery`, and resume, `retry`, rerun or a
-changed definition never start the task again. Independent scopes and tasks
-continue. This option requires an unconfigured scalar SQLite run, resume or
-rerun. A `retry` declared on the same task never repeats it.
+recovery for it. RustFlow admits that scope at most once, on the
+execution engine (SQLite, PostgreSQL and shared deployments): the
+admission is recorded before the body can start and retained after
+success, so a task of any later run that declares the same scope waits
+and never runs; a lost attempt, or a body that started and failed, is
+held until an operator resolves it with `rflow recovery resolve`; and
+resume, `retry`, rerun and backfills never start it again. Independent
+scopes and tasks continue. The operator can reconcile the completion
+(`--action reconcile-completion --value JSON`), establish that the body
+never started, release the exclusion, abandon the task, or authorise one
+repeat that accepts possible duplicate effects. Partition keys are
+literal; the task cannot also declare `loss_policy`, a checkpoint
+deferral or an ordered `unit: group`.
 
 Set `deadline_at_ms` to a literal positive signed 64-bit Unix millisecond
 timestamp to prevent new claims and acceptance at or after that cutoff.

@@ -325,32 +325,24 @@ reply is by exact replay of the same deterministic occurrence or revision.
 
 #### Held work against retry, rerun and new backfills (R32-W15)
 
-`tests/installed/manual_policy_bypass.py "$INSTALLED_WHEEL"` installs one exact
-wheel and checks two installed holds. First, an ordinary SQLite task with a
-classified `retry` policy exits after its effect. Past the retry delay, CLI and
-SDK resume return the original `held` report without running the body. Selected
-reruns that name the held task or its blocked descendant, or expand through them
-with `--include-downstream`/`--include-upstream`, are refused before creating a
-target store. A held outcome is neither accepted nor a permanent failure barrier.
-A rerun of the unaffected predecessor still runs.
+`tests/installed/engine_once.py "$INSTALLED_WHEEL"` (and `--postgres`) SIGKILLs
+the engine inside two once bodies. A further resume, a new run (also of an
+edited source) and a rerun of the held task start nothing; the operator
+resolutions are then checked (see
+[declared once-only scopes](#declared-once-only-scopes-on-the-execution-engine)).
 
-Second, the campaign journey runs in `--held-bypass` mode. The apply for day 0
-is held after its destination commit. Repeated and concurrent `apply 0` calls
-from fresh processes return the original hold. A new campaign name, an edited
-admission policy or day range, and a different target generation for the same
-destination are all refused. These refusals cover provisioning and every
-operation. Native invocations, attempts, write reservations, acceptances,
-consumption, campaign rows and the destination stay unchanged. Only the original
-destination receipt then settles the day, and later days apply in order.
-
-On this route a backfill is refused by campaign ownership of the target scope
-(one campaign per scope and one bound destination scope), not by the hold.
-The ordinary part of this journey uses a declared once-only scope with an
-authored RetryPolicy (see [declared once-only scopes](#declared-once-only-scopes-on-the-ordinary-sqlite-route)):
-the policy never repeats the held task. Fresh ordinary `rflow run` stores are
-separate deployments. Native once-only new-run and backfill exclusion over a
-held scope is R32-P30. This journey covers neither independent hosts nor
-physical stop of a lost process.
+`tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --held-bypass`
+holds the apply for day 0 after its destination commit. Repeated and
+concurrent `apply 0` calls from fresh processes return the original hold. A
+new campaign name, an edited admission policy or day range, and a different
+target generation for the same destination are all refused. These refusals
+cover provisioning and every operation. Native invocations, attempts, write
+reservations, acceptances, consumption, campaign rows and the destination stay
+unchanged. Only the original destination receipt then settles the day, and
+later days apply in order. On this route a backfill is refused by campaign
+ownership of the target scope (one campaign per scope and one bound
+destination scope), not by the hold. Neither journey covers independent hosts
+or physical stop of a lost process.
 
 ### Stock named-slot selection (R32-M3-02)
 
@@ -1539,36 +1531,31 @@ trusted submitter to bind the complete stable write set. It does not infer
 once-only history from earlier ordinary work, and adds no public planner,
 worker discovery, or override route.
 
-#### Declared once-only scopes on the ordinary SQLite route
+#### Declared once-only scopes on the execution engine
 
 The public `once` task declaration (Python `@task(once=...)`, YAML `once:`)
-binds that same model to the unconfigured ordinary scalar SQLite route.
-`submit_local_preview_once_plan` inserts the fresh plan with each declared
-task's complete write set, `once_only = 1` and no retained RetryPolicy, in one
-transaction. `verify_local_preview_once_plan` and
-`prepare_local_preview_once_selection` compare every declaration exactly; a
-removed or edited declaration is a resume or rerun mismatch, never an
-ordinary task. One plan may not declare overlapping scopes. The ordinary
-`claim` admits a declared task only at epoch zero, through the common
-reservation and guard transaction (`once::retain`), so lease expiry leaves the
-normal `PriorDispatchUnresolved` hold with an unreleased reservation and a
-retained guard. Success releases exclusion and keeps the guard. A classified
-`RetryTask` is not retried (`record_preview_retry` returns false), so the
-failure is terminal and keeps the reservation (`AcceptedFailure` hold).
-Ordinary readiness adds first-admission once candidates from a separate scan
-(`preview_once::ready`) because the stored ordinary index excludes once rows.
-A rerun whose executed selection, including any expansion, names a declared
-task is refused before a target exists (`PreviewRerunError::OnceOnly`).
+runs on the execution engine for `rflow run`, `resume` and `rerun` on SQLite,
+PostgreSQL and shared deployments. `engine::lower` turns each declared scope
+into an asset write scope of `TaskSpec.writes` and sets `TaskSpec.once`; the
+kernel's plan validation refuses overlapping scopes, `retry_safe` loss and
+checkpoint deferral with `once`. The claim transaction records the once
+admission and reserves the scopes before dispatch (`protect::admit`); guard
+`once` makes any later invocation of an overlapping scope wait
+(`Wait::OnceAdmitted`) until a recorded resolution voids the admission, and a
+worker loop that follows such a run settles it `blocked`. A lost attempt, or a
+failure after the body started, is held; `rflow rerun` refuses a held or
+completed once task (`RERUN_UNCERTAIN`, `RERUN_ONCE_ONLY`). `rflow recovery
+resolve` records the operator's decision (`protect::decide_resolve`):
+`reconcile-completion` with `--value JSON` (a plain default-codec return value,
+fenced to the held dispatch) or `--result PATH`, `established-non-start`,
+`release-exclusion`, `authorise-repeat` with its risk label, or `abandon`. The
+engine conformance suite (`conformance/protected.rs`) runs every case on
+memory, SQLite and PostgreSQL; `tests/installed/engine_once.py` is the
+installed journey on SQLite and PostgreSQL.
 
-The admission namespace is the database. A fresh `rflow run` database is a
-separate deployment and shares no guards; within a database the single
-ordinary run is never resubmitted. Managed objects,
-artifacts, named outputs, all_done/hook rules, deadlines, checkpoint
-deferral, `loss_policy`, assets and extended retry budgets are refused with
-`once`. PostgreSQL, inactive recovery copy (`preview_recovery.sql` refuses
-once rows) and backfill campaigns are not part of this route. Sensor and
-stock capture plan reads refuse `once` declarations; scheduled ordinary roots
-use the binding below.
+The old ordinary SQLite once route (`submit_local_preview_once_plan`,
+`preview_once::ready`, `reconcile-once`, `repeat-once`) is frozen; only plans
+with another legacy facet, and the scheduled roots below, still reach it.
 
 ##### Once scopes on a schedule-admitted ordinary root
 

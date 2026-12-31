@@ -679,6 +679,10 @@ fn reconcile_completion<B: Backend>(h: &mut Harness<B>) {
     rejected(e.resolve(&bare), Rejection::Invalid);
     assert_eq!(state(&mut e, &export), InvocationState::Held);
     assert_eq!(state(&mut e, &child), InvocationState::Waiting);
+    // The hold shows the held dispatch's attempt: its fence is the one a
+    // reconciled result must carry.
+    let shown = e.hold(&export, None).unwrap().unwrap().attempt.unwrap();
+    assert_eq!(shown.fence(&e.deployment().namespace), lost.fence);
 
     let recorded = e.resolve(&reconcile(&retained)).unwrap();
     assert_eq!(recorded.record.commit.as_deref(), Some("export-1"));
@@ -718,6 +722,9 @@ fn reconcile_completion<B: Backend>(h: &mut Harness<B>) {
         view.detail.reservations[0].state,
         ReservationState::Released
     );
+    // ... and keeps showing it, now settled, so a replay reads one fence.
+    let settled = view.attempt.unwrap();
+    assert_eq!((settled.epoch, settled.state), (1, AttemptState::Succeeded));
     let again = e.submit(&export_plan("d1"), &request("again")).unwrap();
     assert!(once_admitted(
         &verdict(&mut e, &id(&again, "export"), &worker),

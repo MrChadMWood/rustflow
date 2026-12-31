@@ -483,9 +483,8 @@ not apply to linked reruns.
 
 ### Require manual recovery for a once-only scope
 
-On unconfigured scalar SQLite `run`, `resume` and `rerun`, or unconfigured
-scalar PostgreSQL `run` and `resume`, declare the asset or partition a
-producer's effect covers:
+On the execution engine (SQLite, PostgreSQL or a shared deployment), declare
+the asset or partition a producer's effect covers:
 
 ```yaml
   load_orders:
@@ -497,10 +496,9 @@ producer's effect covers:
 Use one mapping or a list of up to eight non-overlapping mappings; omit
 `partition` for the whole asset. This uses the same
 [once-only recovery](recovery.md#require-manual-recovery-for-a-once-only-scope)
-as Python authoring: a lost attempt stays held for `rflow recovery`, and
-`retry`, resume and rerun never start the producer again. Do not combine
-`once` with `loss_policy`, `deadline_at_ms`, `output_codec`, `deferral` or
-`all_done` in the DAG.
+as Python authoring: a lost attempt stays held for `rflow recovery resolve`,
+and `retry`, resume, rerun and later runs that declare the same scope never
+start the producer again. Do not combine `once` with `loss_policy`.
 
 ### Set an absolute task deadline
 

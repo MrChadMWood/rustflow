@@ -8,7 +8,8 @@
 #![allow(dead_code)]
 
 use flow_engine::{
-    EdgeSpec, Engine, PlanSpec, RetryOn, RetryPolicy, RunRequest, SlotContract, Submitted, TaskSpec,
+    EdgeSpec, Engine, PlanSpec, RetryOn, RetryPolicy, RunRequest, SlotContract, Submitted,
+    TaskSpec, WriteScope,
 };
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{InvocationId, LossPolicy};
@@ -81,6 +82,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
             stopped_worker,
         ),
         ("refusals_are_reported_not_run", refusals),
+        (
+            "a_run_behind_a_retained_once_admission_or_held_scope_is_blocked_not_followed",
+            once_blocked,
+        ),
         (
             "large_values_go_through_the_artifact_store_and_a_lost_one_is_returned",
             artifacts,
@@ -1280,6 +1285,71 @@ fn refusals<D: Deployment>(h: &Harness<D>) {
         execute(&mut engine, &programs, &run.run, &options(1)),
         Err(ExecError::Inactive)
     ));
+}
+
+/// A task whose one write scope is the once-only target `wh:orders/day`.
+fn once(name: &str, day: &str) -> TaskSpec {
+    let mut spec = task(name);
+    spec.writes = vec![WriteScope::asset("wh:orders", Some(day))];
+    spec.once = true;
+    spec
+}
+
+fn once_blocked<D: Deployment>(h: &Harness<D>) {
+    let mut engine = h.engine();
+    let ledger = Ledger::default();
+    let seen = ledger.clone();
+    let programs = program(move |attempt, _| {
+        seen.note(attempt);
+        match attempt.task() {
+            "broken" => Outcome::failed(class::TASK),
+            _ => Outcome::value(b"1".to_vec()),
+        }
+    });
+    // A completed admission of d1; a started-and-failed body holds d2.
+    let first = submit(
+        &mut engine,
+        &plan(vec![once("export", "d1"), once("broken", "d2")]),
+        "first",
+    );
+    let done = execute(&mut engine, &programs, &first.run, &options(2)).unwrap();
+    assert_eq!(
+        (done.exit, done.status.state),
+        (Exit::Settled, RunState::Blocked)
+    );
+    assert_eq!(
+        row(&mut engine, &first, "broken").state,
+        InvocationState::Held
+    );
+    // A new run of either scope waits for an operator: it settles as
+    // blocked, dispatching nothing, instead of being followed forever.
+    for (run, task) in [("again", "export"), ("behind", "broken")] {
+        let later = submit(
+            &mut engine,
+            &plan(vec![once(task, if task == "export" { "d1" } else { "d2" })]),
+            run,
+        );
+        let report = execute(&mut engine, &programs, &later.run, &options(2)).unwrap();
+        assert_eq!(
+            (report.exit, report.status.state, report.worker.claimed),
+            (Exit::Settled, RunState::Blocked, 0),
+            "{run}"
+        );
+        assert_eq!(row(&mut engine, &later, task).state, InvocationState::Ready);
+        assert_eq!(ledger.count(&format!("{run}/{task}")), 0);
+    }
+    // An unrelated scope runs.
+    let other = submit(&mut engine, &plan(vec![once("export", "d3")]), "other");
+    let ran = execute(&mut engine, &programs, &other.run, &options(2)).unwrap();
+    assert_eq!(ran.status.state, RunState::Succeeded);
+    assert_eq!(
+        (
+            ledger.count("first/export"),
+            ledger.count("first/broken"),
+            ledger.count("other/export")
+        ),
+        (1, 1, 1)
+    );
 }
 
 fn artifacts<D: Deployment>(h: &Harness<D>) {

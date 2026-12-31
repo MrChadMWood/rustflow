@@ -300,6 +300,9 @@ impl Explanation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoldView {
     pub invocation: InvocationRow,
+    /// The held dispatch's attempt, while it is the invocation's latest:
+    /// the fence a reconciled result is accepted under.
+    pub attempt: Option<AttemptRow>,
     pub detail: HoldDetail,
     /// The protection rows overlapping the invocation's declared scopes.
     pub scopes: ScopeContext,
@@ -2076,8 +2079,12 @@ impl<S: Store> Engine<S> {
         } else {
             tx.load_scopes(&scopes, true)?
         };
+        let attempt = ctx
+            .attempt
+            .filter(|attempt| attempt.epoch == detail.hold.epoch);
         Ok(Some(HoldView {
             invocation,
+            attempt,
             detail,
             scopes,
         }))

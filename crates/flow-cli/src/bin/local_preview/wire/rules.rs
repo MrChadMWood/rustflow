@@ -857,6 +857,10 @@ pub static RULES: &[Rule] = &[
         message: "once requires an unconfigured scalar SQLite or PostgreSQL run, resume or rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs",
         hint: "run once-protected tasks without an artifact root",
         check: |i| {
+            // The execution engine runs once-only scopes with any facet it runs.
+            if i.read.engine {
+                return None;
+            }
             let s = sdk(i)?;
             let rerun = matches!(s.r.command, Command::Rerun | Command::RerunPostgres)
                 && !s.storage()
@@ -964,9 +968,12 @@ pub static RULES: &[Rule] = &[
         message: "named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most 64 tasks",
         hint: "split the plan",
         check: |i| {
+            // The measured bound of the old routes; the engine's plan limits
+            // bound an engine plan.
             at(
-                i.task_limit
-                    .is_some_and(|limit| i.plan.tasks.len() <= limit)
+                !i.read.engine
+                    && i.task_limit
+                        .is_some_and(|limit| i.plan.tasks.len() <= limit)
                     && i.plan.tasks.len() > ROUTE_TASKS as usize
                     && i.plan.specialized_route(i.read.materialization),
                 "/tasks",
@@ -1201,7 +1208,7 @@ pub static RULES: &[Rule] = &[
         hint: "run once-protected tasks unconfigured without an artifact root",
         check: |i| {
             let plan = i.plan;
-            if !plan.has_once() {
+            if !plan.has_once() || i.read.engine {
                 return None;
             }
             let route =
@@ -1241,7 +1248,9 @@ pub static RULES: &[Rule] = &[
         hint: "split the once-protected work into its own plan",
         check: |i| {
             let plan = i.plan;
-            if !plan.has_once() {
+            // The engine's own plan rows (`flow_engine::plan::validate`)
+            // refuse what it cannot run with a once-only target.
+            if !plan.has_once() || i.read.engine {
                 return None;
             }
             if plan.has_all_done()

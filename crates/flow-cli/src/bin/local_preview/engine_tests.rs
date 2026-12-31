@@ -111,10 +111,82 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
             "{raw}"
         );
     }
+    // A repair source is no facet: the engine refuses it at lowering and
+    // names the edited-source rerun that replaces it.
     let artifacts = r#"{"version":1,"source":"...","artifacts":true,"repair_source":"new","tasks":[{"name":"root","inputs":{}}]}"#;
+    let repaired = parse(artifacts);
+    assert!(legacy_facets(&repaired, false).is_empty());
+    match lower(&repaired, Some("run")) {
+        Err(Error::Engine(message)) => {
+            assert!(message.starts_with("ENGINE_REPAIR_SOURCE:"), "{message}");
+            assert!(message.contains("--parent RUN"), "{message}");
+        }
+        _ => panic!("a repair source was lowered"),
+    }
+}
+
+/// `once=` lowers onto the kernel's once-only write scopes on every route
+/// that lowers: each declared scope is an asset write scope, in the wire's
+/// canonical order, and the task is once-only. With the engine's plan rows
+/// a once plan admits the facets the old once route refused (named
+/// outputs, a deadline, a trigger rule, a codec) and more than 64 tasks.
+#[test]
+fn once_scopes_lower_onto_once_only_write_scopes() {
+    use flow_engine::WriteScope;
+    let once = r#""once":[{"asset":"wh:audit"},{"asset":"wh:orders","partition":"2026-12-01"}]"#;
+    let raw = frame(&[
+        &format!(r#"{{"name":"a","inputs":{{}},{once}}}"#),
+        r#"{"name":"b","inputs":{"x":"a"},"deadline_at_ms":4102444800000,"output_codec":{"id":"json","version":1,"max_bytes":64}}"#,
+        r#"{"name":"c","inputs":{},"after":["b"],"trigger_rule":"all_done","once":[{"asset":"wh:orders","partition":"2026-12-02"}]}"#,
+    ]);
+    let plan = parse(&raw);
+    for postgres in [false, true] {
+        assert!(legacy_facets(&plan, postgres).is_empty());
+    }
+    let plan = routed(&raw, true).unwrap();
+    let lowered = lower(&plan, Some("run")).unwrap();
+    let task = |name: &str| {
+        lowered
+            .plan
+            .tasks
+            .iter()
+            .find(|task| task.task == name)
+            .unwrap()
+    };
+    assert!(task("a").once && task("c").once && !task("b").once);
     assert_eq!(
-        names(&legacy_facets(&parse(artifacts), false)),
-        ["repair_source"]
+        task("a").writes,
+        [
+            WriteScope::asset("wh:audit", None),
+            WriteScope::asset("wh:orders", Some("2026-12-01")),
+        ]
+    );
+    assert_eq!(
+        task("c").writes,
+        [WriteScope::asset("wh:orders", Some("2026-12-02"))]
+    );
+    assert!(task("b").writes.is_empty());
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    engine.submit(&lowered.plan, &lowered.request).unwrap();
+    // The old once route's refusals do not apply on the engine, and they
+    // still guard the old route.
+    assert!(routed(&raw, false).is_err());
+    let wide: Vec<String> = (0..70)
+        .map(|n| format!(r#"{{"name":"t{n:02}","inputs":{{}},"once":[{{"asset":"wh:t{n:02}"}}]}}"#))
+        .collect();
+    let wide = frame(&wide.iter().map(String::as_str).collect::<Vec<_>>());
+    let lowered = lower(&routed(&wide, true).unwrap(), Some("wide")).unwrap();
+    assert_eq!(lowered.plan.tasks.len(), 70);
+    // Two tasks claiming one once-only target are refused on every route.
+    let overlap = frame(&[
+        r#"{"name":"a","inputs":{},"once":[{"asset":"wh:orders"}]}"#,
+        r#"{"name":"b","inputs":{},"once":[{"asset":"wh:orders","partition":"d1"}]}"#,
+    ]);
+    assert!(
+        routed(&overlap, true)
+            .err()
+            .unwrap_or_default()
+            .contains(&"ONCE_SCOPES_OVERLAP")
     );
 }
 
@@ -1338,9 +1410,15 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
 
     let scratch = Scratch::new("recovery");
     let db = scratch.db();
-    let mut lowered = lower(&parse(&frame(&CHAIN[..2])), None).unwrap();
-    lowered.plan.tasks[0].writes = vec![WriteScope::asset("wh:orders", Some("d1"))];
-    lowered.plan.tasks[0].once = true;
+    let mut lowered = lower(
+        &parse(&frame(&[
+            r#"{"name":"a","inputs":{},"once":[{"asset":"wh:orders","partition":"d1"}]}"#,
+            CHAIN[1],
+        ])),
+        None,
+    )
+    .unwrap();
+    assert!(lowered.plan.tasks[0].once);
     let slot = lowered.plan.tasks[0].outputs[0].clone();
     let mut engine = Engine::open(open_sqlite(&db, true).unwrap()).unwrap();
     let request = |run: &str| flow_engine::RunRequest {
@@ -1441,7 +1519,7 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
     );
     refused(
         resolve("reconcile-completion", &["--evidence", &evidence]),
-        "needs --result PATH",
+        "needs one of --value JSON",
     );
     refused(
         resolve("release-exclusion", &[]),
@@ -1546,10 +1624,10 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
         reply(resolve("authorise-repeat", &risk)).0["replayed"],
         true
     );
-    let refused = failure(resolve("abandon", &[]));
+    let stale = failure(resolve("abandon", &[]));
     assert!(
-        refused.starts_with("ENGINE_RESOLUTION_REFUSED: stale"),
-        "{refused}"
+        stale.starts_with("ENGINE_RESOLUTION_REFUSED: stale"),
+        "{stale}"
     );
     assert!(
         reply(call(&["recovery", "list"])).0["holds"]
@@ -1611,13 +1689,93 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
     );
     assert_eq!(reply(reconcile()).0["replayed"], true);
     std::fs::write(&result, document("another")).unwrap();
-    let refused = failure(reconcile());
+    let conflict = failure(reconcile());
     assert!(
-        refused.starts_with("ENGINE_RESOLUTION_REFUSED: conflict"),
-        "{refused}"
+        conflict.starts_with("ENGINE_RESOLUTION_REFUSED: conflict"),
+        "{conflict}"
     );
     let (inspected, _) = reply(call(&["inspect", "--run", "second"]));
     assert_eq!(inspected["tasks"]["a"]["state"], "succeeded");
+
+    // Reconciliation from an operator-confirmed value, on a third target:
+    // the held fence and the value make the result, and only the
+    // identical confirmation replays.
+    lowered.plan.tasks[0].writes = vec![WriteScope::asset("wh:orders", Some("d3"))];
+    let third = engine.submit(&lowered.plan, &request("third")).unwrap();
+    let a = InvocationId {
+        run: third.run.clone(),
+        revision: third.revision.clone(),
+        task: "a".into(),
+    };
+    lose(&mut engine, &a);
+    let confirm = |extra: &[&str]| {
+        let mut words = vec![
+            "recovery",
+            "resolve",
+            "--run",
+            "third",
+            "--task",
+            "a",
+            "--epoch",
+            "1",
+            "--actor",
+            "operator",
+            "--explanation",
+            "The warehouse shows the load committed 7 rows.",
+            "--action",
+            "reconcile-completion",
+            "--evidence",
+            &evidence,
+        ];
+        words.extend_from_slice(extra);
+        call(&words)
+    };
+    for (extra, part) in [
+        (&[][..], "needs one of --value JSON"),
+        (
+            &["--value", "7", "--result", "x"][..],
+            "needs one of --value JSON",
+        ),
+        (&["--value", "seven"][..], "--value must be one JSON value"),
+        (
+            &["--value", r#"{"$":"set"}"#][..],
+            "--value must be plain JSON",
+        ),
+        (
+            &["--value", "18446744073709551615"][..],
+            "--value must be plain JSON",
+        ),
+    ] {
+        refused(confirm(extra), part);
+    }
+    refused(
+        resolve("abandon", &["--value", "7"]),
+        "--result and --value apply only to reconcile-completion",
+    );
+    let (reconciled, _) = reply(confirm(&["--value", "7"]));
+    assert_eq!(reconciled["replayed"], false);
+    assert!(
+        reconciled["resolution"]["commit"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    assert_eq!(reconciled["after"]["invocation"]["state"], "succeeded");
+    assert_eq!(
+        reconciled["after"]["once_admissions"][0]["state"],
+        "completed"
+    );
+    assert_eq!(reply(confirm(&["--value", "7"])).0["replayed"], true);
+    let other = failure(confirm(&["--value", "8"]));
+    assert!(
+        other.starts_with("ENGINE_RESOLUTION_REFUSED: conflict"),
+        "{other}"
+    );
+    let (inspected, _) = reply(call(&["inspect", "--run", "third"]));
+    assert_eq!(inspected["tasks"]["a"]["state"], "succeeded");
+    assert_eq!(inspected["tasks"]["a"]["value"], 7);
+    // The resolution moved the dependant on: `b` is ready without a worker.
+    assert_eq!(inspected["tasks"]["b"]["state"], "ready");
 }
 
 /// A run cancellation that reached only settled tasks leaves the run's

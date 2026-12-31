@@ -304,8 +304,6 @@ VALUE_OPTIONS = frozenset((
 # Command variants a broader lane runs: (journey, variant flags) -> (the lane
 # flags whose run includes it, why).
 COVERED_VARIANTS = {
-    ('manual_policy_bypass', frozenset({'--once-only'})): (
-        frozenset(), 'the default run is the once-only checks plus the held-bypass campaign'),
     ('standard_observation_journey', frozenset({'--case'})): (
         frozenset(), 'the default run is every --case (g, s20, s21 and s23)'),
 }

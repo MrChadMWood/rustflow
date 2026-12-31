@@ -181,105 +181,75 @@ def load(value):
 ```
 
 RustFlow never starts this task again on its own once it may have acted: not
-on resume, not on retry and not through rerun. A run with a `once=` task keeps
-its holds in a separate record, so you resolve them with the three
-`rflow recovery` commands below instead of `rflow recovery resolve`.
+on resume, not on retry, not through rerun and not from a new run. Before the
+body starts, the run records that the scope was admitted. That record stays
+after the task succeeds, so a later run with the same scope waits instead of
+writing it again: `rflow run` and `rflow resume` return exit `1` with that
+task `ready`, and `rflow explain` names the run that holds the scope. A scope
+with another partition runs as usual.
 
-### Read the hold
-
-Use the absolute path of the database:
-
-```sh
-DB="$PWD/run.sqlite"
-rflow recovery list "$DB" --limit 10 --json
-rflow recovery authority "$DB" --json
-```
-
-`list` gives each hold's `invocation.revision`, `attempt` and `generation`.
-`authority` gives the database's `namespace` and `incarnation`. The commands
-below use these values, with the run name `local-preview-v1` that a local run
-uses:
-
-```sh
-REVISION=sha256:...   # invocation.revision from list
-ATTEMPT=...           # attempt from list
-GENERATION=1          # generation from list
-NAMESPACE=...         # namespace from authority
-INCARNATION=...       # incarnation from authority
-```
-
-`ACTOR` and `REASON` below are labels you choose. They are stored with the
-decision so that others can see who resolved the hold and why.
+If the runner is lost while the task runs, or the task fails after it started,
+the task is held with the same `rflow recovery list` and `inspect` commands as
+above. `inspect` also shows `once_admissions`, and `rflow rerun` of the held
+task is refused with `RERUN_UNCERTAIN`. Resolve the hold with one of the
+following decisions.
 
 ### The write happened: record its result
 
 If you checked the destination and the write completed, record the value the
-task would have returned. It must be `null`, `true`, `false` or an integer.
-The task does not run again:
+task returned, as JSON. The task does not run again. `--evidence` is the
+`sha256:` digest of what you checked, for example of the query output:
 
 ```sh
-rflow recovery reconcile-once "$DB" "$NAMESPACE" "$INCARNATION" \
-  local-preview-v1 "$REVISION" load "$ATTEMPT" "$GENERATION" 42 \
-  alice load-confirmed --json
+EVIDENCE="sha256:$(printf '%s' 'orders 2026-12-20: 42 rows' | sha256sum | cut -d' ' -f1)"
+rflow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
+  --action reconcile-completion --value 42 --evidence "$EVIDENCE" \
+  --actor alice --explanation "The orders table has the 2026-12-20 rows."
 rflow resume dag.py --db run.sqlite
 ```
 
 The task is now `succeeded` with that value, and `resume` runs the tasks that
-were waiting for it.
+were waiting for it. The value must be plain JSON (no `"$"` keys, no integer
+beyond 64 bits) and the task must return the default codec; for any other
+result, pass the retained result document with `--result PATH` instead.
 
 ### The write did not happen: run it once more
 
-If you accept that the original attempt might also have written, record one
-deliberate repeat. The replacement is named after the original, with run
-`local-preview-repeat-v1`, and the last argument states the risk you accept:
+If you accept that the original attempt might also have written, authorise
+one repeat. `--risk` states the risk you accept:
 
 ```sh
-rflow recovery repeat-once "$DB" "$NAMESPACE" "$INCARNATION" \
-  local-preview-v1 "$REVISION" load "$ATTEMPT" "$GENERATION" \
-  local-preview-repeat-v1 "$REVISION" load \
-  alice rerun-load possible_overlap_and_duplicate_effects --json
+rflow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
+  --action authorise-repeat --risk possible_overlap_and_duplicate_effects \
+  --actor alice --explanation "Checked the orders table: the first load wrote nothing."
 rflow resume dag.py --db run.sqlite
 ```
 
 Recording the decision runs nothing. The next `rflow resume` runs the task body
-once more on the original inputs. When it succeeds, its result becomes the
-task's result. Only one repeat is allowed. If the repeat is lost too, record
-its result with `reconcile-once`.
+once more on its original inputs.
 
-### Leave it unresolved but free the scope
+### Free the scope but do not run it again
 
-`release-without-repeat` lets other tasks use the asset or partition again
-while this task stays held and its consumers stay blocked:
-
-```sh
-rflow recovery release-without-repeat "$DB" "$NAMESPACE" "$INCARNATION" \
-  local-preview-v1 "$REVISION" load "$ATTEMPT" "$GENERATION" alice not-needed --json
-```
-
-After a release, the hold no longer appears in `rflow recovery list`, and it
-can no longer be reconciled or repeated.
-
-### Read what was decided
+`release-exclusion` lets other tasks write the asset or partition again while
+this task stays held and the tasks that need it keep waiting. It does not
+authorise a repeat; you can still authorise one, or abandon the task, later:
 
 ```sh
-rflow recovery once-reconciliation "$DB" local-preview-v1 "$REVISION" load --json
+EVIDENCE="sha256:$(printf '%s' 'load job 2026-12-20 stopped' | sha256sum | cut -d' ' -f1)"
+rflow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
+  --action release-exclusion --evidence "$EVIDENCE" \
+  --actor alice --explanation "The load job is stopped and will not write."
 ```
 
-The record names the action (`reconcile_completed` or
-`adopt_deliberate_repeat`), the actor, the reason and the attempt. Running the
-same `reconcile-once` command again returns the same record. A different
-value, a stale attempt or generation, or a hold that was released is refused
-with `ONCE_RECONCILE_DENIED`.
-
-From Python, the same operations are `reconcile_once`, `repeat_once`,
-`release_without_repeat` and their history readers in `rflow`. On
-PostgreSQL, see the [`rflow recovery` reference](../reference/cli/recovery.md)
-for the `--postgres-socket` form.
+`rflow recovery inspect` shows every decision recorded for the hold. The same
+`resolve` command again returns the same record with `"replayed":true`; a
+different decision, or a different value, is refused with
+`ENGINE_RESOLUTION_REFUSED` and records nothing.
 
 ## Limits
 
 - None of these commands stops a process that is still running, or checks the
   destination for you.
-- `once=` applies to tasks that pass plain values (no `--artifact-root`). It cannot be combined with `loss_policy`,
-  deadlines or checkpoint deferral.
+- `once=` cannot be combined with `loss_policy`, checkpoint deferral or an
+  ordered `unit: group`, and its partition is a literal key.
 - The hold belongs to the database. Keep one database per protected target.

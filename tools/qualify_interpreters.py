@@ -61,7 +61,7 @@ SDK_JOURNEYS = {
     "worker protocol under retry, kill and resume": (
         "ordinary_retry", "ordinary_retry_budget", "ordinary_cancel", "ordinary_resume",
         "ordinary_renewal", "ordinary_renewal_runner_loss", "ordinary_hold", "ordinary_deadline",
-        "fault-paused-worker", "ordinary_durable_progress", "engine_deferral",
+        "fault-paused-worker", "ordinary_durable_progress", "engine_deferral", "engine_once",
         "engine_loss_policy", "ordinary_provisional_yields",
     ),
     # The repeated plain `rflow run` goes through the lane's console entry
@@ -91,6 +91,7 @@ LATEST_JOURNEYS = {
         "postgres-ordinary_resume", "postgres-ordinary_asset_run", "postgres-ordinary_durable_progress",
         "postgres-ordinary_linked_json", "postgres-scalar-renewal", "postgres-renewable-lifetimes",
         "postgres-named-acceptance-ack", "postgres-engine_deferral", "postgres-engine_loss_policy",
+        "postgres-engine_once",
         "postgres-fault-paused-worker",
         "postgres-fault-cancel-race", "postgres-fault-run-cancel-race", "postgres-fault-backend-loss",
         "postgres-ordinary_claim_race", "postgres-ordinary_shared_join",
@@ -120,7 +121,7 @@ LATEST_JOURNEYS = {
         "incremental_capture", "ordinary_landing_schema", "ordinary_capture_link",
         "manual_orders_capture_recovery", "protected_once_inbox", "grouped_inbox_delivery",
         "competing_target_writers", "noop_merge_consumption", "load_failure_pending",
-        "historical_capture_window", "worked_case_sqlite", "manual_policy_bypass",
+        "historical_capture_window", "worked_case_sqlite",
         "ordinary_postgres_capture", "ordinary_postgres_ordered_inbox", "grouped_postgres_inbox",
         "ordinary_postgres_orders_merge", "postgres-ordered-hold-restart", "postgres-ordered-hold-paused",
         "postgres-once-only-repeat-refusal", "postgres-ordered-inbox-reconcile",
@@ -132,7 +133,8 @@ LATEST_JOURNEYS = {
     ),
     "schedules, sensors, windows and backfills": (
         "ordinary_daily_schedule", "ordinary_object_schedule", "daily_backfill_campaign",
-        "daily_backfill_stage_restart", "ordinary_sensor_atomic", "ordinary-sensor-cursor-reset",
+        "daily_backfill_stage_restart", "daily_backfill_held_bypass", "ordinary_sensor_atomic",
+        "ordinary-sensor-cursor-reset",
         "ordinary-sensor-multiple-targets", "ordinary-sensor-dispatch", "ordinary-sensor-rounds",
         "ordinary-sensor-exact-cut",
     ),

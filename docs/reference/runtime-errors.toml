@@ -143,6 +143,11 @@ section = "runs"
 when = "The engine refused the rerun. The message lists each problem as `[CODE] task: message`, such as an unknown parent run or task, or a selection the parent cannot satisfy."
 next = "Fix the selection or the parent run id, then repeat the rerun. Nothing was written."
 
+[codes.ENGINE_REPAIR_SOURCE]
+section = "runs"
+when = "An execution-engine run was given a repair source. The engine repairs a task by a linked rerun of the edited file, not by a second source beside the original."
+next = "Rerun the run with the edited file: `rflow rerun FILE --db DB --parent RUN --from TASK` re-executes every task whose function changed and its dependants. Nothing was written."
+
 [codes.ENGINE_REPLY_UNDELIVERED]
 section = "runs"
 when = "The operation was committed, but its reply could not be written to standard output."

@@ -469,7 +469,11 @@ _JOURNEY_GROUPS = (
             journey("daily_backfill_large_resume", "--days", "4096",
                     name="daily_backfill_large_resume_4096", tier=SCALE),
             journey("daily_backfill_campaign", "--stage-restart", name="daily_backfill_stage_restart"),
-            journey("manual_policy_bypass"),
+            # Held once scopes on the execution engine: a SIGKILL inside two
+            # once bodies, no bypass, and every operator resolution.
+            journey("engine_once"),
+            postgres("engine_once"),
+            journey("daily_backfill_campaign", "--held-bypass", name="daily_backfill_held_bypass"),
             journey("worked_case_sqlite"),
             journey("ordinary_capture_declaration"),
             journey("ordinary_landing_schema"),
