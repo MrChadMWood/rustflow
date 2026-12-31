@@ -1648,7 +1648,8 @@ class QualificationTests(unittest.TestCase):
         # The release gate runs the reviewed SDK-facing subset on 3.11 and
         # every journey on 3.14; the full matrix runs every journey on every
         # supported lane.
-        sdk = {name for names in decisions.SDK_JOURNEYS.values() for name in names}
+        sdk = {name for names in decisions._declared(decisions.SDK_JOURNEYS, "release").values()
+               for name in names}
         blocking = {qualify.BLOCKING}
         self.assertEqual({spec.name for spec in qualify.lane_journeys("3.11", blocking, False)}, sdk)
         everything = {spec.name for spec in qualify.lane_journeys("3.14", blocking, False)}
@@ -1945,9 +1946,11 @@ class QualificationTests(unittest.TestCase):
         release, text = lanes()
         self.assertIn("interpreter matrix release (reviewed 3.11 subset, all of 3.14)", text)
         self.assertEqual(sorted(release), ["3.11", "3.14"])
-        self.assertEqual(release["3.11"], (len(qualify.qualify_interpreters.JOURNEYS) and
-                                           sum(map(len, qualify.qualify_interpreters.SDK_JOURNEYS.values())),
-                                           len(qualify.qualify_interpreters.HIJ_SDK)))
+        interpreters = qualify.qualify_interpreters
+        reviewed = interpreters._declared(interpreters.SDK_JOURNEYS, "release")
+        self.assertEqual(release["3.11"], (len(interpreters.JOURNEYS) and
+                                           sum(map(len, reviewed.values())),
+                                           len(interpreters.HIJ_SDK)))
         publication, text = lanes("--publication")
         self.assertIn("interpreter matrix full", text)
         self.assertEqual(sorted(publication), ["3.11", "3.12", "3.13", "3.14"])

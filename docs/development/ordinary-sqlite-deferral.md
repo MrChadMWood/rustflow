@@ -63,7 +63,7 @@ restore copies the checkpoint and wake with the rest of the deployment.
   chains of three deferring stages under a two-slot named limit, served by
   bounded workers with none alive while the external system advances;
   classified retry beside deferral; `after` and `all_done`; a deferring
-  asset; `rerun --parent`; loss of a first segment and of a continuation;
+  asset; a deferring task with a resource; `rerun --parent`; loss of a first segment and of a continuation;
   a deferring partitioned asset in a backfill.
 - `crates/flow-cli/src/bin/local_preview/wire/rules_tests.rs`
   (`deferral_anywhere_is_refused_only_off_the_engine`).
