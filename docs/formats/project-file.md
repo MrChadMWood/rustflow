@@ -144,7 +144,7 @@ settings.
 | `retention.orphans.grace` | `forever` or an age such as `90d` | `"7d"` | an unreferenced artifact younger than this is never removed |
 | `retention.orphans.sweep` | true or false | `false` | remove unreferenced artifacts older than retention.orphans.grace |
 | `retention.tombstones.keep-for` | `forever` or an age such as `90d` | `"forever"` | how long a removed run's tombstone is kept |
-| `retention.automation.evaluations.keep-last` | positive integer | `null` | keep the newest this many evaluations per automation; a live automation always keeps its latest |
+| `retention.automation.evaluations.keep-last` | non-negative integer | `null` | keep the newest this many evaluations per automation; a live automation always keeps its latest, and with 0 an ended one keeps none |
 | `retention.automation.requests.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep a sensor's or run condition's requests at least this long; a schedule's or backfill's request goes once its run is gone |
 | `maintenance.max-delay` | `forever` or an age such as `90d` | `"24h"` | a maintenance job overdue this long is claimed before tasks |
 | `maintenance.max-items` | positive integer | `1000` | items per maintenance batch |
