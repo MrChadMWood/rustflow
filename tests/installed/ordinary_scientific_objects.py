@@ -1,17 +1,21 @@
 """Test trusted scientific return-to-argument handoff and exact SQLite resume.
 
 Every NumPy, pandas and Polars value encodes above the 512 KiB worker control
-frame. The producer declares the pickle codec, so ``rflow run`` and ``rflow
-resume`` without ``--trust-codecs`` are refused with exit 2 and
+frame and is stored in the local artifact root. The run executes on the
+execution engine: its run report, ``rflow inspect`` and the engine's own rows
+are the oracles. The producer declares the pickle codec, so ``rflow run`` and
+``rflow resume`` without ``--trust-codecs`` are refused with exit 2 and
 ``TRUST_POLICY_FORBIDS_CODEC`` before anything is written; the journey passes
-``--trust-codecs`` to every command that runs a body. ``--yaml`` declares the same graph in YAML (plan equality with the
-decorated Python source is asserted first).
+``--trust-codecs`` to every command that runs a body. ``--yaml`` declares the
+same graph in YAML (plan equality with the decorated Python source is asserted
+first).
 """
 
 import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -21,7 +25,7 @@ from pathlib import Path
 from textwrap import dedent, indent
 
 from local_preview import ROOT, command, require
-from ordinary_rerun import check_effects, facts
+from ordinary_rerun import EngineStore, check_effects
 
 DAG = """\
 from pathlib import Path
@@ -175,6 +179,8 @@ CASES = {
 # Bulk rows appended to the pandas/Polars fidelity frames.
 ROWS = 60000
 CONTROL_FRAME = 512 * 1024
+# The producer's declared codec contract in the emitted plan.
+PICKLE = {"id": "pickle", "version": 1, "max_bytes": 16 * 1024 * 1024}
 
 DEFAULT_CASES = ("numpy", "pandas")
 
@@ -262,9 +268,7 @@ def yaml_authoring(root, flow, env, source, name):
     yaml_plan = json.loads(command(f"{name} YAML plan", [flow, "plan", *authoring, "--json"],
                                    root, env))
     require(yaml_plan == python_plan, f"{name}: YAML and Python plan contracts differ")
-    require(any(task.get("output_codec") == {"id": "pickle", "version": 1,
-                                             "max_bytes": 16 * 1024 * 1024}
-                for task in _plan_tasks(yaml_plan)),
+    require(any(task.get("output_codec") == PICKLE for task in _plan_tasks(yaml_plan)),
             f"{name}: YAML plan does not declare the trusted pickle contract: {yaml_plan}")
     decorated.unlink()
     check_effects(root, {})
@@ -277,34 +281,62 @@ def _plan_tasks(plan):
     return tasks.values() if isinstance(tasks, dict) else tasks
 
 
+def engine_rows(report):
+    """The producer and consumer of an execution-engine run report."""
+    require(
+        type(report.get("version")) is int and report["version"] == 1
+        and report.get("route") == "engine"
+        and report.get("tasks", {}).keys() == {"producer", "consumer"},
+        f"expected the producer and consumer in an engine run report: {report}",
+    )
+    return report["tasks"]
+
+
+def stored_object(producer, cas):
+    """The producer's accepted return slot, stored externally in ``cas`` as
+    exactly the bytes its metadata pins; returns those bytes."""
+    require(
+        producer["state"] == "succeeded" and producer["attempts"] == 1
+        and "value" not in producer and producer["outputs"].keys() == {"return"},
+        f"producer did not report stored output metadata: {producer}",
+    )
+    output = producer["outputs"]["return"]
+    require(
+        output["representation"] == "external" and output["store"].startswith("local-")
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", output["codec_contract"])
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", output["digest"]),
+        f"the scientific value was not stored externally: {output}",
+    )
+    digest = output["digest"].removeprefix("sha256:")
+    data = (cas / "sha256" / digest[:2] / digest[2:]).read_bytes()
+    require(
+        len(data) == output["size"] and hashlib.sha256(data).hexdigest() == digest,
+        "stored output metadata does not pin the actual encoded bytes",
+    )
+    return data
+
+
 def check_journey(root, flow, name, env, *, yaml=False):
     root.mkdir()
     source = root / "dag.py"
     source.write_text(dag_source(name), encoding="utf-8")
     authoring = yaml_authoring(root, flow, env, source, name) if yaml else [source]
+    if not yaml:
+        plan = json.loads(command(f"{name} plan", [flow, "plan", source], root, env))
+        require(any(task.get("output_codec") == PICKLE for task in _plan_tasks(plan)),
+                f"{name}: the plan does not declare the trusted pickle contract: {plan}")
     db = root / "run.sqlite"
     cas = root / "cas"
     cas.mkdir(mode=0o700)
+    store = EngineStore(root, env, path=db)
     storage = ["--db", db, "--artifact-root", cas]
     trust = ["--trust-codecs"]
     run_options = ["--workers", "1", "--max-attempts", "1", *trust]
     resume_options = ["--workers", "1", *trust]
+
     def invoke(action, args, code=0):
         print(f"{name} {action}: {shlex.join(map(str, [flow, *args]))}", flush=True)
-        report = json.loads(
-            command(f"{name} {action}", [flow, *args], root, env, code=code)
-        )
-        fields = {"version", "tasks"}
-        require(
-            report.keys() == fields
-            and type(report["version"]) is int
-            and report["version"] == 1,
-            "wrong report envelope",
-        )
-        require(
-            report["tasks"].keys() == {"producer", "consumer"}, "wrong report tasks"
-        )
-        return report
+        return json.loads(command(f"{name} {action}", [flow, *args], root, env, code=code))
 
     def refused(action, args):
         """Run without the trust policy: refused before any body, run or write."""
@@ -314,94 +346,58 @@ def check_journey(root, flow, name, env, *, yaml=False):
                          code=2, error="TRUST_POLICY_FORBIDS_CODEC")
         require(not stdout, f"{name} {action}: the refusal printed a run report: {stdout}")
 
+    def objects():
+        return {str(path.relative_to(cas)): path.read_bytes()
+                for path in cas.rglob("*") if path.is_file()}
+
     refused("untrusted run", ["run", *authoring, *storage, *run_options])
     require(not list(root.glob("run.sqlite*")) and not list(cas.iterdir()),
             f"{name}: the untrusted run wrote a store or object")
     check_effects(root, {})
 
-    stopped = invoke(
-        "one attempt",
-        ["run", *authoring, *storage, *run_options],
-        code=1,
-    )
-    first = stopped["tasks"]
+    # One attempt accepts the producer; the consumer stays ready.
+    stopped = invoke("one attempt", ["run", *authoring, *storage, *run_options], code=1)
+    first = engine_rows(stopped)
     check_effects(root, {"producer": 1})
-    require(
-        first["consumer"] == {"status": "pending"}, "consumer did not remain pending"
-    )
+    require(first["consumer"]["state"] == "ready" and first["consumer"]["attempts"] == 0
+            and "outputs" not in first["consumer"], f"consumer did not stay ready: {first}")
     producer = first["producer"]
-    require(
-        producer.keys() == {"status", "worker", "object"}
-        and producer["status"] == "succeeded",
-        "producer did not accept a managed object",
-    )
-    obj = producer["object"]
-    require(
-        obj.keys() == {"codec", "artifact"}
-        and obj["codec"]
-        == {
-            "id": "pickle",
-            "version": 1,
-            "max_bytes": 16 * 1024 * 1024,
-        },
-        "producer did not retain the explicit pickle contract",
-    )
-    # Check that the reference pins the stored bytes without decoding them here.
-    [blob] = cas.glob("*/blob-*")
-    data = blob.read_bytes()
+    data = stored_object(producer, cas)
     # No scientific payload fits even in the 512 KiB worker request frame.
     require(len(data) > CONTROL_FRAME,
             f"{name} payload ({len(data)} bytes) did not exceed the control frame")
-    digest = hashlib.sha256(data).hexdigest()
-    require(
-        data
-        and blob.name == f"blob-{digest}"
-        and obj["artifact"]
-        == {
-            "format": "artifact-ref-v1",
-            "backend": "local",
-            "workspace_id": blob.parent.name,
-            "blob_digest": f"sha256:{digest}",
-            "byte_count": str(len(data)),
-        },
-        "producer did not pin the managed bytes",
-    )
-    identity, run, revision, receipts = facts(db)
-    require(
-        receipts.keys() == {"producer"}, "expected just the original producer receipt"
-    )
+    identity, revision, receipts, _ = store.facts(stopped["run"])
+    require(receipts.keys() == {"producer"}, "expected just the original producer receipt")
+
     # A new CLI process must use the accepted predecessor, not recompute it.
     (root / "producer-unavailable").touch()
-    blobs = sorted(path.relative_to(cas) for path in cas.rglob("*"))
+    retained, history = objects(), store.snapshot()
     refused("untrusted resume", ["resume", *authoring, *storage, *resume_options])
-    require(facts(db) == (identity, run, revision, receipts)
-            and sorted(path.relative_to(cas) for path in cas.rglob("*")) == blobs,
+    require(store.snapshot() == history and objects() == retained,
             f"{name}: the untrusted resume changed the run or its objects")
     check_effects(root, {"producer": 1})
+
     finished = invoke("exact resume", ["resume", *authoring, *storage, *resume_options])
-    final = finished["tasks"]
-    require(
-        final["producer"] == producer, "resume replaced the producer's accepted object"
-    )
+    final = engine_rows(finished)
+    require(finished["run"] == stopped["run"] and finished["state"] == "succeeded",
+            f"resume did not finish the original run: {finished}")
+    require(final["producer"] == producer, "resume replaced the producer's accepted object")
     consumer = final["consumer"]
     require(
-        consumer.keys() == {"status", "worker", "value"}
-        and consumer["value"] is True
-        and consumer["status"] == "succeeded",
-        "consumer did not verify the exact scientific object",
+        consumer["state"] == "succeeded" and consumer["attempts"] == 1
+        and consumer.get("value") is True,
+        f"consumer did not verify the exact scientific object: {consumer}",
     )
-    end_identity, end_run, end_revision, end_receipts = facts(db)
+    end_identity, end_revision, end_receipts, _ = store.facts(finished["run"])
     require(
-        (end_identity, end_run, end_revision) == (identity, run, revision)
+        (end_identity, end_revision) == (identity, revision)
         and end_receipts.keys() == {"producer", "consumer"}
         and end_receipts["producer"] == receipts["producer"],
         "resume did not preserve the original run and producer receipt",
     )
     check_effects(root, {"producer": 1, "consumer": 1})
-    require(
-        invoke("reopen", ["inspect", "--db", db]) == finished,
-        "reopened report changed",
-    )
+    require(objects().items() >= retained.items(), "resume changed the producer's bytes")
+    require(invoke("reopen", ["inspect", "--db", db]) == finished, "reopened report changed")
     print(f"PASS {name}: exact SQLite resume preserved the scientific object "
           f"({len(data)} encoded bytes{', YAML' if yaml else ''})")
 
