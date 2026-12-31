@@ -258,7 +258,7 @@ def resolve(case, lost):
     require(again["replayed"] and again["resolution"] == reconciled["resolution"],
             f"resolve: replay {again}")
     case.resolve("export", "reconcile-completion", "--value", "8", "--evidence", evidence,
-                 code=2, error="Conflict")
+                 code=2, error="ENGINE_RESOLUTION_REFUSED: conflict")
     released = case.resolve("refund", "release-exclusion", "--evidence",
                             digest("the refund job was stopped"))
     require([r["state"] for r in released["after"]["reservations"]] == ["released"]

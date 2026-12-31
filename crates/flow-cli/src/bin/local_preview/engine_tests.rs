@@ -1768,7 +1768,7 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
     assert_eq!(reply(confirm(&["--value", "7"])).0["replayed"], true);
     let other = failure(confirm(&["--value", "8"]));
     assert!(
-        other.starts_with("ENGINE_RESOLUTION_REFUSED: Conflict"),
+        other.starts_with("ENGINE_RESOLUTION_REFUSED: conflict"),
         "{other}"
     );
     let (inspected, _) = reply(call(&["inspect", "--run", "third"]));
