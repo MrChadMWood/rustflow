@@ -12,14 +12,12 @@ use flow_model::{
     },
 };
 use flow_runtime::orders_snapshot;
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::native_task::capture_event_time::{self, HeldCapture};
 use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
 use serde::Deserialize;
 use serde_json::json;
-use std::{
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
+use std::path::{Path, PathBuf};
 
 pub(super) const MAX_BATCH_BYTES: usize = 64 * 1024;
 
@@ -179,7 +177,7 @@ fn record_completed(
     {
         return Err(Error::CompletionStale);
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = unbounded_deadline();
     let namespace = &store.deployment().namespace;
     let prepared = match batch {
         None => None,

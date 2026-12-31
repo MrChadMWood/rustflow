@@ -11,7 +11,7 @@ use std::{
     io::{self, Read, Seek, Write},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::Path,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const DIR: OFlags = OFlags::RDONLY
@@ -21,6 +21,18 @@ const BELOW: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
     .union(ResolveFlags::NO_XDEV);
 const IO: Error = Error("ARTIFACT_IO");
+
+/// The deadline of local artifact I/O that no wall-clock bound protects: none
+/// in practice (a century away). The deadline is checked only between steps,
+/// so it cannot interrupt a blocking read or sync. On an admitted local
+/// filesystem the byte limit bounds the work, and a command that holds a claim
+/// is bounded by its native fence, which refuses a completion after the lease.
+/// A fixed deadline (formerly five to thirty seconds) only refused reads,
+/// installs and verifications that a loaded host had finished, or reported a
+/// verified input as unavailable.
+pub fn unbounded_deadline() -> Instant {
+    Instant::now() + Duration::from_secs(100 * 365 * 86_400)
+}
 
 /// A descriptor-relative handle to one workspace namespace below a private,
 /// operator-provisioned local root. No SQL handle or exclusive owner is needed.

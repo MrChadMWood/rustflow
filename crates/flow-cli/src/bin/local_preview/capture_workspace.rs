@@ -1,6 +1,6 @@
 //! Installed local entry points for recording and selecting completed polls.
 use super::{Error, Result, capture, pending, trusted_parents, validate_file, write_response};
-use crate::runner::{operator_io_deadline, restore_artifact_bytes, store};
+use crate::runner::{restore_artifact_bytes, store, unbounded_deadline};
 use crate::{
     capture_batch::stock_capture_landing_slot, private_operator_config::read_private_file,
 };
@@ -179,7 +179,7 @@ pub(in crate::runner) fn execute(
                 .read_verified(
                     &input.artifact,
                     capture::MAX_BATCH_BYTES as u64,
-                    operator_io_deadline(),
+                    unbounded_deadline(),
                 )
                 .map_err(|_| Error::Artifact)?;
             io::stdout()
@@ -245,7 +245,7 @@ pub(in crate::runner) fn execute(
                 commit,
                 materialization,
                 at.parse().map_err(|_| Error::InboxConfig)?,
-                operator_io_deadline(),
+                unbounded_deadline(),
             )?;
             write_response(&report)?;
             Ok(0)
@@ -353,7 +353,7 @@ pub(in crate::runner) fn execute(
                 &read(&PathBuf::from(policy_path))?,
                 &capture::attested_id(&exact)?,
                 &stock_capture_landing_slot(source),
-                operator_io_deadline(),
+                unbounded_deadline(),
             )?;
             let deployment = reader.deployment().clone();
             drop(reader);

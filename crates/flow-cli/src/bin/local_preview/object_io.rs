@@ -320,7 +320,6 @@ mod tests {
         path::PathBuf,
         process::{Command, Stdio},
         sync::atomic::{AtomicUsize, Ordering},
-        time::Duration,
     };
 
     const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
@@ -357,8 +356,10 @@ mod tests {
         }
     }
 
+    /// These oracles are bytes, limits and identity, not elapsed time; the
+    /// expiry case passes an instant already reached.
     fn deadline() -> Instant {
-        Instant::now() + Duration::from_secs(10)
+        flow_store::native_artifacts::unbounded_deadline()
     }
 
     #[test]

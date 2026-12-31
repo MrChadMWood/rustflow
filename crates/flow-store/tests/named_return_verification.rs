@@ -9,17 +9,15 @@ use flow_model::{
 use flow_store::artifact_verification::{
     S3VersionRead, S3VersionReadError, S3VersionReader, named_returns::NamedReturnStorage,
 };
-use std::{
-    cell::RefCell,
-    time::{Duration, Instant},
-};
+use flow_store::native_artifacts::unbounded_deadline;
+use std::{cell::RefCell, time::Instant};
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const OTHER: &str = "workspace:r128:1123456789abcdef0123456789abcdef";
 const BUCKET: &str = "managed-bucket";
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(10)
+    unbounded_deadline()
 }
 
 fn contract(slots: &[(&str, u64)]) -> NamedReturnContract {

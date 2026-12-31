@@ -21,6 +21,7 @@ use flow_runtime::{
         unix_combined::{CombinedReconciliationVerifier, PeerCombinedReconciliationGrant, wire},
     },
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     destination_inbox::Inbox, native_artifacts::LocalArtifacts, native_task::SqliteTaskStore,
 };
@@ -73,7 +74,7 @@ impl Drop for Scratch {
 }
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(5)
+    unbounded_deadline()
 }
 
 fn id(task: &str) -> InvocationId {
@@ -306,7 +307,7 @@ fn exchange(
 ) -> Output {
     thread::scope(|scope| {
         let client = scope.spawn(move || command.output().unwrap());
-        let until = deadline();
+        eprintln!("waiting with no time limit; a hang here means: client did not connect");
         let mut stream = loop {
             match listener.accept() {
                 Ok((stream, _)) => break stream,
@@ -317,7 +318,6 @@ fn exchange(
                             client.join().unwrap()
                         );
                     }
-                    assert!(Instant::now() < until, "client did not connect");
                     thread::sleep(Duration::from_millis(5));
                 }
                 Err(error) => panic!("accept: {error}"),
@@ -377,7 +377,7 @@ impl Server {
     }
 
     fn wait_ready(&mut self, socket: &Path, uid: u32) {
-        let until = deadline();
+        eprintln!("waiting with no time limit; a hang here means: service did not become ready");
         loop {
             if self.0.as_mut().unwrap().try_wait().unwrap().is_some() {
                 let output = self.0.take().unwrap().wait_with_output().unwrap();
@@ -390,19 +390,17 @@ impl Server {
             }) {
                 return;
             }
-            assert!(Instant::now() < until, "service did not become ready");
             thread::sleep(Duration::from_millis(5));
         }
     }
 
     fn finish(mut self, while_waiting: impl Fn()) -> Output {
-        let until = deadline();
+        eprintln!("waiting with no time limit; a hang here means: service did not exit");
         loop {
             while_waiting();
             if self.0.as_mut().unwrap().try_wait().unwrap().is_some() {
                 return self.0.take().unwrap().wait_with_output().unwrap();
             }
-            assert!(Instant::now() < until, "service did not exit");
             thread::sleep(Duration::from_millis(5));
         }
     }

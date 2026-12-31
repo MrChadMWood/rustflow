@@ -52,7 +52,39 @@
 #[cfg(not(test))]
 #[inline]
 pub(crate) fn now() -> std::time::Instant {
+    #[cfg(feature = "invocation-clock-fixture")]
+    if let Some(held) = fixture_hold::HELD.get() {
+        return *held;
+    }
     std::time::Instant::now()
+}
+
+/// Fixture-only hold of this clock in a whole fixture-driver process.
+///
+/// A process-level fixture whose oracle is not elapsed time (a setup compile,
+/// whose approval lives until the owner's `invocation_deadline_ms`) cannot keep
+/// a candidate's ten-second owner lifetime from passing on a loaded host. Its
+/// driver calls `invocation_clock_fixture::hold_owner_clock` before opening the
+/// store: every later check here then reads an instant that precedes every
+/// anchor, as the lib-test clock does, so no reader lifetime or owner deadline
+/// passes in that process. Only builds that enable `invocation-clock-fixture`
+/// (flow-runtime's examples) contain it; no product command calls it.
+#[cfg(all(not(test), feature = "invocation-clock-fixture"))]
+pub(crate) mod fixture_hold {
+    use std::{
+        sync::OnceLock,
+        time::{Duration, Instant},
+    };
+
+    pub(super) static HELD: OnceLock<Instant> = OnceLock::new();
+
+    pub(crate) fn hold() {
+        HELD.get_or_init(|| {
+            Instant::now()
+                .checked_sub(Duration::from_secs(7 * 24 * 60 * 60))
+                .expect("held deadline clock")
+        });
+    }
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use flow_model::{
     native_task::{PredecessorEvidence, Receipt},
     result_bundle::{CheckSlot, CheckedOutputContract, NativeMaterialization, ProposedCheck},
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::native_task::{CatalogExactCheckSelection, CatalogVersionCheckEvidence};
 use std::{collections::BTreeMap, num::NonZeroU64};
 
@@ -27,7 +28,7 @@ const LIMITS: Limits = Limits {
 };
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(5)
+    unbounded_deadline()
 }
 
 fn invocation(

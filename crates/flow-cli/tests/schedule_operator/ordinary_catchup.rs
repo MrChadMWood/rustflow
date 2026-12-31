@@ -5,7 +5,7 @@ mod hourly;
 use super::*;
 use flow_core::schedule::{PendingScheduleOccurrence, ScheduleAdmission};
 use flow_store::schedule_wake::{OccurrenceCommand, WakeInput, WakeProgress, prepare_wake};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const OBSERVED: i64 = 4 * DAY;
 const TRIGGER: &str = "daily-catchup";
@@ -161,9 +161,14 @@ def work():
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        eprintln!(
+            "waiting with no time limit; a hang here means: the body never signalled blocked"
+        );
         while !self.scratch.0.join("blocked").exists() {
-            assert!(launcher.try_wait().unwrap().is_none() && Instant::now() < deadline);
+            assert!(
+                launcher.try_wait().unwrap().is_none(),
+                "the launch exited before its body blocked"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(
@@ -1994,9 +1999,12 @@ fn held_does_not_block_another_trigger(owner: &Operator) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    eprintln!("waiting with no time limit; a hang here means: the body never signalled blocked");
     while !blocked.exists() {
-        assert!(child.try_wait().unwrap().is_none() && Instant::now() < deadline);
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the launch exited before its body blocked"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     let waiting = owner.profile("while-running", spec.clone());

@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 
+use flow_store::native_artifacts::unbounded_deadline;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -158,10 +159,7 @@ fn only_complete_normal_exhaustion_publishes_the_batch() {
             preview_materialization::{PreviewMaterialization, RUN},
         },
     };
-    use std::{
-        collections::{BTreeMap, BTreeSet},
-        time::{Duration, Instant},
-    };
+    use std::collections::{BTreeMap, BTreeSet};
 
     let (python, root) = fixture();
     let entered = "producer entered";
@@ -304,12 +302,8 @@ fn only_complete_normal_exhaustion_publishes_the_batch() {
                 .unwrap();
             assert_eq!(row.commit, *commit);
             assert_eq!(
-                cas.read_verified(
-                    &row.artifact,
-                    MAX_ARTIFACT_BYTES,
-                    Instant::now() + Duration::from_secs(5)
-                )
-                .unwrap(),
+                cas.read_verified(&row.artifact, MAX_ARTIFACT_BYTES, unbounded_deadline())
+                    .unwrap(),
                 bytes
             );
             references.insert(asset.to_owned(), row.artifact.clone());

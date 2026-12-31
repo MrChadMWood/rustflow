@@ -16,6 +16,7 @@ use flow_model::{
         OutputEvidence, ProposedOutcome, ResultBundle,
     },
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
@@ -30,7 +31,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 struct Scratch(PathBuf);
@@ -55,7 +56,7 @@ impl Drop for Scratch {
 }
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(5)
+    unbounded_deadline()
 }
 
 fn slot(name: &str) -> EmptyOutputSlot {

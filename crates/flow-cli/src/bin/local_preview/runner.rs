@@ -2290,16 +2290,7 @@ fn restore_artifact(
     Ok(0)
 }
 
-/// The deadline of operator artifact I/O that holds no lease or fence: none
-/// in practice. Such a read, verification or restore is bounded by its byte
-/// limit on an admitted local filesystem. The artifact store's deadline is
-/// only checked between steps, so it cannot interrupt a blocking read or
-/// sync; a fixed one (formerly five seconds) only refused reads and restores
-/// that had finished their checks, or even their durable install, on a
-/// loaded host.
-pub(super) fn operator_io_deadline() -> Instant {
-    Instant::now() + Duration::from_secs(100 * 365 * 86_400)
-}
+pub(super) use flow_store::native_artifacts::unbounded_deadline;
 
 fn restore_artifact_bytes(
     artifact: &flow_model::artifact_ref::ArtifactRef,
@@ -2310,7 +2301,7 @@ fn restore_artifact_bytes(
 ) -> Result<()> {
     // An operator restore reads a bounded regular file and installs it on an
     // admitted local filesystem, so its work is bounded by the byte limit.
-    let deadline = operator_io_deadline();
+    let deadline = unbounded_deadline();
     let check = |error: flow_model::Error| Error::ArtifactCheck(error.0);
     let cas = LocalArtifacts::open(root, namespace).map_err(check)?;
     let bytes =
@@ -3330,7 +3321,7 @@ impl<'a> Graph<'a> {
         }
         // Retained inputs are read before any target or worker exists; no
         // lease bounds this read, only the artifact byte limit.
-        let deadline = operator_io_deadline();
+        let deadline = unbounded_deadline();
         match (&link.repair, repair) {
             (None, None) => {}
             (Some(pin), Some((tasks, source)))
@@ -3453,7 +3444,7 @@ fn preflight_artifacts(
 ) -> Result<()> {
     // A preflight before dispatch holds no lease; dispatch stages and
     // verifies again under its own budget.
-    let deadline = operator_io_deadline();
+    let deadline = unbounded_deadline();
     let mut required = BTreeSet::new();
     for row in snapshot {
         if matches!(

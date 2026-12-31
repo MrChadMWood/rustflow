@@ -6,12 +6,13 @@ use flow_model::{
     native_task::{InvocationId, Rejection},
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{CommandError, OrderedCaptureBoundary, SqliteTaskStore},
 };
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const FORMAT: &str = "sample-orders-consumer-definition/v1";
 const NORMALIZATION: &str =
@@ -25,7 +26,7 @@ pub(super) fn policy(declaration_digest: &str) -> String {
 }
 
 pub(super) fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(10)
+    unbounded_deadline()
 }
 
 fn encode(declaration: &ArtifactRef) -> Vec<u8> {

@@ -16,6 +16,7 @@ use flow_model::{
         ResultBundle,
     },
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{CommandError, SqliteTaskStore},
@@ -27,7 +28,7 @@ use std::{
     num::NonZeroU64,
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
-    time::{Duration, Instant, SystemTime},
+    time::{Instant, SystemTime},
 };
 
 const SPACE: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
@@ -35,7 +36,7 @@ const SOURCE: &str = "orders";
 const MAX_BYTES: u64 = 256;
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(10)
+    unbounded_deadline()
 }
 
 struct Scratch(PathBuf);

@@ -23,6 +23,7 @@ use flow_runtime::{
     operator_recovery::unix_inbox::trusted_parents,
     orders_snapshot::{self, STREAM, V1, V2},
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{CommandError, ScheduledEmptyCapture, SqliteTaskStore},
@@ -30,10 +31,7 @@ use flow_store::{
         BatchOperands, CallerCommandFiles, OccurrenceCommand, RetainedWakeAdmission, WakeError,
     },
 };
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::path::Path;
 
 const INVALID: Error = Error("DAILY_OPERATOR_INVALID_EMPTY_ORDERS");
 const UNCONFIRMED: Error = Error("DAILY_OPERATOR_EMPTY_CAPTURE_UNCONFIRMED");
@@ -415,7 +413,7 @@ impl Prepared {
         };
         if let Some(batch) = &self.batch {
             let verified = verified.ok_or(unconfirmed)?;
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = unbounded_deadline();
             let limit = batch.artifact.byte_count();
             let artifact = verified
                 .cas

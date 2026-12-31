@@ -14,6 +14,7 @@ use flow_model::{
     native_task::{Cancellation, LossPolicy, Recovery, TaskCommands},
     protected_admission::StableKey,
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
@@ -22,13 +23,8 @@ use flow_store::{
     },
 };
 use std::{
-    fs,
-    num::NonZeroU64,
-    os::unix::fs::DirBuilderExt,
-    path::PathBuf,
-    sync::Barrier,
-    thread,
-    time::{Duration, Instant},
+    fs, num::NonZeroU64, os::unix::fs::DirBuilderExt, path::PathBuf, sync::Barrier, thread,
+    time::Duration,
 };
 
 struct Scratch(PathBuf);
@@ -232,7 +228,7 @@ fn check_passive_campaign_copy(name: &str, days: [i64; 3], registered: bool) {
         .unwrap()
         .unwrap();
     let worker = store.register_worker("fetch-and-apply").unwrap();
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     let mut apply_commits = Vec::new();
     for index in 0..3 {
         let stage = store
@@ -499,7 +495,7 @@ fn native_campaign_fences_concurrent_stages_and_reopens_original_ordered_apply()
         );
         workers.map(|worker| worker.join().unwrap())
     });
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     let stage = |bytes: &'static [u8]| StagedDay::Artifact {
         reference: cas.install(bytes, 8192, deadline()).unwrap(),
     };
@@ -762,7 +758,7 @@ fn retry_safe_fetch_reopens_one_reservation_and_rejects_stale_acceptance() {
         .unwrap()
         .unwrap();
     assert_eq!(current.fence.epoch, lost.fence.epoch + 1);
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     let value = StagedDay::Artifact {
         reference: cas
             .install(

@@ -12,6 +12,7 @@ use flow_model::{
     result_bundle::{MaterializedOutputContract, NativeMaterialization, ResultBundle},
 };
 use flow_store::native_artifacts::LocalArtifacts;
+use flow_store::native_artifacts::unbounded_deadline;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -293,7 +294,7 @@ fn report_landing(
         .read_verified(
             &landing.artifact,
             orders_snapshot::LIMIT,
-            Instant::now() + Duration::from_secs(5),
+            unbounded_deadline(),
         )
         .map_err(|_| Error::Artifact)?;
     let schema =
@@ -433,7 +434,7 @@ fn complete_sqlite_claim(
     admitted: Admission,
     prepare: impl FnOnce(Instant) -> Result<Option<(LocalArtifacts, ResultBundle)>>,
 ) -> Result<Receipt> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = unbounded_deadline();
     let prepare = || {
         if writer.checkpoint(&capture.source)? != *predecessor {
             return Err(Error::CompletionStale);

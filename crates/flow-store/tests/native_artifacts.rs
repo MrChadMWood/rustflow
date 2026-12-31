@@ -6,6 +6,7 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_artifacts::LocalArtifacts;
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::native_task::{CommandError, SqliteTaskStore};
 use std::{
     fs::{self, DirBuilder},
@@ -14,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Barrier,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
@@ -22,7 +23,7 @@ const OTHER: &str = "workspace:r128:0123456789abcdef0123456789abcdee";
 const PAYLOAD: &[u8] = b"exact installed native bytes";
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(10)
+    unbounded_deadline()
 }
 
 struct Scratch(PathBuf);

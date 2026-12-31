@@ -38,7 +38,7 @@ impl Drop for Scratch {
 /// the retained envelope is a bounded local write and read whose store
 /// deadline is checked only between steps, so no fixed instant is set.
 fn until() -> Instant {
-    crate::runner::operator_io_deadline()
+    flow_store::native_artifacts::unbounded_deadline()
 }
 
 fn deployment() -> Deployment {

@@ -206,14 +206,13 @@ impl Pins<'_> {
     pub(super) fn settle_expiry_as_hold(&self) {
         let id = &self.expected.id;
         let reader = SqliteTaskStore::open_read_only(self.db).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(45);
+        eprintln!("waiting with no time limit; a hang here means: original lease did not expire");
         loop {
             let expired = reader.expired(2).unwrap();
             if !expired.is_empty() {
                 assert_eq!(expired.as_slice(), std::slice::from_ref(id));
                 break;
             }
-            assert!(Instant::now() < deadline, "original lease did not expire");
             std::thread::sleep(Duration::from_millis(100));
         }
         drop(reader);

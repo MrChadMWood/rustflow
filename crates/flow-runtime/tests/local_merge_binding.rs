@@ -16,6 +16,7 @@ use flow_model::{
         ResultBundle,
     },
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{SqliteTaskStore, local_preview::NAMESPACE},
@@ -35,7 +36,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[path = "fixtures/local_merge_regroup.rs"]
@@ -102,7 +103,7 @@ fn capture_slot(
     let worker = store.register_worker("fixture-extract").unwrap();
     let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
     let limit = body.len() as u64;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = unbounded_deadline();
     let artifact = artifacts.install(body.as_bytes(), limit, deadline).unwrap();
     let bundle = ResultBundle::new(
         NAMESPACE,
@@ -477,11 +478,7 @@ fn check_original_hold(split: bool) {
     let later = split.then(|| {
         assert_eq!(
             artifacts
-                .read_verified(
-                    &input.artifact,
-                    1024,
-                    Instant::now() + Duration::from_secs(5)
-                )
+                .read_verified(&input.artifact, 1024, unbounded_deadline())
                 .unwrap(),
             BODY.as_bytes()
         );

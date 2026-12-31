@@ -13,8 +13,8 @@ use flow_model::{
 use flow_runtime::orders_snapshot::{
     LIMIT, READER, Refusal, STREAM, V1, cursor, input_pin, observe, schema, window,
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{native_artifacts::LocalArtifacts, native_task::CommandError};
-use std::time::{Duration, Instant};
 
 #[cfg(feature = "operator-scheduled-batch")]
 #[path = "installed_batch_recovery.rs"]
@@ -328,7 +328,7 @@ fn exercise_batch(stock: &Path, installed_flow: Option<&Path>, followup: Followu
     assert_eq!(observed.capture, capture);
     let rows = observed.rows.as_deref().unwrap().as_bytes();
     assert_eq!(rows, ROWS);
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     assert_eq!(
         artifacts.install(rows, LIMIT, deadline()).unwrap(),
         reference
@@ -853,7 +853,7 @@ fn wheel_retains_exact_reserved_batch_occurrence_without_admitting_it() {
     assert_eq!(observed.capture, capture);
     let rows = observed.rows.as_deref().unwrap().as_bytes();
     assert_eq!(rows, ROWS);
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     assert_eq!(
         artifacts.install(rows, LIMIT, deadline()).unwrap(),
         reference
@@ -1160,7 +1160,7 @@ fn wheel_scheduled_batch_requires_native_admission_binding() {
         status: OutcomeStatus::Succeeded,
         outcome: batch_outcome,
     };
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     let mut accept_batch = || {
         writer.complete_local_capture_batch(
             &completion,

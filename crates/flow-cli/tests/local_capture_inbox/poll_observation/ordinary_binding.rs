@@ -13,6 +13,7 @@ use flow_model::{
         ResultBundle, stock_capture_landing_slot,
     },
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::native_task::CommandError;
 
 const COMMIT: &str = "ordinary-orders-capture-v1:0:accepted";
@@ -203,7 +204,7 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
     let late = plan.read_for(&cancelled, &source).unwrap();
     let rows = observation.observed.rows.as_deref().unwrap().as_bytes();
     assert_eq!(rows, EXACT_ROWS);
-    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deadline = || unbounded_deadline();
     let artifact = artifacts
         .install(rows, rows.len() as u64, deadline())
         .unwrap();

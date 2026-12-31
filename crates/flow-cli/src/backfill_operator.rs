@@ -17,6 +17,7 @@ use flow_model::{
     protected_admission::StableKey,
 };
 use flow_runtime::backfill_target::{LocalTarget, rows};
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
@@ -29,7 +30,7 @@ use serde_json::{Value, json};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const INVALID: Error = Error("INVALID_DAILY_BACKFILL_PROFILE");
@@ -444,5 +445,5 @@ fn member_index(value: &OsString) -> Result<i64, Error> {
 }
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(30)
+    unbounded_deadline()
 }

@@ -11,6 +11,7 @@ use flow_model::{
     preview_submission::PreviewSubmission,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
@@ -114,7 +115,7 @@ fn ordinary_retry_and_replacement_checkpoint_cannot_acknowledge_a_cooperative_en
     let cas_path = scratch.0.join("cas");
     fs::DirBuilder::new().mode(0o700).create(&cas_path).unwrap();
     let cas = LocalArtifacts::initialize(&cas_path, NAMESPACE).unwrap();
-    let io_cutoff = Instant::now() + Duration::from_secs(5);
+    let io_cutoff = unbounded_deadline();
     let checkpoint = cas
         .install(
             br#"{"cursor":7,"poll":"pending"}"#.as_slice(),

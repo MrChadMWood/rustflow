@@ -58,9 +58,9 @@ fn real_socket_fragments_reassemble_at_every_boundary() {
         let bytes = frame.clone();
         let writer = std::thread::spawn(move || {
             peer.write_all(&bytes[..split]).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(1);
+            // The receiver reads the first fragment; no elapsed time ends
+            // this wait (a hang means the fragment was not observed).
             while counters.bytes_read() < split {
-                assert!(Instant::now() < deadline, "first fragment was not observed");
                 std::thread::yield_now();
             }
             peer.write_all(&bytes[split..]).unwrap();

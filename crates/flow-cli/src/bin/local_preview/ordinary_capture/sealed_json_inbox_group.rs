@@ -22,6 +22,7 @@ use flow_runtime::{
     capture_inbox::{InboxBinding, InboxDelivery},
     protected_consumption::DispatchResult,
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     destination_inbox::Inbox,
     native_artifacts::LocalArtifacts,
@@ -38,7 +39,6 @@ use std::{
     num::NonZeroU64,
     os::unix::fs::MetadataExt,
     path::Path,
-    time::{Duration, Instant},
 };
 
 const GROUP_RUN: &str = "sealed-json-append-inbox-group-v1";
@@ -301,7 +301,7 @@ pub(super) fn record(
         _ => Error::InboxUnconfirmed,
     })?;
     let worker = writer.register_worker(GROUP_RUN)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = unbounded_deadline();
     match delivery.run(
         &mut writer,
         &worker,

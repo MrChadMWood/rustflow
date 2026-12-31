@@ -221,6 +221,14 @@ pub mod invocation_clock_fixture {
 
     static ADVANCE: OnceLock<PathBuf> = OnceLock::new();
 
+    /// Hold this process's reader-lifetime and owner-deadline clock (see
+    /// `deadline_clock::fixture_hold`), for a fixture step whose oracle is
+    /// not elapsed time. The invocation clock advance above is unaffected.
+    pub fn hold_owner_clock() {
+        #[cfg(not(test))]
+        crate::deadline_clock::fixture_hold::hold();
+    }
+
     /// Take this process's clock advance from `path` from now on.
     pub fn advance_from(path: PathBuf) -> Result<(), Error> {
         ADVANCE

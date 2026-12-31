@@ -13,6 +13,7 @@ use flow_runtime::replacement_worker::{
     HandoffError, MAX_ARTIFACT_READ_BYTES, MAX_CHECKPOINT_BYTES, ReplacementArtifacts,
     ReplacementInputs, ReplacementWorker, VerifiedReturn,
 };
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::{
     artifact_verification::{S3VersionRead, S3VersionReadError, S3VersionReader},
     worker_checkpoint::{WorkerCheckpointPin, WorkerCheckpointReads},
@@ -22,7 +23,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     io::{self, Read},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const WORKSPACE: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
@@ -252,7 +253,7 @@ fn fixture(epoch: i64) -> (Commands, Storage) {
     let storage = Storage {
         output: INPUT,
         checkpoint_version: Some("checkpoint"),
-        deadline: Instant::now() + Duration::from_secs(20),
+        deadline: unbounded_deadline(),
         trace: commands.trace.clone(),
     };
     (commands, storage)
@@ -708,7 +709,7 @@ else:
         let db = scratch.0.join("coord.sqlite");
         let mut first = SqliteTaskStore::initialize(&db, WORKSPACE).unwrap();
         let writer_cas = LocalArtifacts::initialize(&scratch.0, WORKSPACE).unwrap();
-        let deadline = || Instant::now() + Duration::from_secs(20);
+        let deadline = || unbounded_deadline();
         let lease = 90_000;
         let producer_codec = ObjectCodec {
             id: CodecId::Json,

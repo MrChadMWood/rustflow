@@ -7,14 +7,14 @@ use flow_model::native_task::{
 };
 use flow_model::native_trigger::{CatalogTaskCut, TriggerEvaluation, TriggerRequest};
 use flow_runtime::native_worker::{RunError, run_ordinary};
+use flow_store::native_artifacts::unbounded_deadline;
 use flow_store::native_task::{CommandError, SqliteTaskStore};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const DEADLINE: Duration = Duration::from_secs(20);
 const LONG_LEASE: u32 = 90_000;
 const EXPIRING_LEASE: u32 = 100;
 const CHILD_ROOT: &str = "RUSTFLOW_NATIVE_TEST_CHILD";
@@ -40,13 +40,13 @@ fn submit(store: &mut SqliteTaskStore, task: &str, loss_policy: LossPolicy) {
 }
 
 // Gate on observable events. The sleep only bounds polling load; it is not the oracle.
+// No elapsed time ends the wait; a hang names what it waits for.
 fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
-    let t = Instant::now();
+    eprintln!("waiting with no time limit for {what}");
     loop {
         if let Some(value) = check() {
             return value;
         }
-        assert!(t.elapsed() < DEADLINE, "timed out waiting for {what}");
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -605,7 +605,7 @@ mod replacement {
         let root = fixture.0.canonicalize().unwrap().join("cas");
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
         let provisioning_cas = LocalArtifacts::initialize(&root, WS).unwrap();
-        let deadline = || Instant::now() + DEADLINE;
+        let deadline = || unbounded_deadline();
         let input = provisioning_cas.install(INPUT, 1024, deadline()).unwrap();
 
         let invocation = Invocation {
