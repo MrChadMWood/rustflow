@@ -1,0 +1,375 @@
+# Source capture, confirmed consumption and observation on the engine
+
+This page is the design for moving three behaviours from the earlier
+command route onto the execution engine before beta: **source capture** (a
+task advances a source's progress and lands what it read), **confirmed
+consumption** (a task applies landed versions to a destination and the
+deployment records exactly which versions were applied) and **observation**
+(schema history, and OpenLineage events read from storage). It is a design
+only: nothing here is implemented yet. Work item `R32-M4-03` and part of
+`R32-M5-01` are delivered by the port plan at the end.
+
+Three kinds of progress stay separate throughout, as the release authority
+requires ([initial-release.md](initial-release.md), "Portable microbatch
+processing"): the **trigger cursor** (a schedule tick or a sensor's cursor;
+exists on the engine), the **source checkpoint** (what has been read from the
+source; new here) and **consumer progress** (which landed versions each
+consumer has applied; new here).
+
+## 1. What r3.2 promises
+
+| Promise | Source | Cases |
+| --- | --- | --- |
+| A source checkpoint, the exact batch references or an explicit completed-empty result, the schema observation and the task's completion are accepted in one transaction. A stale loser cannot advance capture. | [PROTOCOLS](r3.2/PROTOCOLS.md) 4.1; [WORKFLOW-CASE-STUDY](r3.2/WORKFLOW-CASE-STUDY.md) 5; `R32-M4-03` exit 1 | W01, W08, P23, P24 |
+| Success, "no change", materialization, logical change and consumption are different facts. An empty poll is a success that covers its window and creates no materialization. | WORKFLOW-CASE-STUDY 2; [REVISED-PLAN](r3.2/REVISED-PLAN.md) 6.4 | W01, W04, P23, P25 |
+| A consumer selects a bounded set of accepted, unconsumed materialization identities at a recorded cut. Selection is by identity, never by a time watermark, so sparse partitions (P1 and P3 without P2), late versions and corrected versions are selected exactly. | PROTOCOLS 4.2; REVISED-PLAN 7.4, 8.3; WORKFLOW-CASE-STUDY 6; exit 2 | W05, W09, W12, W23 |
+| A newer empty poll does not hide an older unconsumed batch. Landed versions that a consumer still needs are kept, or their expiry is reported as a gap. | WORKFLOW-CASE-STUDY 5 and 6; exit 3 | W04, P25 |
+| Consumption is confirmed only after the destination applied (or deduplicated) the selection. A load that changes zero rows still confirms, without a new target materialization or data version. | PROTOCOLS 4.2; WORKFLOW-CASE-STUDY 6 "Destination commit and recovery"; exit 4 | W10, W11, P26, R32-F, P05 |
+| Each consumer has its own progress; a target rebuild is a separate, explicit event. Consumer and application identities survive restart, re-entry and regrouping. | PROTOCOLS 4.2, 4.4, 4.5; REVISED-PLAN 8.4 | W14, W19, W20, W25, W26, P29 to P34 |
+| Schema identity is evidence bound to the source, the batch and the reader separately; a schema change is not a data change and gives no DDL authority. | REVISED-PLAN 8.7; WORKFLOW-CASE-STUDY 4; exit 5 | W06, W07 |
+| OpenLineage events are read from local or S3 storage; the raw event is kept, accepted progress is atomic or replay-safe, and an imported `COMPLETE` grants no completion or publication authority. | REVISED-PLAN 10 and "Ingestion contract"; `R32-M5-01` | R32-G, S20, S21, S23, P20, W17 |
+| All of it is part of the ordinary installed lifecycle. Ordinary success needs no external receipt. | initial-release.md; exit 6 | R32-J |
+
+## 2. What the earlier route implements
+
+Read from the code at `965c9c38`. Forty-five acceptance cases have
+`capture`, `observation` or `destination` in `current_binding.old_route`;
+twelve of them are `PASS` (R32-F, S03, W01, W06, W07, W09, W10, W11, W12,
+W14, W17, W26).
+
+- **`rflow capture`** has 24 subcommands (`init`, `record`, `poll`,
+  `task-poll`, `task-receipt`, `scheduled-*`, `append-inbox-*`, `ordered-*`,
+  `run-linked`, `checkpoint`, `pending`, `fetch`, `repair-landing`,
+  `freshness`; `runner.rs` dispatches `Some("capture")`). They work on a
+  separate private capture workspace on the retired workspace store
+  (`flow_store::native_task`), not on a deployment, a project or a flow.
+- **Readers are fixed.** `python/rflow/capture.py` exports two markers
+  (`orders_snapshot()`, `sealed_json_rows()`) that raise when called; a
+  declaration is accepted only when its syntax tree equals one of two
+  templates. The runbook states that arbitrary Python extraction functions
+  are outside the route. The spec promises capture for ordinary task code.
+- **Destinations are fixed.** Loading goes to a SQLite inbox or to a
+  built-in PostgreSQL "orders" destination
+  (`flow_store::destination_inbox::orders`, the `orders_merge_operator`
+  example, `schedule_orders.rs`), configured by environment variables and
+  owner-issued private JSON plans.
+- **Pins are opaque.** The cursor, window and schema of
+  `flow_model::native_task::EmptyCapture` and the accepted batch are SHA-256
+  values supplied by the caller; the route records that they changed, not
+  what the schema or the range is.
+- **Limits.** A batch is at most 64 KiB (`inbox_capture::MAX_BATCH_BYTES`),
+  a snapshot at most 4 KiB, a pending page at most 32 batches, one
+  protected admission at most 256 applications
+  (`flow_model::protected_admission::MAX_APPLICATIONS`).
+- **The model is sound and is kept.** `Checkpoint{revision, cursor}` with a
+  compare at acceptance; `CaptureSelectionRequest` (consumer, target, target
+  incarnation, generation, policy, cut, limit); `ConsumptionScope`, whose
+  application digest ignores the target incarnation so that only an
+  authorised generation change permits a repeat; `ProtectedConsumptionIntent`
+  and `ConsumptionConfirmation{applied, changed_rows, receipt_digest}`.
+- **`rflow observation`** (`init`, `register`, `register-s3`, `catalog`,
+  `step`, `inspect`, `lineage-snapshot`, `intent`) imports OpenLineage 2.0.2
+  JSON or JSONL into a separate observation workspace, from one or two
+  registered sources taken in turn, with a raw acknowledgement before
+  projection. `python/rflow/observations.py` holds publisher helpers.
+
+Divergence from the spec, in short: the semantics of sections 4.1 and 4.2
+are implemented, but not for user code, not for user destinations, not on a
+deployment (no workers, roles, schedules, sensors, partitions, retention or
+history of the engine) and not in the wheel's ordinary lifecycle (exit 6).
+The size of this route is about 78,000 lines in `crates/` (95 files matching
+capture or inbox, 19 consumption, 42 observation, 12 fixed "orders" files),
+17 installed journeys and 11 documentation pages.
+
+## 3. Engine model
+
+Terms follow [engine.md](engine.md) and
+`crates/flow-engine/ARCHITECTURE.md`: commands, claim guards 1 to 12, write
+scopes, once admissions, holds and the five resolution actions.
+
+### 3.1 Sources
+
+A **source** is a named piece of deployment state: a revision and a bounded
+cursor. A task that captures from it is an ordinary task.
+
+- Table `source`: `name` (at most 128 bytes), `revision` (starts at 0),
+  `cursor` (opaque text, at most 3,072 bytes, the bound a sensor cursor
+  has), the flow and task of the last accepted poll, and times.
+- Table `source_poll`, key `(source, revision)`, never updated: the commit
+  identity of the accepting attempt, its run, task and epoch, the cursor
+  after the poll, a `range` document (bounded JSON the task chose, for
+  example a time window or offsets; at most 4 KiB), `coverage`
+  (`batch`, `empty` or `reset`), an optional `gap` document, the digest of
+  the reported schema, the number of landed versions and the acceptance
+  time. Index `source_poll_commit (commit_id)`. The landed versions of a
+  poll are the `materialization` rows of the same commit; they are not
+  copied.
+- `Envelope.capture` (optional, digested only when present, like
+  `evaluation` and `empty`): the next cursor, range, coverage, gap and
+  reported schema. The expected revision is not in the envelope; it is the
+  revision the claim delivered.
+- **Claim.** A capturing task holds a derived write scope of a new scope
+  kind `source` on the source name. Guard 10 therefore admits one poll of a
+  source at a time across the deployment; a second run waits with the
+  existing scope reason. The grant carries the source's revision and cursor.
+- **Complete.** `Engine::complete` loads the scope anchors (lock 8, as it
+  does today), compares the source revision with the delivered one, and in
+  the same transaction as the attempt's acceptance, values,
+  materializations, observed schemas and events inserts the poll row and
+  advances the source (`CaptureMutation`). On a mismatch nothing is written
+  and the rejection is `SOURCE_SUPERSEDED`; the worker reports the failure
+  class `source_superseded` and the task's retry policy applies. With the
+  scope held, a mismatch arises only from an operator reset or a stale
+  fence.
+- **Empty poll.** `coverage: empty` advances the revision (the cursor may
+  move), writes the reserved evidence fact `covered` and writes no
+  materialization and no `changed` fact (W01, P23). The task succeeds.
+- **Gap.** When the source no longer holds data between the checkpoint and
+  the oldest data it can give, the body returns a gap with the batch or the
+  empty result. It is stored on the poll row and raised as a `source_gap`
+  event; the cursor never moves over lost data silently.
+- **Reported schema.** The schema the task reports for the source is stored
+  once in `observed_schema` under a new format name `reported/1` and
+  referenced by the poll row, also for an empty poll (W06). When its digest
+  differs from the previous poll's, the fact `changed` is written with the
+  subject "schema of source", distinct from the data-version `changed` of
+  an asset. Nothing alters a destination's tables.
+- **Reset.** `rflow sources reset NAME --cursor C --expect-revision N`
+  writes a `reset` poll row attributed to the operator and advances the
+  revision.
+
+### 3.2 Landed versions
+
+A landed batch is an ordinary materialization of an asset the capturing
+task declares: a `reported` output port over a dynamic partition domain
+(sparse landing, `SLOT@KEY`), or successive versions of an unpartitioned
+asset. No new table. A corrected or late batch for a partition that was
+landed before is a new `(commit_id, asset, partition_key)` row (W12).
+
+### 3.3 Consumers and applications
+
+A **consumer** is a task parameter that reads the unconsumed versions of an
+asset. An **application** binds one consumer to one landed version.
+
+- Table `consumer`: `name` (default `FLOW.TASK.PARAMETER`; an explicit name
+  may be given so that a rename keeps progress), `asset`, `generation`
+  (starts at 0; changed only by `rflow consumers reprocess`), policy as
+  applied, times.
+- Table `application`, key `(consumer, generation, asset, partition_key,
+  commit_id)`: state `admitted`, `confirmed`, `skipped` or `void`; the
+  owning run, task and epoch; the operation identity; a per-consumer
+  sequence number; `repeat_authorised`; receipt digest and changed-row
+  count; times. Indexes by `(consumer, generation, state, sequence)` and by
+  owner. It is the third protection row beside write-scope reservations and
+  once admissions, and lives with them (`protect.rs`).
+- **Selection** happens once, at the first admission of the invocation, in
+  guard 8 next to asset-input pinning: the versions of the asset with
+  coverage `value` that have no application in the consumer's generation in
+  state `admitted`, `confirmed` or `skipped`, in arrival order
+  `(accepted_at_ms, commit_id)` over the existing
+  `materialization_feed` index, at most the port's `limit` (default 32, at
+  most 256). The cut is the claim transaction. The selection is written as
+  `admitted` applications and as the invocation's input pins; retries,
+  re-entry after deferral and recovery reuse it unchanged.
+- **Operation identity.** SHA-256 over the deployment namespace, consumer,
+  generation and the sorted selected identities. The body receives it with
+  the batches and should write it to the destination in the destination's
+  own transaction, so that a repeat can be recognised there.
+- **Policies** (declared on the port, both optional): `versions`
+  (`all`, the default: every unconsumed version of a partition in order;
+  `latest`: only the newest, older ones are recorded `skipped`), and `order`
+  (`arrival`, the default: a selection is a prefix of the pending sequence,
+  so an earlier `admitted` application of another run blocks later ones;
+  `independent`: any pending version may be selected).
+- **Empty selection.** With nothing pending the task is settled `skipped`
+  with reason `nothing_pending` without dispatch, unless the port sets
+  `allow_empty`.
+- **Complete.** Success moves the selection to `confirmed` in the
+  completion transaction (`ConsumptionMutation`) and writes the reserved
+  fact `consumed` per version. The body may confirm a prefix; the rest
+  becomes `void` and is pending again. It may return a receipt digest and a
+  changed-row count. A no-op load confirms with `changed_rows: 0`; the
+  target asset output is returned as `UNCHANGED`, which is accepted with no
+  materialization row and no `changed` fact (W11, P26).
+- **Failure.** A final failure or an established non-start voids the
+  applications (W09: the source checkpoint is not rolled back and the
+  batches stay landed). A retry wait or a deferral keeps them. A lost or
+  cancelled dispatch of a task with `once=True` holds them with the hold:
+  each application is then a once target, a new selection cannot include
+  it, and under `arrival` order later versions wait (W25, P33).
+- **Lost acknowledgement** (W10, P05, R32-F). Without `once`, the attempt
+  expires and the retry receives the same selection and operation identity;
+  the body's lookup in the destination makes the repeat a no-op. With
+  `once=True` the invocation is held: `reconcile_completion` accepts a
+  consumption result (receipt digest, changed rows) for a task with no
+  required value outputs, and is offered to recovery evaluators for such a
+  task, so user code can look the operation up in the destination;
+  `established_non_start` voids; `authorise_repeat` keeps the selection and
+  the operation identity; `release_exclusion` without retry permission
+  leaves the applications `admitted` and unselectable (W20, P32).
+- **Reprocess.** `rflow consumers reprocess NAME` increments the generation
+  (target rebuild): every retained version is pending again and earlier
+  applications remain as history.
+
+### 3.4 OpenLineage import
+
+Import becomes a maintenance job on the deployment, like `lineage.emit`.
+
+- Project file: `lineage.imports`, a list of named locations (a directory or
+  an S3 prefix with the credentials reference that lineage destinations
+  use). Job kind `lineage.import`, role family `lineage`.
+- Tables `lineage_import` (name, location, per-object progress) and
+  `lineage_occurrence` (import, object, position, raw bytes digest and size,
+  event kind, producer event identity when present, state `raw` or
+  `projected`). The raw segment is copied to the publication store and
+  acknowledged first; projection into catalog rows is rebuilt from raw
+  occurrences, so a crash between the two is repaired by the next step
+  (S23). An occurrence is identified by where it was read, not by payload
+  equality or run identity (S20). Late events project into the older date
+  they name (P20).
+- Imported events are never task authority: they write no attempt, no
+  materialization and no evidence fact a condition can read.
+- The fixed format support of the earlier route (OpenLineage 2.0.2, the
+  facet support levels in `docs/development/openlineage-observation.md`) is
+  carried over unchanged; the parser in `flow_model::observation` moves, the
+  workspace store beneath it does not.
+
+### 3.5 Store
+
+All of this is one store format, **222** (`schema::FORMAT` is 221 today).
+The tables `source`, `source_poll`, `consumer`, `application`,
+`lineage_import` and `lineage_occurrence` are added to `schema::TABLES`,
+which renders SQLite and PostgreSQL, and to the memory store. Mutation
+families `CaptureMutation`, `ConsumptionMutation` and `ImportMutation`
+join `Mutation`. No lock is added: `source` rows are written under their
+scope anchor (lock 8); `consumer` rows take an anchor of a second new scope
+kind `consumer` at the same position, so selection and confirmation of one
+consumer are serial; claim never waits on either. `application` rows are
+deployment rows, not per-run rows: they outlive their run's tombstone.
+
+### 3.6 Authoring
+
+Nothing is declared that the code already says.
+
+```python
+LANDING = asset("raw:orders", partitions=dynamic("order_batches"))
+
+@task(assets=[LANDING], record_assets=True)
+def extract(src=source("orders")):
+    rows, cursor = read_after(src.cursor)
+    if not rows:
+        return src.empty(cursor=cursor)
+    return src.batch({batch_key(rows): rows}, cursor=cursor, schema=schema_of(rows))
+
+@task
+def load(batches=LANDING.unconsumed(limit=16)):
+    apply_to_destination(batches, operation=batches.operation_id)
+```
+
+`source(name)` and `ASSET.unconsumed(...)` are parameter defaults, the form
+`ASSET.data(...)` already uses. The source name defaults to `FLOW.TASK`.
+YAML: `inputs: {src: {source: orders}}` and
+`inputs: {batches: {asset: "raw:orders", unconsumed: true, limit: 16}}`.
+The engine learns the scope, the consumer and the port from these; there is
+no reader template, no destination type and no per-destination
+implementation. The lowering adds `source` and `unconsumed` to `TaskPorts`
+(`partition/ports.rs`) and the derived scopes to `writes`.
+
+### 3.7 Commands
+
+Plural nouns on a deployment or project target; no alias of an earlier
+form.
+
+- `rflow sources list | show NAME | polls NAME | reset NAME`
+- `rflow consumers list | show NAME | pending NAME | reprocess NAME | skip NAME`
+- `rflow lineage imports list | show NAME | step` beside `rflow lineage emit`
+
+Retired with their last bound case: every `rflow capture` and
+`rflow observation` subcommand, `operator-inbox-delivery`, and the singular
+`schedule` and `backfill` forms the capture journeys still use.
+
+### 3.8 Crash and recovery
+
+| Moment of the crash | Result |
+| --- | --- |
+| Capturing body running, nothing completed | The attempt expires; the source is unchanged; a retry reads from the same cursor. |
+| Capture completion sent, answer lost | Completion is idempotent by commit identity: the repeat finds the poll row. |
+| Two runs poll one source | The second waits on the scope, then reads the advanced cursor (W08, P24). |
+| Consumer admitted, body not started | Applications stay `admitted` with the invocation; the retry reuses them. |
+| Destination committed, completion lost | Section 3.3, "Lost acknowledgement". |
+| Import: raw acknowledged, not projected | The next step projects from raw (S23). |
+| Restore under a new incarnation | Sources, consumers and applications are restored with the deployment; `admitted` applications of attempts that were live are held, as protected work is today. Restore validation checks that every application names a stored materialization or a tombstone. |
+
+### 3.9 Composition
+
+- **Partitions.** Selection is by materialization identity, so it needs no
+  calendar and reads sparse dynamic keys as they are (W05, W23). A port
+  with `unconsumed` and a port with `mapping` are different ports of one
+  task and may be combined.
+- **Schedules, sensors, triggers.** A schedule or a sensor starts the
+  extract; its cursor is the trigger cursor and is never the source
+  checkpoint (P09). The trigger condition grammar gains a leaf "consumer
+  NAME has pending versions", so a load starts for a backlog even when the
+  newest poll was empty (W04, P25). Automation retention keeps a source or
+  consumer row while a flow declares it; `project apply` shows consumers
+  and sources added and removed, with pending counts.
+- **Backfills.** A backfill over a consuming task selects as any run does;
+  a held application refuses its scope as held once scopes do (P30).
+- **Retention.** A landed version with a declared consumer and no
+  `confirmed` or `skipped` application is kept by `retention.runs` and
+  `retention.values` under a new reason `unconsumed`, beside
+  `pending_consumer`. Expiring one by an explicit pin override writes a
+  `skipped` application with the reason `expired` and a `consumer_gap`
+  event. `source_poll` rows are trimmed by `retention.automation` except
+  the newest per source.
+- **History, lineage, catalog.** Poll rows and applications are exported by
+  `history.export`; `lineage.emit` adds the consumed input versions to a
+  load's events; the catalog shows per asset version its consumers and
+  their state, and per source its polls and schema history (W17, R32-H).
+
+## 4. Port plan
+
+One worker per item. Items 1, 2 and 6 can start now; 3 depends on 2; 4 on 3
+and on once scopes and loss policy being lowered; 5 on 1 and 3; 7 is last.
+Each item moves `current_binding.route` of its cases to `engine` and leaves
+`verification_status` to the gate.
+
+| Item | Boundary | Cases rebound | Deleted | Command forms retired |
+| --- | --- | --- | --- | --- |
+| CAP-01 Sources | Format 222 tables `source`, `source_poll`; `Envelope.capture`; scope kind `source`; completion; `reported/1` schema; facts `covered`, `changed`; SDK `source()`; YAML; `rflow sources`; three stores | W01, W06, W08, P23, P24 | `tests/installed/incremental_capture.py`, `ordinary_capture_declaration.py`, `ordinary_landing_schema.py`; `local_capture_inbox` poll tests; `python/rflow/capture.py`; `local_preview/ordinary_capture*`, `capture_workspace.rs` poll paths | `rflow capture init, record, poll, task-poll, task-receipt, checkpoint, freshness` |
+| CAP-02 Consumers | Tables `consumer`, `application`; guard 8 selection; confirm, void, skip; `UNCHANGED`; fact `consumed`; SDK `unconsumed()`; YAML; `rflow consumers`; retention reason `unconsumed` | W05, W07, W09, W11, W12, W26, P26, P34 | `historical_capture_window.py`, `load_failure_pending.py`, `ordered_pending_postgres.py`, `noop_merge_consumption.py`, `grouped_inbox_delivery.py`, `grouped_postgres_inbox.py`; `flow_store::native_task::{consumption, catalog_read::exact_consumption, catalog_read::capture_window}` | `rflow capture pending, fetch, append-inbox-*, repair-landing`; `operator-inbox-delivery` |
+| CAP-03 Automation | Condition leaf for pending versions; schedule and sensor journeys; backfill over a consumer; plan and apply output | W04, W23, P25, P09, R32-E, WP13 | `schedule_operator` capture tests; `trigger/catalog/scheduled_capture.rs`; `schedule_orders.rs`; `manual_orders_capture.rs` | `rflow capture scheduled-*, run-linked`; singular `schedule`, `backfill` once their other cases moved |
+| CAP-04 Protected consumption | Applications as once targets; holds; reconcile from a consumption result; recovery evaluator offer; regrouping; target write scope | R32-F, S03, W10, W13, W14, W19, W20, W25, WP11, P05, P16, P29 to P33, P39 | `ordinary_postgres_orders_merge.py`, `ordinary_postgres_remote_destination.py`, `protected_once_inbox.py`, `manual_orders_capture_recovery.py`, `ordinary_postgres_ordered_inbox.py`, `competing_target_writers.py`; `flow_store::destination_inbox`; `flow_runtime::{protected_consumption, combined_consumption, capture_inbox}`; `orders_merge_operator`; `flow_store_postgres::{consumption, ordered_consumption}`; `python/rflow/_inbox_resolution.py` | `rflow capture ordered-*`; inbox recovery subcommands |
+| CAP-05 Import | Tables `lineage_import`, `lineage_occurrence`; job `lineage.import`; project `lineage.imports`; `rflow lineage imports` | R32-G, S20, S21, S23, P20 | `s3_observation.py`, `standard_observation_journey.py`; `observation_operator.rs`; `flow_store::observation_receipts`; `flow_runtime::observation` store paths; `observation-local-profile.json`; `python/rflow/observations.py` | every `rflow observation` subcommand |
+| CAP-06 Readers | History export, lineage emission and catalog pages for sources, polls, consumers, applications and imported occurrences; restore validation | W17, R32-H, R32-I | catalog commands `capture_window`, `exact_consumption`; `flow_store::{asset_capture, source_capture, freshness::capture_attestation}` | none |
+| CAP-07 Close | The worked case end to end on both SQL stores; removal of what remains of the route; generated reference pages | R32-J | `flow_model::{native_consumption, native_selection, capture_policy}`, `flow_core::capture_order`, remaining capture code and the four capture runbooks and two reference pages | `rflow capture` and `rflow observation` dispatch entries |
+
+A case listed with other old-route features (R32-E, H, I, S03, WP11, WP13,
+P09) loses only its capture or observation dependency in the item named; it
+reaches route `engine` when its other features have moved too.
+
+## 5. Open questions
+
+1. **Where a new consumer starts.** (a) At the beginning: every retained
+   version is pending. (b) At the moment it is applied. (c) Declared per
+   port. Recommended: (a), with `rflow consumers skip` for an operator who
+   wants (b); it never loses data silently.
+2. **Several unconsumed versions of one partition.** (a) `all` in order by
+   default, `latest` opt-in. (b) `latest` by default. Recommended: (a); a
+   corrected batch usually depends on its predecessor having been applied.
+3. **A held or running earlier selection.** (a) `arrival` order by default:
+   later versions wait behind it. (b) `independent` by default.
+   Recommended: (a); it is the safe reading of "application order" and one
+   word opts out.
+4. **Landed versions nobody has consumed yet.** (a) Retention keeps them
+   without limit; only an explicit command expires them and records a gap.
+   (b) A project setting bounds the age, and expiry records a gap
+   automatically. Recommended: (a) for beta.
+5. **Rebuilding a target.** (a) Only `rflow consumers reprocess`. (b) Also
+   a declared value on the port whose change applies as a reprocess.
+   Recommended: (a); a rebuild is an operation, and a declaration would
+   re-run it on every environment that applies the file.
+6. **Trusted readiness from imported events.** r3.2 allows an optional,
+   separately declared policy under which an imported event satisfies a
+   condition. (a) Not at beta: imports are catalog evidence only. (b)
+   Include it. Recommended: (a).
