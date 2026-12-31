@@ -1393,6 +1393,37 @@ def build_parser():
     export_engine_history.add_argument(
         "--limit", type=int, metavar="N", help="most outcomes, or evaluations of one automation, per batch (default and most 256)",
     )
+    compact_engine_history = history_commands.add_parser(
+        "compact-engine",
+        help="pack acknowledged execution-engine outcome batches, 2 to 4 at a time, each pack a "
+             "new generation; deletes nothing",
+        allow_abbrev=False,
+    )
+    compact_engine_history.add_argument(
+        "archive", metavar="ARCHIVE", help="the directory rflow history export-engine writes")
+    _add_target(
+        _add_backend(compact_engine_history, db_help="existing execution-engine SQLite database"),
+        compact_engine_history,
+    )
+    read_engine_history = history_commands.add_parser(
+        "read-engine",
+        help="read acknowledged execution-engine outcome batches as of one pinned generation",
+        allow_abbrev=False,
+    )
+    read_engine_history.add_argument(
+        "archive", metavar="ARCHIVE", help="the directory rflow history export-engine writes")
+    _add_target(
+        _add_backend(read_engine_history, db_help="existing execution-engine SQLite database"),
+        read_engine_history,
+    )
+    read_engine_history.add_argument(
+        "--generation", type=int, metavar="G",
+        help="read as of generation G (default: the current one; 0 is before any pack)",
+    )
+    read_engine_history.add_argument(
+        "--after", metavar="BATCH", help="start after batch BATCH (the previous page's next)")
+    read_engine_history.add_argument(
+        "--limit", type=int, metavar="N", help="most batches per page (default 64, most 256)")
     lineage = commands.add_parser(
         "lineage", help="emit OpenLineage events durably to a directory or S3 prefix",
         allow_abbrev=False,
@@ -1638,6 +1669,8 @@ def _main(argv, deployments):
         )
     )
     export_engine_history = _subparser(parser, "history", "export-engine")
+    compact_engine_history = _subparser(parser, "history", "compact-engine")
+    read_engine_history = _subparser(parser, "history", "read-engine")
     lineage_emit = _subparser(parser, "lineage", "emit")
     if options.command == "project":
         return _project.run(options)
@@ -1934,6 +1967,25 @@ def _main(argv, deployments):
                 *_deployment(deployments, export_engine_history, options,
                              os.path.abspath(options.db) if options.db else None),
             ], None
+        elif options.command == "history" and options.operation in ("compact-engine", "read-engine"):
+            command = (compact_engine_history if options.operation == "compact-engine"
+                       else read_engine_history)
+            if "://" in options.archive:
+                command.error("ARCHIVE must be a local directory")
+            args = ["__engine_read",
+                    "history-compact" if options.operation == "compact-engine" else "history-read",
+                    os.path.abspath(options.archive)]
+            if options.operation == "read-engine":
+                if options.generation is not None and options.generation < 0:
+                    command.error("--generation must be 0 or more")
+                if options.limit is not None and not 1 <= options.limit <= 256:
+                    command.error("--limit must be from 1 to 256")
+                args += [*(["--generation", str(options.generation)]
+                           if options.generation is not None else []),
+                         *(["--after", options.after] if options.after else []),
+                         *(["--limit", str(options.limit)] if options.limit is not None else [])]
+            request = [*args, *_deployment(deployments, command, options,
+                                           os.path.abspath(options.db) if options.db else None)], None
         elif options.command == "lineage" and options.operation == "emit":
             to = _destination(lineage_emit, "--to", options.to, options.object_store)
             if options.limit is not None and not 1 <= options.limit <= 1024:

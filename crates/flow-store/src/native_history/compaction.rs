@@ -165,6 +165,55 @@ impl HistoryArchive {
         self.pack(batches, LAYOUT_FORMAT, finalize)
     }
 
+    /// Pack 2 to [`MAX_PACK_BATCHES`] acknowledged batches (in any order;
+    /// packed in batch-ID order) of an unmanaged archive into one Parquet
+    /// file and its layout, each verified against the batches' acknowledged
+    /// pins and rows before it is linked, never replacing a file. The same
+    /// batches always give the same bytes, so a pack stopped after either
+    /// link is completed by the next one. `linked` is called after each
+    /// link: 1 for the Parquet file, 2 for the layout. Deletes nothing.
+    pub fn pack_acknowledged(
+        &self,
+        batches: &[OutcomeBatch],
+        mut linked: impl FnMut(usize),
+    ) -> io::Result<PackedHistoryReferences> {
+        #[cfg(target_os = "linux")]
+        let _unmanaged = self.unmanaged_writer()?;
+        let mut ordered = batches.to_vec();
+        ordered.sort_by(|a, b| a.batch_id.cmp(&b.batch_id));
+        let mut links = 0;
+        self.pack(&ordered, LAYOUT_FORMAT, |link| {
+            link()?;
+            links += 1;
+            linked(links);
+            Ok::<(), io::Error>(())
+        })
+    }
+
+    /// The acknowledged batch `batch_id` read from its original files and
+    /// checked against its acknowledged manifest pin `ack`: the pin
+    /// authenticates the bytes, whose members must give the batch ID.
+    pub fn read_acknowledged_batch(
+        &self,
+        batch_id: &str,
+        ack: &ObjectPin,
+    ) -> io::Result<OutcomeBatch> {
+        let (manifest, events) = self.read_pinned_batch(ack)?;
+        let batch = OutcomeBatch {
+            batch_id: manifest.batch_id,
+            source: Deployment {
+                namespace: manifest.namespace,
+                incarnation: manifest.reserved_incarnation,
+            },
+            events,
+            manifest: Some(ack.clone()),
+        };
+        if batch.batch_id != batch_id || !batch.is_valid() {
+            return Err(invalid());
+        }
+        Ok(batch)
+    }
+
     fn pack<E: From<io::Error>>(
         &self,
         batches: &[OutcomeBatch],

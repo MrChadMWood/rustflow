@@ -22,6 +22,10 @@ where
             history_reservations,
         ),
         (
+            "history_packs_publish_acknowledged_batches_conditionally_and_keep_their_evidence",
+            history_packs,
+        ),
+        (
             "lineage_reservations_resume_acknowledge_once_and_release_a_run_for_retention",
             lineage_reservations,
         ),
@@ -287,6 +291,157 @@ fn pin_of(batch: &OutcomeBatch, sha: char) -> ObjectPin {
         sha256: format!("sha256:{}", sha.to_string().repeat(64)),
         size: 200,
     }
+}
+
+/// Compaction generations (`flow_store_api::history::packs`): only
+/// acknowledged batches are packed, never the open reservation; a pack is
+/// published only on the generation the compactor read and over unpacked
+/// members with their acknowledged pins; an earlier generation keeps
+/// naming the original batches; and no batch's identity, membership or
+/// acknowledged pin changes.
+fn history_packs<B: Backend>(h: &mut Harness<B>)
+where
+    B::Store: Sessions,
+{
+    use flow_model::native_history::BatchManifest;
+    use flow_store_api::history::packs::{self, AcknowledgedBatch};
+    story(h);
+    let mut store = h.connect();
+    let mut acked = Vec::new();
+    for sha in ['1', '2', '3'] {
+        let batch = read::session(&mut store, Intent::Write, |s| read::reserve_history(s, 1))
+            .unwrap()
+            .unwrap();
+        let mut published = batch.clone();
+        published.manifest = Some(pin_of(&batch, sha));
+        read::session(&mut store, Intent::Write, |s| {
+            read::acknowledge_history(s, &published)
+        })
+        .unwrap();
+        acked.push(published);
+    }
+    let open = read::session(&mut store, Intent::Write, |s| read::reserve_history(s, 1))
+        .unwrap()
+        .unwrap();
+    let mut r = |body: &mut dyn FnMut(&mut dyn read::Session) -> StoreResult<()>| {
+        read::session(&mut store, Intent::Read, |s| body(s)).unwrap()
+    };
+    let mut unpacked = Vec::new();
+    r(&mut |s| {
+        assert_eq!(packs::generation(s)?, 0);
+        assert_eq!(
+            packs::open_batch(s)?.as_deref(),
+            Some(open.batch_id.as_str())
+        );
+        unpacked = packs::unpacked(s, 4)?;
+        Ok(())
+    });
+    let mut ids: Vec<_> = unpacked.iter().map(|b| b.batch.clone()).collect();
+    ids.sort();
+    let mut expected: Vec<_> = acked.iter().map(|b| b.batch_id.clone()).collect();
+    expected.sort();
+    assert_eq!(
+        ids, expected,
+        "the open reservation is never a pack candidate"
+    );
+    for member in &unpacked {
+        let batch = acked.iter().find(|b| b.batch_id == member.batch).unwrap();
+        assert_eq!(Some(&member.manifest), batch.manifest.as_ref());
+    }
+    let layout = ObjectPin {
+        path: packs::layout_file_name(&format!("sha256:{}", "c".repeat(64))).unwrap(),
+        sha256: format!("sha256:{}", "c".repeat(64)),
+        size: 300,
+    };
+    let parquet = ObjectPin {
+        path: BatchManifest::parquet_path(&format!("sha256:{}", "d".repeat(64))).unwrap(),
+        sha256: format!("sha256:{}", "d".repeat(64)),
+        size: 900,
+    };
+    let publish = |store: &mut B::Store, expected: i64, members: &[AcknowledgedBatch]| {
+        read::session(store, Intent::Write, |s| {
+            packs::publish_pack(s, expected, &layout, &parquet, members)
+        })
+    };
+    let conflict = |result: StoreResult<i64>| matches!(result, Err(StoreError::Conflict(_)));
+    let mut store = h.connect();
+    // The open reservation, or a pin other than the acknowledged one, is
+    // refused; so is a generation other than the current one.
+    let opened = AcknowledgedBatch {
+        batch: open.batch_id.clone(),
+        incarnation: unpacked[0].incarnation.clone(),
+        reserved_at_ms: unpacked[0].reserved_at_ms,
+        manifest: pin_of(&open, '4'),
+    };
+    assert!(conflict(publish(
+        &mut store,
+        0,
+        &[unpacked[0].clone(), opened]
+    )));
+    let mut repinned = unpacked[1].clone();
+    repinned.manifest = pin_of(&acked[0], 'f');
+    repinned.manifest.path = unpacked[1].manifest.path.clone();
+    assert!(conflict(publish(
+        &mut store,
+        0,
+        &[unpacked[0].clone(), repinned]
+    )));
+    assert!(conflict(publish(&mut store, 1, &unpacked[..2])));
+    assert_eq!(publish(&mut store, 0, &unpacked[..2]).unwrap(), 1);
+    // A lost reply's retry finds the generation moved, and a packed batch
+    // is never packed again.
+    assert!(conflict(publish(&mut store, 0, &unpacked[..2])));
+    assert!(conflict(publish(&mut store, 1, &unpacked[1..])));
+    let mut store_r = h.connect();
+    read::session(&mut store_r, Intent::Read, |s| {
+        assert_eq!(packs::generation(s)?, 1);
+        let first = &unpacked[0].batch;
+        assert_eq!(
+            packs::pack_of(s, first, 0)?,
+            None,
+            "generation 0 names the originals"
+        );
+        let pack = packs::pack_of(s, first, 1)?.unwrap();
+        let mut members: Vec<_> = unpacked[..2].iter().map(|b| b.batch.clone()).collect();
+        members.sort();
+        assert_eq!(
+            (pack.generation, &pack.layout, &pack.parquet, &pack.batches),
+            (1, &layout, &parquet, &members)
+        );
+        assert_eq!(packs::pack_of(s, &unpacked[2].batch, 1)?, None);
+        assert_eq!(
+            packs::unpacked(s, 4)?
+                .iter()
+                .map(|b| &b.batch)
+                .collect::<Vec<_>>(),
+            [&unpacked[2].batch]
+        );
+        // Every batch keeps its identity, members and acknowledged pin.
+        for batch in &acked {
+            assert_eq!(
+                read::history_batch(s, &batch.batch_id)?.as_ref(),
+                Some(batch)
+            );
+        }
+        let page = packs::acknowledged(s, None, 2)?;
+        let rest = packs::acknowledged(s, Some(&page[1].batch), 2)?;
+        let mut paged: Vec<_> = page.iter().chain(&rest).map(|b| b.batch.clone()).collect();
+        let sorted = {
+            let mut sorted = paged.clone();
+            sorted.sort();
+            sorted
+        };
+        assert_eq!(paged, sorted);
+        paged.sort();
+        assert_eq!(paged, expected);
+        Ok(())
+    })
+    .unwrap();
+    // The export recovery still resumes the same open reservation.
+    let resumed = read::session(&mut store_r, Intent::Write, |s| read::reserve_history(s, 3))
+        .unwrap()
+        .unwrap();
+    assert_eq!(resumed, open);
 }
 
 fn history_reservations<B: Backend>(h: &mut Harness<B>)

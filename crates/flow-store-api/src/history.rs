@@ -29,6 +29,10 @@
 //! Automations' evaluations are exported the same way, one automation's
 //! range per batch, behind each automation's `exported_evaluation`
 //! watermark ([`reserve_evaluations`]).
+//!
+//! Acknowledged outcome batches are compacted into numbered pack
+//! generations that readers pin ([`packs`], `history_pack` and
+//! `history_pack_member`); compaction never changes a batch's pin.
 
 use crate::read::{Cells, Param, Session, Statement, deployment, render, select};
 use crate::rows::*;
@@ -39,6 +43,7 @@ use flow_model::native_task::valid_digest;
 
 mod evaluations;
 pub use evaluations::*;
+pub mod packs;
 
 /// Lock key that serialises run-manifest reservations of one deployment.
 const HISTORY_RUNS_LOCK: &str = "rustflow/history-runs";
