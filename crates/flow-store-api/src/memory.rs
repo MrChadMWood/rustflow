@@ -17,9 +17,12 @@ fn failed_hook(invocation: &InvocationRow) -> bool {
 }
 
 mod consumers;
+mod journal;
 mod limits;
 mod partitions_orders;
 mod sources;
+
+use journal::{Log, Table};
 
 type Key2 = (String, String);
 
@@ -31,18 +34,27 @@ struct State {
     incarnations: Vec<(String, i64)>,
     plans: BTreeMap<String, Vec<u8>>,
     runs: BTreeMap<String, RunRow>,
-    invocations: BTreeMap<Key2, InvocationRow>,
+    invocations: Table<Key2, InvocationRow>,
+    /// `(run, task)` -> the invocation's predecessor counts.
+    predecessor_counts: Table<Key2, PredecessorCounts>,
+    /// `(run, task)` of every `running` invocation: a claim counts its run's.
+    running: Table<Key2, ()>,
     /// `(run, task, predecessor)`.
-    edges: BTreeMap<(String, String, String, i64), EdgeRow>,
-    attempts: BTreeMap<String, AttemptRow>,
+    edges: Table<(String, String, String, i64), EdgeRow>,
+    /// `(run, predecessor, task)` of every first edge: the successor index.
+    successor_index: Table<(String, String, String), ()>,
+    /// `(run, task, predecessor)` of every first edge whose `seen` is
+    /// `pending`: what a readiness load of `(run, task)` counts first.
+    pending_edges: Table<(String, String, String), ()>,
+    attempts: Table<String, AttemptRow>,
     /// `(run, task, epoch)` -> attempt id.
-    attempt_epochs: BTreeMap<(String, String, i64), String>,
+    attempt_epochs: Table<(String, String, i64), String>,
     /// commit id -> attempt id.
-    commits: BTreeMap<String, String>,
-    acceptances: BTreeMap<String, AcceptanceRow>,
+    commits: Table<String, String>,
+    acceptances: Table<String, AcceptanceRow>,
     /// `(run, task)` -> commit id.
-    accepted: BTreeMap<Key2, String>,
-    outputs: BTreeMap<Key2, OutputRow>,
+    accepted: Table<Key2, String>,
+    outputs: Table<Key2, OutputRow>,
     /// `(commit, asset, partition)`.
     materializations: BTreeMap<(String, String, String), MaterializationRow>,
     /// `(commit, check, partition)`.
@@ -63,8 +75,8 @@ struct State {
     domains: BTreeMap<String, DomainRow>,
     /// `(name, generation)`.
     domain_history: BTreeMap<(String, i64), DomainRow>,
-    events: Vec<EventRow>,
-    event_keys: BTreeSet<(String, String, i64, EventKind)>,
+    events: Log<EventRow>,
+    event_keys: Table<(String, String, i64, EventKind), ()>,
     propagation: BTreeMap<Key2, PropagationRow>,
     generations: BTreeMap<(ScopeKind, String), i64>,
     /// `(run, task, epoch, scope)`.
@@ -102,6 +114,57 @@ struct State {
     /// Consumers and their applications.
     consumers: consumers::Consumers,
 }
+
+/// The tables that grow with the work a deployment holds are journaled
+/// ([`journal`]); a write transaction copies only the rest.
+macro_rules! journaled {
+    ($($field:ident),+ $(,)?) => {
+        impl State {
+            /// Begin writing: journal the growing tables and copy the rest.
+            fn snapshot(&mut self) -> State {
+                $(let $field = std::mem::take(&mut self.$field);)+
+                let copy = self.clone();
+                $(
+                    self.$field = $field;
+                    self.$field.begin();
+                )+
+                copy
+            }
+
+            /// Undo a transaction begun by [`State::snapshot`].
+            fn restore(&mut self, copy: State) {
+                $(
+                    self.$field.rollback();
+                    let $field = std::mem::take(&mut self.$field);
+                )+
+                *self = copy;
+                $(self.$field = $field;)+
+            }
+
+            /// Keep a transaction begun by [`State::snapshot`].
+            fn keep(&mut self) {
+                $(self.$field.commit();)+
+            }
+        }
+    };
+}
+
+journaled!(
+    invocations,
+    predecessor_counts,
+    running,
+    edges,
+    successor_index,
+    pending_edges,
+    attempts,
+    attempt_epochs,
+    commits,
+    acceptances,
+    accepted,
+    outputs,
+    events,
+    event_keys,
+);
 
 /// Handles cloned from one store share its state, like connections to one database.
 #[derive(Clone)]
@@ -200,7 +263,16 @@ pub struct MemoryTx<'a> {
 impl Drop for MemoryTx<'_> {
     fn drop(&mut self) {
         if let Some(backup) = self.backup.take() {
-            *self.state = backup;
+            self.state.restore(backup);
+        }
+    }
+}
+
+impl MemoryTx<'_> {
+    /// Before the transaction's first change.
+    fn writing(&mut self) {
+        if self.backup.is_none() {
+            self.backup = Some(self.state.snapshot());
         }
     }
 }
@@ -330,18 +402,19 @@ impl State {
             return conflict(format!("{}: delete rejected", table.as_str()));
         }
         fn take<K: Ord + Clone, V>(
-            map: &mut BTreeMap<K, V>,
+            map: &mut impl journal::Rows<K, V>,
             limit: usize,
             mut keep: impl FnMut(&K, &V) -> bool,
         ) -> Vec<(K, V)> {
             let keys: Vec<K> = map
+                .rows()
                 .iter()
                 .filter(|(k, v)| keep(k, v))
                 .take(limit)
                 .map(|(k, _)| k.clone())
                 .collect();
             keys.into_iter()
-                .filter_map(|k| map.remove(&k).map(|v| (k, v)))
+                .filter_map(|k| map.remove_row(&k).map(|v| (k, v)))
                 .collect()
         }
         let of = |owner: &String| owner == run;
@@ -424,7 +497,7 @@ impl State {
             RunTable::EventOutbox => {
                 let mut left = limit;
                 let mut kept = Vec::with_capacity(self.events.len());
-                for event in std::mem::take(&mut self.events) {
+                for event in self.events.iter() {
                     if left > 0 && event.run == run {
                         left -= 1;
                         self.event_keys.remove(&(
@@ -434,13 +507,19 @@ impl State {
                             event.kind,
                         ));
                     } else {
-                        kept.push(event);
+                        kept.push(event.clone());
                     }
                 }
-                self.events = kept;
+                self.events.replace(kept);
             }
             RunTable::Edge => {
-                take(&mut self.edges, limit, |(r, _, _, _), _| of(r));
+                for ((run, task, predecessor, _), _) in
+                    take(&mut self.edges, limit, |(r, _, _, _), _| of(r))
+                {
+                    self.pending_edges
+                        .remove(&(run.clone(), task.clone(), predecessor.clone()));
+                    self.successor_index.remove(&(run, predecessor, task));
+                }
             }
             RunTable::Reservation => {
                 take(&mut self.reservations, limit, |(r, ..), _| of(r));
@@ -465,7 +544,10 @@ impl State {
                 }
             }
             RunTable::Invocation => {
-                take(&mut self.invocations, limit, |(r, _), _| of(r));
+                for (position, _) in take(&mut self.invocations, limit, |(r, _), _| of(r)) {
+                    self.predecessor_counts.remove(&position);
+                    self.running.remove(&position);
+                }
             }
             RunTable::Run => {
                 self.runs.remove(run);
@@ -561,38 +643,74 @@ impl State {
 
     /// Successor tasks of `task`, ascending.
     fn successors(&self, run: &str, task: &str) -> Vec<String> {
-        self.edges
-            .range((run.to_owned(), String::new(), String::new(), 0)..)
-            .take_while(|((r, _, _, _), _)| r == run)
-            .filter(|((_, _, predecessor, binding), _)| predecessor == task && *binding == 0)
-            .map(|((_, successor, _, _), _)| successor.clone())
+        self.successor_index
+            .range((run.to_owned(), task.to_owned(), String::new())..)
+            .take_while(|((r, p, _), _)| r == run && p == task)
+            .map(|((_, _, successor), _)| successor.clone())
             .collect()
     }
 
-    fn dependent(&self, row: &InvocationRow) -> StoreResult<Dependent> {
-        let predecessors = self
-            .edges_of(&row.id.run, &row.id.task)
-            .filter(|edge| edge.binding == 0)
+    /// `row` with its counts and its first edges: the one from `from`, or
+    /// every one.
+    fn dependent(&self, row: &InvocationRow, from: Option<&str>) -> StoreResult<Dependent> {
+        let (run, task) = (&row.id.run, &row.id.task);
+        let edges: Vec<&EdgeRow> = match from {
+            // The edge from `from`, and every edge not counted yet.
+            Some(predecessor) => {
+                let edge = |from: &str| {
+                    self.edges
+                        .get(&(run.clone(), task.clone(), from.to_owned(), 0))
+                };
+                let pending = self
+                    .pending_edges
+                    .range((run.clone(), task.clone(), String::new())..)
+                    .take_while(|((r, t, _), _)| r == run && t == task)
+                    .filter(|((_, _, other), _)| other != predecessor)
+                    .filter_map(|((_, _, other), _)| edge(other));
+                edge(predecessor).into_iter().chain(pending).collect()
+            }
+            None => self
+                .edges_of(run, task)
+                .filter(|edge| edge.binding == 0)
+                .collect(),
+        };
+        let edges = edges
+            .into_iter()
             .map(|edge| {
-                Ok((
-                    edge.predecessor.clone(),
-                    self.state_of(&edge.run, &edge.predecessor)?,
-                    edge.kind,
-                ))
+                Ok(DependentEdge {
+                    predecessor: edge.predecessor.clone(),
+                    kind: edge.kind,
+                    seen: edge.seen,
+                    state: self.state_of(&edge.run, &edge.predecessor)?,
+                })
             })
             .collect::<StoreResult<_>>()?;
         Ok(Dependent {
             invocation: row.clone(),
-            predecessors,
+            counts: self.counts_of(row),
+            edges,
         })
     }
 
-    fn waiting_dependents(&self, run: &str, tasks: &[String]) -> StoreResult<Vec<Dependent>> {
+    fn counts_of(&self, row: &InvocationRow) -> PredecessorCounts {
+        self.predecessor_counts
+            .get(&key(&row.id))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The `waiting` ones among `tasks`, each with its edge from `from`.
+    fn waiting_dependents(
+        &self,
+        run: &str,
+        from: &str,
+        tasks: &[String],
+    ) -> StoreResult<Vec<Dependent>> {
         tasks
             .iter()
             .filter_map(|task| self.invocations.get(&(run.to_owned(), task.clone())))
             .filter(|row| row.state == InvocationState::Waiting)
-            .map(|row| self.dependent(row))
+            .map(|row| self.dependent(row, Some(from)))
             .collect()
     }
 
@@ -618,7 +736,7 @@ impl Tx for MemoryTx<'_> {
     }
 
     fn fresh_id(&mut self) -> StoreResult<String> {
-        self.backup.get_or_insert_with(|| self.state.clone());
+        self.writing();
         self.state.next_id += 1;
         Ok(format!("{:032x}", self.state.next_id))
     }
@@ -694,10 +812,9 @@ impl Tx for MemoryTx<'_> {
             worker: state.workers.get(&selector.worker_incarnation).cloned(),
             run: state.run_of(&id.run)?,
             run_running: state
-                .invocations
+                .running
                 .range((id.run.clone(), String::new())..)
                 .take_while(|((run, _), _)| run == &id.run)
-                .filter(|(_, row)| row.state == InvocationState::Running)
                 .count() as i64,
             predecessors,
             invocation,
@@ -728,7 +845,7 @@ impl Tx for MemoryTx<'_> {
                 if successors.len() > fanout as usize {
                     Dependents::Deferred
                 } else {
-                    Dependents::Loaded(state.waiting_dependents(&id.run, &successors)?)
+                    Dependents::Loaded(state.waiting_dependents(&id.run, &id.task, &successors)?)
                 }
             }
         };
@@ -871,7 +988,7 @@ impl Tx for MemoryTx<'_> {
         let more = remaining.len() > limit as usize;
         remaining.truncate(limit as usize);
         Ok(Some(PropagationPage {
-            dependents: state.waiting_dependents(&row.run, &remaining)?,
+            dependents: state.waiting_dependents(&row.run, &row.task, &remaining)?,
             next: remaining.last().filter(|_| more).cloned(),
             row,
             moved: false,
@@ -903,7 +1020,7 @@ impl Tx for MemoryTx<'_> {
             next: rows.last().filter(|_| more).map(|row| row.id.clone()),
             dependents: rows
                 .into_iter()
-                .map(|row| state.dependent(row))
+                .map(|row| state.dependent(row, None))
                 .collect::<StoreResult<_>>()?,
         })
     }
@@ -2646,7 +2763,7 @@ impl Tx for MemoryTx<'_> {
         if self.intent != Intent::Write {
             return conflict("apply in a read transaction");
         }
-        self.backup.get_or_insert_with(|| self.state.clone());
+        self.writing();
         let state = &mut *self.state;
         for mutation in mutations {
             match mutation {
@@ -2695,6 +2812,12 @@ impl Tx for MemoryTx<'_> {
                     _ => return conflict("run missing or already cancelled"),
                 },
                 Mutation::InsertInvocation(row) => {
+                    state
+                        .predecessor_counts
+                        .insert(key(&row.id), PredecessorCounts::default());
+                    if row.state == InvocationState::Running {
+                        state.running.insert_key(key(&row.id));
+                    }
                     if state.invocations.insert(key(&row.id), row).is_some() {
                         return conflict("invocation exists");
                     }
@@ -2706,8 +2829,55 @@ impl Tx for MemoryTx<'_> {
                         row.predecessor.clone(),
                         row.binding,
                     );
+                    if row.binding == 0 {
+                        state.successor_index.insert(
+                            (row.run.clone(), row.predecessor.clone(), row.task.clone()),
+                            (),
+                        );
+                        if row.seen == PredecessorOutcome::Pending {
+                            state.pending_edges.insert_key((
+                                row.run.clone(),
+                                row.task.clone(),
+                                row.predecessor.clone(),
+                            ));
+                        }
+                    }
                     if state.edges.insert(position, row).is_some() {
                         return conflict("edge exists");
+                    }
+                }
+                Mutation::CountPredecessors {
+                    run,
+                    task,
+                    expect,
+                    counts,
+                    seen,
+                } => {
+                    let position = (run, task);
+                    if !state.invocations.contains_key(&position) {
+                        return conflict("counts of a missing invocation");
+                    }
+                    match state.predecessor_counts.get_mut(&position) {
+                        Some(stored) if *stored == expect => *stored = counts,
+                        _ => return conflict("predecessor counts changed"),
+                    }
+                    let (run, task) = position;
+                    for (predecessor, outcome) in seen {
+                        match state.edges.get_mut(&(
+                            run.clone(),
+                            task.clone(),
+                            predecessor.clone(),
+                            0,
+                        )) {
+                            Some(edge) => edge.seen = outcome,
+                            None => return conflict("counted edge missing"),
+                        }
+                        let pending = (run.clone(), task.clone(), predecessor);
+                        if outcome == PredecessorOutcome::Pending {
+                            state.pending_edges.insert_key(pending);
+                        } else {
+                            state.pending_edges.remove(&pending);
+                        }
                     }
                 }
                 Mutation::InsertWorker(row) => {
@@ -2807,6 +2977,16 @@ impl Tx for MemoryTx<'_> {
                             && row.state == expect_state
                             && row.epoch == expect_epoch =>
                     {
+                        match (row.state, set.state) {
+                            (InvocationState::Running, InvocationState::Running) => {}
+                            (InvocationState::Running, _) => {
+                                state.running.remove(&key(&id));
+                            }
+                            (_, InvocationState::Running) => {
+                                state.running.insert_key(key(&id));
+                            }
+                            _ => {}
+                        }
                         row.state = set.state;
                         row.epoch = set.epoch;
                         row.retries_used = set.retries_used;
@@ -2974,7 +3154,7 @@ impl Tx for MemoryTx<'_> {
                 }
                 Mutation::InsertEvent(row) => {
                     let position = (row.run.clone(), row.task.clone(), row.epoch, row.kind);
-                    if !state.event_keys.insert(position) {
+                    if !state.event_keys.insert_key(position) {
                         return conflict("event exists");
                     }
                     state.events.push(row);
@@ -3340,7 +3520,9 @@ impl Tx for MemoryTx<'_> {
     }
 
     fn commit(mut self) -> StoreResult<CommitOutcome> {
-        self.backup = None;
+        if self.backup.take().is_some() {
+            self.state.keep();
+        }
         Ok(CommitOutcome::Committed)
     }
 }

@@ -298,14 +298,29 @@ pub struct HoldDetail {
     pub limits: Vec<crate::limits::LimitReservationRow>,
 }
 
-/// A waiting invocation with the states its trigger rule reads.
+/// A waiting invocation with what its trigger rule reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dependent {
     pub invocation: InvocationRow,
-    /// `(predecessor task, state, edge kind)` of each first edge
-    /// (`binding = 0`), ordered by task. An `asset` edge orders but does
-    /// not count in the trigger rule.
-    pub predecessors: Vec<(String, InvocationState, EdgeKind)>,
+    /// Its stored predecessor counts.
+    pub counts: PredecessorCounts,
+    /// The first edges (`binding = 0`) the load examined, ordered by
+    /// predecessor: the one from the predecessor that names the load (a
+    /// completion's task, a propagation row's task), or every one for
+    /// [`Tx::load_waiting`]. The per-predecessor loads therefore read one
+    /// edge per dependant, whatever its number of predecessors.
+    pub edges: Vec<DependentEdge>,
+}
+
+/// One first edge of a [`Dependent`] with its predecessor's current state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependentEdge {
+    pub predecessor: String,
+    pub kind: EdgeKind,
+    /// What the dependant's counts count for it (`edge.seen`).
+    pub seen: PredecessorOutcome,
+    /// The predecessor's state, read after the dependant's lock.
+    pub state: InvocationState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -487,8 +502,23 @@ pub enum Mutation {
         run: String,
         at_ms: i64,
     },
+    /// Inserts the invocation with zero [`PredecessorCounts`].
     InsertInvocation(InvocationRow),
     InsertEdge(EdgeRow),
+    /// Record what a task's trigger rule counts: each named first edge
+    /// (`binding = 0`, from the predecessor task named) of `(run, task)`
+    /// takes its `seen` outcome and the invocation takes `counts`.
+    /// Expects the invocation's stored counts to be `expect` and every
+    /// named edge to exist. Written only under the task's own row lock
+    /// (it is the command's invocation or a locked dependant), so the
+    /// edge rows need no lock of their own.
+    CountPredecessors {
+        run: String,
+        task: String,
+        expect: PredecessorCounts,
+        counts: PredecessorCounts,
+        seen: Vec<(String, PredecessorOutcome)>,
+    },
     InsertWorker(WorkerRow),
     /// No effect when the revision already holds the identical document.
     InsertCapability(CapabilityRow),
@@ -772,8 +802,9 @@ pub trait Tx {
 
     /// Locks the fence's invocation and attempt, then, when `commit` is given,
     /// the `waiting` direct successors, provided there are at most `fanout`
-    /// direct successors in any state. Predecessor states of those successors
-    /// are read only after their locks are held. Without `commit` (renewal)
+    /// direct successors in any state. Each dependant carries its counts and
+    /// its one edge from the fence's task, read only after its lock is
+    /// held. Without `commit` (renewal)
     /// `prior` is `None` and `dependents` is `Loaded(vec![])`.
     fn load_completion_context(
         &mut self,
@@ -809,14 +840,15 @@ pub trait Tx {
     -> StoreResult<RunPage>;
 
     /// One propagation row (the smallest `(run, task)`; PostgreSQL may skip
-    /// locked rows) and up to `limit` successors of its task after its cursor.
-    /// A backend whose writers run concurrently reports a row another
-    /// transaction moved meanwhile as [`PropagationPage::moved`], never as
-    /// an error.
+    /// locked rows) and up to `limit` successors of its task after its cursor;
+    /// each `waiting` one carries its counts, its edge from that task and its
+    /// `pending` edges. A backend whose writers run concurrently reports a
+    /// row another transaction moved meanwhile as [`PropagationPage::moved`],
+    /// never as an error.
     fn load_propagation(&mut self, limit: u32) -> StoreResult<Option<PropagationPage>>;
 
     /// Up to `limit` `waiting` invocations of sealed runs after `after`, in
-    /// `(run, task)` order.
+    /// `(run, task)` order, each with its counts and every first edge.
     fn load_waiting(
         &mut self,
         after: Option<&InvocationId>,

@@ -14,8 +14,8 @@ use crate::plan::{self, Diagnostic, Limits, PlanSpec, TaskSpec};
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{InvocationId, valid_key};
 use flow_store_api::{
-    Dependent, Dependents, EdgeKind, EdgeRow, ExpansionRow, InvocationRow, InvocationState,
-    Mutation, RunRow, StoreError, Tx,
+    Dependent, DependentEdge, Dependents, EdgeKind, EdgeRow, ExpansionRow, InvocationRow,
+    InvocationState, Mutation, PredecessorOutcome, RunRow, StoreError, Tx,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -311,25 +311,32 @@ pub struct Sealing {
 impl Sealing {
     /// Overlay the new children, `ready`, on the producer's loaded
     /// dependants that hold an `expansion` edge to it, so the completion
-    /// that advances them reads the children it is about to write.
+    /// that advances them counts the children it is about to write. Their
+    /// edges are inserted `pending` ([`PredecessorOutcome::Pending`]), so
+    /// the completion moves each to `open` in the dependant's counts; a
+    /// dependant not loaded here counts them at its next readiness load.
     pub fn overlay(&self, dependents: &mut Dependents) {
         let Dependents::Loaded(dependents) = dependents else {
             return;
         };
-        for Dependent { predecessors, .. } in dependents {
-            if predecessors
+        for Dependent { edges, .. } in dependents {
+            if edges
                 .iter()
-                .any(|(task, _, kind)| *task == self.producer && *kind == EdgeKind::Expansion)
+                .any(|edge| edge.predecessor == self.producer && edge.kind == EdgeKind::Expansion)
             {
-                predecessors.extend(
-                    self.children
-                        .iter()
-                        .map(|child| (child.clone(), InvocationState::Ready, EdgeKind::Control)),
-                );
+                edges.extend(self.children.iter().map(|child| DependentEdge {
+                    predecessor: child.clone(),
+                    kind: EdgeKind::Control,
+                    seen: PredecessorOutcome::Pending,
+                    state: InvocationState::Ready,
+                }));
             }
         }
     }
 
+    /// What the sealing writes. The edges it inserts must precede the
+    /// counts a completion writes for them, so the caller applies these
+    /// first.
     pub fn mutations(self) -> Vec<Mutation> {
         self.mutations
     }
@@ -461,6 +468,9 @@ pub fn seal<T: Tx + ?Sized>(
                 parameter: edge.parameter.clone(),
                 optional: edge.optional,
                 binding: edge.binding,
+                // The child is inserted `ready` with zero counts and is
+                // never waiting: its edge counts nowhere.
+                seen: PredecessorOutcome::Pending,
             })
         }));
         mutations.extend(joins.iter().map(|join| {
@@ -473,6 +483,7 @@ pub fn seal<T: Tx + ?Sized>(
                 parameter: None,
                 optional: false,
                 binding: 0,
+                seen: PredecessorOutcome::Pending,
             })
         }));
         mutations.extend(cancelled);

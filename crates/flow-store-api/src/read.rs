@@ -1303,6 +1303,7 @@ fn edge_row(row: Vec<Cell>) -> StoreResult<EdgeRow> {
         parameter: c.opt_text()?,
         optional: c.bool()?,
         binding: c.int()?,
+        seen: c.word(PredecessorOutcome::parse)?,
     })
 }
 

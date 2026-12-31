@@ -19,7 +19,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/lib.rs` | `Engine<S>`: one method per command; transaction plumbing only |
 | `src/decide.rs` | The pure decisions: guards, admission, `next_state`, dependant evaluation, recovery, cancellation |
 | `src/protect.rs` | Write scopes, once admissions, holds and the five resolution actions: what admission reserves, what an outcome releases, and `decide_resolve` with the one audit-record encoding |
-| `src/trigger.rs` | The five trigger rules over predecessor states |
+| `src/trigger.rs` | The trigger rules over predecessor outcome counts |
 | `src/retry.rs` | Retry policy: classification, backoff, jitter, maximum delay |
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
 | `src/envelope.rs` | The outcome envelope, its digest, keyed instances (`SLOT@KEY`), empty slices and the output contract check |
@@ -319,8 +319,43 @@ values and the unavailability records of those outputs. It also reads
 Guard 4 evaluates the trigger rule over every first edge (`binding = 0`) except those of
 kind `asset`: an `asset` edge only orders, so it keeps a task the rule would admit pending
 (`Wait::Predecessors`) until its producer is terminal and counts for nothing else
-(`decide::readiness`, used by the guard and by `advance_dependents`; `Dependent.predecessors`
-carries each edge's kind).
+(`decide::readiness` over the claim's edges; `decide::counted_readiness` over the counts).
+
+### Incremental readiness
+
+A waiting task does not re-read its predecessors to decide readiness. Its invocation row
+carries `PredecessorCounts` (`predecessors_open`, `_succeeded`, `_failed`, `_skipped` over
+its non-asset first edges, and `predecessors_ordering`, the asset edges whose producer is
+not terminal), and each first edge records the outcome it was last counted as
+(`edge.seen`: `open`, `succeeded`, `failed` or `skipped`; `failed` covers `failed`,
+`upstream_failed` and `cancelled`). The counts always equal the sum of `seen` over the
+edges.
+
+- Submission counts every edge `open`, except a linked run's bound and skipped
+  predecessors, which start `succeeded` or `skipped` (`link::initial_outcome`).
+- An `expansion` edge counts as its producer until the producer succeeds and for
+  nothing afterwards. The sealing inserts each join's edges to the children `pending`
+  (counted nowhere); every readiness load of a dependant returns its `pending` edges
+  besides the one from the settling task (partial index `edge_pending`), so the first
+  one counts them, before the producer's own edge can let the join go. The completion
+  that seals overlays the children on the joins it loaded and writes the sealing
+  first, so it counts them itself.
+- When a predecessor's state changes, `advance_dependents` loads, for each waiting
+  successor, its counts and the one edge from that predecessor (`Dependent.edges`), moves
+  that edge from `seen` to its current outcome with one `Mutation::CountPredecessors`
+  (guarded by the counts it read), and decides from the counts
+  (`trigger::decide`). The completion does this inline within `Limits::fanout`; above it
+  a `propagation` page does it later, again for the one predecessor.
+- `reconcile` (`Tx::load_waiting`) loads every edge of a waiting invocation and moves
+  each one whose `seen` disagrees with its predecessor's state, so it repairs counts a
+  lost propagation hint left behind. Moving an edge is idempotent: a later propagation
+  for an edge already counted finds `seen` current and writes nothing.
+- A run with an N-predecessor join therefore reads N edges of it in all, and each
+  completion reads one edge of each waiting successor. Terminal states are final within
+  a run (a rerun is a new linked run), so no edge moves back from a terminal outcome.
+
+Counts and `seen` are written only under the waiting invocation's own row lock (lock 4
+for its own submission, lock 6 for a dependant), so they add no lock to the order.
 
 A `Wait` writes nothing. A `Settle` (deadline passed, trigger rule can no longer be met)
 commits a terminal state without running user code. A `Refuse` is `Rejection::Stale`,
@@ -840,7 +875,8 @@ names an existing domain revision, its pinned input slices, order members and de
 name invocations of the run, a bound input's commit exists or its run has a tombstone, a
 gate naming a stream has its order member; a domain has no member above its revision, a multi domain's definition parses, a
 multi domain's dimensions and every asset binding's domain exist, no record disagrees with
-its asset's binding, an export watermark is at most its automation's evaluation, and
+its asset's binding, an export watermark is at most its automation's evaluation, each
+waiting invocation's predecessor counts equal the outcomes its edges record (`seen`), and
 every order unit or mark names an existing stream, with a unit's commit existing or its
 run tombstoned. It reports unsettled invocations with an
 absolute deadline as cutoffs. `activate_restored` repeats the scan in its write
@@ -1495,7 +1531,9 @@ and an evaluator group second.
   with the cancel flag. An outcome that already won stands.
 - **Trigger rules read terminal states only.** `failed`, `upstream_failed` and `cancelled`
   count as failed; `skipped` is separate. `all_success` and `none_failed*` settle as soon
-  as one failure is known; `one_success` becomes ready on the first success.
+  as one failure is known; `one_success` becomes ready on the first success. Every rule,
+  hooks included, decides from the waiting task's predecessor counts (see "Incremental
+  readiness").
 - **Successor readiness is bounded.** A completion evaluates its `waiting` direct
   successors itself when there are at most `Limits::fanout`; otherwise, and for every
   terminal state reached outside a completion, it writes one `propagation` row. A
@@ -1517,6 +1555,11 @@ and an evaluator group second.
   bound and admission on every store.
   The project cases (`conformance/project.rs`) cover plan determinism, apply and replay,
   stale and edited plans, ownership and registered-flow revisions on every store.
+  The join cases (`conformance/joins.rs`) run a join at `max_edges_per_task` end to end
+  and assert, by `Controls::dependent_edge_reads`, one dependant edge read per
+  predecessor completion; every trigger rule at width inline and by propagation; a
+  restored half-settled join; reconcile after lost propagation; and a linked rerun whose
+  bound predecessors are counted at submission.
 - `tests/interleavings.rs`: every command sequence up to depth five by two workers and a
   controller on a two-task run, with the protocol invariants checked after each step;
   and every sequence up to depth four of two schedule evaluators, a lost evaluation

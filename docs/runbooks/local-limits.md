@@ -126,11 +126,12 @@ names. A plan that an older route keeps allows 64 data inputs and 64 distinct
 predecessor tasks. `rflow plan`, `rflow project plan`, apply and run
 refuse a task above either bound the same way, with
 `TASK_PREDECESSORS_LIMIT: task finish declares 10001 predecessors; at most 10000`.
-A join within the bound needs no intermediate barrier tasks. Each completion
-reads the states of every predecessor of the waiting join, so that work grows
-with the square of the join's width: a join of 1,000 reads about half a
-million predecessor states over its run, one at the full bound about fifty
-million. The source is at
+A join within the bound needs no intermediate barrier tasks. A waiting task
+keeps a count of its predecessors' outcomes, updated in the transaction that
+settles each predecessor, so a completion reads one edge of each waiting
+successor however wide it is: a join at the full bound costs its run 10,000
+edge reads in all, not one read of every predecessor per completion. The
+source is at
 most 8 MiB. Specialized routes (named returns, once,
 mapped windows, asset selection
 and linked repair) keep 64 tasks and 64 KiB of source and refuse a larger

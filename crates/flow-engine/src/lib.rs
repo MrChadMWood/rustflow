@@ -1295,7 +1295,16 @@ impl<S: Store> Engine<S> {
                         .text(),
                     },
                 }));
+                // Each edge counts its predecessor's state at insert: open,
+                // or what a linked run binds or skips it as.
+                let seen =
+                    |predecessor: &str| link::initial_outcome(decision.as_ref(), predecessor);
+                let mut counts = PredecessorCounts::default();
                 mutations.extend(task.after.iter().map(|edge| {
+                    let seen = seen(&edge.predecessor);
+                    if edge.binding == 0 {
+                        counts.add(edge.kind, seen);
+                    }
                     Mutation::InsertEdge(EdgeRow {
                         run: name.clone(),
                         task: task.task.clone(),
@@ -1305,11 +1314,14 @@ impl<S: Store> Engine<S> {
                         parameter: edge.parameter.clone(),
                         optional: edge.optional,
                         binding: edge.binding,
+                        seen,
                     })
                 }));
                 // The derived `asset` edges: they order, the trigger rule
                 // ignores them (`partition::asset_edges`).
                 mutations.extend(producers.iter().map(|producer| {
+                    let seen = seen(producer);
+                    counts.add(EdgeKind::Asset, seen);
                     Mutation::InsertEdge(EdgeRow {
                         run: name.clone(),
                         task: task.task.clone(),
@@ -1319,8 +1331,18 @@ impl<S: Store> Engine<S> {
                         parameter: None,
                         optional: false,
                         binding: 0,
+                        seen,
                     })
                 }));
+                if counts != PredecessorCounts::default() {
+                    mutations.push(Mutation::CountPredecessors {
+                        run: name.clone(),
+                        task: task.task.clone(),
+                        expect: PredecessorCounts::default(),
+                        counts,
+                        seen: Vec::new(),
+                    });
+                }
                 if let Some(bound) = decision
                     .as_ref()
                     .and_then(|decision| decision.task(&task.task))
@@ -1939,8 +1961,10 @@ impl<S: Store> Engine<S> {
                 let facts =
                     order::accept(&mut tx, &mutations, ctx.invocation.as_ref(), ctx.now_ms)?;
                 mutations.extend(facts);
-                // The expansion row, the children and their edges.
-                mutations.extend(
+                // The expansion row, the children and their edges, first:
+                // the dependants' counts above move the edges it inserts.
+                mutations.splice(
+                    0..0,
                     sealing
                         .map(expansion::Sealing::mutations)
                         .unwrap_or_default(),

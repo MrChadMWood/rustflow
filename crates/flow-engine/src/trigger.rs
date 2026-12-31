@@ -1,13 +1,18 @@
-//! Trigger rules over durable predecessor states.
+//! Trigger rules over durable predecessor outcomes.
 //!
 //! The one evaluation function behind the ready projection, the claim guard,
-//! propagation and reconcile. It reads only predecessor states, so it is
-//! idempotent and its answer can be rebuilt at any time. Only terminal states
-//! decide; `held` and every other non-terminal state keep a dependant waiting.
-//! A cancelled predecessor counts with the failed ones: its dependants did
-//! not get what they asked for, and nothing was skipped by design.
+//! propagation and reconcile. It reads only how many predecessors are in
+//! each [`PredecessorOutcome`], so it is idempotent and its answer can be
+//! rebuilt at any time: a dependant's stored [`PredecessorCounts`] are moved
+//! one edge at a time as predecessors settle, and reconcile recounts them
+//! from the states. Only terminal states decide; `held` and every other
+//! non-terminal state keep a dependant waiting. A cancelled predecessor
+//! counts with the failed ones: its dependants did not get what they asked
+//! for, and nothing was skipped by design.
 
-use flow_store_api::{InvocationState, TriggerRule};
+use flow_store_api::{
+    EdgeKind, InvocationState, PredecessorCounts, PredecessorOutcome, TriggerRule,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Readiness {
@@ -20,19 +25,21 @@ pub enum Readiness {
     UpstreamFailed,
 }
 
+/// The rule over the counted predecessors' states.
 pub fn evaluate(rule: TriggerRule, states: impl IntoIterator<Item = InvocationState>) -> Readiness {
-    use InvocationState as S;
-    let (mut total, mut succeeded, mut failed, mut skipped) = (0u32, 0u32, 0u32, 0u32);
-    for state in states {
-        total += 1;
-        match state {
-            S::Succeeded => succeeded += 1,
-            S::Failed | S::UpstreamFailed | S::Cancelled => failed += 1,
-            S::Skipped => skipped += 1,
-            S::Waiting | S::Ready | S::Running | S::Deferred | S::RetryWait | S::Held => {}
-        }
-    }
-    let pending = total - succeeded - failed - skipped > 0;
+    let counts = PredecessorCounts::of(
+        states
+            .into_iter()
+            .map(|state| (EdgeKind::Control, PredecessorOutcome::of(state))),
+    );
+    decide(rule, &counts)
+}
+
+/// The rule over stored counts; `ordering` is not read here.
+pub fn decide(rule: TriggerRule, counts: &PredecessorCounts) -> Readiness {
+    let (succeeded, failed, skipped) = (counts.succeeded, counts.failed, counts.skipped);
+    let total = counts.total();
+    let pending = counts.open > 0;
     let pending_or = |decided| if pending { Readiness::Pending } else { decided };
     if total == 0 {
         return Readiness::Ready;
