@@ -1899,21 +1899,21 @@ with DAG('failed_closed_evidence') as workflow:
             self.assertEqual(self.catalog_image(connection), before)
         self.assertEqual(self.task_marker.read_text(), 'produce\n')
 
-    # Its subject is the invocation policy overall deadline (15 s, slept past);
+    # Its subject is the invocation policy overall deadline (clock advanced past);
     # the profile owner/task/reader lifetimes of the later recovery and cleanup
     # commands are incidental and are raised (wall_clock_profile.py).
     @wall_clock_incidental
     def test_closed_finalization_after_expired_mapped_successor_preserves_failure_and_owned_cleanup(self):
         self.check_closed_mapped_successor_cleanup(proposal_retention=False)
 
-    # Its subject is the invocation policy overall deadline (15 s, slept past);
+    # Its subject is the invocation policy overall deadline (clock advanced past);
     # the profile owner/task/reader lifetimes of the later recovery and cleanup
     # commands are incidental and are raised (wall_clock_profile.py).
     @wall_clock_incidental
     def test_unused_proposal_retention_capability_preserves_closed_mapped_successor_cleanup(self):
         self.check_closed_mapped_successor_cleanup(proposal_retention=True)
 
-    # Its subject is the invocation policy overall deadline (15 s, slept past);
+    # Its subject is the invocation policy overall deadline (clock advanced past);
     # the profile owner/task/reader lifetimes of the later recovery and cleanup
     # commands are incidental and are raised (wall_clock_profile.py).
     @wall_clock_incidental
