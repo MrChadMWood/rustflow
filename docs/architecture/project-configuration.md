@@ -1292,6 +1292,28 @@ runs that revision, whatever a later `project apply` registers.
   of members consumed and the last key. When every member is consumed and
   finished, the campaign is `completed`. A retired or missing flow passes
   nothing over: the campaign waits (`target_retired`, `target_missing`).
+- **Wake on a member's end.** The transaction that ends a member run (its
+  last invocation turning terminal: a completion, a propagation, a
+  cancellation, an expiry, a resolution) also sets the campaign's
+  `due_at_ms` to now, so the same worker's next automation pass admits the
+  next member at once. It locks the backfill row after the run's rows and
+  re-reads the run's states under that lock, so two workers that end the
+  run's last two invocations concurrently still wake it, and an evaluation
+  is made once per due point. A request dispatched after its run already
+  ended wakes the campaign in the dispatch mark. The ten-second fallback
+  due time only bounds waits no member's end reports (a passed-over key).
+- **Outcome.** `rflow backfills show` reports `outcome` (`result`: running;
+  waiting behind the failed member `waiting_on` under `sequential` with
+  `on-failure: wait`; unsealed; paused; succeeded; failed, when a member
+  failed, was cancelled or was recorded `predecessor_failed`; cancelled).
+  `rflow backfills wait NAME` runs one `--once` worker that does not exit
+  idle while something of the campaign waits for a stored time (its own due
+  time with nothing outstanding, a pending member, a member run's retry,
+  deferral or limit wait, a running attempt's lease), then prints the
+  outcome and exits 0 (succeeded), 1 (`BACKFILL_FAILED`), 4
+  (`BACKFILL_BLOCKED`), 5 (`BACKFILL_CANCELLED`) or 6 (`BACKFILL_ACTIVE`:
+  stopped first). The worker's exit event counts `awaits`, the times it
+  slept to such a time.
 - **Operator commands.** `pause` stops admission (open runs continue) and
   `resume` restarts it; `cancel --reason TEXT [--runs]` records pending
   members `skipped: cancelled`, ends the campaign `cancelled` with the

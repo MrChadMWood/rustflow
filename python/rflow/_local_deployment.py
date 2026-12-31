@@ -113,6 +113,8 @@ _USAGE = """usage:
   rflow backfills pause|resume NAME (--backend NAME | --profile FILE | --target T)
   rflow backfills cancel NAME --reason TEXT [--runs] (--backend NAME | --profile FILE | --target T)
   rflow backfills repair NAME KEY (--backend NAME | --profile FILE | --target T)
+  rflow backfills wait NAME (--backend NAME | --profile FILE | --target T)
+                      [worker options]
   rflow sensors list (--backend NAME | --profile FILE | --target T)
                     [--after NAME] [--limit N]
   rflow sensors show NAME (--backend NAME | --profile FILE | --target T)
@@ -282,13 +284,21 @@ commands:
                         run at once; repeating the same command replays
   backfills list        list backfill campaigns: state, who started them
                         (started_by), the pinned revision and progress
-  backfills show        one campaign: its definition, coverage counts, a page
-                        of its members by key and its latest evaluations
+  backfills show        one campaign: its definition, coverage counts, its
+                        outcome (running, waiting behind a failed member,
+                        unsealed, paused, succeeded, failed or cancelled),
+                        a page of its members by key and its latest
+                        evaluations
   backfills pause       stop admitting members (running ones continue)
   backfills resume      admit members again
   backfills cancel      end the campaign: pending members are recorded
                         cancelled; with --runs, running ones are cancelled
   backfills repair      re-run a failed member as a linked rerun of its run
+  backfills wait        work the deployment like `rflow run --target T`
+                        until campaign NAME ends, sleeping until its next
+                        stored due time between passes; prints its outcome
+                        and exits 0 only if it completed with every member
+                        succeeded (see below)
   sensors list          list the sensors (@sensor functions) an applied
                         project declared: state, cursor and its revision,
                         the evaluation in flight, next due time and last
@@ -489,6 +499,27 @@ a deferral, or a named limit's slot, rate or timed pause) it sleeps until
 the earliest and goes on, however long that is. Stopped meanwhile, it leaves
 the run active and the next `rflow run --target T` goes on with it. Without
 FLOW it does the work that is due now and exits.
+
+rflow backfills wait NAME runs one worker (`rflow worker --once` with the
+worker options, such as --max-wall) that works until campaign NAME ends: a
+member run's end makes the campaign due in the same commit, so the next
+member is requested and claimed in the same pass; while nothing can move
+before a stored time (a member's retry or a lease of another worker) it
+sleeps until then. It prints the worker's events, then one "backfill"
+line with the campaign's state, outcome and coverage. Exit status:
+  0  the campaign completed and every member succeeded or was passed over
+  1  BACKFILL_FAILED: it completed and a member failed, was cancelled or
+     was recorded skipped behind a failure (on-failure: fail)
+  2  a usage error, or BACKFILL_NOT_FOUND
+  3  the worker was stopped by a second signal
+  4  BACKFILL_BLOCKED: it waits for an operator: behind a failed member
+     (on-failure: wait; `rflow backfills repair NAME KEY`), paused
+     (`rflow backfills resume NAME`), unsealed (repeat its create), or a
+     member run is blocked by held work (`rflow recovery list`)
+  5  BACKFILL_CANCELLED: it was cancelled
+  6  BACKFILL_ACTIVE: it is still running when the worker stopped (its
+     --max-wall, a drain, or member work this worker may not take); run
+     the command again to go on
 
 A flow may limit its active runs in the project file
 (flows.settings.FLOW.max-active-runs: N, applied with `rflow project apply`).
@@ -1146,6 +1177,127 @@ _RUN_WORDS = {"failed": "failed", "cancelled": "was cancelled",
               "blocked": "is blocked until an operator resolves its held work"}
 
 
+# `rflow backfills wait` exit statuses by the campaign's outcome.
+_BACKFILL_EXITS = {"succeeded": (0, None), "failed": (1, "BACKFILL_FAILED"),
+                   "waiting": (4, "BACKFILL_BLOCKED"), "paused": (4, "BACKFILL_BLOCKED"),
+                   "unsealed": (4, "BACKFILL_BLOCKED"), "cancelled": (5, "BACKFILL_CANCELLED"),
+                   "running": (6, "BACKFILL_ACTIVE")}
+
+
+def _backfills_wait(argv):
+    """``rflow backfills wait NAME``: one worker that works until campaign
+    NAME ends, then its outcome as one JSON line and as the exit status."""
+    try:
+        argv, target_name, project = _split_target(argv)
+    except ValueError as exc:
+        print(f"rflow: {exc}", file=sys.stderr)
+        return 2
+    parser = _Parser(prog="rflow backfills wait", add_help=False, allow_abbrev=False)
+    parser.add_argument("name")
+    parser.add_argument("--backend")
+    parser.add_argument("--profile")
+    for flag in _WORKER_VALUES:
+        parser.add_argument(flag)
+    for flag in _WORKER_REPEATED:
+        parser.add_argument(flag, action="append", default=[])
+    for flag in _WORKER_FLAGS:
+        parser.add_argument(flag, action="store_true")
+    options = parser.parse_args(argv)
+    named = [flag for flag, value in (("--target", target_name), ("--backend", options.backend),
+                                      ("--profile", options.profile)) if value is not None]
+    if len(named) != 1:
+        print("rflow: name the deployment with one of --target, --backend and --profile",
+              file=sys.stderr)
+        return 2
+    worker = []
+    for flag in _WORKER_VALUES:
+        value = getattr(options, flag[2:].replace("-", "_"))
+        if value is not None:
+            worker += [flag, os.path.abspath(value) if flag == "--profile-document" else value]
+    for flag in _WORKER_REPEATED:
+        for value in getattr(options, flag[2:].replace("-", "_")):
+            worker += [flag, value]
+    worker += [flag for flag in _WORKER_FLAGS if getattr(options, flag[2:].replace("-", "_"))]
+    if target_name is None:
+        backend = (["--backend", options.backend] if options.backend is not None
+                   else ["--profile", os.path.abspath(options.profile)])
+        return _wait_on(options.name, backend, worker, None)
+    try:
+        root = _project.find_root(project if project is not None else os.getcwd())
+        document = _project.load(root, target=target_name)
+    except _project.ProjectError as exc:
+        print(f"rflow: {exc}", file=sys.stderr)
+        return 2
+    _target_warnings(document, target_name)
+    target = document["settings"]["targets"][target_name]
+    with _project.scratch("wait") as temp:
+        try:
+            backend, _fresh = _target_profile(target, root, temp)
+        except (OSError, ValueError) as exc:
+            print(f"rflow: target {target_name}: {exc}", file=sys.stderr)
+            return 2
+        return _wait_on(options.name, backend, worker, target_name)
+
+
+def _backfill_show(name, backend):
+    """``backfills show NAME`` as a document, or an exit status (its
+    refusal written to stderr)."""
+    try:
+        shown = local._native((["backfills", "show", name, "--limit", "1", *backend], None),
+                              capture=True, diagnostic=True)
+    except local.LocalCommandError as exc:
+        print(f"rflow: {exc}", file=sys.stderr)
+        return 2
+    sys.stderr.write(shown.stderr.decode(errors="replace"))
+    if shown.returncode != 0:
+        sys.stderr.write(shown.stdout.decode(errors="replace"))
+        return _status(shown.returncode)
+    return json.loads(shown.stdout)
+
+
+def _wait_on(name, backend, worker, target):
+    where = f"--target {target}" if target is not None else " ".join(backend)
+    before = _backfill_show(name, backend)
+    if isinstance(before, int):
+        return before
+    exited = []
+    if not before["outcome"]["ended"]:
+        code = _worker([*backend, "--once", "--await-backfill", name, *worker], exited)
+        if code != 0:
+            return code
+    after = _backfill_show(name, backend)
+    if isinstance(after, int):
+        return after
+    outcome = after["outcome"]
+    result = outcome["result"]
+    runs = exited[-1].get("runs") if exited else None
+    if result == "running" and isinstance(runs, dict) and runs.get("blocked"):
+        code, label = 4, "BACKFILL_BLOCKED"
+    else:
+        code, label = _BACKFILL_EXITS.get(result, (6, "BACKFILL_ACTIVE"))
+    print(json.dumps({"event": "backfill", "backfill": name, "state": after["backfill"]["state"],
+                      "outcome": outcome, "coverage": after["coverage"]},
+                     separators=(",", ":")), flush=True)
+    if label is None:
+        return 0
+    why = {
+        "failed": "completed with a failed, cancelled or skipped-behind-a-failure member",
+        "waiting": (f"waits behind failed member {outcome.get('waiting_on')}; repair it with "
+                    f"`rflow backfills repair {name} {outcome.get('waiting_on')} {where}`"),
+        "paused": f"is paused; resume it with `rflow backfills resume {name} {where}`",
+        "unsealed": "is unsealed: its creation stopped early; repeat its `rflow backfills create`",
+        "cancelled": "was cancelled",
+    }.get(result)
+    if why is None:
+        why = ("is still running: a member run is blocked by held work (`rflow recovery list`)"
+               if code == 4 else
+               "is still running: the worker stopped before it ended; run "
+               f"`rflow backfills wait {name} {where}` again to go on")
+    print(f"rflow: {label}: backfill {name} {why}; see `rflow backfills show {name} {where}`",
+          file=sys.stderr)
+    return code
+
+
 def _maintenance_run(argv):
     """``rflow maintenance run``: on a project target, the target's local
     artifact directory is the store the orphan sweep lists, unless a store
@@ -1535,6 +1687,8 @@ def main(argv):
         return _publish_policy(argv[2:])
     if argv[:2] == ["maintenance", "run"]:
         return _maintenance_run(argv[2:])
+    if argv[:2] == ["backfills", "wait"]:
+        return _backfills_wait(argv[2:])
     if argv[:2] == ["sensors", "evaluate"]:
         return _sensor_evaluate(argv[2:])
     if argv[:2] == ["recovery", "evaluate"]:  # AU-11.

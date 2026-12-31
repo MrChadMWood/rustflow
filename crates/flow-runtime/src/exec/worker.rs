@@ -922,6 +922,12 @@ impl<S: Store> Worker<'_, S> {
                 let status = self.status()?;
                 return Ok((Exit::AttemptLimit, status));
             }
+            // A transaction of this worker ended a backfill's member run
+            // and made the backfill due: evaluate it now, so the next
+            // member is requested in this pass, not at the next probe.
+            if self.engine.take_woken() {
+                self.automation_at = None;
+            }
             // The automation pass: after recovery and propagation, before
             // task claims, so a run it dispatches is claimed at once.
             if self.evaluates && !spent && self.automation_at.is_none_or(|at| Instant::now() >= at)
@@ -1025,6 +1031,28 @@ impl<S: Store> Worker<'_, S> {
                             let ahead =
                                 u64::try_from(due.saturating_sub(waits.now_ms)).unwrap_or(0);
                             await_until = Some(Instant::now() + Duration::from_millis(ahead));
+                            self.report.awaits += 1;
+                            continue;
+                        }
+                        self.report.awaited_paused = waits.paused;
+                        self.report.awaited_held = waits.held;
+                    }
+                    if let Some(name) = self.options.await_backfill.clone()
+                        && let Some(waits) = patient(|| self.engine.backfill_due(&name))?
+                    {
+                        // A time already reached is this worker's to act on
+                        // only through an automation pass.
+                        let due = waits
+                            .due_ms
+                            .filter(|due| self.evaluates || *due > waits.now_ms);
+                        if let Some(due) = due {
+                            if due <= waits.now_ms {
+                                self.automation_at = None;
+                            }
+                            let ahead =
+                                u64::try_from(due.saturating_sub(waits.now_ms)).unwrap_or(0);
+                            await_until = Some(Instant::now() + Duration::from_millis(ahead));
+                            self.report.awaits += 1;
                             continue;
                         }
                         self.report.awaited_paused = waits.paused;

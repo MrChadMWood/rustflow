@@ -324,6 +324,9 @@ pub struct Engine<S> {
     limits: Limits,
     artifacts: Option<ArtifactCheck>,
     maintenance: MaintenanceSettings,
+    /// A transaction of this engine committed a run-end wake of a backfill
+    /// (`automation::wake`) since [`Engine::take_woken`] last read it.
+    woken: bool,
 }
 
 /// Verifies an external value where it lives: `true` only when the store
@@ -387,7 +390,16 @@ impl<S: Store> Engine<S> {
             limits,
             artifacts: None,
             maintenance: MaintenanceSettings::default(),
+            woken: false,
         })
+    }
+
+    /// Whether a transaction of this engine made a backfill due now because
+    /// it ended one of its member runs (`automation::wake`), since the last
+    /// call. A worker holding `automation` then runs its next automation
+    /// pass at once instead of at its next probe.
+    pub fn take_woken(&mut self) -> bool {
+        std::mem::take(&mut self.woken)
     }
 
     /// Give the engine the means to verify external values. Linked runs
@@ -1492,9 +1504,25 @@ impl<S: Store> Engine<S> {
                         ctx.now_ms,
                     )?;
                     mutations.extend(ended);
+                    let wakes =
+                        automation::wake::follow(&mut tx, &mutations, Some(&ctx.run), ctx.now_ms)?;
+                    let woke = !wakes.is_empty();
+                    mutations.extend(wakes);
                     limits::last(&mut mutations);
                     tx.apply(mutations)?;
                     wrote = true;
+                    // A backfill row is held: commit before this claim locks
+                    // another invocation, and go on in a new transaction.
+                    if woke {
+                        committed(tx)?;
+                        self.woken = true;
+                        tx = self.store.begin(Intent::Write)?;
+                        wrote = false;
+                        placement = None;
+                        generation = None;
+                        limits = runs::ClaimLimits::default();
+                        named = limits::ClaimNamed::default();
+                    }
                 }
                 // A parked gate wait moves out of the way: it counts with
                 // the per-task skips, not toward `claim_scan`, so waiting
@@ -1839,6 +1867,11 @@ impl<S: Store> Engine<S> {
                 let facts =
                     order::accept(&mut tx, &mutations, ctx.invocation.as_ref(), ctx.now_ms)?;
                 mutations.extend(facts);
+                // The backfill whose member run this ends is due now.
+                let wakes =
+                    automation::wake::follow(&mut tx, &mutations, ctx.run.as_ref(), ctx.now_ms)?;
+                let woke = !wakes.is_empty();
+                mutations.extend(wakes);
                 // New dynamic keys a reported port named: lock 10, last.
                 if let Some(recording) = &recording {
                     partition::completion::register_keys(
@@ -1851,6 +1884,7 @@ impl<S: Store> Engine<S> {
                 limits::last(&mut mutations);
                 tx.apply(mutations)?;
                 committed(tx)?;
+                self.woken |= woke;
                 Ok((receipt, wake))
             }
         }
@@ -2127,8 +2161,13 @@ impl<S: Store> Engine<S> {
                 ctx.now_ms,
             )?;
             mutations.extend(ended);
+            let wakes =
+                automation::wake::follow(&mut tx, &mutations, ctx.run.as_ref(), ctx.now_ms)?;
+            let woke = !wakes.is_empty();
+            mutations.extend(wakes);
             tx.apply(mutations)?;
             committed(tx)?;
+            self.woken |= woke;
         }
         Ok(recovery)
     }
@@ -2276,6 +2315,14 @@ impl<S: Store> Engine<S> {
                     settle.now_ms,
                 )?;
                 mutations.extend(facts);
+                let wakes = automation::wake::follow(
+                    &mut tx,
+                    &mutations,
+                    settle.run.as_ref(),
+                    settle.now_ms,
+                )?;
+                let woke = !wakes.is_empty();
+                mutations.extend(wakes);
                 if let Some(recording) = &recording {
                     partition::completion::register_keys(
                         &mut tx,
@@ -2287,6 +2334,7 @@ impl<S: Store> Engine<S> {
                 limits::last(&mut mutations);
                 tx.apply(mutations)?;
                 committed(tx)?;
+                self.woken |= woke;
                 Ok(Resolved {
                     record,
                     replayed: false,
@@ -2309,8 +2357,13 @@ impl<S: Store> Engine<S> {
         if !mutations.is_empty() {
             let ended = consumers::follow(&mut tx, &mutations, Some(row), &[], ctx.now_ms)?;
             mutations.extend(ended);
+            let wakes =
+                automation::wake::follow(&mut tx, &mutations, ctx.run.as_ref(), ctx.now_ms)?;
+            let woke = !wakes.is_empty();
+            mutations.extend(wakes);
             tx.apply(mutations)?;
             committed(tx)?;
+            self.woken |= woke;
         }
         Ok(outcome)
     }
@@ -2350,9 +2403,13 @@ impl<S: Store> Engine<S> {
             if !mutations.is_empty() {
                 let ended = consumers::follow(&mut tx, &mutations, None, &[], page.now_ms)?;
                 mutations.extend(ended);
+                let wakes = automation::wake::follow(&mut tx, &mutations, Some(row), page.now_ms)?;
+                let woke = !wakes.is_empty();
+                mutations.extend(wakes);
                 limits::last(&mut mutations);
                 tx.apply(mutations)?;
                 committed(tx)?;
+                self.woken |= woke;
             }
             match page.tasks.last() {
                 Some((last, _)) if page.tasks.len() == self.limits.cancel_page as usize => {
@@ -2384,8 +2441,13 @@ impl<S: Store> Engine<S> {
                     task: page.row.task,
                 },
             });
+            // A dependant skipped here may end its run.
+            let wakes = automation::wake::follow(&mut tx, &mutations, None, now_ms)?;
+            let woke = !wakes.is_empty();
+            mutations.extend(wakes);
             tx.apply(mutations)?;
             committed(tx)?;
+            self.woken |= woke;
         }
         Ok(true)
     }
@@ -2398,10 +2460,14 @@ impl<S: Store> Engine<S> {
         let (deployment, now_ms) = tx.load_deployment()?;
         Self::active(&self.deployment, &deployment)?;
         let page = tx.load_waiting(after, self.limits.propagation_batch)?;
-        let mutations = decide::advance_dependents(&page.dependents, None, now_ms);
+        let mut mutations = decide::advance_dependents(&page.dependents, None, now_ms);
         if !mutations.is_empty() {
+            let wakes = automation::wake::follow(&mut tx, &mutations, None, now_ms)?;
+            let woke = !wakes.is_empty();
+            mutations.extend(wakes);
             tx.apply(mutations)?;
             committed(tx)?;
+            self.woken |= woke;
         }
         Ok(page.next)
     }

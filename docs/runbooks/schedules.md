@@ -338,6 +338,7 @@ rflow backfills create orders --keys days.txt --order sequential --target prod
 rflow backfills create orders --partitions 2026-11-01..2026-11-30 --chunk 7 --target prod
 rflow backfills list --target prod
 rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
+rflow backfills wait orders.bf-3f9a1c0e2b7d --target prod
 ```
 
 - A range is `[--from, --to)`, each a `YYYY-MM-DD` date or an RFC 3339 UTC
@@ -370,6 +371,24 @@ rflow backfills show orders.bf-3f9a1c0e2b7d --target prod
   running ones. Admitted members and their runs are kept.
 - `repair NAME KEY` re-runs a failed member as a linked rerun of its run;
   the members waiting behind it then go on.
+- `wait NAME` works the deployment like `rflow run --target T` until the
+  campaign ends (worker options such as `--max-wall` apply). A member's
+  end makes the campaign due at once, so a sequential campaign's next
+  member starts in the same pass; between passes it sleeps only until a
+  stored due time, such as a member's retry. It prints the worker's events
+  and a last `backfill` line with the outcome and coverage, which `show`
+  also reports as `outcome`. Exit 0: completed, every member succeeded or
+  was passed over; 1 `BACKFILL_FAILED`: completed with a failed, cancelled
+  or `predecessor_failed` member; 4 `BACKFILL_BLOCKED`: waits for an
+  operator (behind a failed member, paused, unsealed, or held work); 5
+  `BACKFILL_CANCELLED`; 6 `BACKFILL_ACTIVE`: still running when the worker
+  stopped, for example at `--max-wall`. Use it in a script instead of
+  polling `show`:
+
+  ```text
+  rflow backfills create orders --keys days.txt --order sequential --name dec --target prod
+  rflow backfills wait dec --target prod --max-wall 2h
+  ```
 - A member whose worker was lost is held like any task (see
   [held tasks](held-task.md)); the campaign never passes it, and
   `rflow recovery` resolves it.

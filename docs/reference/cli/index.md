@@ -43,7 +43,7 @@ Workers on a project target evaluate what these commands list: the `schedules:` 
 | [`rflow schedules`](deploy.md) | list, show, pause, resume or skip the schedules a project applied |
 | [`rflow triggers`](deploy.md) | list, show, pause or resume the triggers a project applied |
 | [`rflow sensors`](deploy.md) | list, show, pause, resume, reset or dry-run the sensors a project applied |
-| [`rflow backfills`](deploy.md) | create, list, show, pause, resume, cancel or repair backfill campaigns |
+| [`rflow backfills`](deploy.md) | create, list, show, pause, resume, cancel, repair or wait for backfill campaigns |
 | [`rflow partitions`](deploy.md) | list or show partition domains, add and retire dynamic keys, or show an asset's status |
 | [`rflow streams`](deploy.md) | list or show ordered streams, or start a stream and pass a unit |
 | [`rflow sources`](deploy.md) | list or show the sources capturing tasks poll, page their polls, or reset one |

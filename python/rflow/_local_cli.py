@@ -64,7 +64,7 @@ DELEGATED = (
     (("triggers",), "_local_deployment",
      "list, show, pause or resume the triggers a project applied"),
     (("backfills",), "_local_deployment",
-     "create, list, show, pause, resume, cancel or repair backfill campaigns"),
+     "create, list, show, pause, resume, cancel, repair or wait for backfill campaigns"),
     (("sensors",), "_local_deployment",
      "list, show, pause, resume, reset or dry-run the sensors a project applied"),
     (("partitions",), "_local_deployment",

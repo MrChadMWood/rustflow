@@ -43,6 +43,14 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             sequential,
         ),
         (
+            "a_member_run_end_makes_a_sequential_campaign_due_in_the_same_commit",
+            woken,
+        ),
+        (
+            "a_campaign_reports_running_waiting_succeeded_failed_and_cancelled_outcomes",
+            outcomes,
+        ),
+        (
             "pause_resume_and_cancel_stop_admission_and_keep_the_admitted_members",
             pause_and_cancel,
         ),
@@ -696,6 +704,139 @@ fn sequential<B: Backend>(h: &mut Harness<B>) {
             .succeeded,
         4
     );
+}
+
+/// F7: the transaction that ends a member run makes its campaign due, so
+/// the next pass requests the next member with the clock unmoved: five
+/// sequential members drain in five passes without a fallback wait.
+fn woken<B: Backend>(h: &mut Harness<B>) {
+    let (mut e, _, _) = start(
+        h,
+        vec![task("a"), after("b", TriggerRule::AllSuccess, &["a"])],
+    );
+    let worker = e.register_worker("worker", "host").unwrap();
+    let days: Vec<String> = (1..=5).map(|n| format!("d{n}")).collect();
+    e.create_backfill(&BackfillSpec {
+        order: Some(Order::Sequential),
+        ..spec("seq", Membership::Keys(days.clone()))
+    })
+    .unwrap();
+    let frozen = e.now_ms().unwrap();
+    for (n, day) in days.iter().enumerate() {
+        let evaluated = e.evaluate_automations(16).unwrap();
+        assert_eq!(evaluated.requested, 1, "member {day} is requested at once");
+        assert_eq!(e.dispatch_requests(16).unwrap().dispatched, 1);
+        let open = requests(&mut e, "seq");
+        assert_eq!(open.len(), n + 1);
+        assert_eq!(open[n].key, *day, "in order");
+        // Outstanding: the campaign is not due before the run ends, and a
+        // pass in between evaluates nothing.
+        let row = row_of(&mut e, "seq");
+        assert!(row.due_at_ms.is_none_or(|due| due > frozen), "{row:?}");
+        assert_eq!(e.evaluate_automations(16).unwrap(), Evaluated::default());
+        let run = format!("seq:{day}");
+        // Ending one of two tasks does not end the run.
+        let page = e.run_page(&run, None, 16).unwrap();
+        let first = page.tasks[0].0.id.clone();
+        let admission = admit(&mut e, &worker, &first);
+        e.complete(&succeed(&admission, &format!("{run}-a")))
+            .unwrap();
+        drain(&mut e);
+        assert!(
+            row_of(&mut e, "seq")
+                .due_at_ms
+                .is_none_or(|due| due > frozen)
+        );
+        run_tasks(&mut e, &worker, &run, true);
+        // The run's end committed the campaign's due time: now.
+        assert_eq!(row_of(&mut e, "seq").due_at_ms, Some(frozen));
+        assert_eq!(e.now_ms().unwrap(), frozen, "the clock never moved");
+    }
+    assert!(e.evaluate_automations(16).unwrap().automations.len() == 1);
+    let row = row_of(&mut e, "seq");
+    assert_eq!(row.state, AutomationState::Completed);
+    let view = e.show_backfill("seq", None, 10).unwrap().unwrap();
+    assert_eq!(view.coverage.succeeded, 5);
+    assert_eq!(view.outcome, backfill::Outcome::Succeeded);
+    // A failed member's end wakes it too; a cancelled run's as well.
+    e.create_backfill(&BackfillSpec {
+        order: Some(Order::Sequential),
+        on_failure: Some(OnFailure::Skip),
+        ..spec(
+            "skip",
+            Membership::Keys(vec!["e1".into(), "e2".into(), "e3".into()]),
+        )
+    })
+    .unwrap();
+    e.evaluate_automations(16).unwrap();
+    e.dispatch_requests(16).unwrap();
+    run_tasks(&mut e, &worker, "skip:e1", false);
+    assert_eq!(row_of(&mut e, "skip").due_at_ms, Some(frozen));
+    assert_eq!(e.evaluate_automations(16).unwrap().requested, 1);
+    e.dispatch_requests(16).unwrap();
+    e.cancel_run("skip:e2").unwrap();
+    drain(&mut e);
+    assert_eq!(row_of(&mut e, "skip").due_at_ms, Some(frozen));
+    assert_eq!(e.evaluate_automations(16).unwrap().requested, 1);
+}
+
+/// `rflow backfills show` `outcome` and what `rflow backfills wait` reads.
+fn outcomes<B: Backend>(h: &mut Harness<B>) {
+    use backfill::Outcome;
+    let (mut e, _, _) = start(h, vec![task("a")]);
+    let worker = e.register_worker("worker", "host").unwrap();
+    let days: Vec<String> = (1..=3).map(|n| format!("d{n}")).collect();
+    let campaign = |name: &str, on_failure: OnFailure| BackfillSpec {
+        reprocess: Some(Reprocess::All),
+        order: Some(Order::Sequential),
+        on_failure: Some(on_failure),
+        ..spec(name, Membership::Keys(days.clone()))
+    };
+    let outcome =
+        |e: &mut E<B>, name: &str| e.show_backfill(name, None, 10).unwrap().unwrap().outcome;
+    for (name, on_failure) in [("wait", OnFailure::Wait), ("fail", OnFailure::Fail)] {
+        e.create_backfill(&campaign(name, on_failure)).unwrap();
+        assert_eq!(outcome(&mut e, name), Outcome::Running);
+        let due = e.backfill_due(name).unwrap().unwrap();
+        assert_eq!(due.outcome, Outcome::Running);
+        assert_eq!(due.due_ms, Some(due.now_ms), "due now: its first member");
+        e.evaluate_automations(16).unwrap();
+        let due = e.backfill_due(name).unwrap().unwrap();
+        assert_eq!(due.due_ms, Some(due.now_ms), "a pending member");
+        e.dispatch_requests(16).unwrap();
+        // A ready member run waits for no stored time: a worker takes it.
+        let due = e.backfill_due(name).unwrap().unwrap();
+        assert_eq!((due.outcome, due.due_ms), (Outcome::Running, None));
+        let run = format!("{name}:d1");
+        let page = e.run_page(&run, None, 16).unwrap();
+        let admission = admit(&mut e, &worker, &page.tasks[0].0.id);
+        // A running attempt: its lease end.
+        let due = e.backfill_due(name).unwrap().unwrap();
+        assert_eq!(due.due_ms, Some(admission.lease_until_ms));
+        e.complete(&fail(&admission, &format!("{run}-1"), "data"))
+            .unwrap();
+        drain(&mut e);
+        e.evaluate_automations(16).unwrap();
+    }
+    assert_eq!(
+        outcome(&mut e, "wait"),
+        Outcome::Waiting { key: "d1".into() }
+    );
+    let due = e.backfill_due("wait").unwrap().unwrap();
+    assert_eq!(
+        (due.outcome, due.due_ms),
+        (Outcome::Waiting { key: "d1".into() }, None)
+    );
+    assert_eq!(outcome(&mut e, "fail"), Outcome::Failed);
+    assert_eq!(e.backfill_due("fail").unwrap().unwrap().due_ms, None);
+    // A repair moves the waiting campaign on.
+    e.repair_backfill("wait", "d1").unwrap();
+    assert_eq!(outcome(&mut e, "wait"), Outcome::Running);
+    e.pause_backfill("wait").unwrap();
+    assert_eq!(outcome(&mut e, "wait"), Outcome::Paused);
+    e.cancel_backfill("wait", false, "done").unwrap();
+    assert_eq!(outcome(&mut e, "wait"), Outcome::Cancelled);
+    assert_eq!(e.backfill_due("missing").unwrap(), None);
 }
 
 fn pause_and_cancel<B: Backend>(h: &mut Harness<B>) {

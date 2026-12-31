@@ -74,7 +74,7 @@ with `Rejection::Inactive`.
 | `claim_maintenance(worker, kinds, lease)`, `renew_maintenance(fence, lease)`, `complete_maintenance(fence)`, `maintenance()` | `Option<MaintenanceClaim>`; new lease end; `MaintenanceStep`; `MaintenanceStatus` | Engine maintenance: see "Maintenance jobs". |
 | `plan_project(desired)`, `apply_project(document, actor, source_ref)`, `project_status()`, `submit_flow(name, request)`, `applied_maintenance()`, `applied_worker_profile(name)` | `ProjectPlan`; `Applied`; `ProjectStatus`; `Submitted`; `MaintenanceSettings`; a capability document | Project desired state: see "Project plan and apply". |
 | `automation_work()`, `evaluate_automations(limit)`, `dispatch_requests(limit)`, `automation_pass(limit)` | `AutomationWork`; `Evaluated`; `Dispatched`; `AutomationPass` | Automation: see "Automation". |
-| `create_backfill(spec)`, `pause_backfill(name)`, `resume_backfill(name)`, `cancel_backfill(name, runs, reason)`, `repair_backfill(name, key)`, `show_backfill(name, after, limit)`, `submit_flow_revision(flow, revision, request)` | `Created`; the row; the row; `Cancelled`; `Repaired`; `BackfillView` with coverage; `Submitted` | Backfill campaigns: see "Backfills". |
+| `create_backfill(spec)`, `pause_backfill(name)`, `resume_backfill(name)`, `cancel_backfill(name, runs, reason)`, `repair_backfill(name, key)`, `show_backfill(name, after, limit)`, `backfill_due(name)`, `submit_flow_revision(flow, revision, request)` | `Created`; the row; the row; `Cancelled`; `Repaired`; `BackfillView` with coverage and outcome; `BackfillDue`; `Submitted` | Backfill campaigns: see "Backfills". |
 | `plan_slices(plan, request)` | each partitioned task's `TaskSlices` | Partitions dry run: see "Partitions". |
 | `deactivate`, `activate` | | Activation assigns a fresh incarnation. |
 | `validate_restore()`, `activate_restored()`, `deployment_active()` | `RestoreReport` | Restore of an inactive copy: see "Restore". |
@@ -1116,9 +1116,28 @@ is the document's `started-by` value.
   passes over at most `SCAN` keys a step. The cursor (`after`, `consumed`, `last`,
   `cancel`) moves past every member admitted, recorded or passed over before the first
   one not taken. A campaign whose membership is exhausted with nothing outstanding is
-  `completed`; otherwise it is due now (a full batch, or more to scan) or ten seconds on.
-  An evaluation row is written when the cursor moved, the campaign completed or the
-  result changed.
+  `completed`; otherwise it is due now (a full batch, or more to scan) or, as a fallback
+  (`RETRY_MS`), ten seconds on. An evaluation row is written when the cursor moved, the
+  campaign completed or the result changed.
+- **Wake on a member's end** (`automation::wake`). Every transaction that writes an
+  invocation terminal (claim settle, completion, expiry, resolution, cancellation, run
+  cancellation, propagation, reconcile) calls `wake::follow` with its mutations: for each
+  run it moved to a terminal state that a backfill started (`StartedBy` kind `backfill`),
+  it locks the backfill row, re-reads the run's states under that lock and, when the run
+  ended, sets the campaign's `due_at_ms` to now in the same commit (an active, sealed
+  campaign not already due). Re-reading after the lock makes two concurrent ends of the
+  run's last two invocations wake it at least once; `evaluate_one` re-checks the due time
+  under the row lock, so one evaluation follows each due point. A claim settle that woke
+  commits and continues in a new transaction, so the claim loop never holds the
+  automation row while locking other invocations. The dispatch mark wakes the campaign
+  when the member's run ended before the request was marked. The engine records the wake
+  (`take_woken`), and the worker then runs its automation pass at once.
+- **Outcome and waiting** (`Outcome`, `backfill_due`). `show_backfill` reports where the
+  campaign stands (running, waiting behind a failed member, unsealed, paused, succeeded,
+  failed, cancelled; read-only `admit::track`). `backfill_due` gives the earliest stored
+  time something of a running campaign may move (its own due time with nothing
+  outstanding, a pending request, a member run's `run_due`, a running attempt's lease
+  end), which `ExecOptions::await_backfill` sleeps to (`rflow backfills wait`).
 - **Operator commands.** `pause`/`resume` change state and due time (refused
   `BACKFILL_UNSEALED` before sealing, `BACKFILL_ENDED` after the end; a repeat is a
   replay). `cancel` records pending requests `skipped: cancelled`, stores the reason in
@@ -1146,7 +1165,10 @@ is the document's `started-by` value.
   request rows, then reads of the request rows of its sources. A source is a schedule or
   an earlier backfill, never a later one, so no cycle exists. Creation inserts the new
   row; each member page and the seal lock only that row. `cancel_run` and the repair's
-  rerun run in their own transactions after the backfill's commit.
+  rerun run in their own transactions after the backfill's commit. A run-ending
+  transaction takes the backfill row after its run, invocation, attempt, propagation,
+  scope and order-unit locks and before `partition_domain` and `named_limit` (as a sensor's completion does);
+  no automation transaction locks a run or invocation, so the order cannot invert.
 - **Coverage** (`admit::coverage`): every request paged once; a dispatched request without
   a recorded outcome counts its live run outcome; succeeded members whose run recorded a
   materialization or a check are counted from the run page and its asset records.
