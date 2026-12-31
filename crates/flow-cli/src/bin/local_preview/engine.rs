@@ -148,7 +148,7 @@ pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
 /// no facet; it is a parameter because later stages add backend facets.
 pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
-    let checks: [(bool, Facet); 12] = [
+    let checks: [(bool, Facet); 11] = [
         (plan.budgets.is_some(), facet("budgets", 5)),
         (plan.has_once(), facet("once", 5)),
         (plan.repair_source.is_some(), facet("repair_source", 5)),
