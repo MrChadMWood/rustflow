@@ -109,7 +109,7 @@ declared with `loss_policy="retry_safe"` is run again by another worker when
 its worker is lost; otherwise a lost attempt is held for an operator. The
 same task can also declare `retry` for transient failures; a lost attempt
 spends no retry. A scalar
-[`deferral="checkpoint_v1"` root](resume-details.md#resume-an-authored-checkpoint)
+[`deferral="checkpoint_v1"` root](resume.md#resume-a-task-that-waits-on-purpose)
 is accepted too: a worker runs each segment, and between them the task waits
 `deferred` until its wake, when any worker of the deployment continues it.
 
